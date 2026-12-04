@@ -1,0 +1,35 @@
+<!--
+  Docker-only credentials (PRD X2): plaintext, for local testing.
+  default: no password, full access (used by the migrator, Connect and inter-replica queries).
+  grafana/grafana: read-only (readonly=2 allows changing query settings, never writes),
+  SELECT on database sanzu only.
+-->
+<clickhouse>
+    <profiles>
+        <grafana>
+            <readonly>2</readonly>
+        </grafana>
+    </profiles>
+    <users>
+        <default>
+            <password></password>
+            <networks replace="true">
+                <ip>::/0</ip>
+            </networks>
+            <profile>default</profile>
+            <quota>default</quota>
+            <access_management>1</access_management>
+        </default>
+        <grafana>
+            <password>grafana</password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>grafana</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT ON sanzu.*</query>
+            </grants>
+        </grafana>
+    </users>
+</clickhouse>

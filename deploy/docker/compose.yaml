@@ -1,0 +1,10 @@
+# Sanzu full Docker stack. This file only includes fragments; each fragment is
+# also usable on its own with -f (see its header).
+#   docker compose --env-file .env -f deploy/docker/compose.yaml up -d --wait
+# Later tasks add their own fragment here plus one include line.
+include:
+  - clickhouse.yaml
+  - kafka.yaml
+  - collector.yaml
+  - connect.yaml
+  - grafana.yaml

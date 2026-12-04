@@ -1,0 +1,39 @@
+# Redpanda Connect ETL: Kafka flows-raw -> ClickHouse sanzu.flows (DLQ: flows-dlq).
+# Pipeline: connect/pipeline.yaml + processor resources connect/processors/*.yaml.
+#
+# Connect starts after kafka-init has created the topics and clickhouse-migrate
+# has applied the schema. Compose rejects depends_on on services that are not
+# defined, so this fragment is not runnable entirely alone: use it together
+# with the fragments that define those services, e.g.
+#   docker compose --env-file .env -f deploy/docker/clickhouse.yaml \
+#     -f deploy/docker/kafka.yaml -f deploy/docker/connect.yaml up -d
+# or through deploy/docker/compose.yaml (include list).
+services:
+  connect:
+    image: redpandadata/connect:4.121.0
+    command: [ "run", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml" ]
+    environment:
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+      CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse-01:8123}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+    volumes:
+      - ../../connect:/connect:ro
+    ports:
+      - "${CONNECT_HTTP_PORT:-4195}:4195"
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      clickhouse-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4195/ready" ]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 5s
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          memory: 512M

@@ -1,0 +1,14 @@
+# enrich_geoip: GeoIP country and ASN (PRD 7.5, N1-N7).
+#
+# Contract (see connect/pipeline.yaml):
+#   input   one normalized row of sanzu.flows (every column present).
+#   fills   src_country, dst_country (ISO 3166 alpha-2);
+#           src_as, dst_as only when the flow's value is 0 (N7).
+#   miss    leave those columns as they are and append "geoip" to enrich_missing.
+#   never   touch other columns, block on a slow/failed source, or error/drop
+#           the message (an errored message would be sent to the DLQ).
+#
+# v1 milestone 1: stub, passes rows through unchanged.
+processor_resources:
+  - label: enrich_geoip
+    noop: {}

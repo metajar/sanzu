@@ -1,0 +1,15 @@
+# enrich_prefix: own-prefix metadata (PRD 7.5, N1-N6).
+#
+# Contract (see connect/pipeline.yaml):
+#   input   one normalized row of sanzu.flows (every column present).
+#   fills   src_net_name, src_net_site, src_net_role, src_net_tenant,
+#           dst_net_name, dst_net_site, dst_net_role, dst_net_tenant
+#           (keyed by src_addr / dst_addr).
+#   miss    leave those columns '' and append "prefix" to enrich_missing.
+#   never   touch other columns, block on a slow/failed source, or error/drop
+#           the message (an errored message would be sent to the DLQ).
+#
+# v1 milestone 1: stub, passes rows through unchanged.
+processor_resources:
+  - label: enrich_prefix
+    noop: {}

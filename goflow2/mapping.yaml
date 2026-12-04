@@ -1,0 +1,11 @@
+# goflow2 v2.2.7 mapping (passed with -mapping /etc/goflow2/mapping.yaml).
+# Only the Kafka record key is customised: goflow2 hashes the listed fields
+# (FNV-32, 4 bytes) into the key, so every flow from one exporter
+# (sampler_address) gets the same key and, with -transport.kafka.hashing,
+# lands on the same flows-raw partition.
+# Do not add `protobuf:` custom fields here without also updating
+# connect/proto/flow.proto: the binary output would carry fields the
+# vendored proto does not know.
+formatter:
+  key:
+    - sampler_address

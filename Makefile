@@ -1,0 +1,29 @@
+# Sanzu Docker stack. Ports and project name come from .env when present
+# (written by the hub's .aitools/bin/setup-worktree); otherwise compose defaults apply.
+COMPOSE_FILE_PATH := deploy/docker/compose.yaml
+ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
+COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
+
+.DEFAULT_GOAL := help
+.PHONY: help up down smoke test ps logs
+
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-8s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+up: ## Start the full stack and wait until it is healthy
+	$(COMPOSE) up -d --wait
+
+down: ## Stop the stack and delete its containers, networks and volumes
+	$(COMPOSE) down -v --remove-orphans
+
+smoke: up ## Start the stack, then check flows reach ClickHouse (leaves it running)
+	tests/smoke.sh
+
+test: ## Unit-level checks that need no running stack
+	tests/smoke_connect.sh
+
+ps: ## List the stack's containers
+	$(COMPOSE) ps -a
+
+logs: ## Follow logs (SERVICE=name to pick one)
+	$(COMPOSE) logs -f --tail=100 $(SERVICE)
