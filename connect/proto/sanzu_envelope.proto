@@ -1,0 +1,14 @@
+// Sanzu wrapper around the vendored goflow2 message. Not part of goflow2.
+//
+// goflow2 writes each Kafka record as <varint length><FlowMessage>. Prepending
+// the single byte 0x0A (field 1, wire type 2 = length-delimited) turns that
+// record into a valid encoding of FlowEnvelope, so the stock `protobuf`
+// processor can decode it without a custom varint parser.
+syntax = "proto3";
+package sanzu;
+
+import "flow.proto";
+
+message FlowEnvelope {
+  flowpb.FlowMessage flow = 1;
+}

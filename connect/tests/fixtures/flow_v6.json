@@ -1,0 +1,23 @@
+{
+  "type": "NETFLOW_V9",
+  "time_received_ns": "1733312061999999999",
+  "sampling_rate": "1",
+  "sampler_address": "IAENuAAAAAAAAAAAAAAAAQ==",
+  "time_flow_end_ns": "1733312060000000000",
+  "bytes": "18446744073709551615",
+  "packets": "4294967296",
+  "src_addr": "IAENuAAAAAEAAAAAAAAAEA==",
+  "dst_addr": "KgAUUEABCCoAAAAAAAAgDg==",
+  "next_hop": "IAENuAAAAAAAAAAAAAAA/w==",
+  "etype": 34525,
+  "proto": 17,
+  "src_port": 53,
+  "dst_port": 65535,
+  "in_if": 4294967295,
+  "out_if": 1,
+  "src_as": 4200000000,
+  "dst_as": 15169,
+  "bgp_communities": [65000100, 65000200, 65000300],
+  "as_path": [64496, 64497, 64498, 15169],
+  "layer_stack": ["Ethernet", "IPv6", "UDP"]
+}

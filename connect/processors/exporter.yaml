@@ -1,0 +1,13 @@
+# enrich_exporter: exporter metadata (PRD 7.5, N1-N6).
+#
+# Contract (see connect/pipeline.yaml):
+#   input   one normalized row of sanzu.flows (every column present).
+#   fills   exporter_name, exporter_site, exporter_role (keyed by exporter_address).
+#   miss    leave those columns '' and append "exporter" to enrich_missing.
+#   never   touch other columns, block on a slow/failed source, or error/drop
+#           the message (an errored message would be sent to the DLQ).
+#
+# v1 milestone 1: stub, passes rows through unchanged.
+processor_resources:
+  - label: enrich_exporter
+    noop: {}
