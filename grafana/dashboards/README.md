@@ -67,6 +67,13 @@ FROM sanzu.${table} WHERE $__timeFilter(time_received) ORDER BY text
 
 In panel SQL, apply each filter as `('__all__' IN (${var:singlequote}) OR <expr> IN (${var:singlequote}))`. Dashboards 1-3 have `exporter` (expr `toString(exporter_address)`). Top talkers adds a custom `direction` variable (`src`, `dst`). Exporters adds an interface filter that follows the same pattern.
 
+## Raw flow search (`sanzu-raw-flows`)
+
+- `table` is `SELECT 'flows'`. `res` and `flow_count_expr` are kept so every dashboard has the same three variables. Panels read `sanzu.flows` directly, and a text panel says search covers the last 15 days.
+- Filters are `textbox` variables (`src`, `dst`, `port`, `proto`, `exporter`). Interpolate them only as `${var:sqlstring}`, which quotes and escapes the value. An empty box matches everything: `(trimBoth(${var:sqlstring}) = '' OR ...)`.
+- Addresses: IPv4 is stored IPv4-mapped (`::ffff:a.b.c.d`). Strip `^::ffff:` before `isIPAddressInRange`, and turn a bare address into `/32` or `/128`. Invalid input makes the panel show ClickHouse's "Neither IPv4 nor IPv6 address" error.
+- Rows can show the reported `bytes` / `packets` next to the scaled columns. Any aggregate over them still uses the exact scaling expression, and the static check enforces this for this dashboard only.
+
 ## Panel SQL
 
 - Read only `sanzu.${table}`, written as `${table}` and not `$table` (raw search: `sanzu.flows`). Always filter with `$__timeFilter(time_received)`.

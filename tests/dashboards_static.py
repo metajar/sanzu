@@ -90,6 +90,13 @@ def check_sql(sql, where, raw, filter_vars, errs):
         errs.append(f"{where}: use ${{table}}, not $table")
     code = strip_literals(sql)
     for col, expr in SCALE.items():
+        if raw:
+            # Raw search lists single flows and may show the reported value next to the
+            # scaled one; any aggregate over a measure must still be scaled.
+            for m in re.finditer(rf"\b(?:sum|avg|min|max|sumIf|avgIf)\(\s*{col}\b", code):
+                if not code.startswith(expr, m.end() - len(col)):
+                    errs.append(f"{where}: aggregate over '{col}' without the exact scaling '{expr}'")
+            continue
         n_tokens = len(re.findall(rf"(?<![\w.$]){col}(?!\w)", code))
         n_scaled = code.count(expr)
         if n_tokens != n_scaled:
