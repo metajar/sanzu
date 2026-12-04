@@ -1,0 +1,16 @@
+# enrich_interface: interface metadata (PRD 7.5, N1-N6).
+#
+# Contract (see connect/pipeline.yaml):
+#   input   one normalized row of sanzu.flows (every column present).
+#   fills   in_if_name, in_if_description, in_if_speed, in_if_boundary,
+#           out_if_name, out_if_description, out_if_speed, out_if_boundary
+#           (keyed by exporter_address + in_if_index / out_if_index;
+#           boundary is '', 'external' or 'internal'; speed in bit/s).
+#   miss    leave those columns ''/0 and append "interface" to enrich_missing.
+#   never   touch other columns, block on a slow/failed source, or error/drop
+#           the message (an errored message would be sent to the DLQ).
+#
+# v1 milestone 1: stub, passes rows through unchanged.
+processor_resources:
+  - label: enrich_interface
+    noop: {}
