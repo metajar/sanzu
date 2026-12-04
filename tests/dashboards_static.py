@@ -16,6 +16,8 @@ DASH_DIR = os.path.join(ROOT, "grafana", "dashboards")
 SKIP = {"pipeline-health.json"}
 
 DS = {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"}
+# Grafana's standard built-in annotation ("Annotations & Alerts") uses its own datasource.
+BUILTIN_ANNOTATION_DS = {"type": "grafana", "uid": "-- Grafana --"}
 UIDS = {
     "traffic-overview.json": "sanzu-overview",
     "top-talkers.json": "sanzu-top-talkers",
@@ -49,8 +51,10 @@ def norm(sql):
 
 
 def strip_literals(sql):
-    """Drop '...' string literals so words inside them (labels, regexes) are not checked."""
-    return re.sub(r"'(?:[^'\\]|\\.)*'", "''", sql)
+    """Drop '...' string literals and `...` / "..." quoted identifiers (labels, regexes,
+    aliases like `packets/s`) so words inside them are not checked."""
+    sql = re.sub(r"'(?:[^'\\]|\\.)*'", "''", sql)
+    return re.sub(r"`[^`]*`|\"[^\"]*\"", "x", sql)
 
 
 def walk_panels(panels):
@@ -86,6 +90,13 @@ def check_sql(sql, where, raw, filter_vars, errs):
         errs.append(f"{where}: use ${{table}}, not $table")
     code = strip_literals(sql)
     for col, expr in SCALE.items():
+        if raw:
+            # Raw search lists single flows and may show the reported value next to the
+            # scaled one; any aggregate over a measure must still be scaled.
+            for m in re.finditer(rf"\b(?:sum|avg|min|max|sumIf|avgIf)\(\s*{col}\b", code):
+                if not code.startswith(expr, m.end() - len(col)):
+                    errs.append(f"{where}: aggregate over '{col}' without the exact scaling '{expr}'")
+            continue
         n_tokens = len(re.findall(rf"(?<![\w.$]){col}(?!\w)", code))
         n_scaled = code.count(expr)
         if n_tokens != n_scaled:
@@ -132,9 +143,12 @@ def check_dashboard(path, errs, seen_uids):
     if (d.get("time") or {}).get("from") != want_from:
         errs.append(f"{rel}: default time range must start {want_from}")
 
-    for p, v in walk_datasources(d):
-        if isinstance(v, dict) and v.get("type") == "datasource":
-            continue  # Grafana's built-in "-- Dashboard --"/annotation datasource
+    for a in (d.get("annotations") or {}).get("list") or []:
+        if a.get("builtIn") == 1 and a.get("datasource") not in (BUILTIN_ANNOTATION_DS, DS):
+            errs.append(f"{rel}: built-in annotation datasource must be {json.dumps(BUILTIN_ANNOTATION_DS)}")
+    custom_annotations = [a for a in (d.get("annotations") or {}).get("list") or [] if a.get("builtIn") != 1]
+    rest = {k: v for k, v in d.items() if k != "annotations"}
+    for p, v in [*walk_datasources(rest), *walk_datasources(custom_annotations, "$.annotations.list(custom)")]:
         if v != DS:
             errs.append(f"{rel}: {p} must be {json.dumps(DS)}, got {json.dumps(v)}")
 
@@ -154,16 +168,15 @@ def check_dashboard(path, errs, seen_uids):
         if norm(q or "") != norm(sql):
             errs.append(f"{rel}: variable {vname} SQL differs from the convention")
 
-    filter_vars = set()
-    for vname, v in variables.items():
-        if vname in hidden or v.get("type") != "query":
-            continue
-        filter_vars.add(vname)
+    filter_vars = {n for n, v in variables.items() if n not in hidden and v.get("type") == "query"}
+    for vname in sorted(filter_vars):
+        v = variables[vname]
         if not v.get("multi") or not v.get("includeAll") or v.get("allValue") != "__all__":
             errs.append(f"{rel}: filter variable {vname} must be multi, includeAll, allValue '__all__'")
         q = v.get("query")
         q = q.get("rawSql") if isinstance(q, dict) else q
-        check_sql(q or "", f"{rel}: variable {vname}", raw, set(), errs)
+        # A filter's options may cascade on other filters (same All pattern).
+        check_sql(q or "", f"{rel}: variable {vname}", raw, filter_vars - {vname}, errs)
     if not raw and "exporter" not in filter_vars:
         errs.append(f"{rel}: missing filter variable exporter")
 
