@@ -122,7 +122,7 @@ def ds_query(sql, frm, to, fmt=1):
     except (ValueError, KeyError):
         return f"HTTP {status}: {text[:300]}", []
     if res.get("error"):
-        return res["error"], []
+        return res["error"][:400], []
     if status != 200:
         return f"HTTP {status}: {text[:300]}", []
     return None, res.get("frames") or []
@@ -167,13 +167,16 @@ def default_value(v):
 def substitute(sql, values, filters):
     """Replace ${name}, ${name:fmt} and $name; leave plugin macros ($__...) for the backend."""
     def repl(m):
-        name = m.group(1) or m.group(3)
+        name, fmt = m.group(1) or m.group(3), m.group(2)
         if name.startswith("__"):
             return m.group(0)
         if name in filters:
             return "'__all__'"
         if name in values:
-            return values[name]
+            val = values[name]
+            if fmt in ("singlequote", "sqlstring"):  # Grafana quotes these, escaping '
+                return "'" + val.replace("'", "\\'" if fmt == "singlequote" else "''") + "'"
+            return val
         return m.group(0)
     return re.sub(r"\$\{(\w+)(?::(\w+))?\}|\$(\w+)", repl, sql)
 
@@ -283,6 +286,31 @@ def check_dashboard(d, now, errs):
         run_all(label, want, frm, to)
 
     if raw:
+        # A search by a src address seen in the last few minutes returns rows in a table panel.
+        if "src" not in others:
+            errs.append(f"{uid}: no `src` text box variable")
+            return
+        try:
+            addr = ch("SELECT replaceRegexpOne(toString(src_addr), '^::ffff:', '') FROM sanzu.flows "
+                      "WHERE time_received > now() - 600 AND flow_type NOT LIKE 'TEST-%' "
+                      "ORDER BY time_received DESC LIMIT 1")
+        except (RuntimeError, OSError) as e:
+            errs.append(f"{uid}: reading a src address: {e}")
+            return
+        vals = hidden_values("flows", now - 900, now)
+        if vals is None or not addr:
+            errs.append(f"{uid}: no src address to search for")
+            return
+        vals.update(others, src=addr)
+        tables = [t for p, t in targets if p.get("type") == "table"]
+        hits = 0
+        for t in tables:
+            err, frames = ds_query(substitute(t["rawSql"], vals, filters), now - 900, now + 60, t.get("format", 1))
+            if err:
+                errs.append(f"{uid}: search src={addr}: {err}")
+            hits += frame_rows(frames)
+        if not hits:
+            errs.append(f"{uid}: search src={addr} returned no rows (table panels: {len(tables)})")
         return
     # Main time-series panel returns rows from flows (15 m) and from each pinned rollup (2 h:
     # an hourly bucket starts up to an hour before now).
