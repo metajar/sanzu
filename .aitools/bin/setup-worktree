@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Make a fresh worktree usable: give it its own compose project name and host ports.
+
+Writes ./.env (untracked) in the current directory. Idempotent: a worktree keeps its slot.
+Slots are recorded in <git common dir>/sanzu-slots so every worktree of the repo shares them.
+"""
+import argparse, os, subprocess, sys
+
+PORTS = {  # variable -> default host port (slot 0 = the user's own checkout)
+    "GRAFANA_PORT": 3000, "PROMETHEUS_PORT": 9090, "CLICKHOUSE_HTTP_PORT": 8123,
+    "CLICKHOUSE_NATIVE_PORT": 9000, "KAFKA_PORT": 9092, "CONNECT_HTTP_PORT": 4195,
+    "GOFLOW2_METRICS_PORT": 8080, "NETFLOW_PORT": 2055, "SFLOW_PORT": 6343,
+}
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--show", action="store_true", help="print the .env contents")
+    args = ap.parse_args()
+    try:
+        common = subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip()
+        top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
+    except subprocess.CalledProcessError:
+        sys.exit("setup-worktree: not inside a git worktree")
+    reg = os.path.join(common, "sanzu-slots")
+    slots = {}
+    if os.path.exists(reg):
+        for line in open(reg):
+            n, _, path = line.strip().partition(" ")
+            if path and os.path.isdir(path):
+                slots[path] = int(n)
+    if top not in slots:
+        used = set(slots.values())
+        slots[top] = next(n for n in range(1, 60) if n not in used)
+    with open(reg, "w") as f:
+        f.writelines(f"{n} {p}\n" for p, n in sorted(slots.items(), key=lambda x: x[1]))
+    slot = slots[top]
+    lines = [f"COMPOSE_PROJECT_NAME=sanzu-s{slot}"] + [f"{k}={v + 100 * slot}" for k, v in PORTS.items()]
+    with open(os.path.join(top, ".env"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
+        sys.exit("setup-worktree: docker daemon not reachable")
+    print("\n".join(lines) if args.show else f"ok slot={slot} project=sanzu-s{slot} env={top}/.env")
+
+if __name__ == "__main__":
+    main()
