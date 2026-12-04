@@ -1,0 +1,15 @@
+# Dashboard provider: every *.json in grafana/dashboards (mounted at
+# /var/lib/grafana/dashboards by deploy/docker/grafana.yaml) lands in folder "Sanzu".
+# Conventions for those dashboards: grafana/dashboards/README.md.
+apiVersion: 1
+providers:
+  - name: sanzu
+    orgId: 1
+    folder: Sanzu
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

@@ -1,0 +1,821 @@
+{
+  "id": null,
+  "uid": "sanzu-overview",
+  "title": "Traffic overview",
+  "description": "Total traffic, rates by IP version, flow type, protocol and exporter. Reads sanzu.flows or a rollup picked from the time range.",
+  "tags": [
+    "sanzu",
+    "netflow"
+  ],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "annotations": {
+    "list": []
+  },
+  "links": [],
+  "templating": {
+    "list": [
+      {
+        "name": "table",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT multiIf(\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 3600    AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 15*86400, 'flows',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 86400   AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 7*86400,  'flows_1m',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 31*86400 AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_5m',\n  'flows_1h')",
+        "definition": "SELECT multiIf(\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 3600    AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 15*86400, 'flows',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 86400   AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 7*86400,  'flows_1m',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 31*86400 AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_5m',\n  'flows_1h')",
+        "hide": 2,
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0
+      },
+      {
+        "name": "res",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+        "definition": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+        "hide": 2,
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0
+      },
+      {
+        "name": "flow_count_expr",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
+        "definition": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
+        "hide": 2,
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0
+      },
+      {
+        "name": "exporter",
+        "label": "Exporter",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT DISTINCT toString(exporter_address) AS value, if(exporter_name = '', toString(exporter_address), exporter_name) AS text FROM sanzu.${table} WHERE $__timeFilter(time_received) ORDER BY text",
+        "definition": "SELECT DISTINCT toString(exporter_address) AS value, if(exporter_name = '', toString(exporter_address), exporter_name) AS text FROM sanzu.${table} WHERE $__timeFilter(time_received) ORDER BY text",
+        "hide": 0,
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": "__all__",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Total traffic",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "decbytes"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) AS bytes_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+        }
+      ],
+      "description": "Bytes in the time range, scaled by sampling rate."
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Average bit rate",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / (toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime)) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+        }
+      ],
+      "description": "Scaled bits divided by the length of the time range."
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Total packets",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT sum(packets * if(sampling_rate = 0, 1, sampling_rate)) AS packets_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+        }
+      ],
+      "description": "Packets in the time range, scaled by sampling rate."
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Flow records",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT ${flow_count_expr:raw} AS flows_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+        }
+      ],
+      "description": "Flow records received (not scaled)."
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Exporters",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT uniqExact(exporter_address) AS exporters\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+        }
+      ],
+      "description": "Distinct exporters seen in the time range."
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Traffic with unknown sampling rate",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.01
+              },
+              {
+                "color": "orange",
+                "value": 0.5
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT sumIf(bytes * if(sampling_rate = 0, 1, sampling_rate), sampling_rate = 0) / greatest(sum(bytes * if(sampling_rate = 0, 1, sampling_rate)), 1) AS unknown_share\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+        }
+      ],
+      "description": "Share of bytes whose exporter reported sampling rate 0 (unknown). These are counted as unsampled (rate 1), so if those exporters really sample, traffic is under-counted."
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Traffic (bits/s) by IP version",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.ip_version}",
+          "unit": "bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 0,
+          "queryType": "timeseries",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(ip_version = 4, 'IPv4', ip_version = 6, 'IPv6', 'unknown') AS ip_version,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY time, ip_version\nORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Packets/s by IP version",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.ip_version}",
+          "unit": "pps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 0,
+          "queryType": "timeseries",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(ip_version = 4, 'IPv4', ip_version = 6, 'IPv6', 'unknown') AS ip_version,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS pps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY time, ip_version\nORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Flows/s by flow type",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.flow_type}",
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 0,
+          "queryType": "timeseries",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  if(flow_type = '', '(unknown)', flow_type) AS flow_type,\n  ${flow_count_expr:raw} / greatest($__interval_s, ${res}) AS flows_per_s\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY time, flow_type\nORDER BY time"
+        }
+      ],
+      "description": "Flow records per second (not scaled by sampling rate)."
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Traffic (bits/s) by protocol",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.protocol}",
+          "unit": "bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            },
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 0,
+          "queryType": "timeseries",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(proto = 6, 'TCP', proto = 17, 'UDP', proto = 1, 'ICMP', proto = 58, 'ICMPv6', proto = 47, 'GRE', proto = 50, 'ESP', concat('proto ', toString(proto))) AS protocol,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY time, protocol\nORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "bargauge",
+      "title": "Average bit rate by protocol",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 8,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT multiIf(proto = 6, 'TCP', proto = 17, 'UDP', proto = 1, 'ICMP', proto = 58, 'ICMPv6', proto = 47, 'GRE', proto = 50, 'ESP', concat('proto ', toString(proto))) AS protocol,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / (toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime)) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY protocol\nORDER BY bps DESC\nLIMIT 10"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "bargauge",
+      "title": "Average bit rate by exporter",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 21,
+        "w": 8,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / (toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime)) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY exporter\nORDER BY bps DESC\nLIMIT 20"
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Traffic (bits/s) by exporter",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 21,
+        "w": 8,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "displayName": "${__field.labels.exporter}",
+          "unit": "bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 0,
+          "queryType": "timeseries",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY time, exporter\nORDER BY time"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Offline check of grafana/dashboards/*.json against grafana/dashboards/README.md.
+
+Skips pipeline-health.json (monitoring dashboard, other conventions).
+Quiet on success; prints one line per problem and exits 1 otherwise.
+Usage: python3 tests/dashboards_static.py [dashboard.json ...]
+"""
+import glob
+import json
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DASH_DIR = os.path.join(ROOT, "grafana", "dashboards")
+SKIP = {"pipeline-health.json"}
+
+DS = {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"}
+UIDS = {
+    "traffic-overview.json": "sanzu-overview",
+    "top-talkers.json": "sanzu-top-talkers",
+    "exporters-interfaces.json": "sanzu-exporters",
+    "raw-flows.json": "sanzu-raw-flows",
+}
+RAW_UID = "sanzu-raw-flows"
+
+TABLE_SQL = """SELECT multiIf(
+  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 3600    AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 15*86400, 'flows',
+  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 86400   AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 7*86400,  'flows_1m',
+  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 31*86400 AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_5m',
+  'flows_1h')"""
+RAW_TABLE_SQL = "SELECT 'flows'"
+HIDDEN_VARS = {
+    "res": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+    "flow_count_expr": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
+}
+SCALE = {
+    "bytes": "bytes * if(sampling_rate = 0, 1, sampling_rate)",
+    "packets": "packets * if(sampling_rate = 0, 1, sampling_rate)",
+}
+BUCKET = "toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND)"
+# Columns that exist only in sanzu.flows (not in the rollups): banned in dashboards 1-3.
+RAW_ONLY = ["src_addr", "dst_addr", "src_port", "dst_port",
+            "time_flow_start", "time_flow_end", "enrich_missing"]
+
+
+def norm(sql):
+    return " ".join(sql.split())
+
+
+def strip_literals(sql):
+    """Drop '...' string literals so words inside them (labels, regexes) are not checked."""
+    return re.sub(r"'(?:[^'\\]|\\.)*'", "''", sql)
+
+
+def walk_panels(panels):
+    for p in panels or []:
+        yield p
+        yield from walk_panels(p.get("panels"))
+
+
+def walk_datasources(node, path="$"):
+    """Yield (path, value) for every 'datasource' key anywhere in the JSON."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == "datasource":
+                yield f"{path}.{k}", v
+            yield from walk_datasources(v, f"{path}.{k}")
+    elif isinstance(node, list):
+        for i, v in enumerate(node):
+            yield from walk_datasources(v, f"{path}[{i}]")
+
+
+def check_sql(sql, where, raw, filter_vars, errs):
+    """Panel SQL rules; also applied to filter-variable option queries."""
+    table_ref = "sanzu.flows" if raw else "sanzu.${table}"
+    refs = re.findall(r"\bsanzu\.(\$\{\w+\}|\$\w+|\w+)", sql)
+    if not refs:
+        errs.append(f"{where}: does not read {table_ref}")
+    for r in refs:
+        if f"sanzu.{r}" != table_ref:
+            errs.append(f"{where}: reads sanzu.{r}, only {table_ref} allowed")
+    if "$__timeFilter(time_received)" not in sql:
+        errs.append(f"{where}: missing $__timeFilter(time_received)")
+    if re.search(r"\$table\b", sql):
+        errs.append(f"{where}: use ${{table}}, not $table")
+    code = strip_literals(sql)
+    for col, expr in SCALE.items():
+        n_tokens = len(re.findall(rf"(?<![\w.$]){col}(?!\w)", code))
+        n_scaled = code.count(expr)
+        if n_tokens != n_scaled:
+            errs.append(f"{where}: '{col}' used without the exact scaling '{expr}'")
+    for m in re.finditer(r"toStartOfInterval\(", sql):
+        if not sql.startswith(BUCKET, m.start()):
+            errs.append(f"{where}: time bucket must be {BUCKET}")
+    if not raw:
+        for col in RAW_ONLY:
+            if re.search(rf"\b{col}\b", code):
+                errs.append(f"{where}: column {col} is not in the rollups")
+    for v in re.findall(r"\$\{(\w+):singlequote\}", sql):
+        if v not in filter_vars:
+            errs.append(f"{where}: ${{{v}:singlequote}} is not a filter variable")
+        elif f"'__all__' IN (${{{v}:singlequote}})" not in sql:
+            errs.append(f"{where}: filter {v} must be ('__all__' IN (${{{v}:singlequote}}) OR <expr> IN (...))")
+
+
+def check_dashboard(path, errs, seen_uids):
+    name = os.path.basename(path)
+    rel = os.path.relpath(path, ROOT)
+    try:
+        with open(path) as f:
+            d = json.load(f)
+    except (OSError, ValueError) as e:
+        errs.append(f"{rel}: not valid JSON: {e}")
+        return
+    if "__inputs" in d:
+        errs.append(f"{rel}: must not use __inputs")
+    if d.get("id", "missing") is not None:
+        errs.append(f"{rel}: \"id\" must be null")
+    uid = d.get("uid")
+    if name in UIDS and uid != UIDS[name]:
+        errs.append(f"{rel}: uid {uid!r}, expected {UIDS[name]!r}")
+    if not isinstance(uid, str) or not uid.startswith("sanzu-"):
+        errs.append(f"{rel}: uid must start with 'sanzu-'")
+    if uid in seen_uids:
+        errs.append(f"{rel}: uid {uid!r} also used by {seen_uids[uid]}")
+    seen_uids[uid] = rel
+    if "sanzu" not in (d.get("tags") or []):
+        errs.append(f"{rel}: tags must include 'sanzu'")
+    raw = uid == RAW_UID
+    want_from = "now-15m" if raw else "now-1h"
+    if (d.get("time") or {}).get("from") != want_from:
+        errs.append(f"{rel}: default time range must start {want_from}")
+
+    for p, v in walk_datasources(d):
+        if isinstance(v, dict) and v.get("type") == "datasource":
+            continue  # Grafana's built-in "-- Dashboard --"/annotation datasource
+        if v != DS:
+            errs.append(f"{rel}: {p} must be {json.dumps(DS)}, got {json.dumps(v)}")
+
+    variables = {}
+    for v in (d.get("templating") or {}).get("list") or []:
+        variables[v.get("name")] = v
+    hidden = dict(HIDDEN_VARS, table=RAW_TABLE_SQL if raw else TABLE_SQL)
+    for vname, sql in hidden.items():
+        v = variables.get(vname)
+        if v is None:
+            errs.append(f"{rel}: missing variable {vname}")
+            continue
+        if v.get("type") != "query" or v.get("hide") != 2 or v.get("refresh") != 2:
+            errs.append(f"{rel}: variable {vname} must be type query, hide 2, refresh 2")
+        q = v.get("query")
+        q = q.get("rawSql") if isinstance(q, dict) else q
+        if norm(q or "") != norm(sql):
+            errs.append(f"{rel}: variable {vname} SQL differs from the convention")
+
+    filter_vars = set()
+    for vname, v in variables.items():
+        if vname in hidden or v.get("type") != "query":
+            continue
+        filter_vars.add(vname)
+        if not v.get("multi") or not v.get("includeAll") or v.get("allValue") != "__all__":
+            errs.append(f"{rel}: filter variable {vname} must be multi, includeAll, allValue '__all__'")
+        q = v.get("query")
+        q = q.get("rawSql") if isinstance(q, dict) else q
+        check_sql(q or "", f"{rel}: variable {vname}", raw, set(), errs)
+    if not raw and "exporter" not in filter_vars:
+        errs.append(f"{rel}: missing filter variable exporter")
+
+    n_targets = 0
+    for p in walk_panels(d.get("panels")):
+        for t in p.get("targets") or []:
+            n_targets += 1
+            where = f"{rel}: panel {p.get('title')!r} target {t.get('refId')}"
+            if t.get("editorType") != "sql" or not t.get("rawSql"):
+                errs.append(f"{where}: must be editorType sql with rawSql")
+                continue
+            check_sql(t["rawSql"], where, raw, filter_vars, errs)
+    if n_targets == 0:
+        errs.append(f"{rel}: no panel queries")
+
+
+def main(argv):
+    paths = argv[1:] or sorted(glob.glob(os.path.join(DASH_DIR, "*.json")))
+    paths = [p for p in paths if os.path.basename(p) not in SKIP]
+    if not paths:
+        print("dashboards_static: no dashboards found in grafana/dashboards")
+        return 1
+    errs, seen = [], {}
+    for p in paths:
+        check_dashboard(p, errs, seen)
+    for e in errs:
+        print(e)
+    return 1 if errs else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
