@@ -1,0 +1,8 @@
+<!-- Macros for replica clickhouse-02; mounted as config.d/macros.xml. -->
+<clickhouse>
+    <macros>
+        <cluster>sanzu</cluster>
+        <shard>01</shard>
+        <replica>clickhouse-02</replica>
+    </macros>
+</clickhouse>
