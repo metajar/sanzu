@@ -1,0 +1,78 @@
+# Kafka (KRaft, single broker) + one-shot topic init.
+# Run alone:  docker compose --env-file .env -f deploy/docker/kafka.yaml up -d --wait
+# In-network clients use kafka:9092 (PLAINTEXT). Host clients use
+# localhost:${KAFKA_PORT} (EXTERNAL listener, advertised as localhost).
+
+services:
+  kafka:
+    image: apache/kafka:4.4.0
+    restart: unless-stopped
+    environment:
+      CLUSTER_ID: "c2FuenUta2Fma2EtMDAwMQ"
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:${KAFKA_PORT:-9092}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_NUM_PARTITIONS: "1"
+      KAFKA_HEAP_OPTS: "-Xms768m -Xmx768m"
+    ports:
+      - "${KAFKA_PORT:-9092}:9094"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      # Tools reuse KAFKA_HEAP_OPTS; give the probe JVM a small heap so it
+      # does not compete with the broker for the memory limit.
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 20s
+      retries: 12
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+
+  kafka-init:
+    image: apache/kafka:4.4.0
+    restart: "no"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_HEAP_OPTS: "-Xmx128m"
+      BOOTSTRAP: kafka:9092
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        T=/opt/kafka/bin
+        # flows-raw: 24 partitions, RF 1, 48 h retention. Idempotent.
+        $$T/kafka-topics.sh --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists \
+          --topic flows-raw --partitions 24 --replication-factor 1 \
+          --config retention.ms=172800000
+        $$T/kafka-configs.sh --bootstrap-server "$$BOOTSTRAP" --alter \
+          --entity-type topics --entity-name flows-raw --add-config retention.ms=172800000
+        # flows-dlq: RF 1 (partitions default 1; extend later if needed).
+        $$T/kafka-topics.sh --bootstrap-server "$$BOOTSTRAP" --create --if-not-exists \
+          --topic flows-dlq --partitions 1 --replication-factor 1
+        n=$$($$T/kafka-topics.sh --bootstrap-server "$$BOOTSTRAP" --describe --topic flows-raw \
+          | grep -c 'Partition: ')
+        if [ "$$n" -ne 24 ]; then
+          echo "kafka-init: flows-raw has $$n partitions, want 24" >&2
+          exit 1
+        fi
+        echo "kafka-init: topics ready"
+
+volumes:
+  kafka-data:
