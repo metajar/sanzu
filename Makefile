@@ -5,10 +5,10 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test ps logs
+.PHONY: help up down smoke test ps logs enrich-data test-enrichment enrichment-e2e bench-enrichment
 
 help: ## Show this help
-	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-8s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-17s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 up: ## Start the full stack and wait until it is healthy
 	$(COMPOSE) up -d --wait
@@ -21,6 +21,19 @@ smoke: up ## Start the stack, then check flows reach ClickHouse (leaves it runni
 
 test: ## Unit-level checks that need no running stack
 	tests/smoke_connect.sh
+	tests/enrichment_check.sh
+
+enrich-data: ## Compile connect/data sources into connect/data/gen (restart Connect after)
+	connect/data/build
+
+test-enrichment: ## Enrichment checks without a stack (data in sync, tools, N1 independence)
+	tests/enrichment_check.sh
+
+enrichment-e2e: up ## Start the stack, then check fixture flows are enriched end to end
+	tests/enrichment_e2e.sh
+
+bench-enrichment: ## Enrichment throughput in the pinned Connect image (ENRICH_BENCH_MIN)
+	tests/enrichment_bench.sh
 
 ps: ## List the stack's containers
 	$(COMPOSE) ps -a

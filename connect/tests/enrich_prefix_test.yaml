@@ -13,7 +13,7 @@
 # message is not errored and no sanzu_prefix_* metadata is left behind.
 tests:
   - name: v4 hits on both sides (fixture src 10.0.0.1, public own prefix as dst)
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/4'
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
     input_batch:
       - json_content: &row
           time_received: 1733312000
@@ -73,7 +73,7 @@ tests:
             dst_net_tenant: web
 
   - name: longest prefix wins (/16 < /24 < /25)
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/4'
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
     input_batch:
       - json_content: { <<: *row, src_addr: "::ffff:10.0.1.5", dst_addr: "::ffff:10.0.1.200" }
       - json_content: { <<: *row, src_addr: "::ffff:10.0.2.1", dst_addr: "::ffff:10.0.1.127" }
@@ -106,7 +106,7 @@ tests:
             dst_net_tenant: payments
 
   - name: v6 hits (fixture src 2001:db8:1::10; /64 inside /48 wins; ULA with empty tenant)
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/4'
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
     input_batch:
       - json_content:
           <<: *row
@@ -145,7 +145,7 @@ tests:
             src_net_tenant: ""
 
   - name: private address without own prefix is flagged once (v4 and v6, both sides)
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/4'
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
     input_batch:
       - json_content: { <<: *row, src_addr: "::ffff:10.99.0.1", dst_addr: "::ffff:203.0.113.9" }
       - json_content: { <<: *row, src_addr: "::ffff:172.16.5.5", dst_addr: "::ffff:100.64.0.1" }
@@ -187,7 +187,7 @@ tests:
             enrich_missing: [ prefix ]
 
   - name: public address without own prefix is external, not flagged (fixture dst 203.0.113.9, v6 dst 2a00:1450::)
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/4'
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
     input_batch:
       - json_content: { <<: *row, src_addr: "::ffff:198.51.100.1", dst_addr: "::ffff:203.0.113.9" }
       - json_content: { <<: *row, ip_version: 6, src_addr: "2001:0db8:0002:0000:0000:0000:0000:0001", dst_addr: "2a00:1450:4001:082a:0000:0000:0000:200e" }
@@ -198,7 +198,7 @@ tests:
           json_equals: { <<: *row, ip_version: 6, src_addr: "2001:0db8:0002:0000:0000:0000:0000:0001", dst_addr: "2a00:1450:4001:082a:0000:0000:0000:200e" }
 
   - name: missing address (::) is not looked up and not flagged
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/4'
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
     input_batch:
       - json_content: { <<: *row, src_addr: "::", dst_addr: "::" }
       - json_content: { <<: *row, src_addr: "::", dst_addr: "::ffff:10.0.0.1" }
@@ -216,7 +216,7 @@ tests:
             dst_net_tenant: core
 
   - name: existing enrich_missing entries are kept and prefix is appended once
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/4'
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
     input_batch:
       - json_content: { <<: *row, src_addr: "::ffff:10.99.0.1", dst_addr: "::ffff:172.31.0.1", enrich_missing: [ exporter, geoip ] }
       - json_content: { <<: *row, enrich_missing: [ exporter, interface ] }
@@ -241,7 +241,7 @@ tests:
             enrich_missing: [ exporter, interface ]
 
   - name: lookup error (unparseable address) is flagged, message not errored
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/4'
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
     input_batch:
       - json_content: { <<: *row, src_addr: "not-an-ip", enrich_missing: [ geoip ] }
     output_batches:

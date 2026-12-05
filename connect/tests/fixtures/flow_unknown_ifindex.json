@@ -1,0 +1,18 @@
+{
+  "type": "IPFIX",
+  "time_received_ns": "1733312180000000000",
+  "sampling_rate": "100",
+  "sampler_address": "wKgBAQ==",
+  "time_flow_start_ns": "1733312170000000000",
+  "time_flow_end_ns": "1733312179000000000",
+  "bytes": "700",
+  "packets": "2",
+  "src_addr": "CgAByA==",
+  "dst_addr": "xjNkBw==",
+  "etype": 2048,
+  "proto": 17,
+  "src_port": 5353,
+  "dst_port": 5353,
+  "in_if": 99,
+  "out_if": 3
+}
