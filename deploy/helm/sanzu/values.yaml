@@ -1,0 +1,237 @@
+# Sanzu Helm values. Each top-level block belongs to one component.
+# Prerequisites (installed once per cluster, not by this chart): Strimzi operator 1.3.1,
+# Altinity clickhouse-operator 0.27.4; prometheus-operator CRDs only if monitoring.* is on.
+
+# -- Override the release-derived name prefix.
+fullnameOverride: ""
+nameOverride: ""
+
+# Pinned images (see docs/versions.md). One place for every image the chart runs.
+images:
+  clickhouse: clickhouse/clickhouse-server:26.8.55.16
+  keeper: clickhouse/clickhouse-keeper:26.8.55.16
+  goflow2: netsampler/goflow2:v2.2.7
+  connect: redpandadata/connect:4.121.0
+  grafana: grafana/grafana:13.3.2
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Extra labels on every object.
+commonLabels: {}
+
+# ---------------------------------------------------------------- Kafka (Strimzi, K1, K2, X1)
+kafka:
+  # -- Strimzi Kafka cluster name; default "<release>-kafka".
+  name: ""
+  version: 4.3.2
+  # One dual-role (controller+broker) node pool.
+  replicas: 3
+  storage:
+    size: 100Gi
+    storageClass: ""
+    deleteClaim: false
+  resources:
+    requests: {cpu: "1", memory: 4Gi}
+    limits: {memory: 4Gi}
+  jvmOptions:
+    "-Xms": 2g
+    "-Xmx": 2g
+  # Broker config merged over the chart defaults (default.replication.factor 3, min.insync.replicas 2, ...).
+  config: {}
+  topics:
+    flowsRaw:
+      name: flows-raw
+      partitions: 24
+      replicas: 3
+      retentionHours: 48
+      minInsyncReplicas: 2
+    flowsDlq:
+      name: flows-dlq
+      partitions: 1
+      replicas: 3
+      retentionHours: 168
+      minInsyncReplicas: 2
+  # Consumer group Connect uses (fixed by connect/pipeline.yaml); granted Read in the Connect KafkaUser ACL.
+  connectGroup: sanzu-connect
+  # Pod spread across nodes for the node pool (soft: ScheduleAnyway).
+  topologySpread:
+    topologyKey: kubernetes.io/hostname
+    maxSkew: 1
+  # Consumer lag metrics (M2) via Strimzi's Kafka Exporter.
+  kafkaExporter:
+    enabled: true
+    groupRegex: "sanzu-connect"
+    topicRegex: "flows-.*"
+  # JMX Prometheus exporter on brokers.
+  metrics:
+    enabled: true
+
+# ---------------------------------------------------------------- ClickHouse (Altinity, S1-S4, X1)
+clickhouse:
+  # -- ClickHouseInstallation name; default "<release>".
+  name: ""
+  cluster: sanzu
+  shardsCount: 1
+  replicasCount: 2
+  storage:
+    size: 500Gi
+    storageClass: ""
+  resources:
+    requests: {cpu: "2", memory: 8Gi}
+    limits: {memory: 8Gi}
+  keeper:
+    replicas: 3
+    storage:
+      size: 10Gi
+      storageClass: ""
+    resources:
+      requests: {cpu: 250m, memory: 512Mi}
+      limits: {memory: 1Gi}
+    # Keeper Prometheus endpoint (/metrics).
+    metricsPort: 7000
+  # Users. Passwords come from existingSecret (keys admin-password, ingest-password,
+  # grafana-password) or are generated once and kept across upgrades.
+  auth:
+    existingSecret: ""
+  tls:
+    # Secret with tls.crt, tls.key, ca.crt. Takes precedence when set.
+    existingSecret: ""
+    certManager:
+      # Set to render a cert-manager Certificate, e.g. {kind: ClusterIssuer, name: internal-ca}.
+      issuerRef: {}
+    # Neither set: Helm generates a self-signed CA + server cert once (kept via lookup).
+    selfSignedValidityDays: 3650
+    # Also encrypt replica-to-replica part fetches (interserver_https_port 9010). Distributed
+    # queries between replicas always use TLS on 9440 (cluster secure: yes).
+    interserver: false
+    # Extra SANs for the generated or cert-manager certificate. An existingSecret certificate
+    # must cover clickhouse-<chi>.<ns>.svc and each chi-<chi>-<cluster>-<shard>-<replica> name.
+    extraDnsNames: []
+  networkPolicy:
+    # Restrict plaintext 8123/9000/9009 to ClickHouse pods and the operator namespace.
+    enabled: true
+    operatorNamespace: kube-system
+    # Who may scrape 9363 (ClickHouse) and the Keeper metrics port. Default: any pod in the cluster.
+    metricsFrom:
+      - namespaceSelector: {}
+  # Pod placement for ClickHouse and Keeper pods (preferred anti-affinity across nodes is built in).
+  nodeSelector: {}
+  tolerations: []
+  # Extra ClickHouse server settings merged into the CHI (configuration.settings).
+  settings: {}
+
+# ---------------------------------------------------------------- Migrations (S9)
+migrations:
+  # Helm hook Job (post-install, post-upgrade) running clickhouse/migrate.sh.
+  enabled: true
+  waitTimeoutSeconds: 900
+  backoffLimit: 3
+  # Give up on the hook Job after this many seconds (helm install --timeout must be larger).
+  activeDeadlineSeconds: 1200
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
+
+# ---------------------------------------------------------------- Backups (S10)
+backup:
+  # Daily BACKUP of flows_5m and flows_1h to S3-compatible object storage.
+  enabled: false
+  schedule: "30 2 * * *"
+  # e.g. https://s3.eu-west-1.amazonaws.com/my-bucket/sanzu/  (trailing slash)
+  s3Endpoint: ""
+  # Secret with keys access-key-id, secret-access-key. Empty: use environment / IAM credentials.
+  credentialsSecret: ""
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  timeZone: Etc/UTC
+  backoffLimit: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
+
+# ---------------------------------------------------------------- Collector (C4-C7)
+goflow2:
+  replicas: 3
+  service:
+    type: LoadBalancer
+    # MetalLB / Cilium BGP annotations, e.g. metallb.universe.tf/loadBalancerIPs: 192.0.2.10
+    annotations: {}
+    loadBalancerIP: ""
+    loadBalancerClass: ""
+    netflowPort: 2055
+    sflowPort: 6343
+  flushFreq: 1s
+  resources:
+    requests: {cpu: 500m, memory: 256Mi}
+    limits: {memory: 512Mi}
+  extraArgs: []
+
+# ---------------------------------------------------------------- ETL (E1-E7)
+connect:
+  replicas: 3
+  resources:
+    requests: {cpu: "1", memory: 512Mi}
+    limits: {memory: 1Gi}
+  # Extra env, e.g. GEOIP_COUNTRY_DB, GEOIP_ASN_DB, GEOIP_DB_EPOCH for real GeoIP DBs.
+  env: []
+  # Any volume to mount at /connect/data instead of the chart's ConfigMap (large data).
+  dataVolume: {}
+
+# ---------------------------------------------------------------- Grafana (G1, G2, X1)
+grafana:
+  # Bundled Grafana. Dashboard ConfigMaps (label grafana_dashboard: "1") render either way.
+  enabled: true
+  plugins: grafana-clickhouse-datasource@4.25.0
+  # Prometheus for the Pipeline health dashboard (datasource uid prometheus), e.g. kube-prometheus-stack's.
+  prometheusUrl: http://prometheus-operated.monitoring.svc:9090
+  service:
+    type: ClusterIP
+    port: 3000
+    annotations: {}
+  # SSO: put GF_AUTH_* settings here (generic OAuth or auth proxy), secrets via envFromSecrets.
+  # Merged over the chart's env (analytics off, SANZU_CLICKHOUSE_* for the datasource).
+  # Generic OAuth example (client secret from a Secret named in envFromSecrets):
+  #   env:
+  #     GF_SERVER_ROOT_URL: https://grafana.example.com/
+  #     GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+  #     GF_AUTH_GENERIC_OAUTH_NAME: SSO
+  #     GF_AUTH_GENERIC_OAUTH_CLIENT_ID: grafana
+  #     GF_AUTH_GENERIC_OAUTH_SCOPES: openid profile email groups
+  #     GF_AUTH_GENERIC_OAUTH_AUTH_URL: https://idp.example.com/oauth2/authorize
+  #     GF_AUTH_GENERIC_OAUTH_TOKEN_URL: https://idp.example.com/oauth2/token
+  #     GF_AUTH_GENERIC_OAUTH_API_URL: https://idp.example.com/oauth2/userinfo
+  #     GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: contains(groups[*], 'netops-admins') && 'Admin' || 'Viewer'
+  #     GF_AUTH_GENERIC_OAUTH_AUTO_LOGIN: "true"
+  #     GF_AUTH_DISABLE_LOGIN_FORM: "true"
+  #   envFromSecrets: [grafana-oauth]   # Secret with key GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET
+  env: {}
+  # Secret names whose keys all become env vars (envFrom).
+  envFromSecrets: []
+  # Secret with keys admin-user, admin-password; empty: generated once.
+  adminSecret: ""
+  persistence:
+    enabled: false
+    size: 1Gi
+    storageClass: ""
+  # The ClickHouse plugin needs headroom on its first query (a 384Mi limit restarted it in kind).
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1Gi}
+  dashboardLabel: grafana_dashboard
+  # Folder for the dashboard ConfigMaps, as an annotation the Grafana sidecar can read
+  # (set its folderAnnotation to the same key). The bundled Grafana uses the provider in
+  # grafana/provisioning/dashboards/sanzu.yaml (folder "Sanzu") instead.
+  dashboardFolderAnnotation: grafana_folder
+  dashboardFolder: Sanzu
+
+# ---------------------------------------------------------------- Monitoring hooks (M1, M2)
+monitoring:
+  # Extra labels so the cluster's Prometheus selects these objects (e.g. release: kube-prometheus-stack).
+  labels: {}
+  serviceMonitors:
+    enabled: false
+    interval: 30s
+  prometheusRules:
+    # One PrometheusRule per prometheus/rules/*.yml in the repo, plus extraGroups.
+    enabled: false
+    extraGroups: []

@@ -1,0 +1,129 @@
+{{- if .Values.monitoring.serviceMonitors.enabled }}
+{{- $interval := .Values.monitoring.serviceMonitors.interval }}
+{{- $kafka := include "sanzu.kafkaName" . }}
+{{- /*
+ClickHouse server pods (label clickhouse.altinity.com/chi), Prometheus endpoint on the
+container port named "metrics" (9363), declared in the CHI pod template.
+*/}}
+# Username for the clickhouse-tables scrape (basicAuth needs a Secret key); the password is the
+# grafana key of the ClickHouse users Secret.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "sanzu.fullname" . }}-clickhouse-metrics-user
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "clickhouse") | nindent 4 }}
+type: Opaque
+stringData:
+  username: grafana
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "sanzu.fullname" . }}-clickhouse
+  labels:
+    {{- include "sanzu.monitoring.labels" (dict "ctx" $ "component" "clickhouse") | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  selector:
+    matchLabels:
+      clickhouse.altinity.com/chi: {{ include "sanzu.chiName" . }}
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ $interval }}
+      {{- include "sanzu.monitoring.jobRelabel" "clickhouse" | nindent 6 }}
+    {{- /* Per-table row counts (sanzu_clickhouse_table_rows), the Docker job "clickhouse-tables":
+           the same SQL, read from prometheus/prometheus.yaml, sent over HTTPS 8443 as the
+           read-only grafana user. */}}
+    {{- with include "sanzu.monitoring.dockerJob" (dict "ctx" $ "job" "clickhouse-tables") }}
+    {{- $job := fromJson . }}
+    - port: https
+      scheme: https
+      path: {{ $job.metrics_path | default "/" }}
+      interval: {{ $interval }}
+      params:
+        {{- toYaml $job.params | nindent 8 }}
+      tlsConfig:
+        serverName: {{ include "sanzu.clickhouseHost" $ }}
+        ca:
+          secret: {name: {{ include "sanzu.chTlsSecretName" $ }}, key: ca.crt}
+      basicAuth:
+        username:
+          name: {{ include "sanzu.fullname" $ }}-clickhouse-metrics-user
+          key: username
+        password:
+          name: {{ include "sanzu.chSecretName" $ }}
+          key: grafana-password
+      {{- include "sanzu.monitoring.jobRelabel" "clickhouse-tables" | nindent 6 }}
+    {{- end }}
+---
+{{- /*
+ClickHouse Keeper pods (label clickhouse-keeper.altinity.com/chk). The CHK config enables
+<prometheus> on clickhouse.keeper.metricsPort, declared as container port "metrics".
+*/}}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "sanzu.fullname" . }}-keeper
+  labels:
+    {{- include "sanzu.monitoring.labels" (dict "ctx" $ "component" "keeper") | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  selector:
+    matchLabels:
+      clickhouse-keeper.altinity.com/chk: {{ include "sanzu.chkName" . }}
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ $interval }}
+      {{- include "sanzu.monitoring.jobRelabel" "keeper" | nindent 6 }}
+{{- if .Values.kafka.metrics.enabled }}
+---
+# Strimzi broker pods (JMX Prometheus exporter, port tcp-prometheus 9404). component-type
+# "kafka" keeps out the Kafka Exporter and entity operator pods of the same cluster.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "sanzu.fullname" . }}-kafka
+  labels:
+    {{- include "sanzu.monitoring.labels" (dict "ctx" $ "component" "kafka") | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  selector:
+    matchLabels:
+      strimzi.io/cluster: {{ $kafka }}
+      strimzi.io/kind: Kafka
+      strimzi.io/component-type: kafka
+  podMetricsEndpoints:
+    - port: tcp-prometheus
+      path: /metrics
+      interval: {{ $interval }}
+      {{- include "sanzu.monitoring.jobRelabel" "kafka-broker" | nindent 6 }}
+{{- end }}
+{{- if .Values.kafka.kafkaExporter.enabled }}
+---
+# Strimzi Kafka Exporter (consumer lag, PRD M2).
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "sanzu.fullname" . }}-kafka-exporter
+  labels:
+    {{- include "sanzu.monitoring.labels" (dict "ctx" $ "component" "kafka-exporter") | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  selector:
+    matchLabels:
+      strimzi.io/cluster: {{ $kafka }}
+      strimzi.io/name: {{ $kafka }}-kafka-exporter
+  podMetricsEndpoints:
+    - port: tcp-prometheus
+      path: /metrics
+      interval: {{ $interval }}
+      {{- include "sanzu.monitoring.jobRelabel" "kafka" | nindent 6 }}
+{{- end }}
+{{- end }}

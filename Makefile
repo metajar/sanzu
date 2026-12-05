@@ -5,7 +5,7 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-monitoring test-monitoring-rules ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment
+.PHONY: help up down smoke test test-rollups test-dashboards test-monitoring test-monitoring-rules test-helm helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -51,6 +51,12 @@ test-monitoring: ## Check Prometheus targets, tier series and dashboard panels (
 
 test-monitoring-rules: ## promtool config check + rule unit tests, dashboard static check (no stack needed)
 	tests/monitoring_rules.sh
+
+test-helm: ## Helm chart checks, no cluster: lint, render, kubeconform (+ operator CRDs), assertions
+	tests/helm/run.sh
+
+helm-kind: ## Install the chart on a throwaway kind cluster, kill one pod per tier, check no acked data lost (slow; not in the suite)
+	tests/helm_kind.sh
 
 ps: ## List the stack's containers
 	$(COMPOSE) ps -a

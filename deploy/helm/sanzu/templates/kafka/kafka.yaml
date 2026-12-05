@@ -1,0 +1,43 @@
+{{- $name := include "sanzu.kafkaName" . -}}
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "kafka") | nindent 4 }}
+  annotations:
+    # Strimzi 1.x is KRaft + node pools only and no longer needs these; they are
+    # harmless there and make the intent explicit.
+    strimzi.io/node-pools: enabled
+    strimzi.io/kraft: enabled
+spec:
+  kafka:
+    version: {{ .Values.kafka.version | quote }}
+    listeners:
+      # The only listener: in-cluster TLS + SCRAM-SHA-512. No plaintext listener.
+      - name: tls
+        port: 9093
+        type: internal
+        tls: true
+        authentication:
+          type: scram-sha-512
+    authorization:
+      type: simple
+    config:
+      {{- include "sanzu.kafka.config" . | nindent 6 }}
+    {{- if .Values.kafka.metrics.enabled }}
+    metricsConfig:
+      type: jmxPrometheusExporter
+      valueFrom:
+        configMapKeyRef:
+          name: {{ include "sanzu.kafka.metricsConfigMap" . }}
+          key: {{ include "sanzu.kafka.metricsKey" . }}
+    {{- end }}
+  entityOperator:
+    topicOperator: {}
+    userOperator: {}
+  {{- if .Values.kafka.kafkaExporter.enabled }}
+  kafkaExporter:
+    groupRegex: {{ .Values.kafka.kafkaExporter.groupRegex | quote }}
+    topicRegex: {{ .Values.kafka.kafkaExporter.topicRegex | quote }}
+  {{- end }}
