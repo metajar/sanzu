@@ -1,0 +1,19 @@
+{
+  "type": "NETFLOW_V9",
+  "time_received_ns": "1733312120000000000",
+  "sampling_rate": "10",
+  "sampler_address": "wAACYw==",
+  "time_flow_start_ns": "1733312110000000000",
+  "time_flow_end_ns": "1733312119000000000",
+  "bytes": "9000",
+  "packets": "6",
+  "src_addr": "/ZkAAAAAAAAAAAAAAAAABQ==",
+  "dst_addr": "JgZHAAAAAAAAAAAAAAAREQ==",
+  "etype": 34525,
+  "proto": 6,
+  "src_port": 40000,
+  "dst_port": 443,
+  "in_if": 5,
+  "out_if": 6,
+  "tcp_flags": 2
+}

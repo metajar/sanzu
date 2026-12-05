@@ -9,7 +9,7 @@ Needs Docker with Compose v2 (`docker compose`), `make`, `curl`.
 ```sh
 make up      # start the stack and wait until every service is healthy
 make smoke   # make up, then check flows reach ClickHouse within 60 s (stack keeps running)
-make test    # unit-level checks that need no stack (Connect lint + config unit tests)
+make test    # unit-level checks that need no stack (Connect lint + config unit tests + enrichment checks)
 make ps      # list containers;  make logs [SERVICE=connect]
 make down    # stop and delete containers, networks and volumes
 ```
@@ -52,7 +52,7 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 | `connect` | Redpanda Connect 4.121.0 | `connect:4195` (`/ready`, `/metrics`) | Consumer group `sanzu-connect`. |
 | `grafana` | Grafana 13.3.2 + ClickHouse plugin 4.25.0 | `grafana:3000` | Datasource uid `clickhouse`, read-only user `grafana`. |
 
-The `flows` columns are listed in [docs/schema.md](docs/schema.md).
+The `flows` columns are listed in [docs/schema.md](docs/schema.md). Enrichment (processors, data, metrics, GeoIP options) is described in [docs/enrichment.md](docs/enrichment.md).
 
 ## Repo layout
 
@@ -62,6 +62,7 @@ The `flows` columns are listed in [docs/schema.md](docs/schema.md).
 | `clickhouse/config/` | Server config (cluster, Keeper, metrics), per-replica macros, users, Keeper config |
 | `clickhouse/migrate.sh`, `clickhouse/migrations/` | Migration runner and numbered SQL migrations |
 | `connect/` | `pipeline.yaml`, enrichment processor resources `processors/`, vendored proto, config unit tests |
+| `connect/data/` | Enrichment data sources (CSV), builders and compiled `gen/` data ([docs/enrichment.md](docs/enrichment.md)) |
 | `goflow2/`, `generator/` | Collector mapping and notes; generator notes |
 | `grafana/` | Provisioning (datasources) and `dashboards/` |
 | `tests/` | `smoke.sh` (full stack) and per-component smoke tests |
@@ -76,7 +77,7 @@ The `flows` columns are listed in [docs/schema.md](docs/schema.md).
 ## Known limits
 
 - The generator speaks NetFlow v5 only. It sends `sampling_rate` 0 and interface indexes 0, and the occasional record has 0 bytes or packets. The IPFIX generator was tried and dropped (see `generator/README.md`).
-- The enrichment processors are no-op stubs in milestone 1: exporter, interface, GeoIP and prefix columns stay empty.
+- The enrichment processors (exporter, interface, GeoIP, prefix) are real, but they ship with sample data. The default GeoIP DB is **synthetic test data**: switch to DB-IP Lite or MaxMind as described in [docs/enrichment.md](docs/enrichment.md).
 - Docker credentials are plaintext defaults, for local testing only (PRD X2): ClickHouse `default` has no password, `grafana`/`grafana` is read-only, and the Grafana login is admin/admin. Kafka and ClickHouse run without TLS.
 - Single Kafka broker and single Keeper node, with no replication of Kafka data.
 - Grafana installs the ClickHouse plugin on first start, so it needs internet access then.

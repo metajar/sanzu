@@ -1,7 +1,7 @@
 # Unit tests for enrich_geoip (connect/processors/geoip.yaml) against the
 # SYNTHETIC test DB connect/data/gen/geoip.mmdb (source: connect/data/geoip/test-networks.csv).
 #
-# Target: pipeline.yaml /pipeline/processors/0/try/3 (`resource: enrich_geoip`), so run with -r.
+# Target: harness/geoip.yaml (`resource: enrich_geoip` alone, independent of its position in pipeline.yaml), so run with -r.
 # Run (tests/smoke_connect.sh does this in containers):
 #   redpanda-connect test -r "/connect/processors/*.yaml" /connect/tests/enrich_geoip_test.yaml
 #
@@ -18,7 +18,7 @@
 # AS64520, 100/8 SE AS64612, 172/8 SE AS64684, 192/8 SG AS64704, 198/8 US AS64710).
 tests:
   - name: ipv4 hits; N7 keeps the flow's non-zero src_as and fills dst_as from the DB
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    target_processors: './harness/geoip.yaml#/pipeline/processors'
     input_batch:
       - json_content: &row
           time_received: 1733312000
@@ -73,7 +73,7 @@ tests:
             dst_as: 64497
 
   - name: ipv6 hits; N7 keeps both non-zero flow AS numbers
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    target_processors: './harness/geoip.yaml#/pipeline/processors'
     input_batch:
       - json_content: &v6row
           <<: *row
@@ -93,7 +93,7 @@ tests:
             dst_country: IE
 
   - name: N7 fills both AS numbers from the DB when the flow reports 0
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    target_processors: './harness/geoip.yaml#/pipeline/processors'
     input_batch:
       - json_content:
           <<: *v6row
@@ -123,7 +123,7 @@ tests:
             dst_as: 64520
 
   - name: special-purpose addresses are not looked up and not flagged
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    target_processors: './harness/geoip.yaml#/pipeline/processors'
     input_batch:
       - json_content: { <<: *row, src_addr: "::ffff:10.0.0.1", dst_addr: "::ffff:192.168.1.5", src_as: 0 }
       - json_content: { <<: *row, src_addr: "::ffff:100.64.0.1", dst_addr: "::ffff:172.16.0.1", src_as: 0 }
@@ -148,7 +148,7 @@ tests:
         - { bloblang: *clean, json_equals: { <<: *v6row, src_addr: "ff02:0000:0000:0000:0000:0000:0000:0001", dst_addr: "0000:0000:0000:0000:0000:ffff:0a00:0001", src_as: 0, dst_as: 0 } }
 
   - name: global addresses next to special-purpose ranges are looked up
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    target_processors: './harness/geoip.yaml#/pipeline/processors'
     input_batch:
       - json_content: { <<: *row, src_addr: "::ffff:100.63.255.255", dst_addr: "::ffff:172.32.0.1", src_as: 0 }
       - json_content: { <<: *row, src_addr: "::ffff:192.0.2.1", dst_addr: "::ffff:198.20.0.1", src_as: 0 }
@@ -159,7 +159,7 @@ tests:
         - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:172.15.0.1", dst_addr: "0000:0000:0000:0000:0000:ffff:c633:6407", src_country: SE, dst_country: US, src_as: 64684, dst_as: 64496 } }
 
   - name: public misses are flagged once, partial hits still fill what they found
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    target_processors: './harness/geoip.yaml#/pipeline/processors'
     input_batch:
       # dst has no country and no ASN
       - json_content: { <<: *v6row, dst_addr: "2400:0000:0000:0000:0000:0000:0000:0001", dst_as: 0 }
@@ -178,7 +178,7 @@ tests:
         - { bloblang: *clean, json_equals: { <<: *v6row, dst_addr: "3fff:0100:0000:0000:0000:0000:0000:0001", dst_as: 64511, src_country: DE, enrich_missing: [ geoip ] } }
 
   - name: invalid address text is flagged without erroring the message
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    target_processors: './harness/geoip.yaml#/pipeline/processors'
     input_batch:
       - json_content: { <<: *row, src_addr: "not-an-ip", src_as: 0 }
       - json_content: { <<: *row, src_addr: "::ffff:300.1.2.3" }
@@ -191,7 +191,7 @@ tests:
         - { bloblang: *clean, json_equals: { <<: *row, src_addr: null, dst_addr: 42, enrich_missing: [ geoip ] } }
 
   - name: existing enrich_missing entries are kept and geoip is appended after them
-    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    target_processors: './harness/geoip.yaml#/pipeline/processors'
     input_batch:
       - json_content: { <<: *row, dst_addr: "2400:0000:0000:0000:0000:0000:0000:0001", enrich_missing: [ exporter, interface ] }
       - json_content: { <<: *row, enrich_missing: [ exporter ] }

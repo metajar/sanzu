@@ -17,6 +17,8 @@ services:
       CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse-01:8123}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      GEOIP_DB: ${GEOIP_DB:-}
+      GEOIP_DB_EPOCH: ${GEOIP_DB_EPOCH:-}
     volumes:
       - ../../connect:/connect:ro
     ports:
