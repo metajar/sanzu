@@ -180,6 +180,14 @@ connect:
     maxInFlight: 4
     insertRetries: 3
     rowRetries: 1
+  # Kafka input and processing (connect/pipeline.yaml): processing threads per replica
+  # (-1 = one per CPU), un-acked flows per partition, per-partition batch before processing.
+  # Load test B (docs/benchmarks/load-test-b.md) measured these.
+  pipeline:
+    threads: -1
+    checkpointLimit: 20000
+    inputBatchCount: 1000
+    inputBatchPeriod: 50ms
   # Extra env, e.g. GEOIP_DB (a combined DB from connect/data/tools/geoip_compile.py) and
   # GEOIP_DB_EPOCH for a real GeoIP DB; see docs/enrichment.md.
   env: []

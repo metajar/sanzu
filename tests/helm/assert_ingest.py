@@ -154,6 +154,8 @@ def check_connect(docs, case):
         # ClickHouse output knobs (connect/pipeline.yaml); ingest-options overrides the batch size
         "CONNECT_BATCH_COUNT": "5000" if case == "ingest-options" else "10000",
         "CONNECT_MAX_IN_FLIGHT": "4", "CONNECT_INSERT_RETRIES": "3", "CONNECT_ROW_RETRIES": "1",
+        "CONNECT_THREADS": "-1", "CONNECT_CHECKPOINT_LIMIT": "20000",
+        "CONNECT_INPUT_BATCH_COUNT": "1000", "CONNECT_INPUT_BATCH_PERIOD": "50ms",
     }
     for k, want in plain.items():
         t.eq(dig(env, k, "value"), want, f"{case}: connect env {k}")
