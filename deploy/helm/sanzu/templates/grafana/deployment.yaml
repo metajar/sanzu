@@ -46,10 +46,7 @@ spec:
       {{- end }}
       automountServiceAccountToken: false
       securityContext:
-        runAsNonRoot: true
-        runAsUser: 472
-        runAsGroup: 472
-        fsGroup: 472
+        {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "grafana") | nindent 8 }}
       containers:
         - name: grafana
           image: {{ include "sanzu.image" (dict "ctx" $ "key" "grafana") }}
@@ -102,6 +99,8 @@ spec:
               readOnly: true
             - name: data
               mountPath: /var/lib/grafana
+            - name: tmp
+              mountPath: /tmp
           readinessProbe:
             httpGet:
               path: /api/health
@@ -119,10 +118,10 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          # Read-only root: Grafana writes only /var/lib/grafana (data volume: SQLite, plugins
+          # installed by GF_PLUGINS_PREINSTALL_SYNC) and /tmp.
           securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: [ALL]
+            {{- include "sanzu.containerSecurity" (dict "readOnly" true) | nindent 12 }}
       volumes:
         # grafana/provisioning/** at the same relative paths as the Docker bind mount.
         - name: provisioning
@@ -145,6 +144,9 @@ spec:
                       path: {{ base $path }}
               {{- end }}
           {{- end }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
         - name: data
           {{- if $g.persistence.enabled }}
           persistentVolumeClaim:

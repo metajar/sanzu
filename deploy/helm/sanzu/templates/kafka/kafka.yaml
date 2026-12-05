@@ -36,8 +36,27 @@ spec:
   entityOperator:
     topicOperator: {}
     userOperator: {}
+    # Pod Security "restricted". The entity operator keeps its service account token (it
+    # manages KafkaTopic/KafkaUser through the Kubernetes API).
+    template:
+      pod:
+        securityContext:
+          {{- include "sanzu.kafka.podSecurity" (dict "ctx" $ "storage" false) | nindent 10 }}
+      topicOperatorContainer:
+        securityContext:
+          {{- include "sanzu.kafka.containerSecurity" . | nindent 10 }}
+      userOperatorContainer:
+        securityContext:
+          {{- include "sanzu.kafka.containerSecurity" . | nindent 10 }}
   {{- if .Values.kafka.kafkaExporter.enabled }}
   kafkaExporter:
     groupRegex: {{ .Values.kafka.kafkaExporter.groupRegex | quote }}
     topicRegex: {{ .Values.kafka.kafkaExporter.topicRegex | quote }}
+    template:
+      pod:
+        securityContext:
+          {{- include "sanzu.kafka.podSecurity" (dict "ctx" $ "storage" false) | nindent 10 }}
+      container:
+        securityContext:
+          {{- include "sanzu.kafka.containerSecurity" . | nindent 10 }}
   {{- end }}

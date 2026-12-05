@@ -39,6 +39,10 @@ spec:
           labelSelector:
             matchLabels:
               {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "goflow2") | nindent 14 }}
+      # goflow2 never calls the Kubernetes API.
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "goflow2") | nindent 8 }}
       containers:
         - name: goflow2
           image: {{ include "sanzu.image" (dict "ctx" $ "key" "goflow2") }}
@@ -92,7 +96,11 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          securityContext:
+            {{- include "sanzu.containerSecurity" (dict "readOnly" true) | nindent 12 }}
           volumeMounts:
+            - name: tmp
+              mountPath: /tmp
             - name: mapping
               mountPath: /etc/goflow2
               readOnly: true
@@ -100,6 +108,9 @@ spec:
               mountPath: /etc/sanzu/kafka-ca
               readOnly: true
       volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
         - name: mapping
           configMap:
             name: {{ include "sanzu.fullname" . }}-goflow2-mapping
