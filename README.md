@@ -106,6 +106,14 @@ make test-monitoring-rules  # no stack: promtool config check, rule unit tests (
 
 **UDP loss ahead of the collector (PRD M4).** goflow2 reports only what reaches its process: `goflow2_flow_dropped_packets_total` counts packets it dropped from its own queue. Datagrams the kernel drops because goflow2's socket buffer is full, and packets lost on the network, are not exported by goflow2 or Docker, and Prometheus has nothing to scrape for them. To check the kernel side by hand, read the counters in goflow2's network namespace: `docker compose --env-file .env -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp` (`RcvbufErrors`, `InErrors`). Network loss can only be estimated from exporter-side counters or NetFlow v9/IPFIX sequence numbers, which goflow2 does not expose. Lost flows are not recoverable.
 
+## Load test B (benchmark gate)
+
+`make bench-loadtest` injects goflow2 protobuf straight into `flows-raw` at a set rate (default
+50,000 flows/s for 10 min) with all enrichment processors on, and reports rows/s into ClickHouse,
+consumer lag, produced vs stored, time-to-queryable, CPU per tier and partition skew. It is not part
+of the suite. Knobs: [loadtest/README.md](loadtest/README.md). Results and the Connect go/no-go (E8):
+[docs/benchmarks/load-test-b.md](docs/benchmarks/load-test-b.md).
+
 ## Kubernetes
 
 `deploy/helm/sanzu` deploys the same pipeline on Kubernetes (PRD D2, milestone 5). Prerequisites are the Strimzi and Altinity operators. Kafka runs with TLS + SCRAM (3 KRaft nodes, RF 3) and ClickHouse with TLS (shards x 2 replicas, Keeper x 3). goflow2 sits behind a UDP LoadBalancer, Connect runs as a Deployment, migrations run as a hook Job and backups as a CronJob. Optional ServiceMonitors/PrometheusRules are available. The chart reads `clickhouse/`, `connect/`, `goflow2/` and `grafana/` through symlinks, so it never copies them. Install, security, HA and restore: [deploy/helm/README.md](deploy/helm/README.md).

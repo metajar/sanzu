@@ -71,12 +71,13 @@ the full report is printed either way.
 | `LOADTEST_RATE` | 50000 | Target flows/s produced |
 | `LOADTEST_DURATION` | 600 | Seconds of production |
 | `LOADTEST_CONNECT_REPLICAS` | 1 | Connect containers, one consumer group (`sanzu-connect`) |
-| `LOADTEST_CONNECT_CPUS` | 4 | CPU limit per Connect container (memory 1G) |
+| `LOADTEST_CONNECT_CPUS` | 4 | CPU limit per Connect container |
+| `LOADTEST_CONNECT_MEM` | 3G | Memory limit per Connect container (1G made Go GC thrash at 50k flows/s) |
 | `LOADTEST_CH_CPUS` | 3 | CPU limit of clickhouse-01 and clickhouse-02 each |
 | `LOADTEST_KAFKA_CPUS` | 2 | CPU limit of the Kafka broker |
 | `LOADTEST_LOADER_CPUS` | 1 | CPU limit of the loader; also its pipeline threads (`LOADTEST_LOADER_THREADS` overrides) |
 | `LOADTEST_POOL` | 20000 | Pre-encoded records the loader picks from (more = more variety, slower start-up) |
-| `CONNECT_THREADS`, `CONNECT_BATCH_COUNT`, `CONNECT_MAX_IN_FLIGHT`, `CONNECT_CHECKPOINT_LIMIT` | empty (pipeline default) | Passed through to Connect (`connect/pipeline.yaml`) |
+| `CONNECT_THREADS`, `CONNECT_BATCH_COUNT`, `CONNECT_MAX_IN_FLIGHT`, `CONNECT_CHECKPOINT_LIMIT`, `CONNECT_INPUT_BATCH_COUNT`, `CONNECT_INPUT_BATCH_PERIOD` | empty (pipeline default) | Passed through to Connect (`connect/pipeline.yaml`) |
 | `LOADTEST_KEEP` | 0 | 1 leaves the stack running after the report |
 | `LOADTEST_SAMPLE_S`, `LOADTEST_DRAIN_MAX_S` | 10, 300 | Sample period; max wait for lag 0 after the loader stops |
 
