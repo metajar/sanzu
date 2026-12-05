@@ -17,12 +17,14 @@ the full report is printed either way.
 
 ## What it does (`loadtest/run.sh`)
 
-1. `loadtest/check_record.sh`: the loader's record encoding matches the goflow2
-   fixtures (`connect/tests/fixtures/*.bin`): same varint prefix, same encoded fields.
-2. `loadtest/gen_data.py`: builds the bench fleet into `loadtest/data/` (gitignored):
+1. `loadtest/gen_data.py`: builds the bench fleet into `loadtest/data/` (gitignored):
    CSVs in `src/`, compiled with the repo's `connect/data/tools/build_*.py` into
    `gen/` (GeoIP: the synthetic test DB copied from `connect/data/gen`), the loader
-   config `loader.yaml` and `fleet.json`.
+   config `loader.yaml` with its record pool, and `fleet.json`.
+2. `loadtest/check_record.sh`: the encoder matches the goflow2 fixtures
+   (`connect/tests/fixtures/*.bin`: same varint prefix, same encoded fields), and
+   loader records decode with the pipeline's trick, carry the current
+   `time_received_ns` and are keyed by their exporter address.
 3. `docker compose -f deploy/docker/compose.yaml -f loadtest/compose.override.yaml up -d --wait`.
    The override mounts `loadtest/data/gen` over `/connect/data/gen`, scales
    `generator` to 0, sets CPU limits and Connect replicas, and passes the
@@ -44,16 +46,23 @@ the full report is printed either way.
   Public v4 is any public /8 and public v6 is `2a00:1450::/32`; both are in the
   synthetic GeoIP DB, so `geoip` should miss ~0 %.
 - Expected miss ratios: exporter ~10 %, interface ~15 %, prefix ~5 %, geoip ~0 %.
-- Record: `<varint length><flowpb.FlowMessage>` built as JSON (proto field names,
-  `time_received_ns` = now), encoded with `protobuf from_json` as `sanzu.FlowEnvelope`
-  minus its first byte (0x0A). Kafka key = exporter address text, `murmur2_hash`
+- Record: `<varint length><flowpb.FlowMessage>`. `gen_data.py` pre-encodes a pool of
+  `LOADTEST_POOL` (20000) records with the mix above (stdlib encoder
+  `loadtest/flowpb.py`, field numbers read from `connect/proto/flow.proto`), with
+  `time_received_ns` written first as a 9-byte varint placeholder. Per flow the loader
+  picks a random pool record and splices in the current time in ns (one 9-byte
+  varint per 10 ms tick), so the length prefix stays valid and every record is fresh.
+  `time_flow_start_ns`/`time_flow_end_ns` stay fixed (a 2023 placeholder; nothing in
+  the pipeline keys on them). Kafka key = exporter address text, `murmur2_hash`
   partitioner, so one exporter always lands on one partition, as with goflow2.
   (goflow2 v2.2.7 itself writes an opaque 4-byte key derived from `sampler_address`,
   not the text; only the one-exporter-one-partition property matters here.)
 - Rate: a `generate` input ticks every 10 ms with `LOADTEST_RATE / 100` flows per
-  tick, split by `unarchive` and encoded in the pipeline threads. If the loader is
+  tick, split by `unarchive` and filled in the pipeline threads. If the loader is
   CPU-bound, ticks are skipped and the *produced* rate drops below the target: the
-  report shows both. Measured: ~40k flows/s on 2 CPUs, ~70k on 4.
+  report shows both. Measured (output `drop`, no Kafka): ~125k flows/s on 1 CPU,
+  ~190k on 2. Parsing the pool takes ~7 s at start-up (20000 records; ~3 s at
+  5000); the report measures production from the loader's first sent record.
 
 ## Knobs (make variables or environment)
 
@@ -65,7 +74,8 @@ the full report is printed either way.
 | `LOADTEST_CONNECT_CPUS` | 4 | CPU limit per Connect container (memory 1G) |
 | `LOADTEST_CH_CPUS` | 3 | CPU limit of clickhouse-01 and clickhouse-02 each |
 | `LOADTEST_KAFKA_CPUS` | 2 | CPU limit of the Kafka broker |
-| `LOADTEST_LOADER_CPUS` | 4 | CPU limit of the loader; also its pipeline threads (`LOADTEST_LOADER_THREADS` overrides) |
+| `LOADTEST_LOADER_CPUS` | 1 | CPU limit of the loader; also its pipeline threads (`LOADTEST_LOADER_THREADS` overrides) |
+| `LOADTEST_POOL` | 20000 | Pre-encoded records the loader picks from (more = more variety, slower start-up) |
 | `CONNECT_THREADS`, `CONNECT_BATCH_COUNT`, `CONNECT_MAX_IN_FLIGHT`, `CONNECT_CHECKPOINT_LIMIT` | empty (pipeline default) | Passed through to Connect (`connect/pipeline.yaml`) |
 | `LOADTEST_KEEP` | 0 | 1 leaves the stack running after the report |
 | `LOADTEST_SAMPLE_S`, `LOADTEST_DRAIN_MAX_S` | 10, 300 | Sample period; max wait for lag 0 after the loader stops |
@@ -78,7 +88,7 @@ own numbers come from ClickHouse, Kafka offsets and `docker stats`, not from Con
 
 | Field | Meaning |
 |---|---|
-| produced | Records appended to `flows-raw` during the run (Kafka end offsets after minus before), and that over the loader container's run time |
+| produced | Records appended to `flows-raw` during the run (Kafka end offsets after minus before), and that over the production time (loader's first sent record to its exit; start-up excluded) |
 | stored | Rows in `sanzu.flows` with `time_received` >= run start (the generator is off, so all are loader rows) |
 | loss, duplicates | `max(0, produced - stored) / produced`; `stored - produced` when at-least-once redelivery duplicated rows |
 | sustained | Rows/s into ClickHouse between the end of warm-up (20 % of the run, >= 10 s) and the loader stop: slope of the stored count |

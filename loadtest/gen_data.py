@@ -22,9 +22,13 @@ Traffic (per flow, generated in the loader's Bloblang):
              public v4: any public /8 (synthetic GeoIP covers them all);
              public v6: 2a00:1450::/32 (in the synthetic GeoIP DB)
 Records are goflow2 `-format bin` (<varint len><flowpb.FlowMessage>), key = the
-exporter address as text, fresh time_received_ns.
+exporter address as text. They are pre-encoded here (loadtest/flowpb.py) into a pool
+of LOADTEST_POOL (20000) records drawn with the mix above, time_received_ns encoded
+first; the loader picks a random pool record per flow and splices in the current
+time as a 9-byte varint computed once per 10 ms tick, so the length prefix stays
+valid. time_flow_start_ns / time_flow_end_ns stay fixed (placeholder - 10 s / - 1 s).
 
-Usage: loadtest/gen_data.py [--rate N] [--duration S] [--seed N]
+Usage: loadtest/gen_data.py [--rate N] [--duration S] [--seed N] [--pool N]
        (defaults from LOADTEST_RATE / LOADTEST_DURATION / LOADTEST_LOADER_THREADS)
 """
 import argparse
@@ -37,6 +41,8 @@ import random
 import shutil
 import subprocess
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "loadtest", "data")
@@ -138,75 +144,95 @@ def zipf_table(n):
     return table, shares
 
 
-def loader_config(exporters, unknown, own4, own6, rate, duration, threads):
-    j = lambda x: json.dumps(x, separators=(",", ":"))
-    exp = [{"a": b64(e["address"]), "k": e["address"], "i": e["ifindexes"]} for e in exporters]
-    unk = [{"a": b64(a), "k": a} for a in unknown]
+PLACEHOLDER_NS = 1700000000123456789  # any current-epoch ns value is a 9-byte varint
+DIV = [128 ** i for i in range(9)]
+
+
+def pool_flow(rnd, exporters, unknown, own4, own6, table, now_ns):
+    """One flow dict (proto field names) with the traffic mix of the module docstring."""
+    if rnd.random() < 0.9:
+        e = exporters[table[rnd.randrange(len(table))]]
+        addr, ifs = e["address"], e["ifindexes"]
+    else:
+        addr, ifs = rnd.choice(unknown), None
+
+    def pick_if():
+        r = rnd.random()
+        if r < 0.93:  # a known index of a known exporter (any index misses for unknown ones)
+            return rnd.choice(ifs) if ifs else rnd.randint(1, 50)
+        return 0 if r < 0.97 else 900000 + rnd.randrange(10000)
+
+    six = rnd.random() < 0.3
+
+    def make(kind):
+        if kind == "own":
+            _, p, n = rnd.choice(own6 if six else own4)
+            fixed = bytes.fromhex(p)
+        elif kind == "pub":
+            fixed, n = (bytes.fromhex("2a001450"), 12) if six else (bytes([rnd.choice(PUB4)]), 3)
+        else:  # private, matched by no own prefix
+            fixed, n = (bytes.fromhex("fd99"), 14) if six else (bytes.fromhex("ac1f"), 2)
+        return fixed + bytes(rnd.randrange(256) for _ in range(n))
+
+    d = rnd.random()
+    src, dst = (("own", "pub") if d < 0.45 else ("pub", "own") if d < 0.90
+                else ("own", "own") if d < 0.95 else ("priv", "pub"))
+    tcp = rnd.random() < 0.75
+    return addr, {
+        "time_received_ns": now_ns,
+        "type": "IPFIX",
+        "sequence_num": 1,
+        "sampling_rate": 1000,
+        "sampler_address": ipaddress.ip_address(addr).packed,
+        "time_flow_start_ns": now_ns - 10 * 10 ** 9,
+        "time_flow_end_ns": now_ns - 10 ** 9,
+        "bytes": 64 + rnd.randrange(1500000),
+        "packets": 1 + rnd.randrange(1000),
+        "src_addr": make(src), "dst_addr": make(dst),
+        "etype": 34525 if six else 2048,
+        "proto": 6 if tcp else 17,
+        "src_port": 1024 + rnd.randrange(64000),
+        "dst_port": rnd.choice([443, 80, 53, 8080, 22, 123, 3306, 25]),
+        "in_if": pick_if(), "out_if": pick_if(),
+        "tcp_flags": 24 if tcp else 0,
+    }
+
+
+def pool_records(rnd, exporters, unknown, own4, own6, size):
+    """Pre-encoded goflow2 records split around time_received_ns.
+
+    Each record is written with time_received_ns (field 110, tag f0 06) FIRST, so
+    record = <varint len> f006 <9-byte varint ns> <rest>; the loader stores
+    a = <varint len> f006 and b = <rest> (hex) and inserts the current ns.
+    """
+    import flowpb
     table, _ = zipf_table(len(exporters))
+    tag = flowpb.varint(110 << 3)
+    ph = flowpb.varint(PLACEHOLDER_NS)
+    assert len(ph) == 9
+    pool = []
+    for _ in range(size):
+        key, flow = pool_flow(rnd, exporters, unknown, own4, own6, table, PLACEHOLDER_NS)
+        rec = flowpb.record(flowpb.encode(flow, first=("time_received_ns",)))
+        lp = len(rec) - len(flowpb.encode(flow))
+        assert rec[lp:lp + len(tag) + 9] == tag + ph, "time_received_ns not first"
+        cut = lp + len(tag)
+        pool.append({"k": key, "a": rec[:cut].hex(), "b": rec[cut + 9:].hex()})
+    return pool
+
+
+def loader_config(exporters, unknown, own4, own6, rate, duration, threads, pool_size, rnd):
+    j = lambda x: json.dumps(x, separators=(",", ":"))
+    pool = pool_records(rnd, exporters, unknown, own4, own6, pool_size)
     per_msg = max(1, round(rate / 100))  # flows per generate tick; tick every 10 ms
     interval_ms = 1000.0 * per_msg / rate
     count = max(1, round(rate * duration / per_msg))
-    o4 = [{"p": p, "n": n} for _, p, n in own4]
-    o6 = [{"p": p, "n": n} for _, p, n in own6]
-    pub4 = ["%02x" % o for o in PUB4]
-    # every random_int call site gets its own seed offset (seeds resolve once per mapping)
-    seed = [0]
-
-    def R(mx):
-        seed[0] += 1
-        return "random_int(seed: timestamp_unix_nano() + %d, max: %d)" % (seed[0] * 7919, mx)
-
-    mapping = f"""
-let EXP = {j(exp)}
-let UNK = {j(unk)}
-let ZIPF = {j(table)}
-let OWN4 = {j(o4)}
-let OWN6 = {j(o6)}
-let PUB4 = {j(pub4)}
-let ex = if {R(999)} < 900 {{ $EXP.index($ZIPF.index({R(ZIPF_TABLE - 1)})) }} else {{ $UNK.index({R(len(unk) - 1)}) }}
-let ifs = $ex.i.or([1])
-let ri = {R(99)}
-let in_if = if $ri < 93 {{ $ifs.index({R(999999)} % $ifs.length()) }} else if $ri < 97 {{ 0 }} else {{ 900000 + {R(9999)} }}
-let ro = {R(99)}
-let out_if = if $ro < 93 {{ $ifs.index({R(999999)} % $ifs.length()) }} else if $ro < 97 {{ 0 }} else {{ 900000 + {R(9999)} }}
-let six = {R(99)} < 30
-let own = if $six {{ $OWN6.index({R(999999)} % $OWN6.length()) }} else {{ $OWN4.index({R(999999)} % $OWN4.length()) }}
-let own2 = if $six {{ $OWN6.index({R(999999)} % $OWN6.length()) }} else {{ $OWN4.index({R(999999)} % $OWN4.length()) }}
-let pub = if $six {{ {{"p": "2a001450", "n": 12}} }} else {{ {{"p": $PUB4.index({R(999999)} % $PUB4.length()), "n": 3}} }}
-let priv = if $six {{ {{"p": "fd99", "n": 14}} }} else {{ {{"p": "ac1f", "n": 2}} }}
-let d = {R(99)}
-let pair = if $d < 45 {{ [$own, $pub] }} else if $d < 90 {{ [$pub, $own] }} else if $d < 95 {{ [$own, $own2] }} else {{ [$priv, $pub] }}
-let rh = "%08x%08x%08x%08x%08x%08x%08x%08x".format({R(4294967295)}, {R(4294967295)}, {R(4294967295)}, {R(4294967295)}, {R(4294967295)}, {R(4294967295)}, {R(4294967295)}, {R(4294967295)})
-let src = ($pair.index(0).p + $rh.slice(0, $pair.index(0).n * 2)).decode("hex").encode("base64")
-let dst = ($pair.index(1).p + $rh.slice(32, 32 + $pair.index(1).n * 2)).decode("hex").encode("base64")
-let now = timestamp_unix_nano()
-let tcp = {R(99)} < 75
-meta key = $ex.k
-root.flow = {{
-  "type": "IPFIX",
-  "time_received_ns": $now.string(),
-  "sequence_num": 1,
-  "sampling_rate": "1000",
-  "sampler_address": $ex.a,
-  "time_flow_start_ns": ($now - 10000000000).string(),
-  "time_flow_end_ns": ($now - 1000000000).string(),
-  "bytes": (64 + {R(1499999)}).string(),
-  "packets": (1 + {R(999)}).string(),
-  "src_addr": $src,
-  "dst_addr": $dst,
-  "etype": if $six {{ 34525 }} else {{ 2048 }},
-  "proto": if $tcp {{ 6 }} else {{ 17 }},
-  "src_port": 1024 + {R(64000)},
-  "dst_port": [443, 80, 53, 8080, 22, 123, 3306, 25].index({R(7)}),
-  "in_if": $in_if,
-  "out_if": $out_if,
-  "tcp_flags": if $tcp {{ 24 }} else {{ 0 }}
-}}
-"""
-    ind = lambda s, n: "\n".join((" " * n + l) if l else l for l in s.strip("\n").split("\n"))
     cfg = f"""# GENERATED by loadtest/gen_data.py: rate={rate}/s duration={duration}s. Do not edit.
-# One generate tick = one message holding {per_msg} placeholders, split by unarchive in
-# the pipeline threads; each becomes one goflow2 `-format bin` record.
+# Each generate tick (every {interval_ms:.2f} ms) computes the varint of now() in ns once
+# (@t, 9 bytes as hex) and emits {per_msg} placeholders; unarchive splits them in the
+# pipeline threads and each becomes one pre-encoded goflow2 `-format bin` record from
+# the pool of {len(pool)} ({{k: key, a: <varint len> f006 (field 110 tag), b: rest}}):
+#   record = a + varint(now ns) + b      (time_received_ns is encoded first)
 http:
   enabled: true
   address: 0.0.0.0:4195
@@ -215,20 +241,20 @@ input:
     count: {count}
     interval: "{interval_ms:.3f}ms"
     batch_size: 1
-    mapping: 'root = range(0, {per_msg})'
+    mapping: |
+      let n = timestamp_unix_nano()
+      meta t = {j(DIV)}.enumerated().map_each(e -> "%02x".format((($n / e.value).floor().int64() % 128) + (if e.index < 8 {{ 128 }} else {{ 0 }}))).join("")
+      root = range(0, {per_msg})
 pipeline:
   threads: {threads}
   processors:
     - unarchive:
         format: json_array
     - mapping: |
-{ind(mapping, 8)}
-    - protobuf:
-        operator: from_json
-        message: sanzu.FlowEnvelope
-        import_paths: [ /connect/proto ]
-    # FlowEnvelope = 0x0A <varint len> <FlowMessage>; drop the tag byte -> goflow2 record
-    - mapping: 'root = content().slice(1)'
+        let POOL = {j(pool)}
+        let p = $POOL.index(random_int(seed: timestamp_unix_nano(), max: {len(pool) - 1}))
+        meta key = $p.k
+        root = ($p.a + @t + $p.b).decode("hex")
 output:
   kafka_franz:
     seed_brokers: [ "kafka:9092" ]
@@ -245,7 +271,7 @@ logger:
 """
     with open(os.path.join(DATA, "loader.yaml"), "w") as f:
         f.write(cfg)
-    return per_msg, interval_ms, count
+    return per_msg, interval_ms, count, len(pool)
 
 
 def main():
@@ -254,17 +280,19 @@ def main():
     p.add_argument("--duration", type=int, default=int(os.environ.get("LOADTEST_DURATION", "600")))
     p.add_argument("--threads", type=int, default=int(os.environ.get("LOADTEST_LOADER_THREADS", "0") or 0))
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--pool", type=int, default=int(os.environ.get("LOADTEST_POOL", "20000")))
     a = p.parse_args()
-    threads = a.threads or max(1, round(float(os.environ.get("LOADTEST_LOADER_CPUS", "4"))))
+    threads = a.threads or max(1, round(float(os.environ.get("LOADTEST_LOADER_CPUS", "1"))))
     rnd = random.Random(a.seed)
     exporters, unknown, own4, own6 = build_fleet(rnd)
     write_csvs(exporters, own4, own6, rnd)
     compile_data()
-    per_msg, interval_ms, count = loader_config(exporters, unknown, own4, own6, a.rate, a.duration, threads)
+    per_msg, interval_ms, count, pool = loader_config(exporters, unknown, own4, own6, a.rate,
+                                                      a.duration, threads, a.pool, rnd)
     _, shares = zipf_table(len(exporters))
     fleet = {
         "rate": a.rate, "duration": a.duration, "flows_per_tick": per_msg,
-        "tick_ms": interval_ms, "ticks": count, "loader_threads": threads,
+        "tick_ms": interval_ms, "ticks": count, "loader_threads": threads, "pool_records": pool,
         "known_exporters": len(exporters), "unknown_exporters": len(unknown),
         "known_exporter_share": 0.9, "zipf_s": ZIPF_S,
         "interfaces": sum(len(e["ifindexes"]) for e in exporters),
