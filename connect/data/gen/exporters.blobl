@@ -18,7 +18,3 @@ map exporters_lookup {
     "::ffff:192.168.1.1": "edge-1|central|edge"
   }.get(this)
 }
-
-map exporters_meta {
-  root = {"epoch": 1796430306, "entries": 7}
-}

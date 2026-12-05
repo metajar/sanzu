@@ -26,7 +26,3 @@ map interfaces_lookup {
     "::ffff:192.168.1.1/7": "xe-0/0/2|core-1|10000000000|internal"
   }.get(this)
 }
-
-map interfaces_meta {
-  root = {"epoch": 1796430306, "entries": 12}
-}

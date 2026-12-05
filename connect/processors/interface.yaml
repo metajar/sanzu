@@ -41,6 +41,7 @@ processor_resources:
     processors:
       - mutation: |
           import "/connect/data/gen/interfaces.blobl"
+          import "/connect/data/gen/interfaces_meta.blobl"
           # get() treats "." as a path separator: escape "~" and "." in the key.
           # Per side: [name, description, speed, boundary] on a hit or index 0,
           # [.., "m"] on a miss, [.., "e"] on a lookup error.
@@ -70,7 +71,7 @@ processor_resources:
       # Fallback, unreachable for contract rows: never leave the message errored.
       - catch:
           - mutation: |
-              import "/connect/data/gen/interfaces.blobl"
+              import "/connect/data/gen/interfaces_meta.blobl"
               meta sanzu_enrich_interface = {"looked": 1, "miss": 1, "error": 1, "age": (timestamp_unix() - null.apply("interfaces_meta").epoch).catch(0)}
               if this.type().catch("") == "object" {
                 let m = if this.enrich_missing.type().catch("") == "array" { this.enrich_missing } else { [] }
