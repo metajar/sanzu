@@ -53,10 +53,8 @@ connect:
     requests: {cpu: 250m, memory: 512Mi}
     limits: {memory: 1Gi}
 
-grafana:
-  resources:
-    requests: {cpu: 50m, memory: 128Mi}
-    limits: {memory: 384Mi}
+# grafana: chart default resources (with a 384Mi limit the container restarted, likely OOM, when the
+# ClickHouse plugin started on the first query).
 
 # tests/helm_kind.sh installs the prometheus-operator v0.95.2 CRDs, so the monitoring
 # objects are created (and accepted by the API server) too.
