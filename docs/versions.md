@@ -39,6 +39,8 @@ Downloaded on demand, sha256-checked, into `$SANZU_TOOLS_DIR` (default `~/.cache
 | kubectl | `v1.37.3` | `make helm-kind` |
 | kind | `v0.33.0`, node `kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0` | `make helm-kind` |
 
+`make helm-kind` also reuses the generator and Connect images above. The acks=all marker producer runs on `redpandadata/connect:4.121.0`, because kcat 1.7.1's bundled librdkafka fails SCRAM authentication against Kafka 4.3.
+
 ## Test-only images
 
 | Image | Pin | Used in | Reason |
@@ -47,3 +49,4 @@ Downloaded on demand, sha256-checked, into `$SANZU_TOOLS_DIR` (default `~/.cache
 | kcat | `edenhill/kcat:1.7.1` | `tests/smoke_collector.sh` | Reads `flows-raw` with keys to check the collector's output. |
 | Python | `python:3.13-alpine` | `tests/smoke_collector.sh` | Decodes FlowMessage records with the stdlib. **Not exact:** this tag floats across 3.13.x patch releases; pin a patch tag or digest if that matters. |
 | busybox | `busybox` (not pulled) | `tests/smoke_connect.sh` | Stand-in service in a `docker compose config` check only; never pulled or run. |
+| SeaweedFS | `chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9` | `tests/helm/kind/s3.yaml` | In-cluster S3 for the backup check in `make helm-kind`. MinIO's images are no longer published on Docker Hub or quay.io. |

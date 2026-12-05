@@ -122,4 +122,15 @@ make helm-kind   # slow, needs Docker: kind cluster, operators, chart, generator
                  # acked-data and backup checks, cluster deleted afterwards; not in the default suite
 ```
 
+### What `make helm-kind` proves, and what it doesn't
+
+It uses one kind node (Kubernetes 1.35.8) with the pinned operators and `tests/helm/kind-values.yaml` (small resources, goflow2 Service as ClusterIP because kind has no LoadBalancer). A test producer writes marker flow records to `flows-raw` with acks=all and counts the acks. Meanwhile the test kills one pod at a time and waits for full recovery after each: goflow2, Connect (graceful and forced), a Kafka broker (graceful, and another one forced), a ClickHouse replica, and Keeper. Then it checks: ClickHouse marker rows >= acked records, the DLQ is empty, generator rows keep arriving after the last kill, Grafana's datasource and a query work over TLS, the read-only user cannot write, and a triggered backup holds both rollup tables. First passing run (2026-12-05): 14,187 acked markers, 14,187 in ClickHouse (no loss, no duplicates), about 9.5 min wall time.
+
+Still to check on a real multi-node cluster:
+- the UDP LoadBalancer path: MetalLB or Cilium BGP, `externalTrafficPolicy: Local`, source IP preserved as `sampler_address`, one exporter sticking to one pod;
+- pod spreading over nodes, and PDBs during node drains;
+- durability on real storage classes, including a whole-node loss (kind only kills pods);
+- throughput and sizing (milestone 4 / 7);
+- cert-manager issuance (only rendered and schema-checked here), and SSO against the real IdP.
+
 Tools (helm, kubeconform, kubectl, kind) are pinned and downloaded with sha256 checks into `$SANZU_TOOLS_DIR` (default `~/.cache/sanzu/tools`) by `tests/helm/tools.sh`. Nothing is installed system-wide.
