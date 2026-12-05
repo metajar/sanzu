@@ -96,14 +96,16 @@ Repo files reach the chart through symlinks in files/ (single source). A ConfigM
 cannot contain "/", so a relative path "a/b/c.yaml" becomes key "a__b__c.yaml" and the
 volume's items map it back, giving pods the same tree as the Docker bind mounts.
 
-sanzu.filesList: newline-separated sorted list of chart paths matching any glob.
+sanzu.filesList: newline-separated sorted list of chart paths matching any glob (dotfiles skipped).
   args: dict "ctx" $ "globs" (list "files/connect/pipeline.yaml" "files/connect/processors/*.yaml")
 */}}
 {{- define "sanzu.filesList" -}}
 {{- $seen := dict -}}
 {{- range .globs -}}
 {{- range $path, $_ := $.ctx.Files.Glob . -}}
+{{- if not (hasPrefix "." (base $path)) -}}{{/* dotfiles (.gitkeep, ...) never ship */}}
 {{- $_ := set $seen $path true -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- keys $seen | sortAlpha | join "\n" -}}
@@ -154,7 +156,7 @@ data:
 {{- if $bin }}
 binaryData:
 {{- range $k := keys $bin | sortAlpha }}
-  {{ $k }}: {{ index $bin $k }}
+  {{ $k }}: {{ index $bin $k | quote }}
 {{- end }}
 {{- end }}
 {{- end -}}
