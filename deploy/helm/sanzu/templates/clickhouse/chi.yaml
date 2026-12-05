@@ -177,11 +177,9 @@ spec:
           {{- end }}
           affinity:
             {{- include "sanzu.clickhouse.antiAffinity" (dict "key" "clickhouse.altinity.com/chi" "value" $chi) | nindent 12 }}
+          automountServiceAccountToken: false
           securityContext:
-            runAsNonRoot: true
-            runAsUser: 101
-            runAsGroup: 101
-            fsGroup: 101
+            {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "clickhouse") | nindent 12 }}
           containers:
             - name: clickhouse
               image: {{ include "sanzu.image" (dict "ctx" $ "key" "clickhouse") }}
@@ -206,6 +204,10 @@ spec:
                   valueFrom:
                     secretKeyRef: {name: {{ .Values.backup.credentialsSecret }}, key: secret-access-key}
               {{- end }}
+              # readOnlyRootFilesystem stays off: the image entrypoint and the server write under
+              # /etc/clickhouse-server (users.d, preprocessed configs); checked with docker --read-only.
+              securityContext:
+                {{- include "sanzu.containerSecurity" (dict "readOnly" false) | nindent 16 }}
               volumeMounts:
                 - name: tls
                   mountPath: {{ $tlsDir }}

@@ -29,7 +29,15 @@ spec:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   template:
+    kafkaContainer:
+      securityContext:
+        {{- include "sanzu.kafka.containerSecurity" . | nindent 8 }}
+    initContainer:
+      securityContext:
+        {{- include "sanzu.kafka.containerSecurity" . | nindent 8 }}
     pod:
+      securityContext:
+        {{- include "sanzu.kafka.podSecurity" (dict "ctx" $ "storage" true) | nindent 8 }}
       topologySpreadConstraints:
         - maxSkew: {{ .Values.kafka.topologySpread.maxSkew }}
           topologyKey: {{ .Values.kafka.topologySpread.topologyKey }}

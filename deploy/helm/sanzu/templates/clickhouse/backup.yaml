@@ -60,6 +60,7 @@ spec:
             {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "backup") | nindent 12 }}
         spec:
           restartPolicy: Never
+          automountServiceAccountToken: false
           {{- with .Values.imagePullSecrets }}
           imagePullSecrets:
             {{- toYaml . | nindent 12 }}

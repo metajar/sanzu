@@ -25,3 +25,25 @@ kafka-metrics-config.yml
   "unclean.leader.election.enable" false -}}
 {{- toYaml (merge (deepCopy (.Values.kafka.config | default dict)) $defaults) -}}
 {{- end -}}
+
+{{/*
+Pod Security "restricted" for Strimzi pods (template.pod.securityContext / template.<container>.securityContext).
+Strimzi images run as their own non-root user (1001), so no runAsUser here. A pod securityContext
+replaces Strimzi's default one, so broker pods ("storage" true) keep fsGroup podSecurity.kafka.fsGroup (Strimzi's
+default 0) for the persistent volume. readOnlyRootFilesystem is left to Strimzi (not required by restricted).
+  sanzu.kafka.podSecurity: args dict "ctx" $ "storage" true|false
+*/}}
+{{- define "sanzu.kafka.podSecurity" -}}
+runAsNonRoot: true
+{{- if .storage }}
+fsGroup: {{ int .ctx.Values.podSecurity.kafka.fsGroup }}
+{{- end }}
+seccompProfile:
+  type: RuntimeDefault
+{{- end -}}
+{{- define "sanzu.kafka.containerSecurity" -}}
+runAsNonRoot: true
+allowPrivilegeEscalation: false
+capabilities:
+  drop: [ALL]
+{{- end -}}

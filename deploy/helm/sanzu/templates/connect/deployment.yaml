@@ -39,6 +39,10 @@ spec:
           labelSelector:
             matchLabels:
               {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "connect") | nindent 14 }}
+      # Connect never calls the Kubernetes API.
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "connect") | nindent 8 }}
       containers:
         - name: connect
           image: {{ include "sanzu.image" (dict "ctx" $ "key" "connect") }}
@@ -108,7 +112,11 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          securityContext:
+            {{- include "sanzu.containerSecurity" (dict "readOnly" true) | nindent 12 }}
           volumeMounts:
+            - name: tmp
+              mountPath: /tmp
             - name: connect
               mountPath: /connect
               readOnly: true
@@ -121,6 +129,9 @@ spec:
               mountPath: /etc/sanzu/ca
               readOnly: true
       volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
         - name: connect
           configMap:
             name: {{ include "sanzu.fullname" . }}-connect-files

@@ -258,3 +258,15 @@ monitoring:
     # One PrometheusRule per prometheus/rules/*.yml in the repo, plus extraGroups.
     enabled: false
     extraGroups: []
+
+# ---------------------------------------------------------------- Pod security (PSS "restricted")
+# uid/gid each pod runs as; defaults are the users baked into the pinned images (images:).
+# Change them only together with a custom image. Every pod also gets runAsNonRoot, seccomp
+# RuntimeDefault, no privilege escalation, all capabilities dropped (deploy/helm/README.md).
+podSecurity:
+  goflow2: {runAsUser: 100, runAsGroup: 65533}      # netsampler/goflow2 user "flow"
+  connect: {runAsUser: 10001, runAsGroup: 10001}    # redpandadata/connect user "connect"
+  grafana: {runAsUser: 472, runAsGroup: 472}        # grafana/grafana user "grafana"
+  clickhouse: {runAsUser: 101, runAsGroup: 101}     # clickhouse-server/-keeper/-client user "clickhouse"
+  # Strimzi pods keep the operator's image user (1001); only the fsGroup is set here.
+  kafka: {fsGroup: 0}
