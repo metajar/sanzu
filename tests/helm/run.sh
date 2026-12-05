@@ -3,7 +3,9 @@
 #  1. every entry in the chart's files/ is a symlink into the repo (single source, no copies)
 #  2. for each values case tests/helm/values/*.yaml: helm lint --strict, helm template,
 #     kubeconform -strict (k8s $KUBE_VERSION + pinned Strimzi / Altinity / prometheus-operator CRDs)
-#  3. tests/helm/assert_*.py on the rendered JSON (one <case>.json per values case)
+#     and the release NOTES (helm install --dry-run=client) into <case>.notes
+#  3. each tests/helm/values-fail/*.yaml must FAIL to render, with the text of its "# expect:" line
+#  4. tests/helm/assert_*.py on the rendered JSON (one <case>.json per values case)
 # Env: SANZU_TOOLS_DIR (pinned binaries), HELM_SCHEMA_CACHE (CRD schemas + kubeconform cache),
 #      HELM_CASES="default ha" (subset), KEEP_RENDER=1 (keep and print the render dir).
 set -eu
@@ -48,9 +50,23 @@ for c in $cases; do
         err "kubeconform ($c):"; echo "$out" >&2
     fi
     tests/helm/yaml2json.sh "$render/$c.yaml" "$render/$c.json" || err "yaml2json ($c)"
+    helm install --dry-run=client sanzu "$chart" -f "$v" --namespace sanzu 2>/dev/null \
+        | sed -n '/^NOTES:/,$p' > "$render/$c.notes" || err "helm install --dry-run ($c)"
 done
 
-# 3. assertions
+# 3. values that must refuse to render
+for v in tests/helm/values-fail/*.yaml; do
+    [ -f "$v" ] || continue
+    want=$(sed -n 's/^# expect: //p' "$v" | head -n1)
+    [ -n "$want" ] || { err "$v: no '# expect:' line"; continue; }
+    if helm template sanzu "$chart" -f "$v" --namespace sanzu > /dev/null 2> "$render/fail.err"; then
+        err "$v rendered, but must fail with: $want"
+    elif ! grep -qF -- "$want" "$render/fail.err"; then
+        err "$v failed without '$want':"; grep -v 'found symbolic link' "$render/fail.err" >&2
+    fi
+done
+
+# 4. assertions
 if [ "$fail" = 0 ]; then
     for a in tests/helm/assert_*.py; do
         [ -f "$a" ] || continue

@@ -49,7 +49,7 @@ The builders are byte-deterministic for a given epoch: `SOURCE_DATE_EPOCH=N conn
 
 | Option | What it is | How to use |
 |---|---|---|
-| Synthetic test DB (default) | `connect/data/gen/geoip.mmdb`, built from `connect/data/geoip/test-networks.csv`. The countries and AS numbers are **made up**: documentation ranges, plus one country and one private-use AS per public IPv4 /8, so that the Docker demo shows data. | Nothing to set. |
+| Synthetic test DB (default) | `connect/data/gen/geoip.mmdb`, built from `connect/data/geoip/test-networks.csv`. The countries and AS numbers are **made up**: documentation ranges, plus one country and one private-use AS per public IPv4 /8, so that the Docker demo shows data. | Nothing to set (Docker). The Helm chart packages it only with `connect.sampleData: true` and warns; otherwise supply `connect.dataVolume` ([deploy/helm/README.md](../deploy/helm/README.md#enrichment-data)). |
 | DB-IP Lite (free, CC BY 4.0, no account) | Real country + ASN data, refreshed monthly. | Run `connect/data/geoip/fetch-dbip.sh`, which downloads into the gitignored `connect/data/geoip/dbip/`, compiles `geoip.mmdb` and prints the two env lines. Attribution "IP Geolocation by DB-IP" is required wherever the data is shown. |
 | MaxMind GeoLite2 / GeoIP2 | Needs a MaxMind account and licence key. | Download Country (or City) and ASN (or ISP) `.mmdb` files, then run `python3 connect/data/tools/geoip_compile.py COUNTRY.mmdb ASN.mmdb connect/data/geoip/dbip/geoip.mmdb`. It prints the epoch. |
 

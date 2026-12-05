@@ -195,10 +195,24 @@ connect:
   # Extra env, e.g. GEOIP_DB (a combined DB from connect/data/tools/geoip_compile.py) and
   # GEOIP_DB_EPOCH for a real GeoIP DB; see docs/enrichment.md.
   env: []
-  # Any volume to mount at /connect/data instead of the chart's ConfigMap (large data).
-  # It replaces all of /connect/data: it must also hold gen/ (a copy of connect/data/gen),
-  # or every enrichment processor runs degraded (flows flagged, errors counted).
+  # Enrichment data (docs/enrichment.md). Set exactly one; with neither, the chart refuses to render.
+  # dataVolume: YOUR data, any volume source mounted at /connect/data (PVC, image volume,
+  # configMap, secret). It must hold gen/ built from your own exporters/interfaces/prefixes CSVs
+  # (connect/data/build, or connect/data/tools/build_*.py --out DIR) and a real GeoIP DB
+  # (connect/data/tools/geoip_compile.py), or every enrichment processor runs degraded
+  # (flows flagged, errors counted). A configMap/secret works
+  # with items mapping each key to gen/<file>, e.g.
+  #   dataVolume:
+  #     configMap:
+  #       name: my-enrichment
+  #       items: [{key: exporters.blobl, path: gen/exporters.blobl}, {key: geoip.mmdb, path: gen/geoip.mmdb}, ...]
+  # Set GEOIP_DB in connect.env if the GeoIP DB is not at gen/geoip.mmdb.
   dataVolume: {}
+  # sampleData: true packages the repo's connect/data/gen (synthetic GeoIP: fake countries and AS
+  # numbers; made-up exporter, interface and prefix names) into the ConfigMap. Demos and tests
+  # ONLY: those values are written into flows and the flows_1h rollup (kept 365 days).
+  # Ignored when dataVolume is set.
+  sampleData: false
 
 # ---------------------------------------------------------------- Grafana (G1, G2, X1)
 grafana:
