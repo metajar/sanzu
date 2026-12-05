@@ -119,7 +119,7 @@ Changes kept in the repo (Bento-compatible, offsets still committed only after C
 4. **`distributed_foreground_insert=1`** in Docker (follow-up 3, user `sanzu_ingest`, same as Helm):
    ClickHouse no longer writes every insert to local spool files and resends it.
 5. Connect memory: 1 GB is too small at this rate. In-flight flows are structured rows of a few KB;
-   use 2-3 GB per replica (Helm default `limits.memory: 1Gi` should be raised for 50k flows/s).
+   use 2-3 GB per replica (the Helm default is now `requests.memory: 1Gi`, `limits.memory: 3Gi`).
 
 Every knob is an env var with the previous default, mirrored in Docker (`deploy/docker/connect.yaml`)
 and Helm (`connect.output.*`, `connect.pipeline.*`).
