@@ -1,6 +1,6 @@
 #!/bin/sh
 # End-to-end enrichment test for the running Docker stack (`make up` first;
-# `make enrichment-e2e` does both). Ports and project name come from .env.
+# `make test-enrichment-e2e` does both). Ports and project name come from .env.
 #
 #  1. Re-stamps the fixture flows in connect/tests/fixtures/*.json with the current
 #     time (distinct second per fixture; ClickHouse TTL would drop 2024 rows) and

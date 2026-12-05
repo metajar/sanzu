@@ -1,0 +1,55 @@
+# Prometheus for the Docker stack (deploy/docker/monitoring.yaml). PRD 7.7 M1.
+# Every job is one tier; `up{job=...}` is checked by tests/monitoring.py and alerted on
+# by SanzuTargetDown. Rules: prometheus/rules/*.yaml (also used as-is by the Helm chart).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    stack: sanzu-docker
+
+rule_files:
+  - /etc/prometheus/rules/*.yaml
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # goflow2_* : received packets/flows, decode errors, queue drops (PRD C7).
+  - job_name: goflow2
+    static_configs:
+      - targets: ["goflow2:8080"]
+
+  # kafka_* : brokers, topic partition offsets, consumer-group lag (kafka_consumergroup_lag).
+  - job_name: kafka
+    static_configs:
+      - targets: ["kafka-exporter:9308"]
+
+  # Connect: input_*, output_*, processor_*, kafka_lag, and the enrichment
+  # processors' sanzu_enrich_* metrics.
+  - job_name: connect
+    static_configs:
+      - targets: ["connect:4195"]
+
+  # ClickHouse server metrics (ClickHouseProfileEvents_*, ClickHouseMetrics_*, ClickHouseAsyncMetrics_*),
+  # from <prometheus> in clickhouse/config/server/config.d/sanzu.xml.
+  - job_name: clickhouse
+    static_configs:
+      - targets: ["clickhouse-01:9363", "clickhouse-02:9363"]
+
+  # Per-table row counts from system.parts, as sanzu_clickhouse_table_rows{table=...}, through
+  # ClickHouse's Prometheus output format on the HTTP interface (read-only GET, user default).
+  # ClickHouseProfileEvents_InsertedRows counts every insert (rollup views, system logs, Distributed
+  # forwarding), so per-table insert rates come from this gauge instead.
+  - job_name: clickhouse-tables
+    metrics_path: /
+    params:
+      query:
+        - >-
+          SELECT 'sanzu_clickhouse_table_rows' AS name, sum(rows) AS value,
+          map('database', database, 'table', table) AS labels,
+          'Active rows per sanzu table on this replica' AS help, 'gauge' AS type
+          FROM system.parts WHERE database = 'sanzu' AND active
+          GROUP BY database, table ORDER BY table FORMAT Prometheus
+    static_configs:
+      - targets: ["clickhouse-01:8123", "clickhouse-02:8123"]

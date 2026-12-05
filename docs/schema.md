@@ -12,6 +12,8 @@ This file publishes the column contract that the Connect pipeline writes and the
 | `sanzu.flows` | `Distributed(sanzu, sanzu, flows_local, rand())` | Connect inserts here (PRD S3). Queries read here. |
 | `sanzu.schema_migrations` | `ReplicatedMergeTree`, `version String, applied_at DateTime` | Written by `clickhouse/migrate.sh`. |
 
+The rollup tables `flows_1m`, `flows_5m` and `flows_1h` are described in [docs/rollups.md](rollups.md).
+
 Cluster `sanzu`: 1 shard (`{shard}` = `01`), replicas `clickhouse-01` and `clickhouse-02`, coordinated by `clickhouse-keeper:9181`. All DDL uses `IF NOT EXISTS` and `ON CLUSTER sanzu`.
 
 ## Columns

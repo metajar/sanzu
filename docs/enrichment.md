@@ -122,7 +122,7 @@ The per-processor lines come from `ENRICH_BENCH_EACH=1`. Most of the cost is in 
 |---|---|---|
 | `make test` | Docker | `tests/smoke_connect.sh` (lint and all Connect unit tests in Connect and Bento) and `tests/enrichment_check.sh` |
 | `make test-enrichment` | Docker | `connect/data/build --check`, the data-tool unit tests, `tests/enrichment_mmdb.sh`, and N1 independence of each processor |
-| `make enrichment-e2e` | the stack (`make up`) | Fixture records go into Kafka `flows-raw`. The test finds them in `sanzu.flows` with the expected columns and flags, checks that nothing went to `flows-dlq`, and checks that all 16 metric series are on `/metrics`. |
+| `make test-enrichment-e2e` | the stack (`make up`) | Fixture records go into Kafka `flows-raw`. The test finds them in `sanzu.flows` with the expected columns and flags, checks that nothing went to `flows-dlq`, and checks that all 16 metric series are on `/metrics`. |
 | `make bench-enrichment` | Docker | Throughput as above. Fails below `ENRICH_BENCH_MIN` (default 50000). |
 
 The fixtures in `connect/tests/fixtures/` (`*.json`, encoded with `gen.sh` into `*.bin`):

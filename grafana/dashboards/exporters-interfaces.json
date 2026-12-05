@@ -1,0 +1,969 @@
+{
+  "id": null,
+  "uid": "sanzu-exporters",
+  "title": "Sanzu / Exporters and interfaces",
+  "description": "Traffic per exporter and interface, utilisation against interface speed, and boundary split.",
+  "tags": [
+    "sanzu",
+    "exporters"
+  ],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "1m",
+  "schemaVersion": 41,
+  "version": 1,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "fiscalYearStartMonth": 0,
+  "liveNow": false,
+  "weekStart": "",
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "sanzu"
+      ],
+      "asDropdown": true,
+      "title": "Sanzu",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "type": "query",
+        "name": "table",
+        "label": "table",
+        "hide": 2,
+        "refresh": 2,
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT multiIf(\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 3600    AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 15*86400, 'flows',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 86400   AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 7*86400,  'flows_1m',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 31*86400 AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_5m',\n  'flows_1h')",
+        "definition": "SELECT multiIf(\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 3600    AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 15*86400, 'flows',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 86400   AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 7*86400,  'flows_1m',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 31*86400 AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_5m',\n  'flows_1h')",
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "sort": 0,
+        "skipUrlSync": false
+      },
+      {
+        "type": "query",
+        "name": "res",
+        "label": "res",
+        "hide": 2,
+        "refresh": 2,
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+        "definition": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "sort": 0,
+        "skipUrlSync": false
+      },
+      {
+        "type": "query",
+        "name": "flow_count_expr",
+        "label": "flow_count_expr",
+        "hide": 2,
+        "refresh": 2,
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
+        "definition": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "sort": 0,
+        "skipUrlSync": false
+      },
+      {
+        "type": "query",
+        "name": "exporter",
+        "label": "Exporter",
+        "hide": 0,
+        "refresh": 2,
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT DISTINCT toString(exporter_address) AS __value, if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS __text FROM sanzu.${table} WHERE $__timeFilter(time_received) ORDER BY __text",
+        "definition": "SELECT DISTINCT toString(exporter_address) AS __value, if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS __text FROM sanzu.${table} WHERE $__timeFilter(time_received) ORDER BY __text",
+        "includeAll": true,
+        "allValue": "'__all__'",
+        "multi": true,
+        "options": [],
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "regex": "",
+        "sort": 1,
+        "skipUrlSync": false
+      },
+      {
+        "type": "query",
+        "name": "interface",
+        "label": "Interface",
+        "hide": 0,
+        "refresh": 2,
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT idx AS __value, if(any(name) = '', idx, concat(idx, ' ', any(name))) AS __text FROM (\n  SELECT toString(in_if_index) AS idx, in_if_name AS name FROM sanzu.${table} WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n  UNION ALL\n  SELECT toString(out_if_index) AS idx, out_if_name AS name FROM sanzu.${table} WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n) GROUP BY idx ORDER BY toUInt32(idx)",
+        "definition": "SELECT idx AS __value, if(any(name) = '', idx, concat(idx, ' ', any(name))) AS __text FROM (\n  SELECT toString(in_if_index) AS idx, in_if_name AS name FROM sanzu.${table} WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n  UNION ALL\n  SELECT toString(out_if_index) AS idx, out_if_name AS name FROM sanzu.${table} WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n) GROUP BY idx ORDER BY toUInt32(idx)",
+        "includeAll": true,
+        "allValue": "'__all__'",
+        "multi": true,
+        "options": [],
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "regex": "",
+        "sort": 1,
+        "skipUrlSync": false,
+        "description": "Interface index (and name when known); matches in or out interface depending on the panel."
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "id": 1,
+      "title": "Exporters",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Traffic per exporter",
+      "description": "Bits/s per exporter (sampling-rate scaled; rate 0 counts as 1).",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\nGROUP BY time, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 2,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Packets per exporter",
+      "description": "",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS label, sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS pps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\nGROUP BY time, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 3,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Flows per exporter",
+      "description": "Flow records/s per exporter (unsampled count of records).",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS label, ${flow_count_expr:raw} / greatest($__interval_s, ${res}) AS flows\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\nGROUP BY time, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 4,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 10
+      }
+    },
+    {
+      "type": "table",
+      "title": "Exporters",
+      "description": "",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT\n  if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS `exporter`, replaceRegexpOne(toString(exporter_address), '^::ffff:', '') AS `exporter address`,\n  any(exporter_site) AS `site`, any(exporter_role) AS `role`, groupUniqArray(flow_type) AS `flow types`,\n  groupUniqArray(sampling_rate) AS `sampling rates`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`, sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`, ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\nGROUP BY exporter_address, `exporter`\nORDER BY `bits/s` DESC",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bits/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "packets/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "pps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "flows/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "id": 5,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 10
+      }
+    },
+    {
+      "type": "row",
+      "id": 6,
+      "title": "Interfaces",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 18
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Inbound traffic per interface",
+      "description": "Bits/s by input interface (exporter, ifIndex, name when known).",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, concat(if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name), ' ', toString(in_if_index), if(in_if_name = '', '', concat(' ', in_if_name))) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}))\nGROUP BY time, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 7,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 19
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Outbound traffic per interface",
+      "description": "Bits/s by output interface (exporter, ifIndex, name when known).",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, concat(if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name), ' ', toString(out_if_index), if(out_if_name = '', '', concat(' ', out_if_name))) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\nGROUP BY time, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 8,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 19
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Inbound utilisation",
+      "description": "Inbound bits/s as % of in_if_speed; only interfaces with a known speed (> 0).",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, concat(if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name), ' ', toString(in_if_index), if(in_if_name = '', '', concat(' ', in_if_name))) AS label,\n  100 * 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) / any(in_if_speed) AS util\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote})) AND in_if_speed > 0\nGROUP BY time, exporter_address, exporter_name, in_if_index, in_if_name, in_if_speed, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 9,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 28
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Outbound utilisation",
+      "description": "Outbound bits/s as % of out_if_speed; only interfaces with a known speed (> 0).",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, concat(if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name), ' ', toString(out_if_index), if(out_if_name = '', '', concat(' ', out_if_name))) AS label,\n  100 * 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) / any(out_if_speed) AS util\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote})) AND out_if_speed > 0\nGROUP BY time, exporter_address, exporter_name, out_if_index, out_if_name, out_if_speed, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 10,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 28
+      }
+    },
+    {
+      "type": "table",
+      "title": "Interfaces",
+      "description": "Per exporter interface over the selected range. Utilisation only where the speed is known.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT\n  exporter AS `exporter`, idx AS `if index`, any(i_name) AS `name`, any(i_descr) AS `description`,\n  any(i_boundary) AS `boundary`, max(i_speed) AS `speed`,\n  8 * sumIf(b, dir = 'in') / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `in bits/s`,\n  8 * sumIf(b, dir = 'out') / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `out bits/s`,\n  if(max(i_speed) > 0, 100 * 8 * sumIf(b, dir = 'in') / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) / max(i_speed), NULL) AS `in util %`,\n  if(max(i_speed) > 0, 100 * 8 * sumIf(b, dir = 'out') / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) / max(i_speed), NULL) AS `out util %`\nFROM (\n  SELECT if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter, in_if_index AS idx, in_if_name AS i_name, in_if_description AS i_descr,\n    in_if_boundary AS i_boundary, in_if_speed AS i_speed, 'in' AS dir, sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) AS b\n  FROM sanzu.${table} WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}))\n  GROUP BY exporter, idx, i_name, i_descr, i_boundary, i_speed\n  UNION ALL\n  SELECT if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter, out_if_index AS idx, out_if_name AS i_name, out_if_description AS i_descr,\n    out_if_boundary AS i_boundary, out_if_speed AS i_speed, 'out' AS dir, sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) AS b\n  FROM sanzu.${table} WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\n  GROUP BY exporter, idx, i_name, i_descr, i_boundary, i_speed\n)\nGROUP BY exporter, idx\nORDER BY `in bits/s` + `out bits/s` DESC\nLIMIT 200",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "speed"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "in bits/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "out bits/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "in util %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "out util %"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "id": 11,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 36
+      }
+    },
+    {
+      "type": "row",
+      "id": 12,
+      "title": "Boundary",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 46
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Traffic by boundary (in / out)",
+      "description": "Bits/s split by input-interface boundary and output-interface boundary (external / internal).",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT time, label, sum(bps) AS bps FROM (\n  SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, concat('in: ', if(in_if_boundary = '', '(unknown)', in_if_boundary)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\n  FROM sanzu.${table} WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}))\n  GROUP BY time, label\n  UNION ALL\n  SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, concat('out: ', if(out_if_boundary = '', '(unknown)', out_if_boundary)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\n  FROM sanzu.${table} WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\n  GROUP BY time, label\n)\nGROUP BY time, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 13,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 16,
+        "x": 0,
+        "y": 47
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Boundary in \u2192 out",
+      "description": "Average bits/s by in-boundary \u2192 out-boundary over the selected range.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT concat(if(in_if_boundary = '', '(unknown)', in_if_boundary), ' \u2192 ',\n  if(out_if_boundary = '', '(unknown)', out_if_boundary)) AS label,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\nGROUP BY label\nORDER BY bps DESC",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "color": {
+            "mode": "continuous-BlYlRd"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [],
+          "fields": ""
+        }
+      },
+      "id": 14,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 16,
+        "y": 47
+      }
+    }
+  ]
+}

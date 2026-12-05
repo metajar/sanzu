@@ -1,0 +1,76 @@
+# Sanzu alert rules (PRD 7.7 M2, C7, N4, risk 3).
+# Plain Prometheus rule file: the Helm chart loads it as-is (no templating).
+# Thresholds are starting points for the Docker stack; tune them per site.
+# Tested by prometheus/tests/sanzu-alerts_test.yaml (make test-monitoring-rules).
+groups:
+  - name: sanzu-pipeline
+    rules:
+      - alert: SanzuTargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Scrape target {{ $labels.job }}/{{ $labels.instance }} is down"
+          description: "Prometheus has failed to scrape {{ $labels.instance }} (job {{ $labels.job }}) for 2 minutes."
+
+      # M2: Connect is falling behind Kafka flows-raw. kafka-exporter reports
+      # -1 for a partition with no committed offset yet; those are skipped.
+      - alert: SanzuKafkaConsumerLagHigh
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-raw"} >= 0) > 100000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Consumer group {{ $labels.consumergroup }} lags {{ $value }} records on {{ $labels.topic }}"
+          description: "Connect has had more than 100000 unconsumed records on flows-raw for 10 minutes. Flows reach ClickHouse late; retention is 48 h."
+
+      # M2, C7: goflow2 dropped received packets before decoding (its internal queue was full).
+      - alert: SanzuCollectorReceiveDrops
+        expr: sum by (instance) (increase(goflow2_flow_dropped_packets_total[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "goflow2 {{ $labels.instance }} dropped {{ $value }} packets in 5 minutes"
+          description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Kernel socket-buffer drops ahead of goflow2 are not visible here (see README, Monitoring)."
+
+      # C7: packets goflow2 could not decode. A restarted collector misses
+      # NetFlow v9/IPFIX templates until exporters resend them (PRD risk 5),
+      # hence the 10 minute hold.
+      - alert: SanzuCollectorDecodeErrors
+        expr: sum by (instance, name) (rate(goflow2_flow_decoder_error_total[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "goflow2 {{ $labels.instance }} fails to decode {{ $labels.name }} packets"
+          description: "goflow2_flow_decoder_error_total has been rising for 10 minutes ({{ printf \"%.2f\" $value }}/s). Check goflow2_flow_process_nf_errors_total for the cause (e.g. template_not_found)."
+
+      - alert: SanzuDLQRateNonZero
+        expr: sum by (instance) (rate(output_sent{job="connect", label="dlq"}[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connect sends {{ printf \"%.2f\" $value }} flows/s to flows-dlq"
+          description: "Records that failed decode or normalize are going to Kafka flows-dlq; the error is in header sanzu_error."
+
+      - alert: SanzuConnectOutputErrors
+        expr: sum by (instance, label) (rate(output_error{job="connect"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connect output {{ $labels.label }} is failing ({{ printf \"%.2f\" $value }} errors/s)"
+          description: "Connect output {{ $labels.label }} has reported errors for 5 minutes. Writes are retried, so lag grows until the output recovers."
+
+      # N4, PRD risk 3: an enrichment processor serves old data.
+      - alert: SanzuEnrichmentDataStale
+        expr: max by (processor) (sanzu_enrich_data_age_seconds) > 7 * 86400
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Enrichment data of processor {{ $labels.processor }} is {{ $value | humanizeDuration }} old"
+          description: "sanzu_enrich_data_age_seconds{processor=\"{{ $labels.processor }}\"} is above 7 days. Refresh the processor's data source and restart Connect."
