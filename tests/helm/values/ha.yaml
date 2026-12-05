@@ -21,7 +21,7 @@ backup:
   s3Endpoint: https://s3.example.internal/sanzu-backups/
   credentialsSecret: sanzu-backup-s3
 grafana:
-  adminSecret: sanzu-grafana-admin
+  adminSecret: corp-grafana-admin
   env:
     GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
     GF_AUTH_DISABLE_LOGIN_FORM: "true"

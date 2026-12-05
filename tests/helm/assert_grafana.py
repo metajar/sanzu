@@ -71,7 +71,7 @@ for case in ("default", "ha", "grafana-persistence"):
     t.eq(pw.get("name"), "sanzu-clickhouse-users-ext" if case == "ha" else "sanzu-clickhouse-users", p + "CH password secret")
     ca = dig(env, "SANZU_CLICKHOUSE_CA_CERT", "valueFrom", "secretKeyRef", default={})
     t.eq((ca.get("name"), ca.get("key")), ("sanzu-clickhouse-tls", "ca.crt"), p + "CH CA secret")
-    admin = "sanzu-grafana-admin"
+    admin = "corp-grafana-admin" if case == "ha" else "sanzu-grafana-admin"
     for k, key in (("GF_SECURITY_ADMIN_USER", "admin-user"), ("GF_SECURITY_ADMIN_PASSWORD", "admin-password")):
         ref = dig(env, k, "valueFrom", "secretKeyRef", default={})
         t.eq((ref.get("name"), ref.get("key")), (admin, key), p + k)
@@ -109,7 +109,7 @@ for case in ("default", "ha", "grafana-persistence"):
         sec = t.one(docs, "Secret", admin)
         t.eq(sorted(sec.get("data", {})), ["admin-password", "admin-user"], p + "generated admin secret keys")
         t.eq(t.all(docs, "PersistentVolumeClaim", DEPLOY), [], p + "no PVC")
-    if case == "ha":  # grafana.adminSecret = sanzu-grafana-admin (checked above), SSO env
+    if case == "ha":  # grafana.adminSecret = corp-grafana-admin (checked above), SSO env
         t.eq(val("GF_AUTH_DISABLE_LOGIN_FORM"), "true", p + "login form disabled")
         t.eq(val("GF_AUTH_GENERIC_OAUTH_ENABLED"), "true", p + "generic oauth")
         t.eq(t.all(docs, "Secret", "sanzu-grafana-admin"), [], p + "no generated admin secret with adminSecret set")
