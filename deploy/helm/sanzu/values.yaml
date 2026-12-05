@@ -87,6 +87,8 @@ clickhouse:
     resources:
       requests: {cpu: 250m, memory: 512Mi}
       limits: {memory: 1Gi}
+    # Keeper Prometheus endpoint (/metrics).
+    metricsPort: 7000
   # Users. Passwords come from existingSecret (keys admin-password, ingest-password,
   # grafana-password) or are generated once and kept across upgrades.
   auth:
@@ -99,12 +101,22 @@ clickhouse:
       issuerRef: {}
     # Neither set: Helm generates a self-signed CA + server cert once (kept via lookup).
     selfSignedValidityDays: 3650
-    # Also encrypt replica-to-replica traffic (cluster secure: yes).
+    # Also encrypt replica-to-replica part fetches (interserver_https_port 9010). Distributed
+    # queries between replicas always use TLS on 9440 (cluster secure: yes).
     interserver: false
+    # Extra SANs for the generated or cert-manager certificate. An existingSecret certificate
+    # must cover clickhouse-<chi>.<ns>.svc and each chi-<chi>-<cluster>-<shard>-<replica> name.
+    extraDnsNames: []
   networkPolicy:
     # Restrict plaintext 8123/9000/9009 to ClickHouse pods and the operator namespace.
     enabled: true
     operatorNamespace: kube-system
+    # Who may scrape 9363 (ClickHouse) and the Keeper metrics port. Default: any pod in the cluster.
+    metricsFrom:
+      - namespaceSelector: {}
+  # Pod placement for ClickHouse and Keeper pods (preferred anti-affinity across nodes is built in).
+  nodeSelector: {}
+  tolerations: []
   # Extra ClickHouse server settings merged into the CHI (configuration.settings).
   settings: {}
 
@@ -114,6 +126,11 @@ migrations:
   enabled: true
   waitTimeoutSeconds: 900
   backoffLimit: 3
+  # Give up on the hook Job after this many seconds (helm install --timeout must be larger).
+  activeDeadlineSeconds: 1200
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
 
 # ---------------------------------------------------------------- Backups (S10)
 backup:
@@ -126,6 +143,11 @@ backup:
   credentialsSecret: ""
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
+  timeZone: Etc/UTC
+  backoffLimit: 1
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
 
 # ---------------------------------------------------------------- Collector (C4-C7)
 goflow2:

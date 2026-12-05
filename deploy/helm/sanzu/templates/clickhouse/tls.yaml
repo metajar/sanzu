@@ -1,0 +1,80 @@
+{{- /*
+ClickHouse server certificate, Secret include "sanzu.chTlsSecretName" with tls.crt, tls.key, ca.crt.
+Sources, first match wins:
+  a) clickhouse.tls.existingSecret       -> nothing rendered here
+  b) clickhouse.tls.certManager.issuerRef -> cert-manager Certificate
+  c) otherwise                            -> self-signed CA (Secret <fullname>-clickhouse-ca) and a
+     server cert signed by it, both kept across upgrades with lookup. The server cert is re-issued
+     by the same CA when its DNS names change (e.g. more shards), so clients keep trusting it.
+*/ -}}
+{{- $tls := .Values.clickhouse.tls -}}
+{{- if not $tls.existingSecret }}
+{{- $dnsNames := list -}}
+{{- range splitList "\n" (include "sanzu.clickhouse.dnsNames" .) }}{{ if . }}{{ $dnsNames = append $dnsNames . }}{{ end }}{{ end -}}
+{{- $cn := printf "clickhouse-%s.%s.svc" (include "sanzu.chiName" .) .Release.Namespace -}}
+{{- if $tls.certManager.issuerRef }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "sanzu.fullname" . }}-clickhouse-tls
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "clickhouse") | nindent 4 }}
+spec:
+  secretName: {{ include "sanzu.chTlsSecretName" . }}
+  commonName: {{ $cn }}
+  dnsNames:
+    {{- toYaml $dnsNames | nindent 4 }}
+  usages: [server auth, client auth, digital signature, key encipherment]
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    {{- toYaml $tls.certManager.issuerRef | nindent 4 }}
+{{- else }}
+{{- $days := int $tls.selfSignedValidityDays -}}
+{{- $sanHash := $dnsNames | join "," | sha256sum | trunc 16 -}}
+{{- $caSecret := lookup "v1" "Secret" .Release.Namespace (include "sanzu.clickhouse.caSecretName" .) -}}
+{{- $ca := dict -}}
+{{- if and $caSecret (hasKey $caSecret.data "ca.crt") (hasKey $caSecret.data "ca.key") -}}
+{{- $ca = buildCustomCert (index $caSecret.data "ca.crt") (index $caSecret.data "ca.key") -}}
+{{- else -}}
+{{- $ca = genCA (printf "%s-clickhouse-ca" (include "sanzu.fullname" .)) $days -}}
+{{- end -}}
+{{- $srvSecret := lookup "v1" "Secret" .Release.Namespace (include "sanzu.chTlsSecretName" .) -}}
+{{- $crt := "" -}}
+{{- $key := "" -}}
+{{- if and $srvSecret $caSecret (eq (dig "metadata" "annotations" "sanzu.io/tls-san-hash" "" $srvSecret) $sanHash) (hasKey $srvSecret.data "tls.crt") (hasKey $srvSecret.data "tls.key") -}}
+{{- $crt = index $srvSecret.data "tls.crt" -}}
+{{- $key = index $srvSecret.data "tls.key" -}}
+{{- else -}}
+{{- $cert := genSignedCert $cn nil $dnsNames $days $ca -}}
+{{- $crt = $cert.Cert | b64enc -}}
+{{- $key = $cert.Key | b64enc -}}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "sanzu.clickhouse.caSecretName" . }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "clickhouse") | nindent 4 }}
+type: Opaque
+data:
+  ca.crt: {{ $ca.Cert | b64enc }}
+  ca.key: {{ $ca.Key | b64enc }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "sanzu.chTlsSecretName" . }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "clickhouse") | nindent 4 }}
+  annotations:
+    sanzu.io/tls-san-hash: {{ $sanHash | quote }}
+type: kubernetes.io/tls
+data:
+  tls.crt: {{ $crt }}
+  tls.key: {{ $key }}
+  ca.crt: {{ $ca.Cert | b64enc }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,87 @@
+{{- /*
+Migrations (S9): clickhouse/migrate.sh and clickhouse/migrations/*.sql, unchanged, from the repo
+(files/clickhouse symlink). A post-install/post-upgrade hook Job runs them with the ClickHouse image.
+
+TLS: the mounted client config sets <secure>, so every clickhouse-client call in migrate.sh uses TLS:
+  - CLICKHOUSE_HOST:9440 is the client Service clickhouse-<chi> (TLS port);
+  - the per-replica checks use host:port from system.clusters, which is
+    chi-<chi>-<cluster>-<shard>-<replica>:9440 because the CHI cluster is `secure: yes`.
+Both names are in the server certificate. Plaintext 9000 is never used (and the NetworkPolicy
+would block it from this pod).
+*/ -}}
+{{- if .Values.migrations.enabled }}
+{{- $args := include "sanzu.clickhouse.migrationsArgs" . | fromJson -}}
+{{- $_ := set $args "ctx" $ -}}
+{{- $cm := printf "%s-clickhouse-migrations" (include "sanzu.fullname" .) -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $cm }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "migrations") | nindent 4 }}
+{{- include "sanzu.filesConfigMapData" $args }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "sanzu.fullname" . }}-clickhouse-migrate
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "migrations") | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ int .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ int .Values.migrations.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "migrations") | nindent 8 }}
+      annotations:
+        checksum/migrations: {{ include "sanzu.filesChecksum" $args }}
+    spec:
+      restartPolicy: Never
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- include "sanzu.clickhouse.clientPodSecurity" . | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "sanzu.image" (dict "ctx" $ "key" "clickhouse") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["/bin/sh", "/clickhouse/migrate.sh"]
+          env:
+            - {name: CLICKHOUSE_HOST, value: {{ include "sanzu.clickhouseHost" . | quote }}}
+            - {name: CLICKHOUSE_PORT, value: "9440"}
+            - {name: CLICKHOUSE_USER, value: sanzu_admin}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "sanzu.chSecretName" . }}, key: admin-password}
+            - {name: MIGRATIONS_DIR, value: /clickhouse/migrations}
+            - {name: CLUSTER, value: {{ .Values.clickhouse.cluster | quote }}}
+            - {name: WAIT_TIMEOUT, value: {{ .Values.migrations.waitTimeoutSeconds | int | quote }}}
+            - {name: HOME, value: /tmp}
+          volumeMounts:
+            - name: migrations
+              mountPath: /clickhouse
+              readOnly: true
+            {{- include "sanzu.clickhouse.clientVolumeMounts" . | nindent 12 }}
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            {{- include "sanzu.clickhouse.clientContainerSecurity" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+      volumes:
+        - name: migrations
+          configMap:
+            name: {{ $cm }}
+            items:
+              {{- include "sanzu.filesVolumeItems" $args | nindent 14 }}
+        {{- include "sanzu.clickhouse.clientVolumes" . | nindent 8 }}
+        - name: tmp
+          emptyDir: {}
+{{- end }}
