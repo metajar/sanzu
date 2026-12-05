@@ -132,5 +132,6 @@ Still to check on a real multi-node cluster:
 - durability on real storage classes, including a whole-node loss (kind only kills pods);
 - throughput and sizing (milestone 4 / 7);
 - cert-manager issuance (only rendered and schema-checked here), and SSO against the real IdP.
+- `connect.dataVolume` (a volume mounted at `/connect/data` inside the read-only `/connect` ConfigMap mount). It is rendered and asserted, but the kind run uses the ConfigMap data.
 
 Tools (helm, kubeconform, kubectl, kind) are pinned and downloaded with sha256 checks into `$SANZU_TOOLS_DIR` (default `~/.cache/sanzu/tools`) by `tests/helm/tools.sh`. Nothing is installed system-wide.
