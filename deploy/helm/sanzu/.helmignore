@@ -1,0 +1,19 @@
+# files/ holds symlinks into the repo (single source). Keep out what pods never read.
+.git/
+*.swp
+*.bak
+*.tmp
+*~
+.DS_Store
+README.md.orig
+files/connect/tests/
+files/connect/data/tools/
+files/connect/data/geoip/
+files/connect/data/*.csv
+files/connect/data/build
+files/connect/data/README.md
+files/connect/proto/README.md
+files/clickhouse/config/
+files/grafana/dashboards/README.md
+files/goflow2/README.md
+__pycache__/

@@ -1,0 +1,8 @@
+Sanzu {{ .Chart.Version }} installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+Kafka (Strimzi):       {{ include "sanzu.kafkaBootstrap" . }}  (TLS + SCRAM-SHA-512)
+ClickHouse (Altinity): https://{{ include "sanzu.clickhouseHost" . }}:8443, native TLS :9440
+Migrations run as a post-install/post-upgrade hook Job; use --timeout 20m on first install.
+
+Check progress:
+  kubectl -n {{ .Release.Namespace }} get kafka,kafkanodepool,kafkatopic,kafkauser,chi,chk,pods

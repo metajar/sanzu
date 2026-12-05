@@ -5,7 +5,7 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards ps logs
+.PHONY: help up down smoke test test-rollups test-dashboards test-helm helm-kind ps logs
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -28,6 +28,12 @@ test-rollups: up ## Start the stack, then check the rollup tables (leaves it run
 
 test-dashboards: up ## Start the stack, wait for rollup rows, then check the dashboards live
 	python3 tests/dashboards.py
+
+test-helm: ## Helm chart checks, no cluster: lint, render, kubeconform (+ operator CRDs), assertions
+	tests/helm/run.sh
+
+helm-kind: ## Install the chart on a throwaway kind cluster, kill one pod per tier, check no acked data lost (slow; not in the suite)
+	tests/helm_kind.sh
 
 ps: ## List the stack's containers
 	$(COMPOSE) ps -a
