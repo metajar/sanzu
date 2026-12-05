@@ -10,7 +10,9 @@
 #   sampler_address  192.0.2.77 (TEST-NET-1; generator rows carry the generator pod IP)
 #   src_addr         10.x.y.z where x.y.z = the marker id (1, 2, 3, ...), unique per record
 #   time_received_ns now (so TTL and partitioning treat it as live data)
-#   Kafka key        sanzu-e2e-marker
+#   Kafka key        the marker id; partition = id % 24 (manual partitioner), so consecutive
+#                    markers go round-robin over all 24 flows-raw partitions: every broker leads
+#                    some of them and every Connect pod consumes some.
 # Delivery report: the broker output is fan_out_sequential, so the stdout line "ACK <id>" is
 # written only after kafka_franz got the produce acknowledged (franz-go: acks=all, idempotent).
 # A failed write is retried (possibly duplicating, which at-least-once allows).
@@ -46,7 +48,9 @@ output:
       - kafka_franz:
           seed_brokers: [ "${BOOTSTRAP}" ]
           topic: flows-raw
-          key: sanzu-e2e-marker
+          key: '${! @marker_id }'
+          partitioner: manual
+          partition: '${! @marker_id.int64() % 24 }'
           tls:
             enabled: true
             root_cas_file: /ca/ca.crt

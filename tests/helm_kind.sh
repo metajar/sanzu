@@ -275,38 +275,101 @@ wait_for "first acked marker" 120 first_ack
 sleep 20   # some markers before the first kill
 
 # ------------------------------------------------------------------------------- kill phase
-# kill TIER MODE POD: delete one pod (graceful, or crash = --grace-period=0 --force), then wait
-# until the tier has recovered.
+# kill TIER MODE POD: kill one pod, then wait until the tier has recovered.
+#   graceful: kubectl delete (SIGTERM, grace period; the controller recreates the pod).
+#   crash:    SIGKILL of the main container's init process from the kind node's runtime (no
+#             SIGTERM, no grace period, no shutdown hooks); the kubelet restarts the container in
+#             the same pod. Not `kubectl delete --force`: the kubelet still sends SIGTERM for that.
+# Records the highest acked marker id before the kill and after recovery (KILLS), so the
+# assertions can report acked vs stored markers per kill window.
+declare -a KILLS=()
 kill_pod() {
-    local tier=$1 mode=$2 pod=$3 s e uid
+    local tier=$1 mode=$2 pod=$3 s e uid c rc0 a0 a1 info=""
+    [ -n "$pod" ] || die "no $tier pod to kill"
     s=$(date +%s)
     uid=$(k get pod "$pod" -o jsonpath='{.metadata.uid}')
-    log "kill $tier pod $pod ($mode)"
+    a0=$(acked_hi)
+    case $tier in
+        kafka) info="leads $(leader_parts "$pod")/24 flows-raw partitions" ;;
+        clickhouse) info="$(recent_inserts "$pod") ingest INSERTs in last 30s" ;;
+    esac
+    log "kill $tier pod $pod ($mode) at acked id $a0${info:+; $info}"
     if [ "$mode" = crash ]; then
-        k delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1
+        c=$(main_ctr "$tier" "$pod")
+        rc0=$(restarts "$pod" "$c")
+        hard_kill "$pod" "$c" || die "hard kill of $pod/$c failed"
+        wait_for "$pod/$c restarted after SIGKILL and Ready" 900 ctr_restarted "$pod" "$c" "$rc0"
+        info+="${info:+; }exit $(k get pod "$pod" -o jsonpath="{.status.containerStatuses[?(@.name==\"$c\")].lastState.terminated.exitCode}")"
     else
         k delete pod "$pod" --wait=false >/dev/null
     fi
     case $tier in
         goflow2|connect)
             # Old pod gone (a terminating pod can still look Ready) and every replica Ready.
-            wait_for "$pod gone" 600 pod_gone "$pod"
+            [ "$mode" = crash ] || wait_for "$pod gone" 600 pod_gone "$pod"
             wait_for "$tier replicas Ready" 600 deploy_full "$tier" ;;
         kafka)
-            wait_for "broker $pod replaced and Ready" 900 pod_replaced "$pod" "$uid"
+            [ "$mode" = crash ] || wait_for "broker $pod replaced and Ready" 900 pod_replaced "$pod" "$uid"
             wait_for "Kafka Ready" 900 kafka_ready
             wait_for "no under-replicated partitions" 900 no_urp ;;
         clickhouse)
-            wait_for "replica $pod replaced and Ready" 900 pod_replaced "$pod" "$uid"
+            [ "$mode" = crash ] || wait_for "replica $pod replaced and Ready" 900 pod_replaced "$pod" "$uid"
             wait_for "CHI Completed" 900 chi_completed
             wait_for "ClickHouse replicas writable" 600 ch_replicas_healthy ;;
         keeper)
-            wait_for "keeper $pod replaced and Ready" 600 pod_replaced "$pod" "$uid"
+            [ "$mode" = crash ] || wait_for "keeper $pod replaced and Ready" 600 pod_replaced "$pod" "$uid"
             wait_for "ClickHouse replicas writable" 600 ch_replicas_healthy ;;
     esac
     e=$(date +%s)
-    SUMMARY+=("$(printf 'kill %-10s %-8s %-30s recovered in %4ss' "$tier" "$mode" "$pod" $((e - s)))")
+    a1=$(acked_hi)
+    KILLS+=("$tier|$mode|$pod|$((e - s))|$a0|$a1|$info")
+    log "recovered $tier in $((e - s))s, acked id now $a1"
     sleep 15   # let traffic flow on the recovered tier before the next kill
+}
+acked_hi() { k logs e2e-producer | awk '$1 == "ACK" && $2 + 0 > m { m = $2 + 0 } END { print m + 0 }'; }
+# main_ctr TIER POD: the container to SIGKILL (the tier's server, not a sidecar).
+main_ctr() {
+    case $1 in
+        kafka|connect|clickhouse) echo "$1" ;;
+        *) k get pod "$2" -o jsonpath='{.spec.containers[0].name}' ;;
+    esac
+}
+restarts() { k get pod "$1" -o jsonpath="{.status.containerStatuses[?(@.name==\"$2\")].restartCount}"; }
+# hard_kill POD CONTAINER: SIGKILL the container's init process (host PID from crictl on the
+# kind node). When a PID namespace's init dies, the kernel SIGKILLs every process left in it.
+# (`kill -9 1` inside the container does nothing: a namespace's init ignores it.)
+hard_kill() {
+    local node cid pid
+    node=$(k get pod "$1" -o jsonpath='{.spec.nodeName}')
+    cid=$(k get pod "$1" -o jsonpath="{.status.containerStatuses[?(@.name==\"$2\")].containerID}")
+    cid=${cid#*://}
+    [ -n "$cid" ] || return 1
+    pid=$(docker exec "$node" crictl inspect -o go-template --template '{{.info.pid}}' "$cid")
+    [ "$pid" -gt 1 ] 2>/dev/null || return 1
+    log "SIGKILL $1/$2: node $node, container ${cid:0:12}, host pid $pid"
+    docker exec "$node" kill -KILL "$pid"
+}
+ctr_restarted() {
+    local rc; rc=$(restarts "$1" "$2")
+    [ -n "$rc" ] && [ "$rc" -gt "$3" ] && pods_ready "$1"
+}
+# leader_parts BROKER_POD: how many flows-raw partitions it leads (node id = pod name suffix).
+leader_parts() {
+    k exec "deploy/$KAFKA-kafka-exporter" -- curl -s localhost:9404/metrics |
+        awk -v id="${1##*-}" '/^kafka_topic_partition_leader\{.*topic="flows-raw"/ && $NF == id {n++} END {print n + 0}'
+}
+# recent_inserts POD: sanzu_ingest INSERTs this replica finished in the last 30 s.
+recent_inserts() {
+    chq "$1" "SELECT count() FROM system.query_log WHERE user = 'sanzu_ingest' AND query_kind = 'Insert' AND type = 'QueryFinish' AND event_time > now() - 30 SETTINGS log_queries = 0" 2>/dev/null || echo 0
+}
+# busiest_chi: the replica that served the most sanzu_ingest INSERTs in the last 30 s.
+busiest_chi() {
+    local p n best="" bn=-1
+    for p in $(chi_pods); do
+        n=$(recent_inserts "$p"); n=${n:-0}
+        if [ "$n" -gt "$bn" ]; then bn=$n; best=$p; fi
+    done
+    echo "$best"
 }
 pod_gone() { ! k get pod "$1" >/dev/null 2>&1; }
 # pod_replaced NAME OLD_UID: a pod of that name with another UID exists and is Ready.
@@ -335,7 +398,11 @@ b1=$(pick broker_pods)
 kill_pod kafka graceful "$b1"
 kill_pod kafka crash "$(broker_pods | grep -v -x "$b1" | shuf -n1)"
 kill_pod clickhouse graceful "$(pick chi_pods)"
-kill_pod keeper graceful "$(pick keeper_pods)"
+# Crash the replica that is serving Connect's INSERTs right now, mid-insert.
+kill_pod clickhouse crash "$(busiest_chi)"
+k1=$(pick keeper_pods)
+kill_pod keeper graceful "$k1"
+kill_pod keeper crash "$(keeper_pods | grep -v -x "$k1" | shuf -n1)"
 last_kill=$(date +%s)
 
 phase "drain"
@@ -381,9 +448,27 @@ SUMMARY+=("generator rows: $gen_before before kills, $gen_after received after t
 fail=0
 [ "$n_missing" = 0 ] || { log "LOST acked markers: $n_missing of $acked_ids, e.g. $(head -5 "$work/missing-ids" | tr '\n' ' ')"; fail=1; }
 [ "$m_rows" -ge "$acked_ids" ] || { log "marker rows $m_rows < acked $acked_ids"; fail=1; }
-# An empty DLQ implies no marker on it (the markers' Kafka key, sanzu-e2e-marker, would tell).
+# An empty DLQ implies no marker on it.
 [ "$dlq_total" = 0 ] || { log "flows-dlq is not empty: $dlq_total records"; fail=1; }
 [ "$gen_after" -gt 0 ] || { log "no generator rows after the last kill"; fail=1; }
+# Markers are written round-robin to partition id % 24: count the partitions acked markers span.
+acked_parts=$(awk '{ p[$1 % 24] = 1 } END { n = 0; for (x in p) n++; print n }' "$work/acked-ids")
+stored_parts=$(awk '{ p[$1 % 24] = 1 } END { n = 0; for (x in p) n++; print n }' "$work/ch-ids")
+SUMMARY+=("marker partitions: acked ids span $acked_parts/24 flows-raw partitions, stored ids $stored_parts/24")
+[ "$acked_parts" -ge 20 ] || { log "acked markers span only $acked_parts of 24 partitions"; fail=1; }
+# Per kill: acked vs stored marker ids in the window from the kill to the tier's recovery.
+SUMMARY+=("$(printf '%-10s %-8s %-28s %6s %7s %7s %7s  %s' tier mode pod recov acked stored missing note)")
+for kl in "${KILLS[@]}"; do
+    IFS='|' read -r t m p rec a0 a1 note <<<"$kl"
+    w_acked=$(awk -v a="$a0" -v b="$a1" '$1 > a && $1 <= b' "$work/acked-ids" | wc -l)
+    w_stored=$(awk -v a="$a0" -v b="$a1" '$1 > a && $1 <= b' "$work/ch-ids" | wc -l)
+    w_miss=$(awk -v a="$a0" -v b="$a1" '$1 > a && $1 <= b' "$work/missing-ids" | wc -l)
+    SUMMARY+=("$(printf '%-10s %-8s %-28s %5ss %7s %7s %7s  ids %s-%s %s' "$t" "$m" "$p" "$rec" "$w_acked" "$w_stored" "$w_miss" "$((a0 + 1))" "$a1" "$note")")
+done
+if [ "$n_missing" != 0 ]; then
+    log "missing acked ids by partition (id % 24): $(awk '{ c[$1 % 24]++ } END { for (p in c) printf "p%s=%s ", p, c[p] }' "$work/missing-ids")"
+    log "missing acked ids (first 40): $(head -40 "$work/missing-ids" | tr '\n' ' ')"
+fi
 
 # ------------------------------------------------------------------------------- backup
 phase "backup"
