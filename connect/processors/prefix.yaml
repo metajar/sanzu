@@ -31,7 +31,27 @@
 #           it and the mutation that deletes it only run, on those flows.
 #   never   block, call out, or error/drop the message (an errored message goes to the DLQ).
 processor_resources:
+  # Guard (PRD N3, E6, N1). The pipeline calls enrich_prefix. The work is in
+  # enrich_prefix_core below, which loads its data files when Connect builds it.
+  # If a data file is missing or corrupt, the core cannot be built: Connect still
+  # starts, and every call to the core errors. The guard turns that into a flagged
+  # flow (columns left empty, "prefix" appended to enrich_missing, one error counted)
+  # so the other processors and the ClickHouse insert carry on and nothing goes to
+  # the DLQ for that reason. tests/enrichment_degraded.sh proves it per data file.
   - label: enrich_prefix
+    processors:
+      # try: a core that failed to build returns a processor-level error, which would
+      # skip the catch below; inside try it becomes a normal message error.
+      - try:
+          - resource: enrich_prefix_core
+      - catch:
+          - mutation: |
+              root.enrich_missing = if this.enrich_missing.contains("prefix") { this.enrich_missing } else { this.enrich_missing.append("prefix") }
+          - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: prefix } }
+          - metric: { type: counter, name: sanzu_enrich_misses_total, labels: { processor: prefix } }
+          - metric: { type: counter, name: sanzu_enrich_errors_total, labels: { processor: prefix } }
+
+  - label: enrich_prefix_core
     try:
       - mutation: |
           import "/connect/data/gen/prefixes.blobl"

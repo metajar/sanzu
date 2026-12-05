@@ -31,7 +31,27 @@
 #          messages never reach it. The `catch` below only sees (and clears) an error
 #          raised by this resource's own mapping on input that breaks the contract.
 processor_resources:
+  # Guard (PRD N3, E6, N1). The pipeline calls enrich_exporter. The work is in
+  # enrich_exporter_core below, which loads its data files when Connect builds it.
+  # If a data file is missing or corrupt, the core cannot be built: Connect still
+  # starts, and every call to the core errors. The guard turns that into a flagged
+  # flow (columns left empty, "exporter" appended to enrich_missing, one error counted)
+  # so the other processors and the ClickHouse insert carry on and nothing goes to
+  # the DLQ for that reason. tests/enrichment_degraded.sh proves it per data file.
   - label: enrich_exporter
+    processors:
+      # try: a core that failed to build returns a processor-level error, which would
+      # skip the catch below; inside try it becomes a normal message error.
+      - try:
+          - resource: enrich_exporter_core
+      - catch:
+          - mutation: |
+              root.enrich_missing = if this.enrich_missing.contains("exporter") { this.enrich_missing } else { this.enrich_missing.append("exporter") }
+          - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: exporter } }
+          - metric: { type: counter, name: sanzu_enrich_misses_total, labels: { processor: exporter } }
+          - metric: { type: counter, name: sanzu_enrich_errors_total, labels: { processor: exporter } }
+
+  - label: enrich_exporter_core
     processors:
       - mutation: |
           import "/connect/data/gen/exporters.blobl"
