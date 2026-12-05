@@ -214,6 +214,25 @@ for p in $(chi_pods); do
 done
 log "schema:$schema_report"
 [ "$schema_same" = 1 ] || die "ClickHouse replicas differ in schema (did migrations run before every replica joined the cluster?):$schema_report"
+# Query-text logs expire after clickhouse.queryLogTTLDays (15 by default) on every replica. Only
+# this test merges the operator's own config.d (which defines query_log with an <engine>) with
+# the chart's. Log tables are created on first use: query_log must exist (SYSTEM FLUSH LOGS
+# after the queries above); the other two must have the TTL wherever they exist.
+ttl_report=""
+for p in $(chi_pods); do
+    chq "$p" "SYSTEM FLUSH LOGS" >/dev/null || die "$p: SYSTEM FLUSH LOGS failed"
+    for t in query_log query_thread_log query_views_log; do
+        eng=$(chq "$p" "SELECT engine_full FROM system.tables WHERE database = 'system' AND name = '$t'")
+        if [ -z "$eng" ]; then
+            [ "$t" != query_log ] || die "$p: no system.query_log after SYSTEM FLUSH LOGS"
+            continue
+        fi
+        grep -q 'TTL event_date + toIntervalDay(15)' <<<"$eng" || die "$p: system.$t has no 15-day TTL: $eng"
+        ttl_report+=" $p/$t"
+    done
+done
+log "15-day TTL on:$ttl_report"
+SUMMARY+=("query-text log TTL 15 days on:$ttl_report")
 
 # ------------------------------------------------------------------------------- traffic
 phase "generator rows"

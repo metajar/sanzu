@@ -6,6 +6,7 @@ existing users Secret, interserver TLS, backup with a credentials Secret) and
 clickhouse-external (3x3, existing TLS + users Secrets, IAM backup, policy and migrations off).
 """
 import base64, glob, os, re, sys
+import xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lib
@@ -24,6 +25,28 @@ EXPECT = {
                                 backup=True, creds=None, policy=False, migrations=False, interserver=True),
 }
 SECRET_RE = re.compile(r"(?i)(password|secret|access[_-]?key)\s*[=:]\s*\S|--password|IDENTIFIED")
+
+
+# System logs that the Altinity operator (0.27.4, pinned in tests/helm_kind.sh) defines with an
+# <engine> in its own config.d/01-clickhouse-0{3,4,5}-*.xml. A chart entry for one of these merges
+# with the operator's unless it has replace="1".
+OPERATOR_ENGINE_LOGS = {"query_log", "part_log", "trace_log"}
+
+
+def check_system_log_merge(case, name, body):
+    """A chart config file must not give any system log both <engine> and <ttl> after merging."""
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as err:
+        t.fail(f"{case}: {name} is not XML: {err}")
+        return
+    for el in root:
+        if el.find("ttl") is None:
+            continue
+        t.ok(el.find("engine") is None, f"{case}: {name}: <{el.tag}> has both <engine> and <ttl>")
+        t.ok(el.tag not in OPERATOR_ENGINE_LOGS or el.get("replace") == "1",
+             f"{case}: {name}: <{el.tag}> <ttl> merges with the operator's <engine> "
+             f"(use replace=\"1\" and put the TTL inside <engine>)")
 
 
 def by_kind(docs, kind):
@@ -154,12 +177,32 @@ for case, e in EXPECT.items():
         t.eq(prof.get(f"grafana/constraints/{k}/max"), want, f"{case}: grafana {k} capped by a constraint")
     # Query-text system logs expire with raw flows, as in the Docker config.
     qlog = files.get("config.d/sanzu-query-log.xml", "")
-    for lt in ("query_log", "query_thread_log", "query_views_log"):
-        t.ok(re.search(rf"<{lt}>.*?<ttl>event_date \+ INTERVAL 15 DAY DELETE</ttl>.*?</{lt}>", qlog, re.S),
+    try:
+        qroot = ET.fromstring(qlog)
+    except ET.ParseError as err:
+        t.fail(f"{case}: config.d/sanzu-query-log.xml is not XML: {err}")
+        qroot = ET.Element("clickhouse")
+    # query_log: the operator defines it with an <engine>, so the chart replaces that entry and
+    # puts the TTL inside its own <engine> (a <ttl> next to an <engine> stops ClickHouse).
+    ql = qroot.find("query_log")
+    t.ok(ql is not None and ql.get("replace") == "1", f"{case}: query_log replaces the operator's entry")
+    t.ok(ql is not None and ql.find("ttl") is None, f"{case}: query_log has no <ttl> (TTL goes in <engine>)")
+    t.ok(ql is not None and re.search(r"^ENGINE = MergeTree .*\bTTL event_date \+ INTERVAL 15 DAY DELETE$",
+                                       (ql.findtext("engine") or "").strip()),
+         f"{case}: system.query_log engine TTL 15 days")
+    for lt in ("query_thread_log", "query_views_log"):
+        el = qroot.find(lt)
+        t.ok(el is not None and (el.findtext("ttl") or "").strip() == "event_date + INTERVAL 15 DAY DELETE",
              f"{case}: system.{lt} TTL 15 days")
+    for lt in ("query_log", "query_thread_log", "query_views_log"):
         t.ok(re.search(rf"<{lt}>.*?<ttl>event_date \+ INTERVAL 15 DAY DELETE</ttl>.*?</{lt}>",
                        lib.repo_file("clickhouse/config/server/config.d/sanzu.xml").decode(), re.S),
              f"Docker config: system.{lt} TTL 15 days")
+    # No chart system-log entry may end up with both <engine> and <ttl> once merged with the
+    # operator's own config.d files (ClickHouse exits with BAD_ARGUMENTS, code 36).
+    for name, body in files.items():
+        if name.endswith(".xml"):
+            check_system_log_merge(case, name, body)
     t.ok(not any(isinstance(v, str) and len(v) >= 16 and k.endswith("password") for k, v in users.items()),
          f"{case}: no literal password in the CHI")
 

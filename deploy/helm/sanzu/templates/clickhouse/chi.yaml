@@ -129,14 +129,17 @@ spec:
                 </client>
             </openSSL>
         </clickhouse>
-      # Query-text system logs expire with raw flows (clickhouse.queryLogTTLDays); same as
-      # clickhouse/config/server/config.d/sanzu.xml (Docker).
+      # Query-text system logs expire with raw flows (clickhouse.queryLogTTLDays), as in
+      # clickhouse/config/server/config.d/sanzu.xml (Docker). The Altinity operator ships its own
+      # query_log with an <engine> (config.d/01-clickhouse-03-query_log.xml); ClickHouse refuses to
+      # start when a merged entry has both <engine> and <ttl>, so query_log replaces the operator's
+      # entry and carries the TTL inside <engine>. The operator gives the other two no <engine>.
       config.d/sanzu-query-log.xml: |
         <clickhouse>
-            <query_log>
+            <query_log replace="1">
                 <database>system</database>
                 <table>query_log</table>
-                <ttl>event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</ttl>
+                <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</engine>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_log>
             <query_thread_log>
