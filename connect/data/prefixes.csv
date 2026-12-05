@@ -1,0 +1,22 @@
+# Own prefixes for enrich_prefix (connect/processors/prefix.yaml).
+# Columns: prefix,name,site,role,tenant   (name required; site/role/tenant may be empty)
+# prefix: IPv4 or IPv6 network in CIDR form, no host bits set, each listed once.
+# Fields must not contain '|'. The most specific (longest) matching prefix wins.
+# Lines starting with '#' are comments. After editing: connect/data/build, restart Connect.
+prefix,name,site,role,tenant
+# data centre 1
+10.0.0.0/16,dc1-servers,dc1,servers,core
+10.0.1.0/24,dc1-db,dc1,database,payments
+10.0.1.128/25,dc1-db-replica,dc1,database,payments
+# data centre 2
+10.1.0.0/16,dc2-servers,dc2,servers,core
+# head office
+10.20.0.0/16,office-lan,central,users,corp
+# management / exporters
+192.168.1.0/24,mgmt,dc1,management,core
+# public address space we own (documentation range, RFC 5737)
+192.0.2.0/24,public-web,dc1,dmz,web
+# IPv6
+2001:db8:1::/48,dc1-v6,dc1,servers,core
+2001:db8:1:20::/64,dc1-v6-db,dc1,database,payments
+fd00:10::/32,lab-ula,lab,lab,
