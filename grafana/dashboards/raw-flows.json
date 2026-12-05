@@ -1,0 +1,242 @@
+{
+  "id": null,
+  "uid": "sanzu-raw-flows",
+  "title": "Raw flow search",
+  "description": "Individual flows from sanzu.flows (last 15 days), filtered by address/CIDR, port, protocol and exporter.",
+  "tags": [
+    "sanzu",
+    "netflow"
+  ],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 0,
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timepicker": {},
+  "annotations": {
+    "list": []
+  },
+  "links": [],
+  "templating": {
+    "list": [
+      {
+        "name": "table",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT 'flows'",
+        "definition": "SELECT 'flows'",
+        "hide": 2,
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0
+      },
+      {
+        "name": "res",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+        "definition": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+        "hide": 2,
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0
+      },
+      {
+        "name": "flow_count_expr",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
+        "definition": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
+        "hide": 2,
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0
+      },
+      {
+        "name": "src",
+        "label": "Src address / CIDR",
+        "type": "textbox",
+        "description": "Source address or CIDR, IPv4 or IPv6",
+        "hide": 0,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": [],
+        "skipUrlSync": false
+      },
+      {
+        "name": "dst",
+        "label": "Dst address / CIDR",
+        "type": "textbox",
+        "description": "Destination address or CIDR, IPv4 or IPv6",
+        "hide": 0,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": [],
+        "skipUrlSync": false
+      },
+      {
+        "name": "port",
+        "label": "Port",
+        "type": "textbox",
+        "description": "Source or destination port",
+        "hide": 0,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": [],
+        "skipUrlSync": false
+      },
+      {
+        "name": "proto",
+        "label": "Protocol",
+        "type": "textbox",
+        "description": "Protocol number or name (tcp, udp, icmp, ...)",
+        "hide": 0,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": [],
+        "skipUrlSync": false
+      },
+      {
+        "name": "exporter",
+        "label": "Exporter",
+        "type": "textbox",
+        "description": "Exporter address or part of its name",
+        "hide": 0,
+        "query": "",
+        "current": {
+          "text": "",
+          "value": ""
+        },
+        "options": [],
+        "skipUrlSync": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "About this search",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 4
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "Searches individual flows in `sanzu.flows`, which keeps the **last 15 days**: older ranges return nothing. Addresses and ports exist only there, not in the rollups.\n\nLeave a box empty to match everything. **Src / Dst**: an address (`192.0.2.7`, `2001:db8::1`) or a CIDR (`10.0.0.0/8`, `2001:db8::/32`). **Port**: matches source or destination port. **Protocol**: a number (`6`) or `tcp`, `udp`, `icmp`, `icmpv6`, `gre`, `esp`. **Exporter**: an address or part of its name.\n\nNewest first, at most 1000 rows. *scaled* = reported x sampling rate (rate 0 counts as 1)."
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Flows (newest first, max 1000)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 22
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "bytes_.*"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "decbytes"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT\n  time_received AS time,\n  if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter,\n  in_if_index AS in_if,\n  out_if_index AS out_if,\n  replaceRegexpOne(toString(src_addr), '^::ffff:', '') AS src,\n  src_port,\n  replaceRegexpOne(toString(dst_addr), '^::ffff:', '') AS dst,\n  dst_port,\n  multiIf(proto = 6, 'TCP', proto = 17, 'UDP', proto = 1, 'ICMP', proto = 58, 'ICMPv6', proto = 47, 'GRE', proto = 50, 'ESP', toString(proto)) AS protocol,\n  bytes * if(sampling_rate = 0, 1, sampling_rate) AS bytes_scaled,\n  packets * if(sampling_rate = 0, 1, sampling_rate) AS packets_scaled,\n  bytes AS bytes_reported,\n  packets AS packets_reported,\n  sampling_rate,\n  src_as,\n  dst_as,\n  tcp_flags,\n  flow_type\nFROM sanzu.flows\nWHERE $__timeFilter(time_received)\n  AND (trimBoth(${src:sqlstring}) = '' OR isIPAddressInRange(replaceRegexpOne(toString(src_addr), '^::ffff:', ''), if(position(trimBoth(${src:sqlstring}), '/') > 0, trimBoth(${src:sqlstring}), concat(trimBoth(${src:sqlstring}), if(position(trimBoth(${src:sqlstring}), ':') > 0, '/128', '/32')))))\n  AND (trimBoth(${dst:sqlstring}) = '' OR isIPAddressInRange(replaceRegexpOne(toString(dst_addr), '^::ffff:', ''), if(position(trimBoth(${dst:sqlstring}), '/') > 0, trimBoth(${dst:sqlstring}), concat(trimBoth(${dst:sqlstring}), if(position(trimBoth(${dst:sqlstring}), ':') > 0, '/128', '/32')))))\n  AND (trimBoth(${port:sqlstring}) = '' OR toString(src_port) = trimBoth(${port:sqlstring}) OR toString(dst_port) = trimBoth(${port:sqlstring}))\n  AND (lower(trimBoth(${proto:sqlstring})) = '' OR toString(proto) = lower(trimBoth(${proto:sqlstring})) OR lower(multiIf(proto = 6, 'TCP', proto = 17, 'UDP', proto = 1, 'ICMP', proto = 58, 'ICMPv6', proto = 47, 'GRE', proto = 50, 'ESP', toString(proto))) = lower(trimBoth(${proto:sqlstring})))\n  AND (trimBoth(${exporter:sqlstring}) = '' OR replaceRegexpOne(toString(exporter_address), '^::ffff:', '') = replaceRegexpOne(trimBoth(${exporter:sqlstring}), '^::ffff:', '') OR positionCaseInsensitive(exporter_name, trimBoth(${exporter:sqlstring})) > 0)\nORDER BY time_received DESC\nLIMIT 1000"
+        }
+      ]
+    }
+  ]
+}

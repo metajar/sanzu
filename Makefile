@@ -5,10 +5,10 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test ps logs
+.PHONY: help up down smoke test test-rollups test-dashboards ps logs
 
 help: ## Show this help
-	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-8s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 up: ## Start the full stack and wait until it is healthy
 	$(COMPOSE) up -d --wait
@@ -21,6 +21,13 @@ smoke: up ## Start the stack, then check flows reach ClickHouse (leaves it runni
 
 test: ## Unit-level checks that need no running stack
 	tests/smoke_connect.sh
+	@if [ -f tests/dashboards_static.py ]; then python3 tests/dashboards_static.py; fi
+
+test-rollups: up ## Start the stack, then check the rollup tables (leaves it running)
+	tests/rollups.sh
+
+test-dashboards: up ## Start the stack, wait for rollup rows, then check the dashboards live
+	python3 tests/dashboards.py
 
 ps: ## List the stack's containers
 	$(COMPOSE) ps -a

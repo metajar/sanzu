@@ -9,7 +9,7 @@ Needs Docker with Compose v2 (`docker compose`), `make`, `curl`.
 ```sh
 make up      # start the stack and wait until every service is healthy
 make smoke   # make up, then check flows reach ClickHouse within 60 s (stack keeps running)
-make test    # unit-level checks that need no stack (Connect lint + config unit tests)
+make test    # checks that need no stack (Connect lint + config unit tests, dashboard static check)
 make ps      # list containers;  make logs [SERVICE=connect]
 make down    # stop and delete containers, networks and volumes
 ```
@@ -54,6 +54,17 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 
 The `flows` columns are listed in [docs/schema.md](docs/schema.md).
 
+## Rollups and dashboards
+
+Materialized views fill three rollup tables from every insert into `flows`: `flows_1m` (kept 7 days), `flows_5m` (90 days) and `flows_1h` (365 days). They have the same columns as `flows`, without addresses and ports, plus a `flow_count` measure. Details: [docs/rollups.md](docs/rollups.md).
+
+Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top talkers, Exporters and interfaces, and Raw flow search. Dashboards 1-3 pick `flows` or a rollup from the selected time range, through a hidden `table` variable. Raw search reads `flows` only, so it covers the last 15 days. Conventions: [grafana/dashboards/README.md](grafana/dashboards/README.md).
+
+```sh
+make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live rows)
+make test-dashboards  # make up, then tests/dashboards.py (provisioning, table rule, every panel query)
+```
+
 ## Repo layout
 
 | Path | Contents |
@@ -64,7 +75,7 @@ The `flows` columns are listed in [docs/schema.md](docs/schema.md).
 | `connect/` | `pipeline.yaml`, enrichment processor resources `processors/`, vendored proto, config unit tests |
 | `goflow2/`, `generator/` | Collector mapping and notes; generator notes |
 | `grafana/` | Provisioning (datasources) and `dashboards/` |
-| `tests/` | `smoke.sh` (full stack) and per-component smoke tests |
+| `tests/` | `smoke.sh` (full stack), per-component smoke tests, `rollups.sh`, `dashboards.py`, `dashboards_static.py` |
 | `docs/` | PRD, schema, pinned versions |
 
 ## Extending
@@ -80,4 +91,4 @@ The `flows` columns are listed in [docs/schema.md](docs/schema.md).
 - Docker credentials are plaintext defaults, for local testing only (PRD X2): ClickHouse `default` has no password, `grafana`/`grafana` is read-only, and the Grafana login is admin/admin. Kafka and ClickHouse run without TLS.
 - Single Kafka broker and single Keeper node, with no replication of Kafka data.
 - Grafana installs the ClickHouse plugin on first start, so it needs internet access then.
-- Rollup tables, dashboards, Prometheus and Helm come in later milestones.
+- Prometheus monitoring and Helm come in later milestones.
