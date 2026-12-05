@@ -427,7 +427,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT\n  if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS `exporter`, replaceRegexpOne(toString(exporter_address), '^::ffff:', '') AS `exporter address`,\n  any(exporter_site) AS `site`, any(exporter_role) AS `role`, groupUniqArray(flow_type) AS `flow types`,\n  groupUniqArray(sampling_rate) AS `sampling rates`,\n  sumIf(bytes * if(sampling_rate = 0, 1, sampling_rate), sampling_rate = 0) / greatest(sum(bytes * if(sampling_rate = 0, 1, sampling_rate)), 1) AS `unknown sampling share`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`, sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`, ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\nGROUP BY exporter_address, `exporter`\nORDER BY `bits/s` DESC",
+          "rawSql": "SELECT\n  if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS `exporter`, replaceRegexpOne(toString(exporter_address), '^::ffff:', '') AS `exporter address`,\n  any(exporter_site) AS `site`, any(exporter_role) AS `role`, groupUniqArray(flow_type) AS `flow types`,\n  groupUniqArray(sampling_rate) AS `sampling rates`,\n  sumIf(bytes, sampling_rate = 0) / greatest(sum(bytes), 1) AS `unknown sampling share`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`, sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`, ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\nGROUP BY exporter_address, `exporter`\nORDER BY `bits/s` DESC",
           "refId": "A"
         }
       ],
@@ -487,7 +487,7 @@
               },
               {
                 "id": "description",
-                "value": "Share of this exporter's scaled bytes with sampling_rate 0 (no rate from the flow or the exporter inventory); counted 1:1."
+                "value": "Share of this exporter's reported bytes (not scaled) with sampling_rate 0 (no rate from the flow or the exporter inventory); counted 1:1, so under-counted by the real rate."
               }
             ]
           }

@@ -497,10 +497,10 @@
           "pluginVersion": "4.25.0",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT sumIf(bytes * if(sampling_rate = 0, 1, sampling_rate), sampling_rate = 0) / greatest(sum(bytes * if(sampling_rate = 0, 1, sampling_rate)), 1) AS unknown_share\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+          "rawSql": "SELECT sumIf(bytes, sampling_rate = 0) / greatest(sum(bytes), 1) AS unknown_share\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
         }
       ],
-      "description": "Share of scaled bytes with sampling_rate 0: neither the flow nor the exporter inventory (a per-exporter default rate in connect/data/exporters.csv) gave a rate. Such traffic is counted 1:1, so if the exporter really samples it is under-counted. Counts every record, whatever Count is set to. The Exporters table on the Exporters & interfaces dashboard shows this share per exporter."
+      "description": "Share of reported bytes (as the exporters sent them, not scaled by sampling rate) with sampling_rate 0: neither the flow nor the exporter inventory (a per-exporter default rate in connect/data/exporters.csv) gave a rate. Unscaled on both sides so a sampling exporter that loses its rate shows its real share (half its records lost reads 50%, not 0.1%). Such traffic is counted 1:1, so if the exporter really samples it is under-counted by that rate. Counts every record, whatever Count is set to. The Exporters table on the Exporters & interfaces dashboard shows this share per exporter."
     },
     {
       "id": 14,

@@ -54,7 +54,7 @@ sum(bytes   * if(sampling_rate = 0, 1, sampling_rate))
 sum(packets * if(sampling_rate = 0, 1, sampling_rate))
 ```
 
-If an exporter really samples but neither reports its rate nor has one in the inventory, its traffic is under-counted by that rate. The traffic overview dashboard shows the share of bytes with `sampling_rate = 0` ("Traffic with unknown sampling rate"), and the Prometheus alert `SanzuExporterUnknownSamplingRate` fires per exporter when that share is above 1% for 15 minutes. The fix is to make the exporter send its sampler option table, or to set its `sampling_rate` in `exporters.csv`. The inventory rate applies only to flows ingested after Connect restarts with it; stored rows are not rescaled.
+If an exporter really samples but neither reports its rate nor has one in the inventory, its traffic is under-counted by that rate. The traffic overview dashboard shows the share of bytes with `sampling_rate = 0` ("Traffic with unknown sampling rate"), and the Prometheus alert `SanzuExporterUnknownSamplingRate` fires per exporter when that share is above 1% for 15 minutes. The share is over reported bytes, unscaled on both sides (`sumIf(bytes, sampling_rate = 0) / sum(bytes)`), so it is the share of the exporter's records' bytes that lost their rate: a 1:100 exporter with 1 record in 10 at rate 0 reads 10%. Dividing by scaled bytes would read about 0.1% and the alert would miss it. The fix is to make the exporter send its sampler option table, or to set its `sampling_rate` in `exporters.csv`. The inventory rate applies only to flows ingested after Connect restarts with it; stored rows are not rescaled.
 
 ## Backfill
 

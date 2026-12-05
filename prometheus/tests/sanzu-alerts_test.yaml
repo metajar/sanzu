@@ -221,7 +221,8 @@ tests:
         alertname: SanzuEnrichmentDataStale
         exp_alerts: []
 
-  # SanzuExporterSilent: min over the replica targets > 600 s for 5 minutes, per exporter.
+  # SanzuExporterSilent: min over targets > 600 s for 5 minutes, per exporter (the job scrapes
+  # one target today; two instances here check the aggregation stays right with more).
   - interval: 1m
     input_series:
       # silent exporter: both replicas agree, age grows from 9 minutes
@@ -279,4 +280,4 @@ tests:
               exporter_name: edge-2
             exp_annotations:
               summary: "25% of bytes from exporter 192.0.2.1 (edge-2) have no sampling rate"
-              description: "Over the last 15 minutes more than 1% of the bytes from 192.0.2.1 (edge-2) arrived with sampling_rate 0 and the exporter inventory has no rate for it, so dashboards under-count that traffic by the real sampling rate. Check that the router sends its sampler option table (Cisco: option sampler-table; refresh <= 60 s), or set its sampling_rate in connect/data/exporters.csv, run make enrich-data and restart Connect. Stored rows are not rescaled."
+              description: "Over the last 15 minutes more than 1% of the bytes reported by 192.0.2.1 (edge-2) arrived with sampling_rate 0 and the exporter inventory has no rate for it, so dashboards under-count that traffic by the real sampling rate. Check that the router sends its sampler option table (Cisco: option sampler-table; refresh <= 60 s), or set its sampling_rate in connect/data/exporters.csv, run make enrich-data and restart Connect. Stored rows are not rescaled."

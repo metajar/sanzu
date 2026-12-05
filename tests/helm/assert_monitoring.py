@@ -89,7 +89,7 @@ def jobs_of(obj, key):
     return [dig(ep, "relabelings", 0, "replacement") for ep in dig(obj, "spec", key, default=[])]
 for kind, name, key, want in (("ServiceMonitor", "sanzu-goflow2", "endpoints", ["goflow2"]),
                               ("ServiceMonitor", "sanzu-connect", "endpoints", ["connect"]),
-                              ("PodMonitor", "sanzu-clickhouse", "podMetricsEndpoints", ["clickhouse", "clickhouse-tables"]),
+                              ("PodMonitor", "sanzu-clickhouse", "podMetricsEndpoints", ["clickhouse", "clickhouse-tables", "clickhouse-exporters"]),
                               ("PodMonitor", "sanzu-kafka-exporter", "podMetricsEndpoints", ["kafka"])):
     t.eq(jobs_of(t.one(docs, kind, name), key), want, f"[ha] {name} job labels")
     for j in want:
@@ -98,6 +98,11 @@ tables = dig(t.one(docs, "PodMonitor", "sanzu-clickhouse"), "spec", "podMetricsE
 t.eq(tables.get("params"), dig(docker_jobs, "clickhouse-tables", "params"), "[ha] clickhouse-tables query = Docker's")
 t.eq((tables.get("port"), tables.get("scheme")), ("https", "https"), "[ha] clickhouse-tables over HTTPS")
 t.eq(dig(tables, "basicAuth", "password", "key"), "grafana-password", "[ha] clickhouse-tables as read-only grafana")
+exporters = dig(t.one(docs, "PodMonitor", "sanzu-clickhouse"), "spec", "podMetricsEndpoints", 2, default={})
+t.eq(exporters.get("params"), dig(docker_jobs, "clickhouse-exporters", "params"), "[ha] clickhouse-exporters query = Docker's")
+t.eq((exporters.get("port"), exporters.get("scheme")), ("https", "https"), "[ha] clickhouse-exporters over HTTPS")
+t.eq(dig(exporters, "basicAuth", "password", "key"), "grafana-password", "[ha] clickhouse-exporters as read-only grafana")
+t.eq(dig(exporters, "relabelings", 1, "regex"), "0;0", "[ha] clickhouse-exporters scrapes one pod (shard 0, replica 0)")
 t.one(docs, "Secret", "sanzu-clickhouse-metrics-user")
 genv = {e["name"]: e.get("value") for e in dig(t.one(docs, "Deployment", "sanzu-grafana"), "spec", "template", "spec", "containers", 0, "env", default=[])}
 t.ok(genv.get("SANZU_PROMETHEUS_URL", "").startswith("http"), "[ha] Grafana SANZU_PROMETHEUS_URL set")

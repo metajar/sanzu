@@ -14,12 +14,15 @@ uids sanzu-overview, sanzu-top-talkers, sanzu-exporters, sanzu-raw-flows):
      15 min range every panel also runs with each filter set to its first option value;
   4. the main time-series panel (first by position) of each rollup-capable dashboard returns rows
      for the last 15 min (raw flows) and, with `table` pinned to each rollup, for the last 2 h.
-     Here `boundary` is set to `all`: generator rows have ifIndex 0, so no interface boundary,
-     and the default (`in`) correctly shows nothing for them;
+     All variables keep their defaults, `boundary` (Count) included: the demo sFlow agents
+     (deploy/docker/demo.yaml) send on inventory interfaces with an external boundary, so a
+     newcomer's default view after `make up` has traffic (the NetFlow generator has ifIndex 0
+     and shows only under Count = Every record);
   5. `res` resolves, with export_interval at its default 60, to 60 for flows and flows_1m,
      300 for flows_5m and 3600 for flows_1h (time buckets never narrower than a flow export).
 
-Waits up to WAIT seconds (default 90) for generator rows in flows and every rollup first.
+Waits up to WAIT seconds (default 90) for demo rows entering on an external interface in flows
+and every rollup first.
 Quiet on success; prints the problems and exits 1 otherwise. Ports come from .env.
 Env: ENV_FILE (./.env), WAIT (90).
 """
@@ -224,13 +227,15 @@ def wait_for_data(errs):
     for t in ("flows",) + ROLLUPS:
         while True:
             try:
-                n = int(ch(f"SELECT count() FROM sanzu.{t} WHERE flow_type NOT LIKE 'TEST-%'"))
+                n = int(ch(f"SELECT count() FROM sanzu.{t} WHERE flow_type NOT LIKE 'TEST-%'"
+                           " AND in_if_boundary = 'external'"))
             except (RuntimeError, ValueError, OSError):
                 n = 0
             if n > 0:
                 break
             if time.time() > deadline:
-                errs.append(f"no generator rows in sanzu.{t} after {limit}s")
+                errs.append(f"no demo rows with in_if_boundary = external in sanzu.{t} after {limit}s"
+                            " (is the sflow-demo service running?)")
                 return False
             time.sleep(2)
     return True
@@ -383,8 +388,6 @@ def check_dashboard(d, now, errs):
         if vals is None:
             continue
         vals.update(others)
-        if "boundary" in vals:
-            vals["boundary"] = "all"  # generator rows have no interface boundary
         filters = resolve_filters(f"main panel on {table}", vals, table, frm, now, "all")
         for t in main.get("targets") or []:
             if not t.get("rawSql"):

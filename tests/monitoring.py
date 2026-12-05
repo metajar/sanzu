@@ -52,7 +52,7 @@ TARGETS = {
     "connect": {"connect:4195"},
     "clickhouse": {"clickhouse-01:9363", "clickhouse-02:9363"},
     "clickhouse-tables": {"clickhouse-01:8123", "clickhouse-02:8123"},
-    "clickhouse-exporters": {"clickhouse-01:8123", "clickhouse-02:8123"},
+    "clickhouse-exporters": {"clickhouse-01:8123"},  # one target: the query reads Distributed tables
 }
 # tier -> (query, minimum number of series, any value allowed (True) or > 0 required (False)).
 # kafka-exporter reports lag -1 for partitions with no committed offset yet.
@@ -73,9 +73,12 @@ SERIES = [
      'ClickHouseProfileEvents_InsertedRows{job="clickhouse"}', 2, False),
     ("ClickHouse sanzu.flows_local rows",
      'sanzu_clickhouse_table_rows{job="clickhouse-tables", table="flows_local"}', 2, False),
-    # one per generator exporter per replica target; the age may be 0 right after a minute starts
-    ("Per-exporter last-flow age (flows_1m)",
-     'sanzu_exporter_last_flow_age_seconds{job="clickhouse-exporters"}', 2, True),
+    # one per exporter (2 generator replicas + 2 demo sFlow agents); the age may be 0 right
+    # after a minute starts
+    ("Per-exporter last-flow age (flows_1m/flows_1h)",
+     'sanzu_exporter_last_flow_age_seconds{job="clickhouse-exporters"}', 4, True),
+    ("Per-exporter unknown sampling share (flows_1m)",
+     'sanzu_exporter_unknown_sampling_ratio{job="clickhouse-exporters"}', 4, True),
 ]
 
 

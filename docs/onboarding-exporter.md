@@ -94,7 +94,7 @@ sflow source-interface Loopback0
 sflow run
 ```
 
-sFlow samples packets, so there are no flow timeouts or templates. Bytes are L2 frame lengths, so totals are a few percent above NetFlow figures for the same traffic. goflow2 drops sFlow counter samples. The pilot must check which address goflow2 records for sFlow (the UDP source or the sFlow agent address; set both to the loopback), and how output ifIndex special values (0, "multiple", "discard") show up.
+sFlow samples packets, so there are no flow timeouts or templates. Bytes are L2 frame lengths, so totals are a few percent above NetFlow figures for the same traffic. goflow2 drops sFlow counter samples. goflow2 v2.2.7 records the sFlow **agent address** from the datagram as the exporter address, not the UDP source (seen in the Docker demo, `deploy/docker/demo.yaml`), so `exporters.csv` needs the agent address; setting the agent and the source interface to the same loopback keeps both in step. The pilot must still check how output ifIndex special values (0, "multiple", "discard") show up.
 
 ### MikroTik RouterOS (Traffic Flow, v9 or IPFIX)
 
@@ -134,6 +134,8 @@ Wait 5 minutes after turning on export, then check each item. The exporter count
 | No silence | Alert `SanzuExporterSilent` | Not firing for this exporter. |
 | Numbers match SNMP | Exporters dashboard, "Inbound traffic per interface", 5-minute averages | Within 5-10% of the SNMP ifHCInOctets rate for the same interface. |
 | Survives a collector restart | Kubernetes: delete one goflow2 pod | Flows resume within 60 s, with no rise in the unknown sampling share. |
+
+The two alerts read the `sanzu_exporter_*` series of the Prometheus job `clickhouse-exporters`. Docker scrapes it out of the box. On Kubernetes the chart adds it to PodMonitor `<release>-clickhouse` (one ClickHouse pod, shard 0 replica 0) only when `monitoring.serviceMonitors.enabled` is true. Without that, or without a Prometheus that picks up the PodMonitor, both alerts load but never fire, so a "not firing" there proves nothing. Check that the series exist (`sanzu_exporter_last_flow_age_seconds{exporter="<address>"}` in Prometheus) before you trust the alert rows; if they do not, use the dashboard rows and the query below instead.
 
 In ClickHouse, per exporter over the last hour:
 

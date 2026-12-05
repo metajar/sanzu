@@ -23,6 +23,7 @@ test: ## Unit-level checks that need no running stack
 	tests/smoke_connect.sh
 	tests/enrichment_check.sh
 	@if [ -f tests/dashboards_static.py ]; then python3 tests/dashboards_static.py; fi
+	python3 generator/sflow_demo.py --selftest
 
 enrich-data: ## Compile connect/data sources into connect/data/gen (restart Connect after)
 	connect/data/build

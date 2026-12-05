@@ -17,16 +17,24 @@ tests/dashboards.py does, exporter filter = A and B), it checks:
   1. overview "Total traffic" for each Count option: in 30000, out 40000, edge 70000, all 70500
      (edge counts the transit flow twice; that is why in is the default);
   2. overview "Traffic not counted: unknown boundary": 500/70500 for in, out and edge, 0 for all;
-  3. overview "Traffic with unknown sampling rate": 500/70500 whatever the Count option;
-  4. exporters table "unknown sampling share" for A: 500/60500, for B: 0;
+  3. overview "Traffic with unknown sampling rate": 500/2730 whatever the Count option: the
+     share of reported (unscaled) bytes, like with like on both sides;
+  4. exporters table "unknown sampling share" for A: 500/1730, for B: 0;
   5. res for the window is 60, and overview "Traffic (bits/s) by IP version" (Count = all,
      Grafana interval 2 s) puts r1..r4 (seconds 600, 605, 630, 659) in one bucket at +600 and
      r5 (second 700) in one at +660: buckets are 60 s wide, never the 2 s interval.
+  6. the clickhouse-exporters scrape query (read from prometheus/prometheus.yaml, run on
+     ClickHouse as Prometheus does) on exporter C, which samples 1:100 and whose records
+     arrive with rate 0 on 1 of 10 (same size each; inserted a minute ago so they are in the
+     15-minute window): sanzu_exporter_unknown_sampling_ratio for C is 0.1, above the
+     SanzuExporterUnknownSamplingRate threshold (0.01, read from the rule), so the alert
+     trips. Scaling the known side would have read 1000/901000 = 0.0011 and never fired.
 The rows are deleted afterwards (best effort). Quiet on success; exits 1 with the problems.
 """
 import json
 import os
 import random
+import re
 import sys
 import time
 import urllib.parse
@@ -38,6 +46,30 @@ OVERVIEW = "sanzu-overview"
 EXPORTERS = "sanzu-exporters"
 SCALED = {"in": 30000, "out": 40000, "edge": 70000, "all": 70500}
 UNKNOWN_BOUNDARY = {"in": 500 / 70500, "out": 500 / 70500, "edge": 500 / 70500, "all": 0.0}
+UNKNOWN_SAMPLING = 500 / (1000 + 1000 + 200 + 30 + 500)  # reported bytes, not scaled
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def scrape_query():
+    """The clickhouse-exporters query from prometheus/prometheus.yaml (a `- >-` folded block)."""
+    lines = open(os.path.join(ROOT, "prometheus", "prometheus.yaml")).read().splitlines()
+    i = next(n for n, l in enumerate(lines) if l.strip() == "- job_name: clickhouse-exporters")
+    i = next(n for n in range(i, len(lines)) if lines[n].strip() == "- >-")
+    indent = len(lines[i + 1]) - len(lines[i + 1].lstrip())
+    out = []
+    for l in lines[i + 1:]:
+        if l.strip() and len(l) - len(l.lstrip()) < indent:
+            break
+        out.append(l.strip())
+    return " ".join(x for x in out if x)
+
+
+def unknown_sampling_threshold():
+    rules = open(os.path.join(ROOT, "prometheus", "rules", "sanzu-alerts.yaml")).read()
+    m = re.search(r"\(sanzu_exporter_unknown_sampling_ratio\)\s*>\s*([0-9.]+)", rules)
+    if not m:
+        raise RuntimeError("no SanzuExporterUnknownSamplingRate threshold in sanzu-alerts.yaml")
+    return float(m.group(1))
 
 
 def ch_insert(rows):
@@ -91,6 +123,7 @@ def main():
     tag = random.randrange(1, 0xffff)
     addr_a = live.ch(f"SELECT toString(toIPv6('2001:db8:b0:{tag:x}::a'))")
     addr_b = live.ch(f"SELECT toString(toIPv6('2001:db8:b0:{tag:x}::b'))")
+    addr_c = live.ch(f"SELECT toString(toIPv6('2001:db8:b0:{tag:x}::c'))")
     marker = f"TEST-boundary-{int(time.time())}-{os.getpid()}"
     h0 = (int(time.time()) // 3600 - 48) * 3600  # whole hour two days ago: table = flows
     frm, to = h0, h0 + 3600
@@ -111,10 +144,15 @@ def main():
         row(659, addr_a, "internal", "external", 30, 1000, 3),
         row(700, addr_a, "", "", 500, 0, 4),
     ]
+    # Exporter C: 1:100, one record in ten arrives with rate 0 (rows a minute ago).
+    now_off = int(time.time()) - 60 - h0
+    rows += [row(now_off, addr_c, "external", "internal", 1000, 0 if i == 0 else 100, 10 + i)
+             for i in range(10)]
     try:
         ch_insert(rows)
         overview, exporters = dashboard(OVERVIEW), dashboard(EXPORTERS)
         check(overview, exporters, addr_a, addr_b, frm, to, h0, errs)
+        check_scrape(addr_c, errs)
     except (RuntimeError, OSError, ValueError, KeyError) as e:
         errs.append(str(e))
     finally:
@@ -174,8 +212,8 @@ def check(overview, exporters, addr_a, addr_b, frm, to, h0, errs):
         if not close(got, UNKNOWN_BOUNDARY[opt]):
             errs.append(f"unknown boundary share, Count={opt}: {got}, want {UNKNOWN_BOUNDARY[opt]}")
         got = next(iter(query(unknown_s, v, filters).values()), [None])[0]
-        if not close(got, 500 / 70500):
-            errs.append(f"unknown sampling share, Count={opt}: {got}, want {500 / 70500}")
+        if not close(got, UNKNOWN_SAMPLING):
+            errs.append(f"unknown sampling share, Count={opt}: {got}, want {UNKNOWN_SAMPLING}")
 
     # Bucketing: Grafana interval 2 s, buckets must still be 60 s.
     ts = panel(overview, "Traffic (bits/s) by IP version")
@@ -192,10 +230,27 @@ def check(overview, exporters, addr_a, addr_b, frm, to, h0, errs):
     vals, filters = setup(exporters)
     cols = query(panel(exporters, "Exporters"), vals, filters)
     shares = dict(zip(cols.get("exporter address") or [], cols.get("unknown sampling share") or []))
-    want = {addr_a: 500 / 60500, addr_b: 0.0}
+    want = {addr_a: 500 / 1730, addr_b: 0.0}
     for a, w in want.items():
         if not close(shares.get(a), w):
             errs.append(f"Exporters table unknown sampling share for {a}: {shares.get(a)}, want {w} (got {shares})")
+
+
+def check_scrape(addr_c, errs):
+    """Exporter C (1:100, 1 of 10 records at rate 0) trips the unknown-sampling alert."""
+    body = live.ch(scrape_query())
+    pat = re.compile(r'^sanzu_exporter_unknown_sampling_ratio\{exporter="([^"]*)",[^}]*\}\s+(\S+)$')
+    got = None
+    for line in body.splitlines():
+        m = pat.match(line)
+        if m and m.group(1) == addr_c:
+            got = float(m.group(2))
+    threshold = unknown_sampling_threshold()
+    if not close(got, 0.1):
+        errs.append(f"scrape: sanzu_exporter_unknown_sampling_ratio for {addr_c} (1:100, 1 of 10 "
+                    f"records at rate 0) is {got}, want 0.1")
+    elif not got > threshold:
+        errs.append(f"scrape: ratio {got} for {addr_c} does not exceed the alert threshold {threshold}")
 
 
 if __name__ == "__main__":

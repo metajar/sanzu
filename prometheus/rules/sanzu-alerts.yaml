@@ -82,8 +82,9 @@ groups:
           description: "{{ if eq $labels.processor \"geoip\" }}The GeoIP database is more than 35 days old: a monthly refresh was missed. Fetch the current release (connect/data/geoip/fetch-dbip.sh), set GEOIP_DB_EPOCH and restart Connect.{{ else }}The {{ $labels.processor }} inventory has not been rebuilt in 90 days. Check it is current (new routers, interfaces, prefixes), then run make enrich-data, commit connect/data/gen and restart Connect; rebuilding an unchanged inventory also clears this.{{ end }}"
 
   # Per-exporter health from ClickHouse (scrape job clickhouse-exporters in
-  # prometheus/prometheus.yaml). Every replica target runs the same query on the
-  # Distributed table, so aggregate across instances.
+  # prometheus/prometheus.yaml). One target (clickhouse-01) runs the query on the
+  # Distributed tables; the by () aggregation keeps the rules right if a second
+  # target is ever added.
   - name: sanzu-exporters
     rules:
       # A router that stops exporting otherwise just looks like a traffic drop.
@@ -99,7 +100,9 @@ groups:
           description: "No flows from {{ $labels.exporter }} ({{ $labels.exporter_name }}) have reached sanzu.flows_1m for more than 10 minutes, although it exported in the last 7 days. Check the router (flow export config, export source address, ACLs/route to the collector VIP), then goflow2 (decode errors, SanzuCollector* alerts) and the pipeline (Kafka lag, Connect errors). If the router was decommissioned on purpose, the alert clears 7 days after its last flow."
 
       # Flows with sampling_rate 0 after enrichment: neither the flow nor the
-      # exporter inventory knew the rate, so dashboards count them 1:1.
+      # exporter inventory knew the rate, so dashboards count them 1:1. The ratio
+      # is over reported (unscaled) bytes, so a 1:100 exporter losing its rate on
+      # 10% of its records reads 0.10, not 0.001 (tests/dashboards_boundary.py).
       - alert: SanzuExporterUnknownSamplingRate
         expr: max by (exporter, exporter_name) (sanzu_exporter_unknown_sampling_ratio) > 0.01
         for: 15m
@@ -107,4 +110,4 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $value | humanizePercentage }} of bytes from exporter {{ $labels.exporter }} ({{ $labels.exporter_name }}) have no sampling rate"
-          description: "Over the last 15 minutes more than 1% of the bytes from {{ $labels.exporter }} ({{ $labels.exporter_name }}) arrived with sampling_rate 0 and the exporter inventory has no rate for it, so dashboards under-count that traffic by the real sampling rate. Check that the router sends its sampler option table (Cisco: option sampler-table; refresh <= 60 s), or set its sampling_rate in connect/data/exporters.csv, run make enrich-data and restart Connect. Stored rows are not rescaled."
+          description: "Over the last 15 minutes more than 1% of the bytes reported by {{ $labels.exporter }} ({{ $labels.exporter_name }}) arrived with sampling_rate 0 and the exporter inventory has no rate for it, so dashboards under-count that traffic by the real sampling rate. Check that the router sends its sampler option table (Cisco: option sampler-table; refresh <= 60 s), or set its sampling_rate in connect/data/exporters.csv, run make enrich-data and restart Connect. Stored rows are not rescaled."

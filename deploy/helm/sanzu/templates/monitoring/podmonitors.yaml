@@ -58,6 +58,36 @@ spec:
           key: grafana-password
       {{- include "sanzu.monitoring.jobRelabel" "clickhouse-tables" | nindent 6 }}
     {{- end }}
+    {{- /* Per-exporter health (sanzu_exporter_*), the Docker job "clickhouse-exporters": same SQL
+           and access as above. The query reads the Distributed tables, so only one pod (shard 0,
+           replica 0) is scraped. */}}
+    {{- with include "sanzu.monitoring.dockerJob" (dict "ctx" $ "job" "clickhouse-exporters") }}
+    {{- $job := fromJson . }}
+    - port: https
+      scheme: https
+      path: {{ $job.metrics_path | default "/" }}
+      interval: {{ $interval }}
+      params:
+        {{- toYaml $job.params | nindent 8 }}
+      tlsConfig:
+        serverName: {{ include "sanzu.clickhouseHost" $ }}
+        ca:
+          secret: {name: {{ include "sanzu.chTlsSecretName" $ }}, key: ca.crt}
+      basicAuth:
+        username:
+          name: {{ include "sanzu.fullname" $ }}-clickhouse-metrics-user
+          key: username
+        password:
+          name: {{ include "sanzu.chSecretName" $ }}
+          key: grafana-password
+      relabelings:
+        - action: replace
+          targetLabel: job
+          replacement: clickhouse-exporters
+        - action: keep
+          sourceLabels: [__meta_kubernetes_pod_label_clickhouse_altinity_com_shard, __meta_kubernetes_pod_label_clickhouse_altinity_com_replica]
+          regex: "0;0"
+    {{- end }}
 ---
 {{- /*
 ClickHouse Keeper pods (label clickhouse-keeper.altinity.com/chk). The CHK config enables

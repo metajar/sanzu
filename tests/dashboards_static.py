@@ -57,6 +57,13 @@ SCALE = {
     "bytes": "bytes * if(sampling_rate = 0, 1, sampling_rate)",
     "packets": "packets * if(sampling_rate = 0, 1, sampling_rate)",
 }
+# The unknown-sampling share compares like with like: reported (unscaled) bytes on both
+# sides. Scaling only the known-rate side would shrink the share by about the sampling rate
+# (a 1:1000 exporter with half its records at rate 0 would read 0.1%). This exact expression
+# is the only place bare `bytes` is allowed, and the panels that show the share must use it.
+UNKNOWN_SAMPLING_SHARE = "sumIf(bytes, sampling_rate = 0) / greatest(sum(bytes), 1)"
+UNKNOWN_SAMPLING_PANELS = {("sanzu-overview", "Traffic with unknown sampling rate"),
+                           ("sanzu-exporters", "Exporters")}
 BUCKET = "toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND)"
 # Columns that exist only in sanzu.flows (not in the rollups): banned in dashboards 1-3.
 RAW_ONLY = ["src_addr", "dst_addr", "src_port", "dst_port",
@@ -105,7 +112,7 @@ def check_sql(sql, where, raw, filter_vars, errs):
         errs.append(f"{where}: missing $__timeFilter(time_received)")
     if re.search(r"\$table\b", sql):
         errs.append(f"{where}: use ${{table}}, not $table")
-    code = strip_literals(sql)
+    code = strip_literals(sql).replace(UNKNOWN_SAMPLING_SHARE, "unknown_sampling_share()")
     for col, expr in SCALE.items():
         if raw:
             # Raw search lists single flows and may show the reported value next to the
@@ -227,6 +234,7 @@ def check_dashboard(path, errs, seen_uids):
         errs.append(f"{rel}: missing filter variable exporter")
 
     n_targets = 0
+    unknown_seen = set()
     for p in walk_panels(d.get("panels")):
         for t in p.get("targets") or []:
             n_targets += 1
@@ -235,6 +243,10 @@ def check_dashboard(path, errs, seen_uids):
                 errs.append(f"{where}: must be editorType sql with rawSql")
                 continue
             check_sql(t["rawSql"], where, raw, filter_vars, errs)
+            if (d.get("uid"), p.get("title")) in UNKNOWN_SAMPLING_PANELS:
+                unknown_seen.add((d.get("uid"), p.get("title")))
+                if UNKNOWN_SAMPLING_SHARE not in t["rawSql"]:
+                    errs.append(f"{where}: unknown sampling share must be exactly {UNKNOWN_SAMPLING_SHARE}")
             if has_boundary and p.get("title") not in BOUNDARY_EXEMPT:
                 # Every read of the table (subqueries too) carries the filter.
                 n_reads = t["rawSql"].count("sanzu.${table}")
@@ -242,6 +254,9 @@ def check_dashboard(path, errs, seen_uids):
                     errs.append(f"{where}: every FROM sanzu.${{table}} must be filtered with AND {BOUNDARY_EXPR}")
     if n_targets == 0:
         errs.append(f"{rel}: no panel queries")
+    for uid, title in UNKNOWN_SAMPLING_PANELS - unknown_seen:
+        if uid == d.get("uid"):
+            errs.append(f"{rel}: no panel {title!r} with the unknown sampling share")
 
 
 def main(argv):

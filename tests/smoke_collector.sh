@@ -5,7 +5,8 @@
 # Checks: topics flows-raw (24 partitions) and flows-dlq exist; records reach
 # flows-raw within 30 s; every record has a non-empty key, constant per
 # exporter, with >= 2 distinct keys; every value is a varint-delimited
-# flowpb.FlowMessage whose sampler_address is a generator container IP; each
+# flowpb.FlowMessage whose sampler_address is a generator container IP (or a
+# demo sFlow agent 192.0.2.1/2 when the full stack is up); each
 # exporter has records with nonzero bytes and packets; goflow2 /metrics
 # answers on the host.
 # Quiet on success; prints the reason and exits non-zero on failure.
@@ -77,6 +78,8 @@ import ipaddress, sys
 
 data = open("/w/records.bin", "rb").read()
 gen_ips = set(sys.argv[1:])
+# Demo sFlow agents (deploy/docker/demo.yaml) when the full stack is up: allowed too.
+gen_ips |= {"192.0.2.1", "192.0.2.2"}
 
 def fail(msg):
     print("smoke_collector: FAIL: " + msg, file=sys.stderr)
