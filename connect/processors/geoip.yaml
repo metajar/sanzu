@@ -3,12 +3,140 @@
 # Contract (see connect/pipeline.yaml):
 #   input   one normalized row of sanzu.flows (every column present).
 #   fills   src_country, dst_country (ISO 3166 alpha-2);
-#           src_as, dst_as only when the flow's value is 0 (N7).
-#   miss    leave those columns as they are and append "geoip" to enrich_missing.
+#           src_as, dst_as only when the flow's value is 0 (N7: a non-zero
+#           AS reported by the exporter is kept, the DB is not consulted).
+#   source  one MaxMind DB file in the combined layout (GeoLite2-ASN type:
+#           autonomous_system_number = AS, autonomous_system_organization =
+#           ISO country), opened once at start, ONE geoip_asn call per global
+#           address (no per-flow I/O):
+#             GEOIP_DB        default /connect/data/gen/geoip.mmdb
+#             GEOIP_DB_EPOCH  build time of that DB (unix seconds) for the
+#                             data-age metric; empty = the test DB's epoch
+#                             from /connect/data/gen/geoip.blobl
+#           The default is a SYNTHETIC TEST DB built from
+#           connect/data/geoip/test-networks.csv (connect/data/build). Real
+#           data: connect/data/tools/geoip_compile.py merges any country +
+#           ASN DB (DB-IP Lite, MaxMind) into this layout; see
+#           connect/data/geoip/README.md. A plain GeoLite2-ASN DB would load
+#           but give AS organization names as countries: always compile.
+#   skip    special-purpose addresses are not looked up and never flagged:
+#           0/8 10/8 100.64/10 127/8 169.254/16 172.16/12 192.0.0/24
+#           192.168/16 198.18/15 224/4 240/4; :: ::1 fc00::/7 fe80::/10 ff00::/8.
+#   miss    for any other (global) src/dst address: the country lookup is
+#           empty, or the AS is still 0 after N7, or a lookup raised an error
+#           (e.g. invalid address text). The columns stay as they were and
+#           "geoip" is appended once to enrich_missing.
+#   refresh rebuild the test DBs (connect/data/build) or swap the env vars,
+#           then restart Connect.
+#   metrics label processor="geoip":
+#           sanzu_enrich_lookups_total      every flow this processor saw
+#           sanzu_enrich_misses_total       flows flagged "geoip"
+#           sanzu_enrich_errors_total       flows where a lookup raised an error
+#           sanzu_enrich_data_age_seconds   now - GEOIP_DB_EPOCH, set on the
+#                                           first flow, every 1000th flow and
+#                                           every flagged flow
+#           Per-flow cost: the metric metadata (sanzu_geoip) is only set, and
+#           the second mutation that deletes it only runs, on those flows.
 #   never   touch other columns, block on a slow/failed source, or error/drop
-#           the message (an errored message would be sent to the DLQ).
-#
-# v1 milestone 1: stub, passes rows through unchanged.
+#           the message (an errored message would be sent to the DLQ). `try`
+#           leaves messages already errored upstream (decode failures) alone.
 processor_resources:
   - label: enrich_geoip
-    noop: {}
+    try:
+      - mutation: |
+          import "/connect/data/gen/geoip.blobl"
+
+          # this: address text. true = special-purpose, not looked up. An
+          # out-of-range IPv4 octet is not special: the lookup reports the error.
+          map geoip_special {
+            root = if this.has_prefix("::ffff:") {
+              this.slice(7).apply("geoip_v4_special")
+            } else if this.contains(".") {
+              this.apply("geoip_v4_special")
+            } else if this.has_prefix("0000:0000:0000:0000:0000:ffff:") {
+              range(0, 4).map_each(i -> this.slice(30).replace_all(":", "").decode("hex").index(i).string()).join(".").apply("geoip_v4_special")
+            } else {
+              this.lowercase().apply("geoip_v6_special")
+            }
+          }
+          map geoip_v4_special {
+            let o = this.split(".")
+            let a = $o.index(0).number()
+            let b = $o.index(1).number()
+            root = $a <= 255 && $b <= 255 && (
+              $a == 0 || $a == 10 || $a == 127 || $a >= 224 ||
+              ($a == 100 && $b >= 64 && $b < 128) ||
+              ($a == 169 && $b == 254) ||
+              ($a == 172 && $b >= 16 && $b < 32) ||
+              ($a == 192 && $b == 168) ||
+              ($a == 192 && $b == 0 && $o.index(2).number() == 0) ||
+              ($a == 198 && ($b == 18 || $b == 19))
+            )
+          }
+          map geoip_v6_special {
+            let h = ("0000" + this.split(":").index(0)).slice(-4)
+            root = (
+              this == "::" || this == "::1" ||
+              this == "0000:0000:0000:0000:0000:0000:0000:0000" ||
+              this == "0000:0000:0000:0000:0000:0000:0000:0001" ||
+              $h.has_prefix("ff") || $h.has_prefix("fc") || $h.has_prefix("fd") ||
+              ($h.has_prefix("fe") && ["8", "9", "a", "b"].contains($h.slice(2, 3)))
+            )
+          }
+
+          let sa = this.src_addr
+          let da = this.dst_addr
+          let sas = this.src_as.or(0)
+          let das = this.dst_as.or(0)
+          # look up = global address; the DB AS is used only when the flow AS is 0 (N7).
+          # A failed lookup gives null (error), a skipped one {}.
+          let sl = !$sa.apply("geoip_special").catch(false)
+          let dl = !$da.apply("geoip_special").catch(false)
+          let sr = if $sl { $sa.geoip_asn("${GEOIP_DB:/connect/data/gen/geoip.mmdb}").catch(null) } else { {} }
+          let dr = if $dl { $da.geoip_asn("${GEOIP_DB:/connect/data/gen/geoip.mmdb}").catch(null) } else { {} }
+          let scc = $sr.AutonomousSystemOrganization.or("")
+          let dcc = $dr.AutonomousSystemOrganization.or("")
+          let snum = if $sas == 0 { $sr.AutonomousSystemNumber.or(0) } else { 0 }
+          let dnum = if $das == 0 { $dr.AutonomousSystemNumber.or(0) } else { 0 }
+          let err = $sr == null || $dr == null
+          let miss = $err || ($sl && ($scc == "" || ($sas == 0 && $snum == 0))) || ($dl && ($dcc == "" || ($das == 0 && $dnum == 0)))
+
+          if $scc != "" { root.src_country = $scc }
+          if $dcc != "" { root.dst_country = $dcc }
+          if $snum != 0 { root.src_as = $snum }
+          if $dnum != 0 { root.dst_as = $dnum }
+          if $miss { root.enrich_missing = this.enrich_missing.or([]).append("geoip").catch(["geoip"]) }
+
+          # metric values for the switch below (deleted there)
+          if $miss || counter() % 1000 == 1 {
+            let e = "${GEOIP_DB_EPOCH:}"
+            let epoch = if $e == "" { null.apply("geoip_meta").epoch } else { $e.number().catch(null.apply("geoip_meta").epoch) }
+            meta sanzu_geoip = {
+              "miss": if $miss { 1 } else { 0 },
+              "error": if $err { 1 } else { 0 },
+              "age": timestamp_unix() - $epoch
+            }
+          }
+      - metric:
+          type: counter
+          name: sanzu_enrich_lookups_total
+          labels: { processor: geoip }
+      - switch:
+          - check: '@sanzu_geoip != null'
+            processors:
+              - metric:
+                  type: counter_by
+                  name: sanzu_enrich_misses_total
+                  labels: { processor: geoip }
+                  value: '${! @sanzu_geoip.miss }'
+              - metric:
+                  type: counter_by
+                  name: sanzu_enrich_errors_total
+                  labels: { processor: geoip }
+                  value: '${! @sanzu_geoip.error }'
+              - metric:
+                  type: gauge
+                  name: sanzu_enrich_data_age_seconds
+                  labels: { processor: geoip }
+                  value: '${! @sanzu_geoip.age }'
+              - mutation: 'meta sanzu_geoip = deleted()'

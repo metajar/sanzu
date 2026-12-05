@@ -30,6 +30,10 @@ Writer
 Reader (reference, for tests and tooling; also reads third-party DBs)
     lookup(path, ip) -> dict | None
     metadata(path)   -> dict
+    Reader(path)     tree walker: children(node), record(value), ipv4_start, lookup(ip)
+
+Low-level writer for large trees built elsewhere (e.g. geoip_compile.py)
+    assemble(left, right, data, database_type, description, build_epoch)
 
 CLI
     python3 mmdb.py meta FILE        prints metadata as JSON (incl. build_epoch)
@@ -250,32 +254,94 @@ class Writer:
             else:
                 tree += left.to_bytes(4, "big") + right.to_bytes(4, "big")
 
-        meta = {
-            "binary_format_major_version": 2,
-            "binary_format_minor_version": 0,
-            "build_epoch": self.build_epoch,
-            "database_type": self.database_type,
-            "description": {lang: self.description for lang in self.languages}
-            if self.languages else {"en": self.description},
-            "ip_version": 6,
-            "languages": self.languages,
-            "node_count": node_count,
-            "record_size": rs,
-        }
-        meta_bytes = bytearray(_ctrl(T_MAP, len(meta)))
-        for k in sorted(meta):
-            v = meta[k]
-            meta_bytes += encode(k)
-            if k in ("node_count",):
-                meta_bytes += _uint(T_UINT32, v)
-            elif k in ("record_size", "ip_version", "binary_format_major_version",
-                       "binary_format_minor_version"):
-                meta_bytes += _uint(T_UINT16, v)
-            elif k == "build_epoch":
-                meta_bytes += _uint(T_UINT64, v)
-            else:
-                meta_bytes += encode(v)
+        meta_bytes = _metadata_bytes(self.database_type, self.description,
+                                     self.build_epoch, self.languages,
+                                     node_count, rs)
         return bytes(tree) + DATA_SEPARATOR + bytes(data) + METADATA_MARKER + bytes(meta_bytes)
+
+
+def _metadata_bytes(database_type: str, description: str, build_epoch: int,
+                    languages, node_count: int, record_size: int) -> bytes:
+    languages = list(languages)
+    meta = {
+        "binary_format_major_version": 2,
+        "binary_format_minor_version": 0,
+        "build_epoch": int(build_epoch),
+        "database_type": database_type,
+        "description": {lang: description for lang in languages}
+        if languages else {"en": description},
+        "ip_version": 6,
+        "languages": languages,
+        "node_count": node_count,
+        "record_size": record_size,
+    }
+    meta_bytes = bytearray(_ctrl(T_MAP, len(meta)))
+    for k in sorted(meta):
+        v = meta[k]
+        meta_bytes += encode(k)
+        if k in ("node_count",):
+            meta_bytes += _uint(T_UINT32, v)
+        elif k in ("record_size", "ip_version", "binary_format_major_version",
+                   "binary_format_minor_version"):
+            meta_bytes += _uint(T_UINT16, v)
+        elif k == "build_epoch":
+            meta_bytes += _uint(T_UINT64, v)
+        else:
+            meta_bytes += encode(v)
+    return bytes(meta_bytes)
+
+
+# ------------------------------------------------- low-level assembly
+
+EMPTY = -1  # assemble(): record value meaning "no data"
+
+
+def data_ref(offset: int) -> int:
+    """assemble(): record value pointing at `offset` in the data section."""
+    return -2 - offset
+
+
+def assemble(left, right, data: bytes, database_type: str, description: str,
+             build_epoch: int, languages=("en",), record_size=None) -> bytes:
+    """Serialize a prebuilt search tree (for large DBs built without Writer).
+
+    left[i] / right[i] are the records of node i (node 0 is the root, IPv6
+    tree): a node index >= 0, EMPTY, or data_ref(offset) into `data` (the
+    concatenated encode()d records). record_size defaults to the smallest of
+    24/28/32 that fits."""
+    n = len(left)
+    if len(right) != n or n == 0:
+        raise ValueError("mmdb: assemble needs equal, non-empty left/right")
+    top = n + 16 + len(data)
+    if record_size is None:
+        record_size = next((rs for rs in (24, 28, 32) if top < 1 << rs), None)
+        if record_size is None:
+            raise ValueError("mmdb: database too large")
+    elif top >= 1 << record_size:
+        raise ValueError(f"mmdb: record value too large for record_size {record_size}")
+    base = n + 16
+
+    def val(v):
+        if v >= 0:
+            if v >= n:
+                raise ValueError(f"mmdb: node index {v} out of range")
+            return v
+        return n if v == EMPTY else base + (-2 - v)
+
+    tree = bytearray()
+    for i in range(n):
+        lv, rv = val(left[i]), val(right[i])
+        if record_size == 24:
+            tree += lv.to_bytes(3, "big") + rv.to_bytes(3, "big")
+        elif record_size == 28:
+            tree += ((lv & 0xFFFFFF).to_bytes(3, "big")
+                     + bytes([((lv >> 24) << 4) | (rv >> 24)])
+                     + (rv & 0xFFFFFF).to_bytes(3, "big"))
+        else:
+            tree += lv.to_bytes(4, "big") + rv.to_bytes(4, "big")
+    return (bytes(tree) + DATA_SEPARATOR + bytes(data) + METADATA_MARKER
+            + _metadata_bytes(database_type, description, build_epoch,
+                              languages, n, record_size))
 
 
 # ---------------------------------------------------------------- reader
@@ -398,6 +464,78 @@ def lookup(path: str, ip: str) -> dict | None:
     data_start = node_count * rs * 2 // 8 + 16
     value, _ = _Decoder(buf, data_start).decode(data_start + node - node_count - 16)
     return value
+
+
+class Reader:
+    """Random access to one DB's search tree (for tools that walk trees).
+
+    r = Reader(path) or Reader(buf=bytes)
+    r.node_count, r.record_size, r.metadata
+    r.children(node) -> (left, right) record values; a value < node_count is a
+        node, == node_count is empty, > node_count points at data
+    r.record(value) -> decoded record for a data value (cached)
+    r.ipv4_start -> record value reached after 96 zero bits (IPv6 DBs), i.e.
+        the IPv4 subtree; other paths reaching this node are aliases
+    r.lookup(ip) -> same as lookup()
+    """
+
+    def __init__(self, path: str | None = None, buf: bytes | None = None):
+        self.buf = buf if buf is not None else _read(path)
+        self.metadata = _metadata(self.buf)
+        self.node_count = self.metadata["node_count"]
+        self.record_size = self.metadata["record_size"]
+        if self.record_size not in (24, 28, 32):
+            raise ValueError(f"mmdb: unsupported record_size {self.record_size}")
+        self.data_start = self.node_count * self.record_size * 2 // 8 + 16
+        self._dec = _Decoder(self.buf, self.data_start)
+        self._cache: dict = {}
+        v = 0
+        if self.metadata["ip_version"] == 6:
+            for _ in range(96):
+                if v >= self.node_count:
+                    break
+                v = self.children(v)[0]
+        self.ipv4_start = v
+
+    def children(self, node: int) -> tuple[int, int]:
+        buf, rs = self.buf, self.record_size
+        if rs == 24:
+            o = node * 6
+            return (int.from_bytes(buf[o:o + 3], "big"),
+                    int.from_bytes(buf[o + 3:o + 6], "big"))
+        if rs == 28:
+            o = node * 7
+            m = buf[o + 3]
+            return (((m >> 4) << 24) | int.from_bytes(buf[o:o + 3], "big"),
+                    ((m & 0x0F) << 24) | int.from_bytes(buf[o + 4:o + 7], "big"))
+        o = node * 8
+        return (int.from_bytes(buf[o:o + 4], "big"),
+                int.from_bytes(buf[o + 4:o + 8], "big"))
+
+    def record(self, value: int):
+        rec = self._cache.get(value)
+        if rec is None:
+            rec, _ = self._dec.decode(self.data_start + value - self.node_count - 16)
+            self._cache[value] = rec
+        return rec
+
+    def lookup(self, ip: str):
+        addr = ipaddress.ip_address(ip)
+        if self.metadata["ip_version"] == 6:
+            bits = _bits(int(addr), 0, 128) if addr.version == 6 else \
+                _bits(int(addr) << 96, 0, 32)
+            node = 0 if addr.version == 6 else self.ipv4_start
+        else:
+            if addr.version == 6:
+                raise ValueError("mmdb: IPv6 lookup in an IPv4-only database")
+            bits, node = _bits(int(addr) << 96, 0, 32), 0
+        for bit in bits:
+            if node >= self.node_count:
+                break
+            node = self.children(node)[bit]
+        if node <= self.node_count:
+            return None
+        return self.record(node)
 
 
 def _main(argv: list[str]) -> int:
