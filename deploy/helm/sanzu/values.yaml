@@ -172,9 +172,12 @@ connect:
   resources:
     requests: {cpu: "1", memory: 512Mi}
     limits: {memory: 1Gi}
-  # Extra env, e.g. GEOIP_COUNTRY_DB, GEOIP_ASN_DB, GEOIP_DB_EPOCH for real GeoIP DBs.
+  # Extra env, e.g. GEOIP_DB (a combined DB from connect/data/tools/geoip_compile.py) and
+  # GEOIP_DB_EPOCH for a real GeoIP DB; see docs/enrichment.md.
   env: []
   # Any volume to mount at /connect/data instead of the chart's ConfigMap (large data).
+  # It replaces all of /connect/data: it must also hold gen/ (a copy of connect/data/gen),
+  # or every enrichment processor runs degraded (flows flagged, errors counted).
   dataVolume: {}
 
 # ---------------------------------------------------------------- Grafana (G1, G2, X1)

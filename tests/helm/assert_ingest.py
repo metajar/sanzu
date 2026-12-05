@@ -141,8 +141,11 @@ def check_connect(docs, case):
     t.eq(dep["spec"]["replicas"], EXPECT_REPLICAS.get(case, (3, 3))[1], f"{case}: connect replicas")
     c = container(dep, "connect")
     t.eq(c.get("image"), "redpandadata/connect:4.121.0", f"{case}: connect image")
-    t.eq((c.get("command") or []) + (c.get("args") or []),
-         ["run", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"], f"{case}: connect command")
+    cmd = (c.get("command") or []) + (c.get("args") or [])
+    t.eq(cmd, ["run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"],
+         f"{case}: connect command")
+    # --chilled keeps Connect running with a broken enrichment data file (degraded, flagged)
+    t.ok("--chilled" in cmd, f"{case}: connect runs with --chilled")
     env = envmap(c)
     plain = {
         "KAFKA_BROKERS": BOOTSTRAP, "KAFKA_TLS_ENABLED": "true", "KAFKA_SASL_MECHANISM": "SCRAM-SHA-512",
@@ -192,7 +195,7 @@ def check_connect(docs, case):
         t.ok(not any(p.startswith("data/") for p in items), f"{case}: data/ left out of ConfigMap with dataVolume")
         t.eq([m["mountPath"] for m in mount(c, "data")], ["/connect/data"], f"{case}: dataVolume mount")
         t.eq(dig(volume(dep, "data"), "persistentVolumeClaim", "claimName"), "sanzu-connect-data", f"{case}: dataVolume")
-        t.eq(dig(env, "GEOIP_COUNTRY_DB", "value"), "/connect/data/geoip/country.mmdb", f"{case}: connect.env")
+        t.eq(dig(env, "GEOIP_DB", "value"), "/connect/data/geoip/geoip.mmdb", f"{case}: connect.env")
     else:
         t.ok(not mount(c, "data"), f"{case}: no data mount without dataVolume")
     check_spread_pdb(docs, case, "connect", dep)

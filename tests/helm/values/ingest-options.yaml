@@ -7,8 +7,8 @@ goflow2:
     loadBalancerClass: io.cilium/bgp-control-plane
 connect:
   env:
-    - name: GEOIP_COUNTRY_DB
-      value: /connect/data/geoip/country.mmdb
+    - name: GEOIP_DB
+      value: /connect/data/geoip/geoip.mmdb
   dataVolume:
     persistentVolumeClaim:
       claimName: sanzu-connect-data
