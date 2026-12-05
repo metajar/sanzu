@@ -58,6 +58,8 @@ cleanup() {
         kubectl get pods -A -o wide 2>/dev/null | grep -v -E 'kube-system.*(coredns|etcd|kube-|kindnet)' >&2 || true
         kubectl -n "$NS" get kafka,kafkanodepool,kafkatopic,kafkauser,chi,chk,job 2>/dev/null >&2 || true
         kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -25 >&2 || true
+        log "containers that restarted (last termination):"
+        kubectl get pods -A -o jsonpath='{range .items[*]}{range .status.containerStatuses[?(@.restartCount>0)]}{.name} restarts={.restartCount} last={.lastState.terminated.reason} exit={.lastState.terminated.exitCode}{"\n"}{end}{end}' >&2 2>/dev/null || true
         log "marker producer logs (non-ACK lines):"
         kubectl -n "$NS" logs e2e-producer 2>/dev/null | grep -v '^ACK ' | tail -20 >&2 || true
         log "migrate Job logs (all containers):"
@@ -223,6 +225,44 @@ has_gen_rows() { [ "$(gen_rows)" -gt 0 ]; }
 wait_for "generator rows in sanzu.flows" 300 has_gen_rows
 gen_before=$(gen_rows)
 log "generator rows so far: $gen_before"
+
+phase "grafana"
+graf=$(k get deploy -l "app.kubernetes.io/instance=$REL,app.kubernetes.io/component=grafana" -o name | sed -n 1p)
+[ -n "$graf" ] || die "no Grafana Deployment (grafana.enabled)"
+k rollout status "$graf" --timeout=5m >/dev/null || die "$graf not Ready"
+# gapi METHOD PATH [JSON]: Grafana HTTP API from inside its pod, as the admin from the chart Secret
+# (the pod's GF_SECURITY_ADMIN_* env, so no credential leaves the pod).
+gapi() {
+    k exec -i "$graf" -- sh -c 'curl -sS -m 30 -u "$GF_SECURITY_ADMIN_USER:$GF_SECURITY_ADMIN_PASSWORD" \
+        -H "Content-Type: application/json" -X "$1" "http://localhost:3000$2" ${3:+--data-binary @-}' \
+        sh "$1" "$2" "${3:-}" <<<"${3:-}"
+}
+jget() { python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {"d": d}))' "$1"; }
+ds_health() { [ "$(gapi GET /api/datasources/uid/clickhouse/health | jget 'd.get("status")')" = OK ]; }
+if ! try_for 120 ds_health; then
+    log "Grafana datasource health: $(gapi GET /api/datasources/uid/clickhouse/health)"
+    die "Grafana datasource clickhouse is not healthy"
+fi
+q='{"from":"now-1h","to":"now","queries":[{"refId":"A","datasource":{"type":"grafana-clickhouse-datasource","uid":"clickhouse"},"editorType":"sql","queryType":"table","format":1,"rawSql":"SELECT count() FROM sanzu.flows"}]}'
+g_query() {
+    gapi POST /api/ds/query "$q" > "$work/grafana-query.json" &&
+        jget 'd["results"]["A"]["frames"][0]["data"]["values"][0][0]' < "$work/grafana-query.json"
+}
+try_for 60 g_query || { cat "$work/grafana-query.json" >&2; die "Grafana query through datasource clickhouse failed"; }
+g_count=$(g_query)
+[ "$g_count" -gt 0 ] 2>/dev/null || { cat "$work/grafana-query.json" >&2; die "Grafana query returned no rows: $g_count"; }
+want_dash=$(find grafana/dashboards -maxdepth 1 -name '*.json' | wc -l)
+n_dash=$(gapi GET '/api/search?type=dash-db&limit=5000' | jget 'len([x for x in d if x.get("folderTitle") == "Sanzu"])')
+[ "$n_dash" = "$want_dash" ] || die "Grafana folder Sanzu has $n_dash dashboards, want $want_dash"
+# The grafana ClickHouse user is read-only: an INSERT must be refused.
+gpw=$(k get secret "$REL-clickhouse-users" -o jsonpath='{.data.grafana-password}' | base64 -d)
+if ins=$(k exec "$(chi_pods | sed -n 1p)" -c clickhouse -- clickhouse-client --user grafana --password "$gpw" \
+        -q "INSERT INTO sanzu.flows (time_received) VALUES (now())" 2>&1); then
+    die "ClickHouse user grafana could INSERT into sanzu.flows"
+fi
+grep -q -E 'READONLY|ACCESS_DENIED|Not enough privileges|readonly' <<<"$ins" ||
+    die "INSERT as grafana failed for an unexpected reason: $ins"
+SUMMARY+=("grafana: datasource clickhouse OK (TLS 9440), query count() = $g_count, $n_dash/$want_dash dashboards in folder Sanzu, INSERT as grafana refused ($(grep -m1 -o -E 'Code: [0-9]+' <<<"$ins"))")
 
 phase "marker producer"
 k create configmap e2e-producer --from-file=tests/helm/kind/marker-producer.yaml \
