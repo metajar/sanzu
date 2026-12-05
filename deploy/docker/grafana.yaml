@@ -27,7 +27,7 @@ services:
       # Expanded by grafana/provisioning/datasources/prometheus.yaml.
       SANZU_PROMETHEUS_URL: http://prometheus:9090
     ports:
-      - "${GRAFANA_PORT:-3000}:3000"
+      - "${BIND_ADDR:-127.0.0.1}:${GRAFANA_PORT:-3000}:3000"
     volumes:
       - ../../grafana/provisioning:/etc/grafana/provisioning:ro
       - ../../grafana/dashboards:/var/lib/grafana/dashboards:ro

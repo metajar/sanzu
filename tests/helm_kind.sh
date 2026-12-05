@@ -214,6 +214,25 @@ for p in $(chi_pods); do
 done
 log "schema:$schema_report"
 [ "$schema_same" = 1 ] || die "ClickHouse replicas differ in schema (did migrations run before every replica joined the cluster?):$schema_report"
+# Query-text logs expire after clickhouse.queryLogTTLDays (15 by default) on every replica. Only
+# this test merges the operator's own config.d (which defines query_log with an <engine>) with
+# the chart's. Log tables are created on first use: query_log must exist (SYSTEM FLUSH LOGS
+# after the queries above); the other two must have the TTL wherever they exist.
+ttl_report=""
+for p in $(chi_pods); do
+    chq "$p" "SYSTEM FLUSH LOGS" >/dev/null || die "$p: SYSTEM FLUSH LOGS failed"
+    for t in query_log query_thread_log query_views_log; do
+        eng=$(chq "$p" "SELECT engine_full FROM system.tables WHERE database = 'system' AND name = '$t'")
+        if [ -z "$eng" ]; then
+            [ "$t" != query_log ] || die "$p: no system.query_log after SYSTEM FLUSH LOGS"
+            continue
+        fi
+        grep -q 'TTL event_date + toIntervalDay(15)' <<<"$eng" || die "$p: system.$t has no 15-day TTL: $eng"
+        ttl_report+=" $p/$t"
+    done
+done
+log "15-day TTL on:$ttl_report"
+SUMMARY+=("query-text log TTL 15 days on:$ttl_report")
 
 # ------------------------------------------------------------------------------- traffic
 phase "generator rows"
@@ -263,6 +282,33 @@ fi
 grep -q -E 'READONLY|ACCESS_DENIED|Not enough privileges|readonly' <<<"$ins" ||
     die "INSERT as grafana failed for an unexpected reason: $ins"
 SUMMARY+=("grafana: datasource clickhouse OK (TLS 9440), query count() = $g_count, $n_dash/$want_dash dashboards in folder Sanzu, INSERT as grafana refused ($(grep -m1 -o -E 'Code: [0-9]+' <<<"$ins"))")
+
+# Prometheus' clickhouse-exporters query (the PodMonitor sends prometheus/prometheus.yaml's SQL)
+# runs as sanzu_metrics, whose flow grants are only the rollup columns it reads: it must return
+# exporter series across every shard (Distributed `secret` keeps the initial user), and raw
+# flows must stay denied.
+mpw=$(k get secret "$REL-clickhouse-users" -o jsonpath='{.data.metrics-password}' | base64 -d)
+exp_sql=$(python3 - prometheus/prometheus.yaml <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+i = next(n for n, l in enumerate(lines) if l.strip() == "- job_name: clickhouse-exporters")
+i = next(n for n in range(i, len(lines)) if lines[n].strip() == "- >-")
+ind = len(lines[i + 1]) - len(lines[i + 1].lstrip())
+out = []
+for l in lines[i + 1:]:
+    if l.strip() and len(l) - len(l.lstrip()) < ind:
+        break
+    out.append(l.strip())
+print(" ".join(x for x in out if x))
+PY
+)
+mq() { k exec "$(chi_pods | sed -n 1p)" -c clickhouse -- clickhouse-client --user sanzu_metrics --password "$mpw" -q "$1"; }
+exp_out=$(mq "$exp_sql" 2>&1) || die "clickhouse-exporters query as sanzu_metrics failed: $exp_out"
+n_exp=$(grep -c '^sanzu_exporter_last_flow_age_seconds{' <<<"$exp_out" || true)
+[ "$n_exp" -gt 0 ] || die "clickhouse-exporters query as sanzu_metrics returned no exporter series: $exp_out"
+if raw=$(mq "SELECT 1 FROM sanzu.flows LIMIT 1" 2>&1); then die "sanzu_metrics could read sanzu.flows"; fi
+grep -q -E 'ACCESS_DENIED|Not enough privileges' <<<"$raw" || die "sanzu.flows as sanzu_metrics failed for an unexpected reason: $raw"
+SUMMARY+=("sanzu_metrics: clickhouse-exporters query OK ($n_exp exporter series), sanzu.flows refused ($(grep -m1 -o -E 'Code: [0-9]+' <<<"$raw"))")
 
 phase "marker producer"
 k create configmap e2e-producer --from-file=tests/helm/kind/marker-producer.yaml \

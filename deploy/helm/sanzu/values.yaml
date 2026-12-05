@@ -92,7 +92,17 @@ clickhouse:
   # Users. Passwords come from existingSecret (keys admin-password, ingest-password,
   # grafana-password) or are generated once and kept across upgrades.
   auth:
+    # Secret with keys admin-password, ingest-password, grafana-password, metrics-password
+    # (metrics-password: user sanzu_metrics, Prometheus' table-row scrape). Empty: generated once.
     existingSecret: ""
+  # Limits for every query of the Grafana reader (profile grafana): ClickHouse constraints stop a
+  # Grafana Editor raising them per query, so one dashboard cannot starve inserts.
+  grafanaLimits:
+    maxExecutionTime: 120     # seconds
+    maxMemoryUsage: 4000000000  # bytes per query (the default server limit is 8Gi)
+  # system.query_log / query_thread_log / query_views_log keep the text of every query (the IPs a
+  # user searched for): keep them as long as raw flows (sanzu.flows TTL, PRD X3).
+  queryLogTTLDays: 15
   tls:
     # Secret with tls.crt, tls.key, ca.crt. Takes precedence when set.
     existingSecret: ""
@@ -195,10 +205,24 @@ connect:
   # Extra env, e.g. GEOIP_DB (a combined DB from connect/data/tools/geoip_compile.py) and
   # GEOIP_DB_EPOCH for a real GeoIP DB; see docs/enrichment.md.
   env: []
-  # Any volume to mount at /connect/data instead of the chart's ConfigMap (large data).
-  # It replaces all of /connect/data: it must also hold gen/ (a copy of connect/data/gen),
-  # or every enrichment processor runs degraded (flows flagged, errors counted).
+  # Enrichment data (docs/enrichment.md). Set exactly one; with neither, the chart refuses to render.
+  # dataVolume: YOUR data, any volume source mounted at /connect/data (PVC, image volume,
+  # configMap, secret). It must hold gen/ built from your own exporters/interfaces/prefixes CSVs
+  # (connect/data/build, or connect/data/tools/build_*.py --out DIR) and a real GeoIP DB
+  # (connect/data/tools/geoip_compile.py), or every enrichment processor runs degraded
+  # (flows flagged, errors counted). A configMap/secret works
+  # with items mapping each key to gen/<file>, e.g.
+  #   dataVolume:
+  #     configMap:
+  #       name: my-enrichment
+  #       items: [{key: exporters.blobl, path: gen/exporters.blobl}, {key: geoip.mmdb, path: gen/geoip.mmdb}, ...]
+  # Set GEOIP_DB in connect.env if the GeoIP DB is not at gen/geoip.mmdb.
   dataVolume: {}
+  # sampleData: true packages the repo's connect/data/gen (synthetic GeoIP: fake countries and AS
+  # numbers; made-up exporter, interface and prefix names) into the ConfigMap. Demos and tests
+  # ONLY: those values are written into flows and the flows_1h rollup (kept 365 days).
+  # Ignored when dataVolume is set.
+  sampleData: false
 
 # ---------------------------------------------------------------- Grafana (G1, G2, X1)
 grafana:
@@ -258,3 +282,15 @@ monitoring:
     # One PrometheusRule per prometheus/rules/*.yml in the repo, plus extraGroups.
     enabled: false
     extraGroups: []
+
+# ---------------------------------------------------------------- Pod security (PSS "restricted")
+# uid/gid each pod runs as; defaults are the users baked into the pinned images (images:).
+# Change them only together with a custom image. Every pod also gets runAsNonRoot, seccomp
+# RuntimeDefault, no privilege escalation, all capabilities dropped (deploy/helm/README.md).
+podSecurity:
+  goflow2: {runAsUser: 100, runAsGroup: 65533}      # netsampler/goflow2 user "flow"
+  connect: {runAsUser: 10001, runAsGroup: 10001}    # redpandadata/connect user "connect"
+  grafana: {runAsUser: 472, runAsGroup: 472}        # grafana/grafana user "grafana"
+  clickhouse: {runAsUser: 101, runAsGroup: 101}     # clickhouse-server/-keeper/-client user "clickhouse"
+  # Strimzi pods keep the operator's image user (1001); only the fsGroup is set here.
+  kafka: {fsGroup: 0}

@@ -24,20 +24,23 @@ tests/dashboards.py does, exporter filter = A and B), it checks:
      Grafana interval 2 s) puts r1..r4 (seconds 600, 605, 630, 659) in one bucket at +600 and
      r5 (second 700) in one at +660: buckets are 60 s wide, never the 2 s interval.
   6. the clickhouse-exporters scrape query (read from prometheus/prometheus.yaml, run on
-     ClickHouse as Prometheus does) on exporter C, which samples 1:100 and whose records
+     ClickHouse as sanzu_metrics, as Prometheus does) on exporter C, which samples 1:100 and whose records
      arrive with rate 0 on 1 of 10 (same size each; inserted a minute ago so they are in the
      15-minute window): sanzu_exporter_unknown_sampling_ratio for C is 0.1, above the
      SanzuExporterUnknownSamplingRate threshold (0.01, read from the rule), so the alert
      trips. Scaling the known side would have read 1000/901000 = 0.0011 and never fired.
 The rows are deleted afterwards (best effort). Quiet on success; exits 1 with the problems.
 """
+import base64
 import json
 import os
 import random
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import dashboards as live  # noqa: E402  (shared HTTP / substitution helpers)
@@ -237,8 +240,16 @@ def check(overview, exporters, addr_a, addr_b, frm, to, h0, errs):
 
 
 def check_scrape(addr_c, errs):
-    """Exporter C (1:100, 1 of 10 records at rate 0) trips the unknown-sampling alert."""
-    body = live.ch(scrape_query())
+    """Exporter C (1:100, 1 of 10 records at rate 0) trips the unknown-sampling alert.
+    Runs as sanzu_metrics, the user Prometheus scrapes with (prometheus.yaml basic_auth)."""
+    req = urllib.request.Request(live.CLICKHOUSE, data=scrape_query().encode())
+    req.add_header("Authorization", "Basic " + base64.b64encode(b"sanzu_metrics:sanzu_metrics").decode())
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            body = r.read().decode()
+    except urllib.error.HTTPError as e:
+        errs.append(f"scrape: clickhouse-exporters query as sanzu_metrics failed: {e.read().decode().strip()}")
+        return
     pat = re.compile(r'^sanzu_exporter_unknown_sampling_ratio\{exporter="([^"]*)",[^}]*\}\s+(\S+)$')
     got = None
     for line in body.splitlines():

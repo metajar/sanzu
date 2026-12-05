@@ -20,6 +20,12 @@ services:
       PORT: "6343"
     volumes:
       - ../../generator/sflow_demo.py:/opt/sflow_demo.py:ro
+    # No published ports: it sends to goflow2 on the compose network only, so it passes
+    # tests/security_docker.sh (nothing off loopback). It needs no privileges or writes.
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     deploy:
       resources:
         limits:

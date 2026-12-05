@@ -16,7 +16,7 @@ services:
       - --storage.tsdb.retention.size=1GB
       - --web.enable-lifecycle
     ports:
-      - "${PROMETHEUS_PORT:-9090}:9090"
+      - "${BIND_ADDR:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
     volumes:
       - ../../prometheus/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
       - ../../prometheus/rules:/etc/prometheus/rules:ro

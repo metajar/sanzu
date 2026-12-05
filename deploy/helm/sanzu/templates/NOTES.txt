@@ -6,3 +6,29 @@ Migrations run as a post-install/post-upgrade hook Job; use --timeout 20m on fir
 
 Check progress:
   kubectl -n {{ .Release.Namespace }} get kafka,kafkanodepool,kafkatopic,kafkauser,chi,chk,pods
+{{- if and .Values.connect.sampleData (not .Values.connect.dataVolume) }}
+
+##############################################################################
+WARNING: SAMPLE ENRICHMENT DATA (connect.sampleData=true)
+Connect is enriching flows with the repo's sample data: a SYNTHETIC GeoIP DB
+(made-up countries and AS numbers for real public addresses) and made-up
+exporter, interface and prefix names (e.g. 192.168.1.1 = edge-1,
+10.0.0.0/16 = dc1-servers). These values are written into sanzu.flows and the
+flows_1h rollup (kept 365 days) and cannot be corrected later.
+Use this for demos and tests only. For real traffic set connect.dataVolume to
+your own data (see deploy/helm/README.md, "Enrichment data") and drop
+connect.sampleData.
+##############################################################################
+{{- end }}
+{{- if .Values.grafana.enabled }}
+{{- $sso := false }}
+{{- range $k, $_ := .Values.grafana.env }}{{ if hasPrefix "GF_AUTH_" $k }}{{ $sso = true }}{{ end }}{{ end }}
+{{- if not $sso }}
+
+WARNING: Grafana SSO is not configured (no GF_AUTH_* key in grafana.env).
+The local admin login form is enabled, and Grafana's admin account is the only
+login. Configure SSO via grafana.env / grafana.envFromSecrets and set
+GF_AUTH_DISABLE_LOGIN_FORM: "true" (see deploy/helm/README.md, Security).
+Ignore this if grafana.envFromSecrets already provides GF_AUTH_* settings.
+{{- end }}
+{{- end }}

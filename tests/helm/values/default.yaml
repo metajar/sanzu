@@ -1,2 +1,4 @@
-# Chart defaults, as a user would install it.
-{}
+# Chart defaults plus the one required choice: the repo's sample enrichment data (a demo install).
+# The bare defaults must fail to render: tests/helm/values-fail/no-data.yaml.
+connect:
+  sampleData: true

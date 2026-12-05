@@ -26,9 +26,9 @@ services:
     volumes:
       - ../../goflow2/mapping.yaml:/etc/goflow2/mapping.yaml:ro
     ports:
-      - "${NETFLOW_PORT:-2055}:2055/udp"
-      - "${SFLOW_PORT:-6343}:6343/udp"
-      - "${GOFLOW2_METRICS_PORT:-8080}:8080"
+      - "${FLOW_BIND_ADDR:-127.0.0.1}:${NETFLOW_PORT:-2055}:2055/udp"
+      - "${FLOW_BIND_ADDR:-127.0.0.1}:${SFLOW_PORT:-6343}:6343/udp"
+      - "${BIND_ADDR:-127.0.0.1}:${GOFLOW2_METRICS_PORT:-8080}:8080"
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/__health"]
       interval: 5s

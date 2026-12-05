@@ -79,17 +79,10 @@ podAntiAffinity:
   readOnly: true
 {{- end -}}
 
-{{/* Non-root pod security for clickhouse-client pods (the image's clickhouse user, uid 101). */}}
+{{/* Pod security for clickhouse-client pods (the image's clickhouse user, podSecurity.clickhouse). */}}
 {{- define "sanzu.clickhouse.clientPodSecurity" -}}
-runAsNonRoot: true
-runAsUser: 101
-runAsGroup: 101
-seccompProfile:
-  type: RuntimeDefault
+{{- include "sanzu.podSecurity" (dict "ctx" . "key" "clickhouse") -}}
 {{- end -}}
 {{- define "sanzu.clickhouse.clientContainerSecurity" -}}
-allowPrivilegeEscalation: false
-readOnlyRootFilesystem: true
-capabilities:
-  drop: [ALL]
+{{- include "sanzu.containerSecurity" (dict "readOnly" true) -}}
 {{- end -}}

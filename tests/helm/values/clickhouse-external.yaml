@@ -17,3 +17,5 @@ migrations:
 backup:
   enabled: true
   s3Endpoint: https://s3.eu-west-1.amazonaws.com/bucket/sanzu/?a=1&b=2
+connect:
+  sampleData: true

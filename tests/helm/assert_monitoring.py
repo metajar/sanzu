@@ -97,13 +97,23 @@ for kind, name, key, want in (("ServiceMonitor", "sanzu-goflow2", "endpoints", [
 tables = dig(t.one(docs, "PodMonitor", "sanzu-clickhouse"), "spec", "podMetricsEndpoints", 1, default={})
 t.eq(tables.get("params"), dig(docker_jobs, "clickhouse-tables", "params"), "[ha] clickhouse-tables query = Docker's")
 t.eq((tables.get("port"), tables.get("scheme")), ("https", "https"), "[ha] clickhouse-tables over HTTPS")
-t.eq(dig(tables, "basicAuth", "password", "key"), "grafana-password", "[ha] clickhouse-tables as read-only grafana")
+t.eq(dig(tables, "basicAuth", "password", "key"), "metrics-password", "[ha] clickhouse-tables as sanzu_metrics, not the Grafana reader")
+t.eq(dig(t.one(docs, "Secret", "sanzu-clickhouse-metrics-user"), "stringData", "username"), "sanzu_metrics",
+     "[ha] clickhouse-tables username sanzu_metrics")
+t.eq(dig(docker_jobs, "clickhouse-tables", "basic_auth", "username"), "sanzu_metrics", "Docker clickhouse-tables as sanzu_metrics")
 exporters = dig(t.one(docs, "PodMonitor", "sanzu-clickhouse"), "spec", "podMetricsEndpoints", 2, default={})
 t.eq(exporters.get("params"), dig(docker_jobs, "clickhouse-exporters", "params"), "[ha] clickhouse-exporters query = Docker's")
 t.eq((exporters.get("port"), exporters.get("scheme")), ("https", "https"), "[ha] clickhouse-exporters over HTTPS")
-t.eq(dig(exporters, "basicAuth", "password", "key"), "grafana-password", "[ha] clickhouse-exporters as read-only grafana")
+t.eq((dig(exporters, "basicAuth", "username", "name"), dig(exporters, "basicAuth", "username", "key")),
+     ("sanzu-clickhouse-metrics-user", "username"), "[ha] clickhouse-exporters username from the sanzu_metrics Secret")
+t.eq(dig(exporters, "basicAuth", "password", "key"), "metrics-password", "[ha] clickhouse-exporters as sanzu_metrics, not the Grafana reader")
 t.eq(dig(exporters, "relabelings", 1, "regex"), "0;0", "[ha] clickhouse-exporters scrapes one pod (shard 0, replica 0)")
-t.one(docs, "Secret", "sanzu-clickhouse-metrics-user")
+t.eq(dig(docker_jobs, "clickhouse-exporters", "basic_auth", "username"), "sanzu_metrics",
+     "Docker clickhouse-exporters as sanzu_metrics, not the passwordless default user")
+# Every Docker job that queries ClickHouse over HTTP authenticates (no passwordless default user).
+for name, job in docker_jobs.items():
+    if any(str(tg).endswith(":8123") for sc in job.get("static_configs", []) for tg in sc.get("targets", [])):
+        t.eq(dig(job, "basic_auth", "username"), "sanzu_metrics", f"Docker {name}: ClickHouse scrape as sanzu_metrics")
 genv = {e["name"]: e.get("value") for e in dig(t.one(docs, "Deployment", "sanzu-grafana"), "spec", "template", "spec", "containers", 0, "env", default=[])}
 t.ok(genv.get("SANZU_PROMETHEUS_URL", "").startswith("http"), "[ha] Grafana SANZU_PROMETHEUS_URL set")
 t.eq(dig(t.one(docs, "PrometheusRule", "sanzu-extra"), "spec", "groups", 0, "rules", 0, "alert"),

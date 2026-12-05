@@ -38,11 +38,14 @@ scrape_configs:
       - targets: ["clickhouse-01:9363", "clickhouse-02:9363"]
 
   # Per-table row counts from system.parts, as sanzu_clickhouse_table_rows{table=...}, through
-  # ClickHouse's Prometheus output format on the HTTP interface (read-only GET, user default).
+  # ClickHouse's Prometheus output format on the HTTP interface (read-only GET as sanzu_metrics: SELECT on system.parts only).
   # ClickHouseProfileEvents_InsertedRows counts every insert (rollup views, system logs, Distributed
   # forwarding), so per-table insert rates come from this gauge instead.
   - job_name: clickhouse-tables
     metrics_path: /
+    basic_auth:
+      username: sanzu_metrics
+      password: sanzu_metrics
     params:
       query:
         - >-
@@ -71,10 +74,17 @@ scrape_configs:
   # (time_received leads both sort keys, so only those ranges are read). That is 1/134 of a
   # full 7-day flows_1m scan plus 7 days of hourly rows, which are at most 1/60 of the same
   # days' minute rows: under 1/40 of the earlier query, done once a minute instead of twice.
+  # Runs as sanzu_metrics, whose only flow-data grants are SELECT on exactly the columns read
+  # here (flows_1m: time_received, exporter_address, exporter_name, sampling_rate, bytes;
+  # flows_1h: time_received, exporter_address, exporter_name; plus their _local tables, which
+  # the Distributed reads run on). No grant on sanzu.flows/flows_local (raw flows, addresses).
   - job_name: clickhouse-exporters
     scrape_interval: 60s
     scrape_timeout: 30s
     metrics_path: /
+    basic_auth:
+      username: sanzu_metrics
+      password: sanzu_metrics
     params:
       query:
         - >-
