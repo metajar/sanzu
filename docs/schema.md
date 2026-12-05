@@ -66,6 +66,8 @@ Omitted fields take their type's default: strings `''`, numbers `0`, arrays `[]`
 | `packets` | `UInt64` | 0 | normalize (as reported, unscaled; PRD S8) |
 | `enrich_missing` | `Array(LowCardinality(String))` | `[]` | each processor appends its own name (`exporter`, `interface`, `geoip`, `prefix`) on a miss |
 
+How the `enrich_*` processors fill their columns and when they flag `enrich_missing` is described in [enrichment.md](enrichment.md).
+
 Bytes and packets are not multiplied by `sampling_rate`; queries scale them, e.g. `sum(bytes * sampling_rate)`.
 
 ## Example row

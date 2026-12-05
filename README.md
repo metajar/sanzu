@@ -9,7 +9,7 @@ Needs Docker with Compose v2 (`docker compose`), `make`, `curl`.
 ```sh
 make up      # start the stack and wait until every service is healthy
 make smoke   # make up, then check flows reach ClickHouse within 60 s (stack keeps running)
-make test    # checks that need no stack (Connect lint + config unit tests, dashboard static check)
+make test    # checks that need no stack (Connect lint + config unit tests, enrichment checks, dashboard static check)
 make ps      # list containers;  make logs [SERVICE=connect]
 make down    # stop and delete containers, networks and volumes
 ```
@@ -55,7 +55,7 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 | `prometheus` | Prometheus 3.16.0 | `prometheus:9090` | Scrapes every tier; rules from `prometheus/rules/`. |
 | `kafka-exporter` | kafka-exporter 1.11.0 | `kafka-exporter:9308/metrics` | Kafka brokers, topic offsets, consumer-group lag (Kafka has no native Prometheus endpoint). |
 
-The `flows` columns are listed in [docs/schema.md](docs/schema.md).
+The `flows` columns are listed in [docs/schema.md](docs/schema.md). Enrichment (processors, data, metrics, GeoIP options) is described in [docs/enrichment.md](docs/enrichment.md).
 
 ## Rollups and dashboards
 
@@ -96,7 +96,7 @@ Alerts (`prometheus/rules/sanzu-alerts.yaml`; thresholds are starting points):
 
 The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
 
-Grafana dashboard **Pipeline health** (`grafana/dashboards/pipeline-health.json`, uid `sanzu-pipeline-health`, datasource uid `prometheus`) shows flows/s per tier, consumer lag, collector drops and decode errors, DLQ rate and output errors, insert latency, and enrichment misses, miss ratio and data age per processor. The enrichment panels stay empty until the enrichment processors export `sanzu_enrich_*`.
+Grafana dashboard **Pipeline health** (`grafana/dashboards/pipeline-health.json`, uid `sanzu-pipeline-health`, datasource uid `prometheus`) shows flows/s per tier, consumer lag, collector drops and decode errors, DLQ rate and output errors, insert latency, and enrichment misses, miss ratio and data age per processor.
 
 ```sh
 make test-monitoring        # stack must be running (make up): targets up, one series per tier, every panel has data
@@ -122,6 +122,7 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 | `clickhouse/config/` | Server config (cluster, Keeper, metrics), per-replica macros, users, Keeper config |
 | `clickhouse/migrate.sh`, `clickhouse/migrations/` | Migration runner and numbered SQL migrations |
 | `connect/` | `pipeline.yaml`, enrichment processor resources `processors/`, vendored proto, config unit tests |
+| `connect/data/` | Enrichment data sources (CSV), builders and compiled `gen/` data ([docs/enrichment.md](docs/enrichment.md)) |
 | `goflow2/`, `generator/` | Collector mapping and notes; generator notes |
 | `grafana/` | Provisioning (datasources) and `dashboards/` |
 | `prometheus/` | `prometheus.yaml` (scrape config), `rules/` (recording and alert rules), `tests/` (promtool rule tests) |
@@ -138,7 +139,7 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 ## Known limits
 
 - The generator speaks NetFlow v5 only. It sends `sampling_rate` 0 and interface indexes 0, and the occasional record has 0 bytes or packets. The IPFIX generator was tried and dropped (see `generator/README.md`).
-- The enrichment processors are no-op stubs in milestone 1: exporter, interface, GeoIP and prefix columns stay empty.
+- The enrichment processors (exporter, interface, GeoIP, prefix) are real, but they ship with sample data. The default GeoIP DB is **synthetic test data**: switch to DB-IP Lite or MaxMind as described in [docs/enrichment.md](docs/enrichment.md).
 - Docker credentials are plaintext defaults, for local testing only (PRD X2): ClickHouse `default` has no password, `grafana`/`grafana` is read-only, and the Grafana login is admin/admin. Kafka and ClickHouse run without TLS.
 - Single Kafka broker and single Keeper node, with no replication of Kafka data.
 - Grafana installs the ClickHouse plugin on first start, so it needs internet access then.

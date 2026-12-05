@@ -1,0 +1,37 @@
+#!/bin/sh
+# Compile enrichment data sources (connect/data/*) into connect/data/gen/.
+# Usage: connect/data/build          rebuild every gen/ file (stamp: $SOURCE_DATE_EPOCH or now)
+#        connect/data/build --check  rebuild into a temp dir with the committed stamps and
+#                                    fail if anything differs from connect/data/gen/
+# Each builder is connect/data/tools/build_<name>.py (python3 stdlib), taking
+# --out DIR and --epoch N, writing only gen/<name>.* including gen/<name>.epoch.
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$root"
+gen=connect/data/gen
+check=0
+[ "${1:-}" = "--check" ] && check=1
+
+set -- connect/data/tools/build_*.py
+[ -e "$1" ] || { echo "build: no builders in connect/data/tools" >&2; exit 0; }
+
+if [ "$check" = 0 ]; then
+  mkdir -p "$gen"
+  epoch=${SOURCE_DATE_EPOCH:-$(date +%s)}
+  for b in "$@"; do python3 "$b" --out "$gen" --epoch "$epoch"; done
+  exit 0
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+rc=0
+for b in "$@"; do
+  name=$(basename "$b" .py); name=${name#build_}
+  [ -f "$gen/$name.epoch" ] || { echo "build --check: $gen/$name.epoch missing (run connect/data/build)" >&2; rc=1; continue; }
+  python3 "$b" --out "$tmp" --epoch "$(cat "$gen/$name.epoch")" || { rc=1; continue; }
+done
+for f in "$tmp"/*; do
+  [ -e "$f" ] || continue
+  cmp -s "$f" "$gen/$(basename "$f")" || { echo "build --check: $gen/$(basename "$f") is out of date (run connect/data/build)" >&2; rc=1; }
+done
+exit $rc

@@ -1,0 +1,154 @@
+# Flow enrichment
+
+Redpanda Connect enriches every normalized flow row with four processors before it is written to `sanzu.flows` (PRD 7.5, N1-N7, E6). Each processor is a resource in `connect/processors/<name>.yaml` (label `enrich_<name>`). `connect/pipeline.yaml` calls them in order: exporter, interface, geoip, prefix.
+
+Every lookup is served from memory. The data is compiled from human-edited CSV files into `connect/data/gen/` and loaded once, when Connect starts. A processor never makes per-message I/O or network calls, never blocks, and never drops or errors a message. When a lookup that should succeed fails, the flow is still stored, and the processor appends its name to `enrich_missing` (E6). The same holds when a processor's data file is missing or corrupt; see [Missing or corrupt data files](#missing-or-corrupt-data-files).
+
+## Processors
+
+| Processor | Columns filled | Data source | Key | Flagged in `enrich_missing` when | Refresh |
+|---|---|---|---|---|---|
+| `exporter` | `exporter_name`, `exporter_site`, `exporter_role` | `connect/data/exporters.csv` -> `gen/exporters.blobl` (Bloblang literal map) | `exporter_address` | the address is not in the table, including `::` (no address) | edit the CSV, `make enrich-data`, restart Connect |
+| `interface` | `in_if_*` and `out_if_*`: `name`, `description`, `speed` (bit/s), `boundary` (`''`, `external`, `internal`) | `connect/data/interfaces.csv` -> `gen/interfaces.blobl` (literal map) | `exporter_address` + `in_if_index` / `out_if_index` | a **non-zero** index has no entry. Index 0 means "not reported": it is not looked up and not flagged. | same |
+| `geoip` | `src_country`, `dst_country` (ISO 3166 alpha-2); `src_as`, `dst_as` only when the flow reports 0 (N7) | one combined `.mmdb` (`GEOIP_DB`, default the synthetic test DB `gen/geoip.mmdb` built from `connect/data/geoip/test-networks.csv`) | `src_addr`, `dst_addr` (global addresses only) | a global address has no country, or its AS is still 0 after N7, or a lookup raised an error. Special-purpose addresses (10/8, 192.168/16, fc00::/7, ...) are not looked up and not flagged. | swap or rebuild the DB, restart Connect |
+| `prefix` | `src_net_*` and `dst_net_*`: `name`, `site`, `role`, `tenant` | `connect/data/prefixes.csv` -> `gen/prefixes.mmdb` (longest prefix match) | `src_addr`, `dst_addr` | a private address (10/8, 100.64/10, 172.16/12, 192.168/16, fc00::/7) matches no own prefix, or a lookup error. A public address with no own prefix is external: not flagged. | edit the CSV, `make enrich-data`, restart Connect |
+
+Common rules:
+- A processor only overwrites its own columns. It appends its name to `enrich_missing` at most once per flow, after any existing entries.
+- Address keys are in the form normalize emits: IPv4 as `::ffff:a.b.c.d`, IPv6 fully expanded lower case. The builders convert whatever notation the CSV uses.
+- The header comment of each processor file is the authoritative contract (N5): columns, source, miss rule, refresh and metrics.
+
+## Metrics (N4)
+
+Connect serves them on `/metrics` (port `CONNECT_HTTP_PORT`, default 4195). Each series has the label `processor` = `exporter|interface|geoip|prefix`. Connect adds its own `label` and `path` labels, and a processor that reports through several `switch` branches exposes one series per branch, so always aggregate: `sum by (processor) (rate(sanzu_enrich_lookups_total[5m]))`, `max by (processor) (sanzu_enrich_data_age_seconds)`. The age gauge is refreshed on the first flow, every 1000th flow and every flagged flow.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `sanzu_enrich_lookups_total` | counter | Flows the processor looked at. For `interface`, only flows with at least one non-zero ifindex. |
+| `sanzu_enrich_misses_total` | counter | Flows the processor flagged in `enrich_missing`. |
+| `sanzu_enrich_errors_total` | counter | Flows where a lookup raised an error. These are also flagged. |
+| `sanzu_enrich_data_age_seconds` | gauge | `now - build epoch` of the loaded data, in seconds. For `geoip` it is `now - GEOIP_DB_EPOCH`, updated on the first flow, every 1000th flow and every flagged flow. |
+
+Useful queries:
+- Miss ratio: `rate(sanzu_enrich_misses_total[5m]) / rate(sanzu_enrich_lookups_total[5m])`.
+- Stale data: `sanzu_enrich_data_age_seconds > 86400 * 30`.
+- In ClickHouse: `SELECT arrayJoin(enrich_missing) AS p, count() FROM sanzu.flows WHERE time_received > now() - 3600 GROUP BY p`.
+
+## Data workflow
+
+1. Edit a source: `connect/data/exporters.csv`, `interfaces.csv`, `prefixes.csv` or `geoip/test-networks.csv`. Each file's header documents its format.
+2. Run `make enrich-data`, which runs `connect/data/build`. Every `connect/data/tools/build_<name>.py` compiles its source into `connect/data/gen/<name>.*` and stamps `gen/<name>.epoch`. Invalid input (bad address, duplicate key, `|` in a field) stops the build with a message.
+3. Commit `connect/data/gen/`. `make test` runs `connect/data/build --check`, which fails when `gen/` is out of date.
+4. Restart Connect: `docker compose ... restart connect` (Docker) or a rolling restart (Kubernetes). The data age metric drops back to near zero.
+
+The builders are byte-deterministic for a given epoch: `SOURCE_DATE_EPOCH=N connect/data/build` reproduces the committed files.
+
+## GeoIP data
+
+`enrich_geoip` reads **one** MaxMind DB file in a combined layout: `database_type` `GeoLite2-ASN`, where `autonomous_system_number` is the AS and `autonomous_system_organization` is the ISO country code. It costs one stock `geoip_asn` call per global address. Details are in [connect/data/geoip/README.md](../connect/data/geoip/README.md).
+
+| Option | What it is | How to use |
+|---|---|---|
+| Synthetic test DB (default) | `connect/data/gen/geoip.mmdb`, built from `connect/data/geoip/test-networks.csv`. The countries and AS numbers are **made up**: documentation ranges, plus one country and one private-use AS per public IPv4 /8, so that the Docker demo shows data. | Nothing to set. |
+| DB-IP Lite (free, CC BY 4.0, no account) | Real country + ASN data, refreshed monthly. | Run `connect/data/geoip/fetch-dbip.sh`, which downloads into the gitignored `connect/data/geoip/dbip/`, compiles `geoip.mmdb` and prints the two env lines. Attribution "IP Geolocation by DB-IP" is required wherever the data is shown. |
+| MaxMind GeoLite2 / GeoIP2 | Needs a MaxMind account and licence key. | Download Country (or City) and ASN (or ISP) `.mmdb` files, then run `python3 connect/data/tools/geoip_compile.py COUNTRY.mmdb ASN.mmdb connect/data/geoip/dbip/geoip.mmdb`. It prints the epoch. |
+
+To switch to a real DB, set these variables in the Connect environment and restart Connect. `deploy/docker/connect.yaml` passes both through from `.env` or the shell.
+
+| Variable | Default (empty) | Meaning |
+|---|---|---|
+| `GEOIP_DB` | `/connect/data/gen/geoip.mmdb` | Path inside the container. `connect/` is mounted at `/connect`. |
+| `GEOIP_DB_EPOCH` | the test DB's epoch | Build time of the DB (unix seconds). Drives the data age metric. `python3 connect/data/tools/mmdb.py meta FILE` prints `build_epoch`. |
+
+Never point `GEOIP_DB` at a plain ASN DB: it loads, but it reports AS organization names as countries. Always compile it with `geoip_compile.py`. If the file is missing or is not an mmdb, Connect still runs: `geoip` flags every flow and counts an error (next section).
+
+## Missing or corrupt data files
+
+Each processor loads its data files (`connect/data/gen/*.blobl`, `*.mmdb`, or `GEOIP_DB`) when Connect builds it. If a file is missing or corrupt, that processor cannot be built. What happens then (PRD N3, E6, N1):
+
+- **Redpanda Connect (the stack).** Connect starts and stays ready. The broken processor leaves its columns empty, appends its name to `enrich_missing` on every flow, and counts every flow in `sanzu_enrich_errors_total` (plus lookups and misses). The other processors enrich as usual, every flow is stored in `sanzu.flows`, and nothing goes to `flows-dlq` for this reason. Connect also logs the cause (`Failed to obtain processor resource 'enrich_<name>_core'`) on each flow. Alert on the error ratio in the Pipeline health dashboard.
+- **How.** The pipeline calls `enrich_<name>`, a small guard. The guard runs `enrich_<name>_core`, which holds the data and the lookups, inside a one-case `switch`, and a `catch` turns a failed build into a flagged flow. Without the `switch`, a core that failed to build returns a processor-level error that skips the `catch`. It is a `switch` and not a `try` because `try` runs its children one message at a time and loses batching; see [Performance](#performance). `deploy/docker/connect.yaml` and the Helm chart (`deploy/helm/sanzu/templates/connect/deployment.yaml`) start Connect with `run --chilled`. Without that flag, a missing or corrupt `.blobl` import is a startup lint error, and Connect refuses to start at all. Config mistakes are still caught by `make test`, which lints in Connect and Bento.
+- **Bento.** Bento builds every resource at startup, so a broken data file stops it from starting (non-zero exit, nothing consumed). It never errors flows into the DLQ.
+- **Fix.** Restore or rebuild the file (`make enrich-data`, or fix `GEOIP_DB`) and restart Connect.
+
+`make test-enrichment-degraded` (`tests/enrichment_degraded.sh`) proves this for every data file of every processor, both missing and corrupt.
+
+## Adding, replacing or removing a processor
+
+Processors are independent (N1). Each owns its resource file, its data, its unit test (`connect/tests/enrich_<name>_test.yaml`, which runs against `connect/tests/harness/<name>.yaml`, the resource alone) and its columns. `tests/enrichment_check.sh` proves this. For each processor in turn, in a temp copy of `connect/`, it deletes the processor's `resource:` line, file, test and harness. Then the pipeline must still lint, the other processors' tests must pass, and every fixture record must still produce an unerrored 43-column row.
+
+**Add** a processor `<name>`:
+1. Write `connect/processors/<name>.yaml` with one `processor_resources` entry labelled `enrich_<name>`. Start it with a header comment (N5) that gives the columns filled, data source, key, miss rule, refresh and metrics.
+2. Follow the contract:
+   - In-memory data only.
+   - Total Bloblang (`.catch()` / `.or()`) or a `try`/`catch`, so the message is never left errored.
+   - Change only your own columns.
+   - Append `<name>` to `enrich_missing` once, on a miss.
+   - Emit the four `sanzu_enrich_*` metrics with `processor: <name>`.
+   - Delete any temporary metadata before the resource returns.
+3. If the processor has data, put the source in `connect/data/` and its builder in `connect/data/tools/build_<name>.py`. The builder takes `--out` and `--epoch`, uses the stdlib only, and writes `gen/<name>.*` plus `gen/<name>.epoch`.
+4. Add `- resource: enrich_<name>` to the `try:` list in `connect/pipeline.yaml`.
+5. Add `connect/tests/harness/<name>.yaml` and `connect/tests/enrich_<name>_test.yaml`, with full 43-column rows in and every column asserted. Then run `make test`.
+6. **New columns (N5):** add an additive migration `clickhouse/migrations/02NN_<name>.sql` in the reserved range 0200-0299. Use `ALTER TABLE ... ADD COLUMN IF NOT EXISTS ... ON CLUSTER sanzu` on `flows_local` and `flows`. Set normalize's default for the column in `pipeline.yaml`, document it in `docs/schema.md`, and update the 43-column checks. v1 needed no new columns: every enrichment column has existed since `0001_flows.sql`.
+
+**Replace:** keep the label and columns, swap the file body or the data, and update the unit test.
+
+**Remove:**
+1. Delete the `resource:` line, the processor file, its test and harness, and its builder and data.
+2. Its columns keep their defaults. Never drop columns (PRD S9).
+3. Update the exact expectations in `connect/tests/pipeline_test.yaml`.
+
+## Performance
+
+Measured on 2026-12-05 with `tests/enrichment_bench.sh` (`make bench-enrichment`) in `redpandadata/connect:4.121.0`, `--cpus 4`, 4 pipeline threads, on a shared 16-core host. Expect ±10-15% from run to run.
+
+**Cost of the data-file guard.** Measured by interleaved A/B on the same host (1 M rows, `--cpus 4`, `ENRICH_BENCH_FULL_ROWS=0`). The "direct" runs used a temp copy of the bench that calls `enrich_<name>_core` and bypasses the guard.
+
+| Guard | Through the guard | Direct (no guard) | Cost |
+|---|---|---|---|
+| `try` + `catch` (2c7691c) | 41.7-48.4 k flows/s | 63.4-64.6 k | about 25%, about 20 µs CPU per flow |
+| one-case `switch` + `catch` (now) | 59.3, 59.2, 56.9 k | 64.0, 63.1, 62.7 k | about 8%, about 5 µs CPU per flow for all four guards |
+
+An earlier version of this page called the `try` guard's cost run-to-run noise. That was wrong: the A/B above shows a steady 25%.
+
+The bench threshold is soft: 50 k flows/s needs about 4 cores for the four processors, which cost about 75 µs CPU per flow. The hard 50 k flows/s gate (milestone 4, every processor on) belongs to the benchmark task, which scales Connect by pipeline threads and replicas (E7).
+
+The rows are pre-normalized: 70% IPv4 and 30% IPv6, 85% known exporters, a mix of known, unknown and 0 ifindexes, and own-prefix, private-unmatched and public addresses. The bench subtracts a baseline run that feeds the same rows without the processors.
+
+| Run | Throughput | CPU per flow |
+|---|---|---|
+| All four processors | 47-59 k flows/s before the perf pass; 50.5 k after it. 57-59 k with the data-file guard (see below). On `--cpus 2`: about 34 k. | about 68 µs |
+| `enrich_exporter` alone | 360-510 k flows/s | about 8-11 µs |
+| `enrich_interface` alone | 240-260 k flows/s | about 16 µs |
+| `enrich_geoip` alone | 80-200 k flows/s (most variable; two `geoip_asn` calls for flows with two global addresses) | about 20-50 µs |
+| `enrich_prefix` alone | 185-190 k flows/s | about 21 µs |
+| Full pipeline (decode + normalize + enrich) on the fixture records | 19-25 k flows/s | about 160-210 µs |
+
+The per-processor lines come from `ENRICH_BENCH_EACH=1`. Most of the cost is in the two mmdb lookups (geoip, prefix) and in the per-flow `metric` processors (four per processor). Unit measurements on 1 thread are in [connect/data/geoip/README.md](../connect/data/geoip/README.md#cost): geoip costs about 25-30 µs/flow on the test DB and about 33-47 µs/flow on DB-IP Lite. A literal-map lookup costs about 1.3 µs at 5 k entries and about 4 µs at 100 k entries.
+
+## Design notes
+
+- **Literal maps, folded at parse time.** The builders write the exporter and interface tables as Bloblang literal objects (`map <name>_lookup`) whose values are compact `"f1|f2|..."` strings. Connect builds a literal once, when it parses the config, so a lookup is a map get. Compact strings keep startup fast: 100 k interfaces take about 2.5 s and fit in 512 MB, against about 17 s as nested objects. Each `map <name>_meta` (epoch, entry count) lives in its own `gen/<name>_meta.blobl`, so the processors' catch fallback can read the epoch without parsing the lookup table a second time (that halved config parse time with 100 k interfaces, from about 9 s to about 4.8 s). `get()` treats `.` as a path separator, so keys are escaped (`~` -> `~0`, `.` -> `~1`) at lookup time.
+- **Why not `file()`.** `file("x").parse_json()` and `"<json>".parse_json()` are evaluated again for every message, which is unusably slow. Data files are never read per message.
+- **mmdb trick for prefixes.** Bloblang has no bitwise operators, so longest-prefix match uses the stock `geoip_asn` reader on an mmdb that `connect/data/tools/mmdb.py` (stdlib writer) builds in the `GeoLite2-ASN` layout:
+  - own prefix -> number 1, organization `name|site|role|tenant`;
+  - private range with no own prefix -> number 2;
+  - not found -> 0.
+  The mmdb search tree gives the longest match for free, and no custom plugin is needed, so the setup also runs on Bento (N6).
+- **Combined GeoIP DB.** Country and AS live in one ASN-layout file, with the country in the organization field. That makes one `geoip_asn` call per address instead of a separate `geoip_country` call, which alone cost 17-25 µs. `geoip_compile.py` merges any country DB and ASN DB into this layout.
+- **Runtimes.** Everything lints and passes its unit tests in both Redpanda Connect 4.121.0 and Bento 1.23.0 (`tests/smoke_connect.sh`, `tests/enrichment_check.sh`).
+
+## Tests
+
+| Command | Needs | Checks |
+|---|---|---|
+| `make test` | Docker | `tests/smoke_connect.sh` (lint and all Connect unit tests in Connect and Bento) and `tests/enrichment_check.sh` |
+| `make test-enrichment` | Docker | `connect/data/build --check`, the data-tool unit tests, `tests/enrichment_mmdb.sh`, and N1 independence of each processor |
+| `make test-enrichment-e2e` | the stack (`make up`) | Fixture records go into Kafka `flows-raw`. The test finds them in `sanzu.flows` with the expected columns and flags, checks that nothing went to `flows-dlq`, and checks that all 16 metric series are on `/metrics`. |
+| `make test-enrichment-degraded` | Docker | For each data file of each processor, missing and corrupt: in Connect every fixture flow comes out unerrored, flagged and with that processor's columns empty, and errors are counted; Bento refuses to start; the stack runs Connect with `--chilled` |
+| `make bench-enrichment` | Docker | Throughput as above. Soft threshold: prints WARN below `ENRICH_BENCH_MIN` (default 50000); `ENRICH_BENCH_STRICT=1` makes it fail. |
+
+The fixtures in `connect/tests/fixtures/` (`*.json`, encoded with `gen.sh` into `*.bin`):
+- `flow_v4`, `flow_v6`: known exporters, every processor hits.
+- `flow_unknown_exporter`: an unknown exporter, a private source with no own prefix, and a global IPv6 destination outside the test GeoIP data. All four processors flag it.
+- `flow_unknown_ifindex`: a known exporter with an unknown non-zero ifindex. Only `interface` flags it.

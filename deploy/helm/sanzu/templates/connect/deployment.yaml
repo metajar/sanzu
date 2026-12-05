@@ -43,7 +43,9 @@ spec:
         - name: connect
           image: {{ include "sanzu.image" (dict "ctx" $ "key" "connect") }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
-          args: ["run", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"]
+          # --chilled: a missing or corrupt enrichment data file degrades only that processor
+          # (flows flagged in enrich_missing) instead of stopping Connect (docs/enrichment.md).
+          args: ["run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"]
           env:
             - name: KAFKA_BROKERS
               value: {{ include "sanzu.kafkaBootstrap" . | quote }}

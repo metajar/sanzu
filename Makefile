@@ -5,10 +5,10 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-monitoring test-monitoring-rules test-helm helm-kind ps logs
+.PHONY: help up down smoke test test-rollups test-dashboards test-monitoring test-monitoring-rules test-helm helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment
 
 help: ## Show this help
-	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 up: ## Start the full stack and wait until it is healthy
 	$(COMPOSE) up -d --wait
@@ -21,7 +21,23 @@ smoke: up ## Start the stack, then check flows reach ClickHouse (leaves it runni
 
 test: ## Unit-level checks that need no running stack
 	tests/smoke_connect.sh
+	tests/enrichment_check.sh
 	@if [ -f tests/dashboards_static.py ]; then python3 tests/dashboards_static.py; fi
+
+enrich-data: ## Compile connect/data sources into connect/data/gen (restart Connect after)
+	connect/data/build
+
+test-enrichment: ## Enrichment checks without a stack (data in sync, tools, N1 independence)
+	tests/enrichment_check.sh
+
+test-enrichment-degraded: ## Missing/corrupt data file per processor: flows flagged, never errored or sent to the DLQ
+	tests/enrichment_degraded.sh
+
+test-enrichment-e2e: up ## Start the stack, then check fixture flows are enriched end to end
+	tests/enrichment_e2e.sh
+
+bench-enrichment: ## Enrichment throughput in the pinned Connect image (warns below ENRICH_BENCH_MIN)
+	tests/enrichment_bench.sh
 
 test-rollups: up ## Start the stack, then check the rollup tables (leaves it running)
 	tests/rollups.sh

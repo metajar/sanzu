@@ -50,7 +50,7 @@ Helm follows symlinks when it loads a chart, and `helm package` stores their con
 
 What lands with no chart change: new migrations, processor files and generated data under `connect/data/gen/`, new dashboards in `grafana/dashboards/`, and alert rule files in `prometheus/rules/*.yml` (Prometheus rule-file format; each becomes a PrometheusRule when `monitoring.prometheusRules.enabled`).
 
-Large enrichment data: ConfigMaps hold at most 1 MiB. The chart refuses to render when the Connect files exceed 900 KiB. To ship real GeoIP databases, set `connect.dataVolume` (any volume source: a PVC, an image volume, ...). It is mounted at `/connect/data` in place of the ConfigMap copy. Point the processors at the files with `connect.env` (`GEOIP_COUNTRY_DB`, `GEOIP_ASN_DB`, `GEOIP_DB_EPOCH`).
+Large enrichment data: ConfigMaps hold at most 1 MiB. The chart refuses to render when the Connect files exceed 900 KiB. To ship real GeoIP databases, set `connect.dataVolume` (any volume source: a PVC, an image volume, ...). It is mounted at `/connect/data` in place of the ConfigMap copy. The volume replaces all of `/connect/data`, so it must also hold `gen/` (a copy of `connect/data/gen/`); otherwise every enrichment processor runs degraded. Point the GeoIP processor at the DB with `connect.env`: `GEOIP_DB` (a combined DB built with `connect/data/tools/geoip_compile.py`) and `GEOIP_DB_EPOCH`. See [docs/enrichment.md](../../docs/enrichment.md). Connect runs with `--chilled`, so a missing or broken data file degrades one processor instead of stopping Connect.
 
 ## Security (PRD X1)
 

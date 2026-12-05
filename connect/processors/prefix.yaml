@@ -2,14 +2,104 @@
 #
 # Contract (see connect/pipeline.yaml):
 #   input   one normalized row of sanzu.flows (every column present).
-#   fills   src_net_name, src_net_site, src_net_role, src_net_tenant,
-#           dst_net_name, dst_net_site, dst_net_role, dst_net_tenant
-#           (keyed by src_addr / dst_addr).
-#   miss    leave those columns '' and append "prefix" to enrich_missing.
-#   never   touch other columns, block on a slow/failed source, or error/drop
-#           the message (an errored message would be sent to the DLQ).
-#
-# v1 milestone 1: stub, passes rows through unchanged.
+#   fills   src_net_name, src_net_site, src_net_role, src_net_tenant   (from src_addr)
+#           dst_net_name, dst_net_site, dst_net_role, dst_net_tenant   (from dst_addr)
+#           and appends "prefix" to enrich_missing on a miss; no other column changes.
+#   source  connect/data/prefixes.csv (prefix,name,site,role,tenant), compiled by
+#           connect/data/tools/build_prefixes.py into /connect/data/gen/prefixes.mmdb
+#           (GeoLite2-ASN layout: own prefix -> number 1, organization
+#           "name|site|role|tenant"; private range without own prefix -> number 2;
+#           elsewhere not found -> number 0) and gen/prefixes.blobl (epoch, entry count,
+#           and prefixes_external: a literal keyed by a text bucket of the address that
+#           says when it can match neither an own prefix nor a private range, so the DB
+#           is not consulted for it). Longest prefix wins. The DB is opened once at
+#           start; no per-message I/O.
+#   miss    an address in 10/8, 100.64/10, 172.16/12, 192.168/16 or fc00::/7 that
+#           matches no own prefix, or a lookup error: columns stay '' and "prefix" is
+#           appended to enrich_missing (once per flow, after existing entries).
+#           A public address with no own prefix is external: no flag. `::` (missing
+#           address) is not looked up.
+#   refresh edit prefixes.csv, run connect/data/build (make enrich-data), restart Connect.
+#   metrics label processor="prefix":
+#           sanzu_enrich_lookups_total    flows looked at
+#           sanzu_enrich_misses_total     flows flagged
+#           sanzu_enrich_errors_total     flows with a lookup error (also flagged)
+#           sanzu_enrich_data_age_seconds now - build epoch of prefixes.mmdb, set on the
+#                                         first flow, every 1000th other flow and every
+#                                         flagged flow
+#           The metric metadata (sanzu_prefix) is only set, and the metrics that read
+#           it and the mutation that deletes it only run, on those flows.
+#   never   block, call out, or error/drop the message (an errored message goes to the DLQ).
 processor_resources:
+  # Guard (PRD N3, E6, N1). The pipeline calls enrich_prefix. The work is in
+  # enrich_prefix_core below, which loads its data files when Connect builds it.
+  # If a data file is missing or corrupt, the core cannot be built: Connect still
+  # starts, and every call to the core errors. The guard turns that into a flagged
+  # flow (columns left empty, "prefix" appended to enrich_missing, one error counted)
+  # so the other processors and the ClickHouse insert carry on and nothing goes to
+  # the DLQ for that reason. tests/enrichment_degraded.sh proves it per data file.
   - label: enrich_prefix
-    noop: {}
+    processors:
+      # A core that failed to build returns a processor-level error, which would skip
+      # the catch below; inside a one-case switch it becomes a normal message error.
+      # switch, not try: try runs its children message by message (like for_each),
+      # which cost about 20 us CPU per flow for the four guards; switch keeps the
+      # batch, so the healthy path costs about the same as calling the core directly.
+      - switch:
+          - processors:
+              - resource: enrich_prefix_core
+      - catch:
+          - mutation: |
+              root.enrich_missing = if this.enrich_missing.contains("prefix") { this.enrich_missing } else { this.enrich_missing.append("prefix") }
+          - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: prefix } }
+          - metric: { type: counter, name: sanzu_enrich_misses_total, labels: { processor: prefix } }
+          - metric: { type: counter, name: sanzu_enrich_errors_total, labels: { processor: prefix } }
+
+  - label: enrich_prefix_core
+    try:
+      - mutation: |
+          import "/connect/data/gen/prefixes.blobl"
+
+          # address -> [name, site, role, tenant] (own prefix or external), or
+          # ["", "", "", "", "m"] (private, no own prefix) / [.., "e"] (lookup error).
+          map prefix_lookup {
+            root = if this.apply("prefixes_external") { ["", "", "", ""] } else {
+              this.geoip_asn("/connect/data/gen/prefixes.mmdb").apply("prefix_record")
+            }
+          }
+          map prefix_record {
+            let o = this.AutonomousSystemOrganization
+            root = match this.AutonomousSystemNumber {
+              1 => $o.split("|")
+              0 => ["", "", "", ""]
+              2 => ["", "", "", "", "m"]
+              _ => ["", "", "", "", "e"]
+            }
+          }
+
+          let s = this.src_addr.apply("prefix_lookup").catch(["", "", "", "", "e"])
+          let d = this.dst_addr.apply("prefix_lookup").catch(["", "", "", "", "e"])
+          root.src_net_name = $s.index(0)
+          root.src_net_site = $s.index(1)
+          root.src_net_role = $s.index(2)
+          root.src_net_tenant = $s.index(3)
+          root.dst_net_name = $d.index(0)
+          root.dst_net_site = $d.index(1)
+          root.dst_net_role = $d.index(2)
+          root.dst_net_tenant = $d.index(3)
+          if $s.length() + $d.length() > 8 {
+            if !this.enrich_missing.contains("prefix") { root.enrich_missing = this.enrich_missing.append("prefix") }
+            meta sanzu_prefix = {"miss": 1, "error": if $s.index(4).or("") == "e" || $d.index(4).or("") == "e" { 1 } else { 0 }, "age": timestamp_unix() - null.apply("prefixes_meta").epoch}
+          } else if counter() % 1000 == 1 {
+            meta sanzu_prefix = {"miss": 0, "error": 0, "age": timestamp_unix() - null.apply("prefixes_meta").epoch}
+          }
+      - switch:
+          - check: '@sanzu_prefix == null'
+            processors:
+              - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: prefix } }
+          - processors:
+              - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: prefix } }
+              - metric: { type: counter_by, name: sanzu_enrich_misses_total, labels: { processor: prefix }, value: '${! @sanzu_prefix.miss }' }
+              - metric: { type: counter_by, name: sanzu_enrich_errors_total, labels: { processor: prefix }, value: '${! @sanzu_prefix.error }' }
+              - metric: { type: gauge, name: sanzu_enrich_data_age_seconds, labels: { processor: prefix }, value: '${! @sanzu_prefix.age }' }
+              - mutation: 'meta sanzu_prefix = deleted()'

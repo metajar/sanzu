@@ -11,12 +11,19 @@
 services:
   connect:
     image: redpandadata/connect:4.121.0
-    command: [ "run", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml" ]
+    # --chilled: a missing or corrupt enrichment data file (connect/data/gen/) is a
+    # lint error; without it Connect would refuse to start and store nothing. With it,
+    # only the affected processor degrades: it flags flows in enrich_missing and
+    # counts sanzu_enrich_errors_total (docs/enrichment.md). Config errors are still
+    # caught by `make test` (lint in Connect and Bento).
+    command: [ "run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml" ]
     environment:
       KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
       CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse-01:8123}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      GEOIP_DB: ${GEOIP_DB:-}
+      GEOIP_DB_EPOCH: ${GEOIP_DB_EPOCH:-}
     volumes:
       - ../../connect:/connect:ro
     ports:
