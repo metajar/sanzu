@@ -171,7 +171,8 @@ connect:
   replicas: 3
   resources:
     # Load test B (docs/benchmarks/load-test-b.md): ~300-330 us CPU per flow, i.e. ~3,000-3,500
-    # flows/s per core; size replicas x CPU for the peak rate. In-flight flows are held as
+    # flows/s per core; size replicas x CPU for the peak rate. Measured with input batching on
+    # (pipeline.inputBatchCount 2000); the shipped default (1 = off) was not measured. In-flight flows are held as
     # structured rows, so 1Gi made Go's GC thrash at high rates: 3Gi per replica was used there.
     requests: {cpu: "1", memory: 1Gi}
     limits: {memory: 3Gi}

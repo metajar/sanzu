@@ -91,7 +91,7 @@ own numbers come from ClickHouse, Kafka offsets and `docker stats`, not from Con
 |---|---|
 | produced | Records appended to `flows-raw` during the run (Kafka end offsets after minus before), and that over the production time (loader's first sent record to its exit; start-up excluded) |
 | stored | Rows in `sanzu.flows` with `time_received` >= run start (the generator is off, so all are loader rows) |
-| loss, duplicates | `max(0, produced - stored) / produced`; `stored - produced` when at-least-once redelivery duplicated rows |
+| loss, duplicates | `max(0, produced - stored) / produced`; `stored - produced` when at-least-once redelivery duplicated rows. Duplicates are `n/a (not drained)` when the backlog did not drain within `LOADTEST_DRAIN_MAX_S`, since unconsumed records would hide them, and loss is then backlog, not loss |
 | sustained | Rows/s into ClickHouse between the end of warm-up (20 % of the run, >= 10 s) and the loader stop: slope of the stored count |
 | consumer lag | `kafka_consumergroup_lag` of `sanzu-connect` from Prometheus (kafka-exporter, 15 s scrape), max and mean of the samples |
 | time-to-queryable | `now - max(time_received)` of stored rows each sample while producing (p50/p99/max). `time_received` has 1 s resolution, so values under ~1 s mean "current" |

@@ -126,11 +126,14 @@ raw_ends >"$tmp/ends"
 
 # 3. assertions
 good_stored() { [ "$(rows 443 "$T" "$GOOD")" -ge "$GOOD" ]; }
+# after the wait: exactly GOOD (a good row stored twice, e.g. batch INSERT then per-row retry, fails)
 waitfor "only $(rows 443 "$T" "$GOOD")/$GOOD good flows of the batch stored" good_stored
 dlq_grew() { [ "$(dlq_count)" -ge $((dlq_before + BAD)) ]; }
 waitfor "flows-dlq has $(($(dlq_count) - dlq_before))/$BAD new records" dlq_grew
 waitfor "sanzu-connect has not committed past the produced records (stuck retrying?)" committed_past "$tmp/ends"
 [ "$(rows 31337 "$((T + 100))" "$BAD")" = 0 ] || fail "rejected rows were stored"
+n=$(rows 443 "$T" "$GOOD")
+[ "$n" -eq "$GOOD" ] || fail "good flows stored $n times, want exactly $GOOD (duplicates)"
 n=$(dlq_count)
 [ "$n" -eq $((dlq_before + BAD)) ] || fail "flows-dlq grew by $((n - dlq_before)), want $BAD"
 docker run --rm --network "$NET" "$KCAT_IMAGE" -b kafka:9092 -t flows-dlq -C -e -q \
@@ -154,6 +157,9 @@ compose start clickhouse-01 >"$tmp/out" 2>&1 || fail "starting clickhouse-01"
 t_up=$(date +%s)
 down_stored() { [ "$(rows 443 "$T2" "$GOOD" 2>/dev/null || echo 0)" -ge "$GOOD" ]; }
 waitfor "flows produced while clickhouse-01 was down not stored after restart" down_stored
+sleep 5 # let any late duplicate land before the exact check
+n=$(rows 443 "$T2" "$GOOD")
+[ "$n" -eq "$GOOD" ] || fail "outage flows stored $n times, want exactly $GOOD (duplicates)"
 [ -z "${VERBOSE:-}" ] || echo "insert_dlq: outage flows stored $(( $(date +%s) - t_up ))s after clickhouse-01 start"
 n=$(dlq_count)
 [ "$n" -eq "$dlq_before" ] || fail "flows-dlq grew by $((n - dlq_before)) while clickhouse-01 was down"

@@ -87,7 +87,7 @@ Resources per tier (Docker limits) and what was used (`docker stats`, average / 
 | Produced | 30,000,000 flows, 48,475 flows/s over the loader's run (the loader kept up) |
 | Sustained into ClickHouse | **32,018 rows/s** (steady window 140-630 s) |
 | Consumer lag | grew steadily ~17k flows/s, max 9.87 M records at the loader stop |
-| Stored vs produced | 23,958,474 stored when the 120 s drain limit ran out, with ~6.6 M still in Kafka (lag). Stored + lag = produced: **nothing lost**, it is backlog, and the report's "loss 20 %" is that backlog. Duplicates 0. DLQ 0. |
+| Stored vs produced | 23,958,474 stored when the 120 s drain limit ran out; produced - stored = 6.04 M and the last lag sample was 6.20 M. Stored + lag ≈ produced: they differ only by rows already stored whose offsets were not yet committed. The report's "loss 20 %" is that backlog, not loss. The gate run did not drain, so it cannot show duplicates. The verifier's drained 180 s run with the same settings did: 9,000,000 produced and 9,000,000 stored exactly, so no loss and no duplicates (33,636 rows/s sustained, drained in 238 s). DLQ 0. |
 | Time to queryable | while producing, newest stored flow was p50 9.2 s, p99 11.7 s, max 12.4 s old; it grows once a backlog builds, since Kafka holds what Connect has not reached yet |
 | Drain | not reached within 120 s (backlog of ~10 M at ~32k/s needs ~5 min) |
 | Enrichment misses | exporter 11.1 %, interface 16.4 %, prefix 5.1 %, geoip 0 % (as designed) |
@@ -144,6 +144,9 @@ the Zipf mix) plus a few small ones. All 24 partitions received data.
 - With keying by exporter, the hottest partition is bounded below by the biggest exporter's share,
   whatever the partition count: more partitions do not split one exporter. 24 partitions are enough
   for spreading 240 exporters (and for up to 24 Connect replicas), so **keep 24** (K2).
+- Recovery from a backlog is bounded by the hottest partition: in the verifier's 180 s run the last
+  ~1.5 M records drained at only ~10-13k rows/s with Connect mostly idle, because the 17 % partition
+  drains on one consumer.
 - The hot partition did not limit this run: Connect was CPU-bound across all its partitions, and one
   replica handled the 8.5k flows/s partition alongside its others. A single partition is processed
   by one replica, so the limit to watch is one exporter's rate against one replica's capacity

@@ -289,7 +289,9 @@ def main():
         "loader_startup_s": r2(prod_off, 1),
         "produced_rate": r2(produced / max(1e-3, loader_end - t_prod), 0),
         "stored": rows, "loss_pct": r2(100.0 * loss, 4),
-        "duplicates": max(0, rows - produced),
+        # rows - produced only counts duplicates once the backlog is gone: while lag
+        # remains, unconsumed records hide any duplicates (None = not drained).
+        "duplicates": max(0, rows - produced) if (drain_s is not None or rows >= produced) else None,
         "sustained_rows_per_s": r2(sustained, 0),
         "steady_window_s": [r2(steady[0]["t"], 1), r2(steady[-1]["t"], 1)] if len(steady) >= 2 else None,
         "lag_max": max(lags) if lags else None, "lag_avg": r2(statistics.mean(lags), 0) if lags else None,
@@ -326,7 +328,8 @@ def main():
                  fleet["interfaces"], fleet["own_prefixes"]))
     L.append("produced          %d, loader ran %s s (first %s s: start-up) = %s flows/s (loader exit %s)" % (
         produced, rep["loader_active_s"], rep["loader_startup_s"], rep["produced_rate"], loader_code))
-    L.append("stored            %d (loss %.4f%%, duplicates %d)" % (rows, 100 * loss, rep["duplicates"]))
+    L.append("stored            %d (loss %.4f%%, duplicates %s)" % (rows, 100 * loss,
+             "n/a (not drained)" if rep["duplicates"] is None else rep["duplicates"]))
     L.append("sustained         %s rows/s into ClickHouse (steady window %s s)" % (
         rep["sustained_rows_per_s"], rep["steady_window_s"]))
     L.append("consumer lag      max %s, avg %s (Prometheus kafka_consumergroup_lag, 15 s scrape)" % (
