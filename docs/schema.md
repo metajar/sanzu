@@ -94,7 +94,8 @@ One line of `INSERT INTO sanzu.flows FORMAT JSONEachRow`, as normalize writes it
 
 | User | Password | Rights |
 |---|---|---|
-| `default` | none | Everything (Docker only, PRD X2). Used by the migrator and Connect. |
+| `default` | none | Everything (Docker only, PRD X2). Used by the migrator. |
+| `sanzu_ingest` | none | Connect. `GRANT INSERT, SELECT ON sanzu.*`, profile `sanzu_ingest` (`distributed_foreground_insert = 1`), the same user and profile as the Helm chart. |
 | `grafana` | `grafana` | `readonly = 2`, `GRANT SELECT ON sanzu.*`. |
 
 Each replica serves Prometheus metrics on `:9363/metrics`.

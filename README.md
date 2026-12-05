@@ -66,6 +66,7 @@ Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top ta
 ```sh
 make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live rows)
 make test-dashboards  # make up, then tests/dashboards.py (provisioning, table rule, every panel query)
+make test-insert-dlq  # make up, then tests/insert_dlq.sh (rows ClickHouse rejects -> flows-dlq, rest stored)
 ```
 
 ## Monitoring
@@ -90,7 +91,7 @@ Alerts (`prometheus/rules/sanzu-alerts.yaml`; thresholds are starting points):
 | `SanzuKafkaConsumerLagHigh` | group `sanzu-connect` lags > 100000 records on `flows-raw` for 10 m |
 | `SanzuCollectorReceiveDrops` | goflow2 dropped any received packet in the last 5 m |
 | `SanzuCollectorDecodeErrors` | goflow2 decode errors keep rising for 10 m |
-| `SanzuDLQRateNonZero` | Connect writes to `flows-dlq` |
+| `SanzuDLQRateNonZero` | Connect writes to `flows-dlq` (decode failures, or rows ClickHouse rejected as bad data) |
 | `SanzuConnectOutputErrors` | a Connect output reports errors for 5 m |
 | `SanzuEnrichmentDataStale` | a processor's `sanzu_enrich_data_age_seconds` > 7 days for 15 m |
 
@@ -104,6 +105,14 @@ make test-monitoring-rules  # no stack: promtool config check, rule unit tests (
 ```
 
 **UDP loss ahead of the collector (PRD M4).** goflow2 reports only what reaches its process: `goflow2_flow_dropped_packets_total` counts packets it dropped from its own queue. Datagrams the kernel drops because goflow2's socket buffer is full, and packets lost on the network, are not exported by goflow2 or Docker, and Prometheus has nothing to scrape for them. To check the kernel side by hand, read the counters in goflow2's network namespace: `docker compose --env-file .env -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp` (`RcvbufErrors`, `InErrors`). Network loss can only be estimated from exporter-side counters or NetFlow v9/IPFIX sequence numbers, which goflow2 does not expose. Lost flows are not recoverable.
+
+## Load test B (benchmark gate)
+
+`make bench-loadtest` injects goflow2 protobuf straight into `flows-raw` at a set rate (default
+50,000 flows/s for 10 min) with all enrichment processors on, and reports rows/s into ClickHouse,
+consumer lag, produced vs stored, time-to-queryable, CPU per tier and partition skew. It is not part
+of the suite. Knobs: [loadtest/README.md](loadtest/README.md). Results and the Connect go/no-go (E8):
+[docs/benchmarks/load-test-b.md](docs/benchmarks/load-test-b.md).
 
 ## Kubernetes
 

@@ -86,10 +86,10 @@ EOF
   # shellcheck disable=SC2086  # word splitting intended
   run "$CONNECT_IMAGE" lint $files || fail "lint without enrich_$name in $CONNECT_IMAGE"
   # shellcheck disable=SC2086
-  run "$BENTO_IMAGE" lint $files || fail "lint without enrich_$name in $BENTO_IMAGE"
+  run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" lint $files || fail "lint without enrich_$name in $BENTO_IMAGE"
   run "$CONNECT_IMAGE" test -r '/connect/processors/*.yaml' /connect/tests/... ||
     fail "tests without enrich_$name in $CONNECT_IMAGE"
-  run "$BENTO_IMAGE" -r '/connect/processors/*.yaml' test /connect/tests/... ||
+  run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" -r '/connect/processors/*.yaml' test /connect/tests/... ||
     fail "tests without enrich_$name in $BENTO_IMAGE"
   rm -rf "$dir"
 done

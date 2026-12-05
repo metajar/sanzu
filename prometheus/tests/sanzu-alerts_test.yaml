@@ -146,7 +146,7 @@ tests:
               instance: connect:4195
             exp_annotations:
               summary: "Connect sends 0.35 flows/s to flows-dlq"
-              description: "Records that failed decode or normalize are going to Kafka flows-dlq; the error is in header sanzu_error."
+              description: "Records that failed decode or normalize, or rows ClickHouse rejected as bad data, are going to Kafka flows-dlq; the error is in header sanzu_error."
 
   # SanzuConnectOutputErrors: errors for 5 minutes, per output label.
   - interval: 1m

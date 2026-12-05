@@ -64,7 +64,7 @@ SERIES = [
     ("Connect input count",
      'input_received{job="connect", label="flows_raw"}', 1, False),
     ("Connect output count (flows to ClickHouse)",
-     'processor_received{job="connect", path="root.output.switch.cases.1.output.batching.processors.0"}', 1, False),
+     'processor_received{job="connect", path="root.output.switch.cases.1.output.retry.output.fallback.0.batching.processors.0"}', 1, False),
     ("Connect output count (batches sent)",
      'output_sent{job="connect", label="clickhouse"}', 1, False),
     ("ClickHouse inserted rows",

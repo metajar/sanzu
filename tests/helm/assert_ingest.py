@@ -151,6 +151,11 @@ def check_connect(docs, case):
         "KAFKA_BROKERS": BOOTSTRAP, "KAFKA_TLS_ENABLED": "true", "KAFKA_SASL_MECHANISM": "SCRAM-SHA-512",
         "KAFKA_SASL_USER": f"{REL}-connect", "CLICKHOUSE_URL": f"https://clickhouse-{REL}.{NS}.svc:8443",
         "CLICKHOUSE_USER": "sanzu_ingest", "SSL_CERT_DIR": "/etc/sanzu/ca",
+        # ClickHouse output knobs (connect/pipeline.yaml); ingest-options overrides the batch size
+        "CONNECT_BATCH_COUNT": "5000" if case == "ingest-options" else "10000",
+        "CONNECT_MAX_IN_FLIGHT": "4", "CONNECT_INSERT_RETRIES": "3", "CONNECT_ROW_RETRIES": "1",
+        "CONNECT_THREADS": "-1", "CONNECT_CHECKPOINT_LIMIT": "20000",
+        "CONNECT_INPUT_BATCH_COUNT": "1", "CONNECT_INPUT_BATCH_PERIOD": "50ms",
     }
     for k, want in plain.items():
         t.eq(dig(env, k, "value"), want, f"{case}: connect env {k}")

@@ -1,6 +1,12 @@
 <!--
   Docker-only credentials (PRD X2): plaintext, for local testing.
-  default: no password, full access (used by the migrator, Connect and inter-replica queries).
+  default: no password, full access (used by the migrator and inter-replica queries).
+  sanzu_ingest: Connect, no password, INSERT/SELECT on sanzu only. Same user name, profile and
+  grants as the Helm chart (deploy/helm/sanzu/templates/clickhouse/chi.yaml): profile sanzu_ingest
+  sets distributed_foreground_insert=1, so an INSERT into the Distributed table sanzu.flows returns
+  only after the rows are in a part on every target shard. A Connect ack (and so the Kafka offset
+  commit, PRD E4) then means the rows are stored, and a row ClickHouse rejects fails the INSERT
+  itself instead of retrying forever in the background queue.
   grafana/grafana: read-only (readonly=2 allows changing query settings, never writes),
   SELECT on database sanzu only.
 -->
@@ -9,6 +15,9 @@
         <grafana>
             <readonly>2</readonly>
         </grafana>
+        <sanzu_ingest>
+            <distributed_foreground_insert>1</distributed_foreground_insert>
+        </sanzu_ingest>
     </profiles>
     <users>
         <default>
@@ -20,6 +29,17 @@
             <quota>default</quota>
             <access_management>1</access_management>
         </default>
+        <sanzu_ingest>
+            <password></password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>sanzu_ingest</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT INSERT, SELECT ON sanzu.*</query>
+            </grants>
+        </sanzu_ingest>
         <grafana>
             <password>grafana</password>
             <networks>
