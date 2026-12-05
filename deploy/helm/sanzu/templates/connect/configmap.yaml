@@ -1,0 +1,11 @@
+{{- /* The repo's connect/ tree (pipeline, processors, protos, generated data), from files/connect. */ -}}
+{{- $files := include "sanzu.connect.files" $ | fromYaml }}
+{{- $_ := set $files "ctx" $ }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sanzu.fullname" . }}-connect-files
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "connect") | nindent 4 }}
+{{- include "sanzu.filesConfigMapData" $files }}

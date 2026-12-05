@@ -1,0 +1,10 @@
+{{- /* goflow2/mapping.yaml, from the repo through files/goflow2 (no copy in the chart). */ -}}
+{{- $files := dict "ctx" $ "globs" (list "files/goflow2/mapping.yaml") "prefix" "files/goflow2/" "maxBytes" 921600 }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sanzu.fullname" . }}-goflow2-mapping
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
+{{- include "sanzu.filesConfigMapData" $files }}

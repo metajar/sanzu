@@ -1,0 +1,127 @@
+{{- /*
+Redpanda Connect ETL: Kafka flows-raw -> ClickHouse sanzu.flows (DLQ flows-dlq).
+Same command as deploy/docker/connect.yaml against the same /connect tree.
+Kafka: Strimzi "tls" listener (9093), SCRAM-SHA-512 as KafkaUser <release>-connect.
+TLS roots: kafka_franz (tls.enabled, no root_cas) and http_client (https URL) both use Go's
+system pool, which reads SSL_CERT_DIR: a projected volume with the Strimzi cluster CA and the
+ClickHouse CA.
+*/ -}}
+{{- $files := include "sanzu.connect.files" $ | fromYaml }}
+{{- $_ := set $files "ctx" $ }}
+{{- $v := .Values.connect }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sanzu.fullname" . }}-connect
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "connect") | nindent 4 }}
+spec:
+  replicas: {{ $v.replicas }}
+  selector:
+    matchLabels:
+      {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "connect") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sanzu.labels" (dict "ctx" $ "component" "connect") | nindent 8 }}
+      annotations:
+        checksum/files: {{ include "sanzu.filesChecksum" $files }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "connect") | nindent 14 }}
+      containers:
+        - name: connect
+          image: {{ include "sanzu.image" (dict "ctx" $ "key" "connect") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args: ["run", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"]
+          env:
+            - name: KAFKA_BROKERS
+              value: {{ include "sanzu.kafkaBootstrap" . | quote }}
+            - name: KAFKA_TLS_ENABLED
+              value: "true"
+            - name: KAFKA_SASL_MECHANISM
+              value: SCRAM-SHA-512
+            - name: KAFKA_SASL_USER
+              value: {{ include "sanzu.kafkaUserConnect" . | quote }}
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sanzu.kafkaUserConnect" . }}
+                  key: password
+            - name: CLICKHOUSE_URL
+              value: {{ printf "https://%s:8443" (include "sanzu.clickhouseHost" .) | quote }}
+            - name: CLICKHOUSE_USER
+              value: sanzu_ingest
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sanzu.chSecretName" . }}
+                  key: ingest-password
+            - name: SSL_CERT_DIR
+              value: /etc/sanzu/ca
+            {{- with $v.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 4195
+              protocol: TCP
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /ping, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          {{- with $v.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: connect
+              mountPath: /connect
+              readOnly: true
+            {{- if $v.dataVolume }}
+            - name: data
+              mountPath: /connect/data
+              readOnly: true
+            {{- end }}
+            - name: ca
+              mountPath: /etc/sanzu/ca
+              readOnly: true
+      volumes:
+        - name: connect
+          configMap:
+            name: {{ include "sanzu.fullname" . }}-connect-files
+            items:
+              {{- include "sanzu.filesVolumeItems" $files | nindent 14 }}
+        {{- with $v.dataVolume }}
+        - name: data
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        - name: ca
+          projected:
+            sources:
+              - secret:
+                  name: {{ include "sanzu.kafkaCaSecret" . }}
+                  items:
+                    - key: ca.crt
+                      path: kafka-ca.crt
+              - secret:
+                  name: {{ include "sanzu.chTlsSecretName" . }}
+                  items:
+                    - key: ca.crt
+                      path: clickhouse-ca.crt
