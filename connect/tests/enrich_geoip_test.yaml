@@ -1,0 +1,201 @@
+# Unit tests for enrich_geoip (connect/processors/geoip.yaml) against the
+# SYNTHETIC test DBs in connect/data/gen (source: connect/data/geoip/test-networks.csv).
+#
+# Target: pipeline.yaml /pipeline/processors/0/try/3 (`resource: enrich_geoip`), so run with -r.
+# Run (tests/smoke_connect.sh does this in containers):
+#   redpanda-connect test -r "/connect/processors/*.yaml" /connect/tests/enrich_geoip_test.yaml
+#
+# Every input is a full 43-column row (YAML merge of &row plus overrides) and
+# every output is compared on all 43 columns; the `bloblang` check also proves
+# the message is not errored, has exactly 43 keys and carries no leftover
+# metadata. Only src_country, dst_country, src_as, dst_as and enrich_missing
+# may differ from the input.
+#
+# Synthetic data used here: 198.51.100.0/24 US AS64496, 203.0.113.0/24 AU
+# AS64497, 2001:db8::/32 DE AS64498, 2a00:1450::/32 IE AS64499, 3fff::/24 SE
+# (no ASN), 3fff:100::/24 AS64511 (no country), and the coverage rule: public
+# IPv4 /8 number n -> codes[n % 18], AS 64512 + n (1/8 DE AS64513, 8/8 CA
+# AS64520, 100/8 SE AS64612, 172/8 SE AS64684, 192/8 SG AS64704, 198/8 US AS64710).
+tests:
+  - name: ipv4 hits; N7 keeps the flow's non-zero src_as and fills dst_as from the DB
+    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    input_batch:
+      - json_content: &row
+          time_received: 1733312000
+          time_flow_start: 1733311990
+          time_flow_end: 1733311999
+          sampling_rate: 100
+          flow_type: IPFIX
+          exporter_address: "::ffff:192.168.1.1"
+          exporter_name: ""
+          exporter_site: ""
+          exporter_role: ""
+          in_if_index: 3
+          out_if_index: 7
+          in_if_name: ""
+          in_if_description: ""
+          in_if_boundary: ""
+          out_if_name: ""
+          out_if_description: ""
+          out_if_boundary: ""
+          in_if_speed: 0
+          out_if_speed: 0
+          src_addr: "::ffff:198.51.100.7"
+          dst_addr: "::ffff:203.0.113.9"
+          src_port: 443
+          dst_port: 51234
+          src_as: 64500
+          dst_as: 0
+          src_country: ""
+          dst_country: ""
+          src_net_name: ""
+          src_net_site: ""
+          src_net_role: ""
+          src_net_tenant: ""
+          dst_net_name: ""
+          dst_net_site: ""
+          dst_net_role: ""
+          dst_net_tenant: ""
+          ip_version: 4
+          proto: 6
+          tcp_flags: 27
+          ip_tos: 16
+          forwarding_status: 64
+          bytes: 1500
+          packets: 3
+          enrich_missing: []
+    output_batches:
+      - - bloblang: &clean '!errored() && this.keys().length() == 43 && @.keys().length() == 0'
+          json_equals:
+            <<: *row
+            src_country: US
+            dst_country: AU
+            dst_as: 64497
+
+  - name: ipv6 hits; N7 keeps both non-zero flow AS numbers
+    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    input_batch:
+      - json_content: &v6row
+          <<: *row
+          exporter_address: "2001:0db8:0000:0000:0000:0000:0000:0001"
+          src_addr: "2001:0db8:0000:0001:0000:0000:0000:0010"
+          dst_addr: "2a00:1450:4001:082a:0000:0000:0000:200e"
+          src_as: 4200000000
+          dst_as: 15169
+          ip_version: 6
+          bytes: 18446744073709551615
+          packets: 4294967296
+    output_batches:
+      - - bloblang: *clean
+          json_equals:
+            <<: *v6row
+            src_country: DE
+            dst_country: IE
+
+  - name: N7 fills both AS numbers from the DB when the flow reports 0
+    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    input_batch:
+      - json_content:
+          <<: *v6row
+          src_as: 0
+          dst_as: 0
+      - json_content:
+          <<: *row
+          src_addr: "::ffff:1.2.3.4"
+          dst_addr: "::ffff:8.8.8.8"
+          src_as: 0
+    output_batches:
+      - - bloblang: *clean
+          json_equals:
+            <<: *v6row
+            src_country: DE
+            dst_country: IE
+            src_as: 64498
+            dst_as: 64499
+        - bloblang: *clean
+          json_equals:
+            <<: *row
+            src_addr: "::ffff:1.2.3.4"
+            dst_addr: "::ffff:8.8.8.8"
+            src_country: DE
+            dst_country: CA
+            src_as: 64513
+            dst_as: 64520
+
+  - name: special-purpose addresses are not looked up and not flagged
+    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    input_batch:
+      - json_content: { <<: *row, src_addr: "::ffff:10.0.0.1", dst_addr: "::ffff:192.168.1.5", src_as: 0 }
+      - json_content: { <<: *row, src_addr: "::ffff:100.64.0.1", dst_addr: "::ffff:172.16.0.1", src_as: 0 }
+      - json_content: { <<: *row, src_addr: "::ffff:169.254.1.1", dst_addr: "::ffff:127.0.0.1", src_as: 0 }
+      - json_content: { <<: *row, src_addr: "::ffff:0.0.0.0", dst_addr: "::ffff:224.0.0.5", src_as: 0 }
+      - json_content: { <<: *row, src_addr: "::ffff:240.0.0.1", dst_addr: "::ffff:255.255.255.255", src_as: 0 }
+      - json_content: { <<: *row, src_addr: "::ffff:192.0.0.9", dst_addr: "::ffff:198.19.255.1", src_as: 0 }
+      - json_content: { <<: *v6row, src_addr: "::", dst_addr: "0000:0000:0000:0000:0000:0000:0000:0001", src_as: 0, dst_as: 0 }
+      - json_content: { <<: *v6row, src_addr: "fd00:0000:0000:0000:0000:0000:0000:0001", dst_addr: "fc00:0000:0000:0000:0000:0000:0000:0001", src_as: 0, dst_as: 0 }
+      - json_content: { <<: *v6row, src_addr: "fe80:0000:0000:0000:0000:0000:0000:0001", dst_addr: "febf:0000:0000:0000:0000:0000:0000:0001", src_as: 0, dst_as: 0 }
+      - json_content: { <<: *v6row, src_addr: "ff02:0000:0000:0000:0000:0000:0000:0001", dst_addr: "0000:0000:0000:0000:0000:ffff:0a00:0001", src_as: 0, dst_as: 0 }
+    output_batches:
+      - - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:10.0.0.1", dst_addr: "::ffff:192.168.1.5", src_as: 0 } }
+        - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:100.64.0.1", dst_addr: "::ffff:172.16.0.1", src_as: 0 } }
+        - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:169.254.1.1", dst_addr: "::ffff:127.0.0.1", src_as: 0 } }
+        - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:0.0.0.0", dst_addr: "::ffff:224.0.0.5", src_as: 0 } }
+        - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:240.0.0.1", dst_addr: "::ffff:255.255.255.255", src_as: 0 } }
+        - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:192.0.0.9", dst_addr: "::ffff:198.19.255.1", src_as: 0 } }
+        - { bloblang: *clean, json_equals: { <<: *v6row, src_addr: "::", dst_addr: "0000:0000:0000:0000:0000:0000:0000:0001", src_as: 0, dst_as: 0 } }
+        - { bloblang: *clean, json_equals: { <<: *v6row, src_addr: "fd00:0000:0000:0000:0000:0000:0000:0001", dst_addr: "fc00:0000:0000:0000:0000:0000:0000:0001", src_as: 0, dst_as: 0 } }
+        - { bloblang: *clean, json_equals: { <<: *v6row, src_addr: "fe80:0000:0000:0000:0000:0000:0000:0001", dst_addr: "febf:0000:0000:0000:0000:0000:0000:0001", src_as: 0, dst_as: 0 } }
+        - { bloblang: *clean, json_equals: { <<: *v6row, src_addr: "ff02:0000:0000:0000:0000:0000:0000:0001", dst_addr: "0000:0000:0000:0000:0000:ffff:0a00:0001", src_as: 0, dst_as: 0 } }
+
+  - name: global addresses next to special-purpose ranges are looked up
+    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    input_batch:
+      - json_content: { <<: *row, src_addr: "::ffff:100.63.255.255", dst_addr: "::ffff:172.32.0.1", src_as: 0 }
+      - json_content: { <<: *row, src_addr: "::ffff:192.0.2.1", dst_addr: "::ffff:198.20.0.1", src_as: 0 }
+      - json_content: { <<: *row, src_addr: "::ffff:172.15.0.1", dst_addr: "0000:0000:0000:0000:0000:ffff:c633:6407", src_as: 0 }
+    output_batches:
+      - - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:100.63.255.255", dst_addr: "::ffff:172.32.0.1", src_country: SE, dst_country: SE, src_as: 64612, dst_as: 64684 } }
+        - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:192.0.2.1", dst_addr: "::ffff:198.20.0.1", src_country: SG, dst_country: US, src_as: 64704, dst_as: 64710 } }
+        - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:172.15.0.1", dst_addr: "0000:0000:0000:0000:0000:ffff:c633:6407", src_country: SE, dst_country: US, src_as: 64684, dst_as: 64496 } }
+
+  - name: public misses are flagged once, partial hits still fill what they found
+    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    input_batch:
+      # dst has no country and no ASN
+      - json_content: { <<: *v6row, dst_addr: "2400:0000:0000:0000:0000:0000:0000:0001", dst_as: 0 }
+      # both sides miss: "geoip" appended once
+      - json_content: { <<: *v6row, src_addr: "2400:0000:0000:0000:0000:0000:0000:0001", dst_addr: "2400:0000:0000:0000:0000:0000:0000:0002", src_as: 0, dst_as: 0 }
+      # country hit but AS still 0 -> flagged; same address with a flow AS -> not flagged
+      - json_content: { <<: *v6row, src_addr: "3fff:0000:0000:0000:0000:0000:0000:0001", src_as: 0 }
+      - json_content: { <<: *v6row, src_addr: "3fff:0000:0000:0000:0000:0000:0000:0001", src_as: 65001 }
+      # AS hit but no country -> flagged
+      - json_content: { <<: *v6row, dst_addr: "3fff:0100:0000:0000:0000:0000:0000:0001", dst_as: 0 }
+    output_batches:
+      - - { bloblang: *clean, json_equals: { <<: *v6row, dst_addr: "2400:0000:0000:0000:0000:0000:0000:0001", dst_as: 0, src_country: DE, enrich_missing: [ geoip ] } }
+        - { bloblang: *clean, json_equals: { <<: *v6row, src_addr: "2400:0000:0000:0000:0000:0000:0000:0001", dst_addr: "2400:0000:0000:0000:0000:0000:0000:0002", src_as: 0, dst_as: 0, enrich_missing: [ geoip ] } }
+        - { bloblang: *clean, json_equals: { <<: *v6row, src_addr: "3fff:0000:0000:0000:0000:0000:0000:0001", src_as: 0, src_country: SE, dst_country: IE, enrich_missing: [ geoip ] } }
+        - { bloblang: *clean, json_equals: { <<: *v6row, src_addr: "3fff:0000:0000:0000:0000:0000:0000:0001", src_as: 65001, src_country: SE, dst_country: IE } }
+        - { bloblang: *clean, json_equals: { <<: *v6row, dst_addr: "3fff:0100:0000:0000:0000:0000:0000:0001", dst_as: 64511, src_country: DE, enrich_missing: [ geoip ] } }
+
+  - name: invalid address text is flagged without erroring the message
+    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    input_batch:
+      - json_content: { <<: *row, src_addr: "not-an-ip", src_as: 0 }
+      - json_content: { <<: *row, src_addr: "::ffff:300.1.2.3" }
+      - json_content: { <<: *row, dst_addr: "zzzz::1" }
+      - json_content: { <<: *row, src_addr: null, dst_addr: 42 }
+    output_batches:
+      - - { bloblang: *clean, json_equals: { <<: *row, src_addr: "not-an-ip", src_as: 0, dst_country: AU, dst_as: 64497, enrich_missing: [ geoip ] } }
+        - { bloblang: *clean, json_equals: { <<: *row, src_addr: "::ffff:300.1.2.3", dst_country: AU, dst_as: 64497, enrich_missing: [ geoip ] } }
+        - { bloblang: *clean, json_equals: { <<: *row, dst_addr: "zzzz::1", src_country: US, enrich_missing: [ geoip ] } }
+        - { bloblang: *clean, json_equals: { <<: *row, src_addr: null, dst_addr: 42, enrich_missing: [ geoip ] } }
+
+  - name: existing enrich_missing entries are kept and geoip is appended after them
+    target_processors: '../pipeline.yaml#/pipeline/processors/0/try/3'
+    input_batch:
+      - json_content: { <<: *row, dst_addr: "2400:0000:0000:0000:0000:0000:0000:0001", enrich_missing: [ exporter, interface ] }
+      - json_content: { <<: *row, enrich_missing: [ exporter ] }
+    output_batches:
+      - - { bloblang: *clean, json_equals: { <<: *row, dst_addr: "2400:0000:0000:0000:0000:0000:0000:0001", src_country: US, enrich_missing: [ exporter, interface, geoip ] } }
+        - { bloblang: *clean, json_equals: { <<: *row, src_country: US, dst_country: AU, dst_as: 64497, enrich_missing: [ exporter ] } }
+

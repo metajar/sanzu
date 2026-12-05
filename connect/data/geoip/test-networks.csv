@@ -1,0 +1,31 @@
+# SYNTHETIC TEST DATA for enrich_geoip. Not real GeoIP data: countries and
+# AS numbers below are made up (documentation / private-use AS numbers).
+# Compiled by connect/data/tools/build_geoip.py into connect/data/gen/
+# geoip-country.mmdb (GeoLite2-Country layout) and geoip-asn.mmdb
+# (GeoLite2-ASN layout). Run `connect/data/build` after editing.
+#
+# Columns: network,country,asn,as_org
+#   network  CIDR, IPv4 or IPv6, host bits zero (e.g. 198.51.100.0/24)
+#   country  ISO 3166-1 alpha-2, upper case; empty = no country record
+#   asn      AS number 1..4294967295; empty = no ASN record
+#   as_org   AS organization (no '|'); only with asn
+# Each network must appear once; at least one of country/asn is required.
+# The more specific network wins (longest prefix), whatever the row order.
+# A network that sets only one of country/asn inherits the other from the
+# enclosing network, if any.
+#
+# Coverage rule: the network "public-v4/8" expands to one /8 per public IPv4
+# first octet n (1-223 except 10 and 127) that is not listed itself as a /8:
+#   country  space-separated ISO codes, n gets codes[n % len(codes)]
+#   asn      base AS number, n gets base + n (64512 + n is private-use)
+#   as_org   template, {asn} and {cc} are substituted
+network,country,asn,as_org
+public-v4/8,US DE GB FR JP BR AU IN CA NL SE ZA SG KR MX IT ES PL,64512,Synthetic AS{asn} ({cc})
+# documentation ranges (RFC 5737, RFC 3849, RFC 9637); AS 64496-64511 are documentation ASNs
+198.51.100.0/24,US,64496,Synthetic TEST-NET-2
+203.0.113.0/24,AU,64497,Synthetic TEST-NET-3
+2001:db8::/32,DE,64498,Synthetic IPv6 documentation
+2a00:1450::/32,IE,64499,Synthetic 2a00:1450
+# country only / ASN only (no enclosing network: the other lookup misses)
+3fff::/24,SE,,
+3fff:100::/24,,64511,Synthetic ASN-only
