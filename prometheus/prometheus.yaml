@@ -38,11 +38,14 @@ scrape_configs:
       - targets: ["clickhouse-01:9363", "clickhouse-02:9363"]
 
   # Per-table row counts from system.parts, as sanzu_clickhouse_table_rows{table=...}, through
-  # ClickHouse's Prometheus output format on the HTTP interface (read-only GET, user default).
+  # ClickHouse's Prometheus output format on the HTTP interface (read-only GET as sanzu_metrics: SELECT on system.parts only).
   # ClickHouseProfileEvents_InsertedRows counts every insert (rollup views, system logs, Distributed
   # forwarding), so per-table insert rates come from this gauge instead.
   - job_name: clickhouse-tables
     metrics_path: /
+    basic_auth:
+      username: sanzu_metrics
+      password: sanzu_metrics
     params:
       query:
         - >-

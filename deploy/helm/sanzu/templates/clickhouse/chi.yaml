@@ -50,8 +50,15 @@ spec:
       # only after the rows are in a part on a replica of every target shard (PVC-backed), so a
       # Connect ack means the row is durable and will replicate.
       sanzu_ingest/distributed_foreground_insert: 1
-      # Read-only, but may change query settings (Grafana's plugin sets some).
+      # Read-only, but may change query settings (Grafana's plugin sets some) within the
+      # constraints: time and memory per query capped (clickhouse.grafanaLimits).
       grafana/readonly: 2
+      grafana/max_execution_time: {{ int64 $ch.grafanaLimits.maxExecutionTime }}
+      grafana/max_memory_usage: {{ int64 $ch.grafanaLimits.maxMemoryUsage }}
+      grafana/constraints/max_execution_time/max: {{ int64 $ch.grafanaLimits.maxExecutionTime }}
+      grafana/constraints/max_memory_usage/max: {{ int64 $ch.grafanaLimits.maxMemoryUsage }}
+      sanzu_metrics/readonly: 1
+      sanzu_metrics/max_execution_time: 10
     users:
       # Migrations and backups.
       sanzu_admin/password:
@@ -83,6 +90,17 @@ spec:
       grafana/quota: default
       grafana/grants/query:
         - GRANT SELECT ON sanzu.*
+      # Prometheus' clickhouse-tables scrape (templates/monitoring/podmonitors.yaml): row counts
+      # from system.parts, which lists only tables the user can see (SHOW TABLES); no flow reads.
+      sanzu_metrics/password:
+        valueFrom:
+          secretKeyRef: {name: {{ $users }}, key: metrics-password}
+      sanzu_metrics/networks/ip: ["::/0"]
+      sanzu_metrics/profile: sanzu_metrics
+      sanzu_metrics/quota: default
+      sanzu_metrics/grants/query:
+        - GRANT SELECT ON system.parts
+        - GRANT SHOW TABLES ON sanzu.*
     files:
       # Server certificate for 8443/9440 (and 9010); the client side verifies replicas against the CA.
       config.d/sanzu-tls.xml: |
@@ -110,6 +128,32 @@ spec:
                     </invalidCertificateHandler>
                 </client>
             </openSSL>
+        </clickhouse>
+      # Query-text system logs expire with raw flows (clickhouse.queryLogTTLDays), as in
+      # clickhouse/config/server/config.d/sanzu.xml (Docker). The Altinity operator ships its own
+      # query_log with an <engine> (config.d/01-clickhouse-03-query_log.xml); ClickHouse refuses to
+      # start when a merged entry has both <engine> and <ttl>, so query_log replaces the operator's
+      # entry and carries the TTL inside <engine>. The operator gives the other two no <engine>.
+      config.d/sanzu-query-log.xml: |
+        <clickhouse>
+            <query_log replace="1">
+                <database>system</database>
+                <table>query_log</table>
+                <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</engine>
+                <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+            </query_log>
+            <query_thread_log>
+                <database>system</database>
+                <table>query_thread_log</table>
+                <ttl>event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</ttl>
+                <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+            </query_thread_log>
+            <query_views_log>
+                <database>system</database>
+                <table>query_views_log</table>
+                <ttl>event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</ttl>
+                <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+            </query_views_log>
         </clickhouse>
       # Same endpoint as clickhouse/config/server/config.d/sanzu.xml (Docker).
       config.d/sanzu-prometheus.xml: |
@@ -177,11 +221,9 @@ spec:
           {{- end }}
           affinity:
             {{- include "sanzu.clickhouse.antiAffinity" (dict "key" "clickhouse.altinity.com/chi" "value" $chi) | nindent 12 }}
+          automountServiceAccountToken: false
           securityContext:
-            runAsNonRoot: true
-            runAsUser: 101
-            runAsGroup: 101
-            fsGroup: 101
+            {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "clickhouse") | nindent 12 }}
           containers:
             - name: clickhouse
               image: {{ include "sanzu.image" (dict "ctx" $ "key" "clickhouse") }}
@@ -206,6 +248,10 @@ spec:
                   valueFrom:
                     secretKeyRef: {name: {{ .Values.backup.credentialsSecret }}, key: secret-access-key}
               {{- end }}
+              # readOnlyRootFilesystem stays off: the image entrypoint and the server write under
+              # /etc/clickhouse-server (users.d, preprocessed configs); checked with docker --read-only.
+              securityContext:
+                {{- include "sanzu.containerSecurity" (dict "readOnly" false) | nindent 16 }}
               volumeMounts:
                 - name: tls
                   mountPath: {{ $tlsDir }}

@@ -43,8 +43,8 @@ services:
     <<: *clickhouse-server
     hostname: clickhouse-01
     ports:
-      - "${CLICKHOUSE_HTTP_PORT:-8123}:8123"
-      - "${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
+      - "${BIND_ADDR:-127.0.0.1}:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "${BIND_ADDR:-127.0.0.1}:${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
     volumes:
       - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
       - ../../clickhouse/config/server/macros/clickhouse-01.xml:/etc/clickhouse-server/config.d/macros.xml:ro

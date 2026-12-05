@@ -5,7 +5,7 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-monitoring test-monitoring-rules test-helm helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq
+.PHONY: help up down smoke test test-rollups test-dashboards test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -21,6 +21,7 @@ smoke: up ## Start the stack, then check flows reach ClickHouse (leaves it runni
 
 test: ## Unit-level checks that need no running stack
 	tests/smoke_connect.sh
+	tests/security_docker.sh static
 	tests/enrichment_check.sh
 	@if [ -f tests/dashboards_static.py ]; then python3 tests/dashboards_static.py; fi
 
@@ -47,6 +48,9 @@ test-rollups: up ## Start the stack, then check the rollup tables (leaves it run
 
 test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to flows-dlq (rest stored, no endless retry; ClickHouse down => no DLQ)
 	tests/insert_dlq.sh
+
+test-security: up ## Start the stack, then check ports bind to loopback, query-log TTL, ClickHouse read users (leaves it running)
+	tests/security_docker.sh live
 
 test-dashboards: up ## Start the stack, wait for rollup rows, then check the dashboards live
 	python3 tests/dashboards.py

@@ -30,6 +30,8 @@ Grafana --native TLS 9440, read-only user--> ClickHouse          migrations: hoo
 helm install sanzu deploy/helm/sanzu -n sanzu --create-namespace -f my-values.yaml --timeout 20m
 ```
 
+`my-values.yaml` must choose the enrichment data, or the chart refuses to render ("connect: no enrichment data"): see [Enrichment data](#enrichment-data). For a throwaway demo, `--set connect.sampleData=true` is enough.
+
 Use `--timeout 20m` on the first install. The migrations hook Job waits until the operator has created every ClickHouse replica, and that can take several minutes. Upgrades re-run the Job, which applies only new migration files.
 
 Install from the repo checkout, or from a package made there with `helm package deploy/helm/sanzu`.
@@ -41,7 +43,7 @@ The chart contains no copies of repo files. `deploy/helm/sanzu/files/` holds onl
 | Symlink | Repo dir | Becomes |
 |---|---|---|
 | `files/clickhouse` | `clickhouse/` | migrations ConfigMap (`migrations/*.sql`, `migrate.sh`) for the hook Job |
-| `files/connect` | `connect/` | Connect ConfigMap mounted at `/connect` (`pipeline.yaml`, `processors/*.yaml`, `proto/*.proto`, `data/gen/**` as binary) |
+| `files/connect` | `connect/` | Connect ConfigMap mounted at `/connect` (`pipeline.yaml`, `processors/*.yaml`, `proto/*.proto`, `data/gen/**` as binary, only with `connect.sampleData`) |
 | `files/goflow2` | `goflow2/` | `mapping.yaml` |
 | `files/grafana` | `grafana/` | provisioning tree, one ConfigMap per dashboard |
 | `files/prometheus` | `prometheus/` | one PrometheusRule per `rules/*.yaml`; the `clickhouse-tables` scrape query from `prometheus.yaml` |
@@ -50,12 +52,32 @@ Helm follows symlinks when it loads a chart, and `helm package` stores their con
 
 What lands with no chart change: new migrations, processor files and generated data under `connect/data/gen/`, new dashboards in `grafana/dashboards/`, and alert rule files in `prometheus/rules/*.yml` (Prometheus rule-file format; each becomes a PrometheusRule when `monitoring.prometheusRules.enabled`).
 
-Large enrichment data: ConfigMaps hold at most 1 MiB. The chart refuses to render when the Connect files exceed 900 KiB. To ship real GeoIP databases, set `connect.dataVolume` (any volume source: a PVC, an image volume, ...). It is mounted at `/connect/data` in place of the ConfigMap copy. The volume replaces all of `/connect/data`, so it must also hold `gen/` (a copy of `connect/data/gen/`); otherwise every enrichment processor runs degraded. Point the GeoIP processor at the DB with `connect.env`: `GEOIP_DB` (a combined DB built with `connect/data/tools/geoip_compile.py`) and `GEOIP_DB_EPOCH`. See [docs/enrichment.md](../../docs/enrichment.md). Connect runs with `--chilled`, so a missing or broken data file degrades one processor instead of stopping Connect.
+## Enrichment data
+
+The repo's `connect/data/gen/` is **sample** data: a synthetic GeoIP DB (made-up countries and AS numbers for real public addresses) and made-up exporter, interface and prefix names (`192.168.1.1` = `edge-1`, `10.0.0.0/16` = `dc1-servers`). Enriched values are stored in `sanzu.flows` and in the `flows_1h` rollup, which is kept 365 days, so wrong ones cannot be fixed later. The chart therefore makes you choose; with neither value set, `helm install` fails:
+
+- `connect.dataVolume` (production): any volume source, mounted at `/connect/data` in place of the ConfigMap copy (a PVC, an image volume, a configMap or a secret). It must hold `gen/`, built from **your** `exporters.csv`, `interfaces.csv` and `prefixes.csv` with `connect/data/build` (or `connect/data/tools/build_*.py --out DIR`), and a real GeoIP DB built with `connect/data/tools/geoip_compile.py` (see [docs/enrichment.md](../../docs/enrichment.md#geoip-data)). Files missing from `gen/` degrade that processor (flows flagged). For a configMap or secret, map each key to `gen/<file>` with `items`:
+  ```yaml
+  connect:
+    dataVolume:
+      configMap:
+        name: sanzu-enrichment     # kubectl create configmap sanzu-enrichment --from-file=my-gen/
+        items:
+          - {key: exporters.blobl, path: gen/exporters.blobl}
+          - {key: exporters_meta.blobl, path: gen/exporters_meta.blobl}
+          # ... every file of gen/: interfaces*, prefixes*, geoip.mmdb, *.epoch
+    env:
+      - {name: GEOIP_DB_EPOCH, value: "1764892800"}   # printed by geoip_compile.py
+  ```
+  ConfigMaps and Secrets hold at most 1 MiB; use a PVC or image volume for a large GeoIP DB and point `GEOIP_DB` (in `connect.env`) at it.
+- `connect.sampleData: true` (demos, tests): packages the repo's sample `gen/` into the Connect ConfigMap and prints a WARNING in the install notes. Ignored when `connect.dataVolume` is set.
+
+The chart refuses to render when the Connect ConfigMap files exceed 900 KiB. Connect runs with `--chilled`, so a missing or broken data file degrades one processor instead of stopping Connect.
 
 ## Security (PRD X1)
 
 - **Kafka**: one listener, `tls` on 9093, with SCRAM-SHA-512 and `simple` authorization; there is no plaintext listener. KafkaUsers `<release>-goflow2` (Write flows-raw) and `<release>-connect` (Read flows-raw, group sanzu-connect; Write flows-dlq). Clients trust the Strimzi cluster CA.
-- **ClickHouse**: clients use HTTPS 8443 or native TLS 9440. Users are `sanzu_admin` (migrations, backups), `sanzu_ingest` (Connect: INSERT/SELECT on `sanzu.*`) and `grafana` (readonly=2, SELECT on `sanzu.*`). Their passwords are in Secret `<release>-clickhouse-users`, generated once and kept on upgrade; bring your own with `clickhouse.auth.existingSecret` (keys `admin-password`, `ingest-password`, `grafana-password`). Plaintext 8123/9000/9009 stay open only for the operator and the replicas themselves; a NetworkPolicy enforces that (`clickhouse.networkPolicy`). The certificate comes from `clickhouse.tls.existingSecret`, or a cert-manager `Certificate` (`clickhouse.tls.certManager.issuerRef`), or else a self-signed CA that Helm generates and keeps. Set `clickhouse.tls.interserver: true` to encrypt replica-to-replica traffic too.
+- **ClickHouse**: clients use HTTPS 8443 or native TLS 9440. Users are `sanzu_admin` (migrations, backups), `sanzu_ingest` (Connect: INSERT/SELECT on `sanzu.*`) `grafana` (readonly=2, SELECT on `sanzu.*`, per-query time and memory capped by `clickhouse.grafanaLimits` with constraints) and `sanzu_metrics` (Prometheus table-row scrape: SELECT on `system.parts` only). The query-text logs (`system.query_log`, `query_thread_log`, `query_views_log`) expire after `clickhouse.queryLogTTLDays` (15, as raw flows). Their passwords are in Secret `<release>-clickhouse-users`, generated once and kept on upgrade; bring your own with `clickhouse.auth.existingSecret` (keys `admin-password`, `ingest-password`, `grafana-password`, `metrics-password`). Plaintext 8123/9000/9009 stay open only for the operator and the replicas themselves; a NetworkPolicy enforces that (`clickhouse.networkPolicy`). The certificate comes from `clickhouse.tls.existingSecret`, or a cert-manager `Certificate` (`clickhouse.tls.certManager.issuerRef`), or else a self-signed CA that Helm generates and keeps. Set `clickhouse.tls.interserver: true` to encrypt replica-to-replica traffic too.
 - **Grafana**: connects as the read-only `grafana` user over TLS. SSO goes through `grafana.env` / `grafana.envFromSecrets`, for example:
   ```yaml
   grafana:
@@ -71,7 +93,18 @@ Large enrichment data: ConfigMaps hold at most 1 MiB. The chart refuses to rende
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
     envFromSecrets: [grafana-oauth]   # holds GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET
   ```
-  To use an existing Grafana instead, set `grafana.enabled: false`. The dashboard ConfigMaps still render with label `grafana_dashboard: "1"` for the Grafana sidecar; provision the datasource there from `grafana/provisioning/datasources/clickhouse.yaml` with the `SANZU_CLICKHOUSE_*` variables.
+  Without a `GF_AUTH_*` key in `grafana.env`, the install notes warn that only the local admin login is configured. To use an existing Grafana instead, set `grafana.enabled: false`. The dashboard ConfigMaps still render with label `grafana_dashboard: "1"` for the Grafana sidecar; provision the datasource there from `grafana/provisioning/datasources/clickhouse.yaml` with the `SANZU_CLICKHOUSE_*` variables.
+- **Pod security**: every pod the chart renders (goflow2, Connect, Grafana, the ClickHouse and Keeper pod templates, the migration Job, the backup CronJob, and the Strimzi broker, entity-operator and Kafka-exporter pods) meets Pod Security Standard `restricted`, so the chart installs into a namespace labelled `pod-security.kubernetes.io/enforce: restricted`. That means non-root, seccomp `RuntimeDefault`, no privilege escalation and all capabilities dropped. Our own pods also set `automountServiceAccountToken: false`, since none of them call the Kubernetes API. The Strimzi entity operator keeps its token because it does call the API. goflow2, Connect, Grafana and the clickhouse-client Jobs run with a read-only root filesystem and an emptyDir on `/tmp`; Grafana writes only `/var/lib/grafana`, its data volume, which also holds the plugins it installs at start. ClickHouse and Keeper keep a writable root because their entrypoint and server write under `/etc` (users.d, preprocessed configs). Strimzi pods keep Strimzi's own root filesystem setting. The uids come from the pinned images (goflow2 100:65533, Connect 10001, Grafana 472, ClickHouse/Keeper 101). Override them in `podSecurity` only if you also change the image. `tests/helm/assert_podsecurity.py` checks all of this for every values case.
+
+### Who searched for which address (owner decision open)
+
+Today every Grafana user reads flows as the one ClickHouse user `grafana`, so `system.query_log` shows which queries ran (kept `clickhouse.queryLogTTLDays`, 15 days) but not which person ran them, and Grafana OSS has no audit log. Prometheus no longer shares that credential (it scrapes as `sanzu_metrics`, which cannot read flows). Options for per-person attribution, none enabled by default:
+
+1. **Grafana request log.** `grafana.env: {GF_SERVER_ROUTER_LOGGING: "true"}` logs every HTTP request, including `/api/ds/query`, at Info. It ties a user session to the time of a query, not to the query text; correlate with `system.query_log` by time and dashboard. Cheapest; coarse.
+2. **Forward the Grafana user to ClickHouse.** The datasource's `forwardGrafanaHeaders` (plugin 4.16+) sends `X-Grafana-User` and dashboard/panel ids, but only over the HTTP protocol (the chart uses native TLS 9440), and ClickHouse does not record custom headers in `query_log`. It needs the datasource switched to HTTPS 8443 plus a small header-aware proxy (or a ClickHouse HTTP handler) that copies `X-Grafana-User` into the `log_comment` setting. Not verified here.
+3. **Per-user ClickHouse identity.** Grafana's "Forward OAuth identity" (`oauthPassThru`) works only with ClickHouse Cloud or builds that accept JWTs; open-source ClickHouse would need per-person ClickHouse users (e.g. LDAP) and one datasource per group.
+
+Decision for the owner (with legal/DPO, PRD X3): is "who searched for which IP" required for the pilot, and if so is option 1 enough or is option 2's proxy worth building?
 
 ## High availability (milestone 5)
 
@@ -135,6 +168,6 @@ Still to check on a real multi-node cluster:
 - durability on real storage classes, including a whole-node loss (kind only kills pods);
 - throughput and sizing (milestone 4 / 7);
 - cert-manager issuance (only rendered and schema-checked here), and SSO against the real IdP.
-- `connect.dataVolume` (a volume mounted at `/connect/data` inside the read-only `/connect` ConfigMap mount). It is rendered and asserted, but the kind run uses the ConfigMap data.
+- `connect.dataVolume` (a volume mounted at `/connect/data` inside the read-only `/connect` ConfigMap mount). It is rendered and asserted, but the kind run uses the sample data (`connect.sampleData: true`).
 
 Tools (helm, kubeconform, kubectl, kind) are pinned and downloaded with sha256 checks into `$SANZU_TOOLS_DIR` (default `~/.cache/sanzu/tools`) by `tests/helm/tools.sh`. Nothing is installed system-wide.

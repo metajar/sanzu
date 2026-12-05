@@ -206,3 +206,29 @@ sanzu.lookupOrGenerate: keep a generated secret value across upgrades.
 {{- randAlphaNum (int (default 32 .length)) -}}
 {{- end -}}
 {{- end -}}
+
+{{/* ------------------------------------------------------------------ pod security
+
+Pod Security Standard "restricted" for every pod the chart renders (see deploy/helm/README.md).
+uids/gids come from podSecurity.<key> in values (defaults = the pinned images' own users).
+
+sanzu.podSecurity: pod-level securityContext body.
+  args: dict "ctx" $ "key" "goflow2"
+sanzu.containerSecurity: container-level securityContext body.
+  args: dict "readOnly" true   (readOnlyRootFilesystem; the pod must mount emptyDirs where it writes)
+*/}}
+{{- define "sanzu.podSecurity" -}}
+{{- $p := required (printf "podSecurity.%s is required" .key) (index .ctx.Values.podSecurity .key) -}}
+runAsNonRoot: true
+runAsUser: {{ int $p.runAsUser }}
+runAsGroup: {{ int $p.runAsGroup }}
+fsGroup: {{ int (default $p.runAsGroup $p.fsGroup) }}
+seccompProfile:
+  type: RuntimeDefault
+{{- end -}}
+{{- define "sanzu.containerSecurity" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: {{ .readOnly | default false }}
+capabilities:
+  drop: [ALL]
+{{- end -}}

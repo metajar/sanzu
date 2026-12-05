@@ -16,6 +16,7 @@ goflow2:
       metallb.universe.tf/loadBalancerIPs: 192.0.2.10
 connect:
   replicas: 6
+  sampleData: true
 backup:
   enabled: true
   s3Endpoint: https://s3.example.internal/sanzu-backups/
