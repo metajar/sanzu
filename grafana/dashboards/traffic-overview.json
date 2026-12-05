@@ -95,7 +95,7 @@
         "refresh": 2,
         "multi": true,
         "includeAll": true,
-        "allValue": "__all__",
+        "allValue": "'__all__'",
         "current": {
           "selected": true,
           "text": [

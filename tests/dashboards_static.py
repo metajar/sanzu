@@ -25,6 +25,7 @@ UIDS = {
     "raw-flows.json": "sanzu-raw-flows",
 }
 RAW_UID = "sanzu-raw-flows"
+ALL_VALUE = "'__all__'"  # quotes included: see grafana/dashboards/README.md
 
 TABLE_SQL = """SELECT multiIf(
   toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 3600    AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 15*86400, 'flows',
@@ -171,8 +172,13 @@ def check_dashboard(path, errs, seen_uids):
     filter_vars = {n for n, v in variables.items() if n not in hidden and v.get("type") == "query"}
     for vname in sorted(filter_vars):
         v = variables[vname]
-        if not v.get("multi") or not v.get("includeAll") or v.get("allValue") != "__all__":
-            errs.append(f"{rel}: filter variable {vname} must be multi, includeAll, allValue '__all__'")
+        # Grafana inserts a custom allValue verbatim (no :singlequote formatting), so the
+        # quotes must be part of the value for ('__all__' IN (${var:singlequote})) to parse.
+        if not v.get("multi") or not v.get("includeAll") or v.get("allValue") != ALL_VALUE:
+            errs.append(f"{rel}: filter variable {vname} must be multi, includeAll, allValue {json.dumps(ALL_VALUE)}")
+        cur = v.get("current") or {}
+        if cur and cur.get("value") not in ("$__all", ["$__all"]):
+            errs.append(f"{rel}: filter variable {vname} must default to All ($__all)")
         q = v.get("query")
         q = q.get("rawSql") if isinstance(q, dict) else q
         # A filter's options may cascade on other filters (same All pattern).

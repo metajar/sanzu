@@ -57,7 +57,7 @@ SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')
 
 ## Filter variables
 
-Filter variables are `type: query`, `multi: true`, `includeAll: true`, `allValue: "__all__"`, `refresh: 2`. They take their options from `sanzu.${table}` with `WHERE $__timeFilter(time_received)`. For a value/text pair, return two columns: the plugin uses the first column as the value and the second as the text. For example:
+Filter variables are `type: query`, `multi: true`, `includeAll: true`, `allValue: "'__all__'"` (quotes included), `refresh: 2`, and default to All (`"current": {"text": ["All"], "value": ["$__all"]}`). They take their options from `sanzu.${table}` with `WHERE $__timeFilter(time_received)`. For a value/text pair, return two columns: the plugin uses the first column as the value and the second as the text. For example:
 
 ```sql
 SELECT DISTINCT toString(exporter_address) AS value,
@@ -66,6 +66,8 @@ FROM sanzu.${table} WHERE $__timeFilter(time_received) ORDER BY text
 ```
 
 In panel SQL, apply each filter as `('__all__' IN (${var:singlequote}) OR <expr> IN (${var:singlequote}))`. Dashboards 1-3 have `exporter` (expr `toString(exporter_address)`). Top talkers adds a custom `direction` variable (`src`, `dst`). Exporters adds an interface filter that follows the same pattern.
+
+Why `allValue` has the quotes: when All is selected, Grafana inserts a custom `allValue` verbatim and does not apply the `:singlequote` format to it. With `allValue: "__all__"`, the filter would render as `'__all__' IN (__all__)` and ClickHouse would fail with "Unknown expression or table expression identifier __all__". With `"'__all__'"` it renders as `'__all__' IN ('__all__')`, which is true. A concrete selection still goes through `:singlequote`, giving `IN ('a','b')`.
 
 ## Raw flow search (`sanzu-raw-flows`)
 

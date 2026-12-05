@@ -124,7 +124,7 @@
         "query": "SELECT DISTINCT toString(exporter_address) AS __value, if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS __text FROM sanzu.${table} WHERE $__timeFilter(time_received) ORDER BY __text",
         "definition": "SELECT DISTINCT toString(exporter_address) AS __value, if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS __text FROM sanzu.${table} WHERE $__timeFilter(time_received) ORDER BY __text",
         "includeAll": true,
-        "allValue": "__all__",
+        "allValue": "'__all__'",
         "multi": true,
         "options": [],
         "current": {
