@@ -92,7 +92,17 @@ clickhouse:
   # Users. Passwords come from existingSecret (keys admin-password, ingest-password,
   # grafana-password) or are generated once and kept across upgrades.
   auth:
+    # Secret with keys admin-password, ingest-password, grafana-password, metrics-password
+    # (metrics-password: user sanzu_metrics, Prometheus' table-row scrape). Empty: generated once.
     existingSecret: ""
+  # Limits for every query of the Grafana reader (profile grafana): ClickHouse constraints stop a
+  # Grafana Editor raising them per query, so one dashboard cannot starve inserts.
+  grafanaLimits:
+    maxExecutionTime: 120     # seconds
+    maxMemoryUsage: 4000000000  # bytes per query (the default server limit is 8Gi)
+  # system.query_log / query_thread_log / query_views_log keep the text of every query (the IPs a
+  # user searched for): keep them as long as raw flows (sanzu.flows TTL, PRD X3).
+  queryLogTTLDays: 15
   tls:
     # Secret with tls.crt, tls.key, ca.crt. Takes precedence when set.
     existingSecret: ""

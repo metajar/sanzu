@@ -23,7 +23,7 @@
             <max_execution_time>120</max_execution_time>
             <max_memory_usage>1000000000</max_memory_usage>
             <constraints>
-                <max_execution_time><max>300</max></max_execution_time>
+                <max_execution_time><max>120</max></max_execution_time>
                 <max_memory_usage><max>1000000000</max></max_memory_usage>
             </constraints>
         </grafana>

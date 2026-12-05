@@ -125,7 +125,7 @@ for case, e in EXPECT.items():
     # users, grants, profiles
     users = conf.get("users", {})
     for user, key in (("sanzu_admin", "admin-password"), ("sanzu_ingest", "ingest-password"),
-                      ("grafana", "grafana-password")):
+                      ("grafana", "grafana-password"), ("sanzu_metrics", "metrics-password")):
         t.eq(dig(users, f"{user}/password", "valueFrom", "secretKeyRef"), {"name": e["users"], "key": key},
              f"{case}: {user} password from Secret")
         t.eq(users.get(f"{user}/networks/ip"), ["::/0"], f"{case}: {user} networks")
@@ -134,7 +134,11 @@ for case, e in EXPECT.items():
     t.eq(users.get("sanzu_ingest/profile"), "sanzu_ingest", f"{case}: ingest profile")
     t.eq(users.get("grafana/grants/query"), ["GRANT SELECT ON sanzu.*"], f"{case}: grafana grants")
     t.eq(users.get("grafana/profile"), "grafana", f"{case}: grafana profile")
-    for u in ("sanzu_admin", "sanzu_ingest", "grafana"):
+    # Prometheus' table-row scrape has its own user that cannot read flows (security Blocker 4).
+    t.eq(users.get("sanzu_metrics/grants/query"), ["GRANT SELECT ON system.parts", "GRANT SHOW TABLES ON sanzu.*"],
+         f"{case}: sanzu_metrics grants (system.parts only)")
+    t.eq(users.get("sanzu_metrics/profile"), "sanzu_metrics", f"{case}: sanzu_metrics profile")
+    for u in ("sanzu_admin", "sanzu_ingest", "grafana", "sanzu_metrics"):
         # ClickHouse refuses other access settings next to <grants> and would not start.
         for k in users:
             if k.startswith(u + "/") and k.split("/")[1] in (
@@ -144,6 +148,18 @@ for case, e in EXPECT.items():
     prof = conf.get("profiles", {})
     t.eq(prof.get("sanzu_ingest/distributed_foreground_insert"), 1, f"{case}: ingest distributed_foreground_insert=1")
     t.eq(prof.get("grafana/readonly"), 2, f"{case}: grafana readonly=2")
+    t.eq(prof.get("sanzu_metrics/readonly"), 1, f"{case}: sanzu_metrics readonly=1")
+    for k, want in (("max_execution_time", 120), ("max_memory_usage", 4000000000)):
+        t.eq(prof.get(f"grafana/{k}"), want, f"{case}: grafana {k}")
+        t.eq(prof.get(f"grafana/constraints/{k}/max"), want, f"{case}: grafana {k} capped by a constraint")
+    # Query-text system logs expire with raw flows, as in the Docker config.
+    qlog = files.get("config.d/sanzu-query-log.xml", "")
+    for lt in ("query_log", "query_thread_log", "query_views_log"):
+        t.ok(re.search(rf"<{lt}>.*?<ttl>event_date \+ INTERVAL 15 DAY DELETE</ttl>.*?</{lt}>", qlog, re.S),
+             f"{case}: system.{lt} TTL 15 days")
+        t.ok(re.search(rf"<{lt}>.*?<ttl>event_date \+ INTERVAL 15 DAY DELETE</ttl>.*?</{lt}>",
+                       lib.repo_file("clickhouse/config/server/config.d/sanzu.xml").decode(), re.S),
+             f"Docker config: system.{lt} TTL 15 days")
     t.ok(not any(isinstance(v, str) and len(v) >= 16 and k.endswith("password") for k, v in users.items()),
          f"{case}: no literal password in the CHI")
 
@@ -197,7 +213,7 @@ for case, e in EXPECT.items():
     us = [d for d in by_kind(docs, "Secret") if d["metadata"]["name"] == "sanzu-clickhouse-users"]
     if e["users"] == "sanzu-clickhouse-users":
         if t.eq(len(us), 1, f"{case}: users Secret"):
-            t.eq(sorted(us[0].get("data", {})), ["admin-password", "grafana-password", "ingest-password"],
+            t.eq(sorted(us[0].get("data", {})), ["admin-password", "grafana-password", "ingest-password", "metrics-password"],
                  f"{case}: users Secret keys")
     else:
         t.eq(len(us), 0, f"{case}: no users Secret with existingSecret")

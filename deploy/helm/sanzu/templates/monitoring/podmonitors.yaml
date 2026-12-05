@@ -6,7 +6,7 @@ ClickHouse server pods (label clickhouse.altinity.com/chi), Prometheus endpoint 
 container port named "metrics" (9363), declared in the CHI pod template.
 */}}
 # Username for the clickhouse-tables scrape (basicAuth needs a Secret key); the password is the
-# grafana key of the ClickHouse users Secret.
+# metrics-password key of the ClickHouse users Secret. User sanzu_metrics reads system.parts only.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -15,7 +15,7 @@ metadata:
     {{- include "sanzu.labels" (dict "ctx" $ "component" "clickhouse") | nindent 4 }}
 type: Opaque
 stringData:
-  username: grafana
+  username: sanzu_metrics
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: PodMonitor
@@ -35,8 +35,8 @@ spec:
       interval: {{ $interval }}
       {{- include "sanzu.monitoring.jobRelabel" "clickhouse" | nindent 6 }}
     {{- /* Per-table row counts (sanzu_clickhouse_table_rows), the Docker job "clickhouse-tables":
-           the same SQL, read from prometheus/prometheus.yaml, sent over HTTPS 8443 as the
-           read-only grafana user. */}}
+           the same SQL, read from prometheus/prometheus.yaml, sent over HTTPS 8443 as
+           sanzu_metrics (SELECT on system.parts only). */}}
     {{- with include "sanzu.monitoring.dockerJob" (dict "ctx" $ "job" "clickhouse-tables") }}
     {{- $job := fromJson . }}
     - port: https
@@ -55,7 +55,7 @@ spec:
           key: username
         password:
           name: {{ include "sanzu.chSecretName" $ }}
-          key: grafana-password
+          key: metrics-password
       {{- include "sanzu.monitoring.jobRelabel" "clickhouse-tables" | nindent 6 }}
     {{- end }}
 ---

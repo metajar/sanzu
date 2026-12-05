@@ -81,7 +81,7 @@ for line in sys.stdin:
     out=$(q "$g" "SELECT 1 FROM system.query_log LIMIT 1" 2>&1) && fail "grafana can read system.query_log"
     got=$(q "$g" "SELECT getSetting('max_execution_time'), getSetting('max_memory_usage') FORMAT TSV")
     [ "$got" = "$(printf '120\t1000000000')" ] || fail "grafana profile limits: got '$got'"
-    for s in "max_execution_time = 301" "max_memory_usage = 1000000001" "readonly = 0"; do
+    for s in "max_execution_time = 121" "max_memory_usage = 1000000001" "readonly = 0"; do
         out=$(q "$g" "SELECT 1 SETTINGS $s" 2>&1) && fail "grafana could raise $s"
         echo "$out" | grep -qE 'SETTING_CONSTRAINT_VIOLATION|READONLY' || fail "grafana $s: unexpected error: $out"
     done
