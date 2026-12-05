@@ -25,93 +25,68 @@
 #          sanzu_enrich_lookups_total      counter: flows with at least one non-zero index
 #          sanzu_enrich_misses_total       counter: flows flagged in enrich_missing
 #          sanzu_enrich_errors_total       counter: flows whose lookup raised an error
-#          sanzu_enrich_data_age_seconds   gauge:   now - build epoch of interfaces.blobl
-#          The temporary metadata sanzu_enrich_interface_* is removed before returning.
-#
-# The pipeline calls this resource inside its top-level `try`, so errored
-# messages never reach it; the `catch` below only sees (and clears) an error
-# raised by this resource's own mapping.
+#          sanzu_enrich_data_age_seconds   gauge:   now - build epoch of interfaces.blobl,
+#                                                   set on the first flow, every 1000th
+#                                                   other flow and every flagged flow
+#          The temporary metadata sanzu_enrich_interface (set only on flagged, both-index-0
+#          and age-refresh flows) is removed before returning.
+# Cost     hot path (both sides hit) = one mutation without metadata + one switch check
+#          + one counter. Every column is present and typed (pipeline.yaml contract:
+#          indexes are uint32); the pipeline calls this resource inside its top-level
+#          `try`, so errored messages never reach it. The `catch` below only sees (and
+#          clears) an error raised by this resource's own mapping on input that breaks
+#          the contract.
 processor_resources:
   - label: enrich_interface
     processors:
       - mutation: |
           import "/connect/data/gen/interfaces.blobl"
-          meta sanzu_enrich_interface_age = (timestamp_unix() - null.apply("interfaces_meta").epoch).catch(0)
-
-          # A non-object body (never produced by normalize) is left as it is.
-          let row = this.type().catch("") == "object"
-          let addr = if $row { this.exporter_address } else { null }
-          # get() treats "." as a path separator: escape "~" and "." in the key
-          let key = if $addr.type() == "string" { $addr.replace_all("~", "~0").replace_all(".", "~1") + "/" } else { "" }
-          let in_i = if $row { this.in_if_index.uint32().catch(0) } else { 0 }
-          let out_i = if $row { this.out_if_index.uint32().catch(0) } else { 0 }
-
-          # result per side: "name|description|speed|boundary" = hit or index 0,
-          # null = miss, false = lookup error
-          let in_r = if $in_i == 0 { "||0|" } else if $key == "" { null } else {
-            ($key + $in_i.string()).apply("interfaces_lookup").catch(false)
+          # get() treats "." as a path separator: escape "~" and "." in the key.
+          # Per side: [name, description, speed, boundary] on a hit or index 0,
+          # [.., "m"] on a miss, [.., "e"] on a lookup error.
+          let k = this.exporter_address.replace_all("~", "~0").replace_all(".", "~1") + "/"
+          let i = if this.in_if_index == 0 { ["", "", "0", ""] } else {
+            ($k + this.in_if_index.string()).apply("interfaces_lookup").catch("||0||e").or("||0||m").split("|")
           }
-          let out_r = if $out_i == 0 { "||0|" } else if $key == "" { null } else {
-            ($key + $out_i.string()).apply("interfaces_lookup").catch(false)
+          let o = if this.out_if_index == 0 { ["", "", "0", ""] } else {
+            ($k + this.out_if_index.string()).apply("interfaces_lookup").catch("||0||e").or("||0||m").split("|")
           }
-          let in_ok = $in_r.type() == "string"
-          let out_ok = $out_r.type() == "string"
-          let miss = !$in_ok || !$out_ok
-
-          meta sanzu_enrich_interface_looked = if $in_i != 0 || $out_i != 0 { 1 } else { 0 }
-          meta sanzu_enrich_interface_miss = if $miss { 1 } else { 0 }
-          meta sanzu_enrich_interface_err = if $in_r == false || $out_r == false { 1 } else { 0 }
-
-          if $row {
-            let in_f = if $in_ok { $in_r.split("|") } else { [] }
-            root.in_if_name = $in_f.index(0).catch("")
-            root.in_if_description = $in_f.index(1).catch("")
-            root.in_if_speed = $in_f.index(2).uint64().catch(0)
-            root.in_if_boundary = $in_f.index(3).catch("")
-            let out_f = if $out_ok { $out_r.split("|") } else { [] }
-            root.out_if_name = $out_f.index(0).catch("")
-            root.out_if_description = $out_f.index(1).catch("")
-            root.out_if_speed = $out_f.index(2).uint64().catch(0)
-            root.out_if_boundary = $out_f.index(3).catch("")
-            if $miss {
-              let m = if this.enrich_missing.type() == "array" { this.enrich_missing } else { [] }
-              root.enrich_missing = if $m.contains("interface") { $m } else { $m.append("interface") }
-            }
+          root.in_if_name = $i.index(0)
+          root.in_if_description = $i.index(1)
+          root.in_if_speed = $i.index(2).uint64()
+          root.in_if_boundary = $i.index(3)
+          root.out_if_name = $o.index(0)
+          root.out_if_description = $o.index(1)
+          root.out_if_speed = $o.index(2).uint64()
+          root.out_if_boundary = $o.index(3)
+          if $i.length() + $o.length() > 8 {
+            if !this.enrich_missing.contains("interface") { root.enrich_missing = this.enrich_missing.append("interface") }
+            meta sanzu_enrich_interface = {"looked": 1, "miss": 1, "error": if $i.index(4).or("") == "e" || $o.index(4).or("") == "e" { 1 } else { 0 }, "age": timestamp_unix() - null.apply("interfaces_meta").epoch}
+          } else if counter() % 1000 == 1 {
+            meta sanzu_enrich_interface = {"looked": if this.in_if_index == 0 && this.out_if_index == 0 { 0 } else { 1 }, "miss": 0, "error": 0, "age": timestamp_unix() - null.apply("interfaces_meta").epoch}
+          } else if this.in_if_index == 0 && this.out_if_index == 0 {
+            meta sanzu_enrich_interface = 0
           }
-      # Fallback, should be unreachable: never leave the message errored.
+      # Fallback, unreachable for contract rows: never leave the message errored.
       - catch:
           - mutation: |
               import "/connect/data/gen/interfaces.blobl"
-              meta sanzu_enrich_interface_age = (timestamp_unix() - null.apply("interfaces_meta").epoch).catch(0)
-              meta sanzu_enrich_interface_looked = 1
-              meta sanzu_enrich_interface_miss = 1
-              meta sanzu_enrich_interface_err = 1
+              meta sanzu_enrich_interface = {"looked": 1, "miss": 1, "error": 1, "age": (timestamp_unix() - null.apply("interfaces_meta").epoch).catch(0)}
               if this.type().catch("") == "object" {
                 let m = if this.enrich_missing.type().catch("") == "array" { this.enrich_missing } else { [] }
                 root.enrich_missing = if $m.contains("interface") { $m } else { $m.append("interface") }
               }
-      - metric:
-          type: counter_by
-          name: sanzu_enrich_lookups_total
-          labels: { processor: interface }
-          value: '${! @sanzu_enrich_interface_looked }'
-      - metric:
-          type: counter_by
-          name: sanzu_enrich_misses_total
-          labels: { processor: interface }
-          value: '${! @sanzu_enrich_interface_miss }'
-      - metric:
-          type: counter_by
-          name: sanzu_enrich_errors_total
-          labels: { processor: interface }
-          value: '${! @sanzu_enrich_interface_err }'
-      - metric:
-          type: gauge
-          name: sanzu_enrich_data_age_seconds
-          labels: { processor: interface }
-          value: '${! @sanzu_enrich_interface_age }'
-      - mutation: |
-          meta sanzu_enrich_interface_age = deleted()
-          meta sanzu_enrich_interface_looked = deleted()
-          meta sanzu_enrich_interface_miss = deleted()
-          meta sanzu_enrich_interface_err = deleted()
+      - switch:
+          - check: '@sanzu_enrich_interface == null'
+            processors:
+              - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: interface } }
+          # both indexes 0: nothing looked up, nothing to count
+          - check: '@sanzu_enrich_interface == 0'
+            processors:
+              - mutation: 'meta sanzu_enrich_interface = deleted()'
+          - processors:
+              - metric: { type: counter_by, name: sanzu_enrich_lookups_total, labels: { processor: interface }, value: '${! @sanzu_enrich_interface.looked }' }
+              - metric: { type: counter_by, name: sanzu_enrich_misses_total, labels: { processor: interface }, value: '${! @sanzu_enrich_interface.miss }' }
+              - metric: { type: counter_by, name: sanzu_enrich_errors_total, labels: { processor: interface }, value: '${! @sanzu_enrich_interface.error }' }
+              - metric: { type: gauge, name: sanzu_enrich_data_age_seconds, labels: { processor: interface }, value: '${! @sanzu_enrich_interface.age }' }
+              - mutation: 'meta sanzu_enrich_interface = deleted()'

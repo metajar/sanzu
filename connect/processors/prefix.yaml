@@ -9,8 +9,11 @@
 #           connect/data/tools/build_prefixes.py into /connect/data/gen/prefixes.mmdb
 #           (GeoLite2-ASN layout: own prefix -> number 1, organization
 #           "name|site|role|tenant"; private range without own prefix -> number 2;
-#           elsewhere not found -> number 0) and gen/prefixes.blobl (epoch, entry count).
-#           Longest prefix wins. The DB is opened once at start; no per-message I/O.
+#           elsewhere not found -> number 0) and gen/prefixes.blobl (epoch, entry count,
+#           and prefixes_external: a literal keyed by a text bucket of the address that
+#           says when it can match neither an own prefix nor a private range, so the DB
+#           is not consulted for it). Longest prefix wins. The DB is opened once at
+#           start; no per-message I/O.
 #   miss    an address in 10/8, 100.64/10, 172.16/12, 192.168/16 or fc00::/7 that
 #           matches no own prefix, or a lookup error: columns stay '' and "prefix" is
 #           appended to enrich_missing (once per flow, after existing entries).
@@ -21,7 +24,11 @@
 #           sanzu_enrich_lookups_total    flows looked at
 #           sanzu_enrich_misses_total     flows flagged
 #           sanzu_enrich_errors_total     flows with a lookup error (also flagged)
-#           sanzu_enrich_data_age_seconds now - build epoch of prefixes.mmdb
+#           sanzu_enrich_data_age_seconds now - build epoch of prefixes.mmdb, set on the
+#                                         first flow, every 1000th other flow and every
+#                                         flagged flow
+#           The metric metadata (sanzu_prefix) is only set, and the metrics that read
+#           it and the mutation that deletes it only run, on those flows.
 #   never   block, call out, or error/drop the message (an errored message goes to the DLQ).
 processor_resources:
   - label: enrich_prefix
@@ -29,60 +36,46 @@ processor_resources:
       - mutation: |
           import "/connect/data/gen/prefixes.blobl"
 
-          # address -> "name|site|role|tenant" (own prefix), "|||" (no own prefix,
-          # external), "||||m" (private, no own prefix) or "||||e" (lookup error).
-          # Split at "|": fields 0-3 are the columns, field 4 (if any) the miss marker.
+          # address -> [name, site, role, tenant] (own prefix or external), or
+          # ["", "", "", "", "m"] (private, no own prefix) / [.., "e"] (lookup error).
           map prefix_lookup {
-            let r = if this == "::" { {"AutonomousSystemNumber": 0} } else {
-              this.geoip_asn("/connect/data/gen/prefixes.mmdb").catch({"AutonomousSystemNumber": -1})
+            root = if this.apply("prefixes_external") { ["", "", "", ""] } else {
+              this.geoip_asn("/connect/data/gen/prefixes.mmdb").apply("prefix_record")
             }
-            root = match $r.AutonomousSystemNumber.or(-1) {
-              1 => $r.AutonomousSystemOrganization.catch("||||e")
-              0 => "|||"
-              2 => "||||m"
-              _ => "||||e"
+          }
+          map prefix_record {
+            let o = this.AutonomousSystemOrganization
+            root = match this.AutonomousSystemNumber {
+              1 => $o.split("|")
+              0 => ["", "", "", ""]
+              2 => ["", "", "", "", "m"]
+              _ => ["", "", "", "", "e"]
             }
           }
 
-          let s = this.src_addr.apply("prefix_lookup").catch("||||e").split("|")
-          let d = this.dst_addr.apply("prefix_lookup").catch("||||e").split("|")
+          let s = this.src_addr.apply("prefix_lookup").catch(["", "", "", "", "e"])
+          let d = this.dst_addr.apply("prefix_lookup").catch(["", "", "", "", "e"])
           root.src_net_name = $s.index(0)
-          root.src_net_site = $s.index(1).catch("")
-          root.src_net_role = $s.index(2).catch("")
-          root.src_net_tenant = $s.index(3).catch("")
+          root.src_net_site = $s.index(1)
+          root.src_net_role = $s.index(2)
+          root.src_net_tenant = $s.index(3)
           root.dst_net_name = $d.index(0)
-          root.dst_net_site = $d.index(1).catch("")
-          root.dst_net_role = $d.index(2).catch("")
-          root.dst_net_tenant = $d.index(3).catch("")
-          let sm = $s.index(4).catch("")
-          let dm = $d.index(4).catch("")
-          let miss = $sm != "" || $dm != ""
-          if $miss && !this.enrich_missing.or([]).contains("prefix") {
-            root.enrich_missing = this.enrich_missing.or([]).append("prefix")
+          root.dst_net_site = $d.index(1)
+          root.dst_net_role = $d.index(2)
+          root.dst_net_tenant = $d.index(3)
+          if $s.length() + $d.length() > 8 {
+            if !this.enrich_missing.contains("prefix") { root.enrich_missing = this.enrich_missing.append("prefix") }
+            meta sanzu_prefix = {"miss": 1, "error": if $s.index(4).or("") == "e" || $d.index(4).or("") == "e" { 1 } else { 0 }, "age": timestamp_unix() - null.apply("prefixes_meta").epoch}
+          } else if counter() % 1000 == 1 {
+            meta sanzu_prefix = {"miss": 0, "error": 0, "age": timestamp_unix() - null.apply("prefixes_meta").epoch}
           }
-          meta sanzu_prefix_miss = if $miss { 1 } else { 0 }
-          meta sanzu_prefix_err = if $sm == "e" || $dm == "e" { 1 } else { 0 }
-          meta sanzu_prefix_age = (timestamp_unix() - this.apply("prefixes_meta").epoch).catch(0)
-      - metric:
-          type: counter
-          name: sanzu_enrich_lookups_total
-          labels: { processor: prefix }
-      - metric:
-          type: counter_by
-          name: sanzu_enrich_misses_total
-          labels: { processor: prefix }
-          value: '${! @sanzu_prefix_miss }'
-      - metric:
-          type: counter_by
-          name: sanzu_enrich_errors_total
-          labels: { processor: prefix }
-          value: '${! @sanzu_prefix_err }'
-      - metric:
-          type: gauge
-          name: sanzu_enrich_data_age_seconds
-          labels: { processor: prefix }
-          value: '${! @sanzu_prefix_age }'
-      - mutation: |
-          meta sanzu_prefix_miss = deleted()
-          meta sanzu_prefix_err = deleted()
-          meta sanzu_prefix_age = deleted()
+      - switch:
+          - check: '@sanzu_prefix == null'
+            processors:
+              - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: prefix } }
+          - processors:
+              - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: prefix } }
+              - metric: { type: counter_by, name: sanzu_enrich_misses_total, labels: { processor: prefix }, value: '${! @sanzu_prefix.miss }' }
+              - metric: { type: counter_by, name: sanzu_enrich_errors_total, labels: { processor: prefix }, value: '${! @sanzu_prefix.error }' }
+              - metric: { type: gauge, name: sanzu_enrich_data_age_seconds, labels: { processor: prefix }, value: '${! @sanzu_prefix.age }' }
+              - mutation: 'meta sanzu_prefix = deleted()'

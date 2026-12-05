@@ -6,6 +6,10 @@ Writes (all byte-deterministic for a fixed --epoch):
                        autonomous_system_number = AS number (0 = unknown)
                        autonomous_system_organization = ISO country ("" = unknown)
   <out>/geoip.blobl  map geoip_meta -> {"epoch": N, "entries": M}
+                     map geoip_class: address -> "g" (global: look it up), "s"
+                       (special-purpose: skip) or null (decide with the full
+                       rule in processors/geoip.yaml). A literal keyed by a cheap
+                       bucket of the address text; independent of the DB.
   <out>/geoip.epoch  N (decimal unix seconds)
 
 The CSV is first compiled into a GeoLite2-Country and a GeoLite2-ASN DB in
@@ -130,6 +134,43 @@ def parse(path: str) -> list[tuple[ipaddress._BaseNetwork, str, int | None, str]
     return [(net, *rows[net]) for net in sorted(rows, key=key)]
 
 
+# Special-purpose ranges (plan: geoip miss semantics), by first IPv4 octet and
+# by the first two hex digits of an expanded IPv6 address. "p" = partly special.
+V4_SPECIAL = {0, 10, 127, *range(224, 256)}
+V4_PARTIAL = {100, 169, 172, 192, 198}
+V6_SPECIAL = {"fc", "fd", "ff"}
+V6_PARTIAL = {"00", "fe"}
+
+
+def v4_buckets(octet: int) -> list[str]:
+    """Keys a normalized "::ffff:a.b.c.d" yields for first octet a: text[6:10]."""
+    if octet < 10:
+        return [f":{octet}.{d}" for d in range(10)]
+    if octet < 100:
+        return [f":{octet}."]
+    return [f":{octet}"]
+
+
+def class_map() -> str:
+    """Bloblang map geoip_class (see module doc). Keys are get() paths: "." is
+    written unescaped here and escaped as "~1" by the caller."""
+    keys = []
+    for o in range(256):
+        if o in V4_PARTIAL:
+            continue
+        c = "s" if o in V4_SPECIAL else "g"
+        keys += [(k, c) for k in v4_buckets(o)]
+    for h in range(256):
+        k = f"{h:02x}"
+        if k not in V6_PARTIAL:
+            keys.append((k, "s" if k in V6_SPECIAL else "g"))
+    lines = [", ".join(f'"{k}": "{c}"' for k, c in keys[i:i + 12]) for i in range(0, len(keys), 12)]
+    return ("# address -> \"g\" global, \"s\" special-purpose, null = apply the full rule.\n"
+            "# Bucket: \"::ffff:a.b.c.d\" -> text[6:10] (\".\" escaped as \"~1\"), else text[0:2].\n"
+            "map geoip_class {\n  root = {\n    " + ",\n    ".join(lines) + "\n  }.get(if this.has_prefix(\"::ffff:\") "
+            "{ this.slice(6, 10).replace_all(\".\", \"~1\") } else { this.slice(0, 2) })\n}\n")
+
+
 def build(src: str, out: str, epoch: int) -> None:
     rows = parse(src)
     country = mmdb.Writer("GeoLite2-Country", DESCRIPTION, epoch)
@@ -152,7 +193,7 @@ def build(src: str, out: str, epoch: int) -> None:
                 "# SYNTHETIC TEST DATA: geoip.mmdb next to this file is not real GeoIP data.\n"
                 "map geoip_meta {\n"
                 f'  root = {{"epoch": {epoch}, "entries": {len(rows)}}}\n'
-                "}\n")
+                "}\n\n" + class_map())
     with open(os.path.join(out, "geoip.epoch"), "w", encoding="utf-8") as f:
         f.write(f"{epoch}\n")
 

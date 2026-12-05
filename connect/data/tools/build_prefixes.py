@@ -11,6 +11,11 @@ Outputs (byte-deterministic for a fixed epoch):
                                                        autonomous_system_organization: ""}
                     anything else                  -> not found (reader returns number 0)
   prefixes.blobl  `map prefixes_meta` -> {"epoch": N, "entries": M}
+                  `map prefixes_external`: address -> true when it can match neither an
+                  own prefix nor a private range (no DB lookup needed), else false. A
+                  literal keyed by a cheap bucket of the address text: IPv4 "::ffff:a.b.c.d"
+                  by first octet (text[6:10]), IPv6 by its first three hex digits
+                  (text[0:3]); "::" is external. Text that is no such bucket is looked up.
   prefixes.epoch  N (decimal unix seconds)
 
 Longest-prefix match: the writer lets later inserts override overlapping space, so the
@@ -97,6 +102,37 @@ def build(rows, epoch: int) -> mmdb.Writer:
     return w
 
 
+def v4_buckets(octet: int) -> list[str]:
+    """Keys a normalized "::ffff:a.b.c.d" yields for first octet a: text[6:10]."""
+    if octet < 10:
+        return [f":{octet}.{d}" for d in range(10)]
+    if octet < 100:
+        return [f":{octet}."]
+    return [f":{octet}"]
+
+
+def external_map(rows) -> str:
+    """Bloblang map prefixes_external (see module doc)."""
+    nets = [ipaddress.ip_network(p) for p in PRIVATE] + [ipaddress.ip_network(t, strict=False) for _, t, _ in rows]
+    v4 = set()      # first octets that may match
+    v6 = set()      # first 12 bits that may match
+    for n in nets:
+        if n.version == 4:
+            lo, hi = int(n.network_address) >> 24, int(n.broadcast_address) >> 24
+            v4.update(range(lo, hi + 1))
+        else:
+            lo, hi = int(n.network_address) >> 116, int(n.broadcast_address) >> 116
+            v6.update(range(lo, hi + 1))
+            if lo == 0:  # may cover IPv4-mapped/compatible space: look up all IPv4
+                v4.update(range(256))
+    keys = [(k, o not in v4) for o in range(256) for k in v4_buckets(o)]
+    keys += [(f"{h:03x}", h not in v6) for h in range(4096)]
+    keys.append(("::", True))
+    lines = [", ".join(f'"{k}": {str(x).lower()}' for k, x in keys[i:i + 12]) for i in range(0, len(keys), 12)]
+    return ("map prefixes_external {\n  root = {\n    " + ",\n    ".join(lines) + "\n  }.get(if this.has_prefix(\"::ffff:\") "
+            "{ this.slice(6, 10).replace_all(\".\", \"~1\") } else { this.slice(0, 3) }) == true\n}\n")
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default="connect/data/gen")
@@ -116,7 +152,9 @@ def main(argv: list[str]) -> int:
                 "# Do not edit; run connect/data/build. Lookup data is in prefixes.mmdb.\n"
                 "map prefixes_meta {\n"
                 f'  root = {{"epoch": {a.epoch}, "entries": {len(rows)}}}\n'
-                "}\n")
+                "}\n\n"
+                "# address -> true: no own prefix and not private, skip the DB (see build_prefixes.py)\n"
+                + external_map(rows))
     with open(os.path.join(a.out, "prefixes.epoch"), "w", encoding="utf-8", newline="\n") as f:
         f.write(f"{a.epoch}\n")
     return 0
