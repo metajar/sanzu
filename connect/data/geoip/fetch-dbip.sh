@@ -1,7 +1,8 @@
 #!/bin/sh
 # Download DB-IP Lite (country + ASN, MaxMind DB format, CC BY 4.0) into
-# connect/data/geoip/dbip/ (gitignored), validate them and print the env lines
-# that point enrich_geoip at them.
+# connect/data/geoip/dbip/ (gitignored), validate them, merge them with
+# connect/data/tools/geoip_compile.py into dbip/geoip.mmdb (the combined
+# layout enrich_geoip reads) and print the env lines that point Connect at it.
 #
 # Usage: connect/data/geoip/fetch-dbip.sh [YYYY-MM]
 #   Default month: the current one (UTC), falling back to the previous month
@@ -66,10 +67,12 @@ ae=$(check asn "DBIP-ASN-Lite (compat=GeoLite2-ASN)" GeoLite2-ASN) || exit 1
 mkdir -p "$dest"
 mv "$tmp/country.mmdb" "$dest/dbip-country-lite.mmdb"
 mv "$tmp/asn.mmdb" "$dest/dbip-asn-lite.mmdb"
-epoch=$ce; [ "$ae" -lt "$epoch" ] && epoch=$ae   # the older of the two
+echo "fetch-dbip: validated (country build_epoch $ce, asn build_epoch $ae); compiling" >&2
+epoch=$(python3 -I "$root/connect/data/tools/geoip_compile.py" \
+  "$dest/dbip-country-lite.mmdb" "$dest/dbip-asn-lite.mmdb" "$dest/geoip.mmdb") ||
+  die "geoip_compile failed"
 
-echo "fetch-dbip: OK: $dest (country build_epoch $ce, asn build_epoch $ae)" >&2
-echo "# enrich_geoip env (paths as seen inside the Connect container; restart Connect after setting):"
-echo "GEOIP_COUNTRY_DB=/connect/data/geoip/dbip/dbip-country-lite.mmdb"
-echo "GEOIP_ASN_DB=/connect/data/geoip/dbip/dbip-asn-lite.mmdb"
+echo "fetch-dbip: OK: $dest/geoip.mmdb" >&2
+echo "# enrich_geoip env (path as seen inside the Connect container; restart Connect after setting):"
+echo "GEOIP_DB=/connect/data/geoip/dbip/geoip.mmdb"
 echo "GEOIP_DB_EPOCH=$epoch"

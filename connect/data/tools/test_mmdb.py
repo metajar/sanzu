@@ -168,6 +168,38 @@ class MmdbTest(unittest.TestCase):
         self.assertRaises(ValueError, w.insert, "10.0.0.0/8", {"x": -5})
         self.assertRaises(ValueError, mmdb.Writer, "GeoLite2-ASN", "t", 1, record_size=20)
 
+    def test_reader_matches_lookup(self):
+        p = self.build([("198.51.0.0/16", US), ("198.51.100.0/24", GB),
+                        ("2001:db8::/32", DE)], record_size=24)
+        r = mmdb.Reader(p)
+        self.assertEqual(r.metadata, mmdb.metadata(p))
+        for ip in ("198.51.100.7", "::ffff:198.51.100.7", "198.51.7.1",
+                   "2001:db8::1", "8.8.8.8", "2001:db9::1"):
+            self.assertEqual(r.lookup(ip), mmdb.lookup(p, ip), ip)
+        # ipv4_start is the ::/96 node; the ::ffff:0:0/96 alias reaches it too
+        node = 0
+        for bit in [0] * 80 + [1] * 16:
+            node = r.children(node)[bit]
+        self.assertEqual(node, r.ipv4_start)
+        with open(p, "rb") as f:
+            self.assertEqual(mmdb.Reader(buf=f.read()).lookup("198.51.100.7"), GB)
+
+    def test_assemble(self):
+        data = mmdb.encode(US)
+        off2 = len(data)
+        data += mmdb.encode(GB)
+        # root: left (::/1) -> node 1, right (8000::/1) -> GB; node 1: ::/2 -> US, 4000::/2 empty
+        for rs in (None, 24, 28, 32):
+            buf = mmdb.assemble([1, mmdb.data_ref(0)], [mmdb.data_ref(off2), mmdb.EMPTY],
+                                bytes(data), "GeoLite2-Country", "t", 7, record_size=rs)
+            r = mmdb.Reader(buf=buf)
+            self.assertEqual(r.record_size, rs or 24)
+            self.assertEqual(r.metadata["build_epoch"], 7)
+            self.assertEqual(r.lookup("8000::1"), GB)
+            self.assertEqual(r.lookup("::1"), US)
+            self.assertIsNone(r.lookup("4000::1"))
+        self.assertRaises(ValueError, mmdb.assemble, [5], [0], b"", "x", "t", 1)
+
     def test_cli(self):
         p = self.build([("198.51.100.0/24", US)])
         tool = os.path.join(HERE, "mmdb.py")

@@ -1,5 +1,5 @@
 # Unit tests for enrich_geoip (connect/processors/geoip.yaml) against the
-# SYNTHETIC test DBs in connect/data/gen (source: connect/data/geoip/test-networks.csv).
+# SYNTHETIC test DB connect/data/gen/geoip.mmdb (source: connect/data/geoip/test-networks.csv).
 #
 # Target: pipeline.yaml /pipeline/processors/0/try/3 (`resource: enrich_geoip`), so run with -r.
 # Run (tests/smoke_connect.sh does this in containers):

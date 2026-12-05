@@ -1,14 +1,15 @@
 # SYNTHETIC TEST DATA for enrich_geoip. Not real GeoIP data: countries and
 # AS numbers below are made up (documentation / private-use AS numbers).
-# Compiled by connect/data/tools/build_geoip.py into connect/data/gen/
-# geoip-country.mmdb (GeoLite2-Country layout) and geoip-asn.mmdb
-# (GeoLite2-ASN layout). Run `connect/data/build` after editing.
+# Compiled by connect/data/tools/build_geoip.py into connect/data/gen/geoip.mmdb
+# (combined DB, GeoLite2-ASN layout: number = AS, organization = country).
+# Run `connect/data/build` after editing.
 #
 # Columns: network,country,asn,as_org
 #   network  CIDR, IPv4 or IPv6, host bits zero (e.g. 198.51.100.0/24)
 #   country  ISO 3166-1 alpha-2, upper case; empty = no country record
 #   asn      AS number 1..4294967295; empty = no ASN record
-#   as_org   AS organization (no '|'); only with asn
+#   as_org   AS organization (no '|'); only with asn; documentation only
+#            (the combined DB's organization field carries the country)
 # Each network must appear once; at least one of country/asn is required.
 # The more specific network wins (longest prefix), whatever the row order.
 # A network that sets only one of country/asn inherits the other from the
