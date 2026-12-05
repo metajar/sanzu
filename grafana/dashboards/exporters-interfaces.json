@@ -72,6 +72,44 @@
         "skipUrlSync": false
       },
       {
+        "type": "custom",
+        "name": "export_interval",
+        "label": "Flow export interval (s)",
+        "description": "Active timeout of the exporters: a long flow is flushed once per this many seconds. Time buckets are never narrower than this, so a flush is not drawn as a spike.",
+        "hide": 0,
+        "query": "60,30,120,300",
+        "options": [
+          {
+            "selected": true,
+            "text": "60",
+            "value": "60"
+          },
+          {
+            "selected": false,
+            "text": "30",
+            "value": "30"
+          },
+          {
+            "selected": false,
+            "text": "120",
+            "value": "120"
+          },
+          {
+            "selected": false,
+            "text": "300",
+            "value": "300"
+          }
+        ],
+        "current": {
+          "selected": true,
+          "text": "60",
+          "value": "60"
+        },
+        "includeAll": false,
+        "multi": false,
+        "skipUrlSync": false
+      },
+      {
         "type": "query",
         "name": "res",
         "label": "res",
@@ -81,8 +119,8 @@
           "type": "grafana-clickhouse-datasource",
           "uid": "clickhouse"
         },
-        "query": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
-        "definition": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+        "query": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), '${table}' = 'flows_5m', greatest(300, ${export_interval}), '${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
+        "definition": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), '${table}' = 'flows_5m', greatest(300, ${export_interval}), '${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
         "includeAll": false,
         "multi": false,
         "options": [],
@@ -389,7 +427,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT\n  if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS `exporter`, replaceRegexpOne(toString(exporter_address), '^::ffff:', '') AS `exporter address`,\n  any(exporter_site) AS `site`, any(exporter_role) AS `role`, groupUniqArray(flow_type) AS `flow types`,\n  groupUniqArray(sampling_rate) AS `sampling rates`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`, sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`, ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\nGROUP BY exporter_address, `exporter`\nORDER BY `bits/s` DESC",
+          "rawSql": "SELECT\n  if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS `exporter`, replaceRegexpOne(toString(exporter_address), '^::ffff:', '') AS `exporter address`,\n  any(exporter_site) AS `site`, any(exporter_role) AS `role`, groupUniqArray(flow_type) AS `flow types`,\n  groupUniqArray(sampling_rate) AS `sampling rates`,\n  sumIf(bytes * if(sampling_rate = 0, 1, sampling_rate), sampling_rate = 0) / greatest(sum(bytes * if(sampling_rate = 0, 1, sampling_rate)), 1) AS `unknown sampling share`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`, sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`, ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND ('__all__' IN (${interface:singlequote}) OR toString(in_if_index) IN (${interface:singlequote}) OR toString(out_if_index) IN (${interface:singlequote}))\nGROUP BY exporter_address, `exporter`\nORDER BY `bits/s` DESC",
           "refId": "A"
         }
       ],
@@ -434,6 +472,22 @@
               {
                 "id": "unit",
                 "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "unknown sampling share"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "description",
+                "value": "Share of this exporter's scaled bytes with sampling_rate 0 (no rate from the flow or the exporter inventory); counted 1:1."
               }
             ]
           }

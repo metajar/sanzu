@@ -34,9 +34,25 @@ TABLE_SQL = """SELECT multiIf(
   'flows_1h')"""
 RAW_TABLE_SQL = "SELECT 'flows'"
 HIDDEN_VARS = {
-    "res": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+    # Table resolution floored at the exporters' active timeout (export_interval), so a
+    # 60 s flush of a long flow is never drawn into a 2 s bucket as a spike.
+    "res": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), "
+           "'${table}' = 'flows_5m', greatest(300, ${export_interval}), "
+           "'${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
     "flow_count_expr": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
 }
+# Custom variables every dashboard has, and the custom `boundary` variable of the dashboards
+# that sum traffic across exporters (see "Counting each packet once" in the README).
+EXPORT_INTERVAL_VALUES = ["60", "30", "120", "300"]
+EXPORT_INTERVAL_DEFAULT = "60"
+BOUNDARY_UIDS = {"sanzu-overview", "sanzu-top-talkers"}
+BOUNDARY_VALUES = ["in", "out", "edge", "all"]
+BOUNDARY_DEFAULT = "in"
+BOUNDARY_EXPR = ("multiIf('${boundary}' = 'in', in_if_boundary = 'external', "
+                 "'${boundary}' = 'out', out_if_boundary = 'external', "
+                 "'${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)")
+# Panels of those dashboards that deliberately count every record (by title).
+BOUNDARY_EXEMPT = {"Exporters", "Traffic with unknown sampling rate", "Traffic not counted: unknown boundary"}
 SCALE = {
     "bytes": "bytes * if(sampling_rate = 0, 1, sampling_rate)",
     "packets": "packets * if(sampling_rate = 0, 1, sampling_rate)",
@@ -116,6 +132,23 @@ def check_sql(sql, where, raw, filter_vars, errs):
             errs.append(f"{where}: filter {v} must be ('__all__' IN (${{{v}:singlequote}}) OR <expr> IN (...))")
 
 
+def check_custom(rel, variables, name, values, default, errs):
+    v = variables.get(name)
+    if v is None:
+        errs.append(f"{rel}: missing variable {name}")
+        return
+    if v.get("type") != "custom" or v.get("multi") or v.get("includeAll"):
+        errs.append(f"{rel}: variable {name} must be type custom, single value, no All")
+    got = [o.get("value") for o in v.get("options") or []]
+    if got != values:
+        errs.append(f"{rel}: variable {name} option values {got}, expected {values}")
+    q_vals = [part.rsplit(" : ", 1)[-1].strip() for part in (v.get("query") or "").split(",")]
+    if q_vals != values:
+        errs.append(f"{rel}: variable {name} query gives values {q_vals}, expected {values}")
+    if (v.get("current") or {}).get("value") != default:
+        errs.append(f"{rel}: variable {name} must default to {default!r}")
+
+
 def check_dashboard(path, errs, seen_uids):
     name = os.path.basename(path)
     rel = os.path.relpath(path, ROOT)
@@ -169,6 +202,13 @@ def check_dashboard(path, errs, seen_uids):
         if norm(q or "") != norm(sql):
             errs.append(f"{rel}: variable {vname} SQL differs from the convention")
 
+    check_custom(rel, variables, "export_interval", EXPORT_INTERVAL_VALUES, EXPORT_INTERVAL_DEFAULT, errs)
+    has_boundary = uid in BOUNDARY_UIDS
+    if has_boundary:
+        check_custom(rel, variables, "boundary", BOUNDARY_VALUES, BOUNDARY_DEFAULT, errs)
+    elif "boundary" in variables:
+        errs.append(f"{rel}: variable boundary only belongs in {sorted(BOUNDARY_UIDS)}")
+
     filter_vars = {n for n, v in variables.items() if n not in hidden and v.get("type") == "query"}
     for vname in sorted(filter_vars):
         v = variables[vname]
@@ -195,6 +235,11 @@ def check_dashboard(path, errs, seen_uids):
                 errs.append(f"{where}: must be editorType sql with rawSql")
                 continue
             check_sql(t["rawSql"], where, raw, filter_vars, errs)
+            if has_boundary and p.get("title") not in BOUNDARY_EXEMPT:
+                # Every read of the table (subqueries too) carries the filter.
+                n_reads = t["rawSql"].count("sanzu.${table}")
+                if t["rawSql"].count(BOUNDARY_EXPR) < max(n_reads, 1):
+                    errs.append(f"{where}: every FROM sanzu.${{table}} must be filtered with AND {BOUNDARY_EXPR}")
     if n_targets == 0:
         errs.append(f"{rel}: no panel queries")
 
