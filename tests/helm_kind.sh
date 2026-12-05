@@ -1,0 +1,346 @@
+#!/usr/bin/env bash
+# make helm-kind: install deploy/helm/sanzu on a throwaway kind cluster, kill one pod of each
+# tier while a marker producer (tests/helm/kind/marker-producer.yaml) writes to Kafka with acks=all, and check that no acknowledged
+# record is lost (PRD milestone 5 exit). Also runs the backup CronJob against an in-cluster S3.
+# Slow (~20-30 min) and heavy (~9 GiB of requests), so it is not in the default suite.
+#
+# Steps: kind cluster -> load images -> prometheus-operator CRDs + Strimzi + Altinity operators
+# -> S3 (tests/helm/kind/s3.yaml) -> helm install with tests/helm/kind-values.yaml -> generator
+# -> marker producer -> kill phase -> assertions -> backup -> summary. The cluster and temp
+# files are always deleted (trap), also on failure or Ctrl-C.
+#
+# Env: SANZU_KIND_KEEP=1  keep the cluster on exit (prints the kubeconfig and delete command)
+#      SANZU_KIND_NAME    cluster name (default sanzu-helm-e2e-<random>)
+set -Eeuo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+. tests/helm/tools.sh
+need helm kubectl kind
+
+KIND_NODE_IMAGE=kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+STRIMZI_URL=https://github.com/strimzi/strimzi-kafka-operator/releases/download/1.3.1/strimzi-kafka-operator-helm-3-chart-1.3.1.tgz
+STRIMZI_SHA=a244949a63447acc2630f00b89d3854f013cf84601654ae27b1c687cf1d70dfe
+ALTINITY_URL=https://github.com/Altinity/clickhouse-operator/releases/download/release-0.27.4/altinity-clickhouse-operator-0.27.4.tgz
+ALTINITY_SHA=b06241f34f07ebc611090edc4be036a4d4d1c680f82f4df1c5496cc808cb7a13
+# Images in the host Docker cache are loaded into the node to save pulls (others are pulled).
+LOAD_IMAGES="clickhouse/clickhouse-server:26.8.55.16 clickhouse/clickhouse-keeper:26.8.55.16
+ netsampler/goflow2:v2.2.7 redpandadata/connect:4.121.0 grafana/grafana:13.3.2
+ quay.io/strimzi/operator:1.3.1 quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
+ altinity/clickhouse-operator:0.27.4 altinity/metrics-exporter:0.27.4"
+
+REL=sanzu NS=sanzu
+KAFKA=sanzu-kafka CHI=sanzu
+MARKER_EXPORTER=::ffff:192.0.2.77
+cache="${HELM_SCHEMA_CACHE:-$root/tests/helm/.cache}"
+# rnd CHARS N: N random characters (bounded input, so no SIGPIPE under pipefail).
+rnd() { head -c 4096 /dev/urandom | LC_ALL=C tr -dc "$1" | cut -c "1-$2"; }
+name="${SANZU_KIND_NAME:-sanzu-helm-e2e-$(rnd a-z0-9 6)}"
+work=$(mktemp -d "${TMPDIR:-/tmp}/sanzu-helm-kind.XXXXXX")
+export KUBECONFIG="$work/kubeconfig"
+t0=$(date +%s)
+declare -a TIMINGS=() SUMMARY=()
+
+log() { printf '[%s +%4ss] %s\n' "$(date +%H:%M:%S)" "$(( $(date +%s) - t0 ))" "$*" >&2; }
+die() { log "FAIL: $*"; exit 1; }
+phase_start=0 phase_name=""
+phase() {
+    local now; now=$(date +%s)
+    [ -n "$phase_name" ] && TIMINGS+=("$(printf '%-28s %5ss' "$phase_name" $((now - phase_start)))")
+    phase_name="$1" phase_start=$now
+    [ "$1" = end ] || log "== $1"
+}
+
+cleanup() {
+    local rc=$?
+    trap - EXIT INT TERM
+    if [ $rc -ne 0 ] && [ -s "$KUBECONFIG" ]; then
+        log "failure diagnostics (rc=$rc):"
+        kubectl get pods -A -o wide 2>/dev/null | grep -v -E 'kube-system.*(coredns|etcd|kube-|kindnet)' >&2 || true
+        kubectl -n "$NS" get kafka,kafkanodepool,kafkatopic,kafkauser,chi,chk,job 2>/dev/null >&2 || true
+        kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -25 >&2 || true
+    fi
+    if [ "${SANZU_KIND_KEEP:-}" = 1 ]; then
+        log "SANZU_KIND_KEEP=1: cluster $name kept. KUBECONFIG=$KUBECONFIG"
+        log "delete with: kind delete cluster --name $name && rm -rf $work"
+    else
+        log "deleting kind cluster $name"
+        kind delete cluster --name "$name" >/dev/null 2>&1 || true
+        rm -rf "$work"
+    fi
+    exit $rc
+}
+trap cleanup EXIT
+trap 'log "interrupted"; exit 130' INT TERM
+
+# fetch NAME URL SHA -> path in $cache/operators
+fetch() {
+    local f="$cache/operators/$1"
+    mkdir -p "$cache/operators"
+    if [ "$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1)" != "$3" ]; then
+        curl -fsSL -o "$f.tmp" "$2" || die "download failed: $2"
+        [ "$(sha256sum "$f.tmp" | cut -d' ' -f1)" = "$3" ] || { rm -f "$f.tmp"; die "checksum mismatch: $2"; }
+        mv "$f.tmp" "$f"
+    fi
+    echo "$f"
+}
+
+# try_for TIMEOUT_S CMD...: retry CMD (a command or a function) every 5 s; 1 on timeout.
+try_for() {
+    local end=$(( $(date +%s) + $1 )); shift
+    until "$@" >/dev/null 2>&1; do
+        [ "$(date +%s)" -lt "$end" ] || return 1
+        sleep 5
+    done
+}
+# wait_for DESC TIMEOUT_S CMD...: like try_for, but fail the run on timeout.
+wait_for() {
+    local desc=$1 timeout=$2; shift 2
+    try_for "$timeout" "$@" || die "timed out after ${timeout}s: $desc"
+}
+
+k() { kubectl -n "$NS" "$@"; }
+chi_pods() { k get pods -l "clickhouse.altinity.com/chi=$CHI" -o name | sed 's#pod/##'; }
+keeper_pods() { k get pods -l "clickhouse-keeper.altinity.com/chk=$REL-keeper" -o name | sed 's#pod/##'; }
+broker_pods() { k get pods -l "strimzi.io/cluster=$KAFKA,strimzi.io/kind=Kafka,strimzi.io/broker-role=true" -o name | sed 's#pod/##'; }
+admin_pw() { k get secret "$REL-clickhouse-users" -o jsonpath='{.data.admin-password}' | base64 -d; }
+# chq [POD] SQL: run a query as sanzu_admin inside a ClickHouse pod (local native port).
+chq() {
+    local pod
+    if [ $# -gt 1 ]; then pod=$1; shift; else pod=$(chi_pods | sed -n 1p); fi
+    k exec "$pod" -c clickhouse -- clickhouse-client --user sanzu_admin --password "$ADMIN_PW" -q "$1"
+}
+kafka_ready() { [ "$(k get kafka "$KAFKA" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = True ]; }
+chi_completed() { [ "$(k get chi "$CHI" -o jsonpath='{.status.status}')" = Completed ]; }
+deploys_ready() {
+    local d
+    for d in "$REL-goflow2" "$REL-connect"; do
+        k rollout status "deploy/$d" --timeout=10s || return 1
+    done
+}
+# under-replicated partitions of flows-raw / flows-dlq, from the Kafka Exporter.
+urp() {
+    k exec "deploy/$KAFKA-kafka-exporter" -- curl -s localhost:9404/metrics |
+        awk '/^kafka_topic_partition_under_replicated_partition\{.*topic="flows-/ {s += $NF; n++}
+             END {print (n ? s : "none")}'
+}
+no_urp() { [ "$(urp)" = 0 ]; }
+ch_replicas_healthy() {
+    local p
+    for p in $(chi_pods); do
+        [ "$(chq "$p" "SELECT count() FROM system.replicas WHERE database = 'sanzu' AND (is_readonly OR is_session_expired)")" = 0 ] || return 1
+    done
+}
+pods_ready() { k wait --for=condition=Ready pod "$@" --timeout=5s; }
+
+# ------------------------------------------------------------------------------- cluster
+phase "kind cluster"
+log "cluster $name, kubeconfig $KUBECONFIG"
+kind create cluster --name "$name" --image "$KIND_NODE_IMAGE" --config tests/helm/kind/cluster.yaml \
+    --kubeconfig "$KUBECONFIG" --wait 120s >/dev/null 2>&1 || die "kind create cluster failed"
+
+phase "load images"
+for img in $LOAD_IMAGES; do
+    docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null || die "pull $img"
+done
+# Not `kind load docker-image`: with Docker's containerd image store it exports every platform
+# of a multi-arch image and ctr fails on the blobs that are not local. Save one platform instead.
+# shellcheck disable=SC2086
+docker save --platform linux/amd64 $LOAD_IMAGES |
+    docker exec -i "$name-control-plane" ctr --namespace=k8s.io images import \
+        --platform linux/amd64 --digests --snapshotter=overlayfs - >/dev/null ||
+    die "loading images into the kind node failed"
+
+phase "operators"
+HELM_SCHEMA_CACHE="$cache" tests/helm/schemas.sh
+for f in "$cache"/src/promop-*-v0.95.2.yaml; do
+    kubectl apply --server-side -f "$f" >/dev/null
+done
+strimzi_tgz=$(fetch strimzi-kafka-operator-helm-3-chart-1.3.1.tgz "$STRIMZI_URL" "$STRIMZI_SHA")
+altinity_tgz=$(fetch altinity-clickhouse-operator-0.27.4.tgz "$ALTINITY_URL" "$ALTINITY_SHA")
+helm install strimzi "$strimzi_tgz" -n strimzi --create-namespace --set watchAnyNamespace=true >/dev/null
+helm install ch-op "$altinity_tgz" -n kube-system >/dev/null
+kubectl -n strimzi rollout status deploy/strimzi-cluster-operator --timeout=5m >/dev/null
+kubectl -n kube-system rollout status deploy/ch-op-altinity-clickhouse-operator --timeout=5m >/dev/null
+
+phase "S3 (SeaweedFS)"
+s3_key="e2e$(rnd a-z0-9 12)"
+s3_secret="$(rnd A-Za-z0-9 32)"
+kubectl apply -f tests/helm/kind/s3.yaml >/dev/null
+printf '{"identities":[{"name":"backup","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' \
+    "$s3_key" "$s3_secret" > "$work/s3.json"
+kubectl -n sanzu-e2e-s3 create secret generic s3-config --from-file=s3.json="$work/s3.json" >/dev/null
+kubectl -n sanzu-e2e-s3 rollout status deploy/s3 --timeout=5m >/dev/null
+wait_for "S3 bucket" 120 kubectl -n sanzu-e2e-s3 exec deploy/s3 -- sh -c \
+    'echo "s3.bucket.create -name sanzu-backups" | weed shell -master=localhost:9333 2>&1 | grep -q "created bucket\|already exist"'
+kubectl create namespace "$NS" >/dev/null
+k create secret generic sanzu-e2e-backup-s3 \
+    --from-literal=access-key-id="$s3_key" --from-literal=secret-access-key="$s3_secret" >/dev/null
+
+# ------------------------------------------------------------------------------- chart
+phase "helm install"
+# No --wait: the goflow2 Service is ClusterIP here, and readiness is checked below per tier.
+# Helm still waits for the post-install migrations hook Job.
+helm install "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml --timeout 20m \
+    >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; die "helm install failed"; }
+
+phase "wait for tiers"
+wait_for "Kafka $KAFKA Ready" 900 kafka_ready
+k wait kafkatopic --all --for=condition=Ready --timeout=5m >/dev/null
+k wait kafkauser --all --for=condition=Ready --timeout=5m >/dev/null
+wait_for "CHI $CHI Completed" 900 chi_completed
+wait_for "goflow2 + Connect Deployments" 600 deploys_ready
+ADMIN_PW=$(admin_pw)
+[ -n "$ADMIN_PW" ] || die "no admin-password in secret $REL-clickhouse-users"
+chq "SELECT 1" >/dev/null || die "cannot query ClickHouse as sanzu_admin"
+# Every replica must have the full schema (the migrations ran ON CLUSTER on all of them).
+schema_report=""
+schema_same=1
+for p in $(chi_pods); do
+    n=$(chq "$p" "SELECT count() FROM system.tables WHERE database = 'sanzu'")
+    hosts=$(chq "$p" "SELECT count() FROM system.clusters WHERE cluster = 'sanzu'")
+    schema_report+=" $p: $n sanzu tables, $hosts hosts in cluster sanzu;"
+    [ "$n" -gt 0 ] && [ "$n" = "${n_first:=$n}" ] || schema_same=0
+done
+log "schema:$schema_report"
+[ "$schema_same" = 1 ] || die "ClickHouse replicas differ in schema (did migrations run before every replica joined the cluster?):$schema_report"
+
+# ------------------------------------------------------------------------------- traffic
+phase "generator rows"
+k apply -f tests/helm/kind/generator.yaml >/dev/null
+k rollout status deploy/e2e-generator --timeout=5m >/dev/null
+gen_where="exporter_address != toIPv6('$MARKER_EXPORTER')"
+gen_rows() { chq "SELECT count() FROM sanzu.flows WHERE $gen_where"; }
+has_gen_rows() { [ "$(gen_rows)" -gt 0 ]; }
+wait_for "generator rows in sanzu.flows" 300 has_gen_rows
+gen_before=$(gen_rows)
+log "generator rows so far: $gen_before"
+
+phase "marker producer"
+k create configmap e2e-producer --from-file=tests/helm/kind/marker-producer.yaml \
+    --from-file=connect/tests/fixtures/flow_v4.json --from-file=connect/proto/flow.proto >/dev/null
+k apply -f tests/helm/kind/producer.yaml >/dev/null
+k wait pod/e2e-producer --for=condition=Ready --timeout=3m >/dev/null
+first_ack() { k logs e2e-producer | grep -q '^ACK '; }
+wait_for "first acked marker" 120 first_ack
+sleep 20   # some markers before the first kill
+
+# ------------------------------------------------------------------------------- kill phase
+# kill TIER MODE POD: delete one pod (graceful, or crash = --grace-period=0 --force), then wait
+# until the tier has recovered.
+kill_pod() {
+    local tier=$1 mode=$2 pod=$3 s e
+    s=$(date +%s)
+    log "kill $tier pod $pod ($mode)"
+    if [ "$mode" = crash ]; then
+        k delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1
+    else
+        k delete pod "$pod" --wait=false >/dev/null
+    fi
+    sleep 5
+    case $tier in
+        goflow2|connect)
+            wait_for "$tier rollout" 600 deploys_ready ;;
+        kafka)
+            wait_for "broker $pod back" 900 pods_ready "$pod"
+            wait_for "Kafka Ready" 900 kafka_ready
+            wait_for "no under-replicated partitions" 900 no_urp ;;
+        clickhouse)
+            wait_for "replica $pod back" 900 pods_ready "$pod"
+            wait_for "CHI Completed" 900 chi_completed
+            wait_for "ClickHouse replicas writable" 600 ch_replicas_healthy ;;
+        keeper)
+            wait_for "keeper $pod back" 600 pods_ready "$pod"
+            wait_for "ClickHouse replicas writable" 600 ch_replicas_healthy ;;
+    esac
+    e=$(date +%s)
+    SUMMARY+=("$(printf 'kill %-8s %-8s %-28s recovered in %4ss' "$tier" "$mode" "$pod" $((e - s)))")
+    sleep 15   # let traffic flow on the recovered tier before the next kill
+}
+pick() { "$@" | shuf -n1; }
+phase "kill phase"
+deploy_pods() { k get pods -l "app.kubernetes.io/instance=$REL,app.kubernetes.io/component=$1" \
+    --field-selector=status.phase=Running -o name | sed 's#pod/##'; }
+kill_pod goflow2 graceful "$(pick deploy_pods goflow2)"
+kill_pod connect graceful "$(pick deploy_pods connect)"
+kill_pod connect crash "$(pick deploy_pods connect)"
+b1=$(pick broker_pods)
+kill_pod kafka graceful "$b1"
+kill_pod kafka crash "$(broker_pods | grep -v -x "$b1" | shuf -n1)"
+kill_pod clickhouse graceful "$(pick chi_pods)"
+kill_pod keeper graceful "$(pick keeper_pods)"
+last_kill=$(date +%s)
+
+phase "drain"
+sleep 30
+# SIGTERM: Connect stops the input and lets in-flight writes finish (or not report them).
+k exec e2e-producer -- sh -c 'kill -TERM 1'
+producer_done() { case "$(k get pod e2e-producer -o jsonpath='{.status.phase}')" in Succeeded|Failed) ;; *) return 1 ;; esac; }
+wait_for "marker producer exit" 120 producer_done
+k logs e2e-producer > "$work/producer.log"
+grep -v '^ACK ' "$work/producer.log" | tail -20 >&2 || true
+awk '$1 == "ACK" { print $2 }' "$work/producer.log" | sort -n -u > "$work/acked-ids"
+acked=$(grep -c '^ACK ' "$work/producer.log" || true)
+acked_ids=$(wc -l < "$work/acked-ids")
+produced=$(tail -1 "$work/acked-ids")
+[ "$acked_ids" -gt 0 ] || die "no marker was acked"
+marker_sub="SELECT IPv4StringToNum(replaceOne(IPv6NumToString(src_addr), '::ffff:', '')) - 167772160 AS id
+            FROM sanzu.flows WHERE exporter_address = toIPv6('$MARKER_EXPORTER')"
+# missing: acked ids not (yet) in ClickHouse; written to $work/missing-ids.
+missing() {
+    chq "SELECT DISTINCT id FROM ($marker_sub) ORDER BY id" > "$work/ch-ids" || return 2
+    comm -23 <(sort -u "$work/acked-ids") <(sort -u "$work/ch-ids") > "$work/missing-ids"
+    wc -l < "$work/missing-ids"
+}
+none_missing() { [ "$(missing)" = 0 ]; }
+# Connect may still be working through lag from the kills.
+try_for 600 none_missing || log "not every acked marker is in ClickHouse after 10 min"
+
+# ------------------------------------------------------------------------------- assertions
+phase "assertions"
+n_missing=$(missing)
+read -r m_rows m_uniq <<<"$(chq "SELECT count(), uniqExact(id) FROM ($marker_sub)")"
+dup_ratio=$(awk -v r="$m_rows" -v u="$m_uniq" 'BEGIN { printf "%.4f", (u ? r / u - 1 : 0) }')
+# DLQ size from the Kafka Exporter (current - oldest offset over all partitions).
+dlq_total=$(k exec "deploy/$KAFKA-kafka-exporter" -- curl -s localhost:9404/metrics | awk '
+    /^kafka_topic_partition_current_offset\{.*topic="flows-dlq"/ {c += $NF; n++}
+    /^kafka_topic_partition_oldest_offset\{.*topic="flows-dlq"/ {o += $NF}
+    END {print (n ? c - o : "none")}')
+gen_after=$(chq "SELECT count() FROM sanzu.flows WHERE $gen_where AND time_received > toDateTime($last_kill)")
+SUMMARY+=("markers acked by Kafka: $acked delivery reports, $acked_ids distinct ids (highest id $produced)")
+SUMMARY+=("markers in ClickHouse: rows $m_rows, distinct $m_uniq, acked ids missing $n_missing, duplicate ratio $dup_ratio")
+SUMMARY+=("flows-dlq: $dlq_total records")
+SUMMARY+=("generator rows: $gen_before before kills, $gen_after received after the last kill")
+fail=0
+[ "$n_missing" = 0 ] || { log "LOST acked markers: $n_missing of $acked_ids, e.g. $(head -5 "$work/missing-ids" | tr '\n' ' ')"; fail=1; }
+[ "$m_rows" -ge "$acked_ids" ] || { log "marker rows $m_rows < acked $acked_ids"; fail=1; }
+# An empty DLQ implies no marker on it (the markers' Kafka key, sanzu-e2e-marker, would tell).
+[ "$dlq_total" = 0 ] || { log "flows-dlq is not empty: $dlq_total records"; fail=1; }
+[ "$gen_after" -gt 0 ] || { log "no generator rows after the last kill"; fail=1; }
+
+# ------------------------------------------------------------------------------- backup
+phase "backup"
+cj=$(k get cronjob -o name | sed -n 1p | sed 's#cronjob.batch/##')
+[ -n "$cj" ] || die "no backup CronJob rendered"
+k create job e2e-backup --from="cronjob/$cj" >/dev/null
+if ! k wait job/e2e-backup --for=condition=Complete --timeout=10m >/dev/null; then
+    k logs job/e2e-backup --tail=40 >&2 || true
+    die "backup job did not complete"
+fi
+kubectl -n sanzu-e2e-s3 exec deploy/s3 -- sh -c 'echo "fs.tree /buckets/sanzu-backups" | weed shell -master=localhost:9333' \
+    > "$work/s3-tree" 2>&1 || true
+for t in flows_5m_local flows_1h_local; do
+    if grep -q "$t" "$work/s3-tree"; then
+        SUMMARY+=("backup: objects for sanzu.$t in s3://sanzu-backups")
+    else
+        log "backup has no objects for $t"; fail=1
+    fi
+done
+[ "$fail" = 0 ] || { head -40 "$work/s3-tree" >&2; }
+
+phase end
+log "summary (cluster $name):"
+for l in "${TIMINGS[@]}"; do printf '  %s\n' "$l" >&2; done
+for l in "${SUMMARY[@]}"; do printf '  %s\n' "$l" >&2; done
+printf '  %-28s %5ss\n' "total" $(( $(date +%s) - t0 )) >&2
+[ "$fail" = 0 ] || die "helm-kind checks failed"
+log "PASS"

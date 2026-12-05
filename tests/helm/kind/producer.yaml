@@ -1,0 +1,35 @@
+# Marker producer (acks=all) for the kill phase; config in marker-producer.yaml. Uses the
+# chart's KafkaUser sanzu-goflow2 (Write flows-raw) and the Strimzi cluster CA. Test-only.
+# ConfigMap e2e-producer (marker-producer.yaml, flow_v4.json, flow.proto) is created by
+# tests/helm_kind.sh. Stopped with SIGTERM (graceful: in-flight writes finish or are not reported).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: e2e-producer
+  namespace: sanzu
+  labels: {app: e2e-producer}
+spec:
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 60
+  containers:
+    - name: producer
+      image: redpandadata/connect:4.121.0
+      imagePullPolicy: IfNotPresent
+      args: ["run", "/in/marker-producer.yaml"]
+      env:
+        - {name: BOOTSTRAP, value: "sanzu-kafka-kafka-bootstrap.sanzu.svc:9093"}
+        - {name: KAFKA_USER, value: sanzu-goflow2}
+        - name: KAFKA_PASSWORD
+          valueFrom: {secretKeyRef: {name: sanzu-goflow2, key: password}}
+      resources:
+        requests: {cpu: 100m, memory: 128Mi}
+        limits: {memory: 256Mi}
+      volumeMounts:
+        - {name: in, mountPath: /in, readOnly: true}
+        - {name: in, mountPath: /connect/proto/flow.proto, subPath: flow.proto, readOnly: true}
+        - {name: ca, mountPath: /ca, readOnly: true}
+  volumes:
+    - name: in
+      configMap: {name: e2e-producer}
+    - name: ca
+      secret: {secretName: sanzu-kafka-cluster-ca-cert, items: [{key: ca.crt, path: ca.crt}]}
