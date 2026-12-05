@@ -89,8 +89,22 @@ Off by default. `backup.enabled: true` adds a daily CronJob (`backup.schedule`) 
 `BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER sanzu TO S3(sanzu_backup, '<UTC timestamp>/')`.
 `sanzu_backup` is a ClickHouse named collection holding `backup.s3Endpoint` and the credentials from `backup.credentialsSecret` (keys `access-key-id`, `secret-access-key`). Without that secret, it uses environment or IAM credentials. No credential appears in a query or a log. `flows` itself is not backed up. Expire old backups with a bucket lifecycle rule.
 
-Restore (see the comment in `templates/clickhouse/backup-cronjob.yaml`):
-RESTORE_PLACEHOLDER
+`ON CLUSTER` on replicated tables stores each shard's data once. Replicas agree through Keeper on which one writes each part. A backup taken from N shards restores to N shards.
+
+Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
+
+1. Pick the backup: each run writes under `<s3Endpoint><yyyymmddThhmmssZ>/`.
+2. Make sure the schema exists (install/upgrade runs the migrations Job) and the cluster has the same number of shards as when the backup was taken.
+3. `RESTORE` needs empty target tables. This deletes their current rows:
+   ```sh
+   kubectl -n <ns> exec -it chi-<chi>-sanzu-0-0-0 -c clickhouse -- clickhouse-client \
+     --user sanzu_admin --ask-password --multiquery --query "
+     TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER sanzu SYNC;
+     TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER sanzu SYNC;
+     RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER sanzu
+       FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/')"
+   ```
+   Replication fills the other replicas, and `sanzu.flows_5m` / `sanzu.flows_1h` show the rows straight away. `RESTORE ... AS <other name>` fails with `REPLICA_ALREADY_EXISTS`, because the backup keeps the Keeper paths. To compare, restore into a separate cluster.
 
 ## Monitoring hooks
 
