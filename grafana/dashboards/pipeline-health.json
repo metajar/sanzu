@@ -1035,7 +1035,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Age of the data each processor serves. Alert SanzuEnrichmentDataStale fires above 7 days. Shows no data until the enrichment processors are deployed (they export sanzu_enrich_*).",
+      "description": "Age of the data each processor serves. Alert SanzuEnrichmentDataStale fires above 35 days for geoip (missed monthly refresh) and above 90 days for the exporter, interface and prefix inventories. Shows no data until the enrichment processors are deployed (they export sanzu_enrich_*).",
       "gridPos": {
         "h": 8,
         "w": 8,
