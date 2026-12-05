@@ -1,0 +1,19 @@
+{{- $name := include "sanzu.kafkaName" . -}}
+{{- range $key := list "flowsRaw" "flowsDlq" }}
+{{- $t := index $.Values.kafka.topics $key }}
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: {{ $t.name }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "kafka") | nindent 4 }}
+    strimzi.io/cluster: {{ $name }}
+spec:
+  topicName: {{ $t.name }}
+  partitions: {{ $t.partitions }}
+  replicas: {{ $t.replicas }}
+  config:
+    retention.ms: {{ mul $t.retentionHours 3600000 | int64 }}
+    min.insync.replicas: {{ $t.minInsyncReplicas }}
+{{- end }}

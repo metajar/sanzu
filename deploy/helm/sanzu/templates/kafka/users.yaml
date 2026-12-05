@@ -1,0 +1,39 @@
+{{- $name := include "sanzu.kafkaName" . -}}
+{{- $raw := .Values.kafka.topics.flowsRaw.name -}}
+{{- $dlq := .Values.kafka.topics.flowsDlq.name -}}
+# Strimzi's User Operator writes a Secret with the same name as each KafkaUser (key "password").
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: {{ include "sanzu.kafkaUserGoflow2" . }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
+    strimzi.io/cluster: {{ $name }}
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: {{ $raw }}, patternType: literal}
+        operations: [Write, Describe]
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: {{ include "sanzu.kafkaUserConnect" . }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "connect") | nindent 4 }}
+    strimzi.io/cluster: {{ $name }}
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      - resource: {type: topic, name: {{ $raw }}, patternType: literal}
+        operations: [Read, Describe]
+      - resource: {type: group, name: {{ .Values.kafka.connectGroup }}, patternType: literal}
+        operations: [Read]
+      - resource: {type: topic, name: {{ $dlq }}, patternType: literal}
+        operations: [Write, Describe]

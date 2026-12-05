@@ -51,9 +51,17 @@ kafka:
       replicas: 3
       retentionHours: 168
       minInsyncReplicas: 2
+  # Consumer group Connect uses (fixed by connect/pipeline.yaml); granted Read in the Connect KafkaUser ACL.
+  connectGroup: sanzu-connect
+  # Pod spread across nodes for the node pool (soft: ScheduleAnyway).
+  topologySpread:
+    topologyKey: kubernetes.io/hostname
+    maxSkew: 1
   # Consumer lag metrics (M2) via Strimzi's Kafka Exporter.
   kafkaExporter:
     enabled: true
+    groupRegex: "sanzu-connect"
+    topicRegex: "flows-.*"
   # JMX Prometheus exporter on brokers.
   metrics:
     enabled: true
