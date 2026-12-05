@@ -42,8 +42,13 @@ ch = t.one(docs, "PodMonitor", "sanzu-clickhouse")
 t.eq(dig(ch, "spec", "selector", "matchLabels"), {"clickhouse.altinity.com/chi": "sanzu"}, "[ha] ClickHouse PodMonitor selector")
 ep = dig(ch, "spec", "podMetricsEndpoints", 0, default={})
 t.eq(ep.get("path"), "/metrics", "[ha] ClickHouse metrics path")
-t.ok(any(r.get("targetLabel") == "__address__" and r.get("replacement", "").endswith(":9363")
-         for r in ep.get("relabelings", [])), "[ha] ClickHouse scraped on 9363")
+t.eq(ep.get("port"), "metrics", "[ha] ClickHouse scraped on the declared metrics port")
+chi = t.one(docs, "ClickHouseInstallation", "sanzu")
+cports = {p["name"]: p["containerPort"] for p in dig(chi, "spec", "templates", "podTemplates", 0, "spec", "containers", 0, "ports", default=[])}
+t.eq(cports.get("metrics"), 9363, "[ha] CHI declares metrics port 9363")
+kp = t.one(docs, "PodMonitor", "sanzu-keeper")
+t.eq(dig(kp, "spec", "selector", "matchLabels"), {"clickhouse-keeper.altinity.com/chk": "sanzu-keeper"}, "[ha] Keeper PodMonitor selector")
+t.eq(dig(kp, "spec", "podMetricsEndpoints", 0, "port"), "metrics", "[ha] Keeper metrics port")
 
 kb = t.one(docs, "PodMonitor", "sanzu-kafka")
 t.eq(dig(kb, "spec", "selector", "matchLabels"),
@@ -64,7 +69,7 @@ t.eq(dig(t.one(docs, "PrometheusRule", "sanzu-extra"), "spec", "groups", 0, "rul
 # monitoring-kafka-off: Kafka JMX metrics + exporter off -> no Kafka PodMonitors; rules off
 mk = t.load("monitoring-kafka-off")
 got = sorted((d["kind"], d["metadata"]["name"]) for d in mk if d.get("apiVersion") == GROUP)
-t.eq(got, [("PodMonitor", "sanzu-clickhouse"), ("ServiceMonitor", "sanzu-connect"), ("ServiceMonitor", "sanzu-goflow2")],
+t.eq(got, [("PodMonitor", "sanzu-clickhouse"), ("PodMonitor", "sanzu-keeper"), ("ServiceMonitor", "sanzu-connect"), ("ServiceMonitor", "sanzu-goflow2")],
      "[monitoring-kafka-off] monitoring objects")
 t.eq(dig(t.one(mk, "ServiceMonitor", "sanzu-goflow2"), "spec", "endpoints", 0, "interval"), "15s",
      "[monitoring-kafka-off] interval from values")
