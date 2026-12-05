@@ -19,7 +19,8 @@
 # proto/sanzu_envelope.proto), decode with `protobuf` and take `.flow`.
 #
 # Tuning (env, defaults in brackets): CONNECT_THREADS [-1 = one per CPU],
-# CONNECT_CHECKPOINT_LIMIT [20000], SANZU_PROTOBUF_OPERATOR [decode; Bento: to_json].
+# CONNECT_CHECKPOINT_LIMIT [20000], CONNECT_INPUT_BATCH_COUNT [1000],
+# CONNECT_INPUT_BATCH_PERIOD [50ms], SANZU_PROTOBUF_OPERATOR [decode; Bento: to_json].
 #
 # Row contract handed to the enrich_* resources (connect/processors/*.yaml):
 # a JSON object with exactly the sanzu.flows columns (docs/schema.md); IPs as
@@ -50,6 +51,12 @@ input:
     topics: [ flows-raw ]
     consumer_group: sanzu-connect
     checkpoint_limit: ${CONNECT_CHECKPOINT_LIMIT:20000}
+    # Batch per partition before processing: without it every flow is its own batch
+    # and the per-batch cost of each processor dominates (load test B: ~9k flows/s
+    # on 8 CPUs unbatched). Offsets are still committed only after the output acks.
+    batching:
+      count: ${CONNECT_INPUT_BATCH_COUNT:1000}
+      period: ${CONNECT_INPUT_BATCH_PERIOD:50ms}
 
 pipeline:
   # CONNECT_THREADS: processing threads per Connect replica (-1 = one per CPU).
