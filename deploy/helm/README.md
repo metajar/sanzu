@@ -1,0 +1,111 @@
+# Sanzu on Kubernetes (Helm)
+
+Chart: [`deploy/helm/sanzu`](sanzu). It deploys the same pipeline as the Docker stack, with high availability, TLS and authentication (PRD 7.1-7.9, milestone 5):
+
+```
+exporters --UDP--> LoadBalancer (eTP Local, ClientIP) --> goflow2 x3 --TLS+SCRAM--> Kafka (Strimzi, KRaft, 3 dual-role nodes)
+                                                                                     flows-raw 24p RF3 minISR2, flows-dlq
+Connect x3 (consumer group sanzu-connect) --TLS+SCRAM--> Kafka;  --HTTPS 8443--> ClickHouse (Altinity CHI: shards x 2 replicas)
+                                                                                     Keeper x3 (CHK)
+Grafana --native TLS 9440, read-only user--> ClickHouse          migrations: hook Job;  backups: CronJob -> S3
+```
+
+## Prerequisites
+
+- Kubernetes >= 1.32 (Strimzi 1.3.1 requirement). Tested with kind and Kubernetes 1.35 (`make helm-kind`).
+- Operators, installed once per cluster (pinned in [docs/versions.md](../../docs/versions.md)):
+  ```sh
+  helm install strimzi https://github.com/strimzi/strimzi-kafka-operator/releases/download/1.3.1/strimzi-kafka-operator-helm-3-chart-1.3.1.tgz \
+    -n strimzi --create-namespace --set watchAnyNamespace=true
+  helm install clickhouse-operator https://github.com/Altinity/clickhouse-operator/releases/download/release-0.27.4/altinity-clickhouse-operator-0.27.4.tgz \
+    -n kube-system
+  ```
+  If the Altinity operator runs in another namespace, set `clickhouse.networkPolicy.operatorNamespace`.
+- A UDP-capable LoadBalancer for the collectors: MetalLB, or Cilium in BGP mode (PRD C4).
+- Optional: prometheus-operator CRDs (for `monitoring.*`) and cert-manager (for `clickhouse.tls.certManager`).
+
+## Install
+
+```sh
+helm install sanzu deploy/helm/sanzu -n sanzu --create-namespace -f my-values.yaml --timeout 20m
+```
+
+Use `--timeout 20m` on the first install. The migrations hook Job waits until the operator has created every ClickHouse replica, and that can take several minutes. Upgrades re-run the Job, which applies only new migration files.
+
+Install from the repo checkout, or from a package made there with `helm package deploy/helm/sanzu`.
+
+## One source of truth
+
+The chart contains no copies of repo files. `deploy/helm/sanzu/files/` holds only symlinks into the repo:
+
+| Symlink | Repo dir | Becomes |
+|---|---|---|
+| `files/clickhouse` | `clickhouse/` | migrations ConfigMap (`migrations/*.sql`, `migrate.sh`) for the hook Job |
+| `files/connect` | `connect/` | Connect ConfigMap mounted at `/connect` (`pipeline.yaml`, `processors/*.yaml`, `proto/*.proto`, `data/gen/**` as binary) |
+| `files/goflow2` | `goflow2/` | `mapping.yaml` |
+| `files/grafana` | `grafana/` | provisioning tree, one ConfigMap per dashboard |
+
+Helm follows symlinks when it loads a chart, and `helm package` stores their contents, so a packaged chart is self-contained. `.helmignore` leaves out what pods don't read: tests, data sources and builders, the Docker ClickHouse config. Pods see the same paths as the Docker bind mounts. A ConfigMap key cannot contain `/`, so `a/b.yaml` is stored as key `a__b.yaml` and the volume's `items` map it back. Every pod template has a checksum of its files, so changing the pipeline, a processor or its data rolls Connect. That restart is how enrichment data refreshes (see `docs/enrichment.md`). `make test-helm` fails if `files/` contains anything other than symlinks into the repo, and checks that each mounted file is byte-identical to the repo file.
+
+What lands with no chart change: new migrations, processor files and generated data under `connect/data/gen/`, new dashboards in `grafana/dashboards/`, and alert rule files in `prometheus/rules/*.yml` (Prometheus rule-file format; each becomes a PrometheusRule when `monitoring.prometheusRules.enabled`).
+
+Large enrichment data: ConfigMaps hold at most 1 MiB. The chart refuses to render when the Connect files exceed 900 KiB. To ship real GeoIP databases, set `connect.dataVolume` (any volume source: a PVC, an image volume, ...). It is mounted at `/connect/data` in place of the ConfigMap copy. Point the processors at the files with `connect.env` (`GEOIP_COUNTRY_DB`, `GEOIP_ASN_DB`, `GEOIP_DB_EPOCH`).
+
+## Security (PRD X1)
+
+- **Kafka**: one listener, `tls` on 9093, with SCRAM-SHA-512 and `simple` authorization; there is no plaintext listener. KafkaUsers `<release>-goflow2` (Write flows-raw) and `<release>-connect` (Read flows-raw, group sanzu-connect; Write flows-dlq). Clients trust the Strimzi cluster CA.
+- **ClickHouse**: clients use HTTPS 8443 or native TLS 9440. Users are `sanzu_admin` (migrations, backups), `sanzu_ingest` (Connect: INSERT/SELECT on `sanzu.*`) and `grafana` (readonly=2, SELECT on `sanzu.*`). Their passwords are in Secret `<release>-clickhouse-users`, generated once and kept on upgrade; bring your own with `clickhouse.auth.existingSecret` (keys `admin-password`, `ingest-password`, `grafana-password`). Plaintext 8123/9000/9009 stay open only for the operator and the replicas themselves; a NetworkPolicy enforces that (`clickhouse.networkPolicy`). The certificate comes from `clickhouse.tls.existingSecret`, or a cert-manager `Certificate` (`clickhouse.tls.certManager.issuerRef`), or else a self-signed CA that Helm generates and keeps. Set `clickhouse.tls.interserver: true` to encrypt replica-to-replica traffic too.
+- **Grafana**: connects as the read-only `grafana` user over TLS. SSO goes through `grafana.env` / `grafana.envFromSecrets`, for example:
+  ```yaml
+  grafana:
+    env:
+      GF_SERVER_ROOT_URL: https://grafana.example.internal/
+      GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+      GF_AUTH_GENERIC_OAUTH_NAME: SSO
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID: sanzu-grafana
+      GF_AUTH_GENERIC_OAUTH_SCOPES: openid profile email
+      GF_AUTH_GENERIC_OAUTH_AUTH_URL: https://sso.example.internal/authorize
+      GF_AUTH_GENERIC_OAUTH_TOKEN_URL: https://sso.example.internal/token
+      GF_AUTH_GENERIC_OAUTH_API_URL: https://sso.example.internal/userinfo
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    envFromSecrets: [grafana-oauth]   # holds GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET
+  ```
+  To use an existing Grafana instead, set `grafana.enabled: false`. The dashboard ConfigMaps still render with label `grafana_dashboard: "1"` for the Grafana sidecar; provision the datasource there from `grafana/provisioning/datasources/clickhouse.yaml` with the `SANZU_CLICKHOUSE_*` variables.
+
+## High availability (milestone 5)
+
+| Tier | Replicas | Single-pod loss |
+|---|---|---|
+| goflow2 | 3, spread over nodes, PDB maxUnavailable 1 | The LB re-hashes that pod's exporters to another pod. Packets in flight and the NetFlow v9/IPFIX templates are lost until the exporter re-sends templates (keep template refresh <= 60 s, PRD C6). This is UDP, so nothing was acknowledged. |
+| Kafka | 3 dual-role KRaft nodes, RF 3, min.insync.replicas 2 | Partitions fail over. Connect's offsets live in Kafka. |
+| Connect | 3, one consumer group, PDB maxUnavailable 1 | The group rebalances and uncommitted batches are re-read. Offsets are committed only after ClickHouse acks (E4), so the worst case is duplicates. |
+| ClickHouse | shards x 2 replicas, Keeper x 3 | Inserts go to the other replica. `sanzu_ingest` uses `distributed_foreground_insert=1`, so an ack means the row is in a replicated part on a PVC. |
+
+Known limit: goflow2 v2.2.7 hard-codes its Kafka producer to acks=1, and it has no flag to change that. If a broker crashes (as opposed to a graceful restart, which moves leadership first), it can lose the last few milliseconds of records it had accepted but not yet replicated. Those records were never acknowledged downstream. UDP loss before the collector cannot be recovered either (PRD M4).
+
+## Backups (PRD S10)
+
+Off by default. `backup.enabled: true` adds a daily CronJob (`backup.schedule`) that runs
+`BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER sanzu TO S3(sanzu_backup, '<UTC timestamp>/')`.
+`sanzu_backup` is a ClickHouse named collection holding `backup.s3Endpoint` and the credentials from `backup.credentialsSecret` (keys `access-key-id`, `secret-access-key`). Without that secret, it uses environment or IAM credentials. No credential appears in a query or a log. `flows` itself is not backed up. Expire old backups with a bucket lifecycle rule.
+
+Restore (see the comment in `templates/clickhouse/backup-cronjob.yaml`):
+RESTORE_PLACEHOLDER
+
+## Monitoring hooks
+
+- `monitoring.serviceMonitors.enabled`: ServiceMonitors for goflow2 and Connect, and PodMonitors for ClickHouse (9363), Kafka brokers and the Kafka Exporter (consumer lag, M2).
+- `monitoring.prometheusRules.enabled`: one PrometheusRule per `prometheus/rules/*.yml`, plus `monitoring.prometheusRules.extraGroups`.
+- `monitoring.labels`: labels your Prometheus selects on, e.g. `release: kube-prometheus-stack`.
+
+## Tests
+
+```sh
+make test-helm   # no cluster, ~10 s: helm lint --strict, render every tests/helm/values/*.yaml case,
+                 # kubeconform -strict (k8s 1.35 + Strimzi/Altinity/prometheus-operator/cert-manager CRDs),
+                 # tests/helm/assert_*.py contract checks; part of the default suite
+make helm-kind   # slow, needs Docker: kind cluster, operators, chart, generator, single-pod kills,
+                 # acked-data and backup checks, cluster deleted afterwards; not in the default suite
+```
+
+Tools (helm, kubeconform, kubectl, kind) are pinned and downloaded with sha256 checks into `$SANZU_TOOLS_DIR` (default `~/.cache/sanzu/tools`) by `tests/helm/tools.sh`. Nothing is installed system-wide.
