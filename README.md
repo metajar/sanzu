@@ -65,6 +65,15 @@ make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live
 make test-dashboards  # make up, then tests/dashboards.py (provisioning, table rule, every panel query)
 ```
 
+## Kubernetes
+
+`deploy/helm/sanzu` deploys the same pipeline on Kubernetes (PRD D2, milestone 5). Prerequisites are the Strimzi and Altinity operators. Kafka runs with TLS + SCRAM (3 KRaft nodes, RF 3) and ClickHouse with TLS (shards x 2 replicas, Keeper x 3). goflow2 sits behind a UDP LoadBalancer, Connect runs as a Deployment, migrations run as a hook Job and backups as a CronJob. Optional ServiceMonitors/PrometheusRules are available. The chart reads `clickhouse/`, `connect/`, `goflow2/` and `grafana/` through symlinks, so it never copies them. Install, security, HA and restore: [deploy/helm/README.md](deploy/helm/README.md).
+
+```sh
+make test-helm   # chart lint + render + kubeconform with operator CRDs + contract checks (no cluster; in the suite)
+make helm-kind   # full install on a throwaway kind cluster with single-pod kills (slow; not in the suite)
+```
+
 ## Repo layout
 
 | Path | Contents |
@@ -76,6 +85,7 @@ make test-dashboards  # make up, then tests/dashboards.py (provisioning, table r
 | `goflow2/`, `generator/` | Collector mapping and notes; generator notes |
 | `grafana/` | Provisioning (datasources) and `dashboards/` |
 | `tests/` | `smoke.sh` (full stack), per-component smoke tests, `rollups.sh`, `dashboards.py`, `dashboards_static.py` |
+| `deploy/helm/` | Helm chart `sanzu` (Kubernetes) and its README |
 | `docs/` | PRD, schema, pinned versions |
 
 ## Extending
@@ -91,4 +101,4 @@ make test-dashboards  # make up, then tests/dashboards.py (provisioning, table r
 - Docker credentials are plaintext defaults, for local testing only (PRD X2): ClickHouse `default` has no password, `grafana`/`grafana` is read-only, and the Grafana login is admin/admin. Kafka and ClickHouse run without TLS.
 - Single Kafka broker and single Keeper node, with no replication of Kafka data.
 - Grafana installs the ClickHouse plugin on first start, so it needs internet access then.
-- Prometheus monitoring and Helm come in later milestones.
+- Prometheus monitoring comes in a later milestone. On Kubernetes, goflow2 v2.2.7 produces to Kafka with acks=1 (hard-coded), so a broker crash can drop a few ms of unacknowledged records (see deploy/helm/README.md).
