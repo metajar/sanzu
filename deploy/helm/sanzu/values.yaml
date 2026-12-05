@@ -211,9 +211,10 @@ grafana:
     enabled: false
     size: 1Gi
     storageClass: ""
+  # The ClickHouse plugin needs headroom on its first query (a 384Mi limit restarted it in kind).
   resources:
     requests: {cpu: 100m, memory: 256Mi}
-    limits: {memory: 512Mi}
+    limits: {memory: 1Gi}
   dashboardLabel: grafana_dashboard
   # Folder for the dashboard ConfigMaps, as an annotation the Grafana sidecar can read
   # (set its folderAnnotation to the same key). The bundled Grafana uses the provider in
