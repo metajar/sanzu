@@ -11,3 +11,5 @@ grafana:
   service:
     type: LoadBalancer
     port: 80
+connect:
+  sampleData: true

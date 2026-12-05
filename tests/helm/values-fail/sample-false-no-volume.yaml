@@ -1,0 +1,4 @@
+# An explicit sampleData: false with no dataVolume also refuses to render.
+# expect: Set connect.dataVolume
+connect:
+  sampleData: false

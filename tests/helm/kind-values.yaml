@@ -49,6 +49,8 @@ goflow2:
 
 connect:
   replicas: 2
+  # A throwaway demo cluster: the repo's sample enrichment data (synthetic GeoIP, made-up names).
+  sampleData: true
   resources:
     requests: {cpu: 250m, memory: 512Mi}
     limits: {memory: 1Gi}

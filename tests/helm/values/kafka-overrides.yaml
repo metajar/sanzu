@@ -10,3 +10,5 @@ kafka:
     enabled: false
   metrics:
     enabled: false
+connect:
+  sampleData: true

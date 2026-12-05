@@ -1,0 +1,3 @@
+# Chart defaults: no connect.dataVolume and no connect.sampleData must refuse to render.
+# expect: connect: no enrichment data
+{}
