@@ -1,0 +1,18 @@
+# Connect HTTP (/ready, /ping, /metrics). sanzu.io/metrics=true lets the ServiceMonitor select it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sanzu.fullname" . }}-connect
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "connect") | nindent 4 }}
+    sanzu.io/metrics: "true"
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "connect") | nindent 4 }}
+  ports:
+    - name: http
+      port: 4195
+      targetPort: http
+      protocol: TCP
