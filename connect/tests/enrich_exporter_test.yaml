@@ -1,6 +1,7 @@
 # Unit tests for connect/processors/exporter.yaml (enrich_exporter).
 # Full 43-column rows in, every column asserted. Data: connect/data/gen/exporters.blobl
-# built from connect/data/exporters.csv.
+# built from connect/data/exporters.csv (edge-1 / 192.168.1.1 has inventory sampling_rate
+# 1000; core-1 / 2001:db8::1 has none).
 #
 # Run (repo root, connect/ mounted at /connect):
 #   docker run --rm -v "$PWD/connect:/connect:ro" redpandadata/connect:4.121.0 \
@@ -415,6 +416,557 @@ tests:
             bytes: 1500
             packets: 3
             enrich_missing: ["exporter", "prefix"]
+
+  - name: "sampling rate 0 + inventory rate: rate applied, not flagged"
+    target_processors: './harness/exporter.yaml#/pipeline/processors'
+    input_batch:
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":0,"flow_type":"IPFIX","exporter_address":"::ffff:192.168.1.1","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":[]}'
+    output_batches:
+      - - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 1000
+            flow_type: "IPFIX"
+            exporter_address: "::ffff:192.168.1.1"
+            exporter_name: "edge-1"
+            exporter_site: "central"
+            exporter_role: "edge"
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: []
+
+  - name: "sampling rate 0 + inventory rate, batch of 3: every flow gets the rate"
+    target_processors: './harness/exporter.yaml#/pipeline/processors'
+    input_batch:
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":0,"flow_type":"IPFIX","exporter_address":"::ffff:192.168.1.1","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":["geoip"]}'
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":0,"flow_type":"IPFIX","exporter_address":"::ffff:192.168.1.1","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":["geoip"]}'
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":0,"flow_type":"IPFIX","exporter_address":"::ffff:192.168.1.1","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":["geoip"]}'
+    output_batches:
+      - - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 1000
+            flow_type: "IPFIX"
+            exporter_address: "::ffff:192.168.1.1"
+            exporter_name: "edge-1"
+            exporter_site: "central"
+            exporter_role: "edge"
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: ["geoip"]
+        - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 1000
+            flow_type: "IPFIX"
+            exporter_address: "::ffff:192.168.1.1"
+            exporter_name: "edge-1"
+            exporter_site: "central"
+            exporter_role: "edge"
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: ["geoip"]
+        - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 1000
+            flow_type: "IPFIX"
+            exporter_address: "::ffff:192.168.1.1"
+            exporter_name: "edge-1"
+            exporter_site: "central"
+            exporter_role: "edge"
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: ["geoip"]
+
+  - name: "sampling rate 0 + 16-byte mapped address + inventory rate: rate applied"
+    target_processors: './harness/exporter.yaml#/pipeline/processors'
+    input_batch:
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":0,"flow_type":"IPFIX","exporter_address":"0000:0000:0000:0000:0000:ffff:c0a8:0101","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":[]}'
+    output_batches:
+      - - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 1000
+            flow_type: "IPFIX"
+            exporter_address: "0000:0000:0000:0000:0000:ffff:c0a8:0101"
+            exporter_name: "edge-1"
+            exporter_site: "central"
+            exporter_role: "edge"
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: []
+
+  - name: "sampling rate 0 + no inventory rate: flagged sampling after existing entries"
+    target_processors: './harness/exporter.yaml#/pipeline/processors'
+    input_batch:
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":0,"flow_type":"IPFIX","exporter_address":"2001:0db8:0000:0000:0000:0000:0000:0001","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":["interface"]}'
+    output_batches:
+      - - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 0
+            flow_type: "IPFIX"
+            exporter_address: "2001:0db8:0000:0000:0000:0000:0000:0001"
+            exporter_name: "core-1"
+            exporter_site: "central"
+            exporter_role: "core"
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: ["interface", "sampling"]
+
+  - name: "sampling rate 0 + no inventory rate: sampling appended at most once"
+    target_processors: './harness/exporter.yaml#/pipeline/processors'
+    input_batch:
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":0,"flow_type":"IPFIX","exporter_address":"2001:0db8:0000:0000:0000:0000:0000:0001","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":["sampling"]}'
+    output_batches:
+      - - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 0
+            flow_type: "IPFIX"
+            exporter_address: "2001:0db8:0000:0000:0000:0000:0000:0001"
+            exporter_name: "core-1"
+            exporter_site: "central"
+            exporter_role: "core"
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: ["sampling"]
+
+  - name: "sampling rate 0 + unknown exporter: flagged exporter and sampling"
+    target_processors: './harness/exporter.yaml#/pipeline/processors'
+    input_batch:
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":0,"flow_type":"IPFIX","exporter_address":"::ffff:198.51.100.1","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":["geoip"]}'
+    output_batches:
+      - - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 0
+            flow_type: "IPFIX"
+            exporter_address: "::ffff:198.51.100.1"
+            exporter_name: ""
+            exporter_site: ""
+            exporter_role: ""
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: ["geoip", "exporter", "sampling"]
+
+  - name: "sampling rate 0 + no exporter address (::): flagged exporter and sampling, once each"
+    target_processors: './harness/exporter.yaml#/pipeline/processors'
+    input_batch:
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":0,"flow_type":"IPFIX","exporter_address":"::","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":["sampling","exporter"]}'
+    output_batches:
+      - - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 0
+            flow_type: "IPFIX"
+            exporter_address: "::"
+            exporter_name: ""
+            exporter_site: ""
+            exporter_role: ""
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: ["sampling", "exporter"]
+
+  - name: "non-zero sampling rate is never changed, even when the inventory has a rate"
+    target_processors: './harness/exporter.yaml#/pipeline/processors'
+    input_batch:
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":1,"flow_type":"IPFIX","exporter_address":"::ffff:192.168.1.1","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":[]}'
+    output_batches:
+      - - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 1
+            flow_type: "IPFIX"
+            exporter_address: "::ffff:192.168.1.1"
+            exporter_name: "edge-1"
+            exporter_site: "central"
+            exporter_role: "edge"
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: []
+
+  - name: "non-zero sampling rate + no inventory rate: not flagged"
+    target_processors: './harness/exporter.yaml#/pipeline/processors'
+    input_batch:
+      - content: '{"time_received":1733312000,"time_flow_start":1733311990,"time_flow_end":1733311999,"sampling_rate":512,"flow_type":"IPFIX","exporter_address":"2001:0db8:0000:0000:0000:0000:0000:0001","exporter_name":"","exporter_site":"","exporter_role":"","in_if_index":3,"out_if_index":7,"in_if_name":"","in_if_description":"","in_if_boundary":"","out_if_name":"","out_if_description":"","out_if_boundary":"","in_if_speed":0,"out_if_speed":0,"src_addr":"::ffff:10.0.0.1","dst_addr":"::ffff:203.0.113.9","src_port":443,"dst_port":51234,"src_as":64500,"dst_as":0,"src_country":"","dst_country":"","src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"","dst_net_name":"","dst_net_site":"","dst_net_role":"","dst_net_tenant":"","ip_version":4,"proto":6,"tcp_flags":27,"ip_tos":16,"forwarding_status":64,"bytes":1500,"packets":3,"enrich_missing":[]}'
+    output_batches:
+      - - bloblang: '!errored() && this.keys().length() == 43 && metadata().keys().filter(k -> k.has_prefix("sanzu_enrich")).length() == 0'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 512
+            flow_type: "IPFIX"
+            exporter_address: "2001:0db8:0000:0000:0000:0000:0000:0001"
+            exporter_name: "core-1"
+            exporter_site: "central"
+            exporter_role: "core"
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: ""
+            in_if_description: ""
+            in_if_boundary: ""
+            out_if_name: ""
+            out_if_description: ""
+            out_if_boundary: ""
+            in_if_speed: 0
+            out_if_speed: 0
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 0
+            src_country: ""
+            dst_country: ""
+            src_net_name: ""
+            src_net_site: ""
+            src_net_role: ""
+            src_net_tenant: ""
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: []
 
   - name: "input that is not a JSON object passes through unchanged and is not errored"
     target_processors: './harness/exporter.yaml#/pipeline/processors'

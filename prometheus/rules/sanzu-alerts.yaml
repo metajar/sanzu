@@ -65,12 +65,46 @@ groups:
           summary: "Connect output {{ $labels.label }} is failing ({{ printf \"%.2f\" $value }} errors/s)"
           description: "Connect output {{ $labels.label }} has reported errors for 5 minutes. Writes are retried, so lag grows until the output recovers."
 
-      # N4, PRD risk 3: an enrichment processor serves old data.
+      # N4, PRD risk 3: an enrichment processor serves old data. Per-processor
+      # thresholds: DB-IP/GeoLite publish monthly, so geoip gets 35 days (a
+      # missed monthly refresh); the hand-edited inventories (exporter,
+      # interface, prefix) are often stable for months, so 90 days.
       - alert: SanzuEnrichmentDataStale
-        expr: max by (processor) (sanzu_enrich_data_age_seconds) > 7 * 86400
+        expr: |
+          max by (processor) (sanzu_enrich_data_age_seconds{processor="geoip"}) > 35 * 86400
+          or
+          max by (processor) (sanzu_enrich_data_age_seconds{processor!="geoip"}) > 90 * 86400
         for: 15m
         labels:
           severity: warning
         annotations:
           summary: "Enrichment data of processor {{ $labels.processor }} is {{ $value | humanizeDuration }} old"
-          description: "sanzu_enrich_data_age_seconds{processor=\"{{ $labels.processor }}\"} is above 7 days. Refresh the processor's data source and restart Connect."
+          description: "{{ if eq $labels.processor \"geoip\" }}The GeoIP database is more than 35 days old: a monthly refresh was missed. Fetch the current release (connect/data/geoip/fetch-dbip.sh), set GEOIP_DB_EPOCH and restart Connect.{{ else }}The {{ $labels.processor }} inventory has not been rebuilt in 90 days. Check it is current (new routers, interfaces, prefixes), then run make enrich-data, commit connect/data/gen and restart Connect; rebuilding an unchanged inventory also clears this.{{ end }}"
+
+  # Per-exporter health from ClickHouse (scrape job clickhouse-exporters in
+  # prometheus/prometheus.yaml). Every replica target runs the same query on the
+  # Distributed table, so aggregate across instances.
+  - name: sanzu-exporters
+    rules:
+      # A router that stops exporting otherwise just looks like a traffic drop.
+      # The metric covers exporters seen in the last 7 days; one silent for
+      # longer drops out and the alert resolves.
+      - alert: SanzuExporterSilent
+        expr: min by (exporter, exporter_name) (sanzu_exporter_last_flow_age_seconds) > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Exporter {{ $labels.exporter }} ({{ $labels.exporter_name }}) has sent no flows for {{ $value | humanizeDuration }}"
+          description: "No flows from {{ $labels.exporter }} ({{ $labels.exporter_name }}) have reached sanzu.flows_1m for more than 10 minutes, although it exported in the last 7 days. Check the router (flow export config, export source address, ACLs/route to the collector VIP), then goflow2 (decode errors, SanzuCollector* alerts) and the pipeline (Kafka lag, Connect errors). If the router was decommissioned on purpose, the alert clears 7 days after its last flow."
+
+      # Flows with sampling_rate 0 after enrichment: neither the flow nor the
+      # exporter inventory knew the rate, so dashboards count them 1:1.
+      - alert: SanzuExporterUnknownSamplingRate
+        expr: max by (exporter, exporter_name) (sanzu_exporter_unknown_sampling_ratio) > 0.01
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of bytes from exporter {{ $labels.exporter }} ({{ $labels.exporter_name }}) have no sampling rate"
+          description: "Over the last 15 minutes more than 1% of the bytes from {{ $labels.exporter }} ({{ $labels.exporter_name }}) arrived with sampling_rate 0 and the exporter inventory has no rate for it, so dashboards under-count that traffic by the real sampling rate. Check that the router sends its sampler option table (Cisco: option sampler-table; refresh <= 60 s), or set its sampling_rate in connect/data/exporters.csv, run make enrich-data and restart Connect. Stored rows are not rescaled."

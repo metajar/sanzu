@@ -170,13 +170,21 @@ tests:
               summary: "Connect output clickhouse is failing (0.10 errors/s)"
               description: "Connect output clickhouse has reported errors for 5 minutes. Writes are retried, so lag grows until the output recovers."
 
-  # SanzuEnrichmentDataStale: per processor, older than 7 days for 15 minutes.
+  # SanzuEnrichmentDataStale: geoip older than 35 days, the inventories (exporter,
+  # interface, prefix) older than 90 days, for 15 minutes. A weekly-stable
+  # inventory (8 days) and a monthly GeoIP DB (30 days) stay silent.
   - interval: 1m
     input_series:
       - series: 'sanzu_enrich_data_age_seconds{job="connect", instance="connect:4195", processor="geoip"}'
-        values: '604500+60x30'
+        values: '3023700+60x30'
+      - series: 'sanzu_enrich_data_age_seconds{job="connect", instance="connect:4195", processor="interface"}'
+        values: '7775700+60x30'
+      # 8 days: the old 7-day rule fired here every week
       - series: 'sanzu_enrich_data_age_seconds{job="connect", instance="connect:4195", processor="exporter"}'
-        values: '3600+60x30'
+        values: '691200+60x30'
+      # 60 days: old for GeoIP, fine for an inventory
+      - series: 'sanzu_enrich_data_age_seconds{job="connect", instance="connect:4195", processor="prefix"}'
+        values: '5184000+60x30'
     alert_rule_test:
       - eval_time: 10m
         alertname: SanzuEnrichmentDataStale
@@ -188,5 +196,87 @@ tests:
               severity: warning
               processor: geoip
             exp_annotations:
-              summary: "Enrichment data of processor geoip is 7d 0h 20m 0s old"
-              description: "sanzu_enrich_data_age_seconds{processor=\"geoip\"} is above 7 days. Refresh the processor's data source and restart Connect."
+              summary: "Enrichment data of processor geoip is 35d 0h 20m 0s old"
+              description: "The GeoIP database is more than 35 days old: a monthly refresh was missed. Fetch the current release (connect/data/geoip/fetch-dbip.sh), set GEOIP_DB_EPOCH and restart Connect."
+          - exp_labels:
+              severity: warning
+              processor: interface
+            exp_annotations:
+              summary: "Enrichment data of processor interface is 90d 0h 20m 0s old"
+              description: "The interface inventory has not been rebuilt in 90 days. Check it is current (new routers, interfaces, prefixes), then run make enrich-data, commit connect/data/gen and restart Connect; rebuilding an unchanged inventory also clears this."
+
+  # SanzuEnrichmentDataStale: geoip at 30 days and every inventory at 8 and 89 days stay silent.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_data_age_seconds{job="connect", instance="connect:4195", processor="geoip"}'
+        values: '2592000+60x60'
+      - series: 'sanzu_enrich_data_age_seconds{job="connect", instance="connect:4195", processor="exporter"}'
+        values: '691200+60x60'
+      - series: 'sanzu_enrich_data_age_seconds{job="connect", instance="connect:4195", processor="interface"}'
+        values: '7689600+60x60'
+      - series: 'sanzu_enrich_data_age_seconds{job="connect", instance="connect:4195", processor="prefix"}'
+        values: '691200+60x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: SanzuEnrichmentDataStale
+        exp_alerts: []
+
+  # SanzuExporterSilent: min over the replica targets > 600 s for 5 minutes, per exporter.
+  - interval: 1m
+    input_series:
+      # silent exporter: both replicas agree, age grows from 9 minutes
+      - series: 'sanzu_exporter_last_flow_age_seconds{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="192.0.2.1", exporter_name="edge-2"}'
+        values: '540+60x20'
+      - series: 'sanzu_exporter_last_flow_age_seconds{job="clickhouse-exporters", instance="clickhouse-02:8123", exporter="192.0.2.1", exporter_name="edge-2"}'
+        values: '540+60x20'
+      # one replica answers with a stale view: the min (other replica) is fresh, so silent
+      - series: 'sanzu_exporter_last_flow_age_seconds{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="192.0.2.2", exporter_name="edge-3"}'
+        values: '5000x20'
+      - series: 'sanzu_exporter_last_flow_age_seconds{job="clickhouse-exporters", instance="clickhouse-02:8123", exporter="192.0.2.2", exporter_name="edge-3"}'
+        values: '60x20'
+      # healthy exporter with the usual minute-boundary jitter
+      - series: 'sanzu_exporter_last_flow_age_seconds{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="2001:db8::1", exporter_name="core-1"}'
+        values: '60 120 90 60 120 90 60 120 90 60 120 90 60 120 90 60 120 90 60 120 90'
+    alert_rule_test:
+      # above 600 s from minute 2, so pending until minute 7
+      - eval_time: 6m
+        alertname: SanzuExporterSilent
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: SanzuExporterSilent
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exporter: 192.0.2.1
+              exporter_name: edge-2
+            exp_annotations:
+              summary: "Exporter 192.0.2.1 (edge-2) has sent no flows for 17m 0s"
+              description: "No flows from 192.0.2.1 (edge-2) have reached sanzu.flows_1m for more than 10 minutes, although it exported in the last 7 days. Check the router (flow export config, export source address, ACLs/route to the collector VIP), then goflow2 (decode errors, SanzuCollector* alerts) and the pipeline (Kafka lag, Connect errors). If the router was decommissioned on purpose, the alert clears 7 days after its last flow."
+
+  # SanzuExporterUnknownSamplingRate: share > 1% for 15 minutes, per exporter.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_exporter_unknown_sampling_ratio{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="192.0.2.1", exporter_name="edge-2"}'
+        values: '0.25x30'
+      - series: 'sanzu_exporter_unknown_sampling_ratio{job="clickhouse-exporters", instance="clickhouse-02:8123", exporter="192.0.2.1", exporter_name="edge-2"}'
+        values: '0.25x30'
+      # exactly 1% is not above the threshold
+      - series: 'sanzu_exporter_unknown_sampling_ratio{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="192.0.2.2", exporter_name="edge-3"}'
+        values: '0.01x30'
+      # a short burst (10 minutes) does not fire
+      - series: 'sanzu_exporter_unknown_sampling_ratio{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="2001:db8::1", exporter_name="core-1"}'
+        values: '0x5 0.5x10 0x15'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuExporterUnknownSamplingRate
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SanzuExporterUnknownSamplingRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exporter: 192.0.2.1
+              exporter_name: edge-2
+            exp_annotations:
+              summary: "25% of bytes from exporter 192.0.2.1 (edge-2) have no sampling rate"
+              description: "Over the last 15 minutes more than 1% of the bytes from 192.0.2.1 (edge-2) arrived with sampling_rate 0 and the exporter inventory has no rate for it, so dashboards under-count that traffic by the real sampling rate. Check that the router sends its sampler option table (Cisco: option sampler-table; refresh <= 60 s), or set its sampling_rate in connect/data/exporters.csv, run make enrich-data and restart Connect. Stored rows are not rescaled."
