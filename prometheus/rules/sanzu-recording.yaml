@@ -26,11 +26,12 @@ groups:
       # archived batches, not flows, so this reads the batch processor's input.
       # The path follows the output layout in connect/pipeline.yaml.
       - record: sanzu:connect_out_flows:rate1m
-        expr: sum(rate(processor_received{job="connect", path="root.output.switch.cases.1.output.batching.processors.0"}[1m]))
+        expr: sum(rate(processor_received{job="connect", path="root.output.switch.cases.1.output.retry.output.fallback.0.batching.processors.0"}[1m]))
 
-      # Flows Connect sent to the flows-dlq topic (the DLQ output is not batched).
+      # Flows Connect sent to the flows-dlq topic: decode failures (dlq) and rows ClickHouse
+      # rejected (insert_dlq). Neither DLQ output is batched.
       - record: sanzu:dlq_flows:rate1m
-        expr: sum(rate(output_sent{job="connect", label="dlq"}[1m])) or vector(0)
+        expr: sum(rate(output_sent{job="connect", label=~"dlq|insert_dlq"}[1m])) or vector(0)
 
       # Rows added to sanzu.flows_local, from the replica that grew most.
       # The table only grows between TTL drops, so a negative slope is clamped to 0.

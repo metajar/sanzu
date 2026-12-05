@@ -32,7 +32,7 @@ tests:
       # Connect: in 12/s, to ClickHouse 11/s, to DLQ 1/s; output_sent{clickhouse} counts batches.
       - series: 'input_received{job="connect", label="flows_raw", path="root.input"}'
         values: '0+180x10'
-      - series: 'processor_received{job="connect", label="", path="root.output.switch.cases.1.output.batching.processors.0"}'
+      - series: 'processor_received{job="connect", label="", path="root.output.switch.cases.1.output.retry.output.fallback.0.batching.processors.0"}'
         values: '0+165x10'
       - series: 'processor_received{job="connect", label="", path="root.pipeline.processors.0"}'
         values: '0+999x10'

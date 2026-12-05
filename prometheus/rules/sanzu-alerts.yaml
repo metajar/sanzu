@@ -48,13 +48,13 @@ groups:
           description: "goflow2_flow_decoder_error_total has been rising for 10 minutes ({{ printf \"%.2f\" $value }}/s). Check goflow2_flow_process_nf_errors_total for the cause (e.g. template_not_found)."
 
       - alert: SanzuDLQRateNonZero
-        expr: sum by (instance) (rate(output_sent{job="connect", label="dlq"}[5m])) > 0
+        expr: sum by (instance) (rate(output_sent{job="connect", label=~"dlq|insert_dlq"}[5m])) > 0
         for: 1m
         labels:
           severity: warning
         annotations:
           summary: "Connect sends {{ printf \"%.2f\" $value }} flows/s to flows-dlq"
-          description: "Records that failed decode or normalize are going to Kafka flows-dlq; the error is in header sanzu_error."
+          description: "Records that failed decode or normalize, or rows ClickHouse rejected as bad data, are going to Kafka flows-dlq; the error is in header sanzu_error."
 
       - alert: SanzuConnectOutputErrors
         expr: sum by (instance, label) (rate(output_error{job="connect"}[5m])) > 0

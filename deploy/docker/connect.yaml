@@ -20,8 +20,13 @@ services:
     environment:
       KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
       CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse-01:8123}
-      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-default}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-sanzu_ingest}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+      # ClickHouse output tuning (connect/pipeline.yaml; same defaults as the Helm chart).
+      CONNECT_BATCH_COUNT: ${CONNECT_BATCH_COUNT:-10000}
+      CONNECT_MAX_IN_FLIGHT: ${CONNECT_MAX_IN_FLIGHT:-4}
+      CONNECT_INSERT_RETRIES: ${CONNECT_INSERT_RETRIES:-3}
+      CONNECT_ROW_RETRIES: ${CONNECT_ROW_RETRIES:-1}
       GEOIP_DB: ${GEOIP_DB:-}
       GEOIP_DB_EPOCH: ${GEOIP_DB_EPOCH:-}
     volumes:

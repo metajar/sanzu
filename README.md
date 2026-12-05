@@ -66,6 +66,7 @@ Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top ta
 ```sh
 make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live rows)
 make test-dashboards  # make up, then tests/dashboards.py (provisioning, table rule, every panel query)
+make test-insert-dlq  # make up, then tests/insert_dlq.sh (rows ClickHouse rejects -> flows-dlq, rest stored)
 ```
 
 ## Monitoring
@@ -90,7 +91,7 @@ Alerts (`prometheus/rules/sanzu-alerts.yaml`; thresholds are starting points):
 | `SanzuKafkaConsumerLagHigh` | group `sanzu-connect` lags > 100000 records on `flows-raw` for 10 m |
 | `SanzuCollectorReceiveDrops` | goflow2 dropped any received packet in the last 5 m |
 | `SanzuCollectorDecodeErrors` | goflow2 decode errors keep rising for 10 m |
-| `SanzuDLQRateNonZero` | Connect writes to `flows-dlq` |
+| `SanzuDLQRateNonZero` | Connect writes to `flows-dlq` (decode failures, or rows ClickHouse rejected as bad data) |
 | `SanzuConnectOutputErrors` | a Connect output reports errors for 5 m |
 | `SanzuEnrichmentDataStale` | a processor's `sanzu_enrich_data_age_seconds` > 7 days for 15 m |
 
