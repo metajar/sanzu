@@ -12,8 +12,12 @@ What limits it is CPU, not a Connect ceiling: Connect costs about **300-330 us o
 end to end (Kafka consume, decode, normalize, four enrichment processors, JSON rows, HTTP insert),
 i.e. about 3,000-3,500 flows/s per core, and throughput per Connect core stayed in that range
 with 1, 2 and 3 replicas in one consumer group (runs 4, 5, gate: 3.3k, 3.5k, 3.0k flows/s per core
-used), so it scales with replicas (E7) as long as there are cores to give them. At 50k flows/s that is about 15-17 Connect cores, plus about 5
-cores for ClickHouse and 1 for Kafka: more than this 16-vCPU host has. During the gate run the host
+used), so it scales with replicas (E7) as long as there are cores to give them. That per-flow cost
+is about twice the stack-free micro-benchmark (`make bench-enrichment`, ~160 us/flow on 4 fixture
+records with the output dropped): the difference is Kafka consumption, JSON serialisation of the
+43-column rows, the HTTP insert, GC with many in-flight rows, and a more varied mix.
+At 50k flows/s that is about 15-17 Connect cores, plus about 5-6 cores for ClickHouse (mostly the
+three rollup materialized views and their merges) and 1 for Kafka: more than this 16-vCPU host has. During the gate run the host
 was saturated (Connect 10.6 + ClickHouse 3.5 + loader 0.6 + Kafka 0.4 + others = ~15.5 of 16 vCPUs),
 which is why a third replica (run "gate") gave no more than two (run 5).
 
