@@ -9,7 +9,8 @@ x-clickhouse-server: &clickhouse-server
     clickhouse-keeper:
       condition: service_healthy
   environment:
-    # Our users.d file defines `default` (no password, any network) and `grafana`.
+    # Our users.d file defines `default` (no password, any network), `sanzu_ingest` (Connect)
+    # and `grafana`.
     CLICKHOUSE_SKIP_USER_SETUP: "1"
   ulimits:
     nofile:

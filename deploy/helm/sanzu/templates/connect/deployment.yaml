@@ -71,6 +71,14 @@ spec:
                   key: ingest-password
             - name: SSL_CERT_DIR
               value: /etc/sanzu/ca
+            - name: CONNECT_BATCH_COUNT
+              value: {{ $v.output.batchCount | quote }}
+            - name: CONNECT_MAX_IN_FLIGHT
+              value: {{ $v.output.maxInFlight | quote }}
+            - name: CONNECT_INSERT_RETRIES
+              value: {{ $v.output.insertRetries | quote }}
+            - name: CONNECT_ROW_RETRIES
+              value: {{ $v.output.rowRetries | quote }}
             {{- with $v.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

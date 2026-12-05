@@ -1,4 +1,4 @@
-# Ingest options: Cilium/MetalLB LB settings, extra goflow2 flags, Connect extra env,
+# Ingest options: Cilium/MetalLB LB settings, extra goflow2 flags, Connect extra env and batch size,
 # and a dataVolume replacing /connect/data (data/** then stays out of the ConfigMap).
 goflow2:
   extraArgs: ["-loglevel=debug"]
@@ -6,6 +6,8 @@ goflow2:
     loadBalancerIP: 192.0.2.20
     loadBalancerClass: io.cilium/bgp-control-plane
 connect:
+  output:
+    batchCount: 5000
   env:
     - name: GEOIP_DB
       value: /connect/data/geoip/geoip.mmdb

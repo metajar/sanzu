@@ -172,6 +172,14 @@ connect:
   resources:
     requests: {cpu: "1", memory: 512Mi}
     limits: {memory: 1Gi}
+  # ClickHouse output (connect/pipeline.yaml): rows per INSERT, parallel INSERTs, retries of a
+  # batch INSERT before it is split into rows, retries of one row after a data error (a row
+  # that still fails goes to flows-dlq; transient failures are retried without limit).
+  output:
+    batchCount: 10000
+    maxInFlight: 4
+    insertRetries: 3
+    rowRetries: 1
   # Extra env, e.g. GEOIP_DB (a combined DB from connect/data/tools/geoip_compile.py) and
   # GEOIP_DB_EPOCH for a real GeoIP DB; see docs/enrichment.md.
   env: []

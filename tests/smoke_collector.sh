@@ -18,7 +18,7 @@ cd "$ROOT"
 PROJECT=${COMPOSE_PROJECT_NAME:?COMPOSE_PROJECT_NAME not set (run setup-worktree)}
 NET="${PROJECT}_default"
 KCAT_IMAGE=edenhill/kcat:1.7.1
-PY_IMAGE=python:3.13-alpine
+PY_IMAGE=python:3.13.18-alpine3.24
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 

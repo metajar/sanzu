@@ -49,6 +49,6 @@ Downloaded on demand, sha256-checked, into `$SANZU_TOOLS_DIR` (default `~/.cache
 |---|---|---|---|
 | Bento | `ghcr.io/warpstreamlabs/bento:1.23.0` | `tests/smoke_connect.sh` | Proves the Connect config also lints and passes its unit tests under the MIT-licensed Bento fork (fallback runtime). |
 | kcat | `edenhill/kcat:1.7.1` | `tests/smoke_collector.sh` | Reads `flows-raw` with keys to check the collector's output. |
-| Python | `python:3.13-alpine` | `tests/smoke_collector.sh` | Decodes FlowMessage records with the stdlib. **Not exact:** this tag floats across 3.13.x patch releases; pin a patch tag or digest if that matters. |
+| Python | `python:3.13.18-alpine3.24` | `tests/smoke_collector.sh` | Decodes FlowMessage records with the stdlib. Exact patch tag (image built 2026-11-05, index digest `sha256:9ef1a599f863…`). |
 | busybox | `busybox` (not pulled) | `tests/smoke_connect.sh` | Stand-in service in a `docker compose config` check only; never pulled or run. |
 | SeaweedFS | `chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9` | `tests/helm/kind/s3.yaml` | In-cluster S3 for the backup check in `make helm-kind`. MinIO's images are no longer published on Docker Hub or quay.io. |
