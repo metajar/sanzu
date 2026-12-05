@@ -180,12 +180,26 @@ goflow2:
 connect:
   replicas: 3
   resources:
-    # Load test B (docs/benchmarks/load-test-b.md): ~300-330 us CPU per flow, i.e. ~3,000-3,500
-    # flows/s per core; size replicas x CPU for the peak rate. Measured with input batching on
-    # (pipeline.inputBatchCount 2000); the shipped default (1 = off) was not measured. In-flight flows are held as
-    # structured rows, so 1Gi made Go's GC thrash at high rates: 3Gi per replica was used there.
+    # Sizing (docs/benchmarks/load-test-b.md#sizing, deploy/helm/README.md#sizing-and-scaling):
+    # the shipped pipeline (inputBatchCount 1 = off) does ~2,450 flows/s per Connect core
+    # (~410 us CPU/flow, all four processors); with input batching on ~3,000-3,500. Plan Connect at
+    # 70 % CPU at peak: cores = peak flows/s / 1,700, e.g. 10k -> 3 x 2 CPU, 30k -> 5 x 4,
+    # 50k -> 8 x 4. ~4 cores per replica measured; keep >= 3 replicas. These defaults (3 x 1 CPU)
+    # suit ~5,000 flows/s. Scale with `replicas` or `autoscaling` below; more than 24 replicas need
+    # more flows-raw partitions (kafka.topics.flowsRaw.partitions). In-flight flows are held as
+    # structured rows, so 1Gi made Go's GC thrash at high rates: keep the 3Gi limit.
     requests: {cpu: "1", memory: 1Gi}
     limits: {memory: 3Gi}
+  # CPU-based HorizontalPodAutoscaler (templates/connect/hpa.yaml). When enabled it owns the
+  # replica count (connect.replicas is then ignored). Utilisation is measured against
+  # resources.requests.cpu, so set requests to the cores one replica should use at the target.
+  # maxReplicas may not exceed kafka.topics.flowsRaw.partitions (24): extra replicas get no partition.
+  autoscaling:
+    enabled: false
+    minReplicas: 3
+    maxReplicas: 12
+    targetCPUUtilizationPercentage: 70
+    scaleDownStabilizationSeconds: 600
   # ClickHouse output (connect/pipeline.yaml): rows per INSERT, parallel INSERTs, retries of a
   # batch INSERT before it is split into rows, retries of one row after a data error (a row
   # that still fails goes to flows-dlq; transient failures are retried without limit).

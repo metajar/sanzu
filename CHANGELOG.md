@@ -1,0 +1,82 @@
+# Changelog
+
+All notable changes to Sanzu. The version in [`VERSION`](VERSION) is the single source of
+truth; the Helm chart's `version` and `appVersion` equal it (`make test-release` checks).
+Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
+[Semantic Versioning](https://semver.org/). How to cut a release: [docs/release-checklist.md](docs/release-checklist.md).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-05
+
+First release, for an internal **pilot** below the measured capacity (see "Sizing" below).
+Requirements: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). Pinned versions:
+[docs/versions.md](docs/versions.md).
+
+### Added
+
+- **Docker stack** (PRD milestone 1, `deploy/docker/`, `make up` / `make smoke`): goflow2 v2.2.7
+  (NetFlow v5/v9, IPFIX, sFlow) -> Kafka `flows-raw` (24 partitions) -> Redpanda Connect 4.121.0 ->
+  replicated ClickHouse 26.8 LTS (2 replicas + Keeper, distributed tables) -> Grafana 13.3, with
+  demo flow sources (NetFlow v5 generator, sFlow demo agents).
+- **Schema, rollups and dashboards** (milestone 2): `sanzu.flows` (43 columns, `docs/schema.md`),
+  `flows_1m` / `flows_5m` / `flows_1h` rollups via materialized views (`docs/rollups.md`), idempotent
+  migrations, dashboards Traffic overview, Top talkers, Exporters and interfaces, Raw flow search,
+  with a per-range table choice and a "Count" filter for boundary counting (no double counting of
+  a flow seen at several exporters).
+- **Enrichment** (milestone 3, `docs/enrichment.md`): exporter, interface, own-prefix and GeoIP/ASN
+  processors from CSV and MMDB sources compiled into `connect/data/gen/`; misses are stored and
+  flagged in `enrich_missing`, never dropped; a missing or corrupt data file degrades only its
+  processor. Sampling rate from inventory, export-interval resolution, exporter onboarding guide
+  (`docs/onboarding-exporter.md`).
+- **Error handling**: undecodable records and rows ClickHouse rejects go to Kafka `flows-dlq` with
+  the error in header `sanzu_error`; transient ClickHouse errors are retried without limit; offsets
+  are committed only after ClickHouse acknowledges (at-least-once).
+- **Monitoring** (PRD 7.7): Prometheus with goflow2, Kafka (kafka-exporter), Connect and ClickHouse
+  scrapes, recording and alert rules with promtool unit tests (lag, drops, DLQ, unknown exporters
+  and sampling rates), pipeline health dashboard.
+- **Helm chart** `deploy/helm/sanzu` (milestone 5): Strimzi Kafka (KRaft, TLS + SCRAM, ACLs),
+  Altinity ClickHouse + Keeper (TLS, per-purpose users, NetworkPolicy, query-log TTL), goflow2
+  behind a UDP LoadBalancer, Connect replicas in one consumer group, migrations hook Job, S3 backups,
+  restricted pod security; no sample enrichment data unless `connect.sampleData=true`. Tested with
+  lint/kubeconform (`make test-helm`) and a kind install with one pod killed per tier
+  (`make helm-kind`).
+- **Connect autoscaling** (Helm, `connect.autoscaling`): optional HorizontalPodAutoscaler on CPU,
+  `maxReplicas` capped at the `flows-raw` partition count.
+- **Load test B** (milestone 4, `make bench-loadtest`, `docs/benchmarks/load-test-b.md`) and the
+  enrichment micro-benchmark (`make bench-enrichment`).
+- **Release record**: this changelog, `VERSION`, `make test-release`, `make check` (every
+  stack-free check), Woodpecker CI (`.woodpecker.yaml`, `ci/run.sh`): stack-free checks on every
+  push, full suite on `main`, cron and manual runs.
+
+### Decided
+
+- **E8 benchmark gate: not met on the 16-vCPU test host; Connect is kept** (owner decision
+  2026-12-05). Connect sustained about 32k flows/s on 16 vCPUs with input batching on; the Go
+  consumer will not be built. Throughput scales with Connect replicas (up to the 24 partitions of
+  `flows-raw`); size by the table in `docs/benchmarks/load-test-b.md#sizing`.
+
+### Sizing
+
+Measured on the shipped configuration (input batching off): ~2,450 flows/s per Connect core
+with all four enrichment processors, ClickHouse ~0.11 cores per 1,000 flows/s. The chart defaults
+(3 Connect replicas x 1 CPU request) suit ~5,000 flows/s; a pilot up to ~30,000 flows/s needs about
+5 Connect replicas x 4 CPU and 2 ClickHouse replicas x 3 CPU. Table and scaling guide:
+[docs/benchmarks/load-test-b.md](docs/benchmarks/load-test-b.md#sizing) and
+[deploy/helm/README.md](deploy/helm/README.md#sizing-and-scaling).
+
+### Known limitations
+
+- No LICENSE file (owner decision pending); internal use only.
+- The 50,000 flows/s gate (PRD E8/T6) was not met on one 16-vCPU host; it needs more Connect cores
+  (see Sizing).
+- Input batching ships off, so a rejected row sends only itself to `flows-dlq`; turning it on is
+  faster but a rejected row then sends its whole input batch, and a DLQ replay would duplicate the
+  batch's good rows. There is no DLQ replay tool yet.
+- Migrations run as a `post-install,post-upgrade` hook: a release that adds a column can route rows
+  to `flows-dlq` until the hook finishes.
+- `kafka.topics.*.name` and `clickhouse.cluster` values are not wired through everywhere; keep the
+  defaults.
+- The Bento exit path (PRD E2) is checked by lint and unit tests only.
+- CI (`.woodpecker.yaml`) has not yet run on the Woodpecker agent; the repo must be enabled and
+  trusted there first.

@@ -106,6 +106,51 @@ Today every Grafana user reads flows as the one ClickHouse user `grafana`, so `s
 
 Decision for the owner (with legal/DPO, PRD X3): is "who searched for which IP" required for the pilot, and if so is option 1 enough or is option 2's proxy worth building?
 
+## Sizing and scaling
+
+Connect is the tier that needs cores; it is CPU-bound and scales with replicas in one consumer group
+(owner decision 2026-12-05: keep Connect, scale horizontally; full numbers and method in
+[docs/benchmarks/load-test-b.md](../../docs/benchmarks/load-test-b.md#sizing)). The shipped pipeline
+(input batching off) measured **~2,450 flows/s per Connect core** with all four enrichment processors
+on, and ClickHouse **~0.11 cores per 1,000 flows/s** per 2-replica shard. Planning Connect at 70 % CPU
+at the peak rate:
+
+| Peak flows/s | `connect.replicas` x `resources.requests.cpu` | ClickHouse cores per replica (2 replicas) | `kafka.topics.flowsRaw.partitions` |
+|---|---|---|---|
+| 5,000 | 3 x 1 (defaults) | 1 | 24 |
+| 10,000 | 3 x 2 | 1 | 24 |
+| 20,000 | 3 x 4 | 2 | 24 |
+| 30,000 | 5 x 4 | 3 | 24 |
+| 50,000 | 8 x 4 | 4 | 24 |
+| 100,000 | 15 x 4 | 4, with 2 shards | 24 |
+| 200,000 | 24 x 5 | 8, with 2 shards | 48 (24 is the cap) |
+| 500,000 | 74 x 4 | 8, with ~5 shards | >= 96 |
+
+Rows above ~33k flows/s are extrapolated from one 16-vCPU host, not measured; check them with
+`make bench-loadtest` (or real traffic) before relying on them. Keep the Connect memory limit at 3Gi.
+Turning on input batching (`connect.pipeline.inputBatchCount: 2000`, `inputBatchPeriod: 200ms`)
+cuts Connect cores by about a quarter (3,260 instead of 2,440 flows/s per core) but sends a rejected row's whole input batch to `flows-dlq`.
+
+How to scale:
+
+- **Fixed**: set `connect.replicas` and `connect.resources.requests.cpu` from the table; `helm upgrade`.
+  Adding or removing a replica rebalances the consumer group: partitions pause for a few seconds and
+  uncommitted batches are re-read (duplicates, never loss).
+- **Autoscaling on CPU**: `connect.autoscaling.enabled: true` renders a HorizontalPodAutoscaler
+  (`autoscaling/v2`, needs metrics-server) on CPU utilisation of the requests, with `minReplicas`,
+  `maxReplicas` and `targetCPUUtilizationPercentage` (default 70), and a slow scale-down (one pod per
+  2 minutes after a 10-minute window) to avoid rebalance storms. `connect.replicas` is then ignored.
+  The chart refuses a `maxReplicas` above the `flows-raw` partition count, because extra consumers get
+  no partition.
+- **Autoscaling on consumer lag** needs an external-metrics adapter (KEDA's Kafka scaler or
+  prometheus-adapter on `kafka_consumergroup_lag`); the chart does not ship one.
+- **Partitions cap parallelism**: one partition is consumed by one replica, so 24 partitions mean at most
+  24 busy replicas. Raise `kafka.topics.flowsRaw.partitions` before going past that (Kafka cannot
+  reduce partitions; adding them remaps exporters to partitions once, which the pipeline tolerates).
+  Flows are keyed by exporter, so the busiest exporter must fit one replica (~9,800 flows/s at 4 cores).
+- **Signals**: lag that grows (`SanzuKafkaConsumerLagHigh`) while Connect runs at its CPU request means
+  add replicas; lag that grows while Connect is idle points at ClickHouse or one hot partition.
+
 ## High availability (milestone 5)
 
 | Tier | Replicas | Single-pod loss |
@@ -166,7 +211,7 @@ Still to check on a real multi-node cluster:
 - the UDP LoadBalancer path: MetalLB or Cilium BGP, `externalTrafficPolicy: Local`, source IP preserved as `sampler_address`, one exporter sticking to one pod;
 - pod spreading over nodes, and PDBs during node drains;
 - durability on real storage classes, including a whole-node loss (kind only kills pods);
-- throughput and sizing (milestone 4 / 7);
+- throughput and sizing on Kubernetes (milestone 4 / 7; Docker numbers in [Sizing and scaling](#sizing-and-scaling));
 - cert-manager issuance (only rendered and schema-checked here), and SSO against the real IdP.
 - `connect.dataVolume` (a volume mounted at `/connect/data` inside the read-only `/connect` ConfigMap mount). It is rendered and asserted, but the kind run uses the sample data (`connect.sampleData: true`).
 

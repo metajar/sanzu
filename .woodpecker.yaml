@@ -1,0 +1,72 @@
+# Woodpecker CI (v3, docker backend) for Sanzu. Nothing here is registered or triggered
+# remotely by this file: an admin must enable the repo on the Woodpecker server.
+#
+#   every push / PR:   check  = ci/run.sh check  (Connect + Bento lint and unit tests, Compose
+#                               fragment check, enrichment checks, dashboards static check,
+#                               helm lint/template/kubeconform, promtool rules, release record)
+#   push to main,      suite  = ci/run.sh suite  (the full suite: stack up, smoke, every `test*`
+#   cron, manual:               make target, stack down; ~6 min, needs ~8 GB RAM and 4+ cores)
+#
+# What it needs from the agent (be honest: these are host privileges):
+#   - Docker on the agent host, reached through /var/run/docker.sock. Every test runs the
+#     pinned images (Connect, Bento, ClickHouse, promtool, ...) with `docker run`/`compose`.
+#   - The repo marked TRUSTED in Woodpecker (volumes + network): the steps mount the Docker
+#     socket and a host directory, and the suite step uses the host network.
+#   - Host directory /srv/sanzu-ci, writable by root (created by the step), mounted at the
+#     SAME path. Docker resolves bind-mount paths on the host, not in the step container, so
+#     the checkout and TMPDIR are copied there; the Woodpecker workspace volume would not work.
+#   - Host networking for the suite: the tests reach the stack on 127.0.0.1:<port> (ci/env
+#     ports, project `sanzu-ci`, chosen not to collide with developer stacks).
+#     `woodpecker-cli lint` (v3.20.1) warns "Additional property network_mode is not allowed"
+#     (its JSON schema); whether the v3 docker backend still honours it is unverified: this
+#     pipeline has not run on the agent yet. If it does not, run the suite step on the host.
+#     Both steps' commands were run on 2026-12-05 with plain `docker run` in this image, as
+#     root, with these mounts (suite with --network host): check OK in 71 s, suite 14/14 in 345 s.
+#   - Outbound network: Docker Hub and ghcr.io (images), get.helm.sh and github.com
+#     (helm/kubeconform, sha256-checked by tests/helm/tools.sh), Alpine package mirrors,
+#     grafana.com (ClickHouse datasource plugin at Grafana start).
+#   - One workflow at a time on the agent (WOODPECKER_MAX_WORKFLOWS=1): the steps share
+#     the fixed work directory and the fixed project name.
+# Not covered: `make helm-kind` (kind cluster, slow) and `make bench-loadtest` (needs a quiet
+# 16-vCPU host); run those by hand before a release (docs/release-checklist.md).
+
+when:
+  - event: [push, pull_request, manual, cron]
+
+variables:
+  - &ci_image python:3.13.18-alpine3.24
+  - &ci_setup >-
+      apk add --no-cache make curl coreutils docker-cli docker-cli-compose >/dev/null &&
+      mkdir -p /srv/sanzu-ci/cache/tools &&
+      rm -rf /srv/sanzu-ci/work && mkdir -p /srv/sanzu-ci/work/tmp &&
+      cp -a . /srv/sanzu-ci/work/src &&
+      cd /srv/sanzu-ci/work/src
+  - &ci_volumes
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /srv/sanzu-ci:/srv/sanzu-ci
+
+steps:
+  - name: check
+    image: *ci_image
+    volumes: *ci_volumes
+    environment:
+      TMPDIR: /srv/sanzu-ci/work/tmp
+      SANZU_TOOLS_DIR: /srv/sanzu-ci/cache/tools
+    commands:
+      - *ci_setup
+      - ci/run.sh check
+
+  - name: suite
+    image: *ci_image
+    volumes: *ci_volumes
+    network_mode: host
+    environment:
+      TMPDIR: /srv/sanzu-ci/work/tmp
+      SANZU_TOOLS_DIR: /srv/sanzu-ci/cache/tools
+    commands:
+      - *ci_setup
+      - ci/run.sh suite
+    when:
+      - event: push
+        branch: main
+      - event: [cron, manual]
