@@ -14,6 +14,8 @@ Every image and plugin the repo uses, pinned exactly. Update a version here and 
 | Flow generator | `networkstatic/nflow-generator@sha256:e8a187f9f68abc8bf45b26d2091a9dc3baa63feea5048d8608e1f42c2f6146fd` | `collector.yaml` (`generator`) | NetFlow v5, Apache-2.0. The only published tag is `latest` (2024-05-07), so it is pinned by digest. The IPFIX generator was dropped (see `generator/README.md`). |
 | Redpanda Connect | `redpandadata/connect:4.121.0` | `connect.yaml` (`connect`), `tests/smoke_connect.sh`, `connect/tests/fixtures/gen.sh` | ETL runtime. Only Apache-2.0 components are used. |
 | Grafana | `grafana/grafana:13.3.2` | `grafana.yaml` (`grafana`) | Current Grafana release. |
+| Prometheus | `prom/prometheus:v3.16.0` | `monitoring.yaml` (`prometheus`), `tests/monitoring_rules.sh` (`promtool`) | Latest stable release on 2026-12-05 (v3.17.0 was still a release candidate). Picked in the monitoring task. |
+| Kafka exporter | `danielqsj/kafka-exporter:v1.11.0` | `monitoring.yaml` (`kafka-exporter`) | Kafka brokers expose only JMX; this gives broker, offset and consumer-group lag metrics. v1.12.0 was one week old on 2026-12-05, so the previous release is pinned. Runs with `--kafka.version=3.9.0` against Kafka 4.4 (checked live). Picked in the monitoring task. |
 | ClickHouse datasource plugin | `grafana-clickhouse-datasource@4.25.0` | `grafana.yaml` (`GF_PLUGINS_PREINSTALL_SYNC`) | Official ClickHouse plugin, installed when Grafana starts (needs network access on first start). |
 
 ## Kubernetes (`deploy/helm/`)

@@ -5,7 +5,7 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-helm helm-kind ps logs
+.PHONY: help up down smoke test test-rollups test-dashboards test-monitoring test-monitoring-rules test-helm helm-kind ps logs
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-16s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -28,6 +28,13 @@ test-rollups: up ## Start the stack, then check the rollup tables (leaves it run
 
 test-dashboards: up ## Start the stack, wait for rollup rows, then check the dashboards live
 	python3 tests/dashboards.py
+
+test-monitoring: ## Check Prometheus targets, tier series and dashboard panels (needs a running stack; does not start it)
+	python3 tests/monitoring.py
+	python3 tests/monitoring_dashboard.py --live
+
+test-monitoring-rules: ## promtool config check + rule unit tests, dashboard static check (no stack needed)
+	tests/monitoring_rules.sh
 
 test-helm: ## Helm chart checks, no cluster: lint, render, kubeconform (+ operator CRDs), assertions
 	tests/helm/run.sh

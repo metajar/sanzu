@@ -44,6 +44,7 @@ The chart contains no copies of repo files. `deploy/helm/sanzu/files/` holds onl
 | `files/connect` | `connect/` | Connect ConfigMap mounted at `/connect` (`pipeline.yaml`, `processors/*.yaml`, `proto/*.proto`, `data/gen/**` as binary) |
 | `files/goflow2` | `goflow2/` | `mapping.yaml` |
 | `files/grafana` | `grafana/` | provisioning tree, one ConfigMap per dashboard |
+| `files/prometheus` | `prometheus/` | one PrometheusRule per `rules/*.yaml`; the `clickhouse-tables` scrape query from `prometheus.yaml` |
 
 Helm follows symlinks when it loads a chart, and `helm package` stores their contents, so a packaged chart is self-contained. `.helmignore` leaves out what pods don't read: tests, data sources and builders, the Docker ClickHouse config. Pods see the same paths as the Docker bind mounts. A ConfigMap key cannot contain `/`, so `a/b.yaml` is stored as key `a__b.yaml` and the volume's `items` map it back. Every pod template has a checksum of its files, so changing the pipeline, a processor or its data rolls Connect. That restart is how enrichment data refreshes (see `docs/enrichment.md`). `make test-helm` fails if `files/` contains anything other than symlinks into the repo, and checks that each mounted file is byte-identical to the repo file.
 
@@ -111,6 +112,8 @@ Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
 - `monitoring.serviceMonitors.enabled`: ServiceMonitors for goflow2 and Connect, and PodMonitors for ClickHouse (9363), Kafka brokers and the Kafka Exporter (consumer lag, M2).
 - `monitoring.prometheusRules.enabled`: one PrometheusRule per `prometheus/rules/*.yml`, plus `monitoring.prometheusRules.extraGroups`.
 - `monitoring.labels`: labels your Prometheus selects on, e.g. `release: kube-prometheus-stack`.
+
+The rules in `prometheus/rules/*.yaml` are shared with Docker and work unchanged. Every monitor sets the Prometheus `job` label to the Docker job name from `prometheus/prometheus.yaml`: `goflow2`, `connect`, `kafka` (Kafka Exporter: `kafka_consumergroup_lag`, `kafka_topic_partition_current_offset`), `clickhouse`, `keeper`, `kafka-broker`. The `clickhouse-tables` job (`sanzu_clickhouse_table_rows`) is a second endpoint on the ClickHouse PodMonitor. It sends the same SQL, read from `prometheus/prometheus.yaml`, over HTTPS 8443 as the read-only `grafana` user. Grafana's Prometheus datasource (uid `prometheus`, for the Pipeline health dashboard) points at `grafana.prometheusUrl`.
 
 ## Tests
 

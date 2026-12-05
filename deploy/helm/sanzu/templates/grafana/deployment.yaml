@@ -14,7 +14,8 @@
   "SANZU_CLICKHOUSE_HOST" (include "sanzu.clickhouseHost" .)
   "SANZU_CLICKHOUSE_PORT" "9440"
   "SANZU_CLICKHOUSE_SECURE" "true"
-  "SANZU_CLICKHOUSE_USER" "grafana" }}
+  "SANZU_CLICKHOUSE_USER" "grafana"
+  "SANZU_PROMETHEUS_URL" $g.prometheusUrl }}
 {{- $env := merge (deepCopy ($g.env | default dict)) $defaults }}
 apiVersion: apps/v1
 kind: Deployment

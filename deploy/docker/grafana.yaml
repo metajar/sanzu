@@ -24,6 +24,8 @@ services:
       SANZU_CLICKHOUSE_USER: grafana
       SANZU_CLICKHOUSE_PASSWORD: grafana
       SANZU_CLICKHOUSE_CA_CERT: ""
+      # Expanded by grafana/provisioning/datasources/prometheus.yaml.
+      SANZU_PROMETHEUS_URL: http://prometheus:9090
     ports:
       - "${GRAFANA_PORT:-3000}:3000"
     volumes:

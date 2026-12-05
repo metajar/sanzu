@@ -182,6 +182,8 @@ grafana:
   # Bundled Grafana. Dashboard ConfigMaps (label grafana_dashboard: "1") render either way.
   enabled: true
   plugins: grafana-clickhouse-datasource@4.25.0
+  # Prometheus for the Pipeline health dashboard (datasource uid prometheus), e.g. kube-prometheus-stack's.
+  prometheusUrl: http://prometheus-operated.monitoring.svc:9090
   service:
     type: ClusterIP
     port: 3000

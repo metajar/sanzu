@@ -8,3 +8,4 @@ include:
   - collector.yaml
   - connect.yaml
   - grafana.yaml
+  - monitoring.yaml

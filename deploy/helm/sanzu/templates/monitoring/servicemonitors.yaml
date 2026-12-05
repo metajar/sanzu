@@ -21,5 +21,6 @@ spec:
     - port: {{ $c.port }}
       path: /metrics
       interval: {{ $.Values.monitoring.serviceMonitors.interval }}
+      {{- include "sanzu.monitoring.jobRelabel" $c.component | nindent 6 }}
 {{- end }}
 {{- end }}

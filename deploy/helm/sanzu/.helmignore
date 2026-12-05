@@ -17,3 +17,4 @@ files/clickhouse/config/
 files/grafana/dashboards/README.md
 files/goflow2/README.md
 __pycache__/
+files/prometheus/tests/

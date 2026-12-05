@@ -61,8 +61,46 @@ t.eq(dig(ke, "spec", "selector", "matchLabels"),
      "[ha] Kafka Exporter PodMonitor selector")
 t.eq(dig(ke, "spec", "podMetricsEndpoints", 0, "port"), "tcp-prometheus", "[ha] Kafka Exporter port")
 
+# The repo's rule files (prometheus/rules/*.yaml, via the files/prometheus symlink): one
+# PrometheusRule each, groups identical to the file (parsed with the pinned helm, no PyYAML).
+def yaml_file(path):
+    out = os.path.join(tempfile.mkdtemp(prefix="sanzu-y2j-"), "o.json")
+    subprocess.run([os.path.join(lib.ROOT, "tests/helm/yaml2json.sh"), path, out], check=True)
+    with open(out) as f:
+        d = json.load(f)["docs"]
+    shutil.rmtree(os.path.dirname(out), ignore_errors=True)
+    return d[0] if d else {}
+
+rules_src = os.path.join(lib.ROOT, "prometheus/rules")
+repo_rules = sorted(f for f in os.listdir(rules_src) if f.endswith((".yml", ".yaml"))) if os.path.isdir(rules_src) else []
+t.ok(repo_rules, "[ha] repo has prometheus/rules/*.yaml")
+want_names = sorted(["sanzu-extra"] + ["sanzu-" + f.rsplit(".", 1)[0].lower() for f in repo_rules])
 rules = t.all(docs, "PrometheusRule")
-t.eq([r["metadata"]["name"] for r in rules], ["sanzu-extra"], "[ha] only the extra PrometheusRule (no rule files yet)")
+t.eq(sorted(r["metadata"]["name"] for r in rules), want_names, "[ha] one PrometheusRule per repo rule file + extra")
+for f in repo_rules:
+    pr = t.one(docs, "PrometheusRule", "sanzu-" + f.rsplit(".", 1)[0].lower())
+    t.eq(dig(pr, "spec", "groups"), yaml_file(os.path.join(rules_src, f)).get("groups"),
+         f"[ha] PrometheusRule from {f} has the file's groups")
+
+# Job labels follow the Docker scrape config, so rule selectors like job="connect" match.
+prom = yaml_file(os.path.join(lib.ROOT, "prometheus/prometheus.yaml"))
+docker_jobs = {j["job_name"]: j for j in prom.get("scrape_configs", [])}
+def jobs_of(obj, key):
+    return [dig(ep, "relabelings", 0, "replacement") for ep in dig(obj, "spec", key, default=[])]
+for kind, name, key, want in (("ServiceMonitor", "sanzu-goflow2", "endpoints", ["goflow2"]),
+                              ("ServiceMonitor", "sanzu-connect", "endpoints", ["connect"]),
+                              ("PodMonitor", "sanzu-clickhouse", "podMetricsEndpoints", ["clickhouse", "clickhouse-tables"]),
+                              ("PodMonitor", "sanzu-kafka-exporter", "podMetricsEndpoints", ["kafka"])):
+    t.eq(jobs_of(t.one(docs, kind, name), key), want, f"[ha] {name} job labels")
+    for j in want:
+        t.ok(j in docker_jobs, f"[ha] job {j} exists in prometheus/prometheus.yaml")
+tables = dig(t.one(docs, "PodMonitor", "sanzu-clickhouse"), "spec", "podMetricsEndpoints", 1, default={})
+t.eq(tables.get("params"), dig(docker_jobs, "clickhouse-tables", "params"), "[ha] clickhouse-tables query = Docker's")
+t.eq((tables.get("port"), tables.get("scheme")), ("https", "https"), "[ha] clickhouse-tables over HTTPS")
+t.eq(dig(tables, "basicAuth", "password", "key"), "grafana-password", "[ha] clickhouse-tables as read-only grafana")
+t.one(docs, "Secret", "sanzu-clickhouse-metrics-user")
+genv = {e["name"]: e.get("value") for e in dig(t.one(docs, "Deployment", "sanzu-grafana"), "spec", "template", "spec", "containers", 0, "env", default=[])}
+t.ok(genv.get("SANZU_PROMETHEUS_URL", "").startswith("http"), "[ha] Grafana SANZU_PROMETHEUS_URL set")
 t.eq(dig(t.one(docs, "PrometheusRule", "sanzu-extra"), "spec", "groups", 0, "rules", 0, "alert"),
      "SanzuTestAlert", "[ha] extraGroups rendered")
 
@@ -92,7 +130,7 @@ try:
     chart = os.path.join(tmp, "sanzu")
     shutil.copytree(os.path.join(lib.ROOT, "deploy/helm/sanzu"), chart, symlinks=False)  # = cp -rL
     rules_dir = os.path.join(chart, "files/prometheus/rules")
-    os.makedirs(rules_dir)
+    os.makedirs(rules_dir, exist_ok=True)
     with open(os.path.join(rules_dir, "test.yml"), "w") as f:
         f.write(FIXTURE)
     with open(os.path.join(rules_dir, "notes.txt"), "w") as f:
@@ -116,7 +154,7 @@ try:
             with open(out + ".json") as f:
                 rdocs = json.load(f)["docs"]
             names = sorted(d["metadata"]["name"] for d in rdocs if d.get("kind") == "PrometheusRule")
-            t.eq(names, ["sanzu-extra", "sanzu-test"], "[rule-file] PrometheusRules")
+            t.ok("sanzu-test" in names, "[rule-file] fixture PrometheusRule rendered")
             pr = t.one(rdocs, "PrometheusRule", "sanzu-test")
             t.ok(RELEASE.items() <= dig(pr, "metadata", "labels", default={}).items(), "[rule-file] labels")
             rule = dig(pr, "spec", "groups", 0, "rules", 0, default={})
