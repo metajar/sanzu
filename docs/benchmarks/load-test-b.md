@@ -116,8 +116,14 @@ Changes kept in the repo (Bento-compatible, offsets still committed only after C
    (`make bench-enrichment`, fixtures): ~19.4k -> ~24.7k flows/s. Bento has no `decode` operator, so
    Bento runs with `SANZU_PROTOBUF_OPERATOR=to_json`; normalize accepts both forms and
    `tests/smoke_connect.sh` lints and unit-tests Bento that way, and Connect both ways.
-2. **Input batching** (`kafka_franz` `batching`, per partition): without it every flow is its own
-   batch and each processor's per-batch overhead dominates.
+2. **Input batching** (`kafka_franz` `batching`, per partition, `CONNECT_INPUT_BATCH_COUNT` /
+   `_PERIOD`): without it every flow is its own batch and each processor's per-batch overhead is paid
+   per flow. The gate ran with 2000 / 200 ms. It ships **off** (count 1): with it on, a row
+   ClickHouse rejects sends its whole input batch to `flows-dlq` (`make test-insert-dlq` saw 5 DLQ
+   records for 2 bad rows); the good rows are also stored, so nothing is lost, but replaying the DLQ
+   would duplicate them. Its throughput share was not isolated (run 2 changed it alone while memory
+   was the limit). Turn it on for throughput once that DLQ behaviour is acceptable or the
+   per-row path is made exact.
 3. **Bigger ClickHouse batches** are a knob (`CONNECT_BATCH_COUNT`, default still 10,000; the gate
    used 50,000): fewer parts, fewer merges.
 4. **`distributed_foreground_insert=1`** in Docker (follow-up 3, user `sanzu_ingest`, same as Helm):

@@ -189,7 +189,7 @@ connect:
   pipeline:
     threads: -1
     checkpointLimit: 20000
-    inputBatchCount: 1000
+    inputBatchCount: 1  # 1 = off; >1 trades insert-DLQ precision for throughput (pipeline.yaml)
     inputBatchPeriod: 50ms
   # Extra env, e.g. GEOIP_DB (a combined DB from connect/data/tools/geoip_compile.py) and
   # GEOIP_DB_EPOCH for a real GeoIP DB; see docs/enrichment.md.
