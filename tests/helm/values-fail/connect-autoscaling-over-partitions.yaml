@@ -1,0 +1,7 @@
+# More Connect replicas than flows-raw partitions would sit idle in the consumer group.
+# expect: exceeds kafka.topics.flowsRaw.partitions
+connect:
+  sampleData: true
+  autoscaling:
+    enabled: true
+    maxReplicas: 25

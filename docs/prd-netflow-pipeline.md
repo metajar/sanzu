@@ -114,6 +114,7 @@ The 50,000 to 500,000 flows/s range is the agreed working target. It is expected
 - E6. A flow that a processor cannot enrich (unknown exporter, unknown interface, lookup failure) is stored and flagged, never dropped.
 - E7. Scale by adding replicas in one consumer group.
 - E8. Benchmark gate: if Connect cannot sustain 50,000 flows/s into ClickHouse (section 10), replace it with a small custom Go consumer. This is the one planned exception to "no custom services".
+  - Note (2026-12-05): load test B did not meet the gate on one 16-vCPU host (about 32,000 flows/s, CPU-bound). The owner decided to keep Redpanda Connect and scale it horizontally with replicas; the Go consumer will not be built. Sizing from the shipped configuration: [docs/benchmarks/load-test-b.md](benchmarks/load-test-b.md#sizing).
 
 ### 7.4 Storage (ClickHouse)
 

@@ -2,28 +2,78 @@
 
 Date: 2026-12-05. Harness: `make bench-loadtest` ([loadtest/README.md](../../loadtest/README.md)).
 
-## Verdict
+## Verdict and decision
 
-**NO-GO on this machine.** After tuning, Connect sustained **32,000-33,000 flows/s** into ClickHouse
-with all four enrichment processors on (gate run: 32,018 rows/s over the steady window of a 10-minute
-run at 50,000 flows/s offered). The 50,000 flows/s gate (E8, T6) was not met.
+**Measured: NO-GO on this machine.** After tuning, Connect sustained **32,000-33,000 flows/s** into
+ClickHouse on one 16-vCPU host with all four enrichment processors on (gate run: 32,018 rows/s over
+the steady window of a 10-minute run at 50,000 flows/s offered, input batching on). The 50,000
+flows/s gate (E8, T6) was not met. The limit is CPU, not a Connect ceiling: throughput per Connect
+core stayed flat with 1, 2 and 3 replicas in one consumer group (E7), and the host was saturated.
 
-What limits it is CPU, not a Connect ceiling: Connect costs about **300-330 us of CPU per flow**
-end to end (Kafka consume, decode, normalize, four enrichment processors, JSON rows, HTTP insert),
-i.e. about 3,000-3,500 flows/s per core, and throughput per Connect core stayed in that range
-with 1, 2 and 3 replicas in one consumer group (runs 4, 5, gate: 3.3k, 3.5k, 3.0k flows/s per core
-used), so it scales with replicas (E7) as long as there are cores to give them. That per-flow cost
-is about twice the stack-free micro-benchmark (`make bench-enrichment`, ~160 us/flow on 4 fixture
-records with the output dropped): the difference is Kafka consumption, JSON serialisation of the
-43-column rows, the HTTP insert, GC with many in-flight rows, and a more varied mix.
-At 50k flows/s that is about 15-17 Connect cores, plus about 5-6 cores for ClickHouse (mostly the
-three rollup materialized views and their merges) and 1 for Kafka: more than this 16-vCPU host has. During the gate run the host
-was saturated (Connect 10.6 + ClickHouse 3.5 + loader 0.6 + Kafka 0.4 + others = ~15.5 of 16 vCPUs),
-which is why a third replica (run "gate") gave no more than two (run 5).
+**Decision (owner, 2026-12-05): keep Connect, scale by replicas.** The Go consumer (E8 fallback)
+will not be built. Capacity comes from more Connect replicas and cores, sized from the shipped
+configuration's measured per-core rate ([Sizing](#sizing)); `flows-raw`'s 24 partitions cap
+consumer parallelism at 24 replicas.
 
-Per the task rule, the Go consumer was **not** built. Whether to buy Connect cores (about 16 at 50k
-flows/s, so about 160 at the 500k flows/s rollout target) or write the Go consumer is the owner's
-decision; the numbers it needs are below.
+**The shipped configuration (input batching off) costs about 33 % more CPU per flow** than with
+input batching on: **~2,450 flows/s per Connect core (~410 us/flow)** against ~3,000-3,500
+(300-330 us/flow). Measured 2026-12-05 with the chart/Docker defaults ([runs A-C](#shipped-configuration-2026-12-05)):
+19,569 rows/s on 2 replicas using 8.0 cores at 50k offered; 16,000 flows/s sustained with lag
+bounded, flows queryable within ~2 s and no loss or duplicates; input batching alone brings it back to 3,260 per core.
+Size by these numbers, not by the gate run's.
+
+The per-flow cost is about 2.5x the stack-free micro-benchmark (`make bench-enrichment`, ~160 us/flow
+on 4 fixture records with the output dropped). The [CPU profile](#cpu-profile-shipped-configuration)
+shows where it goes: the processors' Bloblang mappings (~59 % with their allocations), Go GC (~19 %),
+per-batch metrics and tracing paid per flow when batches are single flows (~11 %), and row JSON
+encoding (~5 %); Kafka consumption and the HTTP insert are only a few percent.
+ClickHouse needs about 0.11 cores per 1,000 flows/s across both replicas of a shard (mostly the
+three rollup materialized views and their merges); Kafka well under 1 core at these rates.
+
+## Sizing
+
+From the shipped configuration (input batching off, output batch 10,000, `threads: -1`; run A):
+**~2,450 flows/s per Connect core** with all four processors on, and ClickHouse **~0.11 cores per
+1,000 flows/s** for a 2-replica shard (servers + Keeper; gate run 0.11, run A 0.10, run B 0.14). The
+table plans Connect at 70 % CPU at the peak rate (headroom for backlog catch-up after an outage or a
+rebalance, and for a busier mix) and ClickHouse at 0.11 + 30 % (= run B's 0.14). The shipped
+configuration was measured on one host up to **19,569 rows/s** (run A, Connect saturated) and kept up
+at **16,000 flows/s** (runs B and B2). The per-core rate behind every row is measured; the rows above
+16,000 flows/s apply it to rates the shipped configuration never ran at, so they are marked
+**(extrapolated)**: a linear extrapolation, not a measurement.
+
+| Peak flows/s | Connect cores | Connect replicas x CPU request | ClickHouse cores (whole cluster) | `flows-raw` partitions |
+|---|---|---|---|---|
+| 5,000 | 3 | 3 x 1 (chart default) | 2 replicas x 1 | 24 |
+| 10,000 | 6 | 3 x 2 | 2 x 1 | 24 |
+| 20,000 (extrapolated) | 12 | 3 x 4 | 2 x 2 | 24 |
+| 30,000 (extrapolated) | 18 | 5 x 4 | 2 x 3 | 24 |
+| 50,000 (E8 gate; extrapolated) | 30 | 8 x 4 | 2 x 4 | 24 |
+| 100,000 (extrapolated) | 60 | 15 x 4 | 2 shards x 2 x 4 | 24 |
+| 200,000 (extrapolated) | 120 | 24 x 5 (partition cap) | 2 shards x 2 x 8, or 4 shards | 24 is the cap: go to 48 first |
+| 500,000 (rollout target; extrapolated) | 295 | 74 x 4 | ~70 (e.g. 5 shards x 2 x 8) | >= 96 |
+
+- **Connect replicas**: about 4 cores each (the measured layout: two 5-CPU replicas used 4.0 each),
+  memory request 1-2 Gi, limit 3 Gi. Keep at least 3 for HA (chart default). The chart's default
+  3 x 1 CPU request is enough for ~5,000 flows/s.
+- **Partitions cap parallelism**: one partition is read by one replica, so at most 24 replicas do
+  work with 24 partitions. Beyond ~150k flows/s raise `kafka.topics.flowsRaw.partitions` (Kafka can
+  add partitions; it remaps keys to partitions once, which the pipeline does not mind: nothing
+  depends on per-exporter ordering) and only then add replicas.
+- **One exporter fits one replica**: flows are keyed by exporter, so the busiest exporter's rate must
+  stay below one replica's capacity (~9,800 flows/s at 4 cores). The test fleet's top exporter was
+  15 % of all flows. If one exporter gets bigger, change the Kafka key (see [Partition skew](#partition-skew-k5)).
+- **Input batching on** (`connect.pipeline.inputBatchCount: 2000`, `inputBatchPeriod: 200ms`) saves
+  about a quarter of Connect cores (run C: 3,260 instead of 2,440 flows/s per core), at the cost of DLQ precision (a rejected row sends its whole input
+  batch to `flows-dlq`). Divide the Connect column by ~1.3 if you turn it on.
+- **Kafka**: under 0.5 core on the single Docker broker (RF 1) at 20-32k flows/s; with RF 3 on
+  Strimzi expect about three times the disk and network writes. Not measured on Kubernetes.
+- **How to scale**: set `connect.replicas` (and `connect.resources.requests.cpu`), or enable
+  `connect.autoscaling` (an HPA on CPU, `maxReplicas` <= the partition count). Watch
+  `kafka_consumergroup_lag` (alert `SanzuKafkaConsumerLagHigh`): lag that grows while Connect CPU is at its
+  request means add replicas; lag that grows while Connect is idle means ClickHouse or one hot
+  partition. Scaling on lag itself needs an external-metrics adapter (KEDA or prometheus-adapter);
+  the chart does not ship one.
 
 ## Method
 
@@ -60,7 +110,7 @@ replicas + Keeper, the Connect replicas, the loader, Prometheus and Grafana. Dur
 other Compose stack (other than two idle unrelated containers, `salt` and a Woodpecker CI agent, both
 ~0 % CPU) and no kind cluster ran.
 
-## Results
+## Results: gate run (input batching on)
 
 Gate run: 50,000 flows/s offered for 600 s, `loadtest/results/20261205T044216Z/` (not committed;
 `results/` is gitignored). Command:
@@ -96,6 +146,85 @@ Best result per configuration: run 5 (2 x 5 CPU Connect) 33,025 rows/s; gate (3 
 rows/s. Two replicas at 5 CPU each were already CPU-bound (9.4 of 10 cores), and the third replica
 only competed for the same saturated host.
 
+## Shipped configuration (2026-12-05)
+
+The configuration that ships in Docker and Helm: input batching off (`CONNECT_INPUT_BATCH_COUNT=1`),
+ClickHouse batch 10,000, `threads: -1`, max in flight 4, checkpoint limit 20,000. Same host, fleet and
+quiet machine as above (no other Sanzu stack; `salt` and the Woodpecker agent idle), Connect
+2 replicas x 5 CPU / 3 GB, ClickHouse 2 x 3 CPU, Kafka 2 CPU, loader 1 CPU. Commands:
+
+```sh
+# run A: capacity at 50k offered
+make bench-loadtest LOADTEST_RATE=50000 LOADTEST_DURATION=300 LOADTEST_CONNECT_REPLICAS=2 \
+  LOADTEST_CONNECT_CPUS=5 LOADTEST_CH_CPUS=3 LOADTEST_KAFKA_CPUS=2 LOADTEST_LOADER_CPUS=1 LOADTEST_DRAIN_MAX_S=60
+# run B: a rate it sustains (same, LOADTEST_RATE=16000 LOADTEST_DURATION=240 LOADTEST_DRAIN_MAX_S=300),
+#        with Connect's debug endpoints on (`run --set http.debug_endpoints=true`) for the CPU profile
+# run C: as A with only input batching on (CONNECT_INPUT_BATCH_COUNT=2000 CONNECT_INPUT_BATCH_PERIOD=200ms)
+```
+
+| Run | Offered | Sustained into ClickHouse | Connect cores (avg / max) | flows/s per Connect core | ClickHouse cores | Lag | Time to queryable p50 / p99 |
+|---|---|---|---|---|---|---|---|
+| A (shipped) | 49,269 flows/s x 300 s | **19,569 rows/s** | 8.01 / 8.50 of 10 | **2,443** | 1.99 | grew ~30k/s, 9.0 M max | 16.6 / 18.6 s (backlog) |
+| B (shipped) | 16,009 flows/s x 240 s | **15,994 rows/s** (kept up) | 6.58 / 7.68 | 2,431 | 2.21 | bounded: avg 23k, max 72k | **1.2 / 2.2 s** |
+| B2 (= B, 600 s drain) | 16,027 flows/s x 240 s | **15,875 rows/s** (kept up) | 6.57 / 7.40 | 2,416 | 2.09 | bounded: avg 11k, max 54k | 1.7 / 2.7 s |
+| C (input batching only) | 49,066 flows/s x 240 s | **29,735 rows/s** | 9.12 / 9.75 of 10 | **3,260** | 3.25 | grew ~19k/s, 4.7 M max | 10.1 / 14.1 s (backlog) |
+
+Reports (text, with the 10 s timeline) are committed in [results/](results/):
+`20261205T154627Z-A-shipped-50k.txt`, `20261205T155412Z-B-shipped-16k.txt`,
+`20261205T160529Z-C-inputbatch-50k.txt`, `20261205T162527Z-B2-shipped-16k.txt`. Runs A-B2 ran
+with the sFlow demo source on (~16 flows/s, < 0.1 % of the offered rate; see B2 below).
+
+- **Per-core rate**: A and B agree at ~2,440 flows/s per Connect core (~410 us/flow) whether Connect
+  is saturated or not, against 3,000-3,500 in the tuned gate run (input batch 2,000, output batch
+  50,000). In A each replica used ~4.0 of its 5 CPUs and did not go higher: plan ~4 cores and
+  ~9,800 flows/s per replica.
+- **Input batching is the whole gap**: turning on only input batching (run C, output batch still
+  10,000) gave 3,260 flows/s per core (~307 us/flow), the same as the tuned gate run; the bigger
+  output batch adds little. So the shipped default costs **~33 % more CPU per flow**, and turning
+  batching on saves about a quarter of the Connect cores (with the DLQ trade-off in
+  [Tuning](#tuning-what-was-tried), item 2).
+- **B kept up** at 16k flows/s on 2 replicas (82 % of A's capacity): rows/s matched the offered rate,
+  lag stayed under 72k records (a few seconds), newest flow queryable within ~2 s. DLQ 0 in both runs;
+  enrichment miss ratios as designed (exporter 10-13 %, interface 15-18 %, prefix 5 %, geoip 0 %).
+- **No loss, no duplicates (run B2)**. In B the report never saw the drain finish: after the loader
+  stopped, lag fell to a few dozen records but the stored count kept rising ~16 rows/s for the whole
+  drain window. The cause is the harness, not Connect: the sFlow demo source (`sflow-demo`, added to
+  the stack after the gate run) was not scaled to 0 by `loadtest/compose.override.yaml`, so it kept
+  sending ~16 flows/s through goflow2 into `flows-raw` and lag never reached 0. B2 repeated B with a
+  600 s drain window and then counted directly: Kafka `flows-raw` end offsets 3,854,032, ClickHouse
+  `flows_local` 3,853,920 on clickhouse-01 and 3,853,936 on clickhouse-02 a moment later (replication
+  queues empty), consumer lag 80 at that moment (counts appended to the committed B2 report),
+  i.e. stored = produced minus the 80-96 records still in flight (5-6 s of the demo trickle), and
+  stored never exceeded produced (no duplicates). B2 itself: 16,027 flows/s offered,
+  15,875 rows/s sustained, lag avg 10.6k / max 54k, time to queryable p50 1.7 s / p99 2.7 s, Connect
+  6.57 cores, ClickHouse 2.09. The overlay now scales `sflow-demo` to 0 too, and
+  `tests/loadtest_static.sh` (in `make test`) fails if any flow source other than the loader runs
+  under it.
+
+## CPU profile (shipped configuration)
+
+One 30 s pprof CPU profile of one Connect replica (`/debug/pprof/profile?seconds=30`, committed as
+[results/20261205T155412Z-B-connect-cpu.pprof](results/20261205T155412Z-B-connect-cpu.pprof); read it with
+`go tool pprof -top -cum <file>`) during run B
+(~8,000 flows/s through that replica, 3.0 cores busy). Shares of all CPU samples (cumulative,
+overlapping where noted); input for later tuning, nothing was changed:
+
+| Where | Share | Notes |
+|---|---|---|
+| Processors (decode, normalize, 4 enrichments, incl. their allocations) | 59 % | of which Bloblang mapping execution ~34 %, `switch`/`try` wrappers around it, protobuf decode 2.3 %, MaxMind lookups 4.3 % |
+| Go GC background marking | 19 % | plus ~10 % in `mallocgc` inside the rows above: many small allocations per flow |
+| Prometheus summaries (per-batch latency metrics) | ~9 % | `summary.Observe` 2 % + quantile stream flushes 7 %: with input batching off every flow is a batch, so each processor's latency summary is updated per flow |
+| Row JSON encoding + lines archive for the insert | ~5-6 % | `encodeJSON` 5.7 %, `archive` 4.9 % (overlapping) |
+| Tracing spans | ~2 % | `tracing.WithChildSpans` |
+| Kafka consume (franz-go) | ~1-2 % | |
+| HTTP insert to ClickHouse | < 0.5 % | below the profile's node cut-off |
+
+What it suggests (not tried): input batching or cheaper per-batch overhead (metrics summaries and
+tracing are paid per batch, so ~11 % per flow when batches are single flows); switching Connect's
+Prometheus timing metrics to histograms (`metrics.prometheus.use_histogram_timing`) or dropping
+per-processor latency metrics; fewer allocations in the Bloblang mappings (GC is a fifth of the
+CPU; `GOMEMLIMIT` would at least make it less eager). Kafka and HTTP are not where the time goes.
+
 ## Tuning: what was tried
 
 All runs 50,000 flows/s target unless noted, same fleet.
@@ -121,8 +250,8 @@ Changes kept in the repo (Bento-compatible, offsets still committed only after C
    per flow. The gate ran with 2000 / 200 ms. It ships **off** (count 1): with it on, a row
    ClickHouse rejects sends its whole input batch to `flows-dlq` (`make test-insert-dlq` saw 5 DLQ
    records for 2 bad rows); the good rows are also stored, so nothing is lost, but replaying the DLQ
-   would duplicate them. Its throughput share was not isolated (run 2 changed it alone while memory
-   was the limit). Turn it on for throughput once that DLQ behaviour is acceptable or the
+   would duplicate them. Its throughput share, isolated on 2026-12-05 (run C), is ~33 % more
+   flows per core. Turn it on for throughput once that DLQ behaviour is acceptable or the
    per-row path is made exact.
 3. **Bigger ClickHouse batches** are a knob (`CONNECT_BATCH_COUNT`, default still 10,000; the gate
    used 50,000): fewer parts, fewer merges.
@@ -150,33 +279,30 @@ the Zipf mix) plus a few small ones. All 24 partitions received data.
 - The hot partition did not limit this run: Connect was CPU-bound across all its partitions, and one
   replica handled the 8.5k flows/s partition alongside its others. A single partition is processed
   by one replica, so the limit to watch is one exporter's rate against one replica's capacity
-  (~3,100-3,500 flows/s per core; a replica with 4-5 cores handles ~15k flows/s).
+  (shipped configuration: ~2,450 flows/s per core, so a 4-core replica handles ~9,800 flows/s;
+  with input batching on, ~3,100-3,500 per core and ~13-15k flows/s per 4-core replica).
 - If one exporter ever exceeds what one replica can process, key by exporter + another field (or no
   key). Nothing in the pipeline needs per-exporter ordering: rows carry their own timestamps.
 - goflow2 v2.2.7 itself keys by an opaque 4-byte value derived from the sampler address, so in
   production the exporter-to-partition mapping differs from the loader's (address text), but the
   one-exporter-one-partition property and therefore the skew are the same.
 
-## What a Go consumer would need to beat
+## History: the Go consumer fallback (not built)
 
-The Go consumer (E8 fallback) would replace only Connect. ClickHouse, Kafka and the schema stay.
+PRD E8 planned a small Go consumer if Connect missed the gate. Before the owner decided, this report
+specified what it would have to beat: the same job (consume, decode, normalize, four enrichment
+processors, insert) under ~220 us CPU per flow to fit 50k flows/s on this host, with the same
+guarantees (offsets committed after the ClickHouse ack, both DLQ paths, misses flagged not dropped,
+one consumer group, the same row contract, data files and `sanzu_enrich_*` metrics). On 2026-12-05
+the owner chose to keep Connect and buy cores instead, so that spec is retired; it remains in git
+history (commit 776c94c).
 
-- **Target to beat:** Connect needs ~300-330 us CPU per flow for the full job (consume, decode,
-  normalize, exporter/interface/GeoIP/prefix enrichment, insert). On this host the Go consumer must
-  do the same job at 50,000 flows/s within the ~11 cores left after ClickHouse, Kafka and the
-  loader, i.e. **under ~220 us/flow**; to be worth the custom code it should be several times
-  cheaper (a hand-written decoder with map lookups and a native or RowBinary insert would be
-  expected to need a few tens of us per flow, but that is an estimate, not a measurement).
-- **Same guarantees:** offsets committed only after ClickHouse acknowledges (E4); undecodable
-  records and rows ClickHouse rejects go to `flows-dlq` with the error (E5, follow-up 1);
-  enrichment misses flagged in `enrich_missing`, never dropped (E6); horizontal scaling in one
-  consumer group (E7); the same `sanzu.flows` row contract and the four processors' data files
-  (`connect/data/gen`) and metrics (`sanzu_enrich_*`), or the monitoring and dashboards break.
-- **Same test:** `make bench-loadtest` measures it unchanged if it consumes `flows-raw` as group
-  `sanzu-connect`.
+## Tuning input (not done)
 
-Cheaper Connect options not tried in the time box (each could narrow the gap, none closes a 1.6x
-gap alone): replace the enrichment cores' internal `try:` with a plain processor list (the guard
-change measured ~8 % for four guards); insert with a binary format instead of JSON lines; give
-GeoIP lookups a `cached` processor keyed by address; run on a host with more or faster cores (the
-VM's vCPUs sit on a hybrid P/E-core laptop CPU).
+Cheaper Connect options not tried yet, each worth measuring with `make bench-loadtest` against the
+per-core rate above: make the per-row insert DLQ exact so input batching can ship on (~25 % of
+Connect cores, run C); `GOMEMLIMIT` at about 80 % of the memory limit (GC thrash limited run 2); replace the
+enrichment cores' internal `try:` with a plain processor list (~8 % for four guards measured in the
+micro-benchmark); insert with a binary format (`sql_insert` with the ClickHouse driver) instead of
+JSON lines; a `cached` GeoIP lookup keyed by address; faster cores (this VM's vCPUs sit on a hybrid
+P/E-core laptop CPU). See the [CPU profile](#cpu-profile-shipped-configuration) for where the time goes.
