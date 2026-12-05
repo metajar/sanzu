@@ -28,7 +28,7 @@ services:
       KAFKA_NUM_PARTITIONS: "1"
       KAFKA_HEAP_OPTS: "-Xms768m -Xmx768m"
     ports:
-      - "${KAFKA_PORT:-9092}:9094"
+      - "${BIND_ADDR:-127.0.0.1}:${KAFKA_PORT:-9092}:9094"
     volumes:
       - kafka-data:/var/lib/kafka/data
     healthcheck:

@@ -36,6 +36,29 @@
         <path>/clickhouse/task_queue/ddl</path>
     </distributed_ddl>
 
+    <!-- System logs that keep query text (IP literals from flow searches) expire with the raw
+         flows (sanzu.flows TTL 15 days, PRD X3). Same settings in the Helm chart (chi.yaml).
+         Changing an existing log table's TTL makes ClickHouse rename the old table to
+         <name>_0 at start; drop that by hand. -->
+    <query_log>
+        <database>system</database>
+        <table>query_log</table>
+        <ttl>event_date + INTERVAL 15 DAY DELETE</ttl>
+        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+    </query_log>
+    <query_thread_log>
+        <database>system</database>
+        <table>query_thread_log</table>
+        <ttl>event_date + INTERVAL 15 DAY DELETE</ttl>
+        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+    </query_thread_log>
+    <query_views_log>
+        <database>system</database>
+        <table>query_views_log</table>
+        <ttl>event_date + INTERVAL 15 DAY DELETE</ttl>
+        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+    </query_views_log>
+
     <prometheus>
         <endpoint>/metrics</endpoint>
         <port>9363</port>

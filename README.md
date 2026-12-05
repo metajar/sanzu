@@ -25,10 +25,19 @@ Host ports and the Compose project name come from `./.env` when present. In the 
 | `GOFLOW2_METRICS_PORT` | 8080 | goflow2 metrics |
 | `NETFLOW_PORT` | 2055/udp | goflow2 NetFlow v5/v9 + IPFIX |
 | `SFLOW_PORT` | 6343/udp | goflow2 sFlow |
-| `GRAFANA_PORT` | 3000 | Grafana (admin/admin) |
+| `GRAFANA_PORT` | 3000 | Grafana (admin/admin; loopback only, see below) |
 | `PROMETHEUS_PORT` | 9090 | Prometheus |
 
-To send flows from a real exporter, point it at `localhost:$NETFLOW_PORT` (UDP, NetFlow v5/v9 or IPFIX) or `localhost:$SFLOW_PORT` (sFlow).
+Every published port binds to `127.0.0.1` only: the Docker stack uses fixed demo logins (ClickHouse `default` with no password and full admin, Grafana `admin/admin`, PRD X2) and Docker-published ports bypass host firewalls (ufw, firewalld). Two variables override the bind address:
+
+| Variable | Default | Ports |
+|---|---|---|
+| `FLOW_BIND_ADDR` | 127.0.0.1 | the goflow2 UDP ingest ports only (`NETFLOW_PORT`, `SFLOW_PORT`) |
+| `BIND_ADDR` | 127.0.0.1 | every other port (ClickHouse, Grafana, Kafka, Connect, Prometheus, goflow2 metrics) |
+
+To send flows from a real exporter on this host, point it at `localhost:$NETFLOW_PORT` (UDP, NetFlow v5/v9 or IPFIX) or `localhost:$SFLOW_PORT` (sFlow). For an exporter elsewhere on the LAN, set `FLOW_BIND_ADDR` to this host's address (or `0.0.0.0`) and leave `BIND_ADDR` alone. Setting `BIND_ADDR` to a non-loopback address hands ClickHouse admin and Grafana admin to anyone who can reach this host: do it only on an isolated network.
+
+ClickHouse users in the Docker stack (`clickhouse/config/server/users.d/sanzu-users.xml`): `default` (admin, no password: migrations), `sanzu_ingest` (Connect), `grafana`/`grafana` (read-only, `SELECT` on `sanzu`, per-query time and memory caps that cannot be raised), `sanzu_metrics`/`sanzu_metrics` (Prometheus' table-row scrape: `system.parts` only, cannot read flows). The query-text logs (`system.query_log`, `query_thread_log`, `query_views_log`) keep 15 days, like raw flows. `make test-security` checks all of this on a running stack.
 
 ## Docker stack
 
