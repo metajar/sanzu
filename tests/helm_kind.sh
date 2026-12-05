@@ -2,7 +2,7 @@
 # make helm-kind: install deploy/helm/sanzu on a throwaway kind cluster, kill one pod of each
 # tier while a marker producer (tests/helm/kind/marker-producer.yaml) writes to Kafka with acks=all, and check that no acknowledged
 # record is lost (PRD milestone 5 exit). Also runs the backup CronJob against an in-cluster S3.
-# Slow (~20-30 min) and heavy (~9 GiB of requests), so it is not in the default suite.
+# Slow (~10 min) and heavy (~9 GiB of requests), so it is not in the default suite.
 #
 # Steps: kind cluster -> load images -> prometheus-operator CRDs + Strimzi + Altinity operators
 # -> S3 (tests/helm/kind/s3.yaml) -> helm install with tests/helm/kind-values.yaml -> generator
@@ -58,6 +58,15 @@ cleanup() {
         kubectl get pods -A -o wide 2>/dev/null | grep -v -E 'kube-system.*(coredns|etcd|kube-|kindnet)' >&2 || true
         kubectl -n "$NS" get kafka,kafkanodepool,kafkatopic,kafkauser,chi,chk,job 2>/dev/null >&2 || true
         kubectl -n "$NS" get events --sort-by=.lastTimestamp 2>/dev/null | tail -25 >&2 || true
+        log "marker producer logs (non-ACK lines):"
+        kubectl -n "$NS" logs e2e-producer 2>/dev/null | grep -v '^ACK ' | tail -20 >&2 || true
+        log "migrate Job logs (all containers):"
+        kubectl -n "$NS" logs -l job-name="$REL-clickhouse-migrate" --all-containers --prefix --tail=30 >&2 2>/dev/null || true
+        for p in $(kubectl -n "$NS" get pods -l "clickhouse.altinity.com/chi=$CHI" -o name 2>/dev/null); do
+            log "$p: remote_servers for cluster sanzu"
+            kubectl -n "$NS" exec "$p" -c clickhouse -- sh -c \
+                'grep -l "<sanzu>" -r /etc/clickhouse-server/config.d 2>/dev/null | xargs -r grep -o "<host>[^<]*</host>"' >&2 || true
+        done
     fi
     if [ "${SANZU_KIND_KEEP:-}" = 1 ]; then
         log "SANZU_KIND_KEEP=1: cluster $name kept. KUBECONFIG=$KUBECONFIG"
@@ -220,7 +229,8 @@ k create configmap e2e-producer --from-file=tests/helm/kind/marker-producer.yaml
     --from-file=connect/tests/fixtures/flow_v4.json --from-file=connect/proto/flow.proto >/dev/null
 k apply -f tests/helm/kind/producer.yaml >/dev/null
 k wait pod/e2e-producer --for=condition=Ready --timeout=3m >/dev/null
-first_ack() { k logs e2e-producer | grep -q '^ACK '; }
+# grep -c reads everything: grep -q would SIGPIPE kubectl and fail under pipefail.
+first_ack() { [ "$(k logs e2e-producer | grep -c '^ACK ')" -gt 0 ]; }
 wait_for "first acked marker" 120 first_ack
 sleep 20   # some markers before the first kill
 
@@ -228,33 +238,51 @@ sleep 20   # some markers before the first kill
 # kill TIER MODE POD: delete one pod (graceful, or crash = --grace-period=0 --force), then wait
 # until the tier has recovered.
 kill_pod() {
-    local tier=$1 mode=$2 pod=$3 s e
+    local tier=$1 mode=$2 pod=$3 s e uid
     s=$(date +%s)
+    uid=$(k get pod "$pod" -o jsonpath='{.metadata.uid}')
     log "kill $tier pod $pod ($mode)"
     if [ "$mode" = crash ]; then
         k delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1
     else
         k delete pod "$pod" --wait=false >/dev/null
     fi
-    sleep 5
     case $tier in
         goflow2|connect)
-            wait_for "$tier rollout" 600 deploys_ready ;;
+            # Old pod gone (a terminating pod can still look Ready) and every replica Ready.
+            wait_for "$pod gone" 600 pod_gone "$pod"
+            wait_for "$tier replicas Ready" 600 deploy_full "$tier" ;;
         kafka)
-            wait_for "broker $pod back" 900 pods_ready "$pod"
+            wait_for "broker $pod replaced and Ready" 900 pod_replaced "$pod" "$uid"
             wait_for "Kafka Ready" 900 kafka_ready
             wait_for "no under-replicated partitions" 900 no_urp ;;
         clickhouse)
-            wait_for "replica $pod back" 900 pods_ready "$pod"
+            wait_for "replica $pod replaced and Ready" 900 pod_replaced "$pod" "$uid"
             wait_for "CHI Completed" 900 chi_completed
             wait_for "ClickHouse replicas writable" 600 ch_replicas_healthy ;;
         keeper)
-            wait_for "keeper $pod back" 600 pods_ready "$pod"
+            wait_for "keeper $pod replaced and Ready" 600 pod_replaced "$pod" "$uid"
             wait_for "ClickHouse replicas writable" 600 ch_replicas_healthy ;;
     esac
     e=$(date +%s)
-    SUMMARY+=("$(printf 'kill %-8s %-8s %-28s recovered in %4ss' "$tier" "$mode" "$pod" $((e - s)))")
+    SUMMARY+=("$(printf 'kill %-10s %-8s %-30s recovered in %4ss' "$tier" "$mode" "$pod" $((e - s)))")
     sleep 15   # let traffic flow on the recovered tier before the next kill
+}
+pod_gone() { ! k get pod "$1" >/dev/null 2>&1; }
+# pod_replaced NAME OLD_UID: a pod of that name with another UID exists and is Ready.
+pod_replaced() {
+    local u
+    u=$(k get pod "$1" -o jsonpath='{.metadata.uid}' 2>/dev/null) || return 1
+    [ -n "$u" ] && [ "$u" != "$2" ] && pods_ready "$1"
+}
+# deploy_full COMPONENT: exactly spec.replicas pods (none terminating), all Ready.
+deploy_full() {
+    local want pods ready
+    want=$(k get deploy "$REL-$1" -o jsonpath='{.spec.replicas}')
+    pods=$(k get pods -l "app.kubernetes.io/instance=$REL,app.kubernetes.io/component=$1" -o name | wc -l)
+    ready=$(k get pods -l "app.kubernetes.io/instance=$REL,app.kubernetes.io/component=$1" \
+        -o jsonpath='{range .items[*]}{.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}' | grep -c True)
+    [ "$pods" = "$want" ] && [ "$ready" = "$want" ]
 }
 pick() { "$@" | shuf -n1; }
 phase "kill phase"
