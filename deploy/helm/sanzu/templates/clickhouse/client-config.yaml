@@ -1,0 +1,29 @@
+{{- /*
+clickhouse-client config for in-cluster clients (migrations Job, backup CronJob), mounted at
+/etc/clickhouse-client/config.d/. Every connection uses TLS and verifies the server against the
+ClickHouse CA (mounted at /etc/clickhouse-client/tls/ca.crt).
+The root element must be <config> like the image's /etc/clickhouse-client/config.xml: clickhouse-client
+26.8 silently skips a config.d file whose root is <clickhouse>.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sanzu.clickhouse.clientConfigName" . }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "clickhouse") | nindent 4 }}
+data:
+  sanzu-tls.xml: |
+    <config>
+        <secure>true</secure>
+        <openSSL>
+            <client>
+                <caConfig>/etc/clickhouse-client/tls/ca.crt</caConfig>
+                <loadDefaultCAFile>false</loadDefaultCAFile>
+                <verificationMode>strict</verificationMode>
+                <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+                <invalidCertificateHandler>
+                    <name>RejectCertificateHandler</name>
+                </invalidCertificateHandler>
+            </client>
+        </openSSL>
+    </config>

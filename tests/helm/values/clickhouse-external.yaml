@@ -1,0 +1,19 @@
+# ClickHouse with everything supplied from outside: TLS and user Secrets, IAM-credential backups
+# (no credentials Secret), a 3x3 layout, interserver TLS, NetworkPolicy and migrations off.
+clickhouse:
+  shardsCount: 3
+  replicasCount: 3
+  auth:
+    existingSecret: my-ch-users
+  tls:
+    existingSecret: my-ch-tls
+    interserver: true
+  networkPolicy:
+    enabled: false
+  settings:
+    max_concurrent_queries: 200
+migrations:
+  enabled: false
+backup:
+  enabled: true
+  s3Endpoint: https://s3.eu-west-1.amazonaws.com/bucket/sanzu/?a=1&b=2
