@@ -183,8 +183,9 @@ connect:
     # Sizing (docs/benchmarks/load-test-b.md#sizing, deploy/helm/README.md#sizing-and-scaling):
     # the shipped pipeline (inputBatchCount 1 = off) does ~2,450 flows/s per Connect core
     # (~410 us CPU/flow, all four processors); with input batching on ~3,000-3,500. Plan Connect at
-    # 70 % CPU at peak: cores = peak flows/s / 1,700, e.g. 10k -> 3 x 2 CPU, 30k -> 5 x 4,
-    # 50k -> 8 x 4. ~4 cores per replica measured; keep >= 3 replicas. These defaults (3 x 1 CPU)
+    # 70 % CPU at peak: cores = peak flows/s / 1,700, e.g. 10k -> 3 x 2 CPU; extrapolated (the
+    # shipped config was measured up to ~19.6k): 30k -> 5 x 4, 50k -> 8 x 4. ~4 cores per
+    # replica measured; keep >= 3 replicas. These defaults (3 x 1 CPU)
     # suit ~5,000 flows/s. Scale with `replicas` or `autoscaling` below; more than 24 replicas need
     # more flows-raw partitions (kafka.topics.flowsRaw.partitions). In-flight flows are held as
     # structured rows, so 1Gi made Go's GC thrash at high rates: keep the 3Gi limit.

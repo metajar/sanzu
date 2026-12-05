@@ -119,15 +119,17 @@ at the peak rate:
 |---|---|---|---|
 | 5,000 | 3 x 1 (defaults) | 1 | 24 |
 | 10,000 | 3 x 2 | 1 | 24 |
-| 20,000 | 3 x 4 | 2 | 24 |
-| 30,000 | 5 x 4 | 3 | 24 |
-| 50,000 | 8 x 4 | 4 | 24 |
-| 100,000 | 15 x 4 | 4, with 2 shards | 24 |
-| 200,000 | 24 x 5 | 8, with 2 shards | 48 (24 is the cap) |
-| 500,000 | 74 x 4 | 8, with ~5 shards | >= 96 |
+| 20,000 (extrapolated) | 3 x 4 | 2 | 24 |
+| 30,000 (extrapolated) | 5 x 4 | 3 | 24 |
+| 50,000 (extrapolated) | 8 x 4 | 4 | 24 |
+| 100,000 (extrapolated) | 15 x 4 | 4, with 2 shards | 24 |
+| 200,000 (extrapolated) | 24 x 5 | 8, with 2 shards | 48 (24 is the cap) |
+| 500,000 (extrapolated) | 74 x 4 | 8, with ~5 shards | >= 96 |
 
-Rows above ~33k flows/s are extrapolated from one 16-vCPU host, not measured; check them with
-`make bench-loadtest` (or real traffic) before relying on them. Keep the Connect memory limit at 3Gi.
+The shipped configuration was measured on one 16-vCPU host up to 19,569 flows/s (Connect saturated)
+and kept up at 16,000 flows/s. Rows marked (extrapolated) apply the measured per-core rate to higher
+rates and are not measurements; check them with `make bench-loadtest` (or real traffic) before
+relying on them. Keep the Connect memory limit at 3Gi.
 Turning on input batching (`connect.pipeline.inputBatchCount: 2000`, `inputBatchPeriod: 200ms`)
 cuts Connect cores by about a quarter (3,260 instead of 2,440 flows/s per core) but sends a rejected row's whole input batch to `flows-dlq`.
 
@@ -140,6 +142,9 @@ How to scale:
   (`autoscaling/v2`, needs metrics-server) on CPU utilisation of the requests, with `minReplicas`,
   `maxReplicas` and `targetCPUUtilizationPercentage` (default 70), and a slow scale-down (one pod per
   2 minutes after a 10-minute window) to avoid rebalance storms. `connect.replicas` is then ignored.
+  Switching an existing release to autoscaling removes `spec.replicas` from the Deployment, so the
+  upgrade briefly scales Connect to 1 pod (and rebalances the consumer group) until the HPA restores
+  `minReplicas`; do it at a quiet time, or expect a short backlog that then drains.
   The chart refuses a `maxReplicas` above the `flows-raw` partition count, because extra consumers get
   no partition.
 - **Autoscaling on consumer lag** needs an external-metrics adapter (KEDA's Kafka scaler or

@@ -9,7 +9,7 @@ Versions follow semantic versioning: a schema change that needs a migration, a c
 
 1. Start from `main` with a clean tree; CI (`.woodpecker.yaml`) is green on the commit to release,
    including the full-suite step. Without CI, run it by hand from a clean state:
-   `make down && ci/run.sh suite` (or the agent tool `.aitools/bin/suite`), then `make down`.
+   `make down && ci/run.sh suite`, then `make down`.
 2. Run the slow checks that CI does not run:
    - `make helm-kind`: install on a throwaway kind cluster, kill one pod per tier, no acked data lost.
    - If Connect, its pipeline or processors, the ClickHouse schema or the image pins changed:

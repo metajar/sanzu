@@ -122,3 +122,15 @@ timeline (t s, rows, lag, ttq s, cpu loader/kafka/connect/clickhouse):
      850 drain      3853568       32   2.3  0.00/0.01/0.02/0.26
      857 drain      3853680       32   2.6  0.00/0.02/0.02/1.01
 results           loadtest/results/20261205T162527Z
+
+direct counts after the report (runB2.sh diagnostics, 2026-12-05 16:39:54 UTC, before teardown;
+the sFlow demo source was still sending ~16 flows/s, so the counts move between queries):
+clickhouse-01 flows_local: 3853920
+clickhouse-01 replication queue: 0
+clickhouse-02 flows_local: 3853936
+clickhouse-02 replication queue: 0
+distributed: 3853936
+GROUP           TOPIC           PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG             CONSUMER-ID                                           HOST            CLIENT-ID
+sanzu-connect   flows-raw       1          82967           83007           40              redpanda-connect-511c8de2-e4c3-4cc0-99f0-5e98166717bc /172.21.0.12    redpanda-connect
+sanzu-connect   flows-raw       2          283075          283115          40              redpanda-connect-511c8de2-e4c3-4cc0-99f0-5e98166717bc /172.21.0.12    redpanda-connect
+flows-raw end offsets sum: 3854032

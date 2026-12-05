@@ -60,8 +60,10 @@ Requirements: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). Pinn
 
 Measured on the shipped configuration (input batching off): ~2,450 flows/s per Connect core
 with all four enrichment processors, ClickHouse ~0.11 cores per 1,000 flows/s. The chart defaults
-(3 Connect replicas x 1 CPU request) suit ~5,000 flows/s; a pilot up to ~30,000 flows/s needs about
-5 Connect replicas x 4 CPU and 2 ClickHouse replicas x 3 CPU. Table and scaling guide:
+(3 Connect replicas x 1 CPU request) suit ~5,000 flows/s. The shipped configuration was measured up
+to 19,569 flows/s (Connect saturated) and kept up at 16,000 flows/s; for a pilot up to ~30,000 flows/s
+the estimate (extrapolated, not measured) is about 5 Connect replicas x 4 CPU and 2 ClickHouse
+replicas x 3 CPU. Table and scaling guide:
 [docs/benchmarks/load-test-b.md](docs/benchmarks/load-test-b.md#sizing) and
 [deploy/helm/README.md](deploy/helm/README.md#sizing-and-scaling).
 

@@ -36,19 +36,22 @@ From the shipped configuration (input batching off, output batch 10,000, `thread
 **~2,450 flows/s per Connect core** with all four processors on, and ClickHouse **~0.11 cores per
 1,000 flows/s** for a 2-replica shard (servers + Keeper; gate run 0.11, run A 0.10, run B 0.14). The
 table plans Connect at 70 % CPU at the peak rate (headroom for backlog catch-up after an outage or a
-rebalance, and for a busier mix) and ClickHouse at 0.11 + 30 % (= run B's 0.14). Measured on one host up to ~33k flows/s;
-the rows above that are a linear extrapolation, not a measurement.
+rebalance, and for a busier mix) and ClickHouse at 0.11 + 30 % (= run B's 0.14). The shipped
+configuration was measured on one host up to **19,569 rows/s** (run A, Connect saturated) and kept up
+at **16,000 flows/s** (runs B and B2). The per-core rate behind every row is measured; the rows above
+16,000 flows/s apply it to rates the shipped configuration never ran at, so they are marked
+**(extrapolated)**: a linear extrapolation, not a measurement.
 
 | Peak flows/s | Connect cores | Connect replicas x CPU request | ClickHouse cores (whole cluster) | `flows-raw` partitions |
 |---|---|---|---|---|
 | 5,000 | 3 | 3 x 1 (chart default) | 2 replicas x 1 | 24 |
 | 10,000 | 6 | 3 x 2 | 2 x 1 | 24 |
-| 20,000 | 12 | 3 x 4 | 2 x 2 | 24 |
-| 30,000 (pilot ceiling) | 18 | 5 x 4 | 2 x 3 | 24 |
-| 50,000 (E8 gate) | 30 | 8 x 4 | 2 x 4 | 24 |
-| 100,000 | 60 | 15 x 4 | 2 shards x 2 x 4 | 24 |
-| 200,000 | 120 | 24 x 5 (partition cap) | 2 shards x 2 x 8, or 4 shards | 24 is the cap: go to 48 first |
-| 500,000 (rollout target) | 295 | 74 x 4 | ~70 (e.g. 5 shards x 2 x 8) | >= 96 |
+| 20,000 (extrapolated) | 12 | 3 x 4 | 2 x 2 | 24 |
+| 30,000 (extrapolated) | 18 | 5 x 4 | 2 x 3 | 24 |
+| 50,000 (E8 gate; extrapolated) | 30 | 8 x 4 | 2 x 4 | 24 |
+| 100,000 (extrapolated) | 60 | 15 x 4 | 2 shards x 2 x 4 | 24 |
+| 200,000 (extrapolated) | 120 | 24 x 5 (partition cap) | 2 shards x 2 x 8, or 4 shards | 24 is the cap: go to 48 first |
+| 500,000 (rollout target; extrapolated) | 295 | 74 x 4 | ~70 (e.g. 5 shards x 2 x 8) | >= 96 |
 
 - **Connect replicas**: about 4 cores each (the measured layout: two 5-CPU replicas used 4.0 each),
   memory request 1-2 Gi, limit 3 Gi. Keep at least 3 for HA (chart default). The chart's default
@@ -189,7 +192,8 @@ with the sFlow demo source on (~16 flows/s, < 0.1 % of the offered rate; see B2 
   the stack after the gate run) was not scaled to 0 by `loadtest/compose.override.yaml`, so it kept
   sending ~16 flows/s through goflow2 into `flows-raw` and lag never reached 0. B2 repeated B with a
   600 s drain window and then counted directly: Kafka `flows-raw` end offsets 3,854,032, ClickHouse
-  `flows_local` 3,853,936 on both replicas (replication queue empty), consumer lag 80 at that moment,
+  `flows_local` 3,853,920 on clickhouse-01 and 3,853,936 on clickhouse-02 a moment later (replication
+  queues empty), consumer lag 80 at that moment (counts appended to the committed B2 report),
   i.e. stored = produced minus the 80-96 records still in flight (5-6 s of the demo trickle), and
   stored never exceeded produced (no duplicates). B2 itself: 16,027 flows/s offered,
   15,875 rows/s sustained, lag avg 10.6k / max 54k, time to queryable p50 1.7 s / p99 2.7 s, Connect
@@ -275,7 +279,8 @@ the Zipf mix) plus a few small ones. All 24 partitions received data.
 - The hot partition did not limit this run: Connect was CPU-bound across all its partitions, and one
   replica handled the 8.5k flows/s partition alongside its others. A single partition is processed
   by one replica, so the limit to watch is one exporter's rate against one replica's capacity
-  (~3,100-3,500 flows/s per core; a replica with 4-5 cores handles ~15k flows/s).
+  (shipped configuration: ~2,450 flows/s per core, so a 4-core replica handles ~9,800 flows/s;
+  with input batching on, ~3,100-3,500 per core and ~13-15k flows/s per 4-core replica).
 - If one exporter ever exceeds what one replica can process, key by exporter + another field (or no
   key). Nothing in the pipeline needs per-exporter ordering: rows carry their own timestamps.
 - goflow2 v2.2.7 itself keys by an opaque 4-byte value derived from the sampler address, so in
