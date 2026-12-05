@@ -1,0 +1,14 @@
+# Exporters (flow sampler/agent addresses) -> name, site, role.
+# Fills exporter_name, exporter_site, exporter_role (enrich_exporter).
+# address: IPv4 or IPv6, any notation; name must be non-empty; no '|' in fields.
+# After editing: connect/data/build, then restart Connect.
+address,name,site,role
+# fixture exporters (connect/tests/fixtures)
+192.168.1.1,edge-1,central,edge
+2001:db8::1,core-1,central,core
+# sample data
+192.0.2.1,edge-2,north,edge
+192.0.2.2,edge-3,south,edge
+10.255.0.1,dist-1,central,distribution
+10.255.0.2,dist-2,north,distribution
+2001:db8:ffff::10,dc-fw-1,dc-east,firewall
