@@ -14,6 +14,10 @@ uids sanzu-overview, sanzu-top-talkers, sanzu-exporters, sanzu-raw-flows):
      15 min range every panel also runs with each filter set to its first option value;
   4. the main time-series panel (first by position) of each rollup-capable dashboard returns rows
      for the last 15 min (raw flows) and, with `table` pinned to each rollup, for the last 2 h.
+     Here `boundary` is set to `all`: generator rows have ifIndex 0, so no interface boundary,
+     and the default (`in`) correctly shows nothing for them;
+  5. `res` resolves, with export_interval at its default 60, to 60 for flows and flows_1m,
+     300 for flows_5m and 3600 for flows_1h (time buckets never narrower than a flow export).
 
 Waits up to WAIT seconds (default 90) for generator rows in flows and every rollup first.
 Quiet on success; prints the problems and exits 1 otherwise. Ports come from .env.
@@ -37,6 +41,8 @@ RAW_UID = "sanzu-raw-flows"
 FOLDER = "Sanzu"
 DS = {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"}
 HIDDEN = ("table", "res", "flow_count_expr")
+# res per table with export_interval at its default (60 s).
+EXPECTED_RES = {"flows": "60", "flows_1m": "60", "flows_5m": "300", "flows_1h": "3600"}
 ROLLUPS = ("flows_1m", "flows_5m", "flows_1h")
 DAY = 86400
 
@@ -268,7 +274,7 @@ def check_dashboard(d, now, errs):
         errs.append(f"{uid}: no panel queries")
 
     def hidden_values(table, frm, to):
-        vals = {"table": table}
+        vals = dict(others, table=table)  # res reads ${export_interval}
         for name in ("res", "flow_count_expr"):
             err, frames = ds_query(substitute(var_sql(variables[name]), vals, {}), frm, to)
             val = first_value(frames)
@@ -276,6 +282,8 @@ def check_dashboard(d, now, errs):
                 errs.append(f"{uid}: variable {name} for {table}: {err or 'no value'}")
                 return None
             vals[name] = str(val)
+        if vals["res"] != EXPECTED_RES.get(table) and others.get("export_interval") == "60":
+            errs.append(f"{uid}: res for {table} is {vals['res']}, want {EXPECTED_RES.get(table)}")
         return vals
 
     def run(where, sql, fmt, table, frm, to):
@@ -375,6 +383,8 @@ def check_dashboard(d, now, errs):
         if vals is None:
             continue
         vals.update(others)
+        if "boundary" in vals:
+            vals["boundary"] = "all"  # generator rows have no interface boundary
         filters = resolve_filters(f"main panel on {table}", vals, table, frm, now, "all")
         for t in main.get("targets") or []:
             if not t.get("rawSql"):

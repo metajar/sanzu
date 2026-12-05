@@ -72,6 +72,44 @@
         "skipUrlSync": false
       },
       {
+        "type": "custom",
+        "name": "export_interval",
+        "label": "Flow export interval (s)",
+        "description": "Active timeout of the exporters: a long flow is flushed once per this many seconds. Time buckets are never narrower than this, so a flush is not drawn as a spike.",
+        "hide": 0,
+        "query": "60,30,120,300",
+        "options": [
+          {
+            "selected": true,
+            "text": "60",
+            "value": "60"
+          },
+          {
+            "selected": false,
+            "text": "30",
+            "value": "30"
+          },
+          {
+            "selected": false,
+            "text": "120",
+            "value": "120"
+          },
+          {
+            "selected": false,
+            "text": "300",
+            "value": "300"
+          }
+        ],
+        "current": {
+          "selected": true,
+          "text": "60",
+          "value": "60"
+        },
+        "includeAll": false,
+        "multi": false,
+        "skipUrlSync": false
+      },
+      {
         "type": "query",
         "name": "res",
         "label": "res",
@@ -81,8 +119,8 @@
           "type": "grafana-clickhouse-datasource",
           "uid": "clickhouse"
         },
-        "query": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
-        "definition": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+        "query": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), '${table}' = 'flows_5m', greatest(300, ${export_interval}), '${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
+        "definition": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), '${table}' = 'flows_5m', greatest(300, ${export_interval}), '${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
         "includeAll": false,
         "multi": false,
         "options": [],
@@ -138,6 +176,44 @@
         },
         "regex": "",
         "sort": 1,
+        "skipUrlSync": false
+      },
+      {
+        "type": "custom",
+        "name": "boundary",
+        "label": "Count",
+        "description": "Which flow records are counted. Entering at the edge counts each packet once at the external interface where it entered (needs ingress-only sampling and interface boundaries in the inventory). See grafana/dashboards/README.md.",
+        "hide": 0,
+        "query": "Entering at the edge (in = external) : in,Leaving at the edge (out = external) : out,Crossing the edge (in or out external) : edge,Every record (no filter; double-counts) : all",
+        "options": [
+          {
+            "selected": true,
+            "text": "Entering at the edge (in = external)",
+            "value": "in"
+          },
+          {
+            "selected": false,
+            "text": "Leaving at the edge (out = external)",
+            "value": "out"
+          },
+          {
+            "selected": false,
+            "text": "Crossing the edge (in or out external)",
+            "value": "edge"
+          },
+          {
+            "selected": false,
+            "text": "Every record (no filter; double-counts)",
+            "value": "all"
+          }
+        ],
+        "current": {
+          "selected": true,
+          "text": "Entering at the edge (in = external)",
+          "value": "in"
+        },
+        "includeAll": false,
+        "multi": false,
         "skipUrlSync": false
       },
       {
@@ -217,7 +293,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Traffic by ${direction} AS (top 10)",
+      "title": "Traffic by ${direction} AS (top 10) · ${boundary:text}",
       "description": "Bits/s over time for the 10 busiest ASes in the range. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -229,7 +305,7 @@
           "format": 0,
           "queryType": "timeseries",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
           "refId": "A"
         }
       ],
@@ -280,7 +356,7 @@
     },
     {
       "type": "bargauge",
-      "title": "Top ${topn} ${direction} AS",
+      "title": "Top ${topn} ${direction} AS · ${boundary:text}",
       "description": "Average bits/s over the selected range. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -292,7 +368,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
           "refId": "A"
         }
       ],
@@ -333,7 +409,7 @@
     },
     {
       "type": "bargauge",
-      "title": "Top ${topn} ${direction} country",
+      "title": "Top ${topn} ${direction} country · ${boundary:text}",
       "description": "Average bits/s over the selected range. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -345,7 +421,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
           "refId": "A"
         }
       ],
@@ -386,7 +462,7 @@
     },
     {
       "type": "bargauge",
-      "title": "Top ${topn} ${direction} own prefix",
+      "title": "Top ${topn} ${direction} own prefix · ${boundary:text}",
       "description": "Average bits/s over the selected range. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -398,7 +474,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
           "refId": "A"
         }
       ],
@@ -452,7 +528,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Traffic by ${direction} country (top 10)",
+      "title": "Traffic by ${direction} country (top 10) · ${boundary:text}",
       "description": "Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -464,7 +540,7 @@
           "format": 0,
           "queryType": "timeseries",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
           "refId": "A"
         }
       ],
@@ -515,7 +591,7 @@
     },
     {
       "type": "table",
-      "title": "Top ${direction} countries",
+      "title": "Top ${direction} countries · ${boundary:text}",
       "description": "Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -527,7 +603,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT\n  if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS `country`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`,\n  ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY `country`\nORDER BY `bits/s` DESC\nLIMIT ${topn}",
+          "rawSql": "SELECT\n  if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS `country`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`,\n  ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY `country`\nORDER BY `bits/s` DESC\nLIMIT ${topn}",
           "refId": "A"
         }
       ],
@@ -614,7 +690,7 @@
     },
     {
       "type": "table",
-      "title": "Top ${direction} AS",
+      "title": "Top ${direction} AS · ${boundary:text}",
       "description": "Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -626,7 +702,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT\n  if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS `AS`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`,\n  ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY `AS`\nORDER BY `bits/s` DESC\nLIMIT ${topn}",
+          "rawSql": "SELECT\n  if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS `AS`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`,\n  ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY `AS`\nORDER BY `bits/s` DESC\nLIMIT ${topn}",
           "refId": "A"
         }
       ],
@@ -700,7 +776,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Packets by ${direction} AS (top 10)",
+      "title": "Packets by ${direction} AS (top 10) · ${boundary:text}",
       "description": "Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -712,7 +788,7 @@
           "format": 0,
           "queryType": "timeseries",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS label, sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS pps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS label, sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS pps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
           "refId": "A"
         }
       ],
@@ -776,7 +852,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Traffic by ${direction} own prefix (top 10)",
+      "title": "Traffic by ${direction} own prefix (top 10) · ${boundary:text}",
       "description": "Prefixes from the own-prefix list (*_net_name). Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -788,7 +864,7 @@
           "format": 0,
           "queryType": "timeseries",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
           "refId": "A"
         }
       ],
@@ -839,7 +915,7 @@
     },
     {
       "type": "bargauge",
-      "title": "Top ${topn} ${direction} prefix site",
+      "title": "Top ${topn} ${direction} prefix site · ${boundary:text}",
       "description": "Average bits/s by own-prefix site. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -851,7 +927,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_site, src_net_site) = '', '(unknown)', if('${direction}' = 'dst', dst_net_site, src_net_site)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_site, src_net_site) = '', '(unknown)', if('${direction}' = 'dst', dst_net_site, src_net_site)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
           "refId": "A"
         }
       ],
@@ -892,7 +968,7 @@
     },
     {
       "type": "bargauge",
-      "title": "Top ${topn} ${direction} prefix role",
+      "title": "Top ${topn} ${direction} prefix role · ${boundary:text}",
       "description": "Average bits/s by own-prefix role. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -904,7 +980,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_role, src_net_role) = '', '(unknown)', if('${direction}' = 'dst', dst_net_role, src_net_role)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_role, src_net_role) = '', '(unknown)', if('${direction}' = 'dst', dst_net_role, src_net_role)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
           "refId": "A"
         }
       ],
@@ -945,7 +1021,7 @@
     },
     {
       "type": "bargauge",
-      "title": "Top ${topn} ${direction} prefix tenant",
+      "title": "Top ${topn} ${direction} prefix tenant · ${boundary:text}",
       "description": "Average bits/s by own-prefix tenant. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -957,7 +1033,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_tenant, src_net_tenant) = '', '(unknown)', if('${direction}' = 'dst', dst_net_tenant, src_net_tenant)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_tenant, src_net_tenant) = '', '(unknown)', if('${direction}' = 'dst', dst_net_tenant, src_net_tenant)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
           "refId": "A"
         }
       ],
@@ -998,7 +1074,7 @@
     },
     {
       "type": "table",
-      "title": "Top ${direction} own prefixes by site / role / tenant",
+      "title": "Top ${direction} own prefixes by site / role / tenant · ${boundary:text}",
       "description": "Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
       "targets": [
         {
@@ -1010,7 +1086,7 @@
           "format": 1,
           "queryType": "table",
           "pluginVersion": "4.25.0",
-          "rawSql": "SELECT\n  if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS `prefix`,\n  if(if('${direction}' = 'dst', dst_net_site, src_net_site) = '', '(unknown)', if('${direction}' = 'dst', dst_net_site, src_net_site)) AS `site`,\n  if(if('${direction}' = 'dst', dst_net_role, src_net_role) = '', '(unknown)', if('${direction}' = 'dst', dst_net_role, src_net_role)) AS `role`,\n  if(if('${direction}' = 'dst', dst_net_tenant, src_net_tenant) = '', '(unknown)', if('${direction}' = 'dst', dst_net_tenant, src_net_tenant)) AS `tenant`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`,\n  ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY `prefix`, `site`, `role`, `tenant`\nORDER BY `bits/s` DESC\nLIMIT ${topn}",
+          "rawSql": "SELECT\n  if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS `prefix`,\n  if(if('${direction}' = 'dst', dst_net_site, src_net_site) = '', '(unknown)', if('${direction}' = 'dst', dst_net_site, src_net_site)) AS `site`,\n  if(if('${direction}' = 'dst', dst_net_role, src_net_role) = '', '(unknown)', if('${direction}' = 'dst', dst_net_role, src_net_role)) AS `role`,\n  if(if('${direction}' = 'dst', dst_net_tenant, src_net_tenant) = '', '(unknown)', if('${direction}' = 'dst', dst_net_tenant, src_net_tenant)) AS `tenant`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`,\n  ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY `prefix`, `site`, `role`, `tenant`\nORDER BY `bits/s` DESC\nLIMIT ${topn}",
           "refId": "A"
         }
       ],
