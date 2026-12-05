@@ -1,0 +1,82 @@
+{{- if .Values.monitoring.serviceMonitors.enabled }}
+{{- $interval := .Values.monitoring.serviceMonitors.interval }}
+{{- $kafka := include "sanzu.kafkaName" . }}
+{{- /*
+ClickHouse server pods. The Altinity operator (0.27.4) labels them clickhouse.altinity.com/chi
+and declares only the ports it knows (tcp, http, ...), not the Prometheus endpoint 9363, and a
+PodMonitor portNumber needs a declared port. So select the declared "http" port (one target per
+pod) and rewrite the address to :9363. Needs <prometheus> on 9363 in the CHI config.
+*/}}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "sanzu.fullname" . }}-clickhouse
+  labels:
+    {{- include "sanzu.monitoring.labels" (dict "ctx" $ "component" "clickhouse") | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  selector:
+    matchLabels:
+      clickhouse.altinity.com/chi: {{ include "sanzu.chiName" . }}
+  podMetricsEndpoints:
+    - port: http
+      path: /metrics
+      interval: {{ $interval }}
+      relabelings:
+        - sourceLabels: [__address__]
+          regex: (.+):\d+
+          targetLabel: __address__
+          replacement: ${1}:9363
+          action: replace
+{{- /*
+ClickHouse Keeper (CHK): no PodMonitor. The operator's default Keeper config
+(config/chk/keeper_config.d/01-keeper-01-default-config.xml in 0.27.4) has no <prometheus>
+endpoint, so Keeper pods expose no Prometheus metrics; Keeper health shows through
+ClickHouse's ZooKeeper* metrics instead.
+*/}}
+{{- if .Values.kafka.metrics.enabled }}
+---
+# Strimzi broker pods (JMX Prometheus exporter, port tcp-prometheus 9404). component-type
+# "kafka" keeps out the Kafka Exporter and entity operator pods of the same cluster.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "sanzu.fullname" . }}-kafka
+  labels:
+    {{- include "sanzu.monitoring.labels" (dict "ctx" $ "component" "kafka") | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  selector:
+    matchLabels:
+      strimzi.io/cluster: {{ $kafka }}
+      strimzi.io/kind: Kafka
+      strimzi.io/component-type: kafka
+  podMetricsEndpoints:
+    - port: tcp-prometheus
+      path: /metrics
+      interval: {{ $interval }}
+{{- end }}
+{{- if .Values.kafka.kafkaExporter.enabled }}
+---
+# Strimzi Kafka Exporter (consumer lag, PRD M2).
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "sanzu.fullname" . }}-kafka-exporter
+  labels:
+    {{- include "sanzu.monitoring.labels" (dict "ctx" $ "component" "kafka-exporter") | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  selector:
+    matchLabels:
+      strimzi.io/cluster: {{ $kafka }}
+      strimzi.io/name: {{ $kafka }}-kafka-exporter
+  podMetricsEndpoints:
+    - port: tcp-prometheus
+      path: /metrics
+      interval: {{ $interval }}
+{{- end }}
+{{- end }}

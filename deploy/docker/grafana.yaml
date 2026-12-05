@@ -17,6 +17,13 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
       GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # Expanded by grafana/provisioning/datasources/clickhouse.yaml (shared with Helm).
+      SANZU_CLICKHOUSE_HOST: clickhouse-01
+      SANZU_CLICKHOUSE_PORT: "9000"
+      SANZU_CLICKHOUSE_SECURE: "false"
+      SANZU_CLICKHOUSE_USER: grafana
+      SANZU_CLICKHOUSE_PASSWORD: grafana
+      SANZU_CLICKHOUSE_CA_CERT: ""
     ports:
       - "${GRAFANA_PORT:-3000}:3000"
     volumes:
