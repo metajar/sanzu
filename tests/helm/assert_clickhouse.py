@@ -1,0 +1,341 @@
+#!/usr/bin/env python3
+"""ClickHouse unit contract checks (PRD S1-S4, S9, S10, X1) on the rendered chart.
+
+Cases: default (1x2, generated TLS + users, NetworkPolicy, no backup), ha (2x2, cert-manager,
+existing users Secret, interserver TLS, backup with a credentials Secret) and
+clickhouse-external (3x3, existing TLS + users Secrets, IAM backup, policy and migrations off).
+"""
+import base64, glob, os, re, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import lib
+from lib import dig
+
+t = lib.Checks()
+RELEASE, NS = "sanzu", "sanzu"
+CHI, CHK = "sanzu", "sanzu-keeper"
+EXPECT = {
+    # case: shards, replicas, tls source, users secret, backup creds secret (None = IAM), policy, migrations
+    "default": dict(shards=1, replicas=2, tls="generated", users="sanzu-clickhouse-users",
+                    backup=False, creds=None, policy=True, migrations=True, interserver=False),
+    "ha": dict(shards=2, replicas=2, tls="cert-manager", users="sanzu-clickhouse-users-ext",
+               backup=True, creds="sanzu-backup-s3", policy=True, migrations=True, interserver=True),
+    "clickhouse-external": dict(shards=3, replicas=3, tls="existing", users="my-ch-users",
+                                backup=True, creds=None, policy=False, migrations=False, interserver=True),
+}
+SECRET_RE = re.compile(r"(?i)(password|secret|access[_-]?key)\s*[=:]\s*\S|--password|IDENTIFIED")
+
+
+def by_kind(docs, kind):
+    return [d for d in docs if d.get("kind") == kind]
+
+
+def mine(docs, kind, component):
+    return [d for d in by_kind(docs, kind)
+            if dig(d, "metadata", "labels", "app.kubernetes.io/component") == component]
+
+
+def users_secret_ref(env, name):
+    for e in env or []:
+        if e.get("name") == name:
+            return dig(e, "valueFrom", "secretKeyRef")
+    return None
+
+
+def check_no_secret_literals(case, obj, where):
+    """No password/secret value in a Job/CronJob command, args or plain env value."""
+    for c in dig(obj, "containers", default=[]) or []:
+        for s in (c.get("command") or []) + (c.get("args") or []):
+            t.ok(not SECRET_RE.search(s), f"{case}: {where} command/args carry a credential: {s[:80]!r}")
+        for e in c.get("env") or []:
+            if re.search(r"(?i)password|secret|access_key", e["name"]):
+                t.ok("value" not in e and "valueFrom" in e,
+                     f"{case}: {where} env {e['name']} must come from a Secret, not a literal")
+
+
+def client_tls_mounts(case, pod, where):
+    vols = {v["name"]: v for v in pod.get("volumes", [])}
+    cfg = dig(vols, "client-config", "configMap", "name")
+    t.eq(cfg, f"{RELEASE}-clickhouse-client", f"{case}: {where} mounts the client TLS ConfigMap")
+    t.eq(dig(vols, "clickhouse-ca", "secret", "secretName"), tls_secret(case),
+         f"{case}: {where} mounts the CA from the TLS Secret")
+    mounts = {m["mountPath"]: m["name"] for m in pod["containers"][0].get("volumeMounts", [])}
+    t.eq(mounts.get("/etc/clickhouse-client/config.d"), "client-config", f"{case}: {where} client config.d mount")
+    t.eq(mounts.get("/etc/clickhouse-client/tls"), "clickhouse-ca", f"{case}: {where} CA mount")
+
+
+def tls_secret(case):
+    return "my-ch-tls" if EXPECT[case]["tls"] == "existing" else "sanzu-clickhouse-tls"
+
+
+def replica_hosts(e):
+    return [f"chi-{CHI}-sanzu-{s}-{r}" for s in range(e["shards"]) for r in range(e["replicas"])]
+
+
+for case, e in EXPECT.items():
+    if case not in t.cases():
+        t.fail(f"values case {case} was not rendered")
+        continue
+    docs = t.load(case)
+
+    # ---------------------------------------------------------------- Keeper
+    chk = t.one(docs, "ClickHouseKeeperInstallation", CHK)
+    t.eq(chk.get("apiVersion"), "clickhouse-keeper.altinity.com/v1", f"{case}: CHK apiVersion")
+    t.eq(dig(chk, "spec", "configuration", "clusters", 0, "layout", "replicasCount"), 3, f"{case}: Keeper replicas")
+    kpod = dig(chk, "spec", "templates", "podTemplates", 0, "spec", default={})
+    t.eq(dig(kpod, "containers", 0, "image"), "clickhouse/clickhouse-keeper:26.8.55.16", f"{case}: Keeper image")
+    t.ok(dig(kpod, "containers", 0, "resources", "requests"), f"{case}: Keeper resources")
+    t.ok(dig(kpod, "affinity", "podAntiAffinity", "preferredDuringSchedulingIgnoredDuringExecution"),
+         f"{case}: Keeper preferred anti-affinity")
+    t.ok(not dig(kpod, "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"),
+         f"{case}: Keeper has no hard anti-affinity")
+    t.eq(dig(chk, "spec", "templates", "volumeClaimTemplates", 0, "spec", "resources", "requests", "storage"),
+         "10Gi", f"{case}: Keeper PVC size")
+
+    # ---------------------------------------------------------------- CHI
+    chi = t.one(docs, "ClickHouseInstallation", CHI)
+    t.eq(chi.get("apiVersion"), "clickhouse.altinity.com/v1", f"{case}: CHI apiVersion")
+    conf = dig(chi, "spec", "configuration", default={})
+    cl = dig(conf, "clusters", 0, default={})
+    t.eq(len(conf.get("clusters", [])), 1, f"{case}: one cluster")
+    t.eq(cl.get("name"), "sanzu", f"{case}: cluster name")
+    t.eq(dig(cl, "layout", "shardsCount"), e["shards"], f"{case}: shardsCount")
+    t.eq(dig(cl, "layout", "replicasCount"), e["replicas"], f"{case}: replicasCount")
+    t.eq(str(cl.get("secure")).lower(), "yes", f"{case}: cluster secure (remote_servers on 9440 TLS)")
+    t.eq(str(dig(cl, "secret", "auto")).lower(), "true", f"{case}: cluster secret auto (keeps initial user)")
+    t.eq(dig(conf, "zookeeper", "nodes"), [{"host": f"keeper-{CHK}", "port": 2181}],
+         f"{case}: zookeeper = the CHK client Service")
+    settings = conf.get("settings", {})
+    t.eq(settings.get("https_port"), 8443, f"{case}: https_port")
+    t.eq(settings.get("tcp_port_secure"), 9440, f"{case}: tcp_port_secure")
+    t.eq(settings.get("interserver_https_port"), 9010 if e["interserver"] else None, f"{case}: interserver_https_port")
+    if case == "clickhouse-external":
+        t.eq(settings.get("max_concurrent_queries"), 200, f"{case}: clickhouse.settings merged")
+    files = conf.get("files", {})
+    tlsx = files.get("config.d/sanzu-tls.xml", "")
+    for p in ("tls.crt", "tls.key", "ca.crt"):
+        t.ok(f"/etc/clickhouse-server/tls/{p}" in tlsx, f"{case}: openSSL config references {p}")
+    t.ok("<verificationMode>strict</verificationMode>" in tlsx, f"{case}: replicas verify each other's certs")
+    prom = files.get("config.d/sanzu-prometheus.xml", "")
+    docker_prom = re.search(r"<prometheus>.*?</prometheus>",
+                            lib.repo_file("clickhouse/config/server/config.d/sanzu.xml").decode(), re.S).group(0)
+    t.ok(re.sub(r"\s+", "", docker_prom) in re.sub(r"\s+", "", prom),
+         f"{case}: Prometheus endpoint matches the Docker config (9363 /metrics)")
+
+    # users, grants, profiles
+    users = conf.get("users", {})
+    for user, key in (("sanzu_admin", "admin-password"), ("sanzu_ingest", "ingest-password"),
+                      ("grafana", "grafana-password")):
+        t.eq(dig(users, f"{user}/password", "valueFrom", "secretKeyRef"), {"name": e["users"], "key": key},
+             f"{case}: {user} password from Secret")
+        t.eq(users.get(f"{user}/networks/ip"), ["::/0"], f"{case}: {user} networks")
+    t.eq(users.get("sanzu_admin/grants/query"), ["GRANT ALL ON *.* WITH GRANT OPTION"], f"{case}: admin grants")
+    t.eq(users.get("sanzu_ingest/grants/query"), ["GRANT INSERT, SELECT ON sanzu.*"], f"{case}: ingest grants")
+    t.eq(users.get("sanzu_ingest/profile"), "sanzu_ingest", f"{case}: ingest profile")
+    t.eq(users.get("grafana/grants/query"), ["GRANT SELECT ON sanzu.*"], f"{case}: grafana grants")
+    t.eq(users.get("grafana/profile"), "grafana", f"{case}: grafana profile")
+    for u in ("sanzu_admin", "sanzu_ingest", "grafana"):
+        # ClickHouse refuses other access settings next to <grants> and would not start.
+        for k in users:
+            if k.startswith(u + "/") and k.split("/")[1] in (
+                    "access_management", "named_collection_control", "allow_databases", "databases"):
+                t.fail(f"{case}: {k} cannot be combined with grants")
+    t.ok(not any(k.startswith("default/") for k in users), f"{case}: operator's default user left alone")
+    prof = conf.get("profiles", {})
+    t.eq(prof.get("sanzu_ingest/distributed_foreground_insert"), 1, f"{case}: ingest distributed_foreground_insert=1")
+    t.eq(prof.get("grafana/readonly"), 2, f"{case}: grafana readonly=2")
+    t.ok(not any(isinstance(v, str) and len(v) >= 16 and k.endswith("password") for k, v in users.items()),
+         f"{case}: no literal password in the CHI")
+
+    # pod template
+    pod = dig(chi, "spec", "templates", "podTemplates", 0, "spec", default={})
+    c = dig(pod, "containers", 0, default={})
+    t.eq(c.get("name"), "clickhouse", f"{case}: CH container name")
+    t.eq(c.get("image"), "clickhouse/clickhouse-server:26.8.55.16", f"{case}: CH image")
+    ports = {p["containerPort"] for p in c.get("ports", [])}
+    for p in (8123, 9000, 9009, 8443, 9440, 9363):
+        t.ok(p in ports, f"{case}: container port {p}")
+    t.ok(c.get("resources", {}).get("requests"), f"{case}: CH resources")
+    t.ok(dig(pod, "affinity", "podAntiAffinity", "preferredDuringSchedulingIgnoredDuringExecution"),
+         f"{case}: CH preferred anti-affinity")
+    t.ok(not dig(pod, "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"),
+         f"{case}: CH has no hard anti-affinity")
+    vols = {v["name"]: v for v in pod.get("volumes", [])}
+    t.eq(dig(vols, "tls", "secret", "secretName"), tls_secret(case), f"{case}: CH mounts the TLS Secret")
+    t.eq(dig(chi, "spec", "templates", "volumeClaimTemplates", 0, "spec", "resources", "requests", "storage"),
+         "500Gi", f"{case}: CH PVC size")
+    svc = dig(chi, "spec", "templates", "serviceTemplates", 0, default={})
+    t.eq(svc.get("generateName"), f"clickhouse-{CHI}", f"{case}: client Service name = sanzu.clickhouseHost")
+    t.eq(sorted(p["port"] for p in dig(svc, "spec", "ports", default=[])), [8443, 9440],
+         f"{case}: client Service exposes TLS ports only")
+
+    # ---------------------------------------------------------------- TLS Secret / Certificate
+    certs = by_kind(docs, "Certificate")
+    tls_secrets = [d for d in by_kind(docs, "Secret") if d["metadata"]["name"] == "sanzu-clickhouse-tls"]
+    want_names = {f"clickhouse-{CHI}.{NS}.svc", f"*.{NS}.svc", f"*.{NS}.svc.cluster.local", *replica_hosts(e)}
+    if e["tls"] == "generated":
+        t.eq(len(certs), 0, f"{case}: no Certificate")
+        if t.eq(len(tls_secrets), 1, f"{case}: generated TLS Secret"):
+            data = tls_secrets[0].get("data", {})
+            t.eq(sorted(data), ["ca.crt", "tls.crt", "tls.key"], f"{case}: TLS Secret keys")
+            pem = base64.b64decode(data.get("tls.crt", "")).decode()
+            t.ok("BEGIN CERTIFICATE" in pem, f"{case}: tls.crt is a PEM certificate")
+        t.eq(len([d for d in by_kind(docs, "Secret") if d["metadata"]["name"] == "sanzu-clickhouse-ca"]), 1,
+             f"{case}: CA Secret kept for re-issuing")
+    elif e["tls"] == "cert-manager":
+        t.eq(len(tls_secrets), 0, f"{case}: no generated TLS Secret with cert-manager")
+        if t.eq(len(certs), 1, f"{case}: one cert-manager Certificate"):
+            cs = certs[0]["spec"]
+            t.eq(cs.get("secretName"), "sanzu-clickhouse-tls", f"{case}: Certificate secretName")
+            t.eq(cs.get("issuerRef"), {"kind": "ClusterIssuer", "name": "internal-ca"}, f"{case}: issuerRef")
+            missing = want_names - set(cs.get("dnsNames", []))
+            t.ok(not missing, f"{case}: Certificate dnsNames missing {sorted(missing)}")
+    else:
+        t.eq(len(certs) + len(tls_secrets), 0, f"{case}: existingSecret renders no TLS objects")
+
+    # ---------------------------------------------------------------- users Secret
+    us = [d for d in by_kind(docs, "Secret") if d["metadata"]["name"] == "sanzu-clickhouse-users"]
+    if e["users"] == "sanzu-clickhouse-users":
+        if t.eq(len(us), 1, f"{case}: users Secret"):
+            t.eq(sorted(us[0].get("data", {})), ["admin-password", "grafana-password", "ingest-password"],
+                 f"{case}: users Secret keys")
+    else:
+        t.eq(len(us), 0, f"{case}: no users Secret with existingSecret")
+
+    # ---------------------------------------------------------------- NetworkPolicy
+    nps = {d["metadata"]["name"]: d for d in by_kind(docs, "NetworkPolicy")}
+    if e["policy"]:
+        np = nps.get("sanzu-clickhouse")
+        if t.ok(np, f"{case}: ClickHouse NetworkPolicy exists"):
+            t.eq(dig(np, "spec", "podSelector", "matchLabels"), {"clickhouse.altinity.com/chi": CHI},
+                 f"{case}: policy selects CHI pods")
+            plain, tls_open = None, None
+            for rule in np["spec"]["ingress"]:
+                pts = {p["port"] for p in rule.get("ports", [])}
+                if 9000 in pts:
+                    plain = rule
+                if 9440 in pts:
+                    tls_open = rule
+            if t.ok(plain, f"{case}: plaintext rule"):
+                t.ok({8123, 9000, 9009} <= {p["port"] for p in plain["ports"]}, f"{case}: 8123/9000/9009 restricted")
+                t.ok(plain.get("from"), f"{case}: plaintext ports have a source restriction")
+                srcs = plain.get("from", [])
+                t.ok({"podSelector": {"matchLabels": {"clickhouse.altinity.com/chi": CHI}}} in srcs,
+                     f"{case}: plaintext allowed from CH pods")
+                t.ok({"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}}} in srcs,
+                     f"{case}: plaintext allowed from the operator namespace")
+                t.ok(not ({8443, 9440} & {p["port"] for p in plain["ports"]}), f"{case}: TLS ports not in plaintext rule")
+            if t.ok(tls_open, f"{case}: TLS rule"):
+                t.ok("from" not in tls_open, f"{case}: 8443/9440 open to every client")
+        t.ok("sanzu-keeper" in nps, f"{case}: Keeper NetworkPolicy exists")
+    else:
+        t.eq(len(nps), 0, f"{case}: NetworkPolicies off")
+
+    # ---------------------------------------------------------------- client TLS config
+    cc = t.one(docs, "ConfigMap", "sanzu-clickhouse-client")
+    x = dig(cc, "data", "sanzu-tls.xml", default="")
+    t.ok(x.lstrip().startswith("<config>"), f"{case}: client config root is <config> (clickhouse-client ignores <clickhouse> in config.d)")
+    t.ok("<secure>true</secure>" in x, f"{case}: client config secure")
+    t.ok("<caConfig>/etc/clickhouse-client/tls/ca.crt</caConfig>" in x, f"{case}: client CA")
+    t.ok("<verificationMode>strict</verificationMode>" in x, f"{case}: client strict verification")
+
+    # ---------------------------------------------------------------- migrations
+    jobs = mine(docs, "Job", "migrations")
+    cms = [d for d in mine(docs, "ConfigMap", "migrations")]
+    if e["migrations"]:
+        if t.eq(len(jobs), 1, f"{case}: one migrations Job") and t.eq(len(cms), 1, f"{case}: migrations ConfigMap"):
+            job, cm = jobs[0], cms[0]
+            ann = job["metadata"].get("annotations", {})
+            t.eq(ann.get("helm.sh/hook"), "post-install,post-upgrade", f"{case}: hook")
+            t.eq(ann.get("helm.sh/hook-delete-policy"), "before-hook-creation", f"{case}: hook delete policy")
+            t.eq(ann.get("helm.sh/hook-weight"), "0", f"{case}: hook weight")
+            t.eq(dig(job, "spec", "backoffLimit"), 3, f"{case}: backoffLimit")
+            data = cm.get("data", {})
+            want = {"migrate.sh": "clickhouse/migrate.sh"}
+            for p in sorted(glob.glob(os.path.join(lib.ROOT, "clickhouse/migrations/*.sql"))):
+                want["migrations__" + os.path.basename(p)] = os.path.relpath(p, lib.ROOT)
+            t.eq(sorted(data), sorted(want), f"{case}: migrations ConfigMap keys")
+            for k, rel in want.items():
+                t.ok(data.get(k, "").encode() == lib.repo_file(rel), f"{case}: {k} byte-identical to {rel}")
+            pod = job["spec"]["template"]["spec"]
+            c = pod["containers"][0]
+            t.eq(c.get("command"), ["/bin/sh", "/clickhouse/migrate.sh"], f"{case}: Job runs migrate.sh unchanged")
+            t.eq(c.get("image"), "clickhouse/clickhouse-server:26.8.55.16", f"{case}: Job image")
+            env = {x["name"]: x for x in c.get("env", [])}
+            t.eq(dig(env, "CLICKHOUSE_HOST", "value"), f"clickhouse-{CHI}.{NS}.svc", f"{case}: CLICKHOUSE_HOST")
+            t.eq(dig(env, "CLICKHOUSE_PORT", "value"), "9440", f"{case}: CLICKHOUSE_PORT TLS")
+            t.eq(dig(env, "CLICKHOUSE_USER", "value"), "sanzu_admin", f"{case}: CLICKHOUSE_USER")
+            t.eq(users_secret_ref(c.get("env"), "CLICKHOUSE_PASSWORD"), {"name": e["users"], "key": "admin-password"},
+                 f"{case}: CLICKHOUSE_PASSWORD from Secret")
+            t.eq(dig(env, "MIGRATIONS_DIR", "value"), "/clickhouse/migrations", f"{case}: MIGRATIONS_DIR")
+            t.eq(dig(env, "CLUSTER", "value"), "sanzu", f"{case}: CLUSTER")
+            t.eq(dig(env, "WAIT_TIMEOUT", "value"), "900", f"{case}: WAIT_TIMEOUT")
+            mounts = {m["mountPath"]: m["name"] for m in c.get("volumeMounts", [])}
+            t.eq(mounts.get("/clickhouse"), "migrations", f"{case}: migrations mounted at /clickhouse")
+            mv = {v["name"]: v for v in pod["volumes"]}
+            items = {i["key"]: i["path"] for i in dig(mv, "migrations", "configMap", "items", default=[])}
+            t.eq(items, {k: k.replace("__", "/") for k in want}, f"{case}: migrations volume items")
+            client_tls_mounts(case, pod, "migrations Job")
+            check_no_secret_literals(case, pod, "migrations Job")
+    else:
+        t.eq(len(jobs) + len(cms), 0, f"{case}: migrations off")
+
+    # ---------------------------------------------------------------- backup
+    cjs = by_kind(docs, "CronJob")
+    if e["backup"]:
+        if t.eq(len(cjs), 1, f"{case}: backup CronJob"):
+            cj = cjs[0]
+            t.eq(dig(cj, "spec", "schedule"), "30 2 * * *", f"{case}: backup schedule")
+            t.eq(dig(cj, "spec", "successfulJobsHistoryLimit"), 3, f"{case}: success history")
+            t.eq(dig(cj, "spec", "failedJobsHistoryLimit"), 3, f"{case}: failed history")
+            pod = dig(cj, "spec", "jobTemplate", "spec", "template", "spec", default={})
+            c = pod["containers"][0]
+            script = " ".join(c.get("command", []) + c.get("args", []))
+            q = re.search(r"BACKUP [^\"]*", script)
+            if t.ok(q, f"{case}: backup query in the CronJob"):
+                q = q.group(0)
+                t.ok("TABLE sanzu.flows_5m_local" in q and "TABLE sanzu.flows_1h_local" in q,
+                     f"{case}: backup names both tables: {q}")
+                t.ok("ON CLUSTER $CLUSTER" in q, f"{case}: backup ON CLUSTER")
+                t.ok("TO S3(sanzu_backup, '$dest')" in q, f"{case}: backup to the named collection")
+            t.ok("set -eu" in script and "--secure" in script and "--port 9440" in script,
+                 f"{case}: backup fails on error and uses TLS")
+            env = {x["name"]: x for x in c.get("env", [])}
+            t.eq(dig(env, "CLICKHOUSE_USER", "value"), "sanzu_admin", f"{case}: backup user")
+            t.eq(users_secret_ref(c.get("env"), "CLICKHOUSE_PASSWORD"), {"name": e["users"], "key": "admin-password"},
+                 f"{case}: backup password from Secret (read by clickhouse-client from env)")
+            client_tls_mounts(case, pod, "backup CronJob")
+            check_no_secret_literals(case, pod, "backup CronJob")
+        nc = files.get("config.d/sanzu-backup.xml", "")
+        t.ok("<sanzu_backup>" in nc, f"{case}: named collection sanzu_backup in the CHI")
+        chenv = {x["name"]: x for x in dig(chi, "spec", "templates", "podTemplates", 0, "spec",
+                                            "containers", 0, "env", default=[]) or []}
+        if e["creds"]:
+            t.ok('<access_key_id from_env="SANZU_BACKUP_ACCESS_KEY_ID"/>' in nc
+                 and '<secret_access_key from_env="SANZU_BACKUP_SECRET_ACCESS_KEY"/>' in nc,
+                 f"{case}: named collection credentials from env")
+            t.eq(dig(chenv, "SANZU_BACKUP_ACCESS_KEY_ID", "valueFrom", "secretKeyRef"),
+                 {"name": e["creds"], "key": "access-key-id"}, f"{case}: CH pod env access key from Secret")
+            t.eq(dig(chenv, "SANZU_BACKUP_SECRET_ACCESS_KEY", "valueFrom", "secretKeyRef"),
+                 {"name": e["creds"], "key": "secret-access-key"}, f"{case}: CH pod env secret key from Secret")
+        else:
+            t.ok("<use_environment_credentials>1</use_environment_credentials>" in nc and "from_env" not in nc,
+                 f"{case}: named collection uses environment credentials")
+            t.ok(not chenv, f"{case}: no backup env without a credentials Secret")
+        if case == "clickhouse-external":
+            t.ok("?a=1&amp;b=2</url>" in nc, f"{case}: endpoint XML-escaped")
+    else:
+        t.eq(len(cjs), 0, f"{case}: no CronJob when backup disabled")
+        t.ok("config.d/sanzu-backup.xml" not in files, f"{case}: no named collection when backup disabled")
+
+# Migrations wait until every replica sees the whole cluster (race found by make helm-kind).
+for case, want in (("default", 2), ("ha", 4)):
+    job = t.one(t.load(case), "Job", "sanzu-clickhouse-migrate")
+    inits = dig(job, "spec", "template", "spec", "initContainers", default=[])
+    w = [c for c in inits if c.get("name") == "wait-cluster"]
+    if t.ok(len(w) == 1, f"[{case}] migrate Job has a wait-cluster init container"):
+        env = {e["name"]: e.get("value") for e in w[0].get("env", [])}
+        t.eq(len(env.get("HOSTS", "").split()), want, f"[{case}] wait-cluster checks every replica")
+        t.ok(f"want={want}" in w[0]["command"][-1], f"[{case}] wait-cluster wants {want} hosts")
+
+t.done()

@@ -1,0 +1,40 @@
+{{- $name := include "sanzu.kafkaName" . -}}
+{{- $pool := include "sanzu.kafka.poolName" . -}}
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: {{ $pool }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "kafka") | nindent 4 }}
+    strimzi.io/cluster: {{ $name }}
+spec:
+  replicas: {{ .Values.kafka.replicas }}
+  roles:
+    - controller
+    - broker
+  storage:
+    type: persistent-claim
+    size: {{ .Values.kafka.storage.size | quote }}
+    {{- with .Values.kafka.storage.storageClass }}
+    class: {{ . | quote }}
+    {{- end }}
+    deleteClaim: {{ .Values.kafka.storage.deleteClaim }}
+    kraftMetadata: shared
+  {{- with .Values.kafka.resources }}
+  resources:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.kafka.jvmOptions }}
+  jvmOptions:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  template:
+    pod:
+      topologySpreadConstraints:
+        - maxSkew: {{ .Values.kafka.topologySpread.maxSkew }}
+          topologyKey: {{ .Values.kafka.topologySpread.topologyKey }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              strimzi.io/cluster: {{ $name }}
+              strimzi.io/pool-name: {{ $pool }}

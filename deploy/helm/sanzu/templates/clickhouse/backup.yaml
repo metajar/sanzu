@@ -1,0 +1,103 @@
+{{- /*
+Backups (S10): a daily CronJob runs, as sanzu_admin over TLS,
+
+  BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER <cluster>
+    TO S3(sanzu_backup, '<UTC yyyymmddThhmmssZ>/')
+
+sanzu_backup is a named collection in the CHI config (config.d/sanzu-backup.xml): url =
+backup.s3Endpoint, credentials from_env (backup.credentialsSecret, injected into the ClickHouse
+pods) or use_environment_credentials (IAM role / IRSA) when no Secret is given. The password reaches
+clickhouse-client through the CLICKHOUSE_PASSWORD env var (read natively), never argv or the query.
+
+ON CLUSTER + Replicated tables: every host takes part, and for each ReplicatedMergeTree table the
+replicas of a shard agree through Keeper on which one writes each part, so every shard's data is
+stored once, and a backup made of N shards restores to N shards. The query returns only after all
+hosts finish; any host failing makes it fail, and the Job exits non-zero.
+
+---- RESTORE (copy into the README) ----------------------------------------------------------
+  1. Pick the backup: list the bucket prefix (each run is <s3Endpoint><yyyymmddThhmmssZ>/).
+  2. Make sure the schema exists (helm install/upgrade runs the migrations Job) and the cluster
+     has the same number of shards as when the backup was taken.
+  3. RESTORE needs the target tables empty. Empty them (this deletes their current rows):
+       kubectl -n <ns> exec -it chi-<chi>-<cluster>-0-0-0 -c clickhouse -- clickhouse-client \
+         --user sanzu_admin --ask-password --multiquery --query "
+         TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER <cluster> SYNC;
+         TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER <cluster> SYNC;
+         RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER <cluster>
+           FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/')"
+     Each shard restores its data once and replication fills its other replicas; the
+     Distributed tables sanzu.flows_5m / sanzu.flows_1h show the rows right away.
+     (Restoring under another name, RESTORE ... AS ..., fails with REPLICA_ALREADY_EXISTS: the
+     backup keeps the tables' Keeper paths. Restore into a separate cluster to compare instead.)
+  4. Not backed up (PRD S10): raw flows (flows_local, 15-day TTL) and flows_1m (7-day TTL).
+----------------------------------------------------------------------------------------------
+*/ -}}
+{{- if .Values.backup.enabled }}
+{{- $b := .Values.backup -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "sanzu.fullname" . }}-clickhouse-backup
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "backup") | nindent 4 }}
+spec:
+  schedule: {{ $b.schedule | quote }}
+  {{- with $b.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: {{ int $b.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ int $b.failedJobsHistoryLimit }}
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "backup") | nindent 8 }}
+    spec:
+      backoffLimit: {{ int $b.backoffLimit }}
+      template:
+        metadata:
+          labels:
+            {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "backup") | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- include "sanzu.clickhouse.clientPodSecurity" . | nindent 12 }}
+          containers:
+            - name: backup
+              image: {{ include "sanzu.image" (dict "ctx" $ "key" "clickhouse") }}
+              imagePullPolicy: {{ .Values.images.pullPolicy }}
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  dest="$(date -u +%Y%m%dT%H%M%SZ)/"
+                  echo "backup: sanzu.flows_5m_local, sanzu.flows_1h_local -> sanzu_backup/$dest"
+                  clickhouse-client --host "$CLICKHOUSE_HOST" --port 9440 --secure \
+                    --query "BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER $CLUSTER TO S3(sanzu_backup, '$dest')"
+                  echo "backup: done"
+              env:
+                - {name: CLICKHOUSE_HOST, value: {{ include "sanzu.clickhouseHost" . | quote }}}
+                - {name: CLICKHOUSE_USER, value: sanzu_admin}
+                - name: CLICKHOUSE_PASSWORD
+                  valueFrom:
+                    secretKeyRef: {name: {{ include "sanzu.chSecretName" . }}, key: admin-password}
+                - {name: CLUSTER, value: {{ .Values.clickhouse.cluster | quote }}}
+                - {name: HOME, value: /tmp}
+              volumeMounts:
+                {{- include "sanzu.clickhouse.clientVolumeMounts" . | nindent 16 }}
+                - name: tmp
+                  mountPath: /tmp
+              securityContext:
+                {{- include "sanzu.clickhouse.clientContainerSecurity" . | nindent 16 }}
+              resources:
+                {{- toYaml $b.resources | nindent 16 }}
+          volumes:
+            {{- include "sanzu.clickhouse.clientVolumes" . | nindent 12 }}
+            - name: tmp
+              emptyDir: {}
+{{- end }}

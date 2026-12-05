@@ -1,0 +1,42 @@
+# Larger production-style install: 2 shards, external secrets, cert-manager, backups, monitoring.
+clickhouse:
+  shardsCount: 2
+  auth:
+    existingSecret: sanzu-clickhouse-users-ext
+  tls:
+    certManager:
+      issuerRef: {kind: ClusterIssuer, name: internal-ca}
+    interserver: true
+kafka:
+  replicas: 5
+goflow2:
+  replicas: 4
+  service:
+    annotations:
+      metallb.universe.tf/loadBalancerIPs: 192.0.2.10
+connect:
+  replicas: 6
+backup:
+  enabled: true
+  s3Endpoint: https://s3.example.internal/sanzu-backups/
+  credentialsSecret: sanzu-backup-s3
+grafana:
+  adminSecret: corp-grafana-admin
+  env:
+    GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+    GF_AUTH_DISABLE_LOGIN_FORM: "true"
+monitoring:
+  labels:
+    release: kube-prometheus-stack
+  serviceMonitors:
+    enabled: true
+  prometheusRules:
+    enabled: true
+    extraGroups:
+      - name: sanzu-extra
+        rules:
+          - alert: SanzuTestAlert
+            expr: vector(0) > 1
+            for: 5m
+            labels: {severity: info}
+            annotations: {summary: test}

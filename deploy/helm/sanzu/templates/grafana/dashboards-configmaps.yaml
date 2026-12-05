@@ -1,0 +1,17 @@
+{{- /* One ConfigMap per grafana/dashboards/*.json, byte-identical, labelled for the Grafana
+       sidecar convention. Rendered whether or not the bundled Grafana is enabled. */ -}}
+{{- range $path := splitList "\n" (include "sanzu.grafana.dashboardPaths" $) }}
+{{- if $path }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sanzu.grafana.dashboardConfigMap" (dict "ctx" $ "path" $path) }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "grafana") | nindent 4 }}
+    {{ $.Values.grafana.dashboardLabel }}: "1"
+  annotations:
+    {{ $.Values.grafana.dashboardFolderAnnotation }}: {{ $.Values.grafana.dashboardFolder | quote }}
+{{- include "sanzu.filesConfigMapData" (dict "ctx" $ "globs" (list $path) "prefix" "files/grafana/dashboards/" "maxBytes" 921600) }}
+{{- end }}
+{{- end }}

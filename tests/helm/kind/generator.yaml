@@ -1,0 +1,23 @@
+# NetFlow v5 generator (pinned by digest as in docs/versions.md) sending to the goflow2
+# ClusterIP Service of release "sanzu". Test-only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: e2e-generator
+  namespace: sanzu
+  labels: {app: e2e-generator}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: e2e-generator}
+  template:
+    metadata:
+      labels: {app: e2e-generator}
+    spec:
+      containers:
+        - name: generator
+          image: networkstatic/nflow-generator@sha256:e8a187f9f68abc8bf45b26d2091a9dc3baa63feea5048d8608e1f42c2f6146fd
+          args: ["-t", "sanzu-goflow2.sanzu.svc.cluster.local", "-p", "2055"]
+          resources:
+            requests: {cpu: 50m, memory: 32Mi}
+            limits: {memory: 128Mi}
