@@ -1,1 +1,4 @@
 .env
+__pycache__/
+# downloaded GeoIP databases (connect/data/geoip/fetch-dbip.sh)
+connect/data/geoip/dbip/
