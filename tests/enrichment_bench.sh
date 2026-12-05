@@ -134,7 +134,7 @@ full_cfg() { # full_cfg FILE WITH_PIPELINE(0|1)
     if [ "$2" = 1 ]; then
       # the top-level `pipeline:` section of pipeline.yaml, with threads set
       awk -v t="$THREADS" '/^pipeline:/ { p = 1; print; print "  threads: " t; next }
-                           /^[a-z]/ { p = 0 } p' connect/pipeline.yaml
+                           /^[a-z]/ { p = 0 } p && /^  threads:/ { next } p' connect/pipeline.yaml
     else
       echo "pipeline: { threads: $THREADS, processors: [] }"
     fi

@@ -1,7 +1,7 @@
 # Sanzu ETL: Kafka flows-raw -> decode -> normalize -> enrich -> ClickHouse.
 #
 # Run: redpanda-connect run -r "/connect/processors/*.yaml" /connect/pipeline.yaml
-# (Bento: bento -r "/connect/processors/*.yaml" -c /connect/pipeline.yaml)
+# (Bento: SANZU_PROTOBUF_OPERATOR=to_json bento -r "/connect/processors/*.yaml" -c /connect/pipeline.yaml)
 # The repo's connect/ directory must be mounted at /connect (proto paths are absolute).
 #
 # Environment (Docker defaults):
@@ -20,7 +20,10 @@
 #
 # Record format: goflow2 v2 `-format bin` writes <varint length><flowpb.FlowMessage>.
 # Decode: prepend byte 0x0A so the record is a valid sanzu.FlowEnvelope (see
-# proto/sanzu_envelope.proto), decode with `protobuf` to JSON and take `.flow`.
+# proto/sanzu_envelope.proto), decode with `protobuf` and take `.flow`.
+#
+# Tuning (env, defaults in brackets): CONNECT_THREADS [-1 = one per CPU],
+# CONNECT_CHECKPOINT_LIMIT [20000], SANZU_PROTOBUF_OPERATOR [decode; Bento: to_json].
 #
 # Row contract handed to the enrich_* resources (connect/processors/*.yaml):
 # a JSON object with exactly the sanzu.flows columns (docs/schema.md); IPs as
@@ -28,8 +31,8 @@
 # 64-bit counters as numbers, enrich_missing = []. A processor only overwrites
 # its own columns and appends its name to enrich_missing on a miss.
 #
-# Errors: decode and normalize run inside a `branch`, so on failure the message
-# keeps its original bytes, is flagged errored and goes to Kafka flows-dlq with
+# Errors: if decode or normalize fails, the message gets its original bytes back
+# (metadata sanzu_raw, step dlq_restore), is flagged errored and goes to Kafka flows-dlq with
 # the error in header `sanzu_error`. Everything else is batched into ClickHouse.
 # Kafka offsets are committed only after the output acknowledges (at-least-once).
 
@@ -50,103 +53,121 @@ input:
         password: "${KAFKA_SASL_PASSWORD:}"
     topics: [ flows-raw ]
     consumer_group: sanzu-connect
-    checkpoint_limit: 20000
+    checkpoint_limit: ${CONNECT_CHECKPOINT_LIMIT:20000}
 
 pipeline:
+  # CONNECT_THREADS: processing threads per Connect replica (-1 = one per CPU).
+  threads: ${CONNECT_THREADS:-1}
   processors:
     - try:
-        - label: decode_normalize
-          branch:
-            # 0x0A = protobuf tag of FlowEnvelope.flow (field 1, length-delimited);
-            # the record's own varint prefix then serves as the field length.
-            request_map: 'root = "\n" + content().string()'
-            processors:
-              # try: stop at the first failure so the DLQ header carries its error
-              - try:
-                  - protobuf:
-                      operator: to_json
-                      message: sanzu.FlowEnvelope
-                      import_paths: [ /connect/proto ]
-                      use_proto_names: true
-                      discard_unknown: true
-                  - label: normalize
-                    mapping: |
-                      # protojson: 64-bit ints are strings, bytes are base64, enums are
-                      # names, and zero values are omitted (hence every .or(default)).
-                      map ip {
-                        let b = this.decode("base64")
-                        root = match $b.length() {
-                          0 => "::"
-                          4 => "::ffff:" + range(0, 4).map_each(i -> $b.index(i).string()).join(".")
-                          16 => $b.encode("hex").re_find_all("....").join(":")
-                          _ => throw("address has %d bytes, want 4 or 16".format($b.length()))
-                        }
-                      }
-                      map secs {
-                        # integer division: float division would round up near a second boundary
-                        let n = this.int64()
-                        root = (($n - $n % 1000000000) / 1000000000).int64()
-                      }
+        # decode + normalize (one `try`: stop at the first failure so the DLQ header
+        # carries its error). The original record is kept in metadata sanzu_raw and
+        # put back below if anything fails, so the DLQ gets the bytes as received.
+        # (A `branch` did the same but cost ~10 us/flow.)
+        - label: decode_prepare
+          # 0x0A = protobuf tag of FlowEnvelope.flow (field 1, length-delimited);
+          # the record's own varint prefix then serves as the field length.
+          mapping: |
+            meta sanzu_raw = content()
+            root = "\n" + content().string()
+        - label: decode
+          protobuf:
+            # decode (Connect) builds the structured message directly, ~35 us/flow
+            # cheaper than to_json + JSON parse. Bento has only to_json: run Bento
+            # with SANZU_PROTOBUF_OPERATOR=to_json (normalize accepts both).
+            operator: ${SANZU_PROTOBUF_OPERATOR:decode}
+            message: sanzu.FlowEnvelope
+            import_paths: [ /connect/proto ]
+            use_proto_names: true
+            discard_unknown: true
+        - label: normalize
+          mapping: |
+            # `decode` gives bytes fields as bytes and integers as numbers; `to_json`
+            # (Bento) gives base64 strings and 64-bit ints as strings. Both are
+            # accepted. Enums are names; zero values are omitted (hence .or()).
+            map ip {
+              let b = if this.type() == "string" { this.decode("base64") } else { this }
+              root = match $b.length() {
+                0 => "::"
+                4 => "::ffff:" + $b.index(0).string() + "." + $b.index(1).string() + "." + $b.index(2).string() + "." + $b.index(3).string()
+                16 => $b.encode("hex").apply("hex_ip")
+                _ => throw("address has %d bytes, want 4 or 16".format($b.length()))
+              }
+            }
+            map hex_ip {
+              # 32 hex digits -> 8 groups (no regex: this runs up to 3 times per flow)
+              root = this.slice(0, 4) + ":" + this.slice(4, 8) + ":" + this.slice(8, 12) + ":" + this.slice(12, 16) + ":" + this.slice(16, 20) + ":" + this.slice(20, 24) + ":" + this.slice(24, 28) + ":" + this.slice(28, 32)
+            }
+            map secs {
+              # integer division: float division would round up near a second boundary
+              let n = this.int64()
+              root = (($n - $n % 1000000000) / 1000000000).int64()
+            }
 
-                      let f = this.flow.or(throw("record holds no FlowMessage"))
+            let f = this.flow.or(throw("record holds no FlowMessage"))
 
-                      root.time_received = $f.time_received_ns.or("0").apply("secs")
-                      root.time_flow_start = $f.time_flow_start_ns.or("0").apply("secs")
-                      root.time_flow_end = $f.time_flow_end_ns.or("0").apply("secs")
-                      root.sampling_rate = $f.sampling_rate.or("0").uint64()
-                      root.flow_type = $f.type.or("FLOWUNKNOWN").string()
+            root.time_received = $f.time_received_ns.or("0").apply("secs")
+            root.time_flow_start = $f.time_flow_start_ns.or("0").apply("secs")
+            root.time_flow_end = $f.time_flow_end_ns.or("0").apply("secs")
+            root.sampling_rate = $f.sampling_rate.or("0").uint64()
+            root.flow_type = $f.type.or("FLOWUNKNOWN").string()
 
-                      root.exporter_address = $f.sampler_address.or("").apply("ip")
-                      root.exporter_name = ""
-                      root.exporter_site = ""
-                      root.exporter_role = ""
+            root.exporter_address = $f.sampler_address.or("").apply("ip")
+            root.exporter_name = ""
+            root.exporter_site = ""
+            root.exporter_role = ""
 
-                      root.in_if_index = $f.in_if.or(0).uint32()
-                      root.out_if_index = $f.out_if.or(0).uint32()
-                      root.in_if_name = ""
-                      root.in_if_description = ""
-                      root.in_if_boundary = ""
-                      root.out_if_name = ""
-                      root.out_if_description = ""
-                      root.out_if_boundary = ""
-                      root.in_if_speed = 0
-                      root.out_if_speed = 0
+            root.in_if_index = $f.in_if.or(0).uint32()
+            root.out_if_index = $f.out_if.or(0).uint32()
+            root.in_if_name = ""
+            root.in_if_description = ""
+            root.in_if_boundary = ""
+            root.out_if_name = ""
+            root.out_if_description = ""
+            root.out_if_boundary = ""
+            root.in_if_speed = 0
+            root.out_if_speed = 0
 
-                      root.src_addr = $f.src_addr.or("").apply("ip")
-                      root.dst_addr = $f.dst_addr.or("").apply("ip")
-                      root.src_port = $f.src_port.or(0).uint16()
-                      root.dst_port = $f.dst_port.or(0).uint16()
-                      root.src_as = $f.src_as.or(0).uint32()
-                      root.dst_as = $f.dst_as.or(0).uint32()
-                      root.src_country = ""
-                      root.dst_country = ""
-                      root.src_net_name = ""
-                      root.src_net_site = ""
-                      root.src_net_role = ""
-                      root.src_net_tenant = ""
-                      root.dst_net_name = ""
-                      root.dst_net_site = ""
-                      root.dst_net_role = ""
-                      root.dst_net_tenant = ""
+            root.src_addr = $f.src_addr.or("").apply("ip")
+            root.dst_addr = $f.dst_addr.or("").apply("ip")
+            root.src_port = $f.src_port.or(0).uint16()
+            root.dst_port = $f.dst_port.or(0).uint16()
+            root.src_as = $f.src_as.or(0).uint32()
+            root.dst_as = $f.dst_as.or(0).uint32()
+            root.src_country = ""
+            root.dst_country = ""
+            root.src_net_name = ""
+            root.src_net_site = ""
+            root.src_net_role = ""
+            root.src_net_tenant = ""
+            root.dst_net_name = ""
+            root.dst_net_site = ""
+            root.dst_net_role = ""
+            root.dst_net_tenant = ""
 
-                      root.ip_version = match $f.etype.or(0) {
-                        2048 => 4
-                        34525 => 6
-                        _ => 0
-                      }
-                      root.proto = $f.proto.or(0).uint8()
-                      root.tcp_flags = $f.tcp_flags.or(0).uint16()
-                      root.ip_tos = $f.ip_tos.or(0).uint8()
-                      root.forwarding_status = $f.forwarding_status.or(0).uint8()
-                      root.bytes = $f.bytes.or("0").uint64()
-                      root.packets = $f.packets.or("0").uint64()
+            root.ip_version = match $f.etype.or(0) {
+              2048 => 4
+              34525 => 6
+              _ => 0
+            }
+            root.proto = $f.proto.or(0).uint8()
+            root.tcp_flags = $f.tcp_flags.or(0).uint16()
+            root.ip_tos = $f.ip_tos.or(0).uint8()
+            root.forwarding_status = $f.forwarding_status.or(0).uint8()
+            root.bytes = $f.bytes.or("0").uint64()
+            root.packets = $f.packets.or("0").uint64()
 
-                      root.enrich_missing = []
-            result_map: 'root = this'
+            root.enrich_missing = []
+            meta sanzu_raw = deleted()
         - resource: enrich_exporter
         - resource: enrich_interface
         - resource: enrich_geoip
         - resource: enrich_prefix
+    - label: dlq_restore
+      switch:
+        - check: errored()
+          processors:
+            - mapping: 'root = @sanzu_raw'
 
 # Output. Decode/normalize failures (errored()) go straight to flows-dlq. Rows go
 # to ClickHouse through a `fallback` chain, so one bad row never blocks the topic:
