@@ -16,6 +16,29 @@ Every image and plugin the repo uses, pinned exactly. Update a version here and 
 | Grafana | `grafana/grafana:13.3.2` | `grafana.yaml` (`grafana`) | Current Grafana release. |
 | ClickHouse datasource plugin | `grafana-clickhouse-datasource@4.25.0` | `grafana.yaml` (`GF_PLUGINS_PREINSTALL_SYNC`) | Official ClickHouse plugin, installed when Grafana starts (needs network access on first start). |
 
+## Kubernetes (`deploy/helm/`)
+
+The chart reuses the runtime images above (ClickHouse, Keeper, goflow2, Connect, Grafana and its plugin) from `deploy/helm/sanzu/values.yaml` `images:`. Kubernetes adds:
+
+| Component | Pin | Used in | Reason / source |
+|---|---|---|---|
+| Strimzi operator + CRDs | `1.3.1` (API `kafka.strimzi.io/v1`) | prerequisite; `tests/helm/schemas.sh`, `tests/helm_kind.sh` | Latest release on 2026-12-05. Needs Kubernetes >= 1.32. |
+| Kafka on Kubernetes | `4.3.2` | `values.yaml` `kafka.version` | Newest Kafka that Strimzi 1.3.1 supports. **Differs from Docker (apache/kafka 4.4.0) on purpose**; the clients (goflow2's sarama at protocol 2.8.0, Connect's franz-go) work with both. Move to 4.4.x when Strimzi supports it. |
+| Altinity clickhouse-operator + CRDs | `0.27.4` | prerequisite; `tests/helm/schemas.sh`, `tests/helm_kind.sh` | Latest release on 2026-12-05. CHI + CHK (Keeper); passwords via `valueFrom.secretKeyRef`. |
+| prometheus-operator CRDs | `v0.95.2` | `tests/helm/schemas.sh` (schemas only), `tests/helm_kind.sh` | ServiceMonitor, PodMonitor, PrometheusRule. Not needed unless `monitoring.*` is enabled. |
+| cert-manager CRDs | `v1.21.3` | `tests/helm/schemas.sh` (schemas only) | `Certificate` when `clickhouse.tls.certManager.issuerRef` is set. Optional. |
+
+## Kubernetes test tooling (`tests/helm/tools.sh`)
+
+Downloaded on demand, sha256-checked, into `$SANZU_TOOLS_DIR` (default `~/.cache/sanzu/tools`). Nothing is installed system-wide.
+
+| Tool | Pin | Use |
+|---|---|---|
+| helm | `v4.3.2` | lint/template (`make test-helm`), install (`make helm-kind`). The chart is `apiVersion: v2` and also works with Helm 3. |
+| kubeconform | `v0.8.0` | strict schema validation against Kubernetes 1.35.0 + the CRDs above |
+| kubectl | `v1.37.3` | `make helm-kind` |
+| kind | `v0.33.0`, node `kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0` | `make helm-kind` |
+
 ## Test-only images
 
 | Image | Pin | Used in | Reason |
