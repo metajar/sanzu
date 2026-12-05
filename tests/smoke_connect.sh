@@ -20,8 +20,11 @@ run() { docker run --rm -v "${dir:-$root/connect}:/connect:ro" "$@" >"$tmp/out" 
 unit() {
   run "$CONNECT_IMAGE" test -r '/connect/processors/*.yaml' /connect/tests/... ||
     fail "unit tests in $CONNECT_IMAGE${1:-}"
-  run "$BENTO_IMAGE" -r '/connect/processors/*.yaml' test /connect/tests/... ||
+  # Bento has no protobuf `decode` operator: it runs the pipeline with to_json.
+  run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" -r '/connect/processors/*.yaml' test /connect/tests/... ||
     fail "unit tests in $BENTO_IMAGE${1:-}"
+  run -e SANZU_PROTOBUF_OPERATOR=to_json "$CONNECT_IMAGE" test -r '/connect/processors/*.yaml' /connect/tests/... ||
+    fail "unit tests in $CONNECT_IMAGE with SANZU_PROTOBUF_OPERATOR=to_json${1:-}"
 }
 
 cd "$root"
@@ -30,7 +33,7 @@ for f in connect/processors/*.yaml; do files="$files /$f"; done
 
 # 1. lint
 run "$CONNECT_IMAGE" lint $files || fail "lint in $CONNECT_IMAGE"
-run "$BENTO_IMAGE" lint $files || fail "lint in $BENTO_IMAGE"
+run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" lint $files || fail "lint in $BENTO_IMAGE"
 
 # 2. unit tests
 unit
