@@ -1,0 +1,10 @@
+{{- if .Values.grafana.enabled }}
+{{- $files := merge (dict "ctx" $) (include "sanzu.grafana.provisioningFiles" . | fromJson) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sanzu.grafana.name" . }}-provisioning
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "grafana") | nindent 4 }}
+{{- include "sanzu.filesConfigMapData" $files }}
+{{- end }}
