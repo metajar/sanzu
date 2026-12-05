@@ -1,0 +1,192 @@
+# promtool unit tests for prometheus/rules/sanzu-alerts.yaml.
+# Run: make test-monitoring-rules (promtool in the pinned Prometheus image, no stack needed).
+# Every alert has a firing case and at least one case where it must stay silent.
+rule_files:
+  - ../rules/sanzu-alerts.yaml
+
+evaluation_interval: 15s
+
+tests:
+  # SanzuTargetDown: fires after 2 minutes of up == 0, only for the down target.
+  - interval: 15s
+    input_series:
+      - series: 'up{job="connect", instance="connect:4195"}'
+        values: '0x20'
+      - series: 'up{job="goflow2", instance="goflow2:8080"}'
+        values: '1x20'
+      - series: 'up{job="kafka", instance="kafka-exporter:9308"}'
+        values: '1 1 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SanzuTargetDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SanzuTargetDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: connect
+              instance: connect:4195
+            exp_annotations:
+              summary: "Scrape target connect/connect:4195 is down"
+              description: "Prometheus has failed to scrape connect:4195 (job connect) for 2 minutes."
+
+  # SanzuKafkaConsumerLagHigh: summed over partitions, > 100000 for 10 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '60000x20'
+      - series: 'kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '50000x20'
+      # -1 = no committed offset yet: skipped, not subtracted
+      - series: 'kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-raw", partition="2"}'
+        values: '-1x20'
+      # another group and another topic never count
+      - series: 'kafka_consumergroup_lag{consumergroup="other", topic="flows-raw", partition="0"}'
+        values: '900000x20'
+      - series: 'kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-dlq", partition="0"}'
+        values: '900000x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuKafkaConsumerLagHigh
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SanzuKafkaConsumerLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              consumergroup: sanzu-connect
+              topic: flows-raw
+            exp_annotations:
+              summary: "Consumer group sanzu-connect lags 110000 records on flows-raw"
+              description: "Connect has had more than 100000 unconsumed records on flows-raw for 10 minutes. Flows reach ClickHouse late; retention is 48 h."
+
+  - name: lag below threshold stays silent
+    interval: 1m
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99999x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SanzuKafkaConsumerLagHigh
+        exp_alerts: []
+
+  # SanzuCollectorReceiveDrops: any drop in 5 minutes, held 1 minute.
+  - interval: 15s
+    input_series:
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="goflow2:8080", remote_ip="10.0.0.1", local_ip="::", local_port="2055"}'
+        values: '0x8 0+3x20'
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="goflow2:8080", remote_ip="10.0.0.2", local_ip="::", local_port="2055"}'
+        values: '0x28'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: goflow2:8080
+            exp_annotations:
+              summary: "goflow2 goflow2:8080 dropped 21 packets in 5 minutes"
+              description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Kernel socket-buffer drops ahead of goflow2 are not visible here (see README, Monitoring)."
+
+  - name: flat drop counter stays silent
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="goflow2:8080", remote_ip="10.0.0.1", local_ip="::", local_port="2055"}'
+        values: '7x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts: []
+
+  # SanzuCollectorDecodeErrors: errors rising for 10 minutes; a short burst
+  # (templates missing right after a restart) does not fire.
+  - interval: 1m
+    input_series:
+      - series: 'goflow2_flow_decoder_error_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", name="netflow"}'
+        values: '0+60x30'
+      - series: 'goflow2_flow_decoder_error_total{job="goflow2", instance="goflow2:8080", router="10.0.0.2", name="netflow"}'
+        values: '0+60x30'
+      - series: 'goflow2_flow_decoder_error_total{job="goflow2", instance="goflow2:8080", router="10.0.0.3", name="sflow"}'
+        values: '0 5 10 10x28'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: SanzuCollectorDecodeErrors
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: SanzuCollectorDecodeErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: goflow2:8080
+              name: netflow
+            exp_annotations:
+              summary: "goflow2 goflow2:8080 fails to decode netflow packets"
+              description: "goflow2_flow_decoder_error_total has been rising for 10 minutes (2.00/s). Check goflow2_flow_process_nf_errors_total for the cause (e.g. template_not_found)."
+
+  # SanzuDLQRateNonZero: any DLQ write, held 1 minute; clickhouse output ignored.
+  - interval: 15s
+    input_series:
+      - series: 'output_sent{job="connect", instance="connect:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '0x8 0+15x20'
+      - series: 'output_sent{job="connect", instance="connect:4195", label="clickhouse", path="root.output.switch.cases.1.output"}'
+        values: '0+100x28'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SanzuDLQRateNonZero
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SanzuDLQRateNonZero
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: connect:4195
+            exp_annotations:
+              summary: "Connect sends 0.35 flows/s to flows-dlq"
+              description: "Records that failed decode or normalize are going to Kafka flows-dlq; the error is in header sanzu_error."
+
+  # SanzuConnectOutputErrors: errors for 5 minutes, per output label.
+  - interval: 1m
+    input_series:
+      - series: 'output_error{job="connect", instance="connect:4195", label="clickhouse", path="root.output.switch.cases.1.output"}'
+        values: '0 0 0+6x20'
+      - series: 'output_error{job="connect", instance="connect:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '0x22'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuConnectOutputErrors
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: SanzuConnectOutputErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: connect:4195
+              label: clickhouse
+            exp_annotations:
+              summary: "Connect output clickhouse is failing (0.10 errors/s)"
+              description: "Connect output clickhouse has reported errors for 5 minutes. Writes are retried, so lag grows until the output recovers."
+
+  # SanzuEnrichmentDataStale: per processor, older than 7 days for 15 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_data_age_seconds{job="connect", instance="connect:4195", processor="geoip"}'
+        values: '604500+60x30'
+      - series: 'sanzu_enrich_data_age_seconds{job="connect", instance="connect:4195", processor="exporter"}'
+        values: '3600+60x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SanzuEnrichmentDataStale
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: SanzuEnrichmentDataStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              processor: geoip
+            exp_annotations:
+              summary: "Enrichment data of processor geoip is 7d 0h 20m 0s old"
+              description: "sanzu_enrich_data_age_seconds{processor=\"geoip\"} is above 7 days. Refresh the processor's data source and restart Connect."

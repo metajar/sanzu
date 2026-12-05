@@ -1,0 +1,43 @@
+# Sanzu recording rules: one flows/s series per pipeline tier, used by the
+# "Pipeline health" dashboard (grafana/dashboards/pipeline-health.json).
+# Plain Prometheus rule file: the Helm chart loads it as-is (no templating).
+# Tested by prometheus/tests/sanzu-recording_test.yaml (make test-monitoring-rules).
+groups:
+  - name: sanzu-flow-rates
+    rules:
+      # Flow records decoded by goflow2. NetFlow v5 counts records in
+      # flowset_total (one DataFlowSet per record); v9/IPFIX count them in
+      # flowset_records_total; sFlow counts flow samples.
+      - record: sanzu:collector_flows:rate1m
+        expr: |
+          (sum(rate(goflow2_flow_process_nf_flowset_total{version="5", type="DataFlowSet"}[1m])) or vector(0))
+          + (sum(rate(goflow2_flow_process_nf_flowset_records_total{version=~"9|10", type="DataFlowSet"}[1m])) or vector(0))
+          + (sum(rate(goflow2_flow_process_sf_samples_total{type=~"FlowSample|ExpandedFlowSample"}[1m])) or vector(0))
+
+      # Records appended to Kafka flows-raw (one record per flow).
+      - record: sanzu:kafka_in_flows:rate1m
+        expr: sum(rate(kafka_topic_partition_current_offset{topic="flows-raw"}[1m]))
+
+      # Records Connect read from flows-raw.
+      - record: sanzu:connect_in_flows:rate1m
+        expr: sum(rate(input_received{job="connect", label="flows_raw"}[1m]))
+
+      # Flows Connect handed to the ClickHouse output. output_sent counts the
+      # archived batches, not flows, so this reads the batch processor's input.
+      # The path follows the output layout in connect/pipeline.yaml.
+      - record: sanzu:connect_out_flows:rate1m
+        expr: sum(rate(processor_received{job="connect", path="root.output.switch.cases.1.output.batching.processors.0"}[1m]))
+
+      # Flows Connect sent to the flows-dlq topic (the DLQ output is not batched).
+      - record: sanzu:dlq_flows:rate1m
+        expr: sum(rate(output_sent{job="connect", label="dlq"}[1m])) or vector(0)
+
+      # Rows added to sanzu.flows_local, from the replica that grew most.
+      # The table only grows between TTL drops, so a negative slope is clamped to 0.
+      - record: sanzu:clickhouse_inserted_flows:rate1m
+        expr: max(clamp_min(deriv(sanzu_clickhouse_table_rows{table="flows_local"}[1m]), 0))
+
+      # Unconsumed records of consumer group sanzu-connect, all partitions.
+      # kafka-exporter reports -1 for a partition with no committed offset yet.
+      - record: sanzu:kafka_consumer_lag:sum
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup="sanzu-connect"} >= 0)

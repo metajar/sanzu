@@ -26,6 +26,7 @@ Host ports and the Compose project name come from `./.env` when present. In the 
 | `NETFLOW_PORT` | 2055/udp | goflow2 NetFlow v5/v9 + IPFIX |
 | `SFLOW_PORT` | 6343/udp | goflow2 sFlow |
 | `GRAFANA_PORT` | 3000 | Grafana (admin/admin) |
+| `PROMETHEUS_PORT` | 9090 | Prometheus |
 
 To send flows from a real exporter, point it at `localhost:$NETFLOW_PORT` (UDP, NetFlow v5/v9 or IPFIX) or `localhost:$SFLOW_PORT` (sFlow).
 
@@ -50,7 +51,9 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 | `goflow2` | goflow2 v2.2.7 | `goflow2:2055/udp`, `:6343/udp`, `:8080/metrics` | Writes binary FlowMessage keyed by exporter. |
 | `generator` (x2) | nflow-generator | n/a | NetFlow v5 mock exporters, about 40 flows/s total. |
 | `connect` | Redpanda Connect 4.121.0 | `connect:4195` (`/ready`, `/metrics`) | Consumer group `sanzu-connect`. |
-| `grafana` | Grafana 13.3.2 + ClickHouse plugin 4.25.0 | `grafana:3000` | Datasource uid `clickhouse`, read-only user `grafana`. |
+| `grafana` | Grafana 13.3.2 + ClickHouse plugin 4.25.0 | `grafana:3000` | Datasources uid `clickhouse` (read-only user `grafana`) and `prometheus`. |
+| `prometheus` | Prometheus 3.16.0 | `prometheus:9090` | Scrapes every tier; rules from `prometheus/rules/`. |
+| `kafka-exporter` | kafka-exporter 1.11.0 | `kafka-exporter:9308/metrics` | Kafka brokers, topic offsets, consumer-group lag (Kafka has no native Prometheus endpoint). |
 
 The `flows` columns are listed in [docs/schema.md](docs/schema.md).
 
@@ -65,6 +68,43 @@ make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live
 make test-dashboards  # make up, then tests/dashboards.py (provisioning, table rule, every panel query)
 ```
 
+## Monitoring
+
+Prometheus (`deploy/docker/monitoring.yaml`, config `prometheus/prometheus.yaml`) scrapes every tier every 15 s:
+
+| Job | Targets | Key series |
+|---|---|---|
+| `goflow2` | `goflow2:8080` | `goflow2_flow_process_nf_flowset_total` (v5 records), `goflow2_flow_process_nf_flowset_records_total` (v9/IPFIX), `goflow2_flow_process_sf_samples_total` (sFlow), `goflow2_flow_dropped_packets_total`, `goflow2_flow_decoder_error_total` |
+| `kafka` | `kafka-exporter:9308` | `kafka_brokers`, `kafka_topic_partition_current_offset`, `kafka_consumergroup_lag` (-1 = no committed offset yet) |
+| `connect` | `connect:4195` | `input_received`, `processor_received` (flows into the ClickHouse batch), `output_sent` / `output_error` per output label, `output_latency_ns`, `kafka_lag`, enrichment `sanzu_enrich_*{processor}` |
+| `clickhouse` | `clickhouse-0{1,2}:9363` | `ClickHouseProfileEvents_InsertedRows`, `..._InsertQuery`, `..._InsertQueryTimeMicroseconds`, `ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay` |
+| `clickhouse-tables` | `clickhouse-0{1,2}:8123` | `sanzu_clickhouse_table_rows{table}`: active rows per `sanzu` table, from a read-only SQL query in ClickHouse's Prometheus output format |
+
+`prometheus/rules/sanzu-recording.yaml` turns these into one flows/s series per tier (`sanzu:collector_flows:rate1m`, `sanzu:kafka_in_flows:rate1m`, `sanzu:connect_in_flows:rate1m`, `sanzu:connect_out_flows:rate1m`, `sanzu:clickhouse_inserted_flows:rate1m`), plus `sanzu:dlq_flows:rate1m` and `sanzu:kafka_consumer_lag:sum`. Connect's `output_sent` counts archived batches, not flows, so Connect out reads the batch processor's input by its path in `connect/pipeline.yaml`; update the rule if the output layout changes.
+
+Alerts (`prometheus/rules/sanzu-alerts.yaml`; thresholds are starting points):
+
+| Alert | Fires when |
+|---|---|
+| `SanzuTargetDown` | a scrape target is down for 2 m |
+| `SanzuKafkaConsumerLagHigh` | group `sanzu-connect` lags > 100000 records on `flows-raw` for 10 m |
+| `SanzuCollectorReceiveDrops` | goflow2 dropped any received packet in the last 5 m |
+| `SanzuCollectorDecodeErrors` | goflow2 decode errors keep rising for 10 m |
+| `SanzuDLQRateNonZero` | Connect writes to `flows-dlq` |
+| `SanzuConnectOutputErrors` | a Connect output reports errors for 5 m |
+| `SanzuEnrichmentDataStale` | a processor's `sanzu_enrich_data_age_seconds` > 7 days for 15 m |
+
+The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
+
+Grafana dashboard **Pipeline health** (`grafana/dashboards/pipeline-health.json`, uid `sanzu-pipeline-health`, datasource uid `prometheus`) shows flows/s per tier, consumer lag, collector drops and decode errors, DLQ rate and output errors, insert latency, and enrichment misses, miss ratio and data age per processor. The enrichment panels stay empty until the enrichment processors export `sanzu_enrich_*`.
+
+```sh
+make test-monitoring        # stack must be running (make up): targets up, one series per tier, every panel has data
+make test-monitoring-rules  # no stack: promtool config check, rule unit tests (prometheus/tests/), dashboard static check
+```
+
+**UDP loss ahead of the collector (PRD M4).** goflow2 reports only what reaches its process: `goflow2_flow_dropped_packets_total` counts packets it dropped from its own queue. Datagrams the kernel drops because goflow2's socket buffer is full, and packets lost on the network, are not exported by goflow2 or Docker, and Prometheus has nothing to scrape for them. To check the kernel side by hand, read the counters in goflow2's network namespace: `docker compose --env-file .env -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp` (`RcvbufErrors`, `InErrors`). Network loss can only be estimated from exporter-side counters or NetFlow v9/IPFIX sequence numbers, which goflow2 does not expose. Lost flows are not recoverable.
+
 ## Repo layout
 
 | Path | Contents |
@@ -75,7 +115,8 @@ make test-dashboards  # make up, then tests/dashboards.py (provisioning, table r
 | `connect/` | `pipeline.yaml`, enrichment processor resources `processors/`, vendored proto, config unit tests |
 | `goflow2/`, `generator/` | Collector mapping and notes; generator notes |
 | `grafana/` | Provisioning (datasources) and `dashboards/` |
-| `tests/` | `smoke.sh` (full stack), per-component smoke tests, `rollups.sh`, `dashboards.py`, `dashboards_static.py` |
+| `prometheus/` | `prometheus.yaml` (scrape config), `rules/` (recording and alert rules), `tests/` (promtool rule tests) |
+| `tests/` | `smoke.sh` (full stack), per-component smoke tests, `rollups.sh`, `dashboards.py`, `dashboards_static.py`, `monitoring*.py`/`.sh` |
 | `docs/` | PRD, schema, pinned versions |
 
 ## Extending
@@ -91,4 +132,5 @@ make test-dashboards  # make up, then tests/dashboards.py (provisioning, table r
 - Docker credentials are plaintext defaults, for local testing only (PRD X2): ClickHouse `default` has no password, `grafana`/`grafana` is read-only, and the Grafana login is admin/admin. Kafka and ClickHouse run without TLS.
 - Single Kafka broker and single Keeper node, with no replication of Kafka data.
 - Grafana installs the ClickHouse plugin on first start, so it needs internet access then.
-- Prometheus monitoring and Helm come in later milestones.
+- Helm comes in a later milestone.
+- No Alertmanager in Docker: alerts are visible in Prometheus only. UDP loss ahead of goflow2 is not exported (see Monitoring).
