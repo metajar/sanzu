@@ -93,9 +93,11 @@ Alerts (`prometheus/rules/sanzu-alerts.yaml`; thresholds are starting points):
 | `SanzuCollectorDecodeErrors` | goflow2 decode errors keep rising for 10 m |
 | `SanzuDLQRateNonZero` | Connect writes to `flows-dlq` (decode failures, or rows ClickHouse rejected as bad data) |
 | `SanzuConnectOutputErrors` | a Connect output reports errors for 5 m |
-| `SanzuEnrichmentDataStale` | a processor's `sanzu_enrich_data_age_seconds` > 7 days for 15 m |
+| `SanzuEnrichmentDataStale` | `sanzu_enrich_data_age_seconds` > 35 days for `geoip` (missed monthly DB refresh) or > 90 days for `exporter`, `interface`, `prefix` (inventory not rebuilt), for 15 m |
+| `SanzuExporterSilent` | an exporter seen in the last 7 days has had no flows in `flows_1m` for > 10 min, for 5 m |
+| `SanzuExporterUnknownSamplingRate` | > 1% of an exporter's bytes in the last 15 min have `sampling_rate` 0 (not reported and not in `exporters.csv`), for 15 m. Fires in the Docker demo: the generator sends rate 0 from exporters not in the inventory. |
 
-The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
+The two exporter alerts read `sanzu_exporter_*` gauges that the `clickhouse-exporters` scrape job computes from `sanzu.flows_1m` every 60 s (`prometheus/prometheus.yaml`). The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
 
 Grafana dashboard **Pipeline health** (`grafana/dashboards/pipeline-health.json`, uid `sanzu-pipeline-health`, datasource uid `prometheus`) shows flows/s per tier, consumer lag, collector drops and decode errors, DLQ rate and output errors, insert latency, and enrichment misses, miss ratio and data age per processor.
 
