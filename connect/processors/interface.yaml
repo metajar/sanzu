@@ -46,10 +46,14 @@ processor_resources:
   # the DLQ for that reason. tests/enrichment_degraded.sh proves it per data file.
   - label: enrich_interface
     processors:
-      # try: a core that failed to build returns a processor-level error, which would
-      # skip the catch below; inside try it becomes a normal message error.
-      - try:
-          - resource: enrich_interface_core
+      # A core that failed to build returns a processor-level error, which would skip
+      # the catch below; inside a one-case switch it becomes a normal message error.
+      # switch, not try: try runs its children message by message (like for_each),
+      # which cost about 20 us CPU per flow for the four guards; switch keeps the
+      # batch, so the healthy path costs about the same as calling the core directly.
+      - switch:
+          - processors:
+              - resource: enrich_interface_core
       - catch:
           - mutation: |
               root.enrich_missing = if this.enrich_missing.contains("interface") { this.enrich_missing } else { this.enrich_missing.append("interface") }

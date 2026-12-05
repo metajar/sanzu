@@ -67,7 +67,7 @@ Never point `GEOIP_DB` at a plain ASN DB: it loads, but it reports AS organizati
 Each processor loads its data files (`connect/data/gen/*.blobl`, `*.mmdb`, or `GEOIP_DB`) when Connect builds it. If a file is missing or corrupt, that processor cannot be built. What happens then (PRD N3, E6, N1):
 
 - **Redpanda Connect (the stack).** Connect starts and stays ready. The broken processor leaves its columns empty, appends its name to `enrich_missing` on every flow, and counts every flow in `sanzu_enrich_errors_total` (plus lookups and misses). The other processors enrich as usual, every flow is stored in `sanzu.flows`, and nothing goes to `flows-dlq` for this reason. Connect also logs the cause (`Failed to obtain processor resource 'enrich_<name>_core'`) on each flow. Alert on the error ratio in the Pipeline health dashboard.
-- **How.** The pipeline calls `enrich_<name>`, a small guard. The guard runs `enrich_<name>_core`, which holds the data and the lookups, inside `try`, and a `catch` turns a failed build into a flagged flow. `deploy/docker/connect.yaml` starts Connect with `run --chilled`. Without that flag, a missing or corrupt `.blobl` import is a startup lint error, and Connect refuses to start at all. Config mistakes are still caught by `make test`, which lints in Connect and Bento.
+- **How.** The pipeline calls `enrich_<name>`, a small guard. The guard runs `enrich_<name>_core`, which holds the data and the lookups, inside a one-case `switch`, and a `catch` turns a failed build into a flagged flow. Without the `switch`, a core that failed to build returns a processor-level error that skips the `catch`. It is a `switch` and not a `try` because `try` runs its children one message at a time and loses batching; see [Performance](#performance). `deploy/docker/connect.yaml` starts Connect with `run --chilled`. Without that flag, a missing or corrupt `.blobl` import is a startup lint error, and Connect refuses to start at all. Config mistakes are still caught by `make test`, which lints in Connect and Bento.
 - **Bento.** Bento builds every resource at startup, so a broken data file stops it from starting (non-zero exit, nothing consumed). It never errors flows into the DLQ.
 - **Fix.** Restore or rebuild the file (`make enrich-data`, or fix `GEOIP_DB`) and restart Connect.
 
@@ -102,13 +102,22 @@ Processors are independent (N1). Each owns its resource file, its data, its unit
 
 Measured on 2026-12-05 with `tests/enrichment_bench.sh` (`make bench-enrichment`) in `redpandadata/connect:4.121.0`, `--cpus 4`, 4 pipeline threads, on a shared 16-core host. Expect ±10-15% from run to run.
 
+**Cost of the data-file guard.** Measured by interleaved A/B on the same host (1 M rows, `--cpus 4`, `ENRICH_BENCH_FULL_ROWS=0`). The "direct" runs used a temp copy of the bench that calls `enrich_<name>_core` and bypasses the guard.
+
+| Guard | Through the guard | Direct (no guard) | Cost |
+|---|---|---|---|
+| `try` + `catch` (2c7691c) | 41.7-48.4 k flows/s | 63.4-64.6 k | about 25%, about 20 µs CPU per flow |
+| one-case `switch` + `catch` (now) | 59.3, 59.2, 56.9 k | 64.0, 63.1, 62.7 k | about 8%, about 5 µs CPU per flow for all four guards |
+
+An earlier version of this page called the `try` guard's cost run-to-run noise. That was wrong: the A/B above shows a steady 25%.
+
 The bench threshold is soft: 50 k flows/s needs about 4 cores for the four processors, which cost about 75 µs CPU per flow. The hard 50 k flows/s gate (milestone 4, every processor on) belongs to the benchmark task, which scales Connect by pipeline threads and replicas (E7).
 
 The rows are pre-normalized: 70% IPv4 and 30% IPv6, 85% known exporters, a mix of known, unknown and 0 ifindexes, and own-prefix, private-unmatched and public addresses. The bench subtracts a baseline run that feeds the same rows without the processors.
 
 | Run | Throughput | CPU per flow |
 |---|---|---|
-| All four processors | 47-59 k flows/s before the perf pass; 50.5 k after it; 47 k with the data-file guard (within run-to-run noise). On `--cpus 2`: about 34 k. | about 70-80 µs |
+| All four processors | 47-59 k flows/s before the perf pass; 50.5 k after it. 57-59 k with the data-file guard (see below). On `--cpus 2`: about 34 k. | about 68 µs |
 | `enrich_exporter` alone | 360-510 k flows/s | about 8-11 µs |
 | `enrich_interface` alone | 240-260 k flows/s | about 16 µs |
 | `enrich_geoip` alone | 80-200 k flows/s (most variable; two `geoip_asn` calls for flows with two global addresses) | about 20-50 µs |
