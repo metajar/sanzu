@@ -3,11 +3,91 @@
 # Contract (see connect/pipeline.yaml):
 #   input   one normalized row of sanzu.flows (every column present).
 #   fills   exporter_name, exporter_site, exporter_role (keyed by exporter_address).
-#   miss    leave those columns '' and append "exporter" to enrich_missing.
 #   never   touch other columns, block on a slow/failed source, or error/drop
 #           the message (an errored message would be sent to the DLQ).
 #
-# v1 milestone 1: stub, passes rows through unchanged.
+# Source   connect/data/exporters.csv (address,name,site,role), compiled by
+#          connect/data/tools/build_exporters.py into connect/data/gen/exporters.blobl:
+#          a Bloblang literal {"<exporter_address>": "name|site|role"} built once
+#          when the config is parsed. No per-message I/O.
+# Miss     exporter_address not in the table (including "::"): the three columns
+#          are set to '' and "exporter" is appended to enrich_missing (once, after
+#          any existing entries). A lookup error is handled the same way and also
+#          counted as an error.
+# Refresh  edit the CSV, `make enrich-data` (connect/data/build), restart Connect.
+#          sanzu_enrich_data_age_seconds shows how old the loaded data is.
+# Metrics  (label processor="exporter")
+#          sanzu_enrich_lookups_total      counter: flows looked up (every flow)
+#          sanzu_enrich_misses_total       counter: flows flagged in enrich_missing
+#          sanzu_enrich_errors_total       counter: flows whose lookup raised an error
+#          sanzu_enrich_data_age_seconds   gauge:   now - build epoch of exporters.blobl
+#          The temporary metadata sanzu_enrich_exporter_* is removed before returning.
+#
+# The pipeline calls this resource inside its top-level `try`, so errored
+# messages never reach it; the `catch` below only sees (and clears) an error
+# raised by this resource's own mapping.
 processor_resources:
   - label: enrich_exporter
-    noop: {}
+    processors:
+      - mutation: |
+          import "/connect/data/gen/exporters.blobl"
+          meta sanzu_enrich_exporter_age = (timestamp_unix() - null.apply("exporters_meta").epoch).catch(0)
+          meta sanzu_enrich_exporter_err = 0
+          meta sanzu_enrich_exporter_miss = 0
+
+          # A non-object body (never produced by normalize) is left as it is: miss, no change.
+          let row = this.type().catch("") == "object"
+          let addr = if $row { this.exporter_address } else { null }
+          # get() treats "." as a path separator: escape "~" and "." in the key
+          let res = if $addr.type() == "string" && $addr != "" {
+            $addr.replace_all("~", "~0").replace_all(".", "~1").apply("exporters_lookup").catch(false)
+          } else { null }
+          let hit = $res.type() == "string"
+          if !$hit {
+            meta sanzu_enrich_exporter_miss = 1
+            meta sanzu_enrich_exporter_err = if $res == false { 1 } else { 0 }
+          }
+          if $row {
+            let f = if $hit { $res.split("|") } else { [] }
+            root.exporter_name = $f.index(0).catch("")
+            root.exporter_site = $f.index(1).catch("")
+            root.exporter_role = $f.index(2).catch("")
+            if !$hit {
+              let m = if this.enrich_missing.type() == "array" { this.enrich_missing } else { [] }
+              root.enrich_missing = if $m.contains("exporter") { $m } else { $m.append("exporter") }
+            }
+          }
+      # Fallback, should be unreachable: never leave the message errored.
+      - catch:
+          - mutation: |
+              import "/connect/data/gen/exporters.blobl"
+              meta sanzu_enrich_exporter_age = (timestamp_unix() - null.apply("exporters_meta").epoch).catch(0)
+              meta sanzu_enrich_exporter_miss = 1
+              meta sanzu_enrich_exporter_err = 1
+              if this.type().catch("") == "object" {
+                let m = if this.enrich_missing.type().catch("") == "array" { this.enrich_missing } else { [] }
+                root.enrich_missing = if $m.contains("exporter") { $m } else { $m.append("exporter") }
+              }
+      - metric:
+          type: counter
+          name: sanzu_enrich_lookups_total
+          labels: { processor: exporter }
+      - metric:
+          type: counter_by
+          name: sanzu_enrich_misses_total
+          labels: { processor: exporter }
+          value: '${! @sanzu_enrich_exporter_miss }'
+      - metric:
+          type: counter_by
+          name: sanzu_enrich_errors_total
+          labels: { processor: exporter }
+          value: '${! @sanzu_enrich_exporter_err }'
+      - metric:
+          type: gauge
+          name: sanzu_enrich_data_age_seconds
+          labels: { processor: exporter }
+          value: '${! @sanzu_enrich_exporter_age }'
+      - mutation: |
+          meta sanzu_enrich_exporter_age = deleted()
+          meta sanzu_enrich_exporter_miss = deleted()
+          meta sanzu_enrich_exporter_err = deleted()
