@@ -12,8 +12,8 @@ env_arg=""
 [ -f .env ] && env_arg="--env-file .env"
 export LOADTEST_COMPOSE="docker compose $env_arg -f deploy/docker/compose.yaml -f loadtest/compose.override.yaml"
 
-loadtest/check_record.sh
 python3 loadtest/gen_data.py
+loadtest/check_record.sh
 teardown() {
   if [ "${LOADTEST_KEEP:-0}" = 1 ]; then
     echo "bench-loadtest: LOADTEST_KEEP=1, stack left running (down: $LOADTEST_COMPOSE --profile loadtest down -v --remove-orphans)"
