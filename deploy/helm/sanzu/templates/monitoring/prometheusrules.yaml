@@ -1,0 +1,36 @@
+{{- /* One PrometheusRule per prometheus/rules/*.yml|*.yaml (standard rule file: top-level
+       groups), via the files/prometheus symlink, plus <fullname>-extra from extraGroups. */ -}}
+{{- if .Values.monitoring.prometheusRules.enabled }}
+{{- range $path := splitList "\n" (include "sanzu.filesList" (dict "ctx" $ "globs" (list "files/prometheus/rules/*.yml" "files/prometheus/rules/*.yaml"))) }}
+{{- if $path }}
+{{- $doc := $.Files.Get $path | fromYaml }}
+{{- if hasKey $doc "Error" }}
+{{- fail (printf "%s: %s" $path $doc.Error) }}
+{{- end }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "sanzu.monitoring.ruleName" (dict "ctx" $ "path" $path) }}
+  labels:
+    {{- include "sanzu.monitoring.labels" (dict "ctx" $ "component" "monitoring") | nindent 4 }}
+  annotations:
+    sanzu.io/source: {{ trimPrefix "files/" $path | quote }}
+spec:
+  groups:
+    {{- required (printf "%s has no top-level groups" $path) $doc.groups | toYaml | nindent 4 }}
+{{- end }}
+{{- end }}
+{{- with .Values.monitoring.prometheusRules.extraGroups }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "sanzu.fullname" $ }}-extra
+  labels:
+    {{- include "sanzu.monitoring.labels" (dict "ctx" $ "component" "monitoring") | nindent 4 }}
+spec:
+  groups:
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+{{- end }}

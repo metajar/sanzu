@@ -51,9 +51,17 @@ kafka:
       replicas: 3
       retentionHours: 168
       minInsyncReplicas: 2
+  # Consumer group Connect uses (fixed by connect/pipeline.yaml); granted Read in the Connect KafkaUser ACL.
+  connectGroup: sanzu-connect
+  # Pod spread across nodes for the node pool (soft: ScheduleAnyway).
+  topologySpread:
+    topologyKey: kubernetes.io/hostname
+    maxSkew: 1
   # Consumer lag metrics (M2) via Strimzi's Kafka Exporter.
   kafkaExporter:
     enabled: true
+    groupRegex: "sanzu-connect"
+    topicRegex: "flows-.*"
   # JMX Prometheus exporter on brokers.
   metrics:
     enabled: true
@@ -177,8 +185,25 @@ grafana:
   service:
     type: ClusterIP
     port: 3000
+    annotations: {}
   # SSO: put GF_AUTH_* settings here (generic OAuth or auth proxy), secrets via envFromSecrets.
+  # Merged over the chart's env (analytics off, SANZU_CLICKHOUSE_* for the datasource).
+  # Generic OAuth example (client secret from a Secret named in envFromSecrets):
+  #   env:
+  #     GF_SERVER_ROOT_URL: https://grafana.example.com/
+  #     GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+  #     GF_AUTH_GENERIC_OAUTH_NAME: SSO
+  #     GF_AUTH_GENERIC_OAUTH_CLIENT_ID: grafana
+  #     GF_AUTH_GENERIC_OAUTH_SCOPES: openid profile email groups
+  #     GF_AUTH_GENERIC_OAUTH_AUTH_URL: https://idp.example.com/oauth2/authorize
+  #     GF_AUTH_GENERIC_OAUTH_TOKEN_URL: https://idp.example.com/oauth2/token
+  #     GF_AUTH_GENERIC_OAUTH_API_URL: https://idp.example.com/oauth2/userinfo
+  #     GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: contains(groups[*], 'netops-admins') && 'Admin' || 'Viewer'
+  #     GF_AUTH_GENERIC_OAUTH_AUTO_LOGIN: "true"
+  #     GF_AUTH_DISABLE_LOGIN_FORM: "true"
+  #   envFromSecrets: [grafana-oauth]   # Secret with key GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET
   env: {}
+  # Secret names whose keys all become env vars (envFrom).
   envFromSecrets: []
   # Secret with keys admin-user, admin-password; empty: generated once.
   adminSecret: ""
@@ -190,6 +215,11 @@ grafana:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 512Mi}
   dashboardLabel: grafana_dashboard
+  # Folder for the dashboard ConfigMaps, as an annotation the Grafana sidecar can read
+  # (set its folderAnnotation to the same key). The bundled Grafana uses the provider in
+  # grafana/provisioning/dashboards/sanzu.yaml (folder "Sanzu") instead.
+  dashboardFolderAnnotation: grafana_folder
+  dashboardFolder: Sanzu
 
 # ---------------------------------------------------------------- Monitoring hooks (M1, M2)
 monitoring:

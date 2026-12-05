@@ -1,0 +1,58 @@
+{{- /* UDP ingest Service. LoadBalancer + externalTrafficPolicy Local keeps the exporter's
+source address (goflow2 records it as sampler_address); ClientIP affinity keeps one exporter
+on one pod. MetalLB / Cilium BGP settings come from goflow2.service. */ -}}
+{{- $s := .Values.goflow2.service }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sanzu.fullname" . }}-goflow2
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
+  {{- with $s.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ $s.type }}
+  {{- if ne $s.type "ClusterIP" }}
+  externalTrafficPolicy: Local
+  {{- end }}
+  sessionAffinity: ClientIP
+  {{- if and (eq $s.type "LoadBalancer") $s.loadBalancerIP }}
+  loadBalancerIP: {{ $s.loadBalancerIP }}
+  {{- end }}
+  {{- if and (eq $s.type "LoadBalancer") $s.loadBalancerClass }}
+  loadBalancerClass: {{ $s.loadBalancerClass }}
+  {{- end }}
+  selector:
+    {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
+  ports:
+    - name: netflow
+      port: {{ $s.netflowPort }}
+      targetPort: netflow
+      protocol: UDP
+    - name: sflow
+      port: {{ $s.sflowPort }}
+      targetPort: sflow
+      protocol: UDP
+---
+# Metrics Service (/metrics on 8080) for the monitoring ServiceMonitor; selected by
+# app.kubernetes.io/component=goflow2 + sanzu.io/metrics=true.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sanzu.fullname" . }}-goflow2-metrics
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
+    sanzu.io/metrics: "true"
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
+  ports:
+    - name: metrics
+      port: 8080
+      targetPort: metrics
+      protocol: TCP

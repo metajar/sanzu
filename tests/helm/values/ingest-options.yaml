@@ -1,0 +1,15 @@
+# Ingest options: Cilium/MetalLB LB settings, extra goflow2 flags, Connect extra env,
+# and a dataVolume replacing /connect/data (data/** then stays out of the ConfigMap).
+goflow2:
+  extraArgs: ["-loglevel=debug"]
+  service:
+    loadBalancerIP: 192.0.2.20
+    loadBalancerClass: io.cilium/bgp-control-plane
+connect:
+  env:
+    - name: GEOIP_COUNTRY_DB
+      value: /connect/data/geoip/country.mmdb
+  dataVolume:
+    persistentVolumeClaim:
+      claimName: sanzu-connect-data
+      readOnly: true

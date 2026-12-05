@@ -9,6 +9,10 @@
 #   CLICKHOUSE_URL       http://clickhouse-01:8123
 #   CLICKHOUSE_USER      default
 #   CLICKHOUSE_PASSWORD  (empty)
+#   KAFKA_TLS_ENABLED    false (true on Kubernetes: Strimzi TLS listener; CA from SSL_CERT_DIR)
+#   KAFKA_SASL_MECHANISM none  (SCRAM-SHA-512 on Kubernetes)
+#   KAFKA_SASL_USER      (empty)
+#   KAFKA_SASL_PASSWORD  (empty)
 #
 # Record format: goflow2 v2 `-format bin` writes <varint length><flowpb.FlowMessage>.
 # Decode: prepend byte 0x0A so the record is a valid sanzu.FlowEnvelope (see
@@ -34,6 +38,12 @@ input:
   label: flows_raw
   kafka_franz:
     seed_brokers: [ "${KAFKA_BROKERS:kafka:9092}" ]
+    tls:
+      enabled: ${KAFKA_TLS_ENABLED:false}
+    sasl:
+      - mechanism: "${KAFKA_SASL_MECHANISM:none}"
+        username: "${KAFKA_SASL_USER:}"
+        password: "${KAFKA_SASL_PASSWORD:}"
     topics: [ flows-raw ]
     consumer_group: sanzu-connect
     checkpoint_limit: 20000
@@ -142,6 +152,12 @@ output:
           label: dlq
           kafka_franz:
             seed_brokers: [ "${KAFKA_BROKERS:kafka:9092}" ]
+            tls:
+              enabled: ${KAFKA_TLS_ENABLED:false}
+            sasl:
+              - mechanism: "${KAFKA_SASL_MECHANISM:none}"
+                username: "${KAFKA_SASL_USER:}"
+                password: "${KAFKA_SASL_PASSWORD:}"
             topic: flows-dlq
             key: '${! @kafka_key }'
             metadata:

@@ -1,0 +1,77 @@
+{{- if .Values.kafka.metrics.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sanzu.kafka.metricsConfigMap" . }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "kafka") | nindent 4 }}
+data:
+  {{ include "sanzu.kafka.metricsKey" . }}: |
+    # Prometheus JMX exporter rules for Kafka brokers/controllers (KRaft).
+    lowercaseOutputName: true
+    lowercaseOutputLabelNames: true
+    rules:
+      # Per-topic broker throughput: kafka_server_brokertopicmetrics_<name>_total{topic=...}
+      - pattern: kafka.server<type=BrokerTopicMetrics, name=(.+), topic=(.+)><>Count
+        name: kafka_server_brokertopicmetrics_$1_total
+        type: COUNTER
+        labels:
+          topic: "$2"
+      - pattern: kafka.server<type=BrokerTopicMetrics, name=(.+)><>Count
+        name: kafka_server_brokertopicmetrics_$1_total
+        type: COUNTER
+      # Replication health: under-replicated / offline / under-min-ISR partitions, ISR churn.
+      - pattern: kafka.server<type=ReplicaManager, name=(.+)><>Value
+        name: kafka_server_replicamanager_$1
+        type: GAUGE
+      - pattern: kafka.server<type=ReplicaManager, name=(.+)><>Count
+        name: kafka_server_replicamanager_$1_total
+        type: COUNTER
+      - pattern: kafka.server<type=ReplicaFetcherManager, name=MaxLag, clientId=(.+)><>Value
+        name: kafka_server_replicafetchermanager_maxlag
+        type: GAUGE
+        labels:
+          clientId: "$1"
+      # Request purgatory and handler idle ratio.
+      - pattern: kafka.server<type=DelayedOperationPurgatory, name=PurgatorySize, delayedOperation=(.+)><>Value
+        name: kafka_server_delayedoperationpurgatory_purgatorysize
+        type: GAUGE
+        labels:
+          delayedOperation: "$1"
+      - pattern: kafka.server<type=KafkaRequestHandlerPool, name=RequestHandlerAvgIdlePercent><>OneMinuteRate
+        name: kafka_server_kafkarequesthandlerpool_requesthandleravgidlepercent
+        type: GAUGE
+      # KRaft controller state: active controller, offline partitions, metadata errors.
+      - pattern: kafka.controller<type=KafkaController, name=(.+)><>Value
+        name: kafka_controller_kafkacontroller_$1
+        type: GAUGE
+      - pattern: kafka.controller<type=ControllerEventManager, name=(.+)><>Value
+        name: kafka_controller_controllereventmanager_$1
+        type: GAUGE
+      - pattern: kafka.server<type=raft-metrics><>([a-z-]+)
+        name: kafka_server_raftmetrics_$1
+        type: GAUGE
+      # Network: request rates and latency percentiles, processor idle.
+      - pattern: kafka.network<type=RequestMetrics, name=RequestsPerSec, request=(.+), version=(.+)><>Count
+        name: kafka_network_requestmetrics_requests_total
+        type: COUNTER
+        labels:
+          request: "$1"
+          version: "$2"
+      - pattern: kafka.network<type=RequestMetrics, name=(.+)TimeMs, request=(Produce|FetchConsumer|FetchFollower)><>(\d+)thPercentile
+        name: kafka_network_requestmetrics_$1_time_ms
+        type: GAUGE
+        labels:
+          request: "$2"
+          quantile: "0.$3"
+      - pattern: kafka.network<type=SocketServer, name=NetworkProcessorAvgIdlePercent><>Value
+        name: kafka_network_socketserver_networkprocessoravgidlepercent
+        type: GAUGE
+      # Log size per partition.
+      - pattern: kafka.log<type=Log, name=Size, topic=(.+), partition=(.+)><>Value
+        name: kafka_log_log_size
+        type: GAUGE
+        labels:
+          topic: "$1"
+          partition: "$2"
+{{- end }}
