@@ -328,4 +328,14 @@ for case, e in EXPECT.items():
         t.eq(len(cjs), 0, f"{case}: no CronJob when backup disabled")
         t.ok("config.d/sanzu-backup.xml" not in files, f"{case}: no named collection when backup disabled")
 
+# Migrations wait until every replica sees the whole cluster (race found by make helm-kind).
+for case, want in (("default", 2), ("ha", 4)):
+    job = t.one(t.load(case), "Job", "sanzu-clickhouse-migrate")
+    inits = dig(job, "spec", "template", "spec", "initContainers", default=[])
+    w = [c for c in inits if c.get("name") == "wait-cluster"]
+    if t.ok(len(w) == 1, f"[{case}] migrate Job has a wait-cluster init container"):
+        env = {e["name"]: e.get("value") for e in w[0].get("env", [])}
+        t.eq(len(env.get("HOSTS", "").split()), want, f"[{case}] wait-cluster checks every replica")
+        t.ok(f"want={want}" in w[0]["command"][-1], f"[{case}] wait-cluster wants {want} hosts")
+
 t.done()

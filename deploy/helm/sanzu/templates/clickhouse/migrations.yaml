@@ -48,6 +48,51 @@ spec:
       {{- end }}
       securityContext:
         {{- include "sanzu.clickhouse.clientPodSecurity" . | nindent 8 }}
+      initContainers:
+        # The operator adds replicas one by one and rewrites remote_servers as it goes. A replica
+        # that still lists only part of the cluster would run the ON CLUSTER DDL in migrate.sh on
+        # that part only, and the late replicas would never get the tables. So wait until EVERY
+        # replica, asked directly, lists all shardsCount x replicasCount hosts in the cluster.
+        - name: wait-cluster
+          image: {{ include "sanzu.image" (dict "ctx" $ "key" "clickhouse") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              want={{ mul (int .Values.clickhouse.shardsCount) (int .Values.clickhouse.replicasCount) }}
+              deadline=$(( $(date +%s) + WAIT_TIMEOUT ))
+              for h in $HOSTS; do
+                  n=
+                  until n=$(clickhouse-client --host "$h" --port 9440 --user "$CLICKHOUSE_USER" \
+                          --query "SELECT count() FROM system.clusters WHERE cluster = '$CLUSTER'" 2>/dev/null) \
+                        && [ "$n" = "$want" ]; do
+                      if [ "$(date +%s)" -ge "$deadline" ]; then
+                          echo "wait-cluster: $h lists ${n:-no} hosts in cluster $CLUSTER, want $want (timeout)" >&2
+                          exit 1
+                      fi
+                      sleep 3
+                  done
+                  echo "wait-cluster: $h sees all $want hosts"
+              done
+          env:
+            - name: HOSTS
+              value: {{ include "sanzu.clickhouse.replicaHosts" . | trim | splitList "\n" | join " " | quote }}
+            - {name: CLICKHOUSE_USER, value: sanzu_admin}
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: {{ include "sanzu.chSecretName" . }}, key: admin-password}
+            - {name: CLUSTER, value: {{ .Values.clickhouse.cluster | quote }}}
+            - {name: WAIT_TIMEOUT, value: {{ .Values.migrations.waitTimeoutSeconds | int | quote }}}
+            - {name: HOME, value: /tmp}
+          volumeMounts:
+            {{- include "sanzu.clickhouse.clientVolumeMounts" . | nindent 12 }}
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            {{- include "sanzu.clickhouse.clientContainerSecurity" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
       containers:
         - name: migrate
           image: {{ include "sanzu.image" (dict "ctx" $ "key" "clickhouse") }}
