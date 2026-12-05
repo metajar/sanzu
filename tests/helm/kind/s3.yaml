@@ -1,0 +1,66 @@
+# Test-only S3-compatible object store for the backup check of `make helm-kind`.
+# SeaweedFS (Apache-2.0), single process: master + volume + filer + S3 gateway, data in an
+# emptyDir. MinIO's images are no longer published on Docker Hub or quay.io, so SeaweedFS
+# stands in; ClickHouse BACKUP ... TO S3 works against it unchanged.
+# The Secret "s3-config" (identities with the access key) is created by tests/helm_kind.sh.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sanzu-e2e-s3
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3
+  namespace: sanzu-e2e-s3
+  labels: {app: s3}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: s3}
+  template:
+    metadata:
+      labels: {app: s3}
+    spec:
+      # weed reads flags from env (S3_PORT -> s3.port); the Service link S3_PORT=tcp://... breaks it.
+      enableServiceLinks: false
+      containers:
+        - name: seaweedfs
+          image: chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9
+          args:
+            - server
+            - -dir=/data
+            - -ip.bind=0.0.0.0
+            - -volume.max=8
+            - -master.volumeSizeLimitMB=64
+            - -s3
+            - -s3.config=/etc/seaweedfs/s3.json
+          ports:
+            - {name: s3, containerPort: 8333}
+            - {name: filer, containerPort: 8888}
+            - {name: master, containerPort: 9333}
+          readinessProbe:
+            tcpSocket: {port: s3}
+            periodSeconds: 3
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: config, mountPath: /etc/seaweedfs, readOnly: true}
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: config
+          secret:
+            secretName: s3-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3
+  namespace: sanzu-e2e-s3
+spec:
+  selector: {app: s3}
+  ports:
+    - {name: s3, port: 8333, targetPort: s3}

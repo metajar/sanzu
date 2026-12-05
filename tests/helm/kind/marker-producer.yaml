@@ -1,0 +1,65 @@
+# Marker producer for `make helm-kind` (tests/helm_kind.sh), run with the pinned Redpanda Connect
+# image. Writes goflow2-format records (varint length + flowpb.FlowMessage, as goflow2 -format bin)
+# to flows-raw with acks=all as the chart's KafkaUser sanzu-goflow2, until it gets SIGTERM.
+#
+# Why not kcat: edenhill/kcat:1.7.1 (and confluentinc/cp-kcat) bundle librdkafka 1.8.2, whose
+# SCRAM-SHA-512 proof Kafka 4.3 rejects ("invalid credentials"), while sarama (goflow2) and
+# franz-go (Connect) authenticate with the same users.
+#
+# Each marker is connect/tests/fixtures/flow_v4.json (the source of flow_v4.bin) with:
+#   sampler_address  192.0.2.77 (TEST-NET-1; generator rows carry the generator pod IP)
+#   src_addr         10.x.y.z where x.y.z = the marker id (1, 2, 3, ...), unique per record
+#   time_received_ns now (so TTL and partitioning treat it as live data)
+#   Kafka key        sanzu-e2e-marker
+# Delivery report: the broker output is fan_out_sequential, so the stdout line "ACK <id>" is
+# written only after kafka_franz got the produce acknowledged (franz-go: acks=all, idempotent).
+# A failed write is retried (possibly duplicating, which at-least-once allows).
+input:
+  generate:
+    interval: 20ms
+    mapping: |
+      let id = counter()
+      meta marker_id = $id.string()
+      root = file("/in/flow_v4.json").parse_json()
+      root.sampler_address = "wAACTQ=="
+      root.src_addr = [10, ($id / 65536).floor() % 256, ($id / 256).floor() % 256, $id % 256].map_each(b -> "%02x".format(b.int64())).join("").decode("hex").encode("base64")
+      root.time_received_ns = (now().ts_unix_nano()).string()
+pipeline:
+  processors:
+    - protobuf:
+        operator: from_json
+        message: flowpb.FlowMessage
+        import_paths: [ /connect/proto ]
+    - mapping: |
+        # varint length prefix, as connect/tests/fixtures/gen.yaml
+        let n = content().length()
+        let prefix = if $n < 128 {
+          "%02x".format($n)
+        } else {
+          "%02x%02x".format(($n % 128 + 128).int64(), ($n / 128).floor().int64())
+        }
+        root = $prefix.decode("hex").string() + content().string()
+output:
+  broker:
+    pattern: fan_out_sequential
+    outputs:
+      - kafka_franz:
+          seed_brokers: [ "${BOOTSTRAP}" ]
+          topic: flows-raw
+          key: sanzu-e2e-marker
+          tls:
+            enabled: true
+            root_cas_file: /ca/ca.crt
+          sasl:
+            - mechanism: SCRAM-SHA-512
+              username: "${KAFKA_USER}"
+              password: "${KAFKA_PASSWORD}"
+          max_in_flight: 1
+      - stdout:
+          codec: lines
+        processors:
+          - mapping: 'root = "ACK " + @marker_id'
+logger:
+  level: WARN
+  format: logfmt
+shutdown_timeout: 30s
