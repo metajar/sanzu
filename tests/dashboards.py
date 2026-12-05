@@ -7,8 +7,11 @@ uids sanzu-overview, sanzu-top-talkers, sanzu-exporters, sanzu-raw-flows):
   2. its `table` variable SQL, run through POST /api/ds/query, resolves to the table the
      rule in grafana/dashboards/README.md gives, for every test range (raw search: always flows);
   3. for every test range, every panel query and every filter-variable query runs without
-     error with the variables substituted ("Testing a panel by hand" in that README) and reads
-     only sanzu.<selected table>;
+     error and reads only sanzu.<selected table>. Variables are substituted as Grafana does:
+     hidden ones from their own SQL, custom/text box ones with their default, and filter
+     variables (run in dashboard order) with their allValue inserted verbatim, as Grafana does
+     for a custom all value (all option values, formatted, when there is no allValue). For the
+     15 min range every panel also runs with each filter set to its first option value;
   4. the main time-series panel (first by position) of each rollup-capable dashboard returns rows
      for the last 15 min (raw flows) and, with `table` pinned to each rollup, for the last 2 h.
 
@@ -164,21 +167,43 @@ def default_value(v):
     return str(v.get("query") or "") if v.get("type") in ("textbox", "constant") else ""
 
 
+def fmt_values(vals, fmt):
+    """Format a list of values the way Grafana's ${var:fmt} does for SQL."""
+    if fmt == "singlequote":
+        return ",".join("'" + v.replace("'", "\\'") + "'" for v in vals)
+    if fmt == "sqlstring":
+        return ",".join("'" + v.replace("'", "''") + "'" for v in vals)
+    if fmt == "doublequote":
+        return ",".join('"' + v.replace('"', '\\"') + '"' for v in vals)
+    return ",".join(vals)
+
+
 def substitute(sql, values, filters):
-    """Replace ${name}, ${name:fmt} and $name; leave plugin macros ($__...) for the backend."""
+    """Replace ${name}, ${name:fmt} and $name; leave plugin macros ($__...) for the backend.
+    values: name -> single value. filters: name -> str (an includeAll allValue, which Grafana
+    inserts verbatim whatever the format) or list of selected values (formatted)."""
     def repl(m):
         name, fmt = m.group(1) or m.group(3), m.group(2)
         if name.startswith("__"):
             return m.group(0)
         if name in filters:
-            return "'__all__'"
+            sel = filters[name]
+            return sel if isinstance(sel, str) else fmt_values(sel, fmt)
         if name in values:
-            val = values[name]
-            if fmt in ("singlequote", "sqlstring"):  # Grafana quotes these, escaping '
-                return "'" + val.replace("'", "\\'" if fmt == "singlequote" else "''") + "'"
-            return val
+            return fmt_values([values[name]], fmt)
         return m.group(0)
     return re.sub(r"\$\{(\w+)(?::(\w+))?\}|\$(\w+)", repl, sql)
+
+
+def column_values(frames):
+    """Values of the option column of a variable query: __value / value, else the first column."""
+    for f in frames:
+        names = [x.get("name") for x in ((f.get("schema") or {}).get("fields") or [])]
+        cols = (f.get("data") or {}).get("values") or []
+        idx = next((names.index(n) for n in ("__value", "value") if n in names), 0)
+        if cols and idx < len(cols):
+            return [str(v) for v in cols[idx] or []]
+    return []
 
 
 def walk_panels(panels):
@@ -231,9 +256,9 @@ def check_dashboard(d, now, errs):
         if name not in variables:
             errs.append(f"{uid}: missing variable {name}")
             return
-    filters = {n for n, v in variables.items() if v.get("type") == "query" and n not in HIDDEN}
+    filter_names = [n for n, v in variables.items() if v.get("type") == "query" and n not in HIDDEN]
     others = {n: default_value(v) for n, v in variables.items()
-              if n not in HIDDEN and n not in filters}
+              if n not in HIDDEN and n not in filter_names}
     targets = []
     for p in walk_panels(d.get("panels")):
         for t in p.get("targets") or []:
@@ -245,7 +270,7 @@ def check_dashboard(d, now, errs):
     def hidden_values(table, frm, to):
         vals = {"table": table}
         for name in ("res", "flow_count_expr"):
-            err, frames = ds_query(substitute(var_sql(variables[name]), vals, set()), frm, to)
+            err, frames = ds_query(substitute(var_sql(variables[name]), vals, {}), frm, to)
             val = first_value(frames)
             if err or val is None:
                 errs.append(f"{uid}: variable {name} for {table}: {err or 'no value'}")
@@ -253,26 +278,49 @@ def check_dashboard(d, now, errs):
             vals[name] = str(val)
         return vals
 
-    def run_all(label, table, frm, to):
+    def run(where, sql, fmt, table, frm, to):
+        """Check one substituted query; returns its frames (None on a problem)."""
+        left = re.findall(r"\$\{?(?!__)\w+", sql)
+        if left:
+            errs.append(f"{where}: unsubstituted variables {left}")
+            return None
+        refs = set(re.findall(r"\bsanzu\.(\w+)", sql))
+        if refs != {table}:
+            errs.append(f"{where}: reads {sorted(refs)}, expected only sanzu.{table}")
+        err, frames = ds_query(sql, frm, to, fmt)
+        if err:
+            errs.append(f"{where}: {err}")
+            return None
+        return frames
+
+    def resolve_filters(label, vals, table, frm, to, mode):
+        """Run each filter variable's query in dashboard order, like Grafana. mode 'all': each
+        includeAll variable takes its allValue verbatim (or all its options when it has none);
+        mode 'one': each takes its first option, when it has any."""
+        filters = {}
+        for n in filter_names:
+            v = variables[n]
+            frames = run(f"{uid} [{label}] variable {n}", substitute(var_sql(v), vals, filters),
+                         1, table, frm, to)
+            opts = column_values(frames or [])
+            if mode == "one" and opts:
+                filters[n] = opts[:1]
+            elif v.get("includeAll"):
+                filters[n] = v["allValue"] if v.get("allValue") is not None else opts
+            else:
+                filters[n] = opts[:1]
+        return filters
+
+    def run_all(label, table, frm, to, mode="all"):
         vals = hidden_values(table, frm, to)
         if vals is None:
             return
         vals.update(others)
-        queries = [(f"variable {n}", var_sql(variables[n]), 1) for n in sorted(filters)]
-        queries += [(f"panel {p.get('title')!r} {t.get('refId')}", t["rawSql"], t.get("format", 1))
-                    for p, t in targets]
-        for where, sql, fmt in queries:
-            s = substitute(sql, vals, filters)
-            left = re.findall(r"\$\{?(?!__)\w+", s)
-            if left:
-                errs.append(f"{uid} [{label}] {where}: unsubstituted variables {left}")
-                continue
-            refs = set(re.findall(r"\bsanzu\.(\w+)", s))
-            if refs != {table}:
-                errs.append(f"{uid} [{label}] {where}: reads {sorted(refs)}, expected only sanzu.{table}")
-            err, _ = ds_query(s, frm, to, fmt)
-            if err:
-                errs.append(f"{uid} [{label}] {where}: {err}")
+        tag = label if mode == "all" else label + ", one value per filter"
+        filters = resolve_filters(tag, vals, table, frm, to, mode)
+        for p, t in targets:
+            run(f"{uid} [{tag}] panel {p.get('title')!r} {t.get('refId')}",
+                substitute(t["rawSql"], vals, filters), t.get("format", 1), table, frm, to)
 
     # Table rule and every query, per test range.
     for label, frm, to, want in test_ranges(now):
@@ -284,6 +332,8 @@ def check_dashboard(d, now, errs):
             errs.append(f"{uid} [{label}]: table variable gave {got!r} ({err or 'ok'}), want {want!r}")
             continue
         run_all(label, want, frm, to)
+        if label == "last 15m" and filter_names:
+            run_all(label, want, frm, to, mode="one")
 
     if raw:
         # A search by a src address seen in the last few minutes returns rows in a table panel.
@@ -302,6 +352,7 @@ def check_dashboard(d, now, errs):
             errs.append(f"{uid}: no src address to search for")
             return
         vals.update(others, src=addr)
+        filters = resolve_filters("search", vals, "flows", now - 900, now, "all")
         tables = [t for p, t in targets if p.get("type") == "table"]
         hits = 0
         for t in tables:
@@ -324,6 +375,7 @@ def check_dashboard(d, now, errs):
         if vals is None:
             continue
         vals.update(others)
+        filters = resolve_filters(f"main panel on {table}", vals, table, frm, now, "all")
         for t in main.get("targets") or []:
             if not t.get("rawSql"):
                 continue
