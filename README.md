@@ -57,6 +57,8 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 
 The `flows` columns are listed in [docs/schema.md](docs/schema.md). Enrichment (processors, data, metrics, GeoIP options) is described in [docs/enrichment.md](docs/enrichment.md).
 
+To add a router or other flow exporter (router settings, inventory, health checks), follow [docs/onboarding-exporter.md](docs/onboarding-exporter.md).
+
 ## Rollups and dashboards
 
 Materialized views fill three rollup tables from every insert into `flows`: `flows_1m` (kept 7 days), `flows_5m` (90 days) and `flows_1h` (365 days). They have the same columns as `flows`, without addresses and ports, plus a `flow_count` measure. Details: [docs/rollups.md](docs/rollups.md).

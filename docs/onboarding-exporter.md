@@ -1,0 +1,147 @@
+# Onboarding a flow exporter
+
+Follow this page for every router, switch, firewall or host that sends flows to Sanzu. The dashboards are only correct when every exporter follows the same rules, so do not skip steps, and do not count an exporter in reports until step 4 passes.
+
+**Status.** No real exporter has been tested against this repo yet. The Docker generator sends NetFlow v5 with sampling rate 0 and ifIndex 0 (PRD T2). The router commands below are the vendors' documented settings, not configurations tested here. Check each one against your platform and software release, and record what you used in the pilot notes.
+
+## 1. The rules
+
+| Rule | Value | Why |
+|---|---|---|
+| Collector address | Docker: the host, UDP `2055` (NetFlow v5/v9, IPFIX) and UDP `6343` (sFlow). Kubernetes: the external IP of Service `<release>-goflow2` (type LoadBalancer, same ports; `goflow2.service` in the Helm values). | goflow2 listens on `netflow://:2055,sflow://:6343` ([goflow2/README.md](../goflow2/README.md)). |
+| Export source address | A loopback or other stable address, the same address you put in `exporters.csv`. | Sanzu keys every exporter on the UDP source address of the export packets (`exporter_address`). A source that changes with the egress interface splits one router into several unknown exporters. |
+| Sample on ingress only | Enable sampling in the **input** direction on every interface you monitor, and never also in the output direction. | goflow2 v2.2.7 records no flow direction. With ingress and egress sampling, each packet is recorded twice with the same in/out interfaces and cannot be told apart, so every total doubles. See "Counting" in [grafana/dashboards/README.md](../grafana/dashboards/README.md). |
+| Active timeout | 60 s or less. | PRD C6. Long flows are reported once per active timeout. The dashboards never bucket finer than the `export_interval` variable (default 60 s); if your exporters use a shorter timeout you may lower it, never set it below the real timeout. |
+| Inactive timeout | 15 s. | Short flows are reported soon after they end. |
+| Template and options refresh (v9, IPFIX) | 60 s or less, by time. Export the sampler options table. | goflow2 learns templates and the sampling rate from the export stream and keeps them in memory. After a collector restart or a load-balancer re-hash, data is lost or arrives without a rate until the next refresh. |
+| Sampling rate | Use one rate per exporter, and write it in `exporters.csv` (step 2) even when the router reports it. | A flow that arrives with no sampling rate gets the rate from the inventory. If neither is known, the flow is counted 1:1 and flagged `sampling` (see [docs/rollups.md](rollups.md)). An unsampled exporter gets rate `1`. |
+| AS numbers | Decide peer AS or origin AS for the whole network and configure every exporter the same way. | Open question for the owner (focus report, question 1). Until then, `src_as`/`dst_as` mean whatever each router exports. |
+
+## 2. Router side, per vendor
+
+Replace `<collector>` with the collector address and `<rate>` with your sampling rate. The pilot must confirm each platform: rates reported, timeouts, the export source address goflow2 records, and the ifIndex values.
+
+### Juniper (Junos, inline J-Flow, IPFIX)
+
+```
+set services flow-monitoring version-ipfix template SANZU-V4 ipv4-template
+set services flow-monitoring version-ipfix template SANZU-V4 flow-active-timeout 60
+set services flow-monitoring version-ipfix template SANZU-V4 flow-inactive-timeout 15
+set services flow-monitoring version-ipfix template SANZU-V4 template-refresh-rate seconds 60
+set services flow-monitoring version-ipfix template SANZU-V4 option-refresh-rate seconds 60
+set forwarding-options sampling instance SANZU input rate <rate>
+set forwarding-options sampling instance SANZU family inet output flow-server <collector> port 2055
+set forwarding-options sampling instance SANZU family inet output flow-server <collector> version-ipfix template SANZU-V4
+set forwarding-options sampling instance SANZU family inet output inline-jflow source-address <loopback>
+set chassis fpc <slot> sampling-instance SANZU
+set interfaces <ifd> unit <n> family inet sampling input
+```
+
+Repeat with an `ipv6-template` and `family inet6` for IPv6. Use `sampling input` only, never `output`. Juniper may export per-FPC observation domains from one source address; Sanzu does not store `observation_domain_id` yet, so they are one exporter.
+
+### Cisco IOS XE (Flexible NetFlow, v9)
+
+```
+sampler SANZU-SAMPLER
+ mode random 1 out-of <rate>
+flow exporter SANZU
+ destination <collector>
+ source Loopback0
+ transport udp 2055
+ export-protocol netflow-v9
+ template data timeout 60
+ option sampler-table timeout 60
+ option interface-table timeout 60
+flow monitor SANZU-V4
+ exporter SANZU
+ record netflow ipv4 original-input
+ cache timeout active 60
+ cache timeout inactive 15
+interface <if>
+ ip flow monitor SANZU-V4 sampler SANZU-SAMPLER input
+```
+
+`option sampler-table` is what lets goflow2 learn the rate. Use `input` only (no `ip flow monitor ... output`, no `ip flow egress`). Set `snmp ifindex persist` so ifIndexes in `interfaces.csv` stay valid across reloads.
+
+### Cisco IOS XR (v9)
+
+```
+flow exporter-map SANZU
+ version v9
+  options sampler-table timeout 60
+  options interface-table timeout 60
+  template data timeout 60
+ transport udp 2055
+ source Loopback0
+ destination <collector>
+flow monitor-map SANZU-V4
+ record ipv4
+ exporter SANZU
+ cache timeout active 60
+ cache timeout inactive 15
+sampler-map SANZU-SAMPLER
+ random 1 out-of <rate>
+interface <if>
+ flow ipv4 monitor SANZU-V4 sampler SANZU-SAMPLER ingress
+```
+
+### Arista EOS (sFlow)
+
+```
+sflow sample <rate>
+sflow destination <collector> 6343
+sflow source-interface Loopback0
+sflow run
+```
+
+sFlow samples packets, so there are no flow timeouts or templates. Bytes are L2 frame lengths, so totals are a few percent above NetFlow figures for the same traffic. goflow2 drops sFlow counter samples. The pilot must check which address goflow2 records for sFlow (the UDP source or the sFlow agent address; set both to the loopback), and how output ifIndex special values (0, "multiple", "discard") show up.
+
+### MikroTik RouterOS (Traffic Flow, v9 or IPFIX)
+
+```
+/ip traffic-flow set enabled=yes interfaces=all active-flow-timeout=1m inactive-flow-timeout=15s
+/ip traffic-flow target add dst-address=<collector> port=2055 version=9 v9-template-refresh=20 v9-template-timeout=1m src-address=<loopback>
+```
+
+Check that your RouterOS release has `src-address` on the target. Traffic Flow is normally unsampled: set `sampling_rate` to `1` in `exporters.csv`.
+
+### Linux (softflowd or pmacct)
+
+Use NetFlow v9 or IPFIX to `<collector>:2055`, an active timeout (softflowd `maxlife`, pmacct `nfprobe_timeouts`) of 60 s or less, and a fixed source address. These probes see every packet on the capture interface, so they are unsampled (`sampling_rate` `1`) unless you configure sampling. Capture on one side of the host only, or each packet is recorded twice.
+
+## 3. Inventory side
+
+The inventory lives in `connect/data/` ([docs/enrichment.md](enrichment.md) has the full workflow).
+
+1. Add the exporter to `connect/data/exporters.csv`: `address,name,site,role,sampling_rate`. `address` is the export source address from step 1. `sampling_rate` is the rate configured on the router (`1` if unsampled). Leave it empty only if you rely on the router to report the rate.
+2. Add every monitored interface to `connect/data/interfaces.csv`: `exporter_address,if_index,name,description,speed,boundary`. Set `boundary` to `external` for transit, peering and IX ports (where traffic enters or leaves your network) and to `internal` for everything else. The default dashboard filter counts traffic entering through `external` interfaces, so an interface left blank is not counted. Take ifIndexes from SNMP (`IF-MIB::ifName`).
+3. Run `make enrich-data`, then `make test` (it fails if `gen/` is out of date or an input is invalid).
+4. Commit the CSV files and `connect/data/gen/`.
+5. Roll Connect. Docker: `docker compose ... restart connect`. Kubernetes: `helm upgrade` with the new chart files; the pod template checksum changes, so Connect rolls. The Kubernetes ConfigMap holds at most 900 KiB of Connect files (about 8-9k interfaces); beyond that, see `connect.dataVolume` in [deploy/helm/README.md](../deploy/helm/README.md).
+
+Enrichment happens at ingest and is stored in the rollups (one year for `flows_1h`). Flows that arrive before the inventory is loaded keep empty names and boundaries. Load the inventory before you turn on export, or re-roll the affected window (see Backfill in [docs/rollups.md](rollups.md), possible only within the 15-day raw retention).
+
+## 4. Confirm the exporter is healthy
+
+Wait 5 minutes after turning on export, then check each item. The exporter counts in reports only when all pass.
+
+| Check | Where | Pass |
+|---|---|---|
+| Flows arrive under the inventory name | Exporters dashboard, table "Exporters" | The exporter shows by name, not by address. If it shows as a bare address, the source address does not match `exporters.csv`. |
+| Sampling rate known | Same table, columns "sampling rates" and "unknown sampling share" | Rates are the configured rate; unknown share is 0. Alert `SanzuExporterUnknownSamplingRate` is not firing. |
+| Interfaces known | Exporters dashboard, table "Interfaces" | Every interface carrying traffic has a name and a boundary. Pipeline health, "Enrichment miss ratio per processor": `interface` and `exporter` are about 0. |
+| Boundary set | Traffic overview, stat for traffic with an unknown boundary | Does not rise when the exporter is added. |
+| No silence | Alert `SanzuExporterSilent` | Not firing for this exporter. |
+| Numbers match SNMP | Exporters dashboard, "Inbound traffic per interface", 5-minute averages | Within 5-10% of the SNMP ifHCInOctets rate for the same interface. |
+| Survives a collector restart | Kubernetes: delete one goflow2 pod | Flows resume within 60 s, with no rise in the unknown sampling share. |
+
+In ClickHouse, per exporter over the last hour:
+
+```sql
+SELECT exporter_name, arrayJoin(if(empty(enrich_missing), ['ok'], enrich_missing)) AS flag,
+       count() AS flows, countIf(sampling_rate = 0) AS rate_0
+FROM sanzu.flows WHERE time_received > now() - 3600
+GROUP BY exporter_name, flag ORDER BY exporter_name, flag
+```
+
+Every exporter should show only `ok`. `exporter` means the source address is not in the inventory, `interface` means an ifIndex is missing from `interfaces.csv`, and `sampling` means neither the flow nor the inventory gave a sampling rate.
