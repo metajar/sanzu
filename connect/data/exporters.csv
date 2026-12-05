@@ -1,14 +1,18 @@
-# Exporters (flow sampler/agent addresses) -> name, site, role.
+# Exporters (flow sampler/agent addresses) -> name, site, role, default sampling rate.
 # Fills exporter_name, exporter_site, exporter_role (enrich_exporter).
 # address: IPv4 or IPv6, any notation; name must be non-empty; no '|' in fields.
+# sampling_rate: empty, or an integer >= 1 (1-in-N). Applied only to flows from this
+#   exporter that report sampling_rate 0 (rate unknown to goflow2, e.g. no sampler
+#   option table yet). Leave it empty when the exporter always reports its rate.
+#   The older 4-column header (no sampling_rate) is still accepted.
 # After editing: connect/data/build, then restart Connect.
-address,name,site,role
-# fixture exporters (connect/tests/fixtures)
-192.168.1.1,edge-1,central,edge
-2001:db8::1,core-1,central,core
-# sample data
-192.0.2.1,edge-2,north,edge
-192.0.2.2,edge-3,south,edge
-10.255.0.1,dist-1,central,distribution
-10.255.0.2,dist-2,north,distribution
-2001:db8:ffff::10,dc-fw-1,dc-east,firewall
+address,name,site,role,sampling_rate
+# fixture exporters (connect/tests/fixtures); edge-1 has a default rate, core-1 none
+192.168.1.1,edge-1,central,edge,1000
+2001:db8::1,core-1,central,core,
+# sample data; 192.0.2.1/2 are also the Docker demo sFlow agents (generator/README.md)
+192.0.2.1,edge-2,north,edge,1000
+192.0.2.2,edge-3,south,edge,
+10.255.0.1,dist-1,central,distribution,
+10.255.0.2,dist-2,north,distribution,
+2001:db8:ffff::10,dc-fw-1,dc-east,firewall,

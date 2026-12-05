@@ -9,3 +9,4 @@ include:
   - connect.yaml
   - grafana.yaml
   - monitoring.yaml
+  - demo.yaml

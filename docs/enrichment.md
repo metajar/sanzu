@@ -8,15 +8,36 @@ Every lookup is served from memory. The data is compiled from human-edited CSV f
 
 | Processor | Columns filled | Data source | Key | Flagged in `enrich_missing` when | Refresh |
 |---|---|---|---|---|---|
-| `exporter` | `exporter_name`, `exporter_site`, `exporter_role` | `connect/data/exporters.csv` -> `gen/exporters.blobl` (Bloblang literal map) | `exporter_address` | the address is not in the table, including `::` (no address) | edit the CSV, `make enrich-data`, restart Connect |
+| `exporter` | `exporter_name`, `exporter_site`, `exporter_role`; `sampling_rate` only when the flow reports 0 and the inventory has a rate ([Exporter sampling rate](#exporter-sampling-rate)) | `connect/data/exporters.csv` -> `gen/exporters.blobl` (Bloblang literal map) | `exporter_address` | `exporter`: the address is not in the table, including `::` (no address). `sampling`: the flow reports rate 0 and the inventory has no rate for it (also when the exporter is unknown). | edit the CSV, `make enrich-data`, restart Connect |
 | `interface` | `in_if_*` and `out_if_*`: `name`, `description`, `speed` (bit/s), `boundary` (`''`, `external`, `internal`) | `connect/data/interfaces.csv` -> `gen/interfaces.blobl` (literal map) | `exporter_address` + `in_if_index` / `out_if_index` | a **non-zero** index has no entry. Index 0 means "not reported": it is not looked up and not flagged. | same |
 | `geoip` | `src_country`, `dst_country` (ISO 3166 alpha-2); `src_as`, `dst_as` only when the flow reports 0 (N7) | one combined `.mmdb` (`GEOIP_DB`, default the synthetic test DB `gen/geoip.mmdb` built from `connect/data/geoip/test-networks.csv`) | `src_addr`, `dst_addr` (global addresses only) | a global address has no country, or its AS is still 0 after N7, or a lookup raised an error. Special-purpose addresses (10/8, 192.168/16, fc00::/7, ...) are not looked up and not flagged. | swap or rebuild the DB, restart Connect |
 | `prefix` | `src_net_*` and `dst_net_*`: `name`, `site`, `role`, `tenant` | `connect/data/prefixes.csv` -> `gen/prefixes.mmdb` (longest prefix match) | `src_addr`, `dst_addr` | a private address (10/8, 100.64/10, 172.16/12, 192.168/16, fc00::/7) matches no own prefix, or a lookup error. A public address with no own prefix is external: not flagged. | edit the CSV, `make enrich-data`, restart Connect |
 
 Common rules:
-- A processor only overwrites its own columns. It appends its name to `enrich_missing` at most once per flow, after any existing entries.
+- A processor only overwrites its own columns. It appends its name to `enrich_missing` at most once per flow, after any existing entries. The one extra flag is `sampling`, appended by `exporter` (see below).
 - Address keys are in the form normalize emits: IPv4 as `::ffff:a.b.c.d`, IPv6 fully expanded lower case. The builders convert whatever notation the CSV uses.
 - The header comment of each processor file is the authoritative contract (N5): columns, source, miss rule, refresh and metrics.
+
+## Exporter sampling rate
+
+goflow2 reports `sampling_rate` 0 when it does not know an exporter's rate: NetFlow v5 without the sampling field, or v9/IPFIX before the sampler option table has arrived at that collector pod (after a restart, or after the load balancer moves the exporter to another pod), or an exporter that never sends it. Dashboards scale rate 0 as 1:1, so such traffic would be under-counted by the real rate.
+
+`exporters.csv` therefore has an optional fifth column:
+
+```
+address,name,site,role,sampling_rate
+192.0.2.1,edge-2,north,edge,1000
+192.0.2.2,edge-3,south,edge,
+```
+
+- `sampling_rate` is empty (not set) or an integer from 1 to 4294967295 (1-in-N). Anything else stops the build with a message naming the line.
+- The older 4-column header `address,name,site,role` is still accepted and means no rates.
+- `enrich_exporter` uses it only when the flow reports 0: it writes the inventory rate into `sampling_rate`. A flow with a non-zero rate is never changed, so the inventory value is a fallback, not an override. Set it to the rate configured on the router.
+- When the flow reports 0 and there is no inventory rate (empty column, unknown exporter, or the exporter processor's data cannot be loaded), the flow keeps rate 0 and gets `sampling` in `enrich_missing`.
+- `sanzu_enrich_sampling_default_total{processor="exporter"}` counts flows given the inventory rate.
+- The rate is applied at ingest, so it is baked into the rollups. Changing it later does not rescale stored rows.
+
+The Prometheus alert `SanzuExporterUnknownSamplingRate` fires when more than 1% of an exporter's bytes still have rate 0; [docs/rollups.md](rollups.md#sampling-rate) has the query-time side.
 
 ## Metrics (N4)
 
@@ -25,7 +46,8 @@ Connect serves them on `/metrics` (port `CONNECT_HTTP_PORT`, default 4195). Each
 | Metric | Type | Meaning |
 |---|---|---|
 | `sanzu_enrich_lookups_total` | counter | Flows the processor looked at. For `interface`, only flows with at least one non-zero ifindex. |
-| `sanzu_enrich_misses_total` | counter | Flows the processor flagged in `enrich_missing`. |
+| `sanzu_enrich_misses_total` | counter | Flows the processor flagged in `enrich_missing` with its own name (a `sampling` flag alone is not a miss). |
+| `sanzu_enrich_sampling_default_total` | counter | `exporter` only: flows that reported sampling rate 0 and were given the inventory rate. |
 | `sanzu_enrich_errors_total` | counter | Flows where a lookup raised an error. These are also flagged. |
 | `sanzu_enrich_data_age_seconds` | gauge | `now - build epoch` of the loaded data, in seconds. For `geoip` it is `now - GEOIP_DB_EPOCH`, updated on the first flow, every 1000th flow and every flagged flow. |
 
@@ -36,8 +58,8 @@ Useful queries:
 
 ## Data workflow
 
-1. Edit a source: `connect/data/exporters.csv`, `interfaces.csv`, `prefixes.csv` or `geoip/test-networks.csv`. Each file's header documents its format.
-2. Run `make enrich-data`, which runs `connect/data/build`. Every `connect/data/tools/build_<name>.py` compiles its source into `connect/data/gen/<name>.*` and stamps `gen/<name>.epoch`. Invalid input (bad address, duplicate key, `|` in a field) stops the build with a message.
+1. Edit a source: `connect/data/exporters.csv` (`address,name,site,role,sampling_rate`), `interfaces.csv`, `prefixes.csv` or `geoip/test-networks.csv`. Each file's header documents its format.
+2. Run `make enrich-data`, which runs `connect/data/build`. Every `connect/data/tools/build_<name>.py` compiles its source into `connect/data/gen/<name>.*` and stamps `gen/<name>.epoch`. Invalid input (bad address, duplicate key, `|` in a field, a `sampling_rate` that is not empty or an integer >= 1) stops the build with a message.
 3. Commit `connect/data/gen/`. `make test` runs `connect/data/build --check`, which fails when `gen/` is out of date.
 4. Restart Connect: `docker compose ... restart connect` (Docker) or a rolling restart (Kubernetes). The data age metric drops back to near zero.
 

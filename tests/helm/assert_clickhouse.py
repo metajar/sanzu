@@ -13,6 +13,10 @@ import lib
 from lib import dig
 
 t = lib.Checks()
+DOCKER_METRICS_GRANTS = [g.strip() for g in re.findall(
+    r"<query>(.*?)</query>",
+    re.search(r"<users>.*?<sanzu_metrics>(.*?)</sanzu_metrics>",
+              lib.repo_file("clickhouse/config/server/users.d/sanzu-users.xml").decode(), re.S).group(1))]
 RELEASE, NS = "sanzu", "sanzu"
 CHI, CHK = "sanzu", "sanzu-keeper"
 EXPECT = {
@@ -157,9 +161,18 @@ for case, e in EXPECT.items():
     t.eq(users.get("sanzu_ingest/profile"), "sanzu_ingest", f"{case}: ingest profile")
     t.eq(users.get("grafana/grants/query"), ["GRANT SELECT ON sanzu.*"], f"{case}: grafana grants")
     t.eq(users.get("grafana/profile"), "grafana", f"{case}: grafana profile")
-    # Prometheus' table-row scrape has its own user that cannot read flows (security Blocker 4).
-    t.eq(users.get("sanzu_metrics/grants/query"), ["GRANT SELECT ON system.parts", "GRANT SHOW TABLES ON sanzu.*"],
-         f"{case}: sanzu_metrics grants (system.parts only)")
+    # Prometheus' scrapes have their own user that cannot read raw flows (security Blocker 4):
+    # system.parts for clickhouse-tables, and only the rollup columns the clickhouse-exporters
+    # query reads. Same grants as the Docker users.d file.
+    mgrants = users.get("sanzu_metrics/grants/query") or []
+    t.eq(mgrants, DOCKER_METRICS_GRANTS, f"{case}: sanzu_metrics grants = Docker's")
+    t.eq(mgrants[:2], ["GRANT SELECT ON system.parts", "GRANT SHOW TABLES ON sanzu.*"],
+         f"{case}: sanzu_metrics grants system.parts + SHOW TABLES")
+    for g in mgrants[2:]:
+        t.ok(re.fullmatch(r"GRANT SELECT\([a-z_, ]+\) ON sanzu\.flows_1[mh](_local)?", g),
+             f"{case}: sanzu_metrics flow grant is column-scoped on a rollup: {g}")
+    t.ok(not any(re.search(r"sanzu\.(\*|flows(_local)?\b(?!_))", g) and "SHOW TABLES" not in g for g in mgrants),
+         f"{case}: sanzu_metrics has no grant on raw flows or sanzu.*")
     t.eq(users.get("sanzu_metrics/profile"), "sanzu_metrics", f"{case}: sanzu_metrics profile")
     for u in ("sanzu_admin", "sanzu_ingest", "grafana", "sanzu_metrics"):
         # ClickHouse refuses other access settings next to <grants> and would not start.

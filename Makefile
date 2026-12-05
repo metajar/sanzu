@@ -5,7 +5,7 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -24,6 +24,7 @@ test: ## Unit-level checks that need no running stack
 	tests/security_docker.sh static
 	tests/enrichment_check.sh
 	@if [ -f tests/dashboards_static.py ]; then python3 tests/dashboards_static.py; fi
+	python3 generator/sflow_demo.py --selftest
 
 enrich-data: ## Compile connect/data sources into connect/data/gen (restart Connect after)
 	connect/data/build
@@ -54,6 +55,9 @@ test-security: up ## Start the stack, then check ports bind to loopback, query-l
 
 test-dashboards: up ## Start the stack, wait for rollup rows, then check the dashboards live
 	python3 tests/dashboards.py
+
+test-dashboards-boundary: up ## Start the stack, then check the Count (boundary) filter totals and 60 s res bucketing on synthetic rows
+	python3 tests/dashboards_boundary.py
 
 test-monitoring: ## Check Prometheus targets, tier series and dashboard panels (needs a running stack; does not start it)
 	python3 tests/monitoring.py

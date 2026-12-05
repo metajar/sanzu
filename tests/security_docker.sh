@@ -4,8 +4,10 @@
 #                                     default and BIND_ADDR / FLOW_BIND_ADDR override it
 #   tests/security_docker.sh live     running stack (make up): published ports on loopback,
 #                                     query-text system logs have a TTL, the Prometheus user
-#                                     sanzu_metrics sees system.parts but no flows and no
-#                                     query_log, the Grafana user's limits cannot be raised
+#                                     sanzu_metrics sees system.parts and runs the
+#                                     clickhouse-exporters scrape query but reads no raw flows,
+#                                     no other rollup columns and no query_log, the Grafana
+#                                     user's limits cannot be raised
 # Env overrides: ENV_FILE (./.env).
 set -eu
 
@@ -30,6 +32,15 @@ static() {
     [ -n "$out" ] || fail "no published ports found in $COMPOSE_FILE_PATH"
     bad=$(echo "$out" | awk '$2 != "127.0.0.1"')
     [ -z "$bad" ] || fail "ports not bound to 127.0.0.1 by default: $bad"
+    # The demo fragment (demo.yaml) is part of the stack and publishes nothing: it reaches
+    # goflow2 on the compose network only.
+    env -u BIND_ADDR -u FLOW_BIND_ADDR docker compose -f "$COMPOSE_FILE_PATH" config --format json |
+        python3 -c 'import json,sys
+s = json.load(sys.stdin)["services"].get("sflow-demo")
+sys.exit("sflow-demo service missing from compose.yaml" if s is None else
+         "sflow-demo publishes ports: %s" % s["ports"] if s.get("ports") else
+         "sflow-demo is not on the compose network" if s.get("network_mode") else 0)' ||
+        fail "demo fragment check failed"
     # Overrides: BIND_ADDR for every TCP port, FLOW_BIND_ADDR for the UDP flow ingest only.
     out=$(ports_of BIND_ADDR=192.0.2.1 FLOW_BIND_ADDR=192.0.2.2)
     bad=$(echo "$out" | awk '($3 ~ /udp$/ && $2 != "192.0.2.2") || ($3 !~ /udp$/ && $2 != "192.0.2.1")')
@@ -71,7 +82,27 @@ for line in sys.stdin:
     n=$(q "$m" "SELECT count() FROM system.parts WHERE database = 'sanzu' AND active") ||
         fail "sanzu_metrics cannot read system.parts"
     [ "$n" -gt 0 ] || fail "sanzu_metrics sees no sanzu parts (needs SHOW TABLES on sanzu.*)"
+    # The clickhouse-exporters scrape (prometheus/prometheus.yaml) runs as sanzu_metrics.
+    sq=$(python3 - "$ROOT/prometheus/prometheus.yaml" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+i = next(n for n, l in enumerate(lines) if l.strip() == "- job_name: clickhouse-exporters")
+i = next(n for n in range(i, len(lines)) if lines[n].strip() == "- >-")
+ind = len(lines[i + 1]) - len(lines[i + 1].lstrip())
+out = []
+for l in lines[i + 1:]:
+    if l.strip() and len(l) - len(l.lstrip()) < ind:
+        break
+    out.append(l.strip())
+print(" ".join(x for x in out if x))
+PY
+)
+    out=$(q "$m" "$sq" 2>&1) || fail "sanzu_metrics cannot run the clickhouse-exporters scrape: $out"
+    echo "$out" | grep -q '^sanzu_exporter_last_flow_age_seconds{' ||
+        fail "clickhouse-exporters scrape as sanzu_metrics returned no exporter series: $out"
     for sql in "SELECT 1 FROM sanzu.flows LIMIT 1" "SELECT 1 FROM sanzu.flows_local LIMIT 1" \
+               "SELECT src_as FROM sanzu.flows_1m LIMIT 1" "SELECT dst_country FROM sanzu.flows_1m_local LIMIT 1" \
+               "SELECT bytes FROM sanzu.flows_1h LIMIT 1" "SELECT 1 FROM sanzu.flows_5m LIMIT 1" \
                "SELECT 1 FROM system.query_log LIMIT 1" "INSERT INTO sanzu.flows_local SELECT * FROM sanzu.flows_local LIMIT 0"; do
         out=$(q "$m" "$sql" 2>&1) && fail "sanzu_metrics was allowed: $sql"
         echo "$out" | grep -qE 'ACCESS_DENIED|READONLY' || fail "sanzu_metrics: unexpected error for $sql: $out"

@@ -1,6 +1,6 @@
 # Prometheus for the Docker stack (deploy/docker/monitoring.yaml). PRD 7.7 M1.
-# Every job is one tier; `up{job=...}` is checked by tests/monitoring.py and alerted on
-# by SanzuTargetDown. Rules: prometheus/rules/*.yaml (also used as-is by the Helm chart).
+# Every job is one tier (except clickhouse-exporters: per-exporter data from ClickHouse);
+# `up{job=...}` is checked by tests/monitoring.py and alerted on by SanzuTargetDown. Rules: prometheus/rules/*.yaml (also used as-is by the Helm chart).
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -56,3 +56,61 @@ scrape_configs:
           GROUP BY database, table ORDER BY table FORMAT Prometheus
     static_configs:
       - targets: ["clickhouse-01:8123", "clickhouse-02:8123"]
+
+  # Per-exporter health from the rollups, for the sanzu-exporters alerts:
+  #   sanzu_exporter_last_flow_age_seconds{exporter, exporter_name}  now - newest rollup bucket
+  #     with flows, per exporter seen in the last 7 days. From flows_1m (last hour: the minute
+  #     start, up to ~60 s more than the real age) and flows_1h (last 7 days: the hour start, so
+  #     an exporter silent for more than an hour reads up to an hour older; it is firing anyway);
+  #   sanzu_exporter_unknown_sampling_ratio{exporter, exporter_name}  share of the exporter's
+  #     reported bytes (not scaled by sampling rate) with sampling_rate = 0 over the last 15
+  #     minutes. Unscaled on both sides on purpose: a 1:1000 exporter that loses its rate on
+  #     half of its records reads 0.5, not 0.001.
+  # exporter is the address without ::ffff:; exporter_name is '(unknown)' when the inventory
+  # has no name for it. It reads the Distributed tables, so one target sees every shard; only
+  # clickhouse-01 is scraped, so the cluster runs the query once a minute (if clickhouse-01 is
+  # down, the ClickHouse tier alerts fire and these series go stale).
+  # Read volume per scrape: the last 75 minutes of flows_1m plus 7 days of flows_1h
+  # (time_received leads both sort keys, so only those ranges are read). That is 1/134 of a
+  # full 7-day flows_1m scan plus 7 days of hourly rows, which are at most 1/60 of the same
+  # days' minute rows: under 1/40 of the earlier query, done once a minute instead of twice.
+  # Runs as sanzu_metrics, whose only flow-data grants are SELECT on exactly the columns read
+  # here (flows_1m: time_received, exporter_address, exporter_name, sampling_rate, bytes;
+  # flows_1h: time_received, exporter_address, exporter_name; plus their _local tables, which
+  # the Distributed reads run on). No grant on sanzu.flows/flows_local (raw flows, addresses).
+  - job_name: clickhouse-exporters
+    scrape_interval: 60s
+    scrape_timeout: 30s
+    metrics_path: /
+    basic_auth:
+      username: sanzu_metrics
+      password: sanzu_metrics
+    params:
+      query:
+        - >-
+          SELECT name, value, labels, help, type FROM (
+          SELECT 'sanzu_exporter_last_flow_age_seconds' AS name,
+          toFloat64(toUnixTimestamp(now()) - toUnixTimestamp(max(t))) AS value,
+          map('exporter', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''),
+          'exporter_name', if(argMax(n, t) = '', '(unknown)', toString(argMax(n, t)))) AS labels,
+          'Seconds since the newest rollup bucket of this exporter (flows_1m last hour, else flows_1h; exporters seen in 7 days)' AS help,
+          'gauge' AS type
+          FROM (
+          SELECT exporter_address, max(time_received) AS t, argMax(exporter_name, time_received) AS n
+          FROM sanzu.flows_1m WHERE time_received >= now() - INTERVAL 1 HOUR GROUP BY exporter_address
+          UNION ALL
+          SELECT exporter_address, max(time_received) AS t, argMax(exporter_name, time_received) AS n
+          FROM sanzu.flows_1h WHERE time_received >= now() - INTERVAL 7 DAY GROUP BY exporter_address
+          ) GROUP BY exporter_address
+          UNION ALL
+          SELECT 'sanzu_exporter_unknown_sampling_ratio' AS name,
+          sumIf(bytes, sampling_rate = 0) / greatest(sum(bytes), 1) AS value,
+          map('exporter', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''),
+          'exporter_name', if(argMax(exporter_name, time_received) = '', '(unknown)', toString(argMax(exporter_name, time_received)))) AS labels,
+          'Share of reported bytes (unscaled) with sampling_rate 0 in the last 15 minutes' AS help,
+          'gauge' AS type
+          FROM sanzu.flows_1m WHERE time_received >= now() - INTERVAL 15 MINUTE
+          GROUP BY exporter_address
+          ) ORDER BY name FORMAT Prometheus
+    static_configs:
+      - targets: ["clickhouse-01:8123"]

@@ -90,8 +90,11 @@ spec:
       grafana/quota: default
       grafana/grants/query:
         - GRANT SELECT ON sanzu.*
-      # Prometheus' clickhouse-tables scrape (templates/monitoring/podmonitors.yaml): row counts
-      # from system.parts, which lists only tables the user can see (SHOW TABLES); no flow reads.
+      # Prometheus' clickhouse-tables and clickhouse-exporters scrapes (templates/monitoring/
+      # podmonitors.yaml): row counts from system.parts, which lists only tables the user can see
+      # (SHOW TABLES), and SELECT on exactly the rollup columns the exporters query reads
+      # (Distributed tables plus the _local tables they read with `secret`, keeping the initial
+      # user). No grant on raw flows. Same grants as clickhouse/config/server/users.d/sanzu-users.xml.
       sanzu_metrics/password:
         valueFrom:
           secretKeyRef: {name: {{ $users }}, key: metrics-password}
@@ -101,6 +104,10 @@ spec:
       sanzu_metrics/grants/query:
         - GRANT SELECT ON system.parts
         - GRANT SHOW TABLES ON sanzu.*
+        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m
+        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m_local
+        - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h
+        - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local
     files:
       # Server certificate for 8443/9440 (and 9010); the client side verifies replicas against the CA.
       config.d/sanzu-tls.xml: |

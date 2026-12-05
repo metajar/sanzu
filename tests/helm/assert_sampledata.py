@@ -6,6 +6,7 @@ no data/ key in the ConfigMap and no warning. The bare defaults must fail to ren
 tests/helm/values-fail/ in run.sh. NOTES warn about Grafana SSO when grafana is enabled and
 grafana.env has no GF_AUTH_* key (ha has one; grafana-disabled has no Grafana).
 """
+import base64
 import os
 
 import lib
@@ -39,6 +40,13 @@ for case in t.cases():
         t.ok(SAMPLE_WARN not in n, f"{case}: no sample-data warning with dataVolume")
     else:
         t.eq(gen_keys(cm), GEN, f"{case}: sampleData -> ConfigMap holds connect/data/gen")
+        # Byte-for-byte the repo's generated files (connect/data/build output, kept in sync with
+        # the CSVs by `make test`), so the chart ships e.g. the exporters sampling_rate column.
+        for f in GEN:
+            k = "data__gen__" + f
+            got = cm.get("data", {}).get(k)
+            got = got.encode() if got is not None else base64.b64decode(cm.get("binaryData", {}).get(k, ""))
+            t.ok(got == lib.repo_file("connect/data/gen/" + f), f"{case}: ConfigMap {k} = connect/data/gen/{f}")
         t.ok(SAMPLE_WARN in n, f"{case}: sample-data warning in NOTES")
     want_sso = case not in ("ha", "grafana-disabled")
     t.eq(SSO_WARN in n, want_sso, f"{case}: Grafana SSO warning in NOTES")

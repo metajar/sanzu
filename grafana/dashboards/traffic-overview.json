@@ -44,14 +44,52 @@
         "sort": 0
       },
       {
+        "type": "custom",
+        "name": "export_interval",
+        "label": "Flow export interval (s)",
+        "description": "Active timeout of the exporters: a long flow is flushed once per this many seconds. Time buckets are never narrower than this, so a flush is not drawn as a spike.",
+        "hide": 0,
+        "query": "60,30,120,300",
+        "options": [
+          {
+            "selected": true,
+            "text": "60",
+            "value": "60"
+          },
+          {
+            "selected": false,
+            "text": "30",
+            "value": "30"
+          },
+          {
+            "selected": false,
+            "text": "120",
+            "value": "120"
+          },
+          {
+            "selected": false,
+            "text": "300",
+            "value": "300"
+          }
+        ],
+        "current": {
+          "selected": true,
+          "text": "60",
+          "value": "60"
+        },
+        "includeAll": false,
+        "multi": false,
+        "skipUrlSync": false
+      },
+      {
         "name": "res",
         "type": "query",
         "datasource": {
           "type": "grafana-clickhouse-datasource",
           "uid": "clickhouse"
         },
-        "query": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
-        "definition": "SELECT multiIf('${table}' = 'flows_1m', 60, '${table}' = 'flows_5m', 300, '${table}' = 'flows_1h', 3600, 1)",
+        "query": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), '${table}' = 'flows_5m', greatest(300, ${export_interval}), '${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
+        "definition": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), '${table}' = 'flows_5m', greatest(300, ${export_interval}), '${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
         "hide": 2,
         "refresh": 2,
         "includeAll": false,
@@ -109,6 +147,44 @@
         "regex": "",
         "skipUrlSync": false,
         "sort": 0
+      },
+      {
+        "type": "custom",
+        "name": "boundary",
+        "label": "Count",
+        "description": "Which flow records are counted. Entering at the edge counts each packet once at the external interface where it entered (needs ingress-only sampling and interface boundaries in the inventory). See grafana/dashboards/README.md.",
+        "hide": 0,
+        "query": "Entering at the edge (in = external) : in,Leaving at the edge (out = external) : out,Crossing the edge (in or out external) : edge,Every record (no filter; double-counts) : all",
+        "options": [
+          {
+            "selected": true,
+            "text": "Entering at the edge (in = external)",
+            "value": "in"
+          },
+          {
+            "selected": false,
+            "text": "Leaving at the edge (out = external)",
+            "value": "out"
+          },
+          {
+            "selected": false,
+            "text": "Crossing the edge (in or out external)",
+            "value": "edge"
+          },
+          {
+            "selected": false,
+            "text": "Every record (no filter; double-counts)",
+            "value": "all"
+          }
+        ],
+        "current": {
+          "selected": true,
+          "text": "Entering at the edge (in = external)",
+          "value": "in"
+        },
+        "includeAll": false,
+        "multi": false,
+        "skipUrlSync": false
       }
     ]
   },
@@ -116,7 +192,7 @@
     {
       "id": 1,
       "type": "stat",
-      "title": "Total traffic",
+      "title": "Total traffic (count: ${boundary})",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -157,7 +233,7 @@
           "pluginVersion": "4.25.0",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) AS bytes_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+          "rawSql": "SELECT sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) AS bytes_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
         }
       ],
       "description": "Bytes in the time range, scaled by sampling rate."
@@ -165,7 +241,7 @@
     {
       "id": 2,
       "type": "stat",
-      "title": "Average bit rate",
+      "title": "Average bit rate (count: ${boundary})",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -206,7 +282,7 @@
           "pluginVersion": "4.25.0",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / (toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime)) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+          "rawSql": "SELECT 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / (toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime)) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
         }
       ],
       "description": "Scaled bits divided by the length of the time range."
@@ -214,7 +290,7 @@
     {
       "id": 3,
       "type": "stat",
-      "title": "Total packets",
+      "title": "Total packets (count: ${boundary})",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -222,7 +298,7 @@
       "gridPos": {
         "x": 8,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "fieldConfig": {
@@ -255,7 +331,7 @@
           "pluginVersion": "4.25.0",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT sum(packets * if(sampling_rate = 0, 1, sampling_rate)) AS packets_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+          "rawSql": "SELECT sum(packets * if(sampling_rate = 0, 1, sampling_rate)) AS packets_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
         }
       ],
       "description": "Packets in the time range, scaled by sampling rate."
@@ -263,15 +339,15 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "Flow records",
+      "title": "Flow records (count: ${boundary})",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
       },
       "gridPos": {
-        "x": 12,
+        "x": 11,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "fieldConfig": {
@@ -304,7 +380,7 @@
           "pluginVersion": "4.25.0",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT ${flow_count_expr:raw} AS flows_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+          "rawSql": "SELECT ${flow_count_expr:raw} AS flows_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
         }
       ],
       "description": "Flow records received (not scaled)."
@@ -318,9 +394,9 @@
         "uid": "clickhouse"
       },
       "gridPos": {
-        "x": 16,
+        "x": 14,
         "y": 0,
-        "w": 4,
+        "w": 2,
         "h": 4
       },
       "fieldConfig": {
@@ -362,6 +438,74 @@
       "id": 6,
       "type": "stat",
       "title": "Traffic with unknown sampling rate",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.01
+              },
+              {
+                "color": "orange",
+                "value": 0.5
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "background",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT sumIf(bytes, sampling_rate = 0) / greatest(sum(bytes), 1) AS unknown_share\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+        }
+      ],
+      "description": "Share of reported bytes (as the exporters sent them, not scaled by sampling rate) with sampling_rate 0: neither the flow nor the exporter inventory (a per-exporter default rate in connect/data/exporters.csv) gave a rate. Unscaled on both sides so a sampling exporter that loses its rate shows its real share (half its records lost reads 50%, not 0.1%). Such traffic is counted 1:1, so if the exporter really samples it is under-counted by that rate. Counts every record, whatever Count is set to. The Exporters table on the Exporters & interfaces dashboard shows this share per exporter."
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Traffic not counted: unknown boundary",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -421,15 +565,15 @@
           "pluginVersion": "4.25.0",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT sumIf(bytes * if(sampling_rate = 0, 1, sampling_rate), sampling_rate = 0) / greatest(sum(bytes * if(sampling_rate = 0, 1, sampling_rate)), 1) AS unknown_share\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
+          "rawSql": "SELECT sumIf(bytes * if(sampling_rate = 0, 1, sampling_rate), multiIf('${boundary}' = 'in', in_if_boundary = '', '${boundary}' = 'out', out_if_boundary = '', '${boundary}' = 'edge', (in_if_boundary = '' AND out_if_boundary != 'external') OR (out_if_boundary = '' AND in_if_boundary != 'external'), 0)) / greatest(sum(bytes * if(sampling_rate = 0, 1, sampling_rate)), 1) AS unknown_boundary_share\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))"
         }
       ],
-      "description": "Share of bytes whose exporter reported sampling rate 0 (unknown). These are counted as unsampled (rate 1), so if those exporters really sample, traffic is under-counted."
+      "description": "Share of scaled bytes (all records of the selected exporters) that the Count filter cannot place because the interface it looks at has no boundary in the inventory (connect/data/interfaces.csv): Entering -> in_if_boundary is empty; Leaving -> out_if_boundary is empty; Crossing -> one side is empty and the other is not external. These bytes are left out of every other panel. Every record: always 0."
     },
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Traffic (bits/s) by IP version",
+      "title": "Traffic (bits/s) by IP version · ${boundary:text}",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -482,14 +626,14 @@
           "pluginVersion": "4.25.0",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(ip_version = 4, 'IPv4', ip_version = 6, 'IPv6', 'unknown') AS ip_version,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY time, ip_version\nORDER BY time"
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(ip_version = 4, 'IPv4', ip_version = 6, 'IPv6', 'unknown') AS ip_version,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time, ip_version\nORDER BY time"
         }
       ]
     },
     {
       "id": 8,
       "type": "timeseries",
-      "title": "Packets/s by IP version",
+      "title": "Packets/s by IP version · ${boundary:text}",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -542,14 +686,14 @@
           "pluginVersion": "4.25.0",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(ip_version = 4, 'IPv4', ip_version = 6, 'IPv6', 'unknown') AS ip_version,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS pps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY time, ip_version\nORDER BY time"
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(ip_version = 4, 'IPv4', ip_version = 6, 'IPv6', 'unknown') AS ip_version,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS pps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time, ip_version\nORDER BY time"
         }
       ]
     },
     {
       "id": 9,
       "type": "timeseries",
-      "title": "Flows/s by flow type",
+      "title": "Flows/s by flow type · ${boundary:text}",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -602,7 +746,7 @@
           "pluginVersion": "4.25.0",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  if(flow_type = '', '(unknown)', flow_type) AS flow_type,\n  ${flow_count_expr:raw} / greatest($__interval_s, ${res}) AS flows_per_s\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY time, flow_type\nORDER BY time"
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  if(flow_type = '', '(unknown)', flow_type) AS flow_type,\n  ${flow_count_expr:raw} / greatest($__interval_s, ${res}) AS flows_per_s\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time, flow_type\nORDER BY time"
         }
       ],
       "description": "Flow records per second (not scaled by sampling rate)."
@@ -610,7 +754,7 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "Traffic (bits/s) by protocol",
+      "title": "Traffic (bits/s) by protocol · ${boundary:text}",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -663,14 +807,14 @@
           "pluginVersion": "4.25.0",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(proto = 6, 'TCP', proto = 17, 'UDP', proto = 1, 'ICMP', proto = 58, 'ICMPv6', proto = 47, 'GRE', proto = 50, 'ESP', concat('proto ', toString(proto))) AS protocol,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY time, protocol\nORDER BY time"
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(proto = 6, 'TCP', proto = 17, 'UDP', proto = 1, 'ICMP', proto = 58, 'ICMPv6', proto = 47, 'GRE', proto = 50, 'ESP', concat('proto ', toString(proto))) AS protocol,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time, protocol\nORDER BY time"
         }
       ]
     },
     {
       "id": 11,
       "type": "bargauge",
-      "title": "Average bit rate by protocol",
+      "title": "Average bit rate by protocol · ${boundary:text}",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -710,14 +854,14 @@
           "pluginVersion": "4.25.0",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT multiIf(proto = 6, 'TCP', proto = 17, 'UDP', proto = 1, 'ICMP', proto = 58, 'ICMPv6', proto = 47, 'GRE', proto = 50, 'ESP', concat('proto ', toString(proto))) AS protocol,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / (toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime)) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY protocol\nORDER BY bps DESC\nLIMIT 10"
+          "rawSql": "SELECT multiIf(proto = 6, 'TCP', proto = 17, 'UDP', proto = 1, 'ICMP', proto = 58, 'ICMPv6', proto = 47, 'GRE', proto = 50, 'ESP', concat('proto ', toString(proto))) AS protocol,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / (toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime)) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY protocol\nORDER BY bps DESC\nLIMIT 10"
         }
       ]
     },
     {
       "id": 12,
       "type": "bargauge",
-      "title": "Average bit rate by exporter",
+      "title": "Average bit rate by exporter · ${boundary:text}",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -757,14 +901,14 @@
           "pluginVersion": "4.25.0",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / (toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime)) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY exporter\nORDER BY bps DESC\nLIMIT 20"
+          "rawSql": "SELECT if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / (toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime)) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY exporter\nORDER BY bps DESC\nLIMIT 20"
         }
       ]
     },
     {
       "id": 13,
       "type": "timeseries",
-      "title": "Traffic (bits/s) by exporter",
+      "title": "Traffic (bits/s) by exporter · ${boundary:text}",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -813,7 +957,7 @@
           "pluginVersion": "4.25.0",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote}))\nGROUP BY time, exporter\nORDER BY time"
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time, exporter\nORDER BY time"
         }
       ]
     }

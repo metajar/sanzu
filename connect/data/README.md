@@ -6,7 +6,7 @@ Refresh: edit a source, run `make enrich-data` (which runs `connect/data/build`)
 
 | Path | What it is |
 |---|---|
-| `exporters.csv` | Exporter address -> name, site, role (`enrich_exporter`) |
+| `exporters.csv` | Exporter address -> name, site, role, default sampling rate (`enrich_exporter`; the rate is applied only to flows that report 0) |
 | `interfaces.csv` | Exporter + ifIndex -> name, description, speed, boundary (`enrich_interface`) |
 | `prefixes.csv` | Own prefixes -> name, site, role, tenant (`enrich_prefix`) |
 | `geoip/test-networks.csv` | Synthetic GeoIP test data (`enrich_geoip`) |

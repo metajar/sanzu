@@ -10,9 +10,12 @@
   grafana/grafana: read-only (readonly=2 allows changing query settings, never writes),
   SELECT on database sanzu only. Profile limits cap one dashboard query (time, memory); the
   constraints stop a Grafana Editor raising them per query. Same limits as the Helm chart.
-  sanzu_metrics/sanzu_metrics: Prometheus' clickhouse-tables scrape (prometheus/prometheus.yaml),
-  SELECT on system.parts plus SHOW TABLES on sanzu (system.parts lists only tables the user
-  can see), so the monitoring credential cannot read flows.
+  sanzu_metrics/sanzu_metrics: Prometheus' clickhouse-tables and clickhouse-exporters scrapes
+  (prometheus/prometheus.yaml). SELECT on system.parts plus SHOW TABLES on sanzu (system.parts
+  lists only tables the user can see), and SELECT on exactly the rollup columns the exporters
+  scrape reads (flows_1m and flows_1h, Distributed plus _local; no addresses, AS or countries).
+  No grant on sanzu.flows / flows_local: the monitoring credential cannot read raw flows.
+  Same grants as the Helm chart.
   Exposure: every published port binds to 127.0.0.1 (BIND_ADDR / FLOW_BIND_ADDR in deploy/docker),
   so these passwordless or default logins are reachable only from this host.
 -->
@@ -77,6 +80,10 @@
             <grants>
                 <query>GRANT SELECT ON system.parts</query>
                 <query>GRANT SHOW TABLES ON sanzu.*</query>
+                <query>GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m</query>
+                <query>GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m_local</query>
+                <query>GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h</query>
+                <query>GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local</query>
             </grants>
         </sanzu_metrics>
     </users>

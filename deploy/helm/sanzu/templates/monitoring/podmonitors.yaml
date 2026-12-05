@@ -5,8 +5,9 @@
 ClickHouse server pods (label clickhouse.altinity.com/chi), Prometheus endpoint on the
 container port named "metrics" (9363), declared in the CHI pod template.
 */}}
-# Username for the clickhouse-tables scrape (basicAuth needs a Secret key); the password is the
-# metrics-password key of the ClickHouse users Secret. User sanzu_metrics reads system.parts only.
+# Username for the clickhouse-tables and clickhouse-exporters scrapes (basicAuth needs a Secret
+# key); the password is the metrics-password key of the ClickHouse users Secret. User
+# sanzu_metrics reads system.parts and the rollup columns the exporters query needs; no raw flows.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -57,6 +58,36 @@ spec:
           name: {{ include "sanzu.chSecretName" $ }}
           key: metrics-password
       {{- include "sanzu.monitoring.jobRelabel" "clickhouse-tables" | nindent 6 }}
+    {{- end }}
+    {{- /* Per-exporter health (sanzu_exporter_*), the Docker job "clickhouse-exporters": same SQL,
+           also as sanzu_metrics (SELECT on the flows_1m/flows_1h columns it reads, not raw flows).
+           The query reads the Distributed tables, so only one pod (shard 0, replica 0) is scraped. */}}
+    {{- with include "sanzu.monitoring.dockerJob" (dict "ctx" $ "job" "clickhouse-exporters") }}
+    {{- $job := fromJson . }}
+    - port: https
+      scheme: https
+      path: {{ $job.metrics_path | default "/" }}
+      interval: {{ $interval }}
+      params:
+        {{- toYaml $job.params | nindent 8 }}
+      tlsConfig:
+        serverName: {{ include "sanzu.clickhouseHost" $ }}
+        ca:
+          secret: {name: {{ include "sanzu.chTlsSecretName" $ }}, key: ca.crt}
+      basicAuth:
+        username:
+          name: {{ include "sanzu.fullname" $ }}-clickhouse-metrics-user
+          key: username
+        password:
+          name: {{ include "sanzu.chSecretName" $ }}
+          key: metrics-password
+      relabelings:
+        - action: replace
+          targetLabel: job
+          replacement: clickhouse-exporters
+        - action: keep
+          sourceLabels: [__meta_kubernetes_pod_label_clickhouse_altinity_com_shard, __meta_kubernetes_pod_label_clickhouse_altinity_com_replica]
+          regex: "0;0"
     {{- end }}
 ---
 {{- /*

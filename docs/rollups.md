@@ -45,14 +45,16 @@ The rollups have the same column names and types as `flows`, so dashboard SQL wo
 
 `bytes` and `packets` are stored as reported. Scaling happens only at query time, which is why `sampling_rate` is a key column: each rollup row has a single sampling rate, so scaling stays exact after aggregation.
 
-A `sampling_rate` of 0 means the exporter did not report one. The Docker generator always sends 0. It is treated as 1 (unsampled). Every dashboard uses exactly:
+A `sampling_rate` of 0 means neither the flow nor the exporter inventory knew the rate. When goflow2 reports 0, `enrich_exporter` fills in the exporter's `sampling_rate` from `connect/data/exporters.csv` if it has one ([docs/enrichment.md](enrichment.md#exporter-sampling-rate)), so a 0 that reaches ClickHouse is a genuine unknown. Such flows carry `sampling` in `enrich_missing` in the raw `flows` table (the rollups do not keep `enrich_missing`). The Docker generator always sends 0 from exporters that are not in the inventory, so its flows are flagged.
+
+Rate 0 is still treated as 1 (unsampled). Every dashboard uses exactly:
 
 ```sql
 sum(bytes   * if(sampling_rate = 0, 1, sampling_rate))
 sum(packets * if(sampling_rate = 0, 1, sampling_rate))
 ```
 
-If an exporter really samples but does not report its rate, its traffic is under-counted by that rate. The traffic overview dashboard shows the share of bytes with `sampling_rate = 0` ("Traffic with unknown sampling rate") so this is visible.
+If an exporter really samples but neither reports its rate nor has one in the inventory, its traffic is under-counted by that rate. The traffic overview dashboard shows the share of bytes with `sampling_rate = 0` ("Traffic with unknown sampling rate"), and the Prometheus alert `SanzuExporterUnknownSamplingRate` fires per exporter when that share is above 1% for 15 minutes. The share is over reported bytes, unscaled on both sides (`sumIf(bytes, sampling_rate = 0) / sum(bytes)`), so it is the share of the exporter's records' bytes that lost their rate: a 1:100 exporter with 1 record in 10 at rate 0 reads 10%. Dividing by scaled bytes would read about 0.1% and the alert would miss it. The fix is to make the exporter send its sampler option table, or to set its `sampling_rate` in `exporters.csv`. The inventory rate applies only to flows ingested after Connect restarts with it; stored rows are not rescaled.
 
 ## Backfill
 

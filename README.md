@@ -1,6 +1,6 @@
 # Sanzu
 
-Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows and publishes them to **Kafka**. **Redpanda Connect** decodes, normalizes and enriches them and writes them to a replicated **ClickHouse** cluster, which **Grafana** queries. Requirements and design are in the PRD: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). This repo currently holds milestone 1: the full Docker stack with a flow generator.
+Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows and publishes them to **Kafka**. **Redpanda Connect** decodes, normalizes and enriches them and writes them to a replicated **ClickHouse** cluster, which **Grafana** queries. Requirements and design are in the PRD: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). This repo currently holds milestone 1: the full Docker stack with demo flow sources.
 
 ## Quick start
 
@@ -9,10 +9,15 @@ Needs Docker with Compose v2 (`docker compose`), `make`, `curl`.
 ```sh
 make up      # start the stack and wait until every service is healthy
 make smoke   # make up, then check flows reach ClickHouse within 60 s (stack keeps running)
-make test    # checks that need no stack (Connect lint + config unit tests, enrichment checks, dashboard static check)
+make test    # checks that need no stack (Connect lint + config unit tests, enrichment checks, dashboard static check, sFlow demo encoder)
 make ps      # list containers;  make logs [SERVICE=connect]
 make down    # stop and delete containers, networks and volumes
 ```
+
+After `make up`, open Grafana (`http://localhost:3000`, admin/admin; port per `GRAFANA_PORT`), folder **Sanzu**. Two demo sources run in the stack (`generator/README.md`):
+
+- `sflow-demo`: two sFlow agents that stand in for the sample exporters edge-2 and edge-3 of `connect/data/exporters.csv`, on interfaces from `interfaces.csv` (one external, one internal) with a known sampling rate. This is the traffic Traffic overview and Top talkers show with their default **Count** ("Entering at the edge").
+- `generator`: NetFlow v5 records with ifIndex 0 and sampling rate 0 from container addresses that are not in the inventory. It appears on Exporters and interfaces and Raw flow search, but on Traffic overview and Top talkers only with **Count = Every record**, and it makes `SanzuExporterUnknownSamplingRate` fire after 15 minutes (correctly: its rate is unknown).
 
 Host ports and the Compose project name come from `./.env` when present. In the agent fleet, `<HUB>/.aitools/bin/setup-worktree` writes a `.env` per worktree so parallel stacks don't collide. Without `.env`, the defaults below apply.
 
@@ -37,7 +42,7 @@ Every published port binds to `127.0.0.1` only: the Docker stack uses fixed demo
 
 To send flows from a real exporter on this host, point it at `localhost:$NETFLOW_PORT` (UDP, NetFlow v5/v9 or IPFIX) or `localhost:$SFLOW_PORT` (sFlow). For an exporter elsewhere on the LAN, set `FLOW_BIND_ADDR` to this host's address (or `0.0.0.0`) and leave `BIND_ADDR` alone. Setting `BIND_ADDR` to a non-loopback address hands ClickHouse admin and Grafana admin to anyone who can reach this host: do it only on an isolated network.
 
-ClickHouse users in the Docker stack (`clickhouse/config/server/users.d/sanzu-users.xml`): `default` (admin, no password: migrations), `sanzu_ingest` (Connect), `grafana`/`grafana` (read-only, `SELECT` on `sanzu`, per-query time and memory caps that cannot be raised), `sanzu_metrics`/`sanzu_metrics` (Prometheus' table-row scrape: `system.parts` only, cannot read flows). The query-text logs (`system.query_log`, `query_thread_log`, `query_views_log`) keep 15 days, like raw flows. `make test-security` checks all of this on a running stack.
+ClickHouse users in the Docker stack (`clickhouse/config/server/users.d/sanzu-users.xml`): `default` (admin, no password: migrations), `sanzu_ingest` (Connect), `grafana`/`grafana` (read-only, `SELECT` on `sanzu`, per-query time and memory caps that cannot be raised), `sanzu_metrics`/`sanzu_metrics` (Prometheus' `clickhouse-tables` and `clickhouse-exporters` scrapes: `system.parts`, plus `SELECT` on only the `flows_1m`/`flows_1h` columns the exporters query reads; cannot read raw flows). The query-text logs (`system.query_log`, `query_thread_log`, `query_views_log`) keep 15 days, like raw flows. `make test-security` checks all of this on a running stack.
 
 ## Docker stack
 
@@ -66,11 +71,13 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 
 The `flows` columns are listed in [docs/schema.md](docs/schema.md). Enrichment (processors, data, metrics, GeoIP options) is described in [docs/enrichment.md](docs/enrichment.md).
 
+To add a router or other flow exporter (router settings, inventory, health checks), follow [docs/onboarding-exporter.md](docs/onboarding-exporter.md).
+
 ## Rollups and dashboards
 
 Materialized views fill three rollup tables from every insert into `flows`: `flows_1m` (kept 7 days), `flows_5m` (90 days) and `flows_1h` (365 days). They have the same columns as `flows`, without addresses and ports, plus a `flow_count` measure. Details: [docs/rollups.md](docs/rollups.md).
 
-Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top talkers, Exporters and interfaces, and Raw flow search. Dashboards 1-3 pick `flows` or a rollup from the selected time range, through a hidden `table` variable. Raw search reads `flows` only, so it covers the last 15 days. Conventions: [grafana/dashboards/README.md](grafana/dashboards/README.md).
+Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top talkers, Exporters and interfaces, and Raw flow search. Dashboards 1-3 pick `flows` or a rollup from the selected time range, through a hidden `table` variable. Traffic overview and Top talkers count each packet once, where it enters the network on an `external` interface (variable **Count**). In the Docker demo that is the `sflow-demo` traffic; to include the NetFlow generator too, set Count to **Every record**. Raw search reads `flows` only, so it covers the last 15 days. Conventions: [grafana/dashboards/README.md](grafana/dashboards/README.md).
 
 ```sh
 make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live rows)
@@ -89,6 +96,7 @@ Prometheus (`deploy/docker/monitoring.yaml`, config `prometheus/prometheus.yaml`
 | `connect` | `connect:4195` | `input_received`, `processor_received` (flows into the ClickHouse batch), `output_sent` / `output_error` per output label, `output_latency_ns`, `kafka_lag`, enrichment `sanzu_enrich_*{processor}` |
 | `clickhouse` | `clickhouse-0{1,2}:9363` | `ClickHouseProfileEvents_InsertedRows`, `..._InsertQuery`, `..._InsertQueryTimeMicroseconds`, `ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay` |
 | `clickhouse-tables` | `clickhouse-0{1,2}:8123` | `sanzu_clickhouse_table_rows{table}`: active rows per `sanzu` table, from a read-only SQL query in ClickHouse's Prometheus output format |
+| `clickhouse-exporters` (every 60 s) | `clickhouse-01:8123` (one target: the query reads the Distributed rollups) | `sanzu_exporter_last_flow_age_seconds{exporter, exporter_name}`, `sanzu_exporter_unknown_sampling_ratio{exporter, exporter_name}`: per-exporter last flow and unknown-sampling share, from a read-only SQL query on `flows_1m` / `flows_1h`, as `sanzu_metrics` |
 
 `prometheus/rules/sanzu-recording.yaml` turns these into one flows/s series per tier (`sanzu:collector_flows:rate1m`, `sanzu:kafka_in_flows:rate1m`, `sanzu:connect_in_flows:rate1m`, `sanzu:connect_out_flows:rate1m`, `sanzu:clickhouse_inserted_flows:rate1m`), plus `sanzu:dlq_flows:rate1m` and `sanzu:kafka_consumer_lag:sum`. Connect's `output_sent` counts archived batches, not flows, so Connect out reads the batch processor's input by its path in `connect/pipeline.yaml`; update the rule if the output layout changes.
 
@@ -102,9 +110,11 @@ Alerts (`prometheus/rules/sanzu-alerts.yaml`; thresholds are starting points):
 | `SanzuCollectorDecodeErrors` | goflow2 decode errors keep rising for 10 m |
 | `SanzuDLQRateNonZero` | Connect writes to `flows-dlq` (decode failures, or rows ClickHouse rejected as bad data) |
 | `SanzuConnectOutputErrors` | a Connect output reports errors for 5 m |
-| `SanzuEnrichmentDataStale` | a processor's `sanzu_enrich_data_age_seconds` > 7 days for 15 m |
+| `SanzuEnrichmentDataStale` | `sanzu_enrich_data_age_seconds` > 35 days for `geoip` (missed monthly DB refresh) or > 90 days for `exporter`, `interface`, `prefix` (inventory not rebuilt), for 15 m |
+| `SanzuExporterSilent` | an exporter seen in the last 7 days has had no flows in `flows_1m` for > 10 min, for 5 m |
+| `SanzuExporterUnknownSamplingRate` | > 1% of an exporter's reported bytes (unscaled) in the last 15 min have `sampling_rate` 0 (not reported and not in `exporters.csv`), for 15 m. Fires in the Docker demo for the two NetFlow generator exporters: they send rate 0 and are not in the inventory. |
 
-The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
+The two exporter alerts read the `sanzu_exporter_*` gauges of the `clickhouse-exporters` job (`prometheus/prometheus.yaml`). Each scrape reads the last 75 minutes of `flows_1m` and 7 days of `flows_1h`, not the whole 7-day `flows_1m`. On Kubernetes the chart scrapes the same query from one ClickHouse pod (`deploy/helm/sanzu/templates/monitoring/podmonitors.yaml`). The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
 
 Grafana dashboard **Pipeline health** (`grafana/dashboards/pipeline-health.json`, uid `sanzu-pipeline-health`, datasource uid `prometheus`) shows flows/s per tier, consumer lag, collector drops and decode errors, DLQ rate and output errors, insert latency, and enrichment misses, miss ratio and data age per processor.
 
