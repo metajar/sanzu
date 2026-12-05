@@ -326,15 +326,23 @@ if ! k wait job/e2e-backup --for=condition=Complete --timeout=10m >/dev/null; th
     k logs job/e2e-backup --tail=40 >&2 || true
     die "backup job did not complete"
 fi
-kubectl -n sanzu-e2e-s3 exec deploy/s3 -- sh -c 'echo "fs.tree /buckets/sanzu-backups" | weed shell -master=localhost:9333' \
-    > "$work/s3-tree" 2>&1 || true
+s3x() { kubectl -n sanzu-e2e-s3 exec deploy/s3 -- sh -c "$1"; }
+# The CronJob writes s3://sanzu-backups/<yyyymmddThhmmssZ>/; take the newest prefix.
+prefix=$(s3x 'curl -s -H "Accept: application/json" http://localhost:8888/buckets/sanzu-backups/' |
+    grep -o '"FullPath": *"/buckets/sanzu-backups/[^"]*"' | sed 's#.*/sanzu-backups/##; s#"$##' | sort | tail -1)
+[ -n "$prefix" ] || die "no backup prefix in s3://sanzu-backups"
+s3x "echo 'fs.tree /buckets/sanzu-backups/$prefix' | weed shell -master=localhost:9333" > "$work/s3-tree" 2>&1 || true
+s3x "curl -s http://localhost:8888/buckets/sanzu-backups/$prefix/.backup" > "$work/backup-meta" 2>&1 || true
+[ -s "$work/backup-meta" ] || { log "backup $prefix has no .backup metadata file"; fail=1; }
+n_files=$(grep -c -- '──' "$work/s3-tree" || true)
 for t in flows_5m_local flows_1h_local; do
-    if grep -q "$t" "$work/s3-tree"; then
-        SUMMARY+=("backup: objects for sanzu.$t in s3://sanzu-backups")
+    if grep -q "$t" "$work/s3-tree" && grep -q "$t" "$work/backup-meta"; then
+        SUMMARY+=("backup $prefix: sanzu.$t in .backup metadata and objects")
     else
-        log "backup has no objects for $t"; fail=1
+        log "backup $prefix: sanzu.$t missing from objects or .backup metadata"; fail=1
     fi
 done
+SUMMARY+=("backup $prefix: $n_files entries under s3://sanzu-backups/$prefix")
 [ "$fail" = 0 ] || { head -40 "$work/s3-tree" >&2; }
 
 phase end
