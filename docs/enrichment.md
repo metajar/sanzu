@@ -20,7 +20,7 @@ Common rules:
 
 ## Metrics (N4)
 
-Connect serves them on `/metrics` (port `CONNECT_HTTP_PORT`, default 4195). Each series has the label `processor` = `exporter|interface|geoip|prefix`. Connect adds its own `label` and `path` labels, so select on `processor`.
+Connect serves them on `/metrics` (port `CONNECT_HTTP_PORT`, default 4195). Each series has the label `processor` = `exporter|interface|geoip|prefix`. Connect adds its own `label` and `path` labels, and a processor that reports through several `switch` branches exposes one series per branch, so always aggregate: `sum by (processor) (rate(sanzu_enrich_lookups_total[5m]))`, `max by (processor) (sanzu_enrich_data_age_seconds)`. The age gauge is refreshed on the first flow, every 1000th flow and every flagged flow.
 
 | Metric | Type | Meaning |
 |---|---|---|
@@ -95,11 +95,11 @@ The rows are pre-normalized: 70% IPv4 and 30% IPv6, 85% known exporters, a mix o
 
 | Run | Throughput | CPU per flow |
 |---|---|---|
-| All four processors | 47-59 k flows/s over 3 runs (the target is 50 k; `ENRICH_BENCH_MIN`) | about 70-85 µs |
-| `enrich_exporter` alone | about 510 k flows/s | about 8 µs |
-| `enrich_interface` alone | about 260 k flows/s | about 16 µs |
-| `enrich_geoip` alone | about 200 k flows/s | about 20 µs |
-| `enrich_prefix` alone | about 185 k flows/s | about 22 µs |
+| All four processors | 47-59 k flows/s before the perf pass; 50.5 k after it (the target is 50 k; `ENRICH_BENCH_MIN`) | about 70-80 µs |
+| `enrich_exporter` alone | 360-510 k flows/s | about 8-11 µs |
+| `enrich_interface` alone | 240-260 k flows/s | about 16 µs |
+| `enrich_geoip` alone | 80-200 k flows/s (most variable; two `geoip_asn` calls for flows with two global addresses) | about 20-50 µs |
+| `enrich_prefix` alone | 185-190 k flows/s | about 21 µs |
 | Full pipeline (decode + normalize + enrich) on the fixture records | 19-25 k flows/s | about 160-210 µs |
 
 The per-processor lines come from `ENRICH_BENCH_EACH=1`. Most of the cost is in the two mmdb lookups (geoip, prefix) and in the per-flow `metric` processors (four per processor). Unit measurements on 1 thread are in [connect/data/geoip/README.md](../connect/data/geoip/README.md#cost): geoip costs about 25-30 µs/flow on the test DB and about 33-47 µs/flow on DB-IP Lite. A literal-map lookup costs about 1.3 µs at 5 k entries and about 4 µs at 100 k entries.
