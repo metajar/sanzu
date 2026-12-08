@@ -47,7 +47,7 @@ Use `--timeout 20m` on install and upgrade. Schema migrations run in a Helm hook
 
 ### Names
 
-`kafka.topics.flowsRaw.name`, `kafka.topics.flowsDlq.name`, `kafka.connectGroup` and `clickhouse.cluster` reach every reference: the collector's topic, Connect's topics and group, KafkaTopics and ACLs, the Kafka Exporter filters (`kafka.kafkaExporter.groupRegex` / `topicRegex`, derived from the names when empty), the alert rules and the Pipeline health dashboard, the migrations (`ON CLUSTER '{cluster}'`, `Distributed('{cluster}', ...)`) and the backup CronJob. Topic names use lower-case letters, digits, `-` and `.`; the cluster name uses letters, digits and `-` (at most 15); the chart refuses other names.
+`kafka.topics.flowsRaw.name`, `kafka.topics.flowsDlq.name`, `kafka.connectGroup` and `clickhouse.cluster` reach every reference: the collector's topic, Connect's topics and group, KafkaTopics and ACLs, the Kafka Exporter filters (`kafka.kafkaExporter.groupRegex` / `topicRegex`, derived from the names when empty), the alert rules and the Pipeline health dashboard, the migrations (`ON CLUSTER '{cluster}'`, `Distributed('{cluster}', ...)`) and the backup CronJob. Topic names use lower-case letters, digits, `-` and `.`; the cluster name uses lower-case letters, digits and `-` (at most 15, as it is part of the ClickHouse pod names); the chart refuses other names (`tests/helm/values-fail/`).
 
 Set them at install time. Do not rename them on a running release: a renamed topic is a new, empty topic (unconsumed records stay in the old one), a renamed consumer group has no committed offsets, and renaming the ClickHouse cluster of an existing install is not supported. A ClickHouse not managed by the chart or the Docker stack must define the `cluster` macro (equal to `clickhouse.cluster`), or `migrate.sh` stops.
 
@@ -93,7 +93,7 @@ The chart refuses to render when the Connect ConfigMap files exceed 900 KiB. Con
 
 ## Security (PRD X1)
 
-- **Kafka**: one listener, `tls` on 9093, with SCRAM-SHA-512 and `simple` authorization; there is no plaintext listener. KafkaUsers `<release>-goflow2` (Write flows-raw) and `<release>-connect` (Read flows-raw, group sanzu-connect; Write flows-dlq) (names as configured, see [Names](#names)). Clients trust the Strimzi cluster CA.
+- **Kafka**: one listener, `tls` on 9093, with SCRAM-SHA-512 and `simple` authorization; there is no plaintext listener. KafkaUsers `<release>-goflow2` (Write flows-raw) and `<release>-connect` (Read flows-raw, group sanzu-connect; Write flows-dlq; for the [DLQ replay](#replaying-the-dead-letter-topic) Job also Write flows-raw, Read flows-dlq and Read on groups prefixed `dlqReplay.group`, default `sanzu-dlq-replay`). Topic and group names as configured, see [Names](#names). Clients trust the Strimzi cluster CA.
 - **ClickHouse**: clients use HTTPS 8443 or native TLS 9440. Users are `sanzu_admin` (migrations, backups), `sanzu_ingest` (Connect: INSERT/SELECT on `sanzu.*`) `grafana` (readonly=2, SELECT on `sanzu.*`, per-query time and memory capped by `clickhouse.grafanaLimits` with constraints) and `sanzu_metrics` (Prometheus `clickhouse-tables` and `clickhouse-exporters` scrapes: SELECT on `system.parts`, plus SELECT on only the `flows_1m`/`flows_1h` columns the exporters query reads; no raw flows). The query-text logs (`system.query_log`, `query_thread_log`, `query_views_log`) expire after `clickhouse.queryLogTTLDays` (15, as raw flows). Their passwords are in Secret `<release>-clickhouse-users`, generated once and kept on upgrade; bring your own with `clickhouse.auth.existingSecret` (keys `admin-password`, `ingest-password`, `grafana-password`, `metrics-password`). Plaintext 8123/9000/9009 stay open only for the operator and the replicas themselves; a NetworkPolicy enforces that (`clickhouse.networkPolicy`). The certificate comes from `clickhouse.tls.existingSecret`, or a cert-manager `Certificate` (`clickhouse.tls.certManager.issuerRef`), or else a self-signed CA that Helm generates and keeps. Set `clickhouse.tls.interserver: true` to encrypt replica-to-replica traffic too.
 - **Grafana**: connects as the read-only `grafana` user over TLS. SSO goes through `grafana.env` / `grafana.envFromSecrets`, for example:
   ```yaml
@@ -198,8 +198,10 @@ kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay
 ```
 
 It is a dry run unless `dlqReplay.dryRun=false`; filter with `dlqReplay.class`, `from`, `to`. Each record is
-replayed once per consumer group (`dlqReplay.group`): do not reset the group or use a new one for classes
-already replayed. Details and limits: [docs/dlq-replay.md](../../docs/dlq-replay.md). `make helm-kind` runs
+replayed once per consumer group (`dlqReplay.group`), except the last moments of a run that died hard: do
+not reset the group or use a new one for classes already replayed. Rows dead-lettered by 0.1.0 are skipped
+(batching unknown); if that install never set `connect.pipeline.inputBatchCount` above 1, set
+`dlqReplay.includeLegacy=true`. Details and limits: [docs/dlq-replay.md](../../docs/dlq-replay.md). `make helm-kind` runs
 this Job (dry run, replay, second run) against rows ClickHouse rejected on the kind cluster.
 
 ## Backups (PRD S10)

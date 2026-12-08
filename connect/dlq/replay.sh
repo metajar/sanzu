@@ -13,6 +13,8 @@ usage: replay.sh [options]          (each also as env REPLAY_<NAME>)
   --to TIME            only records dead-lettered at or before TIME
   --group NAME         consumer group holding the replay position [sanzu-dlq-replay]
   --include-batched    also insert rows of a batched input (MAY DUPLICATE stored rows)
+  --include-legacy     also insert rows dead-lettered by 0.1.0 (no sanzu_stage header); safe only
+                       if that install never ran with input batching (inputBatchCount > 1)
   --samples N          records a dry run shows [5]
   --idle SECONDS       stop after this long with nothing left to do [20]
 EOF
@@ -25,6 +27,7 @@ from=${REPLAY_FROM:-}
 to=${REPLAY_TO:-}
 group=${REPLAY_GROUP:-sanzu-dlq-replay}
 batched=${REPLAY_INCLUDE_BATCHED:-false}
+legacy=${REPLAY_INCLUDE_LEGACY:-false}
 samples=${REPLAY_SAMPLES:-5}
 idle=${REPLAY_IDLE:-20}
 while [ $# -gt 0 ]; do
@@ -35,6 +38,7 @@ while [ $# -gt 0 ]; do
   case "$a" in
     --dry-run) dry=true ;;
     --include-batched) batched=true ;;
+    --include-legacy) legacy=true ;;
     --class | --from | --to | --group | --samples | --idle)
       [ $# -gt 0 ] || die "$a needs a value"
       case "$a" in
@@ -52,6 +56,7 @@ while [ $# -gt 0 ]; do
 done
 case "$dry" in true | false) ;; *) die "REPLAY_DRY_RUN must be true or false" ;; esac
 case "$batched" in true | false) ;; *) die "REPLAY_INCLUDE_BATCHED must be true or false" ;; esac
+case "$legacy" in true | false) ;; *) die "REPLAY_INCLUDE_LEGACY must be true or false" ;; esac
 for n in "$samples" "$idle"; do case "$n" in '' | *[!0-9]*) die "--samples and --idle take a number, got '$n'" ;; esac; done
 [ -n "$group" ] || die "--group must not be empty"
 
@@ -82,11 +87,12 @@ REPLAY_RUN=${REPLAY_RUN:-$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N3 -tx1 /dev/urand
 REPLAY_DRY_RUN=$dry
 REPLAY_CLASS=$class
 REPLAY_INCLUDE_BATCHED=$batched
+REPLAY_INCLUDE_LEGACY=$legacy
 REPLAY_CONSUMER_GROUP=$group
 REPLAY_TOPICS=${KAFKA_TOPIC_DLQ:-flows-dlq}
 if [ "$dry" = true ]; then REPLAY_CONSUMER_GROUP=; REPLAY_TOPICS=$REPLAY_TOPICS:0-255; fi
 export REPLAY_FROM_MS REPLAY_TO_MS REPLAY_START_MS REPLAY_RUN REPLAY_DRY_RUN REPLAY_CLASS \
-  REPLAY_INCLUDE_BATCHED REPLAY_CONSUMER_GROUP REPLAY_TOPICS
+  REPLAY_INCLUDE_BATCHED REPLAY_INCLUDE_LEGACY REPLAY_CONSUMER_GROUP REPLAY_TOPICS
 
 tmp=$(mktemp -d)
 pid=
@@ -169,8 +175,8 @@ awk -v dry="$dry" '
   END {
     printf "summary%s (action, class, records):\n", dry == "true" ? " of a dry run, nothing written" : ""
     for (i = 1; i <= NR; i++) print line[i]
-    printf "total=%d replayed=%d redlq=%d skipped_filter=%d skipped_batched=%d skipped_own_run=%d deferred_newer=%d\n",
-      total, n["replayed"], n["redlq"], n["skipped_filter"], n["skipped_batched"], n["skipped_own_run"], n["deferred_newer"]
+    printf "total=%d replayed=%d redlq=%d skipped_filter=%d skipped_batched=%d skipped_legacy=%d skipped_own_run=%d deferred_newer=%d\n",
+      total, n["replayed"], n["redlq"], n["skipped_filter"], n["skipped_batched"], n["skipped_legacy"], n["skipped_own_run"], n["deferred_newer"]
   }
 ' <"$tmp/counts" >"$tmp/summary"
 cat "$tmp/summary"

@@ -16,8 +16,9 @@
 #     deduplicated by its token, in sanzu.flows and in the rollup. This proves the
 #     best-effort net only: within ClickHouse's dedup window, on the single-shard Docker
 #     cluster. The guarantee itself is once per group (steps 4 and 5).
-#  7. a record as 0.1.0 wrote it (sanzu_error only) is replayed; one from a batched input
-#     is skipped unless --include-batched.
+#  7. a record as 0.1.0 wrote it (sanzu_error only) is skipped unless --include-legacy (it
+#     cannot say whether its input was batched); one from a batched input is skipped unless
+#     --include-batched.
 #  8. ClickHouse down: the run waits (longer than --idle) and stores the row once it is
 #     back; nothing is acked or sent to flows-dlq meanwhile.
 # After each step: GOOD, BAD and D rows each exactly as often as expected.
@@ -171,6 +172,9 @@ replay --group "$G-ins" --class insert:469
 expect "unfixed" replayed=0 "redlq=$BAD" skipped_own_run=1
 [ "$(dlq_count)" -eq $((n + BAD)) ] || fail "unfixed: flows-dlq grew by $(($(dlq_count) - n)), want $BAD"
 stored "$GOOD" 0 0 unfixed
+# The rollup has no ports: rows of an earlier run (its ranges are START-relative) can share
+# these minutes, so the rollup checks below count from here.
+rollup0=$(rows flows_1m 31338 "$T_BAD" 100)
 
 # 4. cause fixed
 q "ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT dlq_replay_reject" >"$tmp/out" 2>&1 ||
@@ -201,12 +205,12 @@ sleep 5
 stored "$GOOD" "$BAD" "$D" "second replay"
 
 # 6. best-effort token (in window, single shard): a fresh group inserts every record again
-rollup_bad=$(rows flows_1m 31338 "$T_BAD" 100)
+rollup_bad=$(($(rows flows_1m 31338 "$T_BAD" 100) - rollup0))
 [ "$rollup_bad" -eq "$BAD" ] || fail "rollup holds $rollup_bad of the replayed rows, want $BAD"
 replay --group "$G-again" --class insert:469
 expect "fresh group" "replayed=$((2 * BAD))" redlq=0
 stored "$GOOD" "$BAD" "$D" "fresh group"
-n=$(rows flows_1m 31338 "$T_BAD" 100)
+n=$(($(rows flows_1m 31338 "$T_BAD" 100) - rollup0))
 [ "$n" -eq "$BAD" ] || fail "fresh group: rollup counts $n rows, want $BAD (materialized view not deduplicated)"
 
 # 7. 0.1.0 and batched records, made from stored rows
@@ -226,15 +230,18 @@ err="HTTP request returned unexpected response code (500): Code: 469. DB::Except
 kcat -t flows-dlq -P -H "sanzu_error=$err" /w/old-0.json >"$tmp/out" 2>&1 || fail "producing a 0.1.0 record"
 kcat -t flows-dlq -P -H "sanzu_error=$err" -H sanzu_stage=insert -H sanzu_input_batch=2000 /w/bat-0.json \
   >"$tmp/out" 2>&1 || fail "producing a batched record"
-replay --group "$G-old"
-expect "0.1.0 + batched" replayed=1 skipped_batched=1 redlq=0
+replay --group "$G-def"
+expect "0.1.0 + batched, defaults" replayed=0 skipped_legacy=1 skipped_batched=1 redlq=0
 n=$(rows flows 445 "$T_ROW" 1)
-[ "$n" -eq 1 ] || fail "0.1.0 record: $n rows stored, want 1"
+[ "$n" -eq 0 ] || fail "defaults: $n rows stored, want 0 (0.1.0 and batched records are skipped)"
+replay --group "$G-old" --include-legacy
+expect "include-legacy" replayed=1 skipped_legacy=0 skipped_batched=1 redlq=0
+n=$(rows flows 445 "$T_ROW" 1)
+[ "$n" -eq 1 ] || fail "include-legacy: $n rows stored, want 1"
 replay --group "$G-bat" --include-batched
-expect "include-batched" replayed=2 skipped_batched=0
+expect "include-batched" replayed=1 skipped_legacy=1 skipped_batched=0
 n=$(rows flows 445 "$T_ROW" 1)
 [ "$n" -eq 2 ] || fail "include-batched: $n rows stored, want 2 (one each)"
-exit 0
 
 # 8. transient failure
 row 41002 >"$tmp/bin/down-0.json" || fail "reading a stored row"
@@ -248,11 +255,14 @@ timeout 180 make -s dlq-replay ARGS="--from $START --idle $IDLE --group $G-down"
 pid=$!
 sleep $((IDLE + 12))
 kill -0 "$pid" 2>/dev/null || { cp "$tmp/down" "$tmp/out"; fail "outage: the replay gave up while ClickHouse was down"; }
-! grep -q '"action"' "$tmp/down" || { cp "$tmp/down" "$tmp/out"; fail "outage: a record was reported while ClickHouse was down"; }
+# records outside --from are reported as skipped_filter at once; the target must not be acked yet
+! grep -q -e '"action":"replayed"' -e '"action":"redlq"' "$tmp/down" ||
+  { cp "$tmp/down" "$tmp/out"; fail "outage: a record was replayed or re-dead-lettered while ClickHouse was down"; }
 compose start clickhouse-01 >"$tmp/out" 2>&1 || fail "starting clickhouse-01"
 rc=0
 wait "$pid" || rc=$?
 cp "$tmp/down" "$tmp/out"
+[ -z "${VERBOSE:-}" ] || { echo "step 8 (ClickHouse outage):"; grep -v "\"action\":\"skipped_filter\"" "$tmp/down"; }
 [ "$rc" = 0 ] || fail "outage: replay exited $rc"
 expect outage replayed=1 redlq=0
 n2=$(rows flows 445 "$T_ROW" 1)

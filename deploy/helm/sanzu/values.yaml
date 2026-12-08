@@ -76,8 +76,9 @@ kafka:
 clickhouse:
   # -- ClickHouseInstallation name; default "<release>".
   name: ""
-  # ClickHouse cluster name (letters, digits, '-'; at most 15). The migrations use the operator's
-  # {cluster} macro, so any name works on a new install. Renaming an existing one is not supported.
+  # ClickHouse cluster name: lower-case letters, digits and '-', at most 15 (part of pod names;
+  # the chart refuses others). The migrations use the operator's {cluster} macro, so any valid
+  # name works on a new install. Renaming an existing one is not supported.
   cluster: sanzu
   shardsCount: 1
   replicasCount: 2
@@ -277,6 +278,10 @@ dlqReplay:
   group: sanzu-dlq-replay
   # Also insert rows written with connect.pipeline.inputBatchCount > 1. MAY DUPLICATE rows.
   includeBatched: false
+  # Also insert rows dead-lettered by 0.1.0 (records without header sanzu_stage). Skipped by default:
+  # they cannot tell whether their input was batched. Set true only if that install never ran
+  # with connect.pipeline.inputBatchCount > 1.
+  includeLegacy: false
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 512Mi}

@@ -62,6 +62,10 @@ pipeline:
           "deferred_newer"
         } else if !$match {
           "skipped_filter"
+        } else if $stage == "insert" && @sanzu_stage == null && env("REPLAY_INCLUDE_LEGACY") != "true" {
+          # Written by 0.1.0 (no sanzu_stage / sanzu_input_batch): it cannot say whether its input
+          # was batched, so it may be a good row of a rejected batch that WAS stored.
+          "skipped_legacy"
         } else if $stage == "insert" && @sanzu_input_batch.or("1").number() > 1 && env("REPLAY_INCLUDE_BATCHED") != "true" {
           "skipped_batched"
         } else {
@@ -130,7 +134,7 @@ pipeline:
                       # is acked. The token is only a best-effort net for a repeat (a crash
                       # between the two): windowed, single-shard (docs/dlq-replay.md). Every
                       # setting it needs is pinned here, not left to server defaults.
-                      url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&insert_deduplicate=1&deduplicate_blocks_in_dependent_materialized_views=1&insert_deduplication_token=${! ("sanzu-dlq:" + @sanzu_replay_of).escape_url_query() }${! @shard_param }'
+                      url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&distributed_foreground_insert=1&insert_deduplicate=1&deduplicate_blocks_in_dependent_materialized_views=1&insert_deduplication_token=${! ("sanzu-dlq:" + @sanzu_replay_of).escape_url_query() }${! @shard_param }'
                       verb: POST
                       headers:
                         Content-Type: application/x-ndjson

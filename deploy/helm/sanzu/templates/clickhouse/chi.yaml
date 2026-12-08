@@ -10,6 +10,7 @@ TLS: Distributed queries/inserts between replicas and migrate.sh's per-replica c
 `secret: auto` makes Distributed queries keep the initial user on the remote replicas.
 */ -}}
 {{- $ch := .Values.clickhouse -}}
+{{- include "sanzu.clickhouse.validateCluster" . -}}
 {{- $chi := include "sanzu.chiName" . -}}
 {{- $users := include "sanzu.chSecretName" . -}}
 {{- $tlsDir := "/etc/clickhouse-server/tls" -}}
