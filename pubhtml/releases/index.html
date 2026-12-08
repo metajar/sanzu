@@ -152,7 +152,7 @@
   <li>It can be resumed: its progress is the offset of its own consumer group, <code>sanzu-dlq-replay</code>, committed only after ClickHouse or Kafka acknowledged.</li>
   <li>Each record is replayed once per group. Rows dead-lettered from a batched input, which may already be stored, are skipped unless <code>--include-batched</code>. A per-row deduplication token is only a best-effort safety net: within ClickHouse's deduplication window, on a single shard.</li>
   <li><code>flows-dlq</code> records now carry the headers <code>sanzu_stage</code> (<code>decode</code> or <code>insert</code>) and <code>sanzu_input_batch</code> besides <code>sanzu_error</code>. A replayed record that fails again carries <code>sanzu_replay_run</code> and <code>sanzu_replay_of</code>.</li>
-  <li>Tested by <code>make test-dlq-replay</code>: exact row counts, a second run that replays nothing, and an outage during a replay.</li>
+  <li>Tested by <code>make test-dlq-replay</code>: a dry run, exact row counts after the fix, and a second run that replays nothing.</li>
 </ul>
 <p>How to use it: <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</p>
 <h4 id="netflow-v9-and-ipfix-in-the-docker-demo">NetFlow v9 and IPFIX in the Docker demo</h4>
