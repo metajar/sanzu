@@ -18,7 +18,7 @@
 #     cluster. The guarantee itself is once per group (steps 4 and 5).
 #  7. a record as 0.1.0 wrote it (sanzu_error only) is skipped unless --include-legacy (it
 #     cannot say whether its input was batched); one from a batched input is skipped unless
-#     --include-batched.
+#     --include-batched. 7b: a 0.1.0 record re-DLQ'd by an --include-legacy run stays legacy.
 #  8. ClickHouse down: the run waits (longer than --idle) and stores the row once it is
 #     back; nothing is acked or sent to flows-dlq meanwhile.
 # After each step: GOOD, BAD and D rows each exactly as often as expected.
@@ -242,6 +242,30 @@ replay --group "$G-bat" --include-batched
 expect "include-batched" replayed=1 skipped_legacy=1 skipped_batched=0
 n=$(rows flows 445 "$T_ROW" 1)
 [ "$n" -eq 2 ] || fail "include-batched: $n rows stored, want 2 (one each)"
+
+# 7b. a 0.1.0 record replayed with --include-legacy while the cause is unfixed: its redlq copy
+# must stay legacy (no sanzu_stage / sanzu_input_batch), so a default run skips it.
+q "ALTER TABLE sanzu.flows_local ON CLUSTER sanzu ADD CONSTRAINT dlq_replay_reject CHECK dst_port != 41003" \
+  >"$tmp/out" 2>&1 || fail "adding constraint for step 7b"
+row 41003 >"$tmp/bin/leg-0.json" || fail "reading a stored row"
+[ -s "$tmp/bin/leg-0.json" ] || fail "no stored row to copy"
+START=$(date +%s)
+kcat -t flows-dlq -P -H "sanzu_error=$err" /w/leg-0.json >"$tmp/out" 2>&1 || fail "producing a 0.1.0 record"
+sleep 1
+replay --group "$G-leg" --include-legacy
+expect "legacy, unfixed" replayed=0 redlq=1
+kcat -t flows-dlq -C -e -q -o -1 -f '%h\n' >"$tmp/hdr" 2>"$tmp/out" || fail "reading the redlq copy"
+cp "$tmp/hdr" "$tmp/out"
+grep -q 'sanzu_replay_run=' "$tmp/hdr" || fail "7b: last flows-dlq record is not the redlq copy"
+! grep -q -e 'sanzu_stage=' -e 'sanzu_input_batch=' "$tmp/hdr" ||
+  fail "7b: the redlq copy of a 0.1.0 record got sanzu_stage / sanzu_input_batch"
+sleep 1
+replay --group "$G-leg2"
+expect "legacy copy, defaults" replayed=0 redlq=0 skipped_legacy=2
+q "ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT dlq_replay_reject" >"$tmp/out" 2>&1 ||
+  fail "dropping constraint for step 7b"
+n=$(rows flows 445 "$T_ROW" 1)
+[ "$n" -eq 2 ] || fail "7b: $n rows stored, want 2 (the legacy row must not be stored)"
 
 # 8. transient failure
 row 41002 >"$tmp/bin/down-0.json" || fail "reading a stored row"

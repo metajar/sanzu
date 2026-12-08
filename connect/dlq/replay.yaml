@@ -207,9 +207,10 @@ output:
                   metadata:
                     include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of)$" ]
                 processors:
+                  # sanzu_stage / sanzu_input_batch pass through unchanged: a copy of a 0.1.0
+                  # record (neither header) must stay legacy, or a later default run would
+                  # insert a row whose batching is unknown.
                   - mapping: |
-                      meta sanzu_stage = "insert"
-                      meta sanzu_input_batch = @sanzu_input_batch.or("1")
                       meta sanzu_replay_run = env("REPLAY_RUN")
               - stdout: {}
                 processors:

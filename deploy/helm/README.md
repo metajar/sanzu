@@ -198,8 +198,10 @@ kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay
 ```
 
 It is a dry run unless `dlqReplay.dryRun=false`; filter with `dlqReplay.class`, `from`, `to`. Each record is
-replayed once per consumer group (`dlqReplay.group`), except the last moments of a run that died hard: do
-not reset the group or use a new one for classes already replayed. Rows dead-lettered by 0.1.0 are skipped
+replayed once per consumer group (`dlqReplay.group`), except the last ~1 s of a run that died hard and an
+INSERT that completed but whose reply timed out: those records are sent again (insert rows then rely on a
+best-effort dedup token, decode records are stored twice). Do not reset the group or use a new one for
+classes already replayed. Rows dead-lettered by 0.1.0 are skipped
 (batching unknown); if that install never set `connect.pipeline.inputBatchCount` above 1, set
 `dlqReplay.includeLegacy=true`. Details and limits: [docs/dlq-replay.md](../../docs/dlq-replay.md). `make helm-kind` runs
 this Job (dry run, replay, second run) against rows ClickHouse rejected on the kind cluster.
