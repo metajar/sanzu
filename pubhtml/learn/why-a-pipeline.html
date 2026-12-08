@@ -183,7 +183,7 @@
   <li>A record that cannot be decoded goes to a separate dead-letter topic and does not block the ones behind it.</li>
   <li>A row that ClickHouse rejects is separated from its batch and sent to the same topic; the good rows are stored.</li>
   <li>An enrichment that has no answer, or whose data file is broken, leaves its own fields empty and flags the flow. The flow is stored.</li>
-  <li>On Kubernetes, losing one pod of any tier leaves the others running; see <a href="../architecture/kubernetes.html">High availability and backups</a>.</li>
+  <li>On Kubernetes, the collector, Kafka, Connect, ClickHouse and Keeper each run more than one pod, so losing one leaves the rest working; see <a href="../architecture/kubernetes.html">High availability and backups</a>.</li>
 </ul>
 
 <h2 id="the-targets-the-design-aims-for">The targets the design aims for</h2>
@@ -209,7 +209,7 @@
 <h2 id="what-sanzu-does-not-do">What Sanzu does not do</h2>
 <p>These are deliberately outside v1:</p>
 <ul>
-  <li>Alerting on traffic, DDoS detection or any real-time detection. The alerts Sanzu does have are about the health of the pipeline.</li>
+  <li>Alerting on traffic, DDoS detection or any real-time detection. The alerts Sanzu does have are about the health of the pipeline and of the exporters feeding it.</li>
   <li>Usage billing, or anything else that needs exact accounting.</li>
   <li>Multi-tenancy, external distribution or offering it as a service.</li>
   <li>A web console of its own: Grafana is the only interface.</li>

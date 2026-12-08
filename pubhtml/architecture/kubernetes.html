@@ -126,7 +126,7 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>High availability and backups</h1>
-    <p class="lead">The Helm chart runs the same pipeline as the Docker stack with more than one copy of each tier, TLS and authentication. This page says what that survives, and what has not been tested.</p>
+    <p class="lead">The Helm chart runs the same pipeline as the Docker stack with more than one copy of each tier that carries flow data, plus TLS and authentication. This page says what that survives, and what has not been tested.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
@@ -149,13 +149,13 @@
     <tr><td>Connect</td><td>Deployment, 3 replicas</td><td>One consumer group, <code>sanzu-connect</code>. Disruption budget allows 1 unavailable. Optional CPU autoscaler.</td></tr>
     <tr><td>ClickHouse</td><td>1 shard of 2 replicas (<code>shardsCount</code> x <code>replicasCount</code>)</td><td>Clients connect over TLS.</td></tr>
     <tr><td>Keeper</td><td>3 nodes</td><td>Coordinates replication.</td></tr>
-    <tr><td>Grafana</td><td>Bundled, can be disabled</td><td>Reads ClickHouse over TLS as a read-only user.</td></tr>
+    <tr><td>Grafana</td><td>Bundled, 1 replica, can be disabled</td><td>Reads ClickHouse over TLS as a read-only user.</td></tr>
     <tr><td>Migrations</td><td>Hook Job after install and upgrade</td><td>Applies only new migration files.</td></tr>
     <tr><td>Backups</td><td>CronJob, <strong>off</strong> by default</td><td>See below.</td></tr>
   </tbody>
 </table>
 </div>
-<p>Prometheus is not installed by the chart; it can add monitors and rules for yours. The chart also refuses to render until you choose the enrichment data. Users, certificates and network policy: <a href="../operate/security.html">Security model</a>. Every value: <a href="../reference/helm-values.html">Helm values</a>.</p>
+<p>The chart does not install Prometheus; it can add monitors and rules for the one you run. The chart also refuses to render until you choose the enrichment data. Users, certificates and network policy: <a href="../operate/security.html">Security model</a>. Every value: <a href="../reference/helm-values.html">Helm values</a>.</p>
 
 <h2 id="why-the-collector-s-load-balancer-is-configured-that-way">Why the collector's load balancer is configured that way</h2>
 <p>NetFlow v9 and IPFIX <a href="../learn/glossary.html#template">templates</a> are per exporter and live in the memory of the goflow2 pod that received them. So all packets from one exporter must keep reaching the same pod. Exporters point at one virtual IP, and the goflow2 Service sets two things:</p>
