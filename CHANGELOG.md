@@ -36,7 +36,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   [docs/benchmarks/lag-drill.md](docs/benchmarks/lag-drill.md).
 - Tests:
   - promtool unit tests for the new rules and alerts.
-  - `tests/ops_rules_mutation.sh`: breaks each alert in turn and checks that a test fails.
+  - `tests/ops_rules_mutation.sh`: breaks each alert in turn and requires a failing test for each
+    change: an alert that never fires or always fires, each threshold moved by 10 % or by a factor of 2,
+    and each hold time doubled or halved.
   - `gen_lag_ladder.py --check`, a static and live check of the operations dashboard, and Helm render
     checks (`tests/helm/assert_ops.py`, `assert_ops_scrape.py`). All of these run in
     `make test-monitoring-rules` / `make test-monitoring`.
