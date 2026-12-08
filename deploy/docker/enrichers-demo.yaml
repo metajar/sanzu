@@ -1,0 +1,41 @@
+# Enrichers demo (docs/enrichers.md): a NetBox test double holding the demo exporters of
+# connect/data, and netbox_device, netbox_interface and customer switched on. An overlay on the
+# stack, not part of it: `make up` runs with every enricher off.
+#   make up-enrichers
+#   = docker compose --env-file .env -f deploy/docker/compose.yaml -f deploy/docker/enrichers-demo.yaml up -d --wait --build
+# The double is NOT NetBox and accepts only the demo token below. To use your own NetBox, leave this
+# file out and set the SANZU_ENRICH_* variables of connect.yaml (deploy/enrichers.env).
+# (Paths are relative to deploy/docker/, the project directory.)
+services:
+  netbox-double:
+    image: sanzu-netbox-double:${SANZU_VERSION:-dev}
+    build:
+      context: ../../enrichers
+      dockerfile: ../deploy/docker/netbox-double.Dockerfile
+    command: ["-addr", ":8000", "-token", "sanzu-demo-token"]
+    # no published port: only Connect talks to it
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/_calls"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  connect:
+    environment:
+      SANZU_ENRICH_NETBOX_URL: ${SANZU_ENRICH_NETBOX_URL:-http://netbox-double:8000}
+      SANZU_ENRICH_NETBOX_DEVICE_ENABLED: ${SANZU_ENRICH_NETBOX_DEVICE_ENABLED:-true}
+      SANZU_ENRICH_NETBOX_DEVICE_TOKEN: ${SANZU_ENRICH_NETBOX_DEVICE_TOKEN:-sanzu-demo-token}
+      SANZU_ENRICH_NETBOX_INTERFACE_ENABLED: ${SANZU_ENRICH_NETBOX_INTERFACE_ENABLED:-true}
+      SANZU_ENRICH_NETBOX_INTERFACE_TOKEN: ${SANZU_ENRICH_NETBOX_INTERFACE_TOKEN:-sanzu-demo-token}
+      SANZU_ENRICH_CUSTOMER_ENABLED: ${SANZU_ENRICH_CUSTOMER_ENABLED:-true}
+      # the demo's own address space: an address in it without a customer is flagged "customer"
+      SANZU_ENRICH_CUSTOMER_OWN_RANGES: ${SANZU_ENRICH_CUSTOMER_OWN_RANGES:-10.0.0.0/8,2001:db8::/32}
+    # No depends_on netbox-double on purpose: Connect starts (and flags flows) while NetBox is down.

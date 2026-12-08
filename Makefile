@@ -7,13 +7,16 @@ COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 export SANZU_VERSION := $(shell cat VERSION)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers enrichers-gen
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers enrichers-gen up-enrichers test-enrichers-e2e
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 up: ## Start the full stack and wait until it is healthy
 	$(COMPOSE) up -d --wait --build
+
+up-enrichers: ## `up` plus the enrichers demo: a NetBox test double, netbox_device/netbox_interface/customer on
+	$(COMPOSE) -f deploy/docker/enrichers-demo.yaml up -d --wait --build
 
 down: ## Stop the stack and delete its containers, networks and volumes
 	$(COMPOSE) down -v --remove-orphans
