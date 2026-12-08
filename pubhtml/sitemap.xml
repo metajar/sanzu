@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://sanzu.henrynetworks.com/</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/learn/flow-telemetry.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/learn/why-a-pipeline.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/learn/components.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/learn/life-of-a-flow.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/learn/glossary.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/architecture/</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/architecture/delivery.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/architecture/enrichment.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/architecture/storage.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/architecture/kubernetes.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/start/quick-start.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/start/your-own-flows.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/start/onboarding-exporter.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/operate/helm-install.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/operate/sizing.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/operate/monitoring.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/operate/dashboards.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/operate/enrichment-data.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/operate/troubleshooting.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/operate/security.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/reference/schema.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/reference/make-targets.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/reference/helm-values.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/reference/versions.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/reference/benchmarks.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/releases/</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/releases/known-limitations.html</loc></url>
+  <url><loc>https://sanzu.henrynetworks.com/contributing/</loc></url>
+</urlset>

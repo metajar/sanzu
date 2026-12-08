@@ -26,6 +26,7 @@ test: ## Unit-level checks that need no running stack
 	@if [ -f tests/dashboards_static.py ]; then python3 tests/dashboards_static.py; fi
 	python3 generator/sflow_demo.py --selftest
 	tests/loadtest_static.sh
+	tests/site_check.sh
 
 check: ## Every check that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check
@@ -84,3 +85,7 @@ ps: ## List the stack's containers
 
 logs: ## Follow logs (SERVICE=name to pick one)
 	$(COMPOSE) logs -f --tail=100 $(SERVICE)
+
+.PHONY: test-site
+test-site: ## Docs site check: links, anchors, metadata, search index, release notes (no stack)
+	tests/site_check.sh

@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sanzu · Self-hosted NetFlow, IPFIX and sFlow pipeline</title>
+<meta name="description" content="Sanzu collects NetFlow, IPFIX and sFlow from your routers, enriches every flow and keeps a year of queryable traffic history in ClickHouse and Grafana.">
+<meta name="sanzu:source" content="README.md">
+<meta name="sanzu:toc" content="off">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Sanzu · Self-hosted NetFlow, IPFIX and sFlow pipeline">
+<meta property="og:description" content="Sanzu collects NetFlow, IPFIX and sFlow from your routers, enriches every flow and keeps a year of queryable traffic history in ClickHouse and Grafana.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="preload" href="assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/css/site.css">
+<script src="assets/js/theme.js"></script>
+<script src="assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="index.html"><img src="assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="search-index.json" data-root="" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <p class="nav-heading">Overview</p>
+    <ol class="nav-list">
+      <li><a href="index.html" aria-current="page">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Learn</p>
+    <ol class="nav-list">
+      <li><a href="learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="learn/components.html">The components</a></li>
+      <li><a href="learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Architecture</p>
+    <ol class="nav-list">
+      <li><a href="architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Get started</p>
+    <ol class="nav-list">
+      <li><a href="start/quick-start.html">Docker quick start</a></li>
+      <li><a href="start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Operate</p>
+    <ol class="nav-list">
+      <li><a href="operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Reference</p>
+    <ol class="nav-list">
+      <li><a href="reference/schema.html">Schema columns</a></li>
+      <li><a href="reference/make-targets.html">Make targets</a></li>
+      <li><a href="reference/helm-values.html">Helm values</a></li>
+      <li><a href="reference/versions.html">Pinned versions</a></li>
+      <li><a href="reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Releases</p>
+    <ol class="nav-list">
+      <li><a href="releases/index.html">Release notes</a></li>
+      <li><a href="releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Project</p>
+    <ol class="nav-list">
+      <li><a href="contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main">
+<article class="doc doc-wide">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Sanzu</h1>
+    <p class="lead">A self-hosted pipeline for flow telemetry. Your routers describe the traffic they forward as NetFlow, IPFIX or sFlow records; Sanzu collects every record, enriches it with what you know about your network, and keeps it queryable in Grafana: full detail for 15 days, summaries for a year.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Overview</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Source</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p class="name-note">Named for the Sanzu River (<span lang="ja">三途の川</span>), the river of three crossings: every flow crosses it on its way from the network to the dashboards.</p>
+
+<h2 id="the-plant">The pipeline on one sheet</h2>
+<p>Five open-source programs, each doing one job, joined by numbered streams. Sanzu itself is the configuration, SQL, pipelines, dashboards and deployment manifests that join them: there are no custom services.</p>
+
+<figure class="diagram" id="plant">
+  <div class="diagram-scroll diagram-wide">
+    <svg viewBox="0 0 1100 360" role="img" aria-labelledby="plant-title plant-desc">
+      <title id="plant-title">The Sanzu pipeline</title>
+      <desc id="plant-desc">Exporters send flow records over UDP to goflow2 (stream 1). goflow2 publishes protobuf records to the Kafka topic flows-raw (stream 2). Redpanda Connect consumes them (stream 3), decodes and enriches each flow and inserts batches into ClickHouse (stream 4). Grafana queries ClickHouse (stream 5). Records Connect cannot decode, and rows ClickHouse rejects, go to the Kafka topic flows-dlq (stream E). Prometheus scrapes metrics from every tier.</desc>
+
+      <!-- Prometheus: instrument line across the top -->
+      <rect class="d-box-soft" x="215" y="16" width="670" height="34" rx="3"/>
+      <text class="d-title" x="232" y="39">Prometheus</text>
+      <text class="d-small" x="330" y="38">scrapes every tier every 15 s · alert rules · Pipeline health dashboard</text>
+      <path class="d-signal" d="M280 50 V110 M460 50 V110 M640 50 V110 M820 50 V110"/>
+      <circle class="d-inst" cx="280" cy="80" r="9"/><circle class="d-inst" cx="460" cy="80" r="9"/>
+      <circle class="d-inst" cx="640" cy="80" r="9"/><circle class="d-inst" cx="820" cy="80" r="9"/>
+
+      <!-- main process line, drawn under the units -->
+      <path class="d-line-s1" d="M165 160 H209"/>
+      <path class="d-line-s2" d="M345 160 H389 M525 160 H569"/>
+      <path class="d-line-s3" d="M705 160 H749"/>
+      <path class="d-line-s3" d="M885 160 H929"/>
+      <polygon class="d-arrow-s1" points="215,160 205,154 205,166"/>
+      <polygon class="d-arrow-s2" points="395,160 385,154 385,166"/>
+      <polygon class="d-arrow-s2" points="575,160 565,154 565,166"/>
+      <polygon class="d-arrow-s3" points="755,160 745,154 745,166"/>
+      <polygon class="d-arrow-s3" points="935,160 925,154 925,166"/>
+      <path class="d-pulse" d="M100 160 H935"/>
+
+      <!-- units -->
+      <rect class="d-box" x="35" y="110" width="130" height="100" rx="3"/>
+      <text class="d-title" x="50" y="136">Exporters</text>
+      <text class="d-label" x="50" y="158">routers, switches,</text>
+      <text class="d-label" x="50" y="175">Linux hosts</text>
+      <text class="d-small" x="50" y="197">sampled flows</text>
+
+      <rect class="d-box" x="215" y="110" width="130" height="100" rx="3"/>
+      <text class="d-title" x="230" y="136">goflow2</text>
+      <text class="d-label" x="230" y="158">collector</text>
+      <text class="d-code" x="230" y="180">2055/udp</text>
+      <text class="d-code" x="230" y="197">6343/udp</text>
+
+      <rect class="d-store" x="395" y="110" width="130" height="100" rx="26"/>
+      <text class="d-title" x="413" y="138">Kafka</text>
+      <text class="d-label" x="413" y="160">buffer, replay</text>
+      <text class="d-code" x="413" y="181">flows-raw</text>
+      <text class="d-small" x="413" y="197">24 partitions</text>
+
+      <rect class="d-box" x="575" y="110" width="130" height="100" rx="3"/>
+      <text class="d-title" x="590" y="136">Connect</text>
+      <text class="d-label" x="590" y="158">decode, enrich</text>
+      <rect class="d-box-soft" x="590" y="172" width="22" height="22"/><text class="d-small" x="596" y="187">ex</text>
+      <rect class="d-box-soft" x="615" y="172" width="22" height="22"/><text class="d-small" x="621" y="187">if</text>
+      <rect class="d-box-soft" x="640" y="172" width="22" height="22"/><text class="d-small" x="644" y="187">pfx</text>
+      <rect class="d-box-soft" x="665" y="172" width="22" height="22"/><text class="d-small" x="669" y="187">geo</text>
+
+      <rect class="d-store" x="761" y="104" width="124" height="100" rx="8"/>
+      <rect class="d-store" x="755" y="110" width="124" height="100" rx="8"/>
+      <text class="d-title" x="770" y="136">ClickHouse</text>
+      <text class="d-label" x="770" y="158">2 replicas</text>
+      <text class="d-code" x="770" y="180">flows</text>
+      <text class="d-small" x="770" y="197">1m · 5m · 1h</text>
+
+      <rect class="d-box" x="935" y="110" width="130" height="100" rx="3"/>
+      <text class="d-title" x="950" y="136">Grafana</text>
+      <text class="d-label" x="950" y="158">dashboards</text>
+      <text class="d-small" x="950" y="180">Traffic, Top talkers,</text>
+      <text class="d-small" x="950" y="197">Exporters, Raw search</text>
+
+      <!-- dead-letter branch -->
+      <path class="d-line-err" d="M640 210 V282"/>
+      <polygon class="d-arrow-err" points="640,290 634,280 646,280"/>
+      <rect class="d-store" x="575" y="290" width="130" height="44" rx="22"/>
+      <text class="d-code" x="607" y="317">flows-dlq</text>
+      <text class="d-err-text" x="715" y="306">undecodable records and rows</text>
+      <text class="d-err-text" x="715" y="322">ClickHouse rejects, with the error</text>
+
+      <!-- stream tags -->
+      <g><rect class="d-tag" x="179" y="146" width="20" height="20" transform="rotate(45 189 156)"/><text class="d-tag-text" x="189" y="157">1</text></g>
+      <g><rect class="d-tag" x="359" y="146" width="20" height="20" transform="rotate(45 369 156)"/><text class="d-tag-text" x="369" y="157">2</text></g>
+      <g><rect class="d-tag" x="539" y="146" width="20" height="20" transform="rotate(45 549 156)"/><text class="d-tag-text" x="549" y="157">3</text></g>
+      <g><rect class="d-tag" x="719" y="146" width="20" height="20" transform="rotate(45 729 156)"/><text class="d-tag-text" x="729" y="157">4</text></g>
+      <g><rect class="d-tag" x="899" y="146" width="20" height="20" transform="rotate(45 909 156)"/><text class="d-tag-text" x="909" y="157">5</text></g>
+      <g><rect class="d-tag" x="630" y="236" width="20" height="20" transform="rotate(45 640 246)"/><text class="d-tag-text" x="640" y="247">E</text></g>
+    </svg>
+  </div>
+  <div class="diagram-scroll diagram-tall">
+    <svg viewBox="0 0 360 690" role="img" aria-labelledby="plant-title-t plant-desc-t">
+      <title id="plant-title-t">The Sanzu pipeline</title>
+      <desc id="plant-desc-t">From top to bottom: exporters send flow records over UDP to goflow2 (stream 1); goflow2 publishes to the Kafka topic flows-raw (stream 2); Redpanda Connect consumes them (stream 3), enriches each flow and inserts batches into ClickHouse (stream 4); Grafana queries ClickHouse (stream 5). Failed records go to flows-dlq (stream E). Prometheus scrapes every tier.</desc>
+      <path class="d-signal" d="M24 70 V530"/>
+      <text class="d-small" transform="translate(16 300) rotate(-90)" text-anchor="middle">Prometheus scrapes every tier</text>
+      <path class="d-line-s1" d="M145 90 V124"/>
+      <path class="d-line-s2" d="M145 200 V234 M145 310 V344"/>
+      <path class="d-line-s3" d="M145 420 V454 M145 530 V564"/>
+      <polygon class="d-arrow-s1" points="145,130 139,120 151,120"/>
+      <polygon class="d-arrow-s2" points="145,240 139,230 151,230"/>
+      <polygon class="d-arrow-s2" points="145,350 139,340 151,340"/>
+      <polygon class="d-arrow-s3" points="145,460 139,450 151,450"/>
+      <polygon class="d-arrow-s3" points="145,570 139,560 151,560"/>
+
+      <rect class="d-box" x="40" y="20" width="210" height="70" rx="3"/>
+      <text class="d-title" x="56" y="48">Exporters</text>
+      <text class="d-small" x="56" y="70">routers, switches, Linux hosts</text>
+      <rect class="d-box" x="40" y="130" width="210" height="70" rx="3"/>
+      <text class="d-title" x="56" y="158">goflow2</text>
+      <text class="d-code" x="56" y="180">2055/udp · 6343/udp</text>
+      <rect class="d-store" x="40" y="240" width="210" height="70" rx="26"/>
+      <text class="d-title" x="60" y="268">Kafka</text>
+      <text class="d-code" x="60" y="290">flows-raw · 24 partitions</text>
+      <rect class="d-box" x="40" y="350" width="210" height="70" rx="3"/>
+      <text class="d-title" x="56" y="378">Connect</text>
+      <text class="d-small" x="56" y="400">decode, enrich, batch</text>
+      <rect class="d-store" x="40" y="460" width="210" height="70" rx="8"/>
+      <text class="d-title" x="56" y="488">ClickHouse</text>
+      <text class="d-small" x="56" y="510">flows · 1m · 5m · 1h rollups</text>
+      <rect class="d-box" x="40" y="570" width="210" height="70" rx="3"/>
+      <text class="d-title" x="56" y="598">Grafana</text>
+      <text class="d-small" x="56" y="620">four dashboards</text>
+
+      <path class="d-line-err" d="M250 385 H296 V448"/>
+      <polygon class="d-arrow-err" points="296,456 290,446 302,446"/>
+      <rect class="d-store" x="262" y="456" width="90" height="36" rx="18"/>
+      <text class="d-code" x="275" y="478">flows-dlq</text>
+
+      <g><rect class="d-tag" x="135" y="97" width="20" height="20" transform="rotate(45 145 107)"/><text class="d-tag-text" x="145" y="108">1</text></g>
+      <g><rect class="d-tag" x="135" y="207" width="20" height="20" transform="rotate(45 145 217)"/><text class="d-tag-text" x="145" y="218">2</text></g>
+      <g><rect class="d-tag" x="135" y="317" width="20" height="20" transform="rotate(45 145 327)"/><text class="d-tag-text" x="145" y="328">3</text></g>
+      <g><rect class="d-tag" x="135" y="427" width="20" height="20" transform="rotate(45 145 437)"/><text class="d-tag-text" x="145" y="438">4</text></g>
+      <g><rect class="d-tag" x="135" y="537" width="20" height="20" transform="rotate(45 145 547)"/><text class="d-tag-text" x="145" y="548">5</text></g>
+      <g><rect class="d-tag" x="286" y="405" width="20" height="20" transform="rotate(45 296 415)"/><text class="d-tag-text" x="296" y="416">E</text></g>
+    </svg>
+  </div>
+  <figcaption>The plant as it runs in the Docker stack. Kubernetes runs the same tiers with more replicas: see <a href="architecture/kubernetes.html">High availability and backups</a>.</figcaption>
+</figure>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Stream</th><th>From → to</th><th>What crosses</th></tr></thead>
+  <tbody>
+    <tr><td><span class="stream">1</span></td><td>Exporters → goflow2</td><td>NetFlow v5/v9 and IPFIX datagrams on UDP 2055, sFlow on UDP 6343.</td></tr>
+    <tr><td><span class="stream">2</span></td><td>goflow2 → Kafka</td><td>One protobuf <code>FlowMessage</code> per flow on topic <code>flows-raw</code>, keyed by exporter address.</td></tr>
+    <tr><td><span class="stream">3</span></td><td>Kafka → Connect</td><td>The same records, read by consumer group <code>sanzu-connect</code>.</td></tr>
+    <tr><td><span class="stream">4</span></td><td>Connect → ClickHouse</td><td>Batches of decoded, enriched rows as one <code>JSONEachRow</code> INSERT over HTTP into <code>sanzu.flows</code>. Kafka offsets are committed only after ClickHouse acknowledges.</td></tr>
+    <tr><td><span class="stream">5</span></td><td>ClickHouse → Grafana</td><td>SQL queries from a read-only user against <code>flows</code> and the rollups <code>flows_1m</code>, <code>flows_5m</code>, <code>flows_1h</code>.</td></tr>
+    <tr><td><span class="stream">E</span></td><td>Connect → Kafka</td><td>Records that cannot be decoded and rows ClickHouse rejects, on topic <code>flows-dlq</code> with the error in header <code>sanzu_error</code>.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Every stream is explained in <a href="architecture/index.html">Architecture: overview and data contracts</a>. If the words on this sheet are new to you, start with <a href="learn/flow-telemetry.html">What flow telemetry is</a>.</p>
+
+<h2 id="who-it-is-for">Who it is for</h2>
+<p>Network engineers who run their own network and want to answer two kinds of question:</p>
+<ul>
+  <li><strong>Capacity and peering</strong>: how much traffic goes where, through which interface, to which autonomous system, over the last year.</li>
+  <li><strong>Forensics</strong>: who talked to this address last Tuesday, with every flow record of the last 15 days.</li>
+</ul>
+<p>It is built for one organisation (single tenant) behind its own Grafana login. It is not a billing system: delivery is at-least-once, so a crash can count a batch twice. It does no real-time detection or alerting on traffic itself; its alerts are about the health of the pipeline.</p>
+
+<h2 id="status">Status</h2>
+<p>Version 0.1.0 (2026-12-05) is the first release, meant for an internal pilot below the measured capacity. On one 16-vCPU test host the shipped configuration kept up at 16,000 flows/s; the chart defaults suit about 5,000 flows/s. What was measured and what is extrapolated: <a href="operate/sizing.html">Sizing and scaling</a>. Everything that is not finished yet: <a href="releases/known-limitations.html">Known limitations</a>.</p>
+
+<h2 id="try-it">Try it in five minutes</h2>
+<p>You need Docker with Compose v2, <code>make</code> and <code>curl</code>. From a clone of the repository:</p>
+<pre><code>make up      # start the stack and wait until every service is healthy
+make smoke   # check that demo flows reach ClickHouse within 60 s</code></pre>
+<p>Then open Grafana at <code>http://localhost:3000</code> (admin/admin), folder <strong>Sanzu</strong>. Demo exporters inside the stack send traffic from the first minute. The full walk-through, with what each step prints: <a href="start/quick-start.html">Docker quick start</a>.</p>
+
+<h2 id="index-of-sheets">Index of sheets</h2>
+<div class="table-wrap">
+<table class="sheet-index">
+  <tbody>
+    <tr><th scope="row">Learn</th><td><p>Concepts from zero, in order: what a flow is, why a pipeline, each component, one flow end to end.</p>
+      <ul><li><a href="learn/flow-telemetry.html">What flow telemetry is</a></li><li><a href="learn/why-a-pipeline.html">Why a pipeline</a></li><li><a href="learn/components.html">The components</a></li><li><a href="learn/life-of-a-flow.html">The life of one flow</a></li><li><a href="learn/glossary.html">Glossary</a></li></ul></td></tr>
+    <tr><th scope="row">Architecture</th><td><p>How the tiers fit, what each stream carries, and the guarantees.</p>
+      <ul><li><a href="architecture/index.html">Overview and data contracts</a></li><li><a href="architecture/delivery.html">Delivery, retries and the DLQ</a></li><li><a href="architecture/enrichment.html">Enrichment design</a></li><li><a href="architecture/storage.html">Schema, rollups and retention</a></li><li><a href="architecture/kubernetes.html">High availability and backups</a></li></ul></td></tr>
+    <tr><th scope="row">Get started</th><td><p>Run the Docker stack, then point real exporters at it.</p>
+      <ul><li><a href="start/quick-start.html">Docker quick start</a></li><li><a href="start/your-own-flows.html">Send your own flows</a></li><li><a href="start/onboarding-exporter.html">Onboard an exporter</a></li></ul></td></tr>
+    <tr><th scope="row">Operate</th><td><p>Production on Kubernetes: install, size, watch, fix.</p>
+      <ul><li><a href="operate/helm-install.html">Install on Kubernetes</a></li><li><a href="operate/sizing.html">Sizing and scaling</a></li><li><a href="operate/monitoring.html">Monitoring and alerts</a></li><li><a href="operate/dashboards.html">Dashboards tour</a></li><li><a href="operate/enrichment-data.html">Refresh enrichment data</a></li><li><a href="operate/troubleshooting.html">Troubleshooting</a></li><li><a href="operate/security.html">Security model</a></li></ul></td></tr>
+    <tr><th scope="row">Reference</th><td><p>Look-up tables.</p>
+      <ul><li><a href="reference/schema.html">Schema columns</a></li><li><a href="reference/make-targets.html">Make targets</a></li><li><a href="reference/helm-values.html">Helm values</a></li><li><a href="reference/versions.html">Pinned versions</a></li><li><a href="reference/benchmarks.html">Benchmarks</a></li></ul></td></tr>
+    <tr><th scope="row">Releases</th><td><p>What changed in each version, and what is not done yet.</p>
+      <ul><li><a href="releases/index.html">Release notes</a></li><li><a href="releases/known-limitations.html">Known limitations</a></li></ul></td></tr>
+    <tr><th scope="row">Project</th><td><p>The repository, tests and CI, and how a release is cut.</p>
+      <ul><li><a href="contributing/index.html">Source, tests and CI</a></li><li><a href="https://github.com/metajar/sanzu">github.com/metajar/sanzu</a></li></ul></td></tr>
+  </tbody>
+</table>
+</div>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-next" href="learn/flow-telemetry.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">What flow telemetry is</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/index.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/index.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc --><!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>
