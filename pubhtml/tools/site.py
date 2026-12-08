@@ -443,7 +443,9 @@ def check_repo_link(url):
     return None if git_has(ref, p) else f"{url}: {p} does not exist at {ref}"
 
 
-def cmd_check():
+def cmd_check(only=None):
+    """only: list of path prefixes; report problems in those pages only, and accept links to
+    pages listed in tools/site.json that other authors have not written yet."""
     errors = []
     expected = outputs()
 
@@ -532,7 +534,8 @@ def cmd_check():
                 errors.append(f"{p}: link {ref} leaves the site folder")
                 continue
             if not os.path.exists(os.path.join(SITE, target)):
-                errors.append(f"{p}: broken link {ref}")
+                if not (only and target in ALL_PATHS):
+                    errors.append(f"{p}: broken link {ref}")
                 continue
             if u.fragment and target.endswith(".html"):
                 if target not in ids_by_page:
@@ -569,6 +572,9 @@ def cmd_check():
             if f'id="v{v}"' not in rel:
                 errors.append(f'releases/index.html: no section id="v{v}" for CHANGELOG.md version {v}')
 
+    if only:
+        errors = [e for e in errors if any(e.startswith(o) for o in only)]
+        html_files = [f for f in html_files if any(f.startswith(o) for o in only)]
     if errors:
         for e in errors:
             print("FAIL", e)
@@ -583,6 +589,8 @@ if __name__ == "__main__":
     if cmd == "sync":
         sys.exit(cmd_sync())
     if cmd == "check":
-        sys.exit(cmd_check())
+        # optional: --only learn/,architecture/delivery.html  (a coder checking just their pages)
+        only = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else None
+        sys.exit(cmd_check(only))
     print(__doc__)
     sys.exit(2)
