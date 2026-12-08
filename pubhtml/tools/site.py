@@ -402,7 +402,7 @@ class Links(HTMLParser):
         for k in ("src", "poster", "data"):
             if k in a:
                 self.refs.append(("res", a[k]))
-        if tag == "link" and "href" in a:
+        if tag == "link" and "href" in a and a.get("rel") != "canonical":
             self.refs.append(("res", a["href"]))
         if "srcset" in a:
             for part in a["srcset"].split(","):
