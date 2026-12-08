@@ -38,9 +38,10 @@ groups:
           description: 'The oldest unread record of the worst partition has been more than 5 minutes old for 5 minutes. Flows reach ClickHouse that late.'
           runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkalagtimehigh
 
-      # Half of the retention time is used up by the oldest unread record (24 h of 48 h): a day left
-      # to fix it. Uses the conservative age (upper bound, or the lower bound while the history is
-      # too short), so it can fire up to one ladder step early (from 20 h with 48 h retention).
+      # Half of the retention time is used up by the oldest unread record (24 h of 48 h): about a day
+      # left to fix it. Uses the conservative age (upper bound, or the lower bound while the history
+      # is too short). The upper bound is a ladder step plus the scrape offset, so it can fire one
+      # step early: from about 20 h behind with 48 h retention.
       - alert: SanzuKafkaRetentionHeadroomLow
         expr: |
           sanzu:kafka_retention_used:ratio > 0.5
@@ -52,7 +53,8 @@ groups:
           description: 'Time left before the oldest unread record may be deleted: about {{ with printf "sanzu:kafka_retention_headroom_seconds{consumergroup=%q,topic=%q}" $labels.consumergroup $labels.topic | query }}{{ . | first | value | humanizeDuration }}{{ end }}. Unread records that pass retention are lost.'
           runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaretentionheadroomlow
 
-      # Three quarters used (36 h of 48 h). Held only 1 minute: the age is already a slow signal.
+      # Three quarters used (36 h of 48 h), by the same conservative age: from about 30 h behind with
+      # 48 h retention. Held only 1 minute: the age is already a slow signal.
       - alert: SanzuKafkaRetentionHeadroomCritical
         expr: |
           sanzu:kafka_retention_used:ratio > 0.75
