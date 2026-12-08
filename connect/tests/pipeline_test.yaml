@@ -7,14 +7,16 @@
 #
 # Inputs are binary goflow2 records (<varint length><FlowMessage>) built from
 # fixtures/*.json by fixtures/gen.sh. flow_v6.bin is >127 bytes so its length
-# prefix is a 2-byte varint.
+# prefix is a 2-byte varint. The metadata stands in for what the kafka_franz input
+# sets (the live check is tests/provenance.sh).
 tests:
   - name: ipv4 flow becomes one row with exactly the sanzu.flows columns
     target_processors: '../pipeline.yaml#/pipeline/processors'
     input_batch:
       - file_content: ./fixtures/flow_v4.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "0", kafka_offset: "0" }
     output_batches:
-      - - bloblang: '!errored() && this.keys().length() == 43'
+      - - bloblang: '!errored() && this.keys().length() == 45'
           json_equals:
             time_received: 1733312000
             time_flow_start: 1733311990
@@ -58,15 +60,19 @@ tests:
             forwarding_status: 64
             bytes: 1500
             packets: 3
+            kafka_partition: 0
+            kafka_offset: 0
             enrich_missing: []
 
   - name: ipv6 flow with 2-byte varint prefix and 64-bit counters
     target_processors: '../pipeline.yaml#/pipeline/processors'
     input_batch:
       - file_content: ./fixtures/flow_v6.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "19", kafka_offset: "9223372036854775807" }
     output_batches:
       - - bloblang: |
-            !errored() && this.keys().length() == 43 &&
+            !errored() && this.keys().length() == 45 &&
+            content().string().contains("\"kafka_offset\":9223372036854775807") &&
             content().string().contains("\"bytes\":18446744073709551615") &&
             content().string().contains("\"packets\":4294967296")
           json_equals:
@@ -112,6 +118,8 @@ tests:
             forwarding_status: 0
             bytes: 18446744073709551615
             packets: 4294967296
+            kafka_partition: 19
+            kafka_offset: 9223372036854775807
             enrich_missing: []
 
   - name: undecodable payload is errored and keeps its original bytes (DLQ branch)
@@ -122,3 +130,32 @@ tests:
     output_batches:
       - - bloblang: 'errored() && content().string() == "this is not a goflow2 record"'
         - bloblang: 'errored() && content().string() == "\u0005ab"'
+
+  - name: without Kafka metadata the provenance columns are left to their ClickHouse defaults
+    target_processors: '../pipeline.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_v4.bin
+    output_batches:
+      - - bloblang: >-
+            !errored() && this.keys().length() == 43 &&
+            !this.exists("kafka_partition") && !this.exists("kafka_offset")
+
+  - name: decode DLQ record names the flows-raw record in sanzu_source
+    target_processors: '../pipeline.yaml#/output/switch/cases/0/output/processors'
+    input_batch:
+      - content: 'x'
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1234" }
+    output_batches:
+      - - metadata_equals:
+            sanzu_source: "flows-raw:7:1234"
+            sanzu_stage: decode
+
+  - name: insert DLQ record names the flows-raw record in sanzu_source
+    target_processors: '../pipeline.yaml#/output/switch/cases/1/output/retry/output/fallback/2/switch/cases/0/output/processors'
+    input_batch:
+      - content: '{}'
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1235", fallback_error: "Code: 469." }
+    output_batches:
+      - - metadata_equals:
+            sanzu_source: "flows-raw:7:1235"
+            sanzu_stage: insert
