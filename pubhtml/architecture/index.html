@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture: overview and data contracts · Sanzu</title>
+<meta name="description" content="The tiers of the Sanzu pipeline, what runs where in Docker and on Kubernetes, and exactly what crosses each stream between them.">
+<meta name="sanzu:source" content="docs/prd-netflow-pipeline.md connect/pipeline.yaml goflow2/README.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/architecture/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Architecture: overview and data contracts · Sanzu">
+<meta property="og:description" content="The tiers of the Sanzu pipeline, what runs where in Docker and on Kubernetes, and exactly what crosses each stream between them.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/architecture/">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <p class="nav-heading">Overview</p>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Learn</p>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Architecture</p>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html" aria-current="page">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Get started</p>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Operate</p>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Reference</p>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Releases</p>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Project</p>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Overview and data contracts</h1>
+    <p class="lead">Sanzu is six tiers joined by five streams. Each tier is a stock open-source program configured from this repository, each grows by adding units, and each stream has a fixed format, so any tier can be replaced without touching the others.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Architecture</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/prd-netflow-pipeline.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/pipeline.yaml</a>, <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<h2 id="principles">Design principles</h2>
+<p>The requirements document (<a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">PRD</a>) fixes a few rules that explain most of what follows:</p>
+<ul>
+  <li><strong>No custom services.</strong> Every running program is an existing open-source project. The repository holds configuration, SQL, pipelines, dashboards and deployment manifests. (The one planned exception, a Go consumer to replace Connect if it was too slow, was decided against in 0.1.0: see <a href="../operate/sizing.html">Sizing and scaling</a>.)</li>
+  <li><strong>Every tier scales by adding units</strong>: collector replicas, Kafka partitions, Connect replicas, ClickHouse shards. None needs a redesign or a schema change to grow.</li>
+  <li><strong>Queryable within 60 seconds</strong> of receipt, with under 0.1% loss between the collector and ClickHouse.</li>
+  <li><strong>At-least-once delivery.</strong> Rare duplicates are accepted; exactly-once is not worth its cost for sampled data. Details: <a href="delivery.html">Delivery, retries and the DLQ</a>.</li>
+  <li><strong>Time received is the time basis.</strong> Exporter clocks and long-lived flows are unreliable for bucketing, so rows are placed by when Sanzu received them.</li>
+</ul>
+
+<h2 id="tiers">The tiers</h2>
+<p>The same tiers run in both deployments. The Docker stack (<code>deploy/docker/</code>) is for testing and demos; the Helm chart (<code>deploy/helm/sanzu</code>) is for production.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Tier</th><th>Program</th><th>Job</th><th>Docker stack</th><th>Kubernetes chart</th></tr></thead>
+  <tbody>
+    <tr><td>Collection</td><td>goflow2 v2.2.7</td><td>Receive NetFlow, IPFIX and sFlow over UDP, decode, publish one record per flow</td><td>1 container</td><td>Deployment, 3 replicas by default, behind a UDP LoadBalancer</td></tr>
+    <tr><td>Transport</td><td>Apache Kafka (KRaft)</td><td>Buffer every flow for replay; decouple collection from processing</td><td>1 broker, 4.4.0</td><td>Strimzi, 3 KRaft nodes, replication factor 3, Kafka 4.3.2</td></tr>
+    <tr><td>Processing</td><td>Redpanda Connect 4.121.0</td><td>Decode, normalise, enrich, batch and insert</td><td>1 container</td><td>Deployment, 3 replicas in one consumer group, optional autoscaling</td></tr>
+    <tr><td>Storage</td><td>ClickHouse 26.8 LTS + Keeper</td><td>Store raw flows and rollups, answer queries</td><td>1 shard × 2 replicas, 1 Keeper</td><td>Altinity operator, shards × 2 replicas, 3 Keepers</td></tr>
+    <tr><td>Visualisation</td><td>Grafana 13.3</td><td>Dashboards over ClickHouse</td><td>1 container</td><td>Bundled (can be turned off)</td></tr>
+    <tr><td>Monitoring</td><td>Prometheus 3.16 + kafka-exporter</td><td>Scrape every tier, evaluate alert rules</td><td>1 container each</td><td>Optional ServiceMonitors and PrometheusRules for your Prometheus</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Exact versions and why each was picked: <a href="../reference/versions.html">Pinned versions</a>. What each program is, for readers new to them: <a href="../learn/components.html">The components</a>.</p>
+
+<h2 id="streams">The streams</h2>
+<p>The numbers match the diagram on the <a href="../index.html#plant">home sheet</a>. A stream is a contract: as long as both sides keep it, either side can change.</p>
+
+<h3 id="stream-1">Stream 1: exporters to goflow2</h3>
+<p><span class="stream">1</span> Routers, switches and Linux hosts send UDP datagrams. NetFlow v5, v9 and IPFIX all arrive on one listener, sFlow on another:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Protocol</th><th>Port</th><th>goflow2 listener</th></tr></thead>
+  <tbody>
+    <tr><td>NetFlow v5, NetFlow v9, IPFIX</td><td class="num">2055/udp</td><td><code>netflow://:2055</code></td></tr>
+    <tr><td>sFlow</td><td class="num">6343/udp</td><td><code>sflow://:6343</code></td></tr>
+  </tbody>
+</table>
+</div>
+<p>NetFlow v9 and IPFIX describe their records with templates that each exporter sends separately, so all packets from one exporter must reach the same collector. On Kubernetes the LoadBalancer hashes on the source address and preserves it (<code>externalTrafficPolicy: Local</code>). Exporters must use an active flow timeout of 60 seconds or less; how to configure each vendor: <a href="../start/onboarding-exporter.html">Onboard an exporter</a>.</p>
+
+<h3 id="stream-2">Stream 2: goflow2 to Kafka</h3>
+<p><span class="stream">2</span> goflow2 writes <strong>one Kafka record per flow</strong> to topic <code>flows-raw</code> (<a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>):</p>
+<ul>
+  <li><strong>Value</strong>: a varint length prefix followed by one serialised protobuf <code>flowpb.FlowMessage</code>. The schema is goflow2's own <code>flow.proto</code> from v2.2.7, vendored unchanged in <a href="https://github.com/metajar/sanzu/blob/main/connect/proto/flow.proto">connect/proto/flow.proto</a>.</li>
+  <li><strong>Key</strong>: a 4-byte FNV-32 hash of <code>sampler_address</code>, the UDP source address of the export packet. With key hashing on, every record from one exporter lands in the same partition, in order.</li>
+  <li><strong>Topic</strong>: 24 partitions, kept 48 hours, so a stopped processing tier can catch up on two days of flows. Replication factor 1 in Docker, 3 on Kubernetes.</li>
+</ul>
+<p>goflow2 flushes to Kafka every second (<code>-transport.kafka.flushfreq=1s</code>) to keep end-to-end latency low.</p>
+
+<h3 id="stream-3">Stream 3: Kafka to Connect</h3>
+<p><span class="stream">3</span> Connect reads <code>flows-raw</code> as consumer group <code>sanzu-connect</code>. Kafka hands each partition to one member of the group, so adding Connect replicas spreads the partitions across them; more than 24 replicas would leave some idle. Connect commits a record's offset only after ClickHouse has acknowledged the row it became, so a crash means re-reading, never losing.</p>
+<p>Inside Connect each record is decoded from protobuf, normalised into exactly the columns of <code>sanzu.flows</code> (addresses as IPv6 text, times as unix seconds), then passed through four enrichment processors in turn: exporter, interface, GeoIP/ASN, own prefix. A processor writes only its own columns and adds its name to <code>enrich_missing</code> when it has no answer; the flow is stored either way. Design: <a href="enrichment.html">Enrichment design</a>.</p>
+
+<h3 id="stream-4">Stream 4: Connect to ClickHouse</h3>
+<p><span class="stream">4</span> Rows are sent in batches of up to 10,000 (or every second), each batch as one HTTP <code>INSERT INTO sanzu.flows FORMAT JSONEachRow</code>, with up to 4 inserts in flight (<a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/pipeline.yaml</a>). The ClickHouse user is <code>sanzu_ingest</code>. <code>sanzu.flows</code> is a Distributed table that spreads rows at random across shards; inserts run with <code>distributed_foreground_insert=1</code>, so an acknowledgement means the rows are on every target shard.</p>
+<p>On each insert, materialized views fill three rollup tables, <code>flows_1m</code>, <code>flows_5m</code> and <code>flows_1h</code>. Retention: raw flows 15 days, rollups 7 days, 90 days and 365 days. Design: <a href="storage.html">Schema, rollups and retention</a>.</p>
+
+<h3 id="stream-5">Stream 5: ClickHouse to Grafana</h3>
+<p><span class="stream">5</span> Grafana reads with the read-only ClickHouse user <code>grafana</code> through the official ClickHouse data source (native protocol). The dashboards pick the raw table or a rollup from the selected time range, and count each packet once where it enters the network. Tour: <a href="../operate/dashboards.html">Dashboards tour</a>.</p>
+
+<h3 id="stream-e">Stream E: the dead-letter topic</h3>
+<p><span class="stream">E</span> Two kinds of record go to Kafka topic <code>flows-dlq</code>, each with the error text in Kafka header <code>sanzu_error</code>:</p>
+<ul>
+  <li>records Connect cannot decode or normalise, with their original bytes as received;</li>
+  <li>rows ClickHouse rejects because of their content (a data error), after the rest of their batch has been stored.</li>
+</ul>
+<p>Transient failures (ClickHouse down, timeouts, too many parts) never reach the DLQ: they are retried until they succeed, and the offset stays uncommitted meanwhile. Alert <code>SanzuDLQRateNonZero</code> fires when anything is written to <code>flows-dlq</code>. Details: <a href="delivery.html">Delivery, retries and the DLQ</a>.</p>
+
+<h2 id="monitoring">Monitoring across tiers</h2>
+<p>Prometheus scrapes goflow2, kafka-exporter, Connect and both ClickHouse replicas every 15 seconds, plus two read-only SQL scrapes of ClickHouse for table sizes and per-exporter freshness. Recording rules turn these into one flows-per-second series per tier, so a gap between two tiers shows where flows are lost or delayed. Every alert and what to do about it: <a href="../operate/monitoring.html">Monitoring and alerts</a>.</p>
+
+<h2 id="where-next">Where to go next</h2>
+<ul>
+  <li><a href="delivery.html">Delivery, retries and the DLQ</a>: what happens when something fails.</li>
+  <li><a href="enrichment.html">Enrichment design</a>: the four processors and their data.</li>
+  <li><a href="storage.html">Schema, rollups and retention</a>: tables, retention, boundary counting.</li>
+  <li><a href="kubernetes.html">High availability and backups</a>: the production layout.</li>
+</ul>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../learn/glossary.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Glossary</span></a>
+  <a class="pager-next" href="../architecture/delivery.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Delivery, retries and the DLQ</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/architecture/index.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/architecture/index.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#principles">Design principles</a></li>
+    <li><a href="#tiers">The tiers</a></li>
+    <li><a href="#streams">The streams</a>
+      <ol>
+        <li><a href="#stream-1">Stream 1: exporters to goflow2</a></li>
+        <li><a href="#stream-2">Stream 2: goflow2 to Kafka</a></li>
+        <li><a href="#stream-3">Stream 3: Kafka to Connect</a></li>
+        <li><a href="#stream-4">Stream 4: Connect to ClickHouse</a></li>
+        <li><a href="#stream-5">Stream 5: ClickHouse to Grafana</a></li>
+        <li><a href="#stream-e">Stream E: the dead-letter topic</a></li>
+      </ol>
+    </li>
+    <li><a href="#monitoring">Monitoring across tiers</a></li>
+    <li><a href="#where-next">Where to go next</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>
