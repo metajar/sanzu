@@ -130,16 +130,20 @@ pipeline:
                         X-ClickHouse-Key: '${CLICKHOUSE_PASSWORD:}'
                       timeout: 30s
                       retries: 0
-                  - catch:
+                  # Only a DATA error is caught. `catch` clears the error flag whatever happens
+                  # inside it, so a transient error must never enter it: it stays flagged
+                  # and `retry` repeats the INSERT.
+                  - switch:
                       # Same DATA-error test as connect/pipeline.yaml (&data_error).
-                      - mapping: |
-                          root = if !error().re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b") {
-                            throw(error())
-                          }
-                          meta do = "redlq"
-                          meta action = "redlq"
-                          meta sanzu_error = error()
-                          meta report = @report.assign({"action": "redlq"})
+                      - check: >-
+                          errored() && error().re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b")
+                        processors:
+                          - catch:
+                              - mapping: |
+                                  meta do = "redlq"
+                                  meta action = "redlq"
+                                  meta sanzu_error = error()
+                                  meta report = @report.assign({"action": "redlq"})
             - mapping: 'root = @payload'
 
 output:

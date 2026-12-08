@@ -16,6 +16,8 @@
 #     deduplicated by its token, in sanzu.flows and in the rollup.
 #  7. a record as 0.1.0 wrote it (sanzu_error only) is replayed; one from a batched input
 #     is skipped unless --include-batched.
+#  8. ClickHouse down: the run waits (longer than --idle) and stores the row once it is
+#     back; nothing is acked or sent to flows-dlq meanwhile.
 # After each step: GOOD, BAD and D rows each exactly as often as expected.
 # Quiet on success (VERBOSE=1 shows the replay output); non-zero with a reason on failure.
 set -eu
@@ -51,6 +53,7 @@ kafka() { compose exec -T kafka sh -c "KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/$*
 dlq_count() { kafka "kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic flows-dlq" | awk -F: '{s += $3} END {print s + 0}'; }
 kcat() { docker run --rm -i --network "$NET" -v "$tmp/bin:/w:ro" "$KCAT_IMAGE" -b kafka:9092 "$@"; }
 cleanup() {
+  compose start clickhouse-01 >/dev/null 2>&1 || true
   q "ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS dlq_replay_reject" >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
@@ -206,9 +209,10 @@ n=$(rows flows_1m 31338 "$T_BAD" 100)
 
 # 7. 0.1.0 and batched records, made from stored rows
 START=$(date +%s)
+T_ROW=$((START - 1200))
 row() { # row DST_PORT: JSON of a good row as a new flow (src_port 445)
   # the filter sits in a subquery: outside, the column names mean the replaced values
-  q "SELECT * REPLACE (445 AS src_port, $1 AS dst_port, toDateTime($((START - 1200))) AS time_received)
+  q "SELECT * REPLACE (445 AS src_port, $1 AS dst_port, toDateTime($T_ROW) AS time_received)
      FROM (SELECT * FROM sanzu.flows WHERE src_port = 443 AND time_received >= toDateTime($T)
            AND time_received < toDateTime($T + 100) LIMIT 1)
      SETTINGS output_format_json_quote_64bit_integers = 0 FORMAT JSONEachRow"
@@ -222,10 +226,34 @@ kcat -t flows-dlq -P -H "sanzu_error=$err" -H sanzu_stage=insert -H sanzu_input_
   >"$tmp/out" 2>&1 || fail "producing a batched record"
 replay --group "$G-old"
 expect "0.1.0 + batched" replayed=1 skipped_batched=1 redlq=0
-n=$(rows flows 445 $((START - 1200)) 1)
+n=$(rows flows 445 "$T_ROW" 1)
 [ "$n" -eq 1 ] || fail "0.1.0 record: $n rows stored, want 1"
 replay --group "$G-bat" --include-batched
 expect "include-batched" replayed=2 skipped_batched=0
-n=$(rows flows 445 $((START - 1200)) 1)
+n=$(rows flows 445 "$T_ROW" 1)
 [ "$n" -eq 2 ] || fail "include-batched: $n rows stored, want 2 (one each)"
+exit 0
+
+# 8. transient failure
+row 41002 >"$tmp/bin/down-0.json" || fail "reading a stored row"
+[ -s "$tmp/bin/down-0.json" ] || fail "no stored row to copy"
+START=$(date +%s)
+kcat -t flows-dlq -P -H "sanzu_error=$err" -H sanzu_stage=insert /w/down-0.json >"$tmp/out" 2>&1 ||
+  fail "producing to flows-dlq"
+n=$(dlq_count)
+compose stop clickhouse-01 >"$tmp/out" 2>&1 || fail "stopping clickhouse-01"
+timeout 180 make -s dlq-replay ARGS="--from $START --idle $IDLE --group $G-down" >"$tmp/down" 2>&1 &
+pid=$!
+sleep $((IDLE + 12))
+kill -0 "$pid" 2>/dev/null || { cp "$tmp/down" "$tmp/out"; fail "outage: the replay gave up while ClickHouse was down"; }
+! grep -q '"action"' "$tmp/down" || { cp "$tmp/down" "$tmp/out"; fail "outage: a record was reported while ClickHouse was down"; }
+compose start clickhouse-01 >"$tmp/out" 2>&1 || fail "starting clickhouse-01"
+rc=0
+wait "$pid" || rc=$?
+cp "$tmp/down" "$tmp/out"
+[ "$rc" = 0 ] || fail "outage: replay exited $rc"
+expect outage replayed=1 redlq=0
+n2=$(rows flows 445 "$T_ROW" 1)
+[ "$n2" -eq 3 ] || fail "outage: $n2 rows stored, want 3 (the two of step 7 and this one)"
+[ "$(dlq_count)" -eq "$n" ] || fail "outage: records went to flows-dlq"
 exit 0
