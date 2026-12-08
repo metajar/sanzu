@@ -46,6 +46,7 @@ type enricher[K comparable] struct {
 
 	// Oldest fetch time served from the lookup cache in the current and in the
 	// previous minute (data age of a lookup-only enricher).
+	observeMu  sync.Mutex // guards oldestPrev, rotated, missesLogged
 	oldest     atomic.Int64
 	oldestPrev int64
 	rotated    int64
@@ -531,6 +532,8 @@ func (e *enricher[K]) call(ctx context.Context, k K) ([]any, error) {
 
 // observe publishes the gauges and the missed-key report.
 func (e *enricher[K]) observe(now int64) {
+	e.observeMu.Lock()
+	defer e.observeMu.Unlock()
 	var entries, size int64
 	age := time.Duration(0)
 	if t := e.tbl.Load(); t != nil {

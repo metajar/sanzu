@@ -252,13 +252,18 @@ func (t *Tool) Resolve(ctx context.Context, fields map[string]any) Verdict {
 // Explain concludes for each binding of a row.
 func (t *Tool) Explain(ctx context.Context, row Row) []Verdict {
 	var out []Verdict
-	in := t.r.base()
-	for i := range in.bound {
-		v := t.r.toolResolve(ctx, row, &in.bound[i])
-		v.Prefix = in.bound[i].prefix
-		out = append(out, v)
+	for i := range t.r.base().bound {
+		out = append(out, t.ResolveBinding(ctx, i, row))
 	}
 	return out
+}
+
+// ResolveBinding concludes for the i-th binding of Info().Bindings.
+func (t *Tool) ResolveBinding(ctx context.Context, i int, row Row) Verdict {
+	b := &t.r.base().bound[i]
+	v := t.r.toolResolve(ctx, row, b)
+	v.Prefix = b.prefix
+	return v
 }
 
 // Reload discards the listed table that Resolve and Explain built.

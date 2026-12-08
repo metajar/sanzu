@@ -152,8 +152,12 @@ type missTracker[K comparable] struct {
 
 const missTracked = 1000
 
+// add counts a miss. It never queues the flow path: under contention the miss is
+// not counted, which only samples the report.
 func (t *missTracker[K]) add(k K) {
-	t.mu.Lock()
+	if !t.mu.TryLock() {
+		return
+	}
 	defer t.mu.Unlock()
 	if t.m == nil {
 		t.m = map[K]uint64{}
