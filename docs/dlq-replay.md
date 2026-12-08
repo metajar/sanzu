@@ -77,6 +77,10 @@ so delete it before the next run. Values: `dlqReplay.{dryRun,class,from,to,group
 as installed, so `sanzu-dlq-replay-decode` works without an upgrade. A plain `kubectl run` is
 not offered: the pod needs the user's Secrets, two CAs and the tool's files.
 
+`make helm-kind` runs exactly this on a kind cluster (TLS, SCRAM, the ACLs): ClickHouse rejects
+every 5th flow for a while, then a dry run must count them and write nothing, a replay must store
+each exactly once, and a second run must replay none.
+
 ## Duplicates: the guarantee and its limits
 
 **Guarantee: each DLQ record is replayed once per consumer group.** Its offset is committed only

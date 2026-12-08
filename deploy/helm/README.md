@@ -199,8 +199,8 @@ kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay
 
 It is a dry run unless `dlqReplay.dryRun=false`; filter with `dlqReplay.class`, `from`, `to`. Each record is
 replayed once per consumer group (`dlqReplay.group`): do not reset the group or use a new one for classes
-already replayed. Details and limits: [docs/dlq-replay.md](../../docs/dlq-replay.md). The Job has been
-checked by rendering only, not on a cluster.
+already replayed. Details and limits: [docs/dlq-replay.md](../../docs/dlq-replay.md). `make helm-kind` runs
+this Job (dry run, replay, second run) against rows ClickHouse rejected on the kind cluster.
 
 ## Backups (PRD S10)
 

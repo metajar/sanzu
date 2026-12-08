@@ -32,7 +32,9 @@ until the hook finished; `kafka.topics.*.name` and `clickhouse.cluster` were not
   case also rendered with `--is-upgrade` (`tests/helm/assert_migrations.py`); `make helm-kind` gained
   an upgrade phase (a migration adding a column + Connect writing it: the migrate Job completes
   before any new Connect pod is created, no record reaches `flows-dlq`; skip with
-  `SANZU_KIND_UPGRADE=0`).
+  `SANZU_KIND_UPGRADE=0`) and a DLQ replay phase (the replay Job over TLS/SCRAM: dry run writes
+  nothing, replay stores each rejected row exactly once, a second run replays none; skip with
+  `SANZU_KIND_REPLAY=0`).
 
 ### Changed
 
