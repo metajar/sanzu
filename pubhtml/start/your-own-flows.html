@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Send your own flows · Sanzu</title>
+<meta name="description" content="Point a real router or host at the Docker stack, open the flow ports safely, check that records arrive and understand why a new exporter looks missing at first.">
+<meta name="sanzu:source" content="README.md docs/onboarding-exporter.md docs/enrichment.md grafana/dashboards/README.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/start/your-own-flows.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Send your own flows · Sanzu">
+<meta property="og:description" content="Point a real router or host at the Docker stack, open the flow ports safely, check that records arrive and understand why a new exporter looks missing at first.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/start/your-own-flows.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <p class="nav-heading">Overview</p>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Learn</p>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Architecture</p>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Get started</p>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html" aria-current="page">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Operate</p>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Reference</p>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Releases</p>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Project</p>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Send your own flows</h1>
+    <p class="lead">Point a real router or host at the Docker stack, check that its records arrive, and learn why a new exporter looks incomplete until you describe it.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Get started</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 3</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/onboarding-exporter.md">docs/onboarding-exporter.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/enrichment.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/dashboards/README.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p>Start with a running stack (<a href="quick-start.html">Docker quick start</a>). A <em>flow record</em> is a short summary of one conversation on the network: addresses, ports, byte and packet counts. A router that sends these summaries is an <em>exporter</em>. The formats are NetFlow, IPFIX and sFlow; <a href="../learn/flow-telemetry.html">What flow telemetry is</a> explains them.</p>
+
+<h2 id="point-the-exporter-at-sanzu">Point the exporter at Sanzu</h2>
+<ol class="steps">
+  <li><span class="step-title">Choose the port</span>
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th>Format</th><th>Send to (UDP)</th></tr></thead>
+      <tbody>
+        <tr><td>NetFlow v5, NetFlow v9, IPFIX</td><td>port <code>2055</code> (<code>NETFLOW_PORT</code>)</td></tr>
+        <tr><td>sFlow</td><td>port <code>6343</code> (<code>SFLOW_PORT</code>)</td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p>An exporter running on the same machine as the stack can send to <code>localhost</code> straight away. Docker may then record it under the gateway address of its own network (such as a <code>172.x</code> address) rather than <code>127.0.0.1</code>.</p></li>
+  <li><span class="step-title">For an exporter elsewhere on the LAN, open the flow ports</span>
+    <p>Set <code>FLOW_BIND_ADDR</code> to this host's address, or to <code>0.0.0.0</code>, in <code>./.env</code> in the repository root:</p>
+    <figure class="code"><figcaption>.env</figcaption><pre><code>FLOW_BIND_ADDR=0.0.0.0</code></pre></figure>
+    <p>Then run <code>make up</code> so that Compose applies the change. Only the two UDP flow ports move; everything else stays on <code>127.0.0.1</code>.</p></li>
+  <li><span class="step-title">Configure the device</span>
+    <p>Use this host's address as the collector. Follow the rules and the vendor examples in <a href="onboarding-exporter.html">Onboard an exporter</a>: a stable source address, sampling on input only, and timeouts of 60 seconds or less.</p></li>
+</ol>
+
+<div class="callout callout-warning">
+  <p class="callout-title">Leave BIND_ADDR alone</p>
+  <p>Never set <code>BIND_ADDR</code> to a non-loopback address on an untrusted network. It would expose ClickHouse admin (no password) and Grafana admin (<code>admin</code>/<code>admin</code>) to anyone who can reach the host. Docker-published ports bypass ufw and firewalld.</p>
+</div>
+
+<h2 id="check-that-flows-arrive">Check that flows arrive</h2>
+<p>Look in three places, from the wire inwards.</p>
+
+<h3 id="1-the-collector-s-counters">1. The collector's counters</h3>
+<p>goflow2 is the collector: it receives the UDP packets and decodes them. It publishes counters on its metrics port:</p>
+<pre><code>curl -s http://localhost:8080/metrics | grep -E 'goflow2_flow_(process|decoder_error|dropped)'</code></pre>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Series</th><th>Counts</th></tr></thead>
+  <tbody>
+    <tr><td><code>goflow2_flow_process_nf_flowset_total</code></td><td>NetFlow v5 records (label <code>version="5"</code>)</td></tr>
+    <tr><td><code>goflow2_flow_process_nf_flowset_records_total</code></td><td>NetFlow v9 and IPFIX records</td></tr>
+    <tr><td><code>goflow2_flow_process_sf_samples_total</code></td><td>sFlow samples</td></tr>
+    <tr><td><code>goflow2_flow_decoder_error_total</code></td><td>Packets that could not be decoded</td></tr>
+    <tr><td><code>goflow2_flow_process_nf_errors_total</code></td><td>NetFlow errors by cause, for example <code>template_not_found</code></td></tr>
+    <tr><td><code>goflow2_flow_dropped_packets_total</code></td><td>Packets goflow2 dropped from its own queue</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The demo sources also increase these counters, so compare what changes when your device starts exporting. An error or drop counter may not be listed at all until the first such event. NetFlow v9 and IPFIX send the record layout (the <em>template</em>) separately from the data. Data that arrives before the template cannot be decoded, which is why a short template refresh matters.</p>
+
+<h3 id="2-raw-flow-search">2. Raw flow search</h3>
+<p>In Grafana, open <strong>Raw flow search</strong> in folder <strong>Sanzu</strong> and type the device's address in the <strong>Exporter</strong> box. It lists individual records, newest first. If the box finds nothing, clear it and look at the exporter column: the address shown is the one Sanzu recorded, and the one you must put in the inventory.</p>
+<p>For NetFlow and IPFIX that is the source address of the export packets. For sFlow it is the <em>agent address</em> written inside the datagram.</p>
+
+<h3 id="3-exporters-and-interfaces">3. Exporters and interfaces</h3>
+<p>This dashboard has one row per exporter with its flow types, sampling rates and the share of bytes with an unknown rate. A new exporter shows as a bare address until it is in the inventory.</p>
+
+<h2 id="why-a-new-exporter-is-missing-from-traffic-overview">Why a new exporter is missing from Traffic overview</h2>
+<p>Traffic overview and Top talkers count each packet once, where it enters your network. By default (<strong>Count</strong> = <strong>Entering at the edge</strong>) they include only records whose input interface is marked <code>external</code>. Sanzu learns that mark from your inventory file <code>connect/data/interfaces.csv</code>. An exporter that is not listed there has an empty boundary, so it appears only with <strong>Count</strong> = <strong>Every record</strong>.</p>
+<p>The stat <strong>Traffic not counted: unknown boundary</strong> on Traffic overview shows how much is left out for this reason. To fix it, add the exporter and its interfaces to the inventory: <a href="onboarding-exporter.html">Onboard an exporter</a>. Names and boundaries are written into each row when it is stored, so rows that arrived earlier stay unlabelled.</p>
+
+<h2 id="sampling-rate-0">Sampling rate 0</h2>
+<p>Routers usually look at only one packet in <em>N</em>, the <em>sampling rate</em>, and Sanzu multiplies bytes and packets by <em>N</em> when you query. A rate of 0 means the rate is unknown. That happens with NetFlow v5 without the sampling field, with NetFlow v9 or IPFIX before the router has sent its sampler option table, or with a device that never sends it.</p>
+<ul>
+  <li>Unknown traffic is counted 1:1. If the device really samples, its traffic is under-counted by that factor.</li>
+  <li>Fix it by making the router send the sampler option table, or by setting <code>sampling_rate</code> for the exporter in <code>connect/data/exporters.csv</code> (<code>1</code> for an unsampled device).</li>
+  <li>The alert <code>SanzuExporterUnknownSamplingRate</code> fires when more than 1% of an exporter's reported bytes have rate 0, for 15 minutes.</li>
+  <li>Rows already stored are not rescaled.</li>
+</ul>
+
+<h2 id="check-for-udp-loss">Check for UDP loss</h2>
+<p>Flows travel over UDP, which does not resend lost packets. If the host cannot keep up, the kernel drops datagrams before goflow2 reads them, and no metric reports it. Read the kernel counters in goflow2's network namespace:</p>
+<pre><code>docker compose -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp</code></pre>
+<p>If you have a <code>./.env</code> file, add <code>--env-file .env</code> after <code>docker compose</code>. Look at <code>RcvbufErrors</code> (socket buffer full) and <code>InErrors</code>; a value that keeps rising means loss. Packets lost on the network are not visible here at all. Lost flows cannot be recovered.</p>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../start/quick-start.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Docker quick start</span></a>
+  <a class="pager-next" href="../start/onboarding-exporter.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Onboard an exporter</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/start/your-own-flows.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/start/your-own-flows.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#point-the-exporter-at-sanzu">Point the exporter at Sanzu</a></li>
+    <li><a href="#check-that-flows-arrive">Check that flows arrive</a>
+      <ol>
+        <li><a href="#1-the-collector-s-counters">1. The collector&#x27;s counters</a></li>
+        <li><a href="#2-raw-flow-search">2. Raw flow search</a></li>
+        <li><a href="#3-exporters-and-interfaces">3. Exporters and interfaces</a></li>
+      </ol>
+    </li>
+    <li><a href="#why-a-new-exporter-is-missing-from-traffic-overview">Why a new exporter is missing from Traffic overview</a></li>
+    <li><a href="#sampling-rate-0">Sampling rate 0</a></li>
+    <li><a href="#check-for-udp-loss">Check for UDP loss</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>
