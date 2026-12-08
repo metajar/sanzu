@@ -88,6 +88,8 @@ missing ClickHouse column writes no columns at all, only the flag.
 
 A legitimate mass deletion above both limits is rejected too: raise one and remove
 `<snapshot_dir>/<name>.snap`.
+An empty list never replaces a non-empty table. To empty a source on purpose,
+disable the enricher, or delete its snapshot file and restart.
 
 ## Metrics
 
