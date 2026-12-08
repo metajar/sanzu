@@ -4,20 +4,36 @@ Measured 2026-12-08 on the Docker stack (ClickHouse 26.8.55.16, 1 shard x 2 repl
 Connect 4.121.0, Kafka 4.4.0), `make test-insert-faults` (`tests/insert_faults.py`).
 
 Host: 16 CPUs, 30 GiB, shared with other test stacks while measuring. 1-minute load average during
-the fault runs was between 4 and 42 (given per run below).
+the fault runs is given per run below (4 to 42 across all runs).
+
+## What this adds
+
+The Kubernetes hard-kill run ([deploy/helm/README.md](../../deploy/helm/README.md), 2026-12-05)
+already measured 15,364 markers acknowledged with `acks=all`, 0 missing and 0.67 % duplicates after
+killing pods. It did not look at the following, which this test does:
+
+- the effective insert settings on Connect's normal batch path;
+- an INSERT whose HTTP acknowledgement is lost: the server finishes it after Connect has given up
+  (`keeper-stall`, and in some runs `stall`);
+- each rollup against the raw table after a crash.
 
 ## Result
 
-- **No record was lost** in any run, under either setting: raw `flows_local` and the three rollups,
-  on both replicas, held every produced record, and `flows-dlq` did not grow.
-- **Every rollup equalled the raw rows** of its replica (flows, bytes and packets per exporter) in
-  every fault run, duplicates included.
-- **With `async_insert=0`** (now pinned) a resent identical batch was dropped every time. The only
-  duplicates came from killing Connect before it committed its offsets.
-- **With `async_insert=1`** (the server default since 26.2, and what Sanzu 0.1.1 ran) a resent batch
-  is stored again when ClickHouse flushes it together with other inserts.
+In these runs (Docker, one shard):
 
-At-least-once means duplicates are possible. Sanzu is not exactly-once.
+- **No acknowledged record was missing** from raw `flows_local` on either replica, under either
+  setting, and `flows-dlq` did not grow.
+- **With `async_insert=0`, every rollup equalled the raw rows** of its replica (totals of flows,
+  bytes and packets per exporter), duplicates included. With `async_insert=1`, one `ch-kill` left
+  `flows_1m` and `flows_1h` differing from raw, and the rollup reconciliation reported it. The pinned
+  setting does not rule this out (see "When a rollup can differ from raw").
+- **With `async_insert=0`** (now pinned), the same block sent again within the deduplication window
+  was dropped. A redelivery that Connect re-batched after being killed was **not**, nor was a resend
+  with no hash kept: that is where all the duplicates came from.
+- **With `async_insert=1`** (the server default since 26.2, and what Sanzu 0.1.1 ran) the same
+  INSERT sent again was also stored again when ClickHouse flushed it together with other inserts.
+
+Delivery is at-least-once, not exactly-once.
 
 ## Method
 
@@ -34,95 +50,153 @@ the run is stored.
 | `connect-kill` | `docker pause` Kafka, so no offset can be committed; Connect inserts what it has already fetched; SIGKILL Connect; unpause Kafka; read the committed offsets; restart Connect. |
 | `stall` | `docker pause` clickhouse-01 for 40 s (Connect's HTTP timeout is 30 s). |
 | `keeper-stall` | `docker pause` clickhouse-keeper for 40 s: clickhouse-01 has the whole request but cannot commit it before Connect gives up and sends it again. |
+| `keeper-stall-nodedup` | `keeper-stall` with `replicated_deduplication_window=0` on `flows_local` and the three rollups while it runs. |
 
 After each fault the test waits until the `sanzu-connect` group has committed past every record it
 produced, flushes the async insert queues, waits for abandoned INSERTs to finish, runs
 `SYSTEM SYNC REPLICA` on both replicas for `flows_local` and the three rollup `_local` tables, and
-counts. It also reads each record's Kafka partition and offset back from the topic, so a duplicate
-can be traced to its offset.
+measures.
 
-- **missing**: produced records not in the table. For raw, produced ids not stored.
-- **duplicates**: for raw, rows minus distinct ids. For a rollup, `sum(flow_count)` above the
-  produced count.
+**Records are compared as sets, not totals.** A matching count can hide one record lost and another
+stored twice. The acknowledged set is every produced ID, read back from Kafka with the partition and
+offset Kafka gave it (produced with `acks=all`).
 
-The test fails on anything missing, on a rollup that differs from raw, on stored values that differ
-from the produced ones, on `flows-dlq` growth, and when a fault turns out not to have taken effect
+- **missing**: acknowledged IDs with no row.
+- **duplicates**: the sum over the IDs of (rows - 1).
+- Each stored row must carry its record's `bytes`, `packets`, `kafka_partition` and `kafka_offset`
+  ([provenance columns](../schema.md)), so a duplicate is attributed to the exact Kafka record.
+- `clickhouse/audit/provenance.py` then runs over the second all the fault's records share, and must
+  agree: the same duplicate rows, no unexplained offset in the fault's partitions.
+- Rollups keep no IDs. They are compared with raw by totals per exporter, which would not see two
+  errors that cancel exactly. Their flows, bytes and packets are also set against what was produced.
+- The records are stamped in an already closed hour, so the rollup reconciliation
+  ([rollups](../rollups.md)) checks them: `rollup_reconcile_mv` is refreshed on both replicas after
+  each fault.
+
+The test fails on a missing or unknown ID, a row that differs from its record, a rollup that differs
+from raw, an audit finding, a difference recorded by the reconciliation, `flows-dlq` growth, or a fault that turns out not to have taken effect
 (no failed or late INSERT; for `connect-kill`, no stored record with an uncommitted offset).
 Duplicates caused by a fault are reported, not failed; in `retry-block` they fail.
 
+At the end, also after a failure or an interrupt, the test deletes its rows from all four tables,
+resets the table settings, and verifies both: no row left, no difference in the reconciliation, table
+definitions as before (`KEEP=1` keeps the rows). The deleted records stay in Kafka, so a later
+provenance audit of that hour on the same stack would report their offsets as missing.
+
 ## Results by fault and table
 
-Each cell is **missing / duplicates**, identical on clickhouse-01 and clickhouse-02.
+Each cell starts with raw **missing / duplicates** by ID, identical on clickhouse-01 and
+clickhouse-02. "audit" is the provenance audit's **duplicate rows / unexplained offsets** for the
+same fault. "rollups" says whether `flows_1m`, `flows_5m` and `flows_1h` all matched raw on both
+replicas.
 
-| Fault | `async_insert` | Run | `flows_local` | `flows_1m` | `flows_5m` | `flows_1h` |
-|---|---|---|---|---|---|---|
-| `retry-block` | 1 | 1 | 0 / 35,000 | 0 / 35,000 | 0 / 35,000 | 0 / 35,000 |
-| `retry-block` | 1 | 2 | 0 / 35,000 | 0 / 35,000 | 0 / 35,000 | 0 / 35,000 |
-| `retry-block` | 1 | 3 | 0 / 35,000 | 0 / 35,000 | 0 / 35,000 | 0 / 35,000 |
-| `retry-block` | 0 | 1 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `retry-block` | 0 | 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `retry-block` | 0 | 3 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `ch-kill` | 1 | 1 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `ch-kill` | 1 | 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `ch-kill` | 1 | 3 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `ch-kill` | 0 | 1 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `ch-kill` | 0 | 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `ch-kill` | 0 | 3 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `connect-kill` | 1 | 1 | 0 / 46,600 | 0 / 46,600 | 0 / 46,600 | 0 / 46,600 |
-| `connect-kill` | 1 | 2 | 0 / 63,101 | 0 / 63,101 | 0 / 63,101 | 0 / 63,101 |
-| `connect-kill` | 1 | 3 | 0 / 15,235 | 0 / 15,235 | 0 / 15,235 | 0 / 15,235 |
-| `connect-kill` | 0 | 1 | 0 / 43,249 | 0 / 43,249 | 0 / 43,249 | 0 / 43,249 |
-| `connect-kill` | 0 | 2 | 0 / 64,701 | 0 / 64,701 | 0 / 64,701 | 0 / 64,701 |
-| `connect-kill` | 0 | 3 | 0 / 18,190 | 0 / 18,190 | 0 / 18,190 | 0 / 18,190 |
-| `stall` | 1 | 1 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `stall` | 1 | 2 | 0 / 1,507 | 0 / 1,507 | 0 / 1,507 | 0 / 1,507 |
-| `stall` | 1 | 3 | 0 / 2,724 | 0 / 2,724 | 0 / 2,724 | 0 / 2,724 |
-| `stall` | 0 | 1 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `stall` | 0 | 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `stall` | 0 | 3 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `keeper-stall` | 1 | 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `keeper-stall` | 1 | 3 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `keeper-stall` | 0 | 1 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `keeper-stall` | 0 | 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-| `keeper-stall` | 0 | 3 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
-
-Per run (1-minute load average at start and end, duration of the faults; `make up` not included):
-
-| `async_insert` | Run | Load | Seconds | `flows-dlq` growth |
+| Fault | `async_insert=0`, run 1 | `async_insert=0`, run 2 | `async_insert=1`, run 1 | `async_insert=1`, run 2 |
 |---|---|---|---|---|
-| 1 | 1 | 19.3 to 22.7 | 273 | 0 |
-| 1 | 2 | 18.0 to 14.6 | 325 | 0 |
-| 1 | 3 | 14.2 to 23.4 | 313 | 0 |
-| 0 | 1 | 14.8 to 25.2 | 337 | 0 |
-| 0 | 2 | 24.8 to 42.1 | 411 | 0 |
-| 0 | 3 | 4.4 to 10.5 | 282 | 0 |
+| `retry-block` | 0 / 0; rollups = raw | 0 / 0; rollups = raw | 0 / 40,000; rollups = raw | 0 / 35,000; rollups = raw |
+| `ch-kill` | 0 / 0; audit 0 / 0; rollups = raw | 0 / 0; audit 0 / 0; rollups = raw | 0 / 0; audit 0 / 0; rollups = raw | 0 / 9,050; audit 9,050 / 0; rollups **differ: `flows_1h`, `flows_1m`** |
+| `connect-kill` | 0 / 80,250; audit 80,250 / 0; rollups = raw | 0 / 11,640; audit 11,640 / 0; rollups = raw | 0 / 19,181; audit 19,181 / 0; rollups = raw | 0 / 65,218; audit 65,218 / 0; rollups = raw |
+| `stall` | 0 / 0; audit 0 / 0; rollups = raw | 0 / 0; audit 0 / 0; rollups = raw | 0 / 11,746; audit 11,746 / 0; rollups = raw | 0 / 2; audit 2 / 0; rollups = raw |
+| `keeper-stall` | 0 / 0; audit 0 / 0; rollups = raw | 0 / 0; audit 0 / 0; rollups = raw | 0 / 0; audit 0 / 0; rollups = raw | 0 / 0; audit 0 / 0; rollups = raw |
+| `keeper-stall-nodedup` | 0 / 17,126; audit 17,126 / 0; rollups = raw | 0 / 19,612; audit 19,612 / 0; rollups = raw | 0 / 18,278; audit 18,278 / 0; rollups = raw | 0 / 21,156; audit 21,156 / 0; rollups = raw |
 
-`async_insert=1` run 1 predates `keeper-stall` and paused for 42 s in `stall`.
+| Run | Exit | Seconds | 1-minute load, start to end | `flows-dlq` growth |
+|---|---|---|---|---|
+| `async_insert=0`, run 1 | 0 | 482 | 26.2 to 16.0 | 0 |
+| `async_insert=0`, run 2 | 0 | 419 | 14.0 to 25.9 | 0 |
+| `async_insert=1`, run 1 | 1 | 418 | 16.7 to 24.4 | 0 |
+| `async_insert=1`, run 2 | 1 | 473 | 22.1 to 13.1 | 0 |
 
-`retry-block` makes every run with `async_insert=1` fail, as it should. All runs with
-`async_insert=0` passed.
+`retry-block` makes every run with `async_insert=1` fail, as it should; it inserts rows by hand,
+without provenance, so there is no audit for it. All runs with `async_insert=0` passed.
 
-`connect-kill` in detail (records of the test's own exporters):
+## Double counting after a crash between "stored" and "committed"
 
-| `async_insert` | Run | Offsets to be redelivered | of them already stored | Duplicates | Duplicates outside that set |
+ClickHouse has the rows, but Connect does not know or Kafka does not record it, so the records are
+sent again. Report only: nothing here prevents it.
+
+| Variant | Fault | Evidence that the window was hit | Counted twice? (`async_insert=0`) |
+|---|---|---|---|
+| (a) The INSERT reply is lost; Connect resends the same request | `keeper-stall` (some `stall` runs) | ClickHouse finished INSERTs more than 30 s after they started, after Connect had timed out | No: the resent block was dropped |
+| (b) Connect is killed after the store; the redelivery is batched differently | `connect-kill` | Rows stored whose offsets were above the committed ones at the kill | **Yes** |
+| (c) The resend arrives after the deduplication window, or with deduplication off | `keeper-stall-nodedup` | As (a) | **Yes** |
+
+**How (c) is emulated.** `replicated_deduplication_window=0` on `flows_local` and the three rollup
+tables during the fault, reset afterwards. After the window expires, ClickHouse no longer has the
+block's hash; with a window of 0 it keeps none. Either way the lookup for the resent block finds
+nothing (equivalence by ClickHouse's description of the setting; a real expiry after 3,600 s was not
+waited for). Connect, its batches and the `sanzu_ingest` profile are unchanged, so the only
+difference from (a) is the missing hash.
+
+**Raw and the rollups inflate together.** Excess **flows / bytes / packets** over what was produced
+(150,000 flows, 224,925,000 bytes, 599,994 packets per fault), in the runs with `async_insert=0` (identical on
+both replicas):
+
+| Variant (fault), run | `flows` (raw) | `flows_1m` | `flows_5m` | `flows_1h` |
+|---|---|---|---|---|
+| (a) `keeper-stall`, run 1 | +0 / +0 / +0 | +0 / +0 / +0 | +0 / +0 / +0 | +0 / +0 / +0 |
+| (a) `keeper-stall`, run 2 | +0 / +0 / +0 | +0 / +0 / +0 | +0 / +0 / +0 | +0 / +0 / +0 |
+| (b) `connect-kill`, run 1 | +80,250 / +120,321,527 / +320,993 | +80,250 / +120,321,527 / +320,993 | +80,250 / +120,321,527 / +320,993 | +80,250 / +120,321,527 / +320,993 |
+| (b) `connect-kill`, run 2 | +11,640 / +17,497,559 / +46,560 | +11,640 / +17,497,559 / +46,560 | +11,640 / +17,497,559 / +46,560 | +11,640 / +17,497,559 / +46,560 |
+| (c) `keeper-stall-nodedup`, run 1 | +17,126 / +25,654,548 / +68,500 | +17,126 / +25,654,548 / +68,500 | +17,126 / +25,654,548 / +68,500 | +17,126 / +25,654,548 / +68,500 |
+| (c) `keeper-stall-nodedup`, run 2 | +19,612 / +29,430,195 / +78,450 | +19,612 / +29,430,195 / +78,450 | +19,612 / +29,430,195 / +78,450 | +19,612 / +29,430,195 / +78,450 |
+
+- **The rollup reconciliation cannot catch these duplicates.** It compares rollups with raw, and both
+  hold the same extra rows: after each of these faults it had counted them (`raw_flows` grew by the
+  rows stored, duplicates included) and recorded no difference.
+- **The provenance audit can**, for raw rows still retained: it reported exactly the duplicate rows
+  the ID comparison found.
+- **Preventing them is a separate follow-up task, not done here.**
+
+The Kubernetes hard-kill run measured the same kind of thing on a kind cluster: 0.67 % duplicates
+over 15,364 acknowledged markers ([deploy/helm/README.md](../../deploy/helm/README.md)). The numbers
+here are much larger per fault because the test holds the window open on purpose.
+
+`connect-kill` attributed by provenance (records of the test's own exporters):
+
+| Run | Stored before the restart | Redelivered | Stored but not committed | Duplicated IDs | ...with the same partition and offset on every row |
 |---|---|---|---|---|---|
-| 1 | 1 | 71,434 | 46,600 | 46,600 | 0 |
-| 1 | 2 | 63,101 | 63,101 | 63,101 | 0 |
-| 1 | 3 | 51,280 | 15,235 | 15,235 | 0 |
-| 0 | 1 | 79,844 | 43,249 | 43,249 | 0 |
-| 0 | 2 | 110,084 | 64,701 | 64,701 | 0 |
-| 0 | 3 | 37,982 | 18,190 | 18,190 | 0 |
+| `async_insert=0`, run 1 | 145,274 | 84,976 | 80,250 | 80,250 | 80,250 |
+| `async_insert=0`, run 2 | 112,342 | 49,298 | 11,640 | 11,640 | 11,640 |
+| `async_insert=1`, run 1 | 127,268 | 41,913 | 19,181 | 19,181 | 19,181 |
+| `async_insert=1`, run 2 | 127,242 | 87,976 | 65,218 | 65,218 | 65,218 |
+
+## When a rollup can differ from raw
+
+An INSERT and its materialized views are not atomic
+([issue 104661](https://github.com/ClickHouse/ClickHouse/issues/104661)), so a failure can leave
+some tables written and others not. What the resend then does was probed deterministically (a
+temporary `CHECK` constraint on `flows_1m_local` made a 1,000-row INSERT into `sanzu.flows` fail
+after raw was written; the constraint was dropped before the resend):
+
+| Resend | Rows afterwards: raw / each rollup | Trials |
+|---|---|---|
+| The same block, `async_insert=0` | 1,000 / 1,000: repaired | 2 of 2 |
+| The same block, `async_insert=1`, nothing else queued | 1,000 / 1,000: repaired | 2 of 2 |
+| The block with one more row (batched differently), `async_insert=0` | **2,001 / 1,001: raw differs from the rollups** | 2 of 2 |
+
+After the failed INSERT, raw held 1,000 rows and every rollup 0 in all six trials.
+
+In `ch-kill`, `async_insert=1`, run 2, raw and `flows_5m` ended with 9,050 rows twice, `flows_1m`
+and `flows_1h` with the same rows once. The inference, not traced: the kill came after raw and
+`flows_5m` were written, and the resend, flushed in another mix, was stored in all four tables.
+
+So with `async_insert=0` a resend of the identical block completes a partial write, but a re-batched
+or post-window resend would leave raw above the rollups that missed the first attempt (the
+post-window case is inferred, not probed). No
+`async_insert=0` fault run hit that. The reconciliation does report this kind (it is a difference),
+unlike duplicates stored in all four tables.
 
 ## Why there are duplicates
 
 **1. Connect killed between the INSERT ack and the offset commit (both settings).** Connect commits
 offsets every 5 s (`commit_period`, its default), after ClickHouse has acknowledged. Records stored
-since the last commit are read again after a restart. In every run the duplicated ids were exactly
-the records that were stored but whose offset was at or above the committed one; none were outside
-that set. ClickHouse dropped none of them (`DuplicatedInsertedBlocks` did not move): deduplication
-compares a hash of the whole block, and the restarted Connect does not rebuild the same batches
-(inferred from that counter). The numbers are large because the test holds the commit back while
-Connect keeps inserting. They show the mechanism, not a typical rate after a crash.
+since the last commit are read again after a restart. Every duplicated row carries the same
+partition and offset as its first copy, and in every run those offsets were exactly records stored
+before the restart and not yet committed. ClickHouse dropped none of them
+(`DuplicatedInsertedBlocks` did not move). Deduplication compares a hash of the whole block, and the
+restarted Connect does not rebuild the same batches (inferred from that counter). The numbers are
+large because the test holds the commit back while Connect keeps inserting. They show the mechanism,
+not a typical rate after a crash.
 
 **2. Async inserts into the Distributed table (`async_insert=1` only).** ClickHouse queues
 concurrent INSERTs and flushes them together. Into `sanzu.flows` (Distributed) the flush is written
@@ -133,47 +207,56 @@ neighbours.
   `sanzu.flows`: the 1,700-row part carried 1 hash and A was stored twice, raw and rollups (2 of 2
   trials). Into `sanzu.flows_local`: the part carried 2 hashes and the resend was rejected (2 of 2).
   Sanzu's Connect writes to `sanzu.flows`.
-- In a real fault (`stall`: 1,507 duplicates in `async_insert=1` run 2, 2,724 in run 3, none in
-  any `async_insert=0` run). Traced in run 2:
-  `system.asynchronous_insert_log` shows a 1,507-row INSERT of 1,378,904 bytes flushed alone and the
-  same INSERT again 40 ms later, flushed with 2,514 and 10,000 other rows. `system.part_log` shows
-  one part for each flush (1,507 and 14,021 rows) with different hashes.
+- In a real fault: `stall` gave 1,507 and 2,724 duplicates in two of three earlier
+  `async_insert=1` runs (see "Earlier runs") and 11,746 and 2 in the two runs above; none in any
+  `async_insert=0` run. In the first
+  of the earlier two `system.asynchronous_insert_log` shows a 1,507-row INSERT of 1,378,904 bytes flushed alone
+  and the same INSERT again 40 ms later, flushed with 2,514 and 10,000 other rows.
+  `system.part_log` shows one part for each flush (1,507 and 14,021 rows) with different hashes.
 
-**What was deduplicated.** In `keeper-stall` clickhouse-01 finished 4 INSERTs after Connect had
-given up on them; Connect's resends were dropped (16 parts: 4 INSERTs x raw and 3 rollups). With
-`async_insert=0`, `retry-block` dropped all 8 resends, including the 4 sent to the other replica,
-and in two of the three `stall` runs ClickHouse also dropped resends (8 and 12 parts).
+## Which resends were deduplicated
 
-**What produced none.** `ch-kill` gave no duplicates and no loss in any run: the killed server had
-not committed the INSERTs that were in flight (inferred from the counts). In `stall`, the requests
-cut off by the pause were rejected as incomplete (`CANNOT_READ_ALL_DATA`) before anything was
-stored.
+| Resend shape (`async_insert=0`) | Dropped? |
+|---|---|
+| The same 5,000-row block sent again by hand, to the same or the other replica (`retry-block`) | yes, all 8 per run |
+| Connect resending the same request after its 30 s timeout while the server finished the first (`keeper-stall`, some `stall` runs) | yes (`DuplicatedInsertedBlocks`, no duplicate IDs) |
+| The same, with no hash kept (`keeper-stall-nodedup`) | **no** |
+| Records redelivered after Connect was killed, in new batches (`connect-kill`) | **no** |
+
+Deduplication holds only while all of these do: the resent block has identical contents and
+boundaries; its hash is still in the window (defaults: 10,000 blocks and 3,600 s); there is one
+shard.
+
+**What produced no duplicates.** `ch-kill` gave none in any `async_insert=0` run: the killed server
+had not committed the INSERTs that were in flight (inferred from the counts).
+
+## Earlier runs
+
+Six runs of the first five faults, three per setting, preceded the table above, with a version of the
+test that counted distinct IDs per exporter and had no provenance check, audit or reconciliation. Their raw duplicates:
+`connect-kill` 15,235 to 64,701 in all six; `retry-block` 35,000 in each `async_insert=1` run and 0
+in each `async_insert=0` run; `stall` 0, 1,507 and 2,724 with `async_insert=1`, 0 in all three with
+`async_insert=0`; none elsewhere. No distinct ID was missing and no rollup differed from raw. The
+first `async_insert=1` run had no `keeper-stall`.
 
 ## Limits of this evidence
 
-- A handful of runs per setting. A crash at another instant can behave differently. In particular
-  ClickHouse does not make an INSERT and its materialized views atomic
-  ([issue 104661](https://github.com/ClickHouse/ClickHouse/issues/104661)): a kill between the two
-  could leave a rollup short. These runs did not hit it; the test would fail if one did.
-- ClickHouse remembers hashes for a limited window (defaults: 10,000 blocks, 3,600 s). A resend
-  after that is stored again. Not tested.
-- One shard. With more shards and the `rand()` sharding key a resend splits into different blocks,
-  so deduplication would not hold (inferred; not tested).
+- A handful of runs per setting. A crash at another instant can behave differently, as the one
+  partial write above shows; the test fails when a rollup differs from raw.
+- A real expiry of the deduplication window (10,000 blocks, 3,600 s) was emulated, not waited for.
+- One shard only. With more shards and the `rand()` sharding key a resend splits into different
+  blocks (inferred; not tested). A deterministic sharding key has not been shown to be enough to
+  restore deduplication across shards.
 - Connect's own `retries` resend the same request. A batch that exhausts them goes round Connect's
   outer `retry` output, which may batch it differently. `ch-kill` took that path with nothing
   stored, so it does not show what happens if part of it had been.
 - The Kubernetes chart carries the same profile (`make test-helm` checks it) but these faults ran on
   Docker only.
 
-Provenance columns (`kafka_partition`, `kafka_offset`, [schema](../schema.md)) were added to the raw
-table by a separate change merged after most of these runs (`async_insert=0` run 3 and
-`async_insert=1` run 3 had them). This test does not use them yet; it reads offsets back from Kafka.
-With them it can later attribute every duplicate row to an offset directly in ClickHouse.
-
 ## The `async_insert` decision
 
-Pinned `async_insert=0` in profile `sanzu_ingest` (Docker `users.d` and Helm `chi.yaml`): it keeps
-retry deduplication, which the default loses. Connect already sends batches of up to 10,000 rows, so
+Pinned `async_insert=0` in profile `sanzu_ingest` (Docker `users.d` and Helm `chi.yaml`): with it, a
+block sent again unchanged is dropped (conditions above), which the default does not guarantee. Connect already sends batches of up to 10,000 rows, so
 the server has little left to coalesce.
 
 Throughput, load test B at 16,000 flows/s for 120 s (`loadtest/`), alternating the setting, each run
@@ -200,7 +283,7 @@ host.
 ## Reproduce
 
 ```sh
-make test-insert-faults                          # all five faults, about 6 minutes
+make test-insert-faults                          # all six faults; duration in the run table above
 FAULTS="retry-block stall" python3 tests/insert_faults.py   # a subset, on a running stack
 REPORT_JSON=/tmp/faults.json python3 tests/insert_faults.py # machine-readable results
 
@@ -211,6 +294,9 @@ make down && make up && python3 tests/insert_faults.py
 # proof that the checks can fail (each must exit 1)
 for s in lose-raw alter-raw lose-rollup extra-rollup; do
   SABOTAGE=$s FAULTS=retry-block python3 tests/insert_faults.py
+done
+for s in swap-raw wrong-offset; do   # need Kafka records; swap-raw needs RECORDS > 22000
+  RECORDS=60000 SABOTAGE=$s FAULTS=ch-kill python3 tests/insert_faults.py
 done
 
 make bench-loadtest LOADTEST_RATE=16000 LOADTEST_DURATION=120
