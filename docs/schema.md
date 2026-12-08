@@ -12,7 +12,7 @@ This file publishes the column contract that the Connect pipeline writes and the
 | `sanzu.flows` | `Distributed(sanzu, sanzu, flows_local, rand())` | Connect inserts here (PRD S3). Queries read here. |
 | `sanzu.schema_migrations` | `ReplicatedMergeTree`, `version String, applied_at DateTime` | Written by `clickhouse/migrate.sh`. |
 
-The rollup tables `flows_1m`, `flows_5m` and `flows_1h` are described in [docs/rollups.md](rollups.md).
+The rollup tables `flows_1m`, `flows_5m` and `flows_1h` are described in [docs/rollups.md](rollups.md), and so is `sanzu.rollup_reconcile` (per replica, 30 days), where the refreshable view `sanzu.rollup_reconcile_mv` writes a raw-against-rollup check every 15 minutes ([Reconciliation](rollups.md#reconciliation-raw-against-the-rollups)).
 
 Cluster `sanzu`: 1 shard (`{shard}` = `01`), replicas `clickhouse-01` and `clickhouse-02`, coordinated by `clickhouse-keeper:9181`. All DDL uses `IF NOT EXISTS` and `ON CLUSTER '{cluster}'` (the `cluster` macro, `sanzu` in Docker, `clickhouse.cluster` in Helm); `Distributed` tables name `'{cluster}'` too.
 
@@ -180,7 +180,7 @@ Measured 2026-12-08 on 1,200,000 rows of load-test traffic (`make bench-loadtest
 | `default` | none | Everything (Docker only, PRD X2). Used by the migrator. |
 | `sanzu_ingest` | none | Connect. `GRANT INSERT, SELECT ON sanzu.*`, profile `sanzu_ingest` (`distributed_foreground_insert = 1`), the same user and profile as the Helm chart. |
 | `grafana` | `grafana` | `readonly = 2`, `GRANT SELECT ON sanzu.*`. |
-| `sanzu_metrics` | `sanzu_metrics` | Prometheus (`clickhouse-tables` and `clickhouse-exporters` scrapes). `readonly = 1`, 10 s query limit; `SELECT` on `system.parts`, `SHOW TABLES` on `sanzu.*`, and `SELECT` on a few columns of `flows_1m` / `flows_1h`. No access to raw flows. |
+| `sanzu_metrics` | `sanzu_metrics` | Prometheus (`clickhouse-tables` and `clickhouse-exporters` scrapes). `readonly = 1`, 10 s query limit; `SELECT` on `system.parts`, `SHOW TABLES` on `sanzu.*`, `SELECT` on a few columns of `flows_1m` / `flows_1h`, and `SELECT` on `sanzu.rollup_reconcile` (`clickhouse-rollup-reconcile` scrape). No access to raw flows. |
 
 Each replica serves Prometheus metrics on `:9363/metrics`.
 
