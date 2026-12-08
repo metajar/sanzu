@@ -13,6 +13,7 @@ images:
   goflow2: netsampler/goflow2:v2.2.7
   connect: redpandadata/connect:4.121.0
   grafana: grafana/grafana:13.3.2
+  nodeExporter: prom/node-exporter:v1.13.1 # goflow2 sidecar, goflow2.udpMetrics
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 
@@ -175,6 +176,14 @@ goflow2:
     requests: {cpu: 500m, memory: 256Mi}
     limits: {memory: 512Mi}
   extraArgs: []
+  # UDP loss ahead of the collector (PRD M4): a node-exporter sidecar reading the kernel's UDP
+  # counters of the goflow2 pod's network namespace, on port udp-metrics (9100). Scraped as job
+  # goflow2-udp when monitoring.serviceMonitors is on; alert SanzuCollectorUdpLoss.
+  udpMetrics:
+    enabled: true
+    resources:
+      requests: {cpu: 10m, memory: 16Mi}
+      limits: {memory: 64Mi}
 
 # ---------------------------------------------------------------- ETL (E1-E7)
 connect:

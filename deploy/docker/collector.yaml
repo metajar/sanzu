@@ -4,6 +4,8 @@
 # goflow2 decodes NetFlow v5/v9/IPFIX (udp 2055) and sFlow (udp 6343) and
 # writes varint-length-delimited flowpb.FlowMessage records to flows-raw,
 # keyed by a hash of the exporter (sampler) address. See goflow2/README.md.
+# goflow2-netstat exports the kernel's UDP counters of goflow2's network namespace
+# (packets dropped before goflow2 could read them, PRD M4) on goflow2:9100.
 
 services:
   goflow2:
@@ -39,6 +41,41 @@ services:
       resources:
         limits:
           memory: 256M
+
+  # UDP loss ahead of goflow2 (PRD M4): node-exporter inside goflow2's network namespace, so
+  # /proc/net/snmp{,6} and /proc/net/udp{,6} count only goflow2's sockets. Publishes no port;
+  # Prometheus scrapes goflow2:9100. If Docker restarts goflow2 on its own, this container
+  # is left in the old, empty namespace: the healthcheck then ends it (only "lo" left, so
+  # /proc/net/dev has 3 lines) and the restart policy rejoins the new one.
+  goflow2-netstat:
+    image: prom/node-exporter:v1.13.1
+    restart: unless-stopped
+    network_mode: "service:goflow2"
+    depends_on:
+      goflow2:
+        condition: service_started
+        restart: true # compose restart/recreate of goflow2 restarts this too
+    command:
+      - --collector.disable-defaults
+      - --collector.netstat
+      - --collector.netstat.fields=^Udp6?_(InDatagrams|InErrors|RcvbufErrors|NoPorts)$$
+      - --collector.udp_queues
+      - --web.disable-exporter-metrics
+      - --web.listen-address=:9100
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "[ $$(wc -l < /proc/net/dev) -gt 3 ] || kill 1; wget -q -O /dev/null http://127.0.0.1:9100/"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 64M
 
   # Mock NetFlow v5 exporters. Each replica is one exporter: goflow2 sees
   # the replica's container IP as sampler_address. See generator/README.md

@@ -118,3 +118,49 @@ tests:
         exp_samples:
           - labels: 'sanzu:clickhouse_inserted_flows:rate1m'
             value: 0
+
+  # UDP loss: per instance, IPv4 + IPv6, drops / (read + drops).
+  - name: UDP loss rules
+    interval: 15s
+    input_series:
+      # a: read 70/s (v4) + 20/s (v6), dropped 8/s + 2/s
+      - series: 'node_netstat_Udp_InDatagrams{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0+1050x40'
+      - series: 'node_netstat_Udp6_InDatagrams{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0+300x40'
+      - series: 'node_netstat_Udp_RcvbufErrors{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0+120x40'
+      - series: 'node_netstat_Udp6_RcvbufErrors{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0+30x40'
+      # b: a host without IPv6 (no Udp6_* series), no drops
+      - series: 'node_netstat_Udp_InDatagrams{job="goflow2-udp", instance="goflow2-b:9100"}'
+        values: '0+150x40'
+      - series: 'node_netstat_Udp_RcvbufErrors{job="goflow2-udp", instance="goflow2-b:9100"}'
+        values: '0x40'
+      # c: idle
+      - series: 'node_netstat_Udp_InDatagrams{job="goflow2-udp", instance="goflow2-c:9100"}'
+        values: '0x40'
+      - series: 'node_netstat_Udp_RcvbufErrors{job="goflow2-udp", instance="goflow2-c:9100"}'
+        values: '0x40'
+      # another job's counters never count
+      - series: 'node_netstat_Udp_RcvbufErrors{job="node", instance="host:9100"}'
+        values: '0+999x40'
+    promql_expr_test:
+      - expr: sanzu:collector_udp_rcvbuf_drops:rate1m
+        eval_time: 6m
+        exp_samples:
+          - labels: 'sanzu:collector_udp_rcvbuf_drops:rate1m{instance="goflow2-a:9100"}'
+            value: 10
+          - labels: 'sanzu:collector_udp_rcvbuf_drops:rate1m{instance="goflow2-b:9100"}'
+            value: 0
+          - labels: 'sanzu:collector_udp_rcvbuf_drops:rate1m{instance="goflow2-c:9100"}'
+            value: 0
+      - expr: sanzu:collector_udp_loss:ratio_rate5m
+        eval_time: 6m
+        exp_samples:
+          - labels: 'sanzu:collector_udp_loss:ratio_rate5m{instance="goflow2-a:9100"}'
+            value: 0.1
+          - labels: 'sanzu:collector_udp_loss:ratio_rate5m{instance="goflow2-b:9100"}'
+            value: 0
+          - labels: 'sanzu:collector_udp_loss:ratio_rate5m{instance="goflow2-c:9100"}'
+            value: 0

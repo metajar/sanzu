@@ -1,0 +1,9 @@
+# goflow2.udpMetrics off with monitoring on: no sidecar and no goflow2-udp PodMonitor.
+goflow2:
+  udpMetrics:
+    enabled: false
+monitoring:
+  serviceMonitors:
+    enabled: true
+connect:
+  sampleData: true

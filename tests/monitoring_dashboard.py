@@ -7,7 +7,8 @@ sanzu-pipeline-health, tags include sanzu, default range now-1h, no __inputs, an
 datasource object (panel and target) is exactly {"type": "prometheus", "uid": "prometheus"}
 (the built-in annotation keeps Grafana's own). Also: unique panel ids, every query panel has
 targets with a PromQL expr and unique refIds, and every sanzu:* recording rule it uses is
-defined in prometheus/rules/.
+defined in prometheus/rules/, and the panels in REQUIRED exist with their series (PRD M4: UDP
+drops ahead of the collector).
 
 --live (stack running; never starts or stops it): every panel expression, with
 $__rate_interval set to 1m, is run through the Prometheus HTTP API and must return at least
@@ -33,6 +34,11 @@ BUILTIN_ANNOTATION_DS = {"type": "grafana", "uid": "-- Grafana --"}
 UID = "sanzu-pipeline-health"
 NO_QUERY = {"row", "text"}
 OPTIONAL = "sanzu_enrich_"  # enrichment series: may be absent until enrichment lands
+# panel title -> expressions it must query
+REQUIRED = {
+    "UDP drops before goflow2 (kernel receive buffer)": {
+        "sanzu:collector_udp_rcvbuf_drops:rate1m", "sanzu:collector_udp_loss:ratio_rate5m"},
+}
 
 
 def env(name, default):
@@ -121,6 +127,10 @@ def static(d):
                     errs.append(f"panel {title!r}: recording rule {r} is not defined in prometheus/rules/")
     if n == 0:
         errs.append("no panel queries")
+    for title, exprs in REQUIRED.items():
+        got = {t.get("expr") for p, t in targets(d) if p.get("title") == title}
+        if not exprs <= got:
+            errs.append(f"panel {title!r} must query {sorted(exprs)}, got {sorted(got)}")
     return errs
 
 

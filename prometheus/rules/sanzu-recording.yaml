@@ -1,5 +1,5 @@
-# Sanzu recording rules: one flows/s series per pipeline tier, used by the
-# "Pipeline health" dashboard (grafana/dashboards/pipeline-health.json).
+# Sanzu recording rules: one flows/s series per pipeline tier and the UDP loss ahead of the
+# collector, used by the "Pipeline health" dashboard (grafana/dashboards/pipeline-health.json).
 # Plain Prometheus rule file: the Helm chart loads it as-is (no templating).
 # Tested by prometheus/tests/sanzu-recording_test.yaml (make test-monitoring-rules).
 groups:
@@ -42,3 +42,34 @@ groups:
       # kafka-exporter reports -1 for a partition with no committed offset yet.
       - record: sanzu:kafka_consumer_lag:sum
         expr: sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup="sanzu-connect"} >= 0)
+
+  # UDP loss ahead of the collector (PRD M4), per goflow2 instance, from the kernel counters of
+  # goflow2's network namespace (scrape job goflow2-udp). IPv4 packets count in Udp_*, also on
+  # goflow2's dual-stack sockets; IPv6 packets in Udp6_*. The "or ... * 0" keeps the IPv4 value
+  # on a host without IPv6 (no Udp6_* series).
+  - name: sanzu-udp-loss
+    rules:
+      # Datagrams/s dropped because a socket receive buffer was full.
+      - record: sanzu:collector_udp_rcvbuf_drops:rate1m
+        expr: |
+          sum by (instance) (rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[1m]))
+          + (sum by (instance) (rate(node_netstat_Udp6_RcvbufErrors{job="goflow2-udp"}[1m]))
+             or sum by (instance) (rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[1m])) * 0)
+
+      # Share of datagrams lost: drops / (read + drops) over 5 minutes. InDatagrams counts
+      # datagrams a socket actually read, so the sum is what arrived. 0 when idle.
+      - record: sanzu:collector_udp_loss:ratio_rate5m
+        expr: |
+          (
+            sum by (instance) (rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[5m]))
+            + (sum by (instance) (rate(node_netstat_Udp6_RcvbufErrors{job="goflow2-udp"}[5m]))
+               or sum by (instance) (rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[5m])) * 0)
+          )
+          / clamp_min(
+            sum by (instance) (rate(node_netstat_Udp_InDatagrams{job="goflow2-udp"}[5m]))
+            + (sum by (instance) (rate(node_netstat_Udp6_InDatagrams{job="goflow2-udp"}[5m]))
+               or sum by (instance) (rate(node_netstat_Udp_InDatagrams{job="goflow2-udp"}[5m])) * 0)
+            + sum by (instance) (rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[5m]))
+            + (sum by (instance) (rate(node_netstat_Udp6_RcvbufErrors{job="goflow2-udp"}[5m]))
+               or sum by (instance) (rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[5m])) * 0),
+            1e-9)

@@ -111,6 +111,28 @@ spec:
       path: /metrics
       interval: {{ $interval }}
       {{- include "sanzu.monitoring.jobRelabel" "keeper" | nindent 6 }}
+{{- if .Values.goflow2.udpMetrics.enabled }}
+---
+# goflow2's kernel UDP counters (node-exporter sidecar, container port udp-metrics): the Docker
+# job "goflow2-udp", which the UDP loss recording rules and SanzuCollectorUdpLoss select.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "sanzu.fullname" . }}-goflow2-udp
+  labels:
+    {{- include "sanzu.monitoring.labels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
+spec:
+  namespaceSelector:
+    matchNames: [{{ .Release.Namespace }}]
+  selector:
+    matchLabels:
+      {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "goflow2") | nindent 6 }}
+  podMetricsEndpoints:
+    - port: udp-metrics
+      path: /metrics
+      interval: {{ $interval }}
+      {{- include "sanzu.monitoring.jobRelabel" "goflow2-udp" | nindent 6 }}
+{{- end }}
 {{- if .Values.kafka.metrics.enabled }}
 ---
 # Strimzi broker pods (JMX Prometheus exporter, port tcp-prometheus 9404). component-type
