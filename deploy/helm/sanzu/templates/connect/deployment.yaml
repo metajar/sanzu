@@ -99,6 +99,16 @@ spec:
               value: {{ $v.pipeline.inputBatchCount | quote }}
             - name: CONNECT_INPUT_BATCH_PERIOD
               value: {{ $v.pipeline.inputBatchPeriod | quote }}
+            # Warm-start snapshots of the enrichers' tables (volume enrich-snapshots).
+            - name: SANZU_ENRICH_SNAPSHOT_DIR
+              value: /var/lib/sanzu-enrich
+            {{- with include "sanzu.connect.goMemLimit" $ }}
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with include "sanzu.enrichers.secretEnv" $ }}
+            {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- with $v.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -136,6 +146,8 @@ spec:
             - name: ca
               mountPath: /etc/sanzu/ca
               readOnly: true
+            - name: enrich-snapshots
+              mountPath: /var/lib/sanzu-enrich
       volumes:
         - name: tmp
           emptyDir:
@@ -149,6 +161,13 @@ spec:
         - name: data
           {{- toYaml . | nindent 10 }}
         {{- end }}
+        - name: enrich-snapshots
+          {{- if $v.enrichSnapshots.volume }}
+          {{- toYaml $v.enrichSnapshots.volume | nindent 10 }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ $v.enrichSnapshots.sizeLimit }}
+          {{- end }}
         - name: ca
           projected:
             sources:

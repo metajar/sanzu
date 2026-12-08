@@ -169,7 +169,8 @@ def check_connect(docs, case):
         return
     t.eq(dep["spec"]["replicas"], EXPECT_REPLICAS.get(case, (3, 3))[1], f"{case}: connect replicas")
     c = container(dep, "connect")
-    t.eq(c.get("image"), "redpandadata/connect:4.121.0", f"{case}: connect image")
+    # the Sanzu build, tagged with the chart's appVersion (the repo's VERSION)
+    t.eq(c.get("image"), "ghcr.io/metajar/sanzu-connect:" + lib.repo_file("VERSION").decode().strip(), f"{case}: connect image")
     cmd = (c.get("command") or []) + (c.get("args") or [])
     t.eq(cmd, ["run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"],
          f"{case}: connect command")
