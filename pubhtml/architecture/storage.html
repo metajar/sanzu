@@ -167,7 +167,7 @@ SETTINGS ttl_only_drop_parts = 1;</code></pre>
 
 <h2 id="local-tables-and-distributed-tables">Local tables and Distributed tables</h2>
 <p>Each table comes in two pieces. <code>flows_local</code> (and <code>flows_1m_local</code> and so on) holds the data on every replica. <code>flows</code> is a <a href="../learn/glossary.html#distributed-table">Distributed table</a> over it, <code>Distributed(sanzu, sanzu, flows_local, rand())</code>. Connect inserts into the Distributed table and queries read from it.</p>
-<p>This is so from day one, even with the single shard of the Docker stack, so that adding a shard needs no schema change. Rows are spread at random. Nothing is rebalanced when a shard is added: new data spreads over all shards and old data ages out. The one visible effect is that <code>flows_1h</code> stays uneven for up to a year.</p>
+<p>This is so from day one, even with the single shard of the Docker stack, so that adding a shard needs no schema change. Rows are spread at random. Nothing is rebalanced when a shard is added: new data spreads over all shards and old data ages out. So the shards stay uneven for a while; <code>flows_1h</code>, kept longest, for up to a year.</p>
 
 <h2 id="how-rollups-are-filled">How rollups are filled</h2>
 
@@ -246,7 +246,7 @@ SETTINGS ttl_only_drop_parts = 1;</code></pre>
 <p>The views see new inserts only. Rows that were in <code>flows</code> before a rollup existed need a one-off backfill, which can reach back at most the 15 days of raw data; the SQL is in <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>.</p>
 
 <h2 id="what-a-rollup-keeps">What a rollup keeps</h2>
-<p>Rollup columns have the same names and types as those of <code>flows</code>, so the same SQL works on any of the four tables.</p>
+<p>Rollup columns have the same names and types as those of <code>flows</code>, so SQL that uses only the columns a rollup keeps works on any of the four tables by swapping the table name.</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>In the rollups</th><th>Not in the rollups</th></tr></thead>
@@ -289,7 +289,7 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
   <tbody>
     <tr><td>Entering at the edge (default)</td><td><code>in_if_boundary = 'external'</code></td><td>Each inbound or transit packet once, at the router where it entered. Traffic that starts on internal ports is not included.</td></tr>
     <tr><td>Leaving at the edge</td><td><code>out_if_boundary = 'external'</code></td><td>Each outbound or transit packet once, at the router where it left.</td></tr>
-    <tr><td>Crossing the edge</td><td>either one is <code>external</code></td><td>Transit across two routers is counted twice, everything else once.</td></tr>
+    <tr><td>Crossing the edge</td><td>either one is <code>external</code></td><td>Transit across two routers is counted twice, other traffic touching an external port once. Internal-only traffic is left out.</td></tr>
     <tr><td>Every record</td><td>no filter</td><td>Counts transit and internal hops more than once.</td></tr>
   </tbody>
 </table>

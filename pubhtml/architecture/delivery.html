@@ -320,8 +320,8 @@
 
 <h2 id="loss-ahead-of-kafka">Loss ahead of Kafka</h2>
 <h3 id="udp-before-goflow2">UDP, before goflow2</h3>
-<p>Nothing acknowledges a flow export. <code>goflow2_flow_dropped_packets_total</code> counts what goflow2 dropped from its own queue. Datagrams the kernel drops because the socket buffer is full, and packets lost on the network, are not exported as metrics and cannot be recovered. In Docker the kernel counters can be read by hand:</p>
-<pre><code>docker compose --env-file .env -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp</code></pre>
+<p>Nothing acknowledges a flow export. <code>goflow2_flow_dropped_packets_total</code> counts what goflow2 dropped from its own queue. Datagrams the kernel drops because the socket buffer is full, and packets lost on the network, are not exported as metrics and cannot be recovered. In Docker the kernel counters can be read by hand (if you run the stack with a <code>.env</code> file, add <code>--env-file .env</code> after <code>compose</code>):</p>
+<pre><code>docker compose -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp</code></pre>
 
 <h3 id="goflow2-to-kafka-acks-1">goflow2 to Kafka: acks=1</h3>
 <p>goflow2 v2.2.7 hard-codes its Kafka producer to <code>acks=1</code>: the partition leader confirms a record before the followers have it, and there is no flag to change that. On Kubernetes, with three brokers, a broker <em>crash</em> can lose the last few milliseconds of records. A graceful restart moves leadership first and does not. Those records had not been acknowledged to anything downstream.</p>

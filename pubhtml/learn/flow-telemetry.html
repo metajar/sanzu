@@ -139,7 +139,7 @@
 </header>
 
 <h2 id="a-flow-and-a-flow-record">A flow and a flow record</h2>
-<p>A <a href="glossary.html#flow">flow</a> is a stream of packets that belong together. The usual test for "belong together" is the <a href="glossary.html#5-tuple">5-tuple</a>: the same source address, destination address, protocol, source port and destination port. One download of a web page is a flow from the server to your laptop, and the requests going the other way are a second flow.</p>
+<p>A <a href="glossary.html#flow">flow</a> is a stream of packets that belong together. The usual test for "belong together" is the <a href="glossary.html#5-tuple">5-tuple</a>: the same source address, destination address, protocol, source port and destination port. A file download over one connection is a flow from the server to your laptop, and the packets going the other way are a second flow.</p>
 <p>A <a href="glossary.html#flow-record">flow record</a> is the summary the router sends about a flow. It holds no payload. In Sanzu a stored record carries, among other things:</p>
 <div class="table-wrap">
 <table>
@@ -181,7 +181,7 @@
 
 <h3 id="flow-records-and-packet-samples">Flow records and packet samples</h3>
 <p>NetFlow and IPFIX exporters watch traffic, keep a table of current flows and send a record for each one: "this 5-tuple moved this many bytes in this many packets".</p>
-<p>An sFlow exporter keeps no such table. It picks one packet in every <var>N</var> and sends a copy of its headers. There are no flow timeouts and no templates. Two practical differences follow in Sanzu:</p>
+<p>An sFlow exporter keeps no such table. It picks one packet in every <var>N</var> and sends a copy of its first bytes, where the headers are. There are no flow timeouts and no templates. Two practical differences follow in Sanzu:</p>
 <ul>
   <li>sFlow byte counts are layer 2 frame lengths, so totals are a few percent above NetFlow figures for the same traffic.</li>
   <li>sFlow also has counter samples. goflow2 drops them.</li>
@@ -210,7 +210,7 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
 
 <h2 id="udp-records-can-be-lost">UDP: records can be lost</h2>
 <p>Exporters send over <a href="glossary.html#udp">UDP</a>, which has no acknowledgement and no resend. A datagram lost on the network, or dropped by the receiving host because the collector's socket buffer is full, is gone. The exporter never learns of it.</p>
-<p>goflow2 reports only what reaches its process. It counts packets dropped from its own queue (<code>goflow2_flow_dropped_packets_total</code>), but kernel drops and network loss do not appear in its metrics. Everything after the collector is protected by a buffer and retries; see <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
+<p>goflow2 reports only what reaches its process. It counts packets dropped from its own queue (<code>goflow2_flow_dropped_packets_total</code>), but kernel drops and network loss do not appear in its metrics. Once a record is in Kafka it is protected by that buffer and by retries. The hand-over from goflow2 to Kafka has one small gap (a broker crash can lose the last few milliseconds of records); see <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
 
 <h2 id="next">Next</h2>
 <p>Records arrive continuously and cannot be asked for again. Something has to receive them, hold them, store them and show them, and those are different jobs: <a href="why-a-pipeline.html">Why a pipeline</a>.</p>

@@ -197,7 +197,7 @@
   <dt>Keeper</dt>
   <dd>ClickHouse Keeper is the small coordination service the replicas use to agree on which parts exist. Docker runs one; Kubernetes runs three.</dd>
   <dt>Distributed table</dt>
-  <dd>A table that holds no data and forwards inserts and queries to the local tables on the shards. Sanzu always reads and writes through one, even with a single shard.</dd>
+  <dd>A table that holds no data and forwards inserts and queries to the local tables on the shards. Connect writes and the dashboards read through one, even with a single shard.</dd>
   <dt>Materialized view</dt>
   <dd>A query that runs on every inserted block and writes its result to another table. Sanzu uses three to keep per-minute, per-5-minute and per-hour totals.</dd>
 </dl>
@@ -206,7 +206,7 @@
 
 <h2 id="grafana-dashboards">Grafana: dashboards</h2>
 <p><a href="glossary.html#grafana">Grafana</a> draws charts and tables from data sources. Sanzu uses the official ClickHouse data source with a read-only user, and a Prometheus data source for the pipeline's own health. Five dashboards are provisioned from the repo: Traffic overview, Top talkers, Exporters and interfaces, Raw flow search, and Pipeline health. See <a href="../operate/dashboards.html">Dashboards tour</a>.</p>
-<p><strong>Why it was chosen:</strong> there is no user interface to build. On Kubernetes it sits behind your existing single sign-on.</p>
+<p><strong>Why it was chosen:</strong> there is no user interface to build. On Kubernetes you can put it behind your existing single sign-on through <code>grafana.env</code>; until you do, only the local admin login is configured.</p>
 
 <h2 id="prometheus-watching-the-pipeline">Prometheus: watching the pipeline</h2>
 <p><a href="glossary.html#prometheus">Prometheus</a> fetches ("scrapes") numeric metrics from programs at regular intervals, stores them and evaluates rules over them. In the Docker stack it scrapes every tier every 15 s (one per-exporter query runs every 60 s) and loads the recording and alert rules in <code>prometheus/rules/</code>.</p>

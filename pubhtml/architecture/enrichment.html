@@ -156,7 +156,7 @@
 <p>The AS rule is "the flow's AS when non-zero, otherwise the lookup", because routers often report zero. The header comment of each processor file is its authoritative contract.</p>
 
 <h2 id="misses-are-stored-never-dropped">Misses are stored, never dropped</h2>
-<p>A lookup that should succeed and does not leaves that processor's columns empty and appends its name to <code>enrich_missing</code>, once per flow. The flow is stored as usual. The array can hold <code>exporter</code>, <code>interface</code>, <code>geoip</code>, <code>prefix</code> and <code>sampling</code>. To see what is being missed:</p>
+<p>A lookup that should succeed and does not leaves the columns it could not fill empty and appends the processor's name to <code>enrich_missing</code>, once per flow. The flow is stored as usual. The array can hold <code>exporter</code>, <code>interface</code>, <code>geoip</code>, <code>prefix</code> and <code>sampling</code>. To see what is being missed:</p>
 <pre><code>SELECT arrayJoin(enrich_missing) AS p, count() FROM sanzu.flows WHERE time_received &gt; now() - 3600 GROUP BY p</code></pre>
 <p><code>enrich_missing</code> exists only in the raw <code>flows</code> table; the rollups do not keep it.</p>
 <p>A processor never errors or drops a message, never blocks and makes no per-message disk or network call. An errored message would be sent to <a href="delivery.html">the dead-letter topic</a>, and a missing name is no reason to lose a flow.</p>
@@ -252,7 +252,7 @@ max by (processor) (sanzu_enrich_data_age_seconds)</code></pre>
   </tbody>
 </table>
 </div>
-<p>The guard around each processor costs about 8%, about 5 µs of CPU per flow for all four. An earlier form using <code>try</code> cost about 25%, because it ran messages one at a time and lost batching. Most of the remaining cost is in the two MMDB lookups and in the per-flow metric updates.</p>
+<p>The guard around each processor costs about 8%, about 5 µs of CPU per flow for all four. An earlier form using <code>try</code> cost about 25%, because it ran messages one at a time and lost batching. Most of the processors' cost is in the two MMDB lookups and in the per-flow metric updates.</p>
 
 <h3 id="two-implementation-choices">Two implementation choices</h3>
 <ul>

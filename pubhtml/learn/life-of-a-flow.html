@@ -200,7 +200,7 @@
 <p>When ClickHouse confirms the batch, and only then, Connect lets the Kafka offset of those records be committed. The offset is the group's bookmark: everything before it is done.</p>
 
 <h3 id="the-rollups-fill-themselves">The rollups fill themselves</h3>
-<p>The insert goes to the <a href="glossary.html#distributed-table">Distributed table</a> <code>sanzu.flows</code>, which hands the block to <code>flows_local</code> on one replica. Replication copies it to the other. On the receiving replica three <a href="glossary.html#materialized-view">materialized views</a> run on the same block and add it to <code>flows_1m</code>, <code>flows_5m</code> and <code>flows_1h</code>.</p>
+<p>The insert goes to the <a href="glossary.html#distributed-table">Distributed table</a> <code>sanzu.flows</code>, which hands the block to <code>flows_local</code> on one replica. Replication copies it to the other. On the replica that took the insert, three <a href="glossary.html#materialized-view">materialized views</a> run on the same block and add it to <code>flows_1m</code>, <code>flows_5m</code> and <code>flows_1h</code>.</p>
 <p>In a rollup our record loses its identity. Addresses and ports are dropped, <code>time_received</code> is rounded down to the minute, 5 minutes or hour, and the record is summed with every other row that has the same remaining values: <code>bytes</code>, <code>packets</code> and a <code>flow_count</code>.</p>
 
 <h2 id="5-a-dashboard-asks-for-it"><span class="stream">5</span> A dashboard asks for it</h2>
@@ -227,7 +227,7 @@ WHERE $__timeFilter(time_received)
 GROUP BY time, protocol
 ORDER BY time</code></pre>
 </figure>
-<p>Two things happen to our record here. Its 1,500 bytes are multiplied by its sampling rate of 1000. And it passes the default <strong>Count</strong> filter, "Entering at the edge", because its input interface is <code>external</code>. That filter makes sure a packet seen by several routers is counted once: see <a href="../architecture/storage.html">Schema, rollups and retention</a>.</p>
+<p>Two things happen to our record here. Its 1,500 bytes are multiplied by its sampling rate of 1000. And it passes the default <strong>Count</strong> filter, "Entering at the edge", because its input interface is <code>external</code>. Provided exporters sample ingress only and interface boundaries are set in your inventory, that filter counts a packet seen by several routers once: see <a href="../architecture/storage.html">Schema, rollups and retention</a>.</p>
 <p>To find the record itself, with its addresses and ports, use Raw flow search. It reads <code>flows</code> only, so it covers the last 15 days.</p>
 
 <h2 id="when-something-goes-wrong-e">When something goes wrong <span class="stream">E</span></h2>
@@ -237,7 +237,7 @@ ORDER BY time</code></pre>
   <tbody>
     <tr><td>The datagram is lost between router and goflow2</td><td>Gone. UDP is not resent.</td></tr>
     <tr><td>Decode or normalize fails</td><td>The original bytes go to <code>flows-dlq</code> with the error in header <code>sanzu_error</code>.</td></tr>
-    <tr><td>A lookup finds nothing</td><td>Stored, with the processor's name in <code>enrich_missing</code>.</td></tr>
+    <tr><td>A lookup that should succeed finds nothing</td><td>Stored, with the processor's name in <code>enrich_missing</code>.</td></tr>
     <tr><td>ClickHouse is down or overloaded</td><td>Retried, 1 to 10 s apart, without limit. The offset stays uncommitted. Nothing goes to the dead-letter topic.</td></tr>
     <tr><td>ClickHouse rejects the data</td><td>The batch is split and each row inserted alone. A row that is still rejected goes to <code>flows-dlq</code>.</td></tr>
     <tr><td>Connect crashes after the insert, before the commit</td><td>The record is read and inserted again: a duplicate, not a loss.</td></tr>
