@@ -7,6 +7,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-08
+
 Resolves these 0.1.0 known limitations: no DLQ replay tool; migrations ran as a
 `post-install,post-upgrade` hook, so a release that added a column could route rows to `flows-dlq`
 until the hook finished; `kafka.topics.*.name` and `clickhouse.cluster` were not wired through; the
