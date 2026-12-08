@@ -273,6 +273,7 @@ main { min-width: 0; padding: 36px clamp(20px, 4vw, 56px) 48px; }
   margin: 0 0 12px; text-wrap: balance;
 }
 .titleblock .lead { margin: 0; font-size: 1.125rem; line-height: 1.55; color: var(--text); max-width: 40rem; }
+.titleblock .sheet { margin: 0; }
 .sheet { margin: 0; display: grid; grid-template-columns: 1fr 1fr; border-left: 1.5px solid var(--ink); background: var(--bg-inset); align-content: start; }
 .sheet-cell { padding: 8px 12px 9px; border-bottom: 1px solid var(--rule); min-width: 0; }
 .sheet-cell-wide { grid-column: 1 / -1; }
