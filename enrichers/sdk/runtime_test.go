@@ -96,7 +96,7 @@ func TestNumericKeys(t *testing.T) {
 		Name: "u", Bindings: []sdk.Binding{{Prefix: "u_", Key: map[string]string{"index": "out_if_index"}}},
 		New: func(struct{}) (any, error) { return indexTextSource{}, nil },
 	})
-	h := startFiles(t, map[string]string{"a.yaml": "t: {enabled: true, wait_budget: 2s, wait_allowance: 1h, source_rps: 1000}\nu: {enabled: true, wait_budget: 2s, wait_allowance: 1h, source_rps: 1000}\n"}, sdk.RuntimeOptions{})
+	h := startFiles(t, map[string]string{"a.yaml": "t: {enabled: true, wait_budget: 30s, wait_allowance: 1h, source_rps: 1000}\nu: {enabled: true, wait_budget: 30s, wait_allowance: 1h, source_rps: 1000}\n"}, sdk.RuntimeOptions{})
 	for _, v := range []any{7, int8(7), int16(7), int32(7), int64(7), uint(7), uint8(7), uint16(7), uint32(7), uint64(7), float32(7), float64(7), json.Number("7"), "7"} {
 		r := sdktest.Row("in_if_index", v, "out_if_index", v)
 		h.process(r)
@@ -177,7 +177,7 @@ func TestTopologicalOrder(t *testing.T) {
 	chain(t, "z_first", "z_", "t_src_site")
 	cfg := "t: {enabled: true}\n"
 	for _, n := range []string{"a_second", "z_first"} {
-		cfg += n + ": {enabled: true, wait_budget: 2s, wait_allowance: 1h}\n"
+		cfg += n + ": {enabled: true, wait_budget: 30s, wait_allowance: 1h}\n"
 	}
 	h := startFiles(t, map[string]string{"all.yaml": cfg}, sdk.RuntimeOptions{})
 	r := h.one("192.0.2.1")
@@ -553,7 +553,7 @@ func TestClickHouseColumnCheck(t *testing.T) {
 	h = startFiles(t, yaml, opts())
 	at := time.Now()
 	h.expect(h.one("192.0.2.1"), "site-192.0.2.1")
-	if time.Since(at) > 3*time.Second {
+	if time.Since(at) > 8*time.Second {
 		t.Error("the first batch waited for a down ClickHouse")
 	}
 	ch.down.Store(false)

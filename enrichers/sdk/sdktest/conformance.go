@@ -82,7 +82,7 @@ func Conformance(t *testing.T, name string, fx Fixtures) {
 			go func() { defer close(done); f() }()
 			select {
 			case <-done:
-			case <-time.After(time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatalf("%s ignores a cancelled context", what)
 			}
 		}

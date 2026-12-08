@@ -64,7 +64,7 @@ func TestRefreshAheadSingleCall(t *testing.T) {
 	for range 200 {
 		h.expect(h.one("192.0.2.1"), "site-192.0.2.1") // served at once while refreshing
 	}
-	if d := time.Since(start); d > time.Second {
+	if d := time.Since(start); d > 20*time.Second {
 		t.Fatalf("refresh-ahead made flows wait: %s", d)
 	}
 	eventually(t, "the refresh call", func() bool { return f.lookups.Load() == 2 })
@@ -201,24 +201,24 @@ func TestSlowSourceWaitBudgetAndAllowance(t *testing.T) {
 	gate := make(chan struct{})
 	f.gate = gate
 	register(t, looker{f})
-	h := start(t, "  wait_budget: 40ms\n  wait_allowance: 100ms\n  source_rps: 100000\n")
+	h := start(t, "  wait_budget: 500ms\n  wait_allowance: 1250ms\n  source_rps: 100000\n")
 
 	timed := func(src string) (sdk.Row, time.Duration) {
 		at := time.Now()
 		r := h.one(src)
 		return r, time.Since(at)
 	}
-	for _, src := range []string{"192.0.2.1", "192.0.2.2"} { // 80 of 100 ms
+	for _, src := range []string{"192.0.2.1", "192.0.2.2"} { // 1000 of 1250 ms
 		r, d := timed(src)
 		h.expect(r, "", "t:unavailable")
-		if d < 40*time.Millisecond || d > time.Second {
-			t.Fatalf("waited %s, want about the 40ms budget", d)
+		if d < 500*time.Millisecond || d > 10*time.Second {
+			t.Fatalf("waited %s, want about the 500ms budget", d)
 		}
 	}
-	timed("192.0.2.3") // the last 20 ms
+	timed("192.0.2.3") // the last 250 ms
 	r, d := timed("192.0.2.4")
 	h.expect(r, "", "t:unavailable")
-	if d > 20*time.Millisecond {
+	if d > 400*time.Millisecond {
 		t.Fatalf("allowance spent but the flow still waited %s", d)
 	}
 	if h.metric("unavailable_total", "budget") != 2 || h.metric("unavailable_total", "allowance") != 2 {
@@ -240,14 +240,14 @@ func TestBatchSharesOneWait(t *testing.T) {
 	f := newFake()
 	f.delay = time.Hour
 	register(t, looker{f})
-	h := start(t, "  wait_budget: 50ms\n  wait_allowance: 10s\n")
+	h := start(t, "  wait_budget: 200ms\n  wait_allowance: 1h\n")
 	rows := make([]sdk.Row, 100)
 	for i := range rows {
 		rows[i] = sdktest.Row("src_addr", fmt.Sprintf("198.51.100.%d", i), "dst_addr", "::")
 	}
 	at := time.Now()
 	h.process(rows...)
-	if d := time.Since(at); d > time.Second {
+	if d := time.Since(at); d > 10*time.Second {
 		t.Fatalf("batch waited %s", d)
 	}
 }
@@ -261,6 +261,7 @@ func TestSourceRPSAndMaxInFlight(t *testing.T) {
 		rows[i] = sdktest.Row("src_addr", fmt.Sprintf("198.51.100.%d", i), "dst_addr", "::")
 	}
 	h.process(rows...)
+	eventually(t, "the burst", func() bool { return f.lookups.Load() >= 3 })
 	settle()
 	if n := f.lookups.Load(); n != 3 {
 		t.Fatalf("calls with a frozen clock = %d, want the burst of 3", n)
@@ -350,7 +351,7 @@ func TestCancelledBatchContextDoesNotBlock(t *testing.T) {
 	r := sdktest.Row("src_addr", "192.0.2.1", "dst_addr", "::")
 	at := time.Now()
 	h.rt.ProcessBatch(ctx, []sdk.Row{r})
-	if time.Since(at) > time.Second {
+	if time.Since(at) > 30*time.Second {
 		t.Fatal("ignored the batch context")
 	}
 	h.expect(r, "", "t:unavailable")

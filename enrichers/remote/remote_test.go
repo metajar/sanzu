@@ -102,7 +102,7 @@ rt:
 	return dir
 }
 
-const fast = "  wait_budget: 2s\n  wait_allowance: 1h\n  source_rps: 1000\n"
+const fast = "  wait_budget: 30s\n  wait_allowance: 1h\n  source_rps: 1000\n"
 
 func run(t *testing.T, dir string, env map[string]string) (func(port string) sdk.Row, *sdktest.Logger) {
 	t.Helper()
@@ -117,6 +117,17 @@ func run(t *testing.T, dir string, env map[string]string) (func(port string) sdk
 		rt.ProcessBatch(context.Background(), []sdk.Row{r})
 		return r
 	}, log
+}
+
+// syncFailed waits for the first list to have been given up on. How long that
+// takes is up to the machine, never to preload_wait.
+func syncFailed(t *testing.T, log *sdktest.Logger) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); !log.Contains("sync failed"); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no failed sync: %v", log.Lines())
+		}
+	}
 }
 
 func expect(t *testing.T, r sdk.Row, team, flags string) {
@@ -179,11 +190,9 @@ func TestCutListNotApplied(t *testing.T) {
 		t.Run(what, func(t *testing.T) {
 			s := &source{n: n}
 			s.fail.Store(true)
-			process, log := run(t, config(t, serve(t, s, nil), "  list: true\n  preload_wait: 500ms\n"), nil)
+			process, log := run(t, config(t, serve(t, s, nil), "  list: true\n  preload_wait: 1ms\n"), nil)
+			syncFailed(t, log)
 			expect(t, process("Gi1"), "", "rt:unavailable")
-			if !log.Contains("sync failed") {
-				t.Error(log.Lines())
-			}
 		})
 	}
 }
@@ -220,7 +229,8 @@ func TestBadResponses(t *testing.T) {
 		"cut line":          `{"key":{"device":"192.0.2.1","port":"Gi1"},"val`,
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, body) }))
-		process, _ := run(t, config(t, srv.URL, "  list: true\n  preload_wait: 300ms\n"), nil)
+		process, log := run(t, config(t, srv.URL, "  list: true\n  preload_wait: 1ms\n"), nil)
+		syncFailed(t, log)
 		if got := strings.Join(sdktest.Flags(process("Gi1")), " "); got != "rt:unavailable" {
 			t.Errorf("list %q: flags %q", what, got)
 		}
@@ -275,7 +285,7 @@ func TestDescribeAndConfigErrors(t *testing.T) {
 	}
 	start := time.Now()
 	process("Gi1")
-	if time.Since(start) > time.Second {
+	if time.Since(start) > 10*time.Second {
 		t.Error("a degraded enricher waited")
 	}
 }

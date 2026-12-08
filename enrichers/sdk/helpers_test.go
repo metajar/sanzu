@@ -168,7 +168,7 @@ func registerDef[C any, K comparable, O any](t *testing.T, d sdk.Def[C, K, O]) {
 
 // Settings that make waits generous and the rate limit irrelevant, so that a
 // test controls exactly the knob it is about.
-const quiet = "  wait_budget: 2s\n  wait_allowance: 1h\n  source_rps: 100000\n"
+const quiet = "  wait_budget: 30s\n  wait_allowance: 1h\n  source_rps: 100000\n"
 
 func writeDir(t *testing.T, files map[string]string) string {
 	t.Helper()
@@ -198,7 +198,7 @@ func startFiles(t *testing.T, files map[string]string, opts sdk.RuntimeOptions) 
 	}
 	h.rt = rt
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := rt.Close(ctx); err != nil {
 			t.Errorf("Close: %v", err)
@@ -233,11 +233,18 @@ func (h *harness) expect(r sdk.Row, site string, flags ...string) {
 
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); !cond(); time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 	}
+}
+
+// logged waits for a background event to reach the log. Never assume that it
+// happened within some preload_wait.
+func (h *harness) logged(what string) {
+	h.t.Helper()
+	eventually(h.t, "the log line "+what, func() bool { return h.log.Contains(what) })
 }
 
 // settle gives background work a chance to make a call it should not make.
