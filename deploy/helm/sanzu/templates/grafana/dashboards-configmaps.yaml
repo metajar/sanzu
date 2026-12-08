@@ -1,5 +1,5 @@
-{{- /* One ConfigMap per grafana/dashboards/*.json, byte-identical, labelled for the Grafana
-       sidecar convention. Rendered whether or not the bundled Grafana is enabled. */ -}}
+{{- /* One ConfigMap per grafana/dashboards/*.json, byte-identical except for configured Kafka
+       topic/group names, labelled for the Grafana sidecar convention. Rendered whether or not the bundled Grafana is enabled. */ -}}
 {{- range $path := splitList "\n" (include "sanzu.grafana.dashboardPaths" $) }}
 {{- if $path }}
 ---
@@ -12,6 +12,11 @@ metadata:
     {{ $.Values.grafana.dashboardLabel }}: "1"
   annotations:
     {{ $.Values.grafana.dashboardFolderAnnotation }}: {{ $.Values.grafana.dashboardFolder | quote }}
-{{- include "sanzu.filesConfigMapData" (dict "ctx" $ "globs" (list $path) "prefix" "files/grafana/dashboards/" "maxBytes" 921600) }}
+{{- $json := include "sanzu.kafka.renameDefaults" (dict "ctx" $ "text" ($.Files.Get $path)) }}
+{{- if gt (len $json) 921600 }}
+{{- fail (printf "%s: %d bytes, over the 921600-byte ConfigMap budget" $path (len $json)) }}
+{{- end }}
+data:
+  {{ include "sanzu.fileKey" (dict "path" $path "prefix" "files/grafana/dashboards/") }}: {{ $json | quote }}
 {{- end }}
 {{- end }}

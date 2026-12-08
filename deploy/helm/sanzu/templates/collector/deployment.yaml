@@ -54,7 +54,7 @@ spec:
             - -mapping=/etc/goflow2/mapping.yaml
             - -transport=kafka
             - -transport.kafka.brokers={{ include "sanzu.kafkaBootstrap" . }}
-            - -transport.kafka.topic=flows-raw
+            - -transport.kafka.topic={{ .Values.kafka.topics.flowsRaw.name }}
             - -transport.kafka.hashing
             - -transport.kafka.version=2.8.0
             - -transport.kafka.flushfreq={{ $v.flushFreq }}

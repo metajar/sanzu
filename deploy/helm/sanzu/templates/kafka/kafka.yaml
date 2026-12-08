@@ -1,3 +1,4 @@
+{{- include "sanzu.kafka.validateNames" . -}}
 {{- $name := include "sanzu.kafkaName" . -}}
 apiVersion: kafka.strimzi.io/v1
 kind: Kafka
@@ -50,8 +51,8 @@ spec:
           {{- include "sanzu.kafka.containerSecurity" . | nindent 10 }}
   {{- if .Values.kafka.kafkaExporter.enabled }}
   kafkaExporter:
-    groupRegex: {{ .Values.kafka.kafkaExporter.groupRegex | quote }}
-    topicRegex: {{ .Values.kafka.kafkaExporter.topicRegex | quote }}
+    groupRegex: {{ include "sanzu.kafka.exporterGroupRegex" . | quote }}
+    topicRegex: {{ include "sanzu.kafka.exporterTopicRegex" . | quote }}
     template:
       pod:
         securityContext:

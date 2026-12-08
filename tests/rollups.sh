@@ -74,7 +74,9 @@ for R in $ROLLUPS; do
 
         got=$(q "SELECT engine_full FROM clusterAllReplicas(sanzu, system.tables)
                  WHERE hostName() = '$h' AND database = 'sanzu' AND name = 'flows_$R' FORMAT TSVRaw")
-        [ "$got" = "Distributed('sanzu', 'sanzu', 'flows_${R}_local', rand())" ] \
+        # '{cluster}' is stored as written; installs older than the macro keep 'sanzu'.
+        [ "$got" = "Distributed('{cluster}', 'sanzu', 'flows_${R}_local', rand())" ] \
+            || [ "$got" = "Distributed('sanzu', 'sanzu', 'flows_${R}_local', rand())" ] \
             || fail "$h flows_$R: got engine '$got'"
 
         got=$(q "SELECT engine,

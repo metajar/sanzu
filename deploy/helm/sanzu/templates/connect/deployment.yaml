@@ -66,6 +66,12 @@ spec:
                 secretKeyRef:
                   name: {{ include "sanzu.kafkaUserConnect" . }}
                   key: password
+            - name: KAFKA_TOPIC_RAW
+              value: {{ .Values.kafka.topics.flowsRaw.name | quote }}
+            - name: KAFKA_TOPIC_DLQ
+              value: {{ .Values.kafka.topics.flowsDlq.name | quote }}
+            - name: KAFKA_CONSUMER_GROUP
+              value: {{ .Values.kafka.connectGroup | quote }}
             - name: CLICKHOUSE_URL
               value: {{ printf "https://%s:8443" (include "sanzu.clickhouseHost" .) | quote }}
             - name: CLICKHOUSE_USER

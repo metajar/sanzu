@@ -38,6 +38,10 @@ kafka:
     "-Xmx": 2g
   # Broker config merged over the chart defaults (default.replication.factor 3, min.insync.replicas 2, ...).
   config: {}
+  # Topic names (lower case, digits, '-', '.') and connectGroup below are wired through: collector,
+  # Connect, KafkaTopic, ACLs, Kafka Exporter, alert rules and the pipeline health dashboard.
+  # Choose them at install: renaming a topic on a running release makes a new empty topic (records
+  # not yet consumed stay in the old one); a new group name starts without committed offsets.
   topics:
     flowsRaw:
       name: flows-raw
@@ -51,7 +55,7 @@ kafka:
       replicas: 3
       retentionHours: 168
       minInsyncReplicas: 2
-  # Consumer group Connect uses (fixed by connect/pipeline.yaml); granted Read in the Connect KafkaUser ACL.
+  # Consumer group Connect uses; granted Read in the Connect KafkaUser ACL.
   connectGroup: sanzu-connect
   # Pod spread across nodes for the node pool (soft: ScheduleAnyway).
   topologySpread:
@@ -60,8 +64,9 @@ kafka:
   # Consumer lag metrics (M2) via Strimzi's Kafka Exporter.
   kafkaExporter:
     enabled: true
-    groupRegex: "sanzu-connect"
-    topicRegex: "flows-.*"
+    # Empty: derived from connectGroup and the topic names above. A value set here is used as is.
+    groupRegex: ""
+    topicRegex: ""
   # JMX Prometheus exporter on brokers.
   metrics:
     enabled: true
@@ -70,6 +75,8 @@ kafka:
 clickhouse:
   # -- ClickHouseInstallation name; default "<release>".
   name: ""
+  # ClickHouse cluster name (letters, digits, '-'; at most 15). The migrations use the operator's
+  # {cluster} macro, so any name works on a new install. Renaming an existing one is not supported.
   cluster: sanzu
   shardsCount: 1
   replicasCount: 2
