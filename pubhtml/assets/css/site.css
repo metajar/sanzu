@@ -62,7 +62,7 @@
   --warn-bg: #fdf4e3; --warn-rule: #d9a441; --warn-ink: #6e4700;
   --ok-ink: #0b6b5a;
 
-  --shadow: 0 10px 28px -8px rgba(11, 37, 64, 0.28), 0 2px 6px rgba(11, 37, 64, 0.10);
+  --shadow: 0 10px 28px -8px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.08);
   --radius: 3px;
   --mast-h: 60px;
 }
@@ -211,9 +211,7 @@ a:hover { color: var(--link-hover); text-decoration-thickness: 2px; }
 }
 main { min-width: 0; padding: 36px clamp(20px, 4vw, 56px) 48px; }
 .layout:not(:has(.toc)) { grid-template-columns: 272px minmax(0, 1fr); }
-@media (min-width: 960px) {
-  .layout:has(.sidebar) { background: linear-gradient(to right, var(--bg-rail) 272px, var(--rule) 272px 273px, transparent 273px); }
-}
+
 .doc { max-width: 46rem; margin: 0 auto; }
 .doc-wide { max-width: 64rem; }
 
@@ -459,13 +457,11 @@ figure.diagram figcaption, figure.code-caption figcaption { font-size: 0.9rem; c
 /* ------------------------------------------------------------------ responsive */
 @media (max-width: 1279px) {
   .layout, .layout:not(:has(.toc)) { grid-template-columns: 256px minmax(0, 1fr); }
-  .layout:has(.sidebar) { background: linear-gradient(to right, var(--bg-rail) 256px, var(--rule) 256px 257px, transparent 257px); }
   .toc { display: none; }
 }
 @media (max-width: 959px) {
   :root { --mast-h: 56px; }
   .layout, .layout:not(:has(.toc)) { grid-template-columns: minmax(0, 1fr); }
-  .layout:has(.sidebar) { background: none; }
   main { padding: 24px 16px 40px; }
   .brand-rev { display: none; }
   .masthead-row { padding: 0 12px; gap: 8px; }
