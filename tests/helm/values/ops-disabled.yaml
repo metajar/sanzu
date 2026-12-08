@@ -1,0 +1,12 @@
+# Operations rules and dashboard off; every other rule file and dashboard still renders.
+connect:
+  sampleData: true
+grafana:
+  dashboards:
+    operations:
+      enabled: false
+monitoring:
+  prometheusRules:
+    enabled: true
+    ops:
+      enabled: false
