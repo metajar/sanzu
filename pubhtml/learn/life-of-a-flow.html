@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The life of one flow · Sanzu</title>
 <meta name="description" content="Follow one flow record from a router through goflow2, Kafka, Redpanda Connect and ClickHouse to a Grafana panel, with real field names and failure paths.">
-<meta name="sanzu:source" content="connect/pipeline.yaml docs/schema.md docs/rollups.md docs/enrichment.md grafana/dashboards/README.md">
+<meta name="sanzu:source" content="connect/pipeline.yaml docs/schema.md docs/rollups.md docs/enrichment.md grafana/dashboards/README.md docs/dlq-replay.md goflow2/README.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/learn/life-of-a-flow.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Learn</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>4 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/<wbr>pipeline.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/<wbr>pipeline.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -350,15 +350,16 @@ ORDER BY time</code></pre>
 <table>
   <thead><tr><th>What fails</th><th>What happens to the record</th></tr></thead>
   <tbody>
-    <tr><td>The datagram is lost between router and goflow2</td><td>Gone. UDP is not resent.</td></tr>
-    <tr><td>Decode or normalize fails</td><td>The original bytes go to <code>flows-dlq</code> with the error in header <code>sanzu_error</code>.</td></tr>
+    <tr><td>The datagram is lost between router and goflow2</td><td>Gone. UDP is not resent. A drop at goflow2's full <a href="glossary.html#receive-buffer">receive buffer</a> is counted; a loss on the network is not.</td></tr>
+    <tr><td>Decode or normalize fails</td><td>The original bytes go to <code>flows-dlq</code>, marked as a decode failure.</td></tr>
     <tr><td>A lookup that should succeed finds nothing</td><td>Stored, with the processor's name in <code>enrich_missing</code>.</td></tr>
     <tr><td>ClickHouse is down or overloaded</td><td>Retried, 1 to 10 s apart, without limit. The offset stays uncommitted. Nothing goes to the dead-letter topic.</td></tr>
-    <tr><td>ClickHouse rejects the data</td><td>The batch is split and each row inserted alone. A row that is still rejected goes to <code>flows-dlq</code>.</td></tr>
+    <tr><td>ClickHouse rejects the data</td><td>The batch is split and each row inserted alone. A row that is still rejected goes to <code>flows-dlq</code>, marked as an insert failure.</td></tr>
     <tr><td>Connect crashes after the insert, before the commit</td><td>The record is read and inserted again: a duplicate, not a loss.</td></tr>
   </tbody>
 </table>
 </div>
+<p>A record in <code>flows-dlq</code> carries three headers, named values stored with the message: <code>sanzu_error</code> (what went wrong), <code>sanzu_stage</code> (<code>decode</code> or <code>insert</code>) and <code>sanzu_input_batch</code> (the input batch size configured when it was written, 1 by default). Once the cause is fixed, you can <a href="../operate/dlq-replay.html">replay</a> it.</p>
 <p>The reasoning behind each of these: <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
 
 <h2 id="next">Next</h2>
