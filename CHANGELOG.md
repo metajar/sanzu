@@ -21,12 +21,16 @@ generator spoke NetFlow v5 only; UDP loss ahead of goflow2 was not exported (ent
   pinned Connect image: `make dlq-replay ARGS=...` on the Docker stack, a one-off Job on Kubernetes
   (`dlqReplay.*`, rendered with `helm template --show-only templates/connect/dlq-replay.yaml`).
   Resumable: progress is the offset of its own consumer group (`sanzu-dlq-replay`), committed only
-  after ClickHouse or Kafka acknowledged. Guarantee: each record is replayed once per group; rows
-  dead-lettered from a batched input (which may already be stored) are skipped unless
-  `--include-batched`; a per-row `insert_deduplication_token` (with `async_insert=0`,
-  `insert_deduplicate=1` and `deduplicate_blocks_in_dependent_materialized_views=1` pinned per
-  request) is a best-effort net within ClickHouse's dedup window on a single shard only. Tested by
-  `make test-dlq-replay` (exact row counts, second run a no-op, outage during a replay).
+  after ClickHouse or Kafka acknowledged. Guarantee: each record is replayed once per group, except
+  the last ~1 s of a run killed hard (or an INSERT that completed but whose reply timed out): those
+  are sent again, insert rows then covered only by the token below and decode records stored twice.
+  Rows dead-lettered from a batched input (which may already be stored) are skipped unless
+  `--include-batched`; insert records written by 0.1.0 (no `sanzu_stage` header, batching unknown)
+  are skipped unless `--include-legacy`. A per-row `insert_deduplication_token` (with
+  `async_insert=0`, `distributed_foreground_insert=1`, `insert_deduplicate=1` and
+  `deduplicate_blocks_in_dependent_materialized_views=1` pinned per request) is a best-effort net
+  within ClickHouse's dedup window on a single shard only. Tested by `make test-dlq-replay` (exact
+  row counts, second run a no-op, 0.1.0 and batched records, outage during a replay).
 - `flows-dlq` records carry headers `sanzu_stage` (`decode` / `insert`) and `sanzu_input_batch` besides
   `sanzu_error`; a replayed record that fails again carries `sanzu_replay_run` / `sanzu_replay_of`.
 - Helm render checks: `tests/helm/values/custom-names.yaml` with `tests/helm/assert_names.py`, every
@@ -80,7 +84,9 @@ generator spoke NetFlow v5 only; UDP loss ahead of goflow2 was not exported (ent
   these two, including one carried by `--reuse-values`. New block `dlqReplay` (disabled).
 - **Helm ACLs:** the Connect KafkaUser also gets Write on the raw topic, Read on the DLQ topic and Read
   on consumer groups prefixed `dlqReplay.group`, for the replay Job. Upgrade step: `helm upgrade`
-  before running the replay Job.
+  before running the replay Job. Upgrade note: DLQ records written by 0.1.0 are skipped by the
+  replay (`skipped_legacy`); if the 0.1.0 install never set `connect.pipeline.inputBatchCount` above
+  1, replay them with `--include-legacy` / `dlqReplay.includeLegacy=true`.
 - Docker service `sflow-demo` is now `flowgen`. It runs as root with every capability dropped except
   `NET_RAW`, to send NetFlow v9/IPFIX from the inventory source addresses (goflow2 takes the
   exporter address from the UDP source). Its sFlow env `PORT` is now `SFLOW_PORT`.

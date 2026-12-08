@@ -16,8 +16,9 @@
 #     deduplicated by its token, in sanzu.flows and in the rollup. This proves the
 #     best-effort net only: within ClickHouse's dedup window, on the single-shard Docker
 #     cluster. The guarantee itself is once per group (steps 4 and 5).
-#  7. a record as 0.1.0 wrote it (sanzu_error only) is replayed; one from a batched input
-#     is skipped unless --include-batched.
+#  7. a record as 0.1.0 wrote it (sanzu_error only) is skipped unless --include-legacy (it
+#     cannot say whether its input was batched); one from a batched input is skipped unless
+#     --include-batched.
 #  8. ClickHouse down: the run waits (longer than --idle) and stores the row once it is
 #     back; nothing is acked or sent to flows-dlq meanwhile.
 # After each step: GOOD, BAD and D rows each exactly as often as expected.
@@ -229,12 +230,16 @@ err="HTTP request returned unexpected response code (500): Code: 469. DB::Except
 kcat -t flows-dlq -P -H "sanzu_error=$err" /w/old-0.json >"$tmp/out" 2>&1 || fail "producing a 0.1.0 record"
 kcat -t flows-dlq -P -H "sanzu_error=$err" -H sanzu_stage=insert -H sanzu_input_batch=2000 /w/bat-0.json \
   >"$tmp/out" 2>&1 || fail "producing a batched record"
-replay --group "$G-old"
-expect "0.1.0 + batched" replayed=1 skipped_batched=1 redlq=0
+replay --group "$G-def"
+expect "0.1.0 + batched, defaults" replayed=0 skipped_legacy=1 skipped_batched=1 redlq=0
 n=$(rows flows 445 "$T_ROW" 1)
-[ "$n" -eq 1 ] || fail "0.1.0 record: $n rows stored, want 1"
+[ "$n" -eq 0 ] || fail "defaults: $n rows stored, want 0 (0.1.0 and batched records are skipped)"
+replay --group "$G-old" --include-legacy
+expect "include-legacy" replayed=1 skipped_legacy=0 skipped_batched=1 redlq=0
+n=$(rows flows 445 "$T_ROW" 1)
+[ "$n" -eq 1 ] || fail "include-legacy: $n rows stored, want 1"
 replay --group "$G-bat" --include-batched
-expect "include-batched" replayed=2 skipped_batched=0
+expect "include-batched" replayed=1 skipped_legacy=1 skipped_batched=0
 n=$(rows flows 445 "$T_ROW" 1)
 [ "$n" -eq 2 ] || fail "include-batched: $n rows stored, want 2 (one each)"
 

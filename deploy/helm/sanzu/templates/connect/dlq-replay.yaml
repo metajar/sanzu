@@ -10,6 +10,7 @@ Component "dlq-replay", not "connect": the Connect Service and PDB must not sele
 {{- $args := list (printf "--group=%s" (required "dlqReplay.group is required" $r.group)) }}
 {{- if $r.dryRun }}{{ $args = append $args "--dry-run" }}{{ end }}
 {{- if $r.includeBatched }}{{ $args = append $args "--include-batched" }}{{ end }}
+{{- if $r.includeLegacy }}{{ $args = append $args "--include-legacy" }}{{ end }}
 {{- with $r.class }}{{ $args = append $args (printf "--class=%s" .) }}{{ end }}
 {{- range $flag := list "from" "to" }}
 {{- $v := index $r $flag }}

@@ -15,7 +15,9 @@ Inspect `flows-dlq` and re-send its records once the cause is fixed. The tool is
 Headers: `sanzu_error`, `sanzu_stage`, `sanzu_input_batch`, and on records that came back after
 a replay `sanzu_replay_run` (which run) and `sanzu_replay_of` (the first dead-lettering,
 `topic:partition:offset`). Records written by 0.1.0 have only `sanzu_error`: they count as
-`insert` if it names a ClickHouse error (`Code: N` or `(400)`), else `decode`, and as batch 1.
+`insert` if it names a ClickHouse error (`Code: N` or `(400)`), else `decode`. A 0.1.0 `insert`
+record cannot say whether its input was batched, so it is skipped (`skipped_legacy`) unless
+`--include-legacy`: see [Duplicates](#duplicates-the-guarantee-and-its-limits).
 
 A record's **class** is `<stage>:<ClickHouse code>`, e.g. `insert:469` (constraint violated),
 `insert:16` (no such column), `decode:`.
@@ -36,6 +38,7 @@ make dlq-replay ARGS="--class insert:469"
 | `--from` / `--to` (`REPLAY_FROM`, `REPLAY_TO`) | by the time the record was dead-lettered: unix seconds or RFC3339 |
 | `--group NAME` (`REPLAY_GROUP`) | consumer group holding the position, default `sanzu-dlq-replay` |
 | `--include-batched` (`REPLAY_INCLUDE_BATCHED=true`) | see below: **may duplicate** |
+| `--include-legacy` (`REPLAY_INCLUDE_LEGACY=true`) | also insert rows dead-lettered by 0.1.0; see below |
 | `--samples N` (`REPLAY_SAMPLES`) | samples of a dry run, default 5 |
 | `--idle S` (`REPLAY_IDLE`) | stop after S seconds with nothing left to do, default 20 |
 
@@ -47,6 +50,7 @@ Output: one JSON line per record (`action`, `class`, `partition`, `offset`), the
 | `redlq` | ClickHouse still rejects it: back in `flows-dlq` with the new error |
 | `skipped_filter` | not selected by `--class` / `--from` / `--to` |
 | `skipped_batched` | insert record from a batched input |
+| `skipped_legacy` | insert record written by 0.1.0 (no `sanzu_stage`): batching unknown |
 | `skipped_own_run` | this run dead-lettered it; left for the next run |
 | `deferred_newer` | dead-lettered after this run started; left for the next run |
 
@@ -72,7 +76,7 @@ kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay
 ```
 
 `dlqReplay.dryRun` defaults to **true**: set it to `false` to write. A Job cannot be changed,
-so delete it before the next run. Values: `dlqReplay.{dryRun,class,from,to,group,includeBatched}`
+so delete it before the next run. Values: `dlqReplay.{dryRun,class,from,to,group,includeBatched,includeLegacy}`
 (quote an RFC3339 time). The Kafka user may read every group starting with `dlqReplay.group`
 as installed, so `sanzu-dlq-replay-decode` works without an upgrade. A plain `kubectl run` is
 not offered: the pod needs the user's Secrets, two CAs and the tool's files.
@@ -83,9 +87,17 @@ each exactly once, and a second run must replay none.
 
 ## Duplicates: the guarantee and its limits
 
-**Guarantee: each DLQ record is replayed once per consumer group.** Its offset is committed only
-after the INSERT (or the produce) was acknowledged, and every skipped record is reported. This
-holds whatever the ClickHouse settings or shard count. So:
+**Guarantee: each DLQ record is replayed once per consumer group, except the records of the last
+moments of a run that died hard.** A record's offset is committed only after the INSERT (or the
+produce) was acknowledged, and every skipped record is reported. The INSERT pins
+`distributed_foreground_insert=1`, so the acknowledgement means the row is stored on its shard,
+not queued. The exception: offsets are committed about once a second, so a run killed hard
+(SIGKILL, OOM, node loss) after an ack but before the next commit, or an INSERT that ClickHouse
+completed but whose reply timed out (30 s) and was retried, sends those records again. Insert
+records then depend on the token below (best effort); **decode records are produced to
+`flows-raw` again and their rows stored twice.** A clean stop (Ctrl-C, `kubectl delete job`)
+shuts Connect down gracefully and commits first (an interrupted and resumed run stored no extra
+rows in testing). So:
 
 > **Do not reset or delete a group, or replay with a new one, over classes already replayed.**
 
@@ -97,7 +109,13 @@ Which records are safe to send at all:
   its whole input batch to the DLQ, and the good rows of that batch *were* stored. Nothing in a
   record says which is which, so all of them are `skipped_batched`. `--include-batched` inserts
   them anyway; use it only after checking the rows are missing, or accept duplicates.
-- **Decode records never reached ClickHouse**, so re-producing them adds nothing twice.
+- **Records written by 0.1.0** carry no `sanzu_stage` / `sanzu_input_batch`. 0.1.0 already had
+  `connect.pipeline.inputBatchCount` (`CONNECT_INPUT_BATCH_COUNT`), so its `insert` records may be
+  good rows of a rejected batch: they are `skipped_legacy` by default. If that install always ran
+  with the shipped default (batching off, count 1), they were not stored: replay them with
+  `--include-legacy` (Helm `dlqReplay.includeLegacy=true`).
+- **Decode records never reached ClickHouse**, so re-producing them adds nothing twice (apart
+  from the hard-kill exception above).
 
 **Safety net (best effort, insert records only).** A run killed after an ack but before the
 commit (up to about a second of work) sends those records again. Each INSERT therefore carries
@@ -124,7 +142,7 @@ deduplicated**: the same records sent twice are stored twice.
 A run commits each record to its group once it has been dealt with, so an interrupted run
 (Ctrl-C, a deleted Job) resumes where it stopped. Consequences:
 
-- **Skipped records are passed too** (`skipped_filter`, `skipped_batched`). To replay another
+- **Skipped records are passed too** (`skipped_filter`, `skipped_batched`, `skipped_legacy`). To replay another
   class or time range later, use **another `--group`** (it reads the topic from the start), with
   a `--class` / `--from` / `--to` that excludes everything already replayed.
 - A run takes only what was in the DLQ when it started. What arrives later, including its own

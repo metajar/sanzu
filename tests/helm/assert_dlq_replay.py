@@ -53,7 +53,7 @@ for case in t.cases():
     t.eq(c["image"], cc["image"], p + "Connect image")
     t.eq(c.get("command"), ["sh", "/connect/dlq/replay.sh"], p + "command")
     t.eq(sorted(c.get("args", [])), sorted([
-        "--group=sanzu-dlq-replay", "--include-batched", "--class=insert:469",
+        "--group=sanzu-dlq-replay", "--include-batched", "--include-legacy", "--class=insert:469",
         "--from=1796700000", "--to=2026-12-09T00:00:00Z"]), p + "args")
     e, ce = env(c), env(cc)
     for name in ("KAFKA_BROKERS", "KAFKA_TLS_ENABLED", "KAFKA_SASL_MECHANISM", "KAFKA_SASL_USER",

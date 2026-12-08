@@ -278,6 +278,10 @@ dlqReplay:
   group: sanzu-dlq-replay
   # Also insert rows written with connect.pipeline.inputBatchCount > 1. MAY DUPLICATE rows.
   includeBatched: false
+  # Also insert rows dead-lettered by 0.1.0 (records without header sanzu_stage). Skipped by default:
+  # they cannot tell whether their input was batched. Set true only if that install never ran
+  # with connect.pipeline.inputBatchCount > 1.
+  includeLegacy: false
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 512Mi}
