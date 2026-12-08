@@ -1,7 +1,8 @@
 #!/bin/sh
 # Go checks of the enricher modules in the pinned Go image (only Docker needed):
 # go.mod/go.sum tidy, go vet, go test -race for the SDK module (enrichers/) and
-# the two engine modules (enrichers/build/connect, enrichers/build/bento).
+# the two engine modules (enrichers/build/connect, enrichers/build/bento); then
+# `sanzu-enrich gen --check` (generated files in step with the enrichers).
 # Module and build caches are kept in the Docker volume sanzu-go-cache.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -15,4 +16,5 @@ docker run --rm -v "$root:/repo:ro" -v sanzu-go-cache:/cache \
       go mod tidy -diff || { echo "enrichers_unit: FAIL: enrichers/$m: go.mod/go.sum not tidy" >&2; exit 1; }
       go vet ./...
       go test -race -count=1 ./...
-    done'
+    done
+    cd /repo/enrichers && go run ./cmd/sanzu-enrich gen --check'

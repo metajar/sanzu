@@ -117,7 +117,9 @@ func (p *processor) ProcessBatch(ctx context.Context, batch service.MessageBatch
 
 func (p *processor) Close(ctx context.Context) error { return p.rt.Close(ctx) }
 
-// metrics adapts the engine's registry to sdk.Metrics.
+// metrics adapts the engine's registry to sdk.Metrics. The SDK reuses the
+// label-values slice: pass it on, never modify or keep it (the engine and its
+// exporters copy the values).
 type metrics struct{ m *service.Metrics }
 
 func (m metrics) Counter(name string, labelNames ...string) func(int64, ...string) {
