@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Security model · Sanzu</title>
+<meta name="description" content="What protects flow data in Sanzu: Docker's local-only demo defaults, TLS, logins, database users and pod rules on Kubernetes, and what is still open.">
+<meta name="sanzu:source" content="README.md deploy/helm/README.md docs/schema.md clickhouse/config/server/users.d/sanzu-users.xml docs/prd-netflow-pipeline.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/operate/security.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Security model · Sanzu">
+<meta property="og:description" content="What protects flow data in Sanzu: Docker&#x27;s local-only demo defaults, TLS, logins, database users and pod rules on Kubernetes, and what is still open.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/operate/security.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <p class="nav-heading">Overview</p>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Learn</p>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Architecture</p>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Get started</p>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Operate</p>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html" aria-current="page">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Reference</p>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Releases</p>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Project</p>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Security model</h1>
+    <p class="lead">Flow records show who talked to whom. The Docker stack protects them only by staying on your own machine; the Helm chart adds encryption, logins and least-privilege users.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>7 of 7</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/schema.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/clickhouse/config/server/users.d/sanzu-users.xml">clickhouse/config/server/users.d/sanzu-users.xml</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/prd-netflow-pipeline.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p>Sanzu is built for one organisation (single tenant). Everyone who can use its Grafana can search all the flows.</p>
+
+<h2 id="what-is-sensitive">What is sensitive</h2>
+<p>Full IP addresses and ports are stored only in the raw table <code>sanzu.flows</code>, for 15 days. The summary tables, kept up to a year, have no host addresses or ports of the traffic; they do hold the exporter's address, interface details, AS numbers, countries and your prefix names. The requirements document (PRD 7.8, X3) sets no special privacy constraints on IP addresses.</p>
+<p>The database's query logs record the text of searches, including addresses someone looked for. <code>system.query_log</code>, <code>query_thread_log</code> and <code>query_views_log</code> therefore expire after 15 days, like raw flows (<code>clickhouse.queryLogTTLDays</code> on Kubernetes).</p>
+
+<h2 id="docker-local-testing-only">Docker: local testing only</h2>
+<div class="callout callout-warning">
+  <p class="callout-title">Not for a shared network</p>
+  <p>The Docker stack uses plaintext default logins and no TLS (PRD X2). ClickHouse user <code>default</code> has no password and full admin rights; Grafana is <code>admin</code>/<code>admin</code>.</p>
+</div>
+<p>Its protection is that every published port binds to <code>127.0.0.1</code>. This matters because Docker-published ports bypass host firewalls such as ufw and firewalld.</p>
+<ul>
+  <li><code>FLOW_BIND_ADDR</code> opens only the UDP flow ports, for exporters elsewhere on the LAN.</li>
+  <li><code>BIND_ADDR</code> opens everything else, including both admin logins. Use it only on an isolated network.</li>
+</ul>
+<p><code>make test-security</code> checks the bindings, the query-log expiry and the limits of the read-only users on a running stack.</p>
+
+<h2 id="clickhouse-users">ClickHouse users</h2>
+<p>Each job has its own database user. <em>SELECT</em> means read and <em>INSERT</em> means write.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>User</th><th>Used by</th><th>Can</th><th>Cannot</th><th>Docker password</th></tr></thead>
+  <tbody>
+    <tr><td><code>default</code> (Docker)</td><td>Migrations</td><td>Everything, including managing users</td><td></td><td>none</td></tr>
+    <tr><td><code>sanzu_admin</code> (Kubernetes)</td><td>Migrations, backups</td><td>Everything (<code>GRANT ALL</code>)</td><td></td><td>not used</td></tr>
+    <tr><td><code>sanzu_ingest</code></td><td>Connect</td><td>INSERT and SELECT on <code>sanzu.*</code></td><td>Touch other databases</td><td>none</td></tr>
+    <tr><td><code>grafana</code></td><td>Dashboards</td><td>SELECT on <code>sanzu.*</code>; change query settings within limits</td><td>Write; raise its time or memory cap</td><td><code>grafana</code></td></tr>
+    <tr><td><code>sanzu_metrics</code></td><td>Prometheus</td><td>SELECT on <code>system.parts</code>, list <code>sanzu</code> tables, read a few columns of <code>flows_1m</code> and <code>flows_1h</code></td><td>Read raw flows, query logs or other rollup columns</td><td><code>sanzu_metrics</code></td></tr>
+  </tbody>
+</table>
+</div>
+<p>The <code>grafana</code> caps are 120 seconds per query, and 1,000,000,000 bytes of memory in Docker or <code>clickhouse.grafanaLimits.maxMemoryUsage</code> (default 4,000,000,000) on Kubernetes. They stop one dashboard from starving the inserts. <code>sanzu_metrics</code> is read-only with a 10 second cap. Its columns are time, exporter address and name, plus sampling rate and bytes on the 1-minute table.</p>
+
+<h2 id="kubernetes">Kubernetes</h2>
+<h3 id="kafka">Kafka</h3>
+<p>One listener with TLS (encryption) on port 9093 and SCRAM-SHA-512 (password login). There is no plaintext listener. Access control lists limit each client:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Kafka user</th><th>May</th></tr></thead>
+  <tbody>
+    <tr><td><code>&lt;release&gt;-goflow2</code></td><td>Write <code>flows-raw</code></td></tr>
+    <tr><td><code>&lt;release&gt;-connect</code></td><td>Read <code>flows-raw</code> as group <code>sanzu-connect</code>; write <code>flows-dlq</code></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3 id="clickhouse">ClickHouse</h3>
+<ul>
+  <li>Clients use HTTPS on 8443 or native TLS on 9440.</li>
+  <li>The certificate comes from <code>clickhouse.tls.existingSecret</code>, or a cert-manager certificate (<code>clickhouse.tls.certManager.issuerRef</code>), or else a self-signed CA that Helm generates once and keeps.</li>
+  <li>The plaintext ports 8123, 9000 and 9009 stay open only for the operator and the ClickHouse pods; a NetworkPolicy enforces that (<code>clickhouse.networkPolicy</code>, on by default). The TLS ports are open to any client with a password.</li>
+  <li>The metrics port 9363 is open to any pod in the cluster unless you narrow <code>clickhouse.networkPolicy.metricsFrom</code>.</li>
+  <li>Replica-to-replica copying is not encrypted unless you set <code>clickhouse.tls.interserver: true</code>.</li>
+</ul>
+
+<h3 id="grafana-and-single-sign-on">Grafana and single sign-on</h3>
+<p>Grafana connects as the read-only user over TLS. PRD X1 puts it behind your existing single sign-on, which you configure with <code>grafana.env</code> and <code>grafana.envFromSecrets</code> (examples in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>). Until you do, only the local <code>admin</code> login exists and the install notes warn about it.</p>
+
+<h3 id="secrets">Secrets</h3>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Secret</th><th>Holds</th><th>Bring your own</th></tr></thead>
+  <tbody>
+    <tr><td><code>&lt;release&gt;-clickhouse-users</code></td><td><code>admin-password</code>, <code>ingest-password</code>, <code>grafana-password</code>, <code>metrics-password</code></td><td><code>clickhouse.auth.existingSecret</code></td></tr>
+    <tr><td><code>&lt;release&gt;-grafana-admin</code></td><td><code>admin-user</code>, <code>admin-password</code></td><td><code>grafana.adminSecret</code></td></tr>
+    <tr><td><code>&lt;release&gt;-goflow2</code>, <code>&lt;release&gt;-connect</code></td><td>Kafka passwords, written by Strimzi</td><td></td></tr>
+    <tr><td>Backup credentials</td><td><code>access-key-id</code>, <code>secret-access-key</code></td><td><code>backup.credentialsSecret</code></td></tr>
+  </tbody>
+</table>
+</div>
+<p>Generated passwords are created once and kept on upgrade. Backup credentials sit in a ClickHouse named collection, so they appear in no query or log.</p>
+
+<h3 id="pod-security">Pod security</h3>
+<p>Every pod the chart renders meets the Kubernetes Pod Security Standard <code>restricted</code>, so it installs into a namespace that enforces it: non-root, seccomp <code>RuntimeDefault</code>, no privilege escalation and all capabilities dropped. Sanzu's own pods mount no Kubernetes API token. goflow2, Connect, Grafana and the database client Jobs have a read-only root filesystem; ClickHouse and Keeper need a writable one.</p>
+
+<h2 id="the-flow-ports">The flow ports</h2>
+<p>Exporters send UDP with no login, and Sanzu identifies them by address. The chart's NetworkPolicy covers ClickHouse and Keeper, not the collectors. Limit who can reach UDP 2055 and 6343 with your own network controls.</p>
+
+<h2 id="open-decision-who-searched-for-which-address">Open decision: who searched for which address</h2>
+<p>All Grafana users read the database as the single user <code>grafana</code>. The query log shows <em>which</em> searches ran, for 15 days, but not <em>who</em> ran them, and open-source Grafana has no audit log. None of these options is on by default:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Option</th><th>Gives</th><th>Costs</th></tr></thead>
+  <tbody>
+    <tr><td>Grafana request log (<code>GF_SERVER_ROUTER_LOGGING: "true"</code>)</td><td>Links a user session to the time of a query, not its text</td><td>Cheapest; matching by time is coarse</td></tr>
+    <tr><td>Forward the Grafana user name to ClickHouse</td><td>The name next to each query</td><td>Switch to HTTPS and add a small proxy or handler; not verified</td></tr>
+    <tr><td>One ClickHouse identity per person</td><td>Native attribution</td><td>Per-person database users (for example LDAP) and one data source per group</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The owner still has to decide, with legal or the data protection officer, whether the pilot needs this and which option is enough.</p>
+
+<h2 id="other-known-gaps">Other known gaps</h2>
+<ul>
+  <li>Single sign-on against a real identity provider and cert-manager issuance have not been tested.</li>
+  <li>See <a href="../releases/known-limitations.html">Known limitations</a> for the rest.</li>
+</ul>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../operate/troubleshooting.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Troubleshooting</span></a>
+  <a class="pager-next" href="../reference/schema.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Schema columns</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/security.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/security.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#what-is-sensitive">What is sensitive</a></li>
+    <li><a href="#docker-local-testing-only">Docker: local testing only</a></li>
+    <li><a href="#clickhouse-users">ClickHouse users</a></li>
+    <li><a href="#kubernetes">Kubernetes</a>
+      <ol>
+        <li><a href="#kafka">Kafka</a></li>
+        <li><a href="#clickhouse">ClickHouse</a></li>
+        <li><a href="#grafana-and-single-sign-on">Grafana and single sign-on</a></li>
+        <li><a href="#secrets">Secrets</a></li>
+        <li><a href="#pod-security">Pod security</a></li>
+      </ol>
+    </li>
+    <li><a href="#the-flow-ports">The flow ports</a></li>
+    <li><a href="#open-decision-who-searched-for-which-address">Open decision: who searched for which address</a></li>
+    <li><a href="#other-known-gaps">Other known gaps</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>
