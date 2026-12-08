@@ -132,11 +132,16 @@ clickhouse:
 
 # ---------------------------------------------------------------- Migrations (S9)
 migrations:
-  # Helm hook Job (post-install, post-upgrade) running clickhouse/migrate.sh.
+  # Helm hook Job (post-install, pre-upgrade) running clickhouse/migrate.sh. On upgrade it finishes
+  # before any upgraded resource (Connect included) is applied; if ClickHouse is unreachable or a
+  # migration fails, the upgrade fails and nothing changes (kubectl logs job/<release>-clickhouse-migrate
+  # --all-containers, fix, run the upgrade again). With enabled: false the schema is yours to apply,
+  # before upgrading.
   enabled: true
+  # Per wait (replicas, then migrate.sh's own checks).
   waitTimeoutSeconds: 900
   backoffLimit: 3
-  # Give up on the hook Job after this many seconds (helm install --timeout must be larger).
+  # Give up on the hook Job after this many seconds (helm install/upgrade --timeout must be larger).
   activeDeadlineSeconds: 1200
   resources:
     requests: {cpu: 100m, memory: 256Mi}

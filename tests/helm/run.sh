@@ -5,7 +5,8 @@
 #     kubeconform -strict (k8s $KUBE_VERSION + pinned Strimzi / Altinity / prometheus-operator CRDs)
 #     and the release NOTES (helm install --dry-run=client) into <case>.notes
 #  3. each tests/helm/values-fail/*.yaml must FAIL to render, with the text of its "# expect:" line
-#  4. tests/helm/assert_*.py on the rendered JSON (one <case>.json per values case)
+#  4. tests/helm/assert_*.py on the rendered JSON (one <case>.json per values case, plus
+#     upgrade/<case>.json rendered with --is-upgrade)
 # Env: SANZU_TOOLS_DIR (pinned binaries), HELM_SCHEMA_CACHE (CRD schemas + kubeconform cache),
 #      HELM_CASES="default ha" (subset), KEEP_RENDER=1 (keep and print the render dir).
 set -eu
@@ -50,6 +51,12 @@ for c in $cases; do
         err "kubeconform ($c):"; echo "$out" >&2
     fi
     tests/helm/yaml2json.sh "$render/$c.yaml" "$render/$c.json" || err "yaml2json ($c)"
+    mkdir -p "$render/upgrade"
+    if helm template sanzu "$chart" -f "$v" --namespace sanzu --is-upgrade > "$render/upgrade/$c.yaml" 2> "$render/$c.err"; then
+        tests/helm/yaml2json.sh "$render/upgrade/$c.yaml" "$render/upgrade/$c.json" || err "yaml2json ($c, upgrade)"
+    else
+        err "helm template --is-upgrade ($c):"; grep -v 'found symbolic link' "$render/$c.err" >&2
+    fi
     helm install --dry-run=client sanzu "$chart" -f "$v" --namespace sanzu 2>/dev/null \
         | sed -n '/^NOTES:/,$p' > "$render/$c.notes" || err "helm install --dry-run ($c)"
 done

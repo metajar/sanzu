@@ -318,7 +318,7 @@ for case, e in EXPECT.items():
         if t.eq(len(jobs), 1, f"{case}: one migrations Job") and t.eq(len(cms), 1, f"{case}: migrations ConfigMap"):
             job, cm = jobs[0], cms[0]
             ann = job["metadata"].get("annotations", {})
-            t.eq(ann.get("helm.sh/hook"), "post-install,post-upgrade", f"{case}: hook")
+            t.eq(ann.get("helm.sh/hook"), "post-install,pre-upgrade", f"{case}: hook")
             t.eq(ann.get("helm.sh/hook-delete-policy"), "before-hook-creation", f"{case}: hook delete policy")
             t.eq(ann.get("helm.sh/hook-weight"), "0", f"{case}: hook weight")
             t.eq(dig(job, "spec", "backoffLimit"), 3, f"{case}: backoffLimit")

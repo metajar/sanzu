@@ -1,6 +1,18 @@
 {{- /*
 Migrations (S9): clickhouse/migrate.sh and clickhouse/migrations/*.sql, unchanged, from the repo
-(files/clickhouse symlink). A post-install/post-upgrade hook Job runs them with the ClickHouse image.
+(files/clickhouse symlink). A post-install,pre-upgrade hook Job runs them with the ClickHouse image.
+
+Order: pre-upgrade runs before Helm applies ANY upgraded resource, so Connect cannot roll onto a
+schema that is not there yet (no gate needed, works with --wait). The first install is post-install
+because ClickHouse does not exist earlier; Connect may start first then, and its inserts fail with
+UNKNOWN_DATABASE/UNKNOWN_TABLE, which pipeline.yaml retries (not data errors, so no DLQ).
+So on upgrade: migrations run against the OLD ClickHouse and while the OLD Connect still writes
+(keep them additive), and a failed or stuck Job fails the upgrade with nothing applied.
+
+The files ConfigMap is a hook too: a plain one would still hold the old files at pre-upgrade time.
+Its name differs from 0.1.0's non-hook ConfigMap, which would otherwise make the hook fail with
+"already exists". No hook-succeeded delete policy: on install it must outlive pre-install for the
+post-install Job. Hence helm uninstall leaves it (and the Job) behind.
 
 TLS: the mounted client config sets <secure>, so every clickhouse-client call in migrate.sh uses TLS:
   - CLICKHOUSE_HOST:9440 is the client Service clickhouse-<chi> (TLS port);
@@ -12,13 +24,17 @@ would block it from this pod).
 {{- if .Values.migrations.enabled }}
 {{- $args := include "sanzu.clickhouse.migrationsArgs" . | fromJson -}}
 {{- $_ := set $args "ctx" $ -}}
-{{- $cm := printf "%s-clickhouse-migrations" (include "sanzu.fullname" .) -}}
+{{- $cm := printf "%s-clickhouse-migrations-hook" (include "sanzu.fullname" .) -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ $cm }}
   labels:
     {{- include "sanzu.labels" (dict "ctx" $ "component" "migrations") | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation
 {{- include "sanzu.filesConfigMapData" $args }}
 ---
 apiVersion: batch/v1
@@ -28,7 +44,7 @@ metadata:
   labels:
     {{- include "sanzu.labels" (dict "ctx" $ "component" "migrations") | nindent 4 }}
   annotations:
-    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook: post-install,pre-upgrade
     helm.sh/hook-weight: "0"
     helm.sh/hook-delete-policy: before-hook-creation
 spec:
@@ -50,10 +66,17 @@ spec:
       securityContext:
         {{- include "sanzu.clickhouse.clientPodSecurity" . | nindent 8 }}
       initContainers:
+        {{- if not .Release.IsUpgrade }}
         # The operator adds replicas one by one and rewrites remote_servers as it goes. A replica
         # that still lists only part of the cluster would run the ON CLUSTER DDL in migrate.sh on
         # that part only, and the late replicas would never get the tables. So wait until EVERY
         # replica, asked directly, lists all shardsCount x replicasCount hosts in the cluster.
+        {{- else }}
+        # Upgrade: this runs before the new values reach the cluster, so replicas being added do
+        # not exist yet and waiting for them would deadlock a scale-out (the operator copies the
+        # schema to them when it creates them). Wait only until every host listed NOW answers and
+        # lists as many hosts as the client Service's replica does.
+        {{- end }}
         - name: wait-cluster
           image: {{ include "sanzu.image" (dict "ctx" $ "key" "clickhouse") }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
@@ -61,13 +84,25 @@ spec:
             - /bin/sh
             - -ec
             - |
-              want={{ mul (int .Values.clickhouse.shardsCount) (int .Values.clickhouse.replicasCount) }}
               deadline=$(( $(date +%s) + WAIT_TIMEOUT ))
-              for h in $HOSTS; do
+              q() { clickhouse-client --host "$1" --port 9440 --user "$CLICKHOUSE_USER" --query "$2" 2>/dev/null; }
+              count="SELECT count() FROM system.clusters WHERE cluster = '$CLUSTER'"
+              {{- if not .Release.IsUpgrade }}
+              want={{ mul (int .Values.clickhouse.shardsCount) (int .Values.clickhouse.replicasCount) }}
+              hosts=$HOSTS
+              {{- else }}
+              until want=$(q "$SEED" "$count") && [ "${want:-0}" -gt 0 ] \
+                    && hosts=$(q "$SEED" "SELECT DISTINCT host_name FROM system.clusters WHERE cluster = '$CLUSTER'"); do
+                  if [ "$(date +%s)" -ge "$deadline" ]; then
+                      echo "wait-cluster: $SEED does not list cluster $CLUSTER (timeout)" >&2
+                      exit 1
+                  fi
+                  sleep 3
+              done
+              {{- end }}
+              for h in $hosts; do
                   n=
-                  until n=$(clickhouse-client --host "$h" --port 9440 --user "$CLICKHOUSE_USER" \
-                          --query "SELECT count() FROM system.clusters WHERE cluster = '$CLUSTER'" 2>/dev/null) \
-                        && [ "$n" = "$want" ]; do
+                  until n=$(q "$h" "$count") && [ "$n" = "$want" ]; do
                       if [ "$(date +%s)" -ge "$deadline" ]; then
                           echo "wait-cluster: $h lists ${n:-no} hosts in cluster $CLUSTER, want $want (timeout)" >&2
                           exit 1
@@ -77,8 +112,12 @@ spec:
                   echo "wait-cluster: $h sees all $want hosts"
               done
           env:
+            {{- if not .Release.IsUpgrade }}
             - name: HOSTS
               value: {{ include "sanzu.clickhouse.replicaHosts" . | trim | splitList "\n" | join " " | quote }}
+            {{- else }}
+            - {name: SEED, value: {{ include "sanzu.clickhouseHost" . | quote }}}
+            {{- end }}
             - {name: CLICKHOUSE_USER, value: sanzu_admin}
             - name: CLICKHOUSE_PASSWORD
               valueFrom:
