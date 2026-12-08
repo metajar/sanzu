@@ -60,6 +60,7 @@ for case in t.cases():
                  "KAFKA_SASL_PASSWORD", "CLICKHOUSE_URL", "CLICKHOUSE_USER", "CLICKHOUSE_PASSWORD", "SSL_CERT_DIR"):
         t.eq(e.get(name), ce.get(name), p + f"env {name} as Connect")
     t.eq((e.get("KAFKA_TOPIC_RAW"), e.get("KAFKA_TOPIC_DLQ")), ("flows-raw", "flows-dlq"), p + "topic env")
+    t.eq(e.get("REPLAY_SHARDS"), "2", p + "shard count for the dedup tokens")
     ca = [v for v in spec["volumes"] if v["name"] == "ca"]
     cca = [v for v in dig(connect[0], "spec", "template", "spec", "volumes") if v["name"] == "ca"]
     t.eq(ca, cca, p + "CA volume as Connect")

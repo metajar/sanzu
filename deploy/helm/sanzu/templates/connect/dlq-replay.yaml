@@ -87,6 +87,9 @@ spec:
                   key: ingest-password
             - name: SSL_CERT_DIR
               value: /etc/sanzu/ca
+            # keeps a row's INSERT on one shard, where its dedup token is remembered
+            - name: REPLAY_SHARDS
+              value: {{ .Values.clickhouse.shardsCount | quote }}
           {{- with $r.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
