@@ -5,7 +5,7 @@ FROM nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f666
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --chown=root:root . /usr/share/nginx/html/
 RUN cd /usr/share/nginx/html \
- && rm -rf Dockerfile nginx.conf README.md PRODUCT.md DESIGN.md tools .impeccable .dockerignore \
+ && rm -rf 50x.html Dockerfile nginx.conf README.md PRODUCT.md DESIGN.md tools .impeccable .dockerignore \
  && find . -type d -exec chmod 755 {} + \
  && find . -type f -exec chmod 644 {} + \
  && nginx -t
