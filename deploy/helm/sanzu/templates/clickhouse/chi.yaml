@@ -54,8 +54,9 @@ spec:
       # only after the rows are in a part on a replica of every target shard (PVC-backed), so a
       # Connect ack means the row is durable and will replicate.
       sanzu_ingest/distributed_foreground_insert: 1
-      # Synchronous inserts: every INSERT is its own block, so a retried identical batch is
-      # recognised and dropped. With async_insert=1 (the server default) concurrent INSERTs into the
+      # Synchronous inserts: every INSERT is its own block, so the same block sent again is dropped
+      # (identical contents, within the window below, one shard; a re-batched redelivery after a
+      # Connect restart is not). With async_insert=1 (the server default) concurrent INSERTs into the
       # Distributed table are flushed as one block with one hash, and a retry that lands in another
       # mix is stored again. wait_for_async_insert: if a request does turn async on, its ack still
       # waits for the flush.

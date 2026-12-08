@@ -20,6 +20,13 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
   stall         `docker pause` clickhouse-01 for STALL_S, longer than Connect's 30 s timeout
   keeper-stall  `docker pause` clickhouse-keeper for STALL_S: clickhouse-01 has the whole
                 request but cannot commit it before Connect gives up and sends it again
+  keeper-stall-nodedup
+                the same, with replicated_deduplication_window=0 on flows_local and the
+                rollups while it runs: the resend as it would be after the window expired
+
+Records are stamped in a closed hour, so the rollup reconciliation (sanzu.rollup_reconcile)
+checks them: it is refreshed after each fault. At the end the test's rows are deleted from raw
+and the rollups and the table settings are reset (also after a failure), and both are verified.
 
   missing     acknowledged IDs with no row
   duplicates  sum over the IDs of (rows - 1)
@@ -28,15 +35,16 @@ FAILS when an ID is missing from raw (either replica) or a row has an unknown ID
 stored row's bytes, packets or kafka_partition/kafka_offset differ from its record's, when a
 rollup differs from the raw rows of the same replica (totals per exporter: rollups keep no
 IDs), when clickhouse/audit/provenance.py (run after each fault) reports unexplained offsets
-or disagrees with the ID count, when something reached flows-dlq, when a fault did not take
+or disagrees with the ID count, when the rollup reconciliation records a difference or does
+not see the fault's rows, when something reached flows-dlq, when a fault did not take
 effect, or (retry-block only) on any duplicate. Duplicates caused by faults are reported, not
 failed.
 
 Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40),
-ENV_FILE (./.env), REPORT_JSON (write the results there), SABOTAGE (proof that the checks
-can fail, applied before counting: lose-raw, alter-raw, swap-raw (one ID lost, another
-stored twice: the totals still match), wrong-offset, lose-rollup, extra-rollup; the
-sabotaged run's rows are removed afterwards, so no raw/rollup drift stays behind).
+ENV_FILE (./.env), REPORT_JSON (write the results there), KEEP=1 (leave the test rows in),
+SABOTAGE (proof that the checks can fail, applied before counting: lose-raw, alter-raw,
+swap-raw (one ID lost, another stored twice: the totals still match), wrong-offset,
+lose-rollup, extra-rollup).
 """
 import collections
 import json
@@ -58,10 +66,14 @@ import flowpb  # noqa: E402
 
 KCAT_IMAGE = os.environ.get("KCAT_IMAGE", "edenhill/kcat:1.7.1")
 RECORDS = int(os.environ.get("RECORDS", "150000"))
-ALL_FAULTS = ["retry-block", "ch-kill", "connect-kill", "stall", "keeper-stall"]
+ALL_FAULTS = ["retry-block", "ch-kill", "connect-kill", "stall", "keeper-stall",
+              "keeper-stall-nodedup"]
 FAULTS = os.environ.get("FAULTS", " ".join(ALL_FAULTS)).split()
 STALL_S = int(os.environ.get("STALL_S", "40"))
 SABOTAGE = os.environ.get("SABOTAGE", "")
+KEEP = os.environ.get("KEEP") == "1"
+DATASETS = []  # every dataset produced by this run, for the final cleanup
+HOUR = 0  # start of the closed hour the records are stamped in
 EXPORTERS = 12
 REPLICAS = ("clickhouse-01", "clickhouse-02")
 ROLLUPS = ("flows_1m", "flows_5m", "flows_1h")
@@ -234,7 +246,8 @@ class Dataset:
             t[1] += self.bytes_of(i)
             t[2] += self.packets_of(i)
         self.offset = {}  # sequence number -> (partition, offset), filled by produce()
-        self.second = 0  # time_received of every record
+        self.second = free_second(HOUR + 60 + nonce % 2900 + fid * 11)  # time_received of every record
+        DATASETS.append(self)
 
     @staticmethod
     def bytes_of(i):
@@ -252,14 +265,14 @@ class Dataset:
 
     def produce(self):
         """Produce to flows-raw (key = exporter address) and read back each record's offset."""
-        now = self.second = int(time.time())
-        t0 = (now - 5) * 1000
+        t0 = (int(time.time()) - 5) * 1000  # Kafka record timestamps are wall clock
         keys = [e.encode() for e in self.exp_text]
         parts = []
         for i in range(self.n):
             msg = flowpb.encode({
-                "type": "IPFIX", "time_received_ns": now * 10**9,
-                "time_flow_start_ns": (now - 10) * 10**9, "time_flow_end_ns": now * 10**9,
+                "type": "IPFIX", "time_received_ns": self.second * 10**9,
+                "time_flow_start_ns": (self.second - 10) * 10**9,
+                "time_flow_end_ns": self.second * 10**9,
                 "sampler_address": self.exporters[i % EXPORTERS], "sampling_rate": 1000,
                 "src_addr": self.src(i), "dst_addr": bytes.fromhex("20010db8000000000000000000000001"),
                 "etype": 34525, "proto": 6, "src_port": 443, "dst_port": 51000,
@@ -293,6 +306,13 @@ class Dataset:
     def stored_ids(self):
         return {self.seq_of_hex(r[0]) for r in
                 rows("SELECT DISTINCT hex(src_addr) FROM sanzu.flows_local WHERE %s" % self.where)}
+
+
+def free_second(t):
+    """The first second from t that holds no raw row, so the audit window is one fault's."""
+    while int(ch("SELECT count() FROM sanzu.flows WHERE time_received = toDateTime(%d)" % t)):
+        t += 13
+    return t
 
 
 def ipv6_text(b):
@@ -443,14 +463,13 @@ def settle():
 
 def fault_retry_block(ds, info):
     """The same 4 blocks: sent together, sent together again, then once more to clickhouse-02."""
-    now = int(time.time())
     size = ds.n // 4
     blocks = []
     for b in range(4):
         lines = []
         for i in range(b * size, (b + 1) * size):
             lines.append(json.dumps({
-                "time_received": now, "exporter_address": ds.exp_text[i % EXPORTERS],
+                "time_received": ds.second, "exporter_address": ds.exp_text[i % EXPORTERS],
                 "src_addr": ipv6_text(ds.src(i)), "sampling_rate": 1000,
                 "bytes": ds.bytes_of(i), "packets": ds.packets_of(i)}))
         blocks.append(("\n".join(lines) + "\n").encode())
@@ -482,6 +501,101 @@ def fault_retry_block(ds, info):
     info["dedup_before"] = before
 
 
+# ---------------------------------------------------------------- deduplication window
+
+def table_definitions():
+    return rows("SELECT hostName(), name, engine_full FROM clusterAllReplicas(sanzu, system.tables) "
+                "WHERE database = 'sanzu' AND name IN (%s) ORDER BY 1, 2"
+                % ",".join("'%s_local'" % t for t in ("flows",) + ROLLUPS))
+
+
+def alter_window(clause):
+    for t in ("flows",) + ROLLUPS:
+        ch("ALTER TABLE sanzu.%s_local ON CLUSTER sanzu %s" % (t, clause))
+
+
+def window_overrides():
+    return [r for r in table_definitions() if "replicated_deduplication_window" in r[2]]
+
+
+# ---------------------------------------------------------------- rollup reconciliation
+
+def reconcile():
+    """Refresh sanzu.rollup_reconcile_mv on each replica; return its newest check of HOUR:
+    {replica: {rollup: (raw_flows, rollup_flows, differs)}}."""
+    out = {}
+    for r in REPLICAS:
+        since = ch("SELECT toUnixTimestamp64Milli(now64(3))").strip()
+        system_on(r, "SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv",
+                  "SYSTEM WAIT VIEW sanzu.rollup_reconcile_mv")
+
+        def newest(r=r, since=since):
+            got = rows("SELECT `rollup`, argMax(raw_flows, check_time), argMax(rollup_flows, check_time), "
+                       "argMax(differs, check_time) FROM remote('%s', sanzu.rollup_reconcile) "
+                       "WHERE hour = toDateTime(%d) AND check_time >= fromUnixTimestamp64Milli(%s) "
+                       "GROUP BY `rollup`" % (r, HOUR, since))
+            return got if len(got) == 3 else None
+
+        got = wait("no new reconciliation of the test hour on %s" % r, newest, 90)
+        out[r] = {k: (int(a), int(b), int(d)) for k, a, b, d in got}
+    return out
+
+
+def reconcile_check(fault, before, part):
+    """The reconciliation saw this fault's rows (duplicates included) and recorded no difference."""
+    after = reconcile()
+    stored = {r["replica"]: r["rows"] for r in part if r["table"] == "flows"}
+    problems = []
+    note = {"differing": sum(v[2] for rep in after.values() for v in rep.values()),
+            "raw_flows_grew_by": {r: after[r]["1m"][0] - before[r]["1m"][0] for r in REPLICAS}}
+    if note["differing"]:
+        problems.append("%s: rollup_reconcile records a difference: %s" % (fault, after))
+    if note["raw_flows_grew_by"] != stored:
+        problems.append("%s: rollup_reconcile raw_flows grew by %s, the fault stored %s"
+                        % (fault, note["raw_flows_grew_by"], stored))
+    return after, note, problems
+
+
+def cleanup(definitions):
+    """Put the table settings back and delete every dataset from raw and the rollups; verify
+    both, and report both even when one fails."""
+    problems = []
+    if window_overrides():
+        alter_window("RESET SETTING replicated_deduplication_window")
+    if table_definitions() != definitions:
+        problems.append("table definitions differ from the start of the run: %s"
+                        % [r[:2] for r in window_overrides()])
+    else:
+        log("cleanup: deduplication settings of flows_local and the rollups as before, on both replicas")
+    if not KEEP and DATASETS:
+        problems += delete_datasets()
+    if problems:
+        raise Fail("cleanup: " + "; ".join(problems))
+
+
+def delete_datasets():
+    for ds in DATASETS:
+        if hasattr(ds, "next_offset"):  # an aborted fault may still have records in flight
+            try:
+                drain(ds)
+            except Fail as e:
+                log("cleanup: %s" % e)
+    where = "(%s)" % " OR ".join(ds.where for ds in DATASETS)
+    for t in ("flows",) + ROLLUPS:
+        ch("DELETE FROM sanzu.%s_local WHERE %s SETTINGS lightweight_deletes_sync = 2" % (t, where))
+    sync_replicas()
+    left = {t: int(ch("SELECT count() FROM clusterAllReplicas(sanzu, sanzu.%s_local) WHERE %s"
+                      % (t, where))) for t in ("flows",) + ROLLUPS}
+    after = reconcile()
+    differing = sum(v[2] for rep in after.values() for v in rep.values())
+    if any(left.values()) or differing:
+        return ["rows left %s, reconciliation %s" % (left, after)]
+    log("cleanup: test rows left in raw and rollups: %d; rollup_reconcile differences for the test "
+        "hour: 0 (%s)" % (sum(left.values()), ", ".join(
+            "%s raw=%d" % (r, after[r]["1m"][0]) for r in REPLICAS)))
+    return []
+
+
 # ---------------------------------------------------------------- measure
 
 def sabotage(ds):
@@ -505,7 +619,8 @@ def sabotage(ds):
            "SETTINGS lightweight_deletes_sync = 2" % exp)
     elif SABOTAGE == "extra-rollup":
         ch("INSERT INTO sanzu.flows_1m_local (time_received, exporter_address, sampling_rate, "
-           "bytes, packets, flow_count) VALUES (toStartOfMinute(now()), toIPv6('%s'), 1000, 1, 1, 1)" % exp)
+           "bytes, packets, flow_count) VALUES (toStartOfMinute(toDateTime(%d)), toIPv6('%s'), 1000, 1, 1, 1)"
+           % (ds.second, exp))
     elif SABOTAGE == "alter-raw":
         ch("ALTER TABLE sanzu.flows_local UPDATE bytes = bytes + 1 WHERE %s AND "
            "cityHash64(src_addr) %% 1000 = 0 SETTINGS mutations_sync = 2" % ds.where)
@@ -514,19 +629,6 @@ def sabotage(ds):
     if SABOTAGE:
         log("SABOTAGE=%s applied: this run must FAIL" % SABOTAGE)
         sync_replicas()
-
-
-def remove(ds):
-    """Delete a sabotaged dataset from raw and every rollup: the rollup reconciliation must not
-    find the drift the sabotage made."""
-    for t in ("flows",) + ROLLUPS:
-        ch("DELETE FROM sanzu.%s_local WHERE %s SETTINGS lightweight_deletes_sync = 2" % (t, ds.where))
-    sync_replicas()
-    left = {t: int(ch("SELECT count() FROM clusterAllReplicas(sanzu, sanzu.%s_local) WHERE %s"
-                      % (t, ds.where))) for t in ("flows",) + ROLLUPS}
-    if any(left.values()):
-        raise Fail("sabotaged rows left behind: %s" % left)
-    log("SABOTAGE: test rows removed from raw and the rollups")
 
 
 def stored_by_id(ds, replica):
@@ -543,6 +645,13 @@ def stored_by_id(ds, replica):
 
 def measure(fault, ds):
     result, problems, stored = [], [], {}
+    want = [sum(v[j] for v in ds.per_exporter.values()) for j in range(3)]  # flows, bytes, packets
+
+    def extra(totals):
+        got = [sum(v[j] for v in totals.values()) for j in range(3)]
+        return dict(extra_flows=got[0] - want[0], extra_bytes=got[1] - want[1],
+                    extra_packets=got[2] - want[2])
+
     acked = set(range(ds.n))  # all read back from Kafka (retry-block: all INSERTs succeeded)
     for r in REPLICAS:
         got = stored[r] = stored_by_id(ds, r)
@@ -563,7 +672,7 @@ def measure(fault, ds):
                 wrong_offsets += ((kp0, ko0), (kp1, ko1)) != (ds.offset[i], ds.offset[i])
         result.append(dict(fault=fault, table="flows", replica=r, acked=ds.n,
                            rows=sum(g[0] for g in got.values()), missing=len(missing),
-                           duplicates=duplicates, times_stored=dict(times)))
+                           duplicates=duplicates, times_stored=dict(times), **extra(raw)))
         for n, what in ((len(missing), "acknowledged IDs missing from"),
                         (len(unknown), "IDs never produced in"),
                         (wrong_values, "IDs with other bytes/packets than their record in"),
@@ -577,7 +686,7 @@ def measure(fault, ds):
             differs = have != {ipv6_norm(e): v for e, v in raw.items()}
             total = sum(v[0] for v in have.values())
             result.append(dict(fault=fault, table=t, replica=r, acked=ds.n, rows=total,
-                               equals_raw=not differs))
+                               equals_raw=not differs, **extra(have)))
             if differs:
                 problems.append("%s: %s on %s differs from flows_local on %s (rollup %d flows, raw %d)"
                                 % (fault, t, r, r, total, sum(v[0] for v in raw.values())))
@@ -632,16 +741,19 @@ def ipv6_norm(text):
 
 
 def table(result):
-    out = ["%-13s %-9s %-14s %7s %7s %8s %10s %s"
-           % ("fault", "table", "replica", "acked", "rows", "missing", "duplicates", "=raw")]
+    head = "%-20s %-9s %-14s %7s %7s %7s %5s %7s %9s %8s %s"
+    out = [head % ("fault", "table", "replica", "acked", "rows", "missing", "dups", "+flows",
+                   "+bytes", "+packets", "=raw")]
     for r in result:
-        out.append("%-13s %-9s %-14s %7d %7d %8s %10s %s" % (
+        out.append(head % (
             r["fault"], r["table"], r["replica"], r["acked"], r["rows"], r.get("missing", "-"),
-            r.get("duplicates", "-"), {True: "yes", False: "NO", None: "-"}[r.get("equals_raw")]))
+            r.get("duplicates", "-"), r["extra_flows"], r["extra_bytes"], r["extra_packets"],
+            {True: "yes", False: "NO", None: "-"}[r.get("equals_raw")]))
     return "\n".join(out)
 
 
-def main():
+def main(definitions):
+    global HOUR
     unknown = [f for f in FAULTS if f not in ALL_FAULTS]
     if unknown:
         raise Fail("unknown FAULTS %s (known: %s)" % (unknown, " ".join(ALL_FAULTS)))
@@ -651,7 +763,15 @@ def main():
     settings = dict(zip(names, ch("SELECT %s FORMAT TSV" % ", ".join(
         "toString(getSetting('%s'))" % n for n in names), user="sanzu_ingest").split()))
     log("sanzu_ingest: " + " ".join("%s=%s" % kv for kv in settings.items()))
+    if window_overrides():
+        raise Fail("replicated_deduplication_window is overridden on a table (left over from a killed "
+                   "run?): ALTER TABLE ... RESET SETTING replicated_deduplication_window")
+    definitions.extend(table_definitions())
     nonce = int(time.time())
+    # two hours back from the newest closed hour's end: stays among the 3 hours every
+    # reconciliation checks, even if an hour boundary passes during the run
+    HOUR = int(ch("SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE)) - 7200"))
+    reconciled = reconcile()
     dlq_before = sum(end_offsets("flows-dlq").values())
     report = {"settings": settings, "records": RECORDS, "load_start": os.getloadavg(), "faults": {}}
     result, problems = [], []
@@ -663,12 +783,17 @@ def main():
         ds = Dataset(nonce, fid, RECORDS if fault != "retry-block" else 20000)
         info = {}
         try:
+            if fault == "keeper-stall-nodedup":
+                alter_window("MODIFY SETTING replicated_deduplication_window = 0")
+                if len(window_overrides()) != 2 * (1 + len(ROLLUPS)):
+                    raise Fail("replicated_deduplication_window = 0 not applied everywhere")
             if fault == "retry-block":
                 fault_retry_block(ds, info)
             else:
                 info["dedup_before"] = dedup_blocks()
                 {"ch-kill": fault_ch_kill, "connect-kill": fault_connect_kill,
-                 "stall": fault_stall, "keeper-stall": fault_keeper_stall}[fault](ds, info)
+                 "stall": fault_stall, "keeper-stall": fault_keeper_stall,
+                 "keeper-stall-nodedup": fault_keeper_stall}[fault](ds, info)
         except (Fail, OSError, subprocess.TimeoutExpired) as e:
             # stop here, but still report what the earlier faults found
             problems.append("%s: %s" % (fault, e))
@@ -679,6 +804,8 @@ def main():
             except Fail as e:  # still count: the table shows what is missing
                 problems.append("%s: %s" % (fault, e))
         settle()
+        if fault == "keeper-stall-nodedup":
+            alter_window("RESET SETTING replicated_deduplication_window")
         after = dedup_blocks()
         # the counter restarts with the server
         # parts ClickHouse dropped as duplicates: one deduplicated INSERT counts raw + 3 rollups
@@ -694,23 +821,24 @@ def main():
             if not any(evidence.values()):
                 problems.append("%s: no INSERT failed or outlasted Connect's timeout, so the fault "
                                 "hit nothing" % fault)
-        try:
-            sabotage(ds)
-            part, bad, stored = measure(fault, ds)
-            first = stored[REPLICAS[0]]
-            if "window" in info:
-                note.update(info["window"])
-            if fault == "retry-block":
-                note["inserts_sent"] = info["inserts_sent"]
-                bad += ["retry-block: %d duplicates on %s: a re-sent block was not deduplicated"
-                        % (r["duplicates"], r["replica"]) for r in part if r.get("duplicates")]
-            else:  # retry-block inserts rows without provenance
-                note.update(attribute(ds, first, info))
-                note["audit"], audit_bad = audit(fault, ds, sum(g[0] - 1 for g in first.values()))
-                bad += audit_bad
-        finally:
-            if SABOTAGE:
-                remove(ds)
+        sabotage(ds)
+        part, bad, stored = measure(fault, ds)
+        first = stored[REPLICAS[0]]
+        duplicates = sum(g[0] - 1 for g in first.values())
+        if "window" in info:
+            note.update(info["window"])
+        if fault == "retry-block":
+            note["inserts_sent"] = info["inserts_sent"]
+            bad += ["retry-block: %d duplicates on %s: a re-sent block was not deduplicated"
+                    % (r["duplicates"], r["replica"]) for r in part if r.get("duplicates")]
+        else:  # retry-block inserts rows without provenance
+            note.update(attribute(ds, first, info))
+            note["audit"], audit_bad = audit(fault, ds, duplicates)
+            bad += audit_bad
+        if fault == "keeper-stall-nodedup" and not duplicates:
+            bad.append("%s: no duplicate: the replay without deduplication did not happen" % fault)
+        reconciled, note["reconcile"], reconcile_bad = reconcile_check(fault, reconciled, part)
+        bad += reconcile_bad
         note["seconds"] = round(time.time() - t0)
         log("%s: %s" % (fault, json.dumps(note)))
         report["faults"][fault] = {"note": note, "rows": part}
@@ -738,10 +866,18 @@ def on_signal(*_):
 
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, on_signal)
+    definitions, status = [], 0
     try:
-        main()
+        main(definitions)
     except (Fail, OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as e:
         print("insert_faults: FAIL: %s" % e, file=sys.stderr)
-        sys.exit(1)
+        status = 1
     finally:
         restore()
+        if definitions:
+            try:
+                cleanup(definitions)
+            except (Fail, OSError, subprocess.TimeoutExpired) as e:
+                print("insert_faults: FAIL: %s" % e, file=sys.stderr)
+                status = 1
+    sys.exit(status)
