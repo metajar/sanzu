@@ -129,3 +129,12 @@ python3 pubhtml/tools/site.py check            # the site check alone (no Docker
 The headless render check needs Docker and the Playwright image; see the header of
 `tools/render.cjs`. It loads every page in light and dark at 1440 px and 390 px, fails on console
 errors, failed or external requests and horizontal scrolling, and with `--shots` saves screenshots.
+
+### Icons and the social card
+
+`assets/favicon-32.png`, `assets/apple-touch-icon.png` and `assets/og-card.png` are rendered, not
+drawn by hand: `tools/icons.cjs` rasterises `assets/favicon.svg` and `tools/og-card.html` in the same
+Playwright image (see its header). Each PNG carries a text chunk saying where it came from; after
+re-rendering, put it back with
+`.claude/skills/impeccable/scripts/impeccable embed-prompt <png> --prompt "origin: ..."` (from the
+repo root) so `impeccable embed-prompt --scan pubhtml/assets` stays clean.
