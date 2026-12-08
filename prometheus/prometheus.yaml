@@ -20,6 +20,13 @@ scrape_configs:
     static_configs:
       - targets: ["goflow2:8080"]
 
+  # node_netstat_Udp{,6}_* : kernel UDP counters of goflow2's network namespace, from the
+  # node-exporter sidecar (deploy/docker/collector.yaml, goflow2-netstat). RcvbufErrors are
+  # packets lost ahead of goflow2 because a socket receive buffer was full (PRD M4).
+  - job_name: goflow2-udp
+    static_configs:
+      - targets: ["goflow2:9100"]
+
   # kafka_* : brokers, topic partition offsets, consumer-group lag (kafka_consumergroup_lag).
   - job_name: kafka
     static_configs:

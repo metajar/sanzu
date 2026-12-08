@@ -3,6 +3,7 @@
 # Every alert has a firing case and at least one case where it must stay silent.
 rule_files:
   - ../rules/sanzu-alerts.yaml
+  - ../rules/sanzu-recording.yaml # SanzuCollectorUdpLoss reads a recorded ratio
 
 evaluation_interval: 15s
 
@@ -90,7 +91,7 @@ tests:
               instance: goflow2:8080
             exp_annotations:
               summary: "goflow2 goflow2:8080 dropped 21 packets in 5 minutes"
-              description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Kernel socket-buffer drops ahead of goflow2 are not visible here (see README, Monitoring)."
+              description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Packets the kernel dropped before goflow2 read them are counted separately (alert SanzuCollectorUdpLoss)."
 
   - name: flat drop counter stays silent
     interval: 15s
@@ -281,3 +282,53 @@ tests:
             exp_annotations:
               summary: "25% of bytes from exporter 192.0.2.1 (edge-2) have no sampling rate"
               description: "Over the last 15 minutes more than 1% of the bytes reported by 192.0.2.1 (edge-2) arrived with sampling_rate 0 and the exporter inventory has no rate for it, so dashboards under-count that traffic by the real sampling rate. Check that the router sends its sampler option table (Cisco: option sampler-table; refresh <= 60 s), or set its sampling_rate in connect/data/exporters.csv, run make enrich-data and restart Connect. Stored rows are not rescaled."
+
+  # SanzuCollectorUdpLoss: drops / (read + drops) > 0.1% for 5 minutes, per instance.
+  - interval: 15s
+    input_series:
+      # a: 1% loss on IPv4 from minute 0
+      - series: 'node_netstat_Udp_InDatagrams{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0+1485x60'
+      - series: 'node_netstat_Udp_RcvbufErrors{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0+15x60'
+      # b: 0.05% loss, under the budget
+      - series: 'node_netstat_Udp_InDatagrams{job="goflow2-udp", instance="goflow2-b:9100"}'
+        values: '0+29985x60'
+      - series: 'node_netstat_Udp_RcvbufErrors{job="goflow2-udp", instance="goflow2-b:9100"}'
+        values: '0+15x60'
+      # c: idle (no traffic at all)
+      - series: 'node_netstat_Udp_InDatagrams{job="goflow2-udp", instance="goflow2-c:9100"}'
+        values: '0x60'
+      - series: 'node_netstat_Udp_RcvbufErrors{job="goflow2-udp", instance="goflow2-c:9100"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuCollectorUdpLoss
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: SanzuCollectorUdpLoss
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: goflow2-a:9100
+            exp_annotations:
+              summary: "goflow2 goflow2-a:9100 loses 1% of UDP packets in the kernel"
+              description: "More than 0.1% of the datagrams arriving for goflow2 have been dropped because a socket receive buffer was full (node_netstat_Udp*_RcvbufErrors). Those flows are lost. Check goflow2 CPU, add replicas or sockets, or raise net.core.rmem_default on the host and restart goflow2 (see goflow2/README.md, UDP loss)."
+
+  - name: one short UDP drop burst stays silent
+    interval: 15s
+    input_series:
+      - series: 'node_netstat_Udp_InDatagrams{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0+1500x80'
+      - series: 'node_netstat_Udp_RcvbufErrors{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0x20 5000x59'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SanzuCollectorUdpLoss
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: SanzuCollectorUdpLoss
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: SanzuCollectorUdpLoss
+        exp_alerts: []

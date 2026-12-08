@@ -61,6 +61,34 @@ def check_spread_pdb(docs, case, comp, dep):
         t.ok(k.startswith("checksum/") and len(val) == 64, f"{case}: {comp} annotation {k} is a sha256")
 
 
+def check_udp_metrics(case, dep, enabled):
+    """goflow2.udpMetrics: node-exporter sidecar sharing the pod's network namespace (PRD M4)."""
+    spec = dig(dep, "spec", "template", "spec", default={})
+    names = [c.get("name") for c in spec.get("containers", [])]
+    if not enabled:
+        t.eq(names, ["goflow2"], f"{case}: no udp-metrics sidecar when disabled")
+        return
+    t.eq(names, ["goflow2", "udp-metrics"], f"{case}: goflow2 pod containers")
+    t.ok(not spec.get("hostNetwork"), f"{case}: sidecar reads the pod's netns, not the node's")
+    c = container(dep, "udp-metrics")
+    t.eq(c.get("image"), "prom/node-exporter:v1.13.1", f"{case}: udp-metrics image")
+    t.eq(c.get("args"), ["--collector.disable-defaults", "--collector.netstat",
+                         "--collector.netstat.fields=^Udp6?_(InDatagrams|InErrors|RcvbufErrors|NoPorts)$",
+                         "--collector.udp_queues", "--web.disable-exporter-metrics",
+                         "--web.listen-address=:9100"], f"{case}: udp-metrics args")
+    docker = lib.repo_file("deploy/docker/collector.yaml").decode()
+    t.ok(f"image: {c.get('image')}\n" in docker, f"{case}: udp-metrics image matches Docker")
+    for a in c.get("args", []):  # compose writes a literal $ as $$
+        t.ok(f"- {a.replace('$', '$$')}\n" in docker, f"{case}: udp-metrics arg {a} matches Docker")
+    t.eq([(p["name"], p["containerPort"]) for p in c.get("ports", [])], [("udp-metrics", 9100)],
+         f"{case}: udp-metrics port")
+    t.ok("readinessProbe" not in c, f"{case}: sidecar has no readiness probe (must not gate UDP ingest)")
+    t.eq(dig(c, "livenessProbe", "httpGet", "port"), "udp-metrics", f"{case}: udp-metrics liveness")
+    t.eq(dig(c, "securityContext", "readOnlyRootFilesystem"), True, f"{case}: udp-metrics read-only root")
+    t.ok(dig(c, "resources", "limits", "memory"), f"{case}: udp-metrics memory limit")
+    t.ok(not c.get("volumeMounts"), f"{case}: udp-metrics mounts nothing")
+
+
 def check_goflow2(docs, case):
     dep = t.one(docs, "Deployment", f"{REL}-goflow2")
     if not dep:
@@ -107,6 +135,7 @@ def check_goflow2(docs, case):
     t.eq((dig(ports, "netflow", "containerPort"), dig(ports, "netflow", "protocol")), (2055, "UDP"), f"{case}: netflow port")
     t.eq((dig(ports, "sflow", "containerPort"), dig(ports, "sflow", "protocol")), (6343, "UDP"), f"{case}: sflow port")
     t.eq(dig(ports, "metrics", "containerPort"), 8080, f"{case}: metrics port")
+    check_udp_metrics(case, dep, enabled=True)
     check_spread_pdb(docs, case, "goflow2", dep)
 
     svc = t.one(docs, "Service", f"{REL}-goflow2")
@@ -217,4 +246,5 @@ for case in ["default", "ha", "ingest-options"]:
     docs = t.load(case)
     check_goflow2(docs, case)
     check_connect(docs, case)
+check_udp_metrics("udp-metrics-off", t.one(t.load("udp-metrics-off"), "Deployment", f"{REL}-goflow2"), enabled=False)
 t.done()
