@@ -67,7 +67,7 @@ The chart contains no copies of repo files. `deploy/helm/sanzu/files/` holds onl
 
 Helm follows symlinks when it loads a chart, and `helm package` stores their contents, so a packaged chart is self-contained. `.helmignore` leaves out what pods don't read: tests, data sources and builders, the Docker ClickHouse config. Pods see the same paths as the Docker bind mounts. A ConfigMap key cannot contain `/`, so `a/b.yaml` is stored as key `a__b.yaml` and the volume's `items` map it back. Every pod template has a checksum of its files, so changing the pipeline, a processor or its data rolls Connect. That restart is how enrichment data refreshes (see `docs/enrichment.md`). `make test-helm` fails if `files/` contains anything other than symlinks into the repo, and checks that each mounted file is byte-identical to the repo file.
 
-What lands with no chart change: new migrations, processor files and generated data under `connect/data/gen/`, new dashboards in `grafana/dashboards/`, and alert rule files in `prometheus/rules/*.yml` (Prometheus rule-file format; each becomes a PrometheusRule when `monitoring.prometheusRules.enabled`).
+What lands with no chart change: new migrations, processor files and generated data under `connect/data/gen/`, new dashboards in `grafana/dashboards/`, and alert rule files in `prometheus/rules/*.yaml` (Prometheus rule-file format; each becomes a PrometheusRule when `monitoring.prometheusRules.enabled`).
 
 ## Enrichment data
 
@@ -232,7 +232,7 @@ Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
 ## Monitoring hooks
 
 - `monitoring.serviceMonitors.enabled`: ServiceMonitors for goflow2 and Connect, and PodMonitors for goflow2's UDP counters (9100, see below), ClickHouse (9363), Kafka brokers and the Kafka Exporter (consumer lag, M2).
-- `monitoring.prometheusRules.enabled`: one PrometheusRule per `prometheus/rules/*.yml`, plus `monitoring.prometheusRules.extraGroups`.
+- `monitoring.prometheusRules.enabled`: one PrometheusRule per `prometheus/rules/*.yaml`, plus `monitoring.prometheusRules.extraGroups`.
 - `monitoring.labels`: labels your Prometheus selects on, e.g. `release: kube-prometheus-stack`.
 
 The rules in `prometheus/rules/*.yaml` are shared with Docker and work unchanged. Every monitor sets the Prometheus `job` label to the Docker job name from `prometheus/prometheus.yaml`: `goflow2`, `goflow2-udp`, `connect`, `kafka` (Kafka Exporter: `kafka_consumergroup_lag`, `kafka_topic_partition_current_offset`), `clickhouse`, `keeper`, `kafka-broker`. The `clickhouse-tables` job (`sanzu_clickhouse_table_rows`) is a second endpoint on the ClickHouse PodMonitor. It sends the same SQL, read from `prometheus/prometheus.yaml`, over HTTPS 8443 as `sanzu_metrics`. The `clickhouse-exporters` job (`sanzu_exporter_*`, for the exporter alerts) is a third endpoint with the same access, kept to one pod (shard 0, replica 0) because its query reads the Distributed rollups. Grafana's Prometheus datasource (uid `prometheus`, for the Pipeline health dashboard) points at `grafana.prometheusUrl`.
@@ -240,6 +240,12 @@ The rules in `prometheus/rules/*.yaml` are shared with Docker and work unchanged
 ### UDP loss ahead of the collector (PRD M4)
 
 With `goflow2.udpMetrics.enabled` (default `true`) each goflow2 pod runs a `udp-metrics` sidecar (node-exporter with only the `netstat` and `udp_queues` collectors, port 9100, image `images.nodeExporter`). The containers of a pod share one network namespace, and the kernel keeps `/proc/net/snmp` per namespace, so the counters cover only that pod's sockets. It needs no `hostNetwork`, `hostPath` or capability.
+
+### goflow2's decode queue bound
+
+`goflow2.queueSize` (default `1500`) bounds goflow2's in-memory queue of packets it has read but not yet decoded (one queue per `-listen` URL, shared by its sockets): goflow2's default of 1,000,000 packets x ~9 kB would OOM-kill a flooded collector pod. With the bound, the excess is dropped and counted in `goflow2_flow_dropped_packets_total` (alert `SanzuCollectorReceiveDrops`). The flag lands on both listeners of the shipped `-listen`; a custom `-listen` in `goflow2.extraArgs` replaces it, so repeat `queue_size` there. Sizing and measurements (worst case 2 x N x ~9.3 kB live; measured peak 137 MB with N = 1500
+under the hardest flood = 47 % of the Docker stack's 256M limit, 26 % of the 512Mi here; no
+drops at 49,000 valid flows/s): [goflow2/README.md, Queue bound](../../goflow2/README.md#queue-bound).
 
 - `node_netstat_Udp_RcvbufErrors` (`Udp6_` for IPv6 exporters): datagrams dropped because a goflow2 socket's receive buffer was full. These flows are lost and goflow2 never sees them.
 - Recording rules `sanzu:collector_udp_rcvbuf_drops:rate1m` and `sanzu:collector_udp_loss:ratio_rate5m` (drops / (read + drops)), alert `SanzuCollectorUdpLoss` (ratio > 0.1% for 5 minutes), and a panel on the Pipeline health dashboard.
@@ -249,7 +255,7 @@ When it fires:
 
 1. Check goflow2's CPU. A pod that is throttled or starved reads its sockets too slowly: raise `goflow2.resources.requests.cpu`, or add `goflow2.replicas` (each exporter stays on one pod, so this helps only when many exporters share the load).
 2. Raise the socket buffer **on the nodes** that run goflow2: `net.core.rmem_default` (goflow2 v2.2.7 does not set its own socket buffer, so `rmem_max` alone changes nothing), e.g. `net.core.rmem_default=8388608` and `net.core.rmem_max=8388608` through your node configuration (`/etc/sysctl.d`, Talos `machine.sysctls`, a node tuning operator). It is a node-wide setting that a pod `securityContext.sysctls` cannot change. Restart the Deployment afterwards: the size is applied when a socket is opened.
-3. With many exporters, open more sockets (each has its own buffer): `goflow2.extraArgs: ["-listen=netflow://:2055?count=8,sflow://:6343?count=4"]` (the last `-listen` wins). One exporter always lands on one socket.
+3. With many exporters, open more sockets (each has its own buffer): `goflow2.extraArgs: ["-listen=netflow://:2055?queue_size=1500&count=8,sflow://:6343?queue_size=1500&count=4"]` (the last `-listen` wins, so a custom one must repeat `queue_size`; the sockets share the listener's single queue, so `count` does not change the memory bound). One exporter always lands on one socket.
 
 ## Tests
 

@@ -9,7 +9,7 @@
 
 *Named for the Sanzu River (三途の川), the river of three crossings: every flow crosses it on its way from the network to the dashboards.*
 
-Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows and publishes them to **Kafka**. **Redpanda Connect** decodes, normalizes and enriches them and writes them to a replicated **ClickHouse** cluster, which **Grafana** queries. Requirements and design are in the PRD: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). This repo currently holds milestone 1: the full Docker stack with demo flow sources.
+Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows and publishes them to **Kafka**. **Redpanda Connect** decodes, normalizes and enriches them and writes them to a replicated **ClickHouse** cluster, which **Grafana** queries. Requirements and design are in the PRD: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). This repo currently holds PRD milestones 1-3 and 5 - the full Docker stack with demo flow sources and monitoring, the schema with rollups and dashboards, the enrichment processors, and the Helm chart - plus the milestone 4 load-test harness and its measured verdict ([docs/benchmarks/load-test-b.md](docs/benchmarks/load-test-b.md)). The production pilot (milestone 6) and rollout are not part of it.
 
 ## Quick start
 
@@ -88,7 +88,7 @@ To add a router or other flow exporter (router settings, inventory, health check
 
 Materialized views fill three rollup tables from every insert into `flows`: `flows_1m` (kept 7 days), `flows_5m` (90 days) and `flows_1h` (365 days). They have the same columns as `flows`, without addresses and ports, plus a `flow_count` measure. Details: [docs/rollups.md](docs/rollups.md).
 
-Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top talkers, Exporters and interfaces, and Raw flow search. Dashboards 1-3 pick `flows` or a rollup from the selected time range, through a hidden `table` variable. Traffic overview and Top talkers count each packet once, where it enters the network on an `external` interface (variable **Count**). In the Docker demo that is the `flowgen` traffic; to include the NetFlow v5 generator too, set Count to **Every record**. Raw search reads `flows` only, so it covers the last 15 days. Conventions: [grafana/dashboards/README.md](grafana/dashboards/README.md).
+Grafana provisions five dashboards in folder **Sanzu**: Traffic overview, Top talkers, Exporters and interfaces, and Raw flow search (the four flow dashboards), plus the Pipeline health monitoring dashboard (Prometheus datasource; see [Monitoring](#monitoring)). Dashboards 1-3 pick `flows` or a rollup from the selected time range, through a hidden `table` variable. Traffic overview and Top talkers count each packet once, where it enters the network on an `external` interface (variable **Count**). In the Docker demo that is the `flowgen` traffic; to include the NetFlow v5 generator too, set Count to **Every record**. Raw search reads `flows` only, so it covers the last 15 days. Conventions: [grafana/dashboards/README.md](grafana/dashboards/README.md).
 
 ```sh
 make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live rows)
@@ -139,7 +139,7 @@ make test-monitoring-rules  # no stack: promtool config check, rule unit tests (
 make test-udp-loss          # make up, then flood goflow2 (fixed datagram count) and check the kernel drop metric rises
 ```
 
-**UDP loss ahead of the collector (PRD M4).** `goflow2_flow_dropped_packets_total` counts packets goflow2 dropped from its own queue. Datagrams the kernel drops because a goflow2 socket buffer is full are counted by `goflow2-netstat`, a node-exporter in goflow2's network namespace (on Kubernetes a sidecar in the goflow2 pod, `goflow2.udpMetrics`), and shown on the Pipeline health dashboard; `make test-udp-loss` floods the stack to check it. Loss on the network, on the host interface or in Docker's published-port path is still not counted. What to do when `SanzuCollectorUdpLoss` fires: [goflow2/README.md](goflow2/README.md#udp-loss).
+**UDP loss ahead of the collector (PRD M4).** `goflow2_flow_dropped_packets_total` counts packets goflow2 dropped from its own decode queue, which is bounded so a flood drops and counts instead of OOM-killing the collector ([goflow2/README.md, Queue bound](goflow2/README.md#queue-bound)). Datagrams the kernel drops because a goflow2 socket buffer is full are counted by `goflow2-netstat`, a node-exporter in goflow2's network namespace (on Kubernetes a sidecar in the goflow2 pod, `goflow2.udpMetrics`), and shown on the Pipeline health dashboard; `make test-udp-loss` floods the stack to check it. Loss on the network, on the host interface or in Docker's published-port path is still not counted. What to do when `SanzuCollectorUdpLoss` fires: [goflow2/README.md](goflow2/README.md#udp-loss).
 
 ## Load test B (benchmark gate)
 
