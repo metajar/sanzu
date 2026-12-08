@@ -59,9 +59,9 @@ exporter_team:
 | `max_delete_ratio` | 0.10 | listed | a list dropping more than this share is rejected ... |
 | `max_delete_floor` | 10 | listed | ... unless it drops at most this many entries (an empty list is always rejected) |
 | `lookup_unlisted` | false | listed | also `Lookup` keys absent from the list |
-| `ttl` / `negative_ttl` | 15m / 1m | lookup | lifetime of a value / of "not found" |
+| `ttl` / `negative_ttl` | 15m / 1m | lookup | lifetime of a value / of "not found" and "ambiguous"; both are refreshed ahead at 80 % and served while they are refetched |
 | `wait_budget` | 20ms | lookup | longest a flow waits for a cold key |
-| `wait_allowance` | 50ms | lookup | waiting allowed per second per replica |
+| `wait_allowance` | 50ms | lookup | time per second during which flows may be waiting, per replica (waits that overlap count once) |
 | `source_rps` / `max_in_flight` | 20 / 8 | lookup | call limits per replica |
 | `timeout` / `list_timeout` | 5s / 5m | | per call / per full list |
 | `breaker_failures` / `breaker_cooldown` | 5 / 30s | lookup | stop calling a failing source (cooldown doubles to 5m) |

@@ -41,13 +41,13 @@ func TestNegativeTTL(t *testing.T) {
 	h := start(t, quiet+"  negative_ttl: 1m\n")
 
 	h.expect(h.one("192.0.2.9"), "", "t")
-	h.clock.Advance(59 * time.Second)
+	h.clock.Advance(47 * time.Second) // before refresh-ahead at 80 %
 	h.expect(h.one("192.0.2.9"), "", "t")
 	if n := f.lookups.Load(); n != 1 {
 		t.Fatalf("calls within negative TTL = %d, want 1", n)
 	}
 	f.set(func() { f.data[tkey{ip("192.0.2.9")}] = tout{Site: "new"} })
-	h.clock.Advance(2 * time.Second)
+	h.clock.Advance(14 * time.Second)
 	h.expect(h.one("192.0.2.9"), "new")
 }
 
