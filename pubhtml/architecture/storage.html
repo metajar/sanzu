@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schema, rollups and retention · Sanzu</title>
+<meta name="description" content="The raw flows table and its three rollups: retention, keys, materialized views, query-time sampling, table choice, counting each packet once, migrations.">
+<meta name="sanzu:source" content="docs/schema.md docs/rollups.md clickhouse/migrations/0001_flows.sql grafana/dashboards/README.md docs/prd-netflow-pipeline.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/architecture/storage.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Schema, rollups and retention · Sanzu">
+<meta property="og:description" content="The raw flows table and its three rollups: retention, keys, materialized views, query-time sampling, table choice, counting each packet once, migrations.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/architecture/storage.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <p class="nav-heading">Overview</p>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Learn</p>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Architecture</p>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html" aria-current="page">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Get started</p>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Operate</p>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Reference</p>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Releases</p>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Project</p>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Schema, rollups and retention</h1>
+    <p class="lead">Full detail is kept for 15 days. Totals without addresses and ports are kept for up to a year, built automatically as rows arrive.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Architecture</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>4 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/schema.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0001_flows.sql">clickhouse/migrations/0001_flows.sql</a>, <a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/dashboards/README.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/prd-netflow-pipeline.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<h2 id="four-tables">Four tables</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Table</th><th>One row is</th><th class="num">Kept</th><th>Partitioned by</th></tr></thead>
+  <tbody>
+    <tr><td><code>sanzu.flows</code></td><td>One flow record, all columns</td><td class="num">15 days</td><td>day</td></tr>
+    <tr><td><code>sanzu.flows_1m</code></td><td>A 1-minute total</td><td class="num">7 days</td><td>day</td></tr>
+    <tr><td><code>sanzu.flows_5m</code></td><td>A 5-minute total</td><td class="num">90 days</td><td>day</td></tr>
+    <tr><td><code>sanzu.flows_1h</code></td><td>A 1-hour total</td><td class="num">365 days</td><td>month</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Expiry is a <a href="../learn/glossary.html#ttl">TTL</a> on <code>time_received</code> with <code>ttl_only_drop_parts = 1</code>: ClickHouse removes whole parts once everything in them has expired, instead of rewriting them. <code>flows</code> has 43 columns; they are listed in <a href="../reference/schema.html">Schema columns</a>.</p>
+
+<h2 id="time-received-is-the-time-basis">Time received is the time basis</h2>
+<p>Every row has three times: <code>time_flow_start</code> and <code>time_flow_end</code> from the exporter, and <code>time_received</code> from the collector. Sorting, partitioning, expiry, rollup buckets and dashboard filters all use <code>time_received</code>. Exporter clocks and long-running flows are unreliable for bucketing. The exporter's times are stored in <code>flows</code> for reference.</p>
+
+<h2 id="keys-of-the-raw-table">Keys of the raw table</h2>
+<figure class="code"><figcaption>clickhouse/migrations/0001_flows.sql</figcaption>
+<pre><code>ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')
+PARTITION BY toYYYYMMDD(time_received)
+ORDER BY (toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)
+TTL time_received + INTERVAL 15 DAY
+SETTINGS ttl_only_drop_parts = 1;</code></pre>
+</figure>
+<p>The sort key puts rows from the same five minutes, exporter and interfaces next to each other, so a query for one time window, or one router in it, reads a small part of the table. Daily partitions let expiry drop a day at a time.</p>
+
+<h2 id="local-tables-and-distributed-tables">Local tables and Distributed tables</h2>
+<p>Each table comes in two pieces. <code>flows_local</code> (and <code>flows_1m_local</code> and so on) holds the data on every replica. <code>flows</code> is a <a href="../learn/glossary.html#distributed-table">Distributed table</a> over it, <code>Distributed(sanzu, sanzu, flows_local, rand())</code>. Connect inserts into the Distributed table and queries read from it.</p>
+<p>This is so from day one, even with the single shard of the Docker stack, so that adding a shard needs no schema change. Rows are spread at random. Nothing is rebalanced when a shard is added: new data spreads over all shards and old data ages out. The one visible effect is that <code>flows_1h</code> stays uneven for up to a year.</p>
+
+<h2 id="how-rollups-are-filled">How rollups are filled</h2>
+
+<figure class="diagram">
+  <div class="diagram-scroll diagram-wide">
+    <svg viewBox="0 0 760 310" role="img" aria-labelledby="mv-title mv-desc">
+      <title id="mv-title">From an insert to the rollups</title>
+      <desc id="mv-desc">Connect inserts into the Distributed table sanzu.flows, which sends each block to flows_local on one replica. Three materialized views on that replica aggregate the block into flows_1m_local, flows_5m_local and flows_1h_local. Replication copies the raw part and the rollup parts to the other replica, where no view fires.</desc>
+      <path class="d-line-s3" d="M130 70 H162"/>
+      <polygon class="d-arrow-s3" points="170,70 160,64 160,76"/>
+      <path class="d-line-s3" d="M300 70 H342"/>
+      <polygon class="d-arrow-s3" points="350,70 340,64 340,76"/>
+      <path class="d-line" d="M420 100 V270 H492 M420 150 H492 M420 210 H492"/>
+      <polygon class="d-arrow" points="500,150 490,144 490,156"/>
+      <polygon class="d-arrow" points="500,210 490,204 490,216"/>
+      <polygon class="d-arrow" points="500,270 490,264 490,276"/>
+      <path class="d-signal" d="M670 150 H710 M670 210 H710 M670 270 H710 M500 60 H710 V270"/>
+
+      <rect class="d-box" x="20" y="40" width="110" height="60" rx="3"/>
+      <text class="d-title" x="34" y="75">Connect</text>
+      <rect class="d-box-soft" x="170" y="40" width="130" height="60" rx="3"/>
+      <text class="d-title" x="184" y="66">flows</text>
+      <text class="d-small" x="184" y="86">Distributed, no data</text>
+      <rect class="d-store" x="350" y="40" width="150" height="60" rx="8"/>
+      <text class="d-title" x="364" y="66">flows_local</text>
+      <text class="d-small" x="364" y="86">one replica</text>
+
+      <rect class="d-store" x="500" y="126" width="170" height="48" rx="8"/>
+      <text class="d-code" x="514" y="155">flows_1m_local</text>
+      <rect class="d-store" x="500" y="186" width="170" height="48" rx="8"/>
+      <text class="d-code" x="514" y="215">flows_5m_local</text>
+      <rect class="d-store" x="500" y="246" width="170" height="48" rx="8"/>
+      <text class="d-code" x="514" y="275">flows_1h_local</text>
+
+      <text class="d-small" x="300" y="150">materialized views</text>
+      <text class="d-small" x="300" y="166">aggregate the block</text>
+      <text class="d-small" x="538" y="34">replication copies parts</text>
+      <text class="d-small" x="538" y="50">to the other replica</text>
+    </svg>
+  </div>
+  <div class="diagram-scroll diagram-tall">
+    <svg viewBox="0 0 360 430" role="img" aria-labelledby="mv-title-t mv-desc-t">
+      <title id="mv-title-t">From an insert to the rollups</title>
+      <desc id="mv-desc-t">Connect inserts into the Distributed table flows, which sends the block to flows_local on one replica. Materialized views there aggregate it into the 1-minute, 5-minute and 1-hour local tables. Replication copies the parts to the other replica.</desc>
+      <path class="d-line-s3" d="M130 68 V92 M130 150 V172"/>
+      <polygon class="d-arrow-s3" points="130,98 124,88 136,88"/>
+      <polygon class="d-arrow-s3" points="130,180 124,170 136,170"/>
+      <path class="d-line" d="M60 232 V384 H92 M60 276 H92 M60 330 H92"/>
+      <polygon class="d-arrow" points="100,276 90,270 90,282"/>
+      <polygon class="d-arrow" points="100,330 90,324 90,336"/>
+      <polygon class="d-arrow" points="100,384 90,378 90,390"/>
+
+      <rect class="d-box" x="40" y="20" width="180" height="48" rx="3"/>
+      <text class="d-title" x="56" y="50">Connect</text>
+      <rect class="d-box-soft" x="40" y="98" width="180" height="52" rx="3"/>
+      <text class="d-title" x="56" y="122">flows</text>
+      <text class="d-small" x="56" y="140">Distributed, no data</text>
+      <rect class="d-store" x="40" y="180" width="180" height="52" rx="8"/>
+      <text class="d-title" x="56" y="204">flows_local</text>
+      <text class="d-small" x="56" y="222">one replica</text>
+      <rect class="d-store" x="100" y="254" width="160" height="44" rx="8"/>
+      <text class="d-code" x="114" y="281">flows_1m_local</text>
+      <rect class="d-store" x="100" y="308" width="160" height="44" rx="8"/>
+      <text class="d-code" x="114" y="335">flows_5m_local</text>
+      <rect class="d-store" x="100" y="362" width="160" height="44" rx="8"/>
+      <text class="d-code" x="114" y="389">flows_1h_local</text>
+      <text class="d-small" x="232" y="200">replication copies</text>
+      <text class="d-small" x="232" y="216">all parts to the</text>
+      <text class="d-small" x="232" y="232">other replica</text>
+    </svg>
+  </div>
+  <figcaption>The views run where the insert lands. Parts that arrive by replication do not fire them, so nothing is counted twice.</figcaption>
+</figure>
+
+<p>Each rollup is a <code>ReplicatedSummingMergeTree</code> fed by its own <a href="../learn/glossary.html#materialized-view">materialized view</a> from <code>flows_local</code>. A summing table adds up <code>bytes</code>, <code>packets</code> and <code>flow_count</code> for rows with equal keys when it merges parts. Merges happen in the background, so one key can still be spread over several rows: queries always <code>sum()</code> and <code>GROUP BY</code>.</p>
+<p>The views see new inserts only. Rows that were in <code>flows</code> before a rollup existed need a one-off backfill, which can reach back at most the 15 days of raw data; the SQL is in <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>.</p>
+
+<h2 id="what-a-rollup-keeps">What a rollup keeps</h2>
+<p>Rollup columns have the same names and types as those of <code>flows</code>, so the same SQL works on any of the four tables.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>In the rollups</th><th>Not in the rollups</th></tr></thead>
+  <tbody>
+    <tr><td><code>time_received</code> as the bucket start</td><td><code>src_addr</code>, <code>dst_addr</code></td></tr>
+    <tr><td>Exporter, interface, AS, country, own-prefix, protocol and header dimensions, and <code>sampling_rate</code></td><td><code>src_port</code>, <code>dst_port</code></td></tr>
+    <tr><td><code>bytes</code>, <code>packets</code> (sums) and <code>flow_count</code> (number of raw flows)</td><td><code>time_flow_start</code>, <code>time_flow_end</code>, <code>enrich_missing</code></td></tr>
+  </tbody>
+</table>
+</div>
+<p>So full addresses and ports exist only in <code>flows</code>, for 15 days. Count flows with <code>count()</code> on <code>flows</code> and <code>sum(flow_count)</code> on a rollup.</p>
+
+<h2 id="sampling-is-applied-at-query-time">Sampling is applied at query time</h2>
+<p><code>bytes</code> and <code>packets</code> are stored as the exporter reported them, with <code>sampling_rate</code> on each row. Because the rate is part of the rollup key, every rollup row has a single rate and scaling stays exact after aggregation. Every dashboard uses exactly:</p>
+<pre><code>sum(bytes   * if(sampling_rate = 0, 1, sampling_rate))
+sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
+<p>Rate 0 means neither the flow nor the <a href="enrichment.html">exporter inventory</a> knew it, and it is counted as 1. If that exporter does sample, its traffic is under-counted by the real rate. The Traffic overview dashboard shows the share of bytes this applies to, and <code>SanzuExporterUnknownSamplingRate</code> fires when it exceeds 1% of an exporter's reported bytes for 15 minutes.</p>
+
+<h2 id="choosing-a-table-by-time-range">Choosing a table by time range</h2>
+<p>Three dashboards (Traffic overview, Top talkers, Exporters and interfaces) set a hidden <code>table</code> variable. With span = the length of the range and age = how long ago it starts:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Condition, checked in order</th><th>Table</th></tr></thead>
+  <tbody>
+    <tr><td>span at most 1 h and age at most 15 d</td><td><code>flows</code></td></tr>
+    <tr><td>span at most 24 h and age at most 7 d</td><td><code>flows_1m</code></td></tr>
+    <tr><td>span at most 31 d and age at most 90 d</td><td><code>flows_5m</code></td></tr>
+    <tr><td>otherwise</td><td><code>flows_1h</code></td></tr>
+  </tbody>
+</table>
+</div>
+<p>A one-hour window that ended 10 days ago still reads <code>flows</code>. Raw flow search always reads <code>flows</code>, because only it has addresses and ports.</p>
+<p>Time buckets are never narrower than the table's resolution or the flow export interval (the <code>export_interval</code> variable, 60 s by default). An exporter reports a long flow once per active timeout; with narrower buckets a minute of bytes would be drawn as a spike.</p>
+
+<h2 id="counting-each-packet-once">Counting each packet once</h2>
+<p>A packet that crosses two of your routers is reported twice, and goflow2 records give no flow direction. Adding up every record therefore overstates traffic. Traffic overview and Top talkers have a variable, <strong>Count</strong>, that filters by the <code>boundary</code> your inventory gives each interface.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Count</th><th>Keeps records where</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>Entering at the edge (default)</td><td><code>in_if_boundary = 'external'</code></td><td>Each inbound or transit packet once, at the router where it entered. Traffic that starts on internal ports is not included.</td></tr>
+    <tr><td>Leaving at the edge</td><td><code>out_if_boundary = 'external'</code></td><td>Each outbound or transit packet once, at the router where it left.</td></tr>
+    <tr><td>Crossing the edge</td><td>either one is <code>external</code></td><td>Transit across two routers is counted twice, everything else once.</td></tr>
+    <tr><td>Every record</td><td>no filter</td><td>Counts transit and internal hops more than once.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The default is right only if two rules hold on every exporter: sample ingress only, on every interface; and mark each interface <code>external</code> (it faces another network) or <code>internal</code> in <code>interfaces.csv</code>. Records on interfaces with no boundary are counted only under Every record; the stat "Traffic not counted: unknown boundary" shows their share. If traffic from your customers should count, mark customer ports <code>external</code>.</p>
+
+<h2 id="migrations">Migrations</h2>
+<p>The schema is numbered SQL files in <code>clickhouse/migrations/</code>: <code>0001_flows.sql</code>, then <code>0100</code> to <code>0102</code> for the rollups. <code>clickhouse/migrate.sh</code> waits for Keeper and every replica, applies new files in numeric order and records each in <code>sanzu.schema_migrations</code>. It never re-runs a recorded file and stops at the first failure. Docker runs it as a one-shot service; Kubernetes as a Job after install and upgrade.</p>
+<ul>
+  <li>Every statement uses <code>IF NOT EXISTS</code> and <code>ON CLUSTER sanzu</code>.</li>
+  <li>Changes are additive. A destructive change needs a written migration plan.</li>
+</ul>
+
+<h2 id="backups">Backups</h2>
+<p>Raw <code>flows</code> and <code>flows_1m</code> are not backed up. On Kubernetes, <code>flows_5m</code> and <code>flows_1h</code> can be backed up daily to S3-compatible storage; this is off by default. See <a href="kubernetes.html">High availability and backups</a>.</p>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../architecture/enrichment.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Enrichment design</span></a>
+  <a class="pager-next" href="../architecture/kubernetes.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">High availability and backups</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/architecture/storage.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/architecture/storage.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#four-tables">Four tables</a></li>
+    <li><a href="#time-received-is-the-time-basis">Time received is the time basis</a></li>
+    <li><a href="#keys-of-the-raw-table">Keys of the raw table</a></li>
+    <li><a href="#local-tables-and-distributed-tables">Local tables and Distributed tables</a></li>
+    <li><a href="#how-rollups-are-filled">How rollups are filled</a></li>
+    <li><a href="#what-a-rollup-keeps">What a rollup keeps</a></li>
+    <li><a href="#sampling-is-applied-at-query-time">Sampling is applied at query time</a></li>
+    <li><a href="#choosing-a-table-by-time-range">Choosing a table by time range</a></li>
+    <li><a href="#counting-each-packet-once">Counting each packet once</a></li>
+    <li><a href="#migrations">Migrations</a></li>
+    <li><a href="#backups">Backups</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

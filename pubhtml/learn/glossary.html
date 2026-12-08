@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glossary · Sanzu</title>
+<meta name="description" content="Every term this site uses, from flow and exporter to consumer lag, materialized view and boundary counting, and what each one means in Sanzu.">
+<meta name="sanzu:source" content="docs/prd-netflow-pipeline.md docs/schema.md docs/enrichment.md docs/rollups.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/learn/glossary.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Glossary · Sanzu">
+<meta property="og:description" content="Every term this site uses, from flow and exporter to consumer lag, materialized view and boundary counting, and what each one means in Sanzu.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/learn/glossary.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <p class="nav-heading">Overview</p>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Learn</p>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html" aria-current="page">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Architecture</p>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Get started</p>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Operate</p>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Reference</p>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Releases</p>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Project</p>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Glossary</h1>
+    <p class="lead">What each term means here, and where it is explained. Terms are grouped by the stage of the pipeline where you first meet them.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Learn</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/prd-netflow-pipeline.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/schema.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/enrichment.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<h2 id="flows-and-exporters">Flows and exporters</h2>
+<dl class="defs">
+  <dt id="flow">Flow</dt>
+  <dd>Packets that belong together, usually those sharing a <a href="#5-tuple">5-tuple</a>, seen over some stretch of time. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dt id="flow-record">Flow record</dt>
+  <dd>One report about a flow: who, to whom, how many bytes and packets, when. Sanzu stores one row per record in <code>sanzu.flows</code>. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dt id="5-tuple">5-tuple</dt>
+  <dd>Source address, destination address, protocol, source port and destination port. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dt id="exporter">Exporter</dt>
+  <dd>The router, switch, firewall or host that sends flow records. Sanzu identifies it by its address, <code>exporter_address</code>. See <a href="../start/onboarding-exporter.html">Onboard an exporter</a>.</dd>
+  <dt id="collector">Collector</dt>
+  <dd>The program that receives flow records. In Sanzu this is goflow2. See <a href="components.html">The components</a>.</dd>
+  <dt id="netflow-v5">NetFlow v5</dt>
+  <dd>A flow export format with a fixed record layout and no templates. The Docker stack's traffic generator speaks it. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dt id="netflow-v9">NetFlow v9</dt>
+  <dd>A flow export format whose record layout is described by <a href="#template">templates</a>. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dt id="ipfix">IPFIX</dt>
+  <dd>The IETF standard that grew out of NetFlow v9; it also uses templates. goflow2 receives it on the NetFlow port, UDP 2055. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dt id="sflow">sFlow</dt>
+  <dd>An export format that sends samples of single packets rather than summaries of flows. UDP 6343 in Sanzu. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dt id="template">Template</dt>
+  <dd>In NetFlow v9 and IPFIX, the description of a record's fields, sent by the exporter and kept by the collector in memory. Data cannot be read without it. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dt id="sampling-rate">Sampling rate</dt>
+  <dd>The <var>N</var> in "one packet in <var>N</var>". Sanzu stores it on every row and multiplies at query time. 0 means unknown and is counted as 1. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
+  <dt id="active-timeout">Active timeout</dt>
+  <dd>How long an exporter lets a running flow go before sending a record for it. Sanzu requires 60 s or less. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dt id="udp">UDP</dt>
+  <dd>The network protocol flow exports use. It has no acknowledgement or resend, so a lost record stays lost. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
+  <dt id="flows-s">flows/s</dt>
+  <dd>Flow records per second, the unit Sanzu's capacity is given in. See <a href="../operate/sizing.html">Sizing and scaling</a>.</dd>
+</dl>
+
+<h2 id="buffering-and-delivery">Buffering and delivery</h2>
+<dl class="defs">
+  <dt id="kafka">Kafka</dt>
+  <dd>Apache Kafka, a server that keeps streams of messages on disk. Sanzu's buffer between the collector and processing. See <a href="components.html">The components</a>.</dd>
+  <dt id="topic">Topic</dt>
+  <dd>A named stream in Kafka. Sanzu uses <code>flows-raw</code> and <code>flows-dlq</code>. See <a href="components.html">The components</a>.</dd>
+  <dt id="partition">Partition</dt>
+  <dd>One of the independent slices of a topic. <code>flows-raw</code> has 24; records of one exporter go to one partition. See <a href="components.html">The components</a>.</dd>
+  <dt id="offset">Offset</dt>
+  <dd>The position of a record in a partition. Connect commits an offset only after ClickHouse has confirmed the rows. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
+  <dt id="consumer-group">Consumer group</dt>
+  <dd>Readers that divide a topic's partitions among themselves. All Connect replicas are in <code>sanzu-connect</code>. See <a href="components.html">The components</a>.</dd>
+  <dt id="consumer-lag">Consumer lag</dt>
+  <dd>How many records are in Kafka that the group has not yet committed. A growing lag means processing is behind. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</dd>
+  <dt id="kraft">KRaft</dt>
+  <dd>The Kafka mode in which Kafka manages its own cluster metadata, with no separate coordination service. Sanzu runs Kafka this way. See <a href="components.html">The components</a>.</dd>
+  <dt id="dlq">DLQ (dead-letter queue)</dt>
+  <dd>A place for messages that cannot be processed, so they do not block the rest. Sanzu's is the topic <code>flows-dlq</code>. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
+  <dt id="at-least-once">At-least-once</dt>
+  <dd>A delivery guarantee: an accepted record is not skipped, but after a failure it may be stored twice. Sanzu gives this from Kafka to ClickHouse. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
+</dl>
+
+<h2 id="processing-and-enrichment">Processing and enrichment</h2>
+<dl class="defs">
+  <dt id="redpanda-connect">Redpanda Connect</dt>
+  <dd>The configuration-driven stream processor that decodes, enriches and inserts every flow. Often just "Connect" on this site. See <a href="components.html">The components</a>.</dd>
+  <dt id="bento">Bento</dt>
+  <dd>An MIT-licensed fork of the same software, kept working as a way out. See <a href="components.html">The components</a>.</dd>
+  <dt id="processor">Processor</dt>
+  <dd>One step of a Connect pipeline. In Sanzu, "enrichment processor" means one of the four in <code>connect/processors/</code>. See <a href="../architecture/enrichment.html">Enrichment design</a>.</dd>
+  <dt id="enrichment">Enrichment</dt>
+  <dd>Adding what you know to what the router said: names for exporters and interfaces, country and AS, your own prefixes. See <a href="../architecture/enrichment.html">Enrichment design</a>.</dd>
+  <dt id="exporter-inventory">Exporter inventory</dt>
+  <dd>Your list of exporters and their interfaces, in <code>connect/data/exporters.csv</code> and <code>interfaces.csv</code>. See <a href="../operate/enrichment-data.html">Refresh enrichment data</a>.</dd>
+  <dt id="asn">ASN (autonomous system number)</dt>
+  <dd>The number that identifies a network on the internet, such as a provider's. Stored as <code>src_as</code> and <code>dst_as</code>. See <a href="../architecture/enrichment.html">Enrichment design</a>.</dd>
+  <dt id="geoip">GeoIP</dt>
+  <dd>Looking up the country (and, here, the AS) of an IP address. The database shipped by default is synthetic test data. See <a href="../operate/enrichment-data.html">Refresh enrichment data</a>.</dd>
+  <dt id="mmdb">MMDB</dt>
+  <dd>The MaxMind DB file format, a lookup table keyed by IP network. Sanzu uses it for GeoIP and for your own prefixes. See <a href="../architecture/enrichment.html">Enrichment design</a>.</dd>
+</dl>
+
+<h2 id="storage">Storage</h2>
+<dl class="defs">
+  <dt id="clickhouse">ClickHouse</dt>
+  <dd>The columnar analytics database that stores the flows. See <a href="components.html">The components</a>.</dd>
+  <dt id="mergetree">MergeTree</dt>
+  <dd>ClickHouse's family of table engines that write sorted parts and merge them in the background. Sanzu uses the replicated and replicated summing variants. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
+  <dt id="replica">Replica</dt>
+  <dd>A full copy of a shard's data. Sanzu runs two per shard. See <a href="../architecture/kubernetes.html">High availability and backups</a>.</dd>
+  <dt id="shard">Shard</dt>
+  <dd>A slice of the data held by its own set of replicas. One by default; more add capacity. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
+  <dt id="keeper">Keeper</dt>
+  <dd>ClickHouse Keeper, the coordination service replicas rely on. One node in Docker, three on Kubernetes. See <a href="../architecture/kubernetes.html">High availability and backups</a>.</dd>
+  <dt id="distributed-table">Distributed table</dt>
+  <dd>A table with no data of its own that spreads inserts and queries over shards. <code>sanzu.flows</code> is one. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
+  <dt id="materialized-view">Materialized view</dt>
+  <dd>In ClickHouse, a query that runs on each inserted block and writes the result elsewhere. Sanzu's fill the rollups. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
+  <dt id="rollup">Rollup</dt>
+  <dd>A table of totals per time bucket, without addresses and ports: <code>flows_1m</code>, <code>flows_5m</code>, <code>flows_1h</code>. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
+  <dt id="ttl">TTL (time to live)</dt>
+  <dd>The age at which ClickHouse deletes data: 15 days for <code>flows</code>, 7, 90 and 365 days for the rollups. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
+</dl>
+
+<h2 id="dashboards-and-monitoring">Dashboards and monitoring</h2>
+<dl class="defs">
+  <dt id="grafana">Grafana</dt>
+  <dd>The web application that draws Sanzu's dashboards. The only user interface in v1. See <a href="../operate/dashboards.html">Dashboards tour</a>.</dd>
+  <dt id="boundary-counting">Boundary counting</dt>
+  <dd>Counting each packet once by looking only at records on interfaces marked <code>external</code>, by default where traffic enters the network. The dashboard variable is <strong>Count</strong>. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
+  <dt id="prometheus">Prometheus</dt>
+  <dd>The monitoring system that collects numeric metrics from every tier and evaluates rules over them. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</dd>
+  <dt id="scrape">Scrape</dt>
+  <dd>One fetch of a program's metrics by Prometheus; every 15 s in the Docker stack, except a per-exporter query that runs every 60 s. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</dd>
+  <dt id="recording-rule">Recording rule</dt>
+  <dd>A Prometheus rule that stores the result of an expression as a new series, such as one flows/s series per tier. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</dd>
+  <dt id="alert-rule">Alert rule</dt>
+  <dd>A Prometheus rule that fires when a condition holds, such as <code>SanzuKafkaConsumerLagHigh</code>. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</dd>
+</dl>
+
+<h2 id="kubernetes">Kubernetes</h2>
+<dl class="defs">
+  <dt id="helm">Helm</dt>
+  <dd>The package manager for Kubernetes. Sanzu is installed there with it. See <a href="../operate/helm-install.html">Install on Kubernetes</a>.</dd>
+  <dt id="chart">Chart</dt>
+  <dd>A Helm package: templates plus default values. Sanzu's is <code>deploy/helm/sanzu</code>. See <a href="../reference/helm-values.html">Helm values</a>.</dd>
+  <dt id="operator">Operator</dt>
+  <dd>A program running in Kubernetes that creates and looks after a complex system from a short description of it. Sanzu's chart needs two, installed beforehand. See <a href="../architecture/kubernetes.html">High availability and backups</a>.</dd>
+  <dt id="strimzi">Strimzi</dt>
+  <dd>The Kubernetes operator that runs Kafka. See <a href="../architecture/kubernetes.html">High availability and backups</a>.</dd>
+  <dt id="altinity">Altinity operator</dt>
+  <dd>The Kubernetes operator, from Altinity, that runs ClickHouse and Keeper. See <a href="../architecture/kubernetes.html">High availability and backups</a>.</dd>
+</dl>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../learn/life-of-a-flow.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">The life of one flow</span></a>
+  <a class="pager-next" href="../architecture/index.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Overview and data contracts</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/learn/glossary.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/learn/glossary.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#flows-and-exporters">Flows and exporters</a></li>
+    <li><a href="#buffering-and-delivery">Buffering and delivery</a></li>
+    <li><a href="#processing-and-enrichment">Processing and enrichment</a></li>
+    <li><a href="#storage">Storage</a></li>
+    <li><a href="#dashboards-and-monitoring">Dashboards and monitoring</a></li>
+    <li><a href="#kubernetes">Kubernetes</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>
