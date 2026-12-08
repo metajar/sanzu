@@ -1,0 +1,59 @@
+# Scrape jobs for the operations rules and the "Sanzu operations" dashboard, loaded by
+# scrape_config_files in prometheus/prometheus.yaml. On Kubernetes the chart has its own
+# monitors for kafka-broker and keeper, uses kubelet volume stats instead of kafka-disk, and
+# takes the clickhouse-ops query from this file (templates/monitoring/ops-podmonitors.yaml).
+scrape_configs:
+  # Broker JMX (deploy/docker/kafka-jmx.yaml): kafka_server_*, kafka_network_*, kafka_log_*,
+  # kafka_controller_*.
+  - job_name: kafka-broker
+    static_configs:
+      - targets: ["kafka:9404"]
+
+  # node_filesystem_{avail,size}_bytes{mountpoint="/kafka-data"}: the filesystem that holds the
+  # Kafka data volume. On Docker that is usually the host's Docker disk, shared with every other
+  # volume and image, so free space can fall without Kafka growing.
+  - job_name: kafka-disk
+    static_configs:
+      - targets: ["kafka-disk:9100"]
+
+  # ClickHouse Keeper (<prometheus> in clickhouse/config/keeper/keeper_config.xml).
+  - job_name: keeper
+    static_configs:
+      - targets: ["clickhouse-keeper:9363"]
+
+  # From system.parts (active parts of this replica), as sanzu_metrics (SELECT on system.parts
+  # only), for every sanzu table with parts:
+  #   sanzu_clickhouse_newest_row_seconds{database, table}  newest value of the partition key's
+  #     time column, Unix seconds (system.parts.max_time); no series for a table whose partition
+  #     key has no DateTime column;
+  #   sanzu_clickhouse_max_parts_per_partition{database, table}
+  #   sanzu_clickhouse_table_bytes{database, table}  bytes on disk
+  - job_name: clickhouse-ops
+    metrics_path: /
+    basic_auth:
+      username: sanzu_metrics
+      password: sanzu_metrics
+    params:
+      query:
+        - >-
+          SELECT name, value, map('database', database, 'table', table) AS labels, help, 'gauge' AS type
+          FROM (
+          SELECT database, table, kv.1 AS name, kv.2 AS value, kv.3 AS help
+          FROM (
+          SELECT database, table,
+          arrayJoin(arrayFilter(x -> x.2 > 0, [
+          ('sanzu_clickhouse_newest_row_seconds', toFloat64(toUnixTimestamp(max(newest))), 'Newest row time of the active parts, Unix seconds'),
+          ('sanzu_clickhouse_max_parts_per_partition', toFloat64(max(parts)), 'Most active parts in one partition'),
+          ('sanzu_clickhouse_table_bytes', toFloat64(sum(bytes)), 'Bytes on disk of the active parts')
+          ])) AS kv
+          FROM (
+          SELECT database, table, partition_id, max(max_time) AS newest, count() AS parts, sum(bytes_on_disk) AS bytes
+          FROM system.parts WHERE database = 'sanzu' AND active
+          GROUP BY database, table, partition_id
+          )
+          GROUP BY database, table
+          )
+          )
+          ORDER BY name, table FORMAT Prometheus
+    static_configs:
+      - targets: ["clickhouse-01:8123", "clickhouse-02:8123"]
