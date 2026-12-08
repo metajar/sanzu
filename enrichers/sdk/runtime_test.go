@@ -470,7 +470,8 @@ func TestColumnsAndBind(t *testing.T) {
 }
 
 type fakeCH struct {
-	columns atomic.Value // string
+	columns atomic.Value // string: the columns of flows
+	local   atomic.Value // string: of flows_local; unset = the same
 	down    atomic.Bool
 	calls   atomic.Int64
 }
@@ -483,11 +484,20 @@ func (c *fakeCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Header.Get("X-ClickHouse-User") != "ingest" || r.Header.Get("X-ClickHouse-Key") != "pw" ||
-		r.URL.Query().Get("param_db") != "sanzu" || r.URL.Query().Get("param_tbl") != "flows" || !strings.Contains(string(body), "system.columns") {
+		r.URL.Query().Get("param_db") != "sanzu" || r.URL.Query().Get("param_tbl") != "flows" ||
+		r.URL.Query().Get("param_local") != "flows_local" || !strings.Contains(string(body), "system.columns") {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	io.WriteString(w, c.columns.Load().(string))
+	local, ok := c.local.Load().(string)
+	if !ok {
+		local = c.columns.Load().(string)
+	}
+	for table, cols := range map[string]string{"flows": c.columns.Load().(string), "flows_local": local} {
+		for _, name := range strings.Fields(cols) {
+			fmt.Fprintf(w, "%s\t%s\n", table, name)
+		}
+	}
 }
 
 func TestClickHouseColumnCheck(t *testing.T) {
@@ -514,6 +524,29 @@ func TestClickHouseColumnCheck(t *testing.T) {
 	if h.metric("unavailable_total", "schema") != 1 || !h.log.Contains("lacks column(s) t_dst_tags") {
 		t.Error(h.log.Lines())
 	}
+
+	// Either table lacking a column degrades, and so does one that lacks it while
+	// the other cannot be read.
+	partial := strings.Replace(complete, "t_src_role\n", "", 1)
+	for name, c := range map[string]struct{ flows, local, where string }{
+		"only on flows_local": {complete, partial, "on sanzu.flows_local."},
+		"only on flows":       {partial, complete, "on sanzu.flows."},
+		"on both":             {partial, partial, "on sanzu.flows and sanzu.flows_local."},
+		"local unreadable":    {partial, "", "on sanzu.flows."},
+	} {
+		ch.columns.Store(c.flows)
+		ch.local.Store(c.local)
+		h = startFiles(t, yaml, opts())
+		r = h.one("192.0.2.1")
+		if _, wrote := r["t_src_site"]; wrote || strings.Join(sdktest.Flags(r), " ") != "t:unavailable" {
+			t.Errorf("%s: row %v", name, r)
+		}
+		if !h.log.Contains("lacks column(s) t_src_role " + c.where) {
+			t.Errorf("%s: %v", name, h.log.Lines())
+		}
+	}
+	ch.columns.Store(strings.Replace(complete, "t_dst_tags\n", "", 1))
+	ch.local = atomic.Value{}
 
 	// A ClickHouse that is down never degrades; the check is retried.
 	ch.down.Store(true)
