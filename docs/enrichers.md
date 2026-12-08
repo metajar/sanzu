@@ -231,7 +231,7 @@ names the ten most missed keys of each enricher every five minutes.
 |---|---|---|
 | `SanzuEnricherUnavailable` | over 1 % of an enricher's flows are `:unavailable` for 10 min | `unavailable_total` by `reason`, Connect's log |
 | `SanzuEnricherBreakerOpen` | a lookup source has been failing for 5 min | the source |
-| `SanzuEnricherSyncRejected` | a list was refused in the last 30 min | was it a real mass deletion? token rights |
+| `SanzuEnricherSyncRejected` | a list failed or was refused in the last 30 min (one failed request to the source is enough) | Connect's log: `sync failed` (source) or `sync rejected` (a real mass deletion? token rights) |
 | `SanzuEnricherDataStale` | no accepted list for 30 min (3 x the default `sync_interval`) | the source; edit the rule if you changed `sync_interval` or added a listed enricher |
 | `SanzuEnricherListLookupMismatch` | `List` and `Lookup` disagreed for a key | the enricher's code |
 | `SanzuEnricherSchemaMissing` | columns missing in ClickHouse (at once) | run the migrations, restart Connect |

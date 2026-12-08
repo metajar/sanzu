@@ -26,14 +26,15 @@ groups:
           summary: "Enricher {{ $labels.processor }} has stopped calling its source"
           description: "The breaker of {{ $labels.processor }} has been open for 5 minutes: its source keeps failing. Cached values are still used (flagged :stale when old); unknown keys are flagged :unavailable."
 
-      # A full list that was thrown away (truncated, emptied, too big or failed the guard).
+      # A full list that was not applied: it failed (source down, HTTP error, timeout), was too big,
+      # or was refused by the guard (emptied or truncated). The counter does not tell these apart.
       - alert: SanzuEnricherSyncRejected
         expr: sum by (processor) (increase(sanzu_enrich_sync_rejected_total[30m])) > 0
         labels:
           severity: warning
         annotations:
-          summary: "Enricher {{ $labels.processor }} rejected a list from its source"
-          description: "In the last 30 minutes {{ $labels.processor }} refused a full list: it was empty, dropped more than max_delete_ratio of the entries, or exceeded max_bytes. The previous table is still in use and ages. If the deletion was intended, see enrichers/README.md."
+          summary: "Enricher {{ $labels.processor }} could not apply a list from its source"
+          description: "In the last 30 minutes a full list of {{ $labels.processor }} was not applied: the source failed, or the list was empty, dropped more than max_delete_ratio of the entries or exceeded max_bytes. The previous table is still in use and ages. Connect's log says which (sync failed / sync rejected); for an intended mass deletion see enrichers/README.md."
 
       # Listed enrichers: no accepted full list for 3 x sync_interval. 1800 s = 3 x the default 10m;
       # if you change sync_interval, change this. Add your own listed enrichers to the expression.

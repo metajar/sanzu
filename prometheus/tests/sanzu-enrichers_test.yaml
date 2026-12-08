@@ -70,8 +70,8 @@ tests:
               severity: warning
               processor: netbox_device
             exp_annotations:
-              summary: "Enricher netbox_device rejected a list from its source"
-              description: "In the last 30 minutes netbox_device refused a full list: it was empty, dropped more than max_delete_ratio of the entries, or exceeded max_bytes. The previous table is still in use and ages. If the deletion was intended, see enrichers/README.md."
+              summary: "Enricher netbox_device could not apply a list from its source"
+              description: "In the last 30 minutes a full list of netbox_device was not applied: the source failed, or the list was empty, dropped more than max_delete_ratio of the entries or exceeded max_bytes. The previous table is still in use and ages. Connect's log says which (sync failed / sync rejected); for an intended mass deletion see enrichers/README.md."
       - eval_time: 40m
         alertname: SanzuEnricherSyncRejected
         exp_alerts: []
