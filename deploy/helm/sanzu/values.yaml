@@ -251,6 +251,27 @@ connect:
   # Ignored when dataVolume is set.
   sampleData: false
 
+# ---------------------------------------------------------------- DLQ replay (docs/dlq-replay.md)
+# One-off Job that inspects or re-sends flows-dlq. Leave enabled false in the release and
+# render the Job on its own: helm template ... --show-only templates/connect/dlq-replay.yaml
+dlqReplay:
+  enabled: false
+  # true: count and sample only. Set false to write.
+  dryRun: true
+  # Only classes matching this regex, e.g. "insert:469" or "^decode". Empty: all.
+  class: ""
+  # Only records dead-lettered in this range: unix seconds or a quoted RFC3339 time.
+  from: ""
+  to: ""
+  # Consumer group holding the replay position. The Connect KafkaUser may read every group
+  # with this prefix; another prefix needs a helm upgrade.
+  group: sanzu-dlq-replay
+  # Also insert rows written with connect.pipeline.inputBatchCount > 1. MAY DUPLICATE rows.
+  includeBatched: false
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
+
 # ---------------------------------------------------------------- Grafana (G1, G2, X1)
 grafana:
   # Bundled Grafana. Dashboard ConfigMaps (label grafana_dashboard: "1") render either way.

@@ -1,0 +1,223 @@
+# DLQ replay: flows-dlq -> sanzu.flows (rows ClickHouse rejected) or flows-raw (records
+# that failed to decode). Run it through replay.sh, which sets the REPLAY_* variables,
+# stops Connect when the backlog is done and prints the summary (docs/dlq-replay.md).
+# Kafka and ClickHouse env are those of connect/pipeline.yaml, plus REPLAY_SHARDS [1].
+#
+# Per record: @action is what the report says, @do is what happens:
+#   insert  one-row INSERT; a DATA error turns it into redlq
+#   decode  original bytes back to flows-raw
+#   redlq   back to flows-dlq with the new error
+#   hold    never acked: written after this run started (or by it), so it is left for the
+#           next run. An ack, even a nack with auto_replay_nacks off, would commit past it.
+#   none    skipped (acked), or any record of a dry run
+
+http:
+  enabled: false
+
+input:
+  label: dlq_replay_in
+  # `redpanda`, not kafka_franz: it keeps a partition in order, one record at a time.
+  # (kafka_franz has a whole fetch in flight whatever its checkpoint_limit.)
+  redpanda:
+    seed_brokers: [ "${KAFKA_BROKERS:kafka:9092}" ]
+    tls:
+      enabled: ${KAFKA_TLS_ENABLED:false}
+    sasl:
+      - mechanism: "${KAFKA_SASL_MECHANISM:none}"
+        username: "${KAFKA_SASL_USER:}"
+        password: "${KAFKA_SASL_PASSWORD:}"
+    # replay.sh sets both. A real run: the DLQ topic + a group. A dry run: explicit
+    # partitions ("<topic>:0-255", absent ones are ignored) and no group, so nothing can
+    # be committed.
+    topics: [ "${REPLAY_TOPICS:flows-dlq:0}" ]
+    consumer_group: "${REPLAY_CONSUMER_GROUP:}"
+    start_offset: earliest
+    # One record per batch: a held record stops its partition exactly there, and an
+    # interrupted run has at most the last commit_period of work to repeat.
+    max_yield_batch_bytes: 1B
+    commit_period: 1s
+    # A killed run must not delay the next one for the default 1m.
+    session_timeout: 10s
+    rebalance_timeout: 15s
+
+pipeline:
+  # One thread per DLQ partition does the work; a held record sleeps in its thread, so
+  # keep more threads than the DLQ has partitions.
+  threads: 64
+  processors:
+    - mapping: |
+        let error = @sanzu_error.or("").string()
+        # 0.1.0 wrote only sanzu_error: tell the stages apart by its text.
+        let stage = @sanzu_stage.or(if $error.re_match("Code: [0-9]+|\\(400\\)") { "insert" } else { "decode" }).string()
+        let code = if $stage == "insert" { $error.re_find_all_submatch("Code: ([0-9]+)").index(0).index(1).or("") } else { "" }
+        let class = $stage + ":" + $code
+        let ts = @kafka_timestamp_ms
+        let own = @sanzu_replay_run.or("").string() == env("REPLAY_RUN")
+        let match = $class.re_match(env("REPLAY_CLASS").or("")) &&
+          $ts >= env("REPLAY_FROM_MS").number() && $ts <= env("REPLAY_TO_MS").number()
+
+        let action = if $own {
+          "skipped_own_run"
+        } else if $ts >= env("REPLAY_START_MS").number() {
+          "deferred_newer"
+        } else if !$match {
+          "skipped_filter"
+        } else if $stage == "insert" && @sanzu_input_batch.or("1").number() > 1 && env("REPLAY_INCLUDE_BATCHED") != "true" {
+          "skipped_batched"
+        } else {
+          "replayed"
+        }
+        meta action = $action
+        meta class = $class
+        meta do = if env("REPLAY_DRY_RUN") == "true" {
+          "none"
+        } else if $action == "skipped_own_run" || $action == "deferred_newer" {
+          "hold"
+        } else if $action != "replayed" {
+          "none"
+        } else if $stage == "insert" {
+          "insert"
+        } else {
+          "decode"
+        }
+        # The FIRST dead-lettering of this row: a re-DLQ'd copy keeps it, so the original and
+        # every copy share one insert_deduplication_token.
+        meta sanzu_replay_of = @sanzu_replay_of.or("%v:%v:%v".format(@kafka_topic, @kafka_partition, @kafka_offset))
+        meta payload = content()
+        # sanzu.flows spreads rows with rand(), and each shard remembers only its own tokens: with
+        # several shards (REPLAY_SHARDS) the token must always pick the same one.
+        let shards = env("REPLAY_SHARDS").or("1").number()
+        meta shard_param = if $shards > 1 {
+          "&insert_shard_id=%v".format((@sanzu_replay_of.string().hash("fnv32").number() % $shards + 1).int64())
+        } else { "" }
+        meta report = {
+          "action": $action, "class": $class, "partition": @kafka_partition, "offset": @kafka_offset
+        }.assign(if env("REPLAY_DRY_RUN") == "true" {
+          {
+            "time": ($ts / 1000).floor().ts_format("2006-01-02T15:04:05Z", "UTC"),
+            # from "Code:" on: ClickHouse errors start with a long request URL
+            "error": $error.re_replace_all("^.*?(Code: [0-9]+)", "$1").slice(0, 200),
+            "payload": if $stage == "insert" { content().string().slice(0, 200) } else { "hex:" + content().encode("hex").slice(0, 64) }
+          }
+        } else { {} })
+    # sanzu_* log lines are replay.sh's progress feed, not messages for the user.
+    - switch:
+        - check: '@do == "hold" || @action == "deferred_newer"'
+          processors:
+            - log:
+                level: WARN
+                message: 'sanzu_held ${! @action } ${! @class } ${! @kafka_partition } ${! @kafka_offset }'
+        - processors:
+            - log:
+                level: WARN
+                message: sanzu_recv
+    - switch:
+        - check: '@do == "hold"'
+          processors:
+            - sleep:
+                duration: 24h
+        - check: '@do == "insert"'
+          processors:
+            # Transient failures (ClickHouse down, 5xx, ...) are retried without limit.
+            - retry:
+                backoff:
+                  initial_interval: 1s
+                  max_interval: 10s
+                  max_elapsed_time: 0s
+                processors:
+                  - http:
+                      # No duplicates comes from the group: a record is committed once its INSERT
+                      # is acked. The token is only a best-effort net for a repeat (a crash
+                      # between the two): windowed, single-shard (docs/dlq-replay.md). Every
+                      # setting it needs is pinned here, not left to server defaults.
+                      url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&insert_deduplicate=1&deduplicate_blocks_in_dependent_materialized_views=1&insert_deduplication_token=${! ("sanzu-dlq:" + @sanzu_replay_of).escape_url_query() }${! @shard_param }'
+                      verb: POST
+                      headers:
+                        Content-Type: application/x-ndjson
+                        X-ClickHouse-User: '${CLICKHOUSE_USER:sanzu_ingest}'
+                        X-ClickHouse-Key: '${CLICKHOUSE_PASSWORD:}'
+                      timeout: 30s
+                      retries: 0
+                  # Only a DATA error is caught. `catch` clears the error flag whatever happens
+                  # inside it, so a transient error must never enter it: it stays flagged
+                  # and `retry` repeats the INSERT.
+                  - switch:
+                      # Same DATA-error test as connect/pipeline.yaml (&data_error).
+                      - check: >-
+                          errored() && error().re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b")
+                        processors:
+                          - catch:
+                              - mapping: |
+                                  meta do = "redlq"
+                                  meta action = "redlq"
+                                  meta sanzu_error = error()
+                                  meta report = @report.assign({"action": "redlq"})
+            - mapping: 'root = @payload'
+
+output:
+  switch:
+    cases:
+      # Reached by a held record only when shutdown cuts its sleep short: nack, never ack.
+      - check: 'errored() || @do == "hold"'
+        output:
+          reject: 'held for the next run ${! error().or("") }'
+      - check: '@do == "decode"'
+        output:
+          broker:
+            pattern: fan_out_sequential
+            outputs:
+              - label: replay_raw
+                kafka_franz:
+                  seed_brokers: [ "${KAFKA_BROKERS:kafka:9092}" ]
+                  tls:
+                    enabled: ${KAFKA_TLS_ENABLED:false}
+                  sasl:
+                    - mechanism: "${KAFKA_SASL_MECHANISM:none}"
+                      username: "${KAFKA_SASL_USER:}"
+                      password: "${KAFKA_SASL_PASSWORD:}"
+                  topic: "${KAFKA_TOPIC_RAW:flows-raw}"
+                  key: '${! @kafka_key }'
+                  metadata:
+                    include_patterns: [ "^sanzu_replay_(run|of)$" ]
+                processors:
+                  - mapping: 'meta sanzu_replay_run = env("REPLAY_RUN")'
+              - stdout: {}
+                processors:
+                  - mapping: 'root = @report'
+      - check: '@do == "redlq"'
+        output:
+          broker:
+            pattern: fan_out_sequential
+            outputs:
+              - label: replay_redlq
+                kafka_franz:
+                  seed_brokers: [ "${KAFKA_BROKERS:kafka:9092}" ]
+                  tls:
+                    enabled: ${KAFKA_TLS_ENABLED:false}
+                  sasl:
+                    - mechanism: "${KAFKA_SASL_MECHANISM:none}"
+                      username: "${KAFKA_SASL_USER:}"
+                      password: "${KAFKA_SASL_PASSWORD:}"
+                  topic: "${KAFKA_TOPIC_DLQ:flows-dlq}"
+                  key: '${! @kafka_key }'
+                  metadata:
+                    include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of)$" ]
+                processors:
+                  - mapping: |
+                      meta sanzu_stage = "insert"
+                      meta sanzu_input_batch = @sanzu_input_batch.or("1")
+                      meta sanzu_replay_run = env("REPLAY_RUN")
+              - stdout: {}
+                processors:
+                  - mapping: 'root = @report'
+      - output:
+          stdout: {}
+          processors:
+            - mapping: 'root = @report'
+
+# Does not wait for a held record's 24h sleep.
+shutdown_timeout: 5s
+
+logger:
+  level: WARN
+  format: logfmt
