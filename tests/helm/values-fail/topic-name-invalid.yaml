@@ -1,0 +1,8 @@
+# A topic name is also the KafkaTopic object name: '_' must refuse to render.
+# expect: kafka.topics.flowsRaw.name "flows_raw"
+connect:
+  sampleData: true
+kafka:
+  topics:
+    flowsRaw:
+      name: flows_raw

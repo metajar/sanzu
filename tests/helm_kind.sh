@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
 # make helm-kind: install deploy/helm/sanzu on a throwaway kind cluster, kill one pod of each
 # tier while a marker producer (tests/helm/kind/marker-producer.yaml) writes to Kafka with acks=all, and check that no acknowledged
-# record is lost (PRD milestone 5 exit). Also runs the backup CronJob against an in-cluster S3.
+# record is lost (PRD milestone 5 exit). Also runs the backup CronJob against an in-cluster S3,
+# then upgrades to a chart copy that adds a column and checks migrations finish before Connect rolls.
 # Slow (~10 min) and heavy (~9 GiB of requests), so it is not in the default suite.
 #
 # Steps: kind cluster -> load images -> prometheus-operator CRDs + Strimzi + Altinity operators
 # -> S3 (tests/helm/kind/s3.yaml) -> helm install with tests/helm/kind-values.yaml -> generator
-# -> marker producer -> kill phase -> assertions -> backup -> summary. The cluster and temp
-# files are always deleted (trap), also on failure or Ctrl-C.
+# -> marker producer -> kill phase -> assertions -> backup -> upgrade -> dlq replay Job -> summary. The cluster
+# and temp files are always deleted (trap), also on failure or Ctrl-C.
 #
 # Env: SANZU_KIND_KEEP=1  keep the cluster on exit (prints the kubeconfig and delete command)
 #      SANZU_KIND_NAME    cluster name (default sanzu-helm-e2e-<random>)
+#      SANZU_KIND_UPGRADE=0  skip the upgrade phase
+#      SANZU_KIND_REPLAY=0   skip the DLQ replay Job phase
 set -Eeuo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -543,6 +546,142 @@ for t in flows_5m_local flows_1h_local; do
 done
 SUMMARY+=("backup $prefix: $n_files entries under s3://sanzu-backups/$prefix")
 [ "$fail" = 0 ] || { head -40 "$work/s3-tree" >&2; }
+
+# ------------------------------------------------------------------------------- upgrade
+# A "next release" that adds a column and a Connect that writes it, upgraded under traffic: the
+# migrate Job must finish before any new Connect pod exists, and nothing may go to flows-dlq.
+# Last, so that it cannot disturb the kill-phase results.
+upgrade_phase() {
+    local chart="$work/chart" on dlq0 dlq1 uids0 job_uid0 job_uid done_at created p u n=0 first=""
+    cp -RL deploy/helm/sanzu "$chart"   # -L: files/* are symlinks into the repo
+    # Name the cluster the way the shipped migrations do.
+    on=$(grep -h -m1 -o 'ON CLUSTER [^ ]*' "$chart"/files/clickhouse/migrations/0001_*.sql | sed -n 1p)
+    [ -n "$on" ] || die "no ON CLUSTER clause in migration 0001"
+    for t in flows_local flows; do
+        echo "ALTER TABLE sanzu.$t $on ADD COLUMN IF NOT EXISTS upgrade_probe UInt8 DEFAULT 0;"
+    done > "$chart/files/clickhouse/migrations/9000_upgrade_probe.sql"
+    sed -i 's/^\( *\)root\.enrich_missing = \[\]$/&\n\1root.upgrade_probe = 1/' "$chart/files/connect/pipeline.yaml"
+    [ "$(grep -c 'root.upgrade_probe = 1' "$chart/files/connect/pipeline.yaml")" = 1 ] ||
+        die "could not add upgrade_probe to the copied pipeline.yaml"
+
+    dlq_end() {
+        k exec "deploy/$KAFKA-kafka-exporter" -- curl -s localhost:9404/metrics | awk '
+            /^kafka_topic_partition_current_offset\{.*topic="flows-dlq"/ {c += $NF; n++}
+            END {print (n ? c : "none")}'
+    }
+    connect_pods() { k get pods -l "app.kubernetes.io/instance=$REL,app.kubernetes.io/component=connect" \
+        -o jsonpath='{range .items[*]}{.metadata.uid} {.metadata.creationTimestamp} {.metadata.name}{"\n"}{end}'; }
+    dlq0=$(dlq_end)
+    [ "$dlq0" != none ] || die "no flows-dlq offsets from the Kafka Exporter"
+    uids0=$(connect_pods | cut -d' ' -f1)
+    job_uid0=$(k get job "$REL-clickhouse-migrate" -o jsonpath='{.metadata.uid}')
+
+    helm upgrade "$REL" "$chart" -n "$NS" -f tests/helm/kind-values.yaml --wait --timeout 20m \
+        >"$work/helm-upgrade.log" 2>&1 || { cat "$work/helm-upgrade.log" >&2; die "helm upgrade failed"; }
+    wait_for "Connect rolled" 600 deploy_full connect
+
+    job_uid=$(k get job "$REL-clickhouse-migrate" -o jsonpath='{.metadata.uid}')
+    [ "$job_uid" != "$job_uid0" ] || die "the upgrade did not run a new migrate Job"
+    k logs "job/$REL-clickhouse-migrate" -c migrate > "$work/migrate-upgrade.log"
+    grep -q 'applying 9000_upgrade_probe.sql' "$work/migrate-upgrade.log" ||
+        { cat "$work/migrate-upgrade.log" >&2; die "the upgrade's migrate Job did not apply 9000_upgrade_probe.sql"; }
+    done_at=$(k get job "$REL-clickhouse-migrate" -o jsonpath='{.status.completionTime}')
+    [ -n "$done_at" ] || die "migrate Job has no completionTime"
+    # RFC 3339 UTC strings order as text. Timestamps have 1 s resolution, so equal passes.
+    while read -r u created p; do
+        grep -q -x "$u" <<<"$uids0" && die "Connect pod $p survived the upgrade (no rollout)"
+        [[ ! "$created" < "$done_at" ]] || die "Connect pod $p created $created, before the migrate Job completed $done_at"
+        n=$((n + 1))
+        if [ -z "$first" ] || [[ "$created" < "$first" ]]; then first=$created; fi
+    done < <(connect_pods)
+    [ "$n" -gt 0 ] || die "no Connect pods after the upgrade"
+
+    probe_rows() { chq "SELECT count() FROM sanzu.flows WHERE upgrade_probe = 1"; }
+    has_probe_rows() { [ "$(probe_rows)" -gt 0 ]; }
+    wait_for "rows with upgrade_probe = 1" 300 has_probe_rows
+    sleep 15   # anything the new pods reject would be on flows-dlq by now
+    dlq1=$(dlq_end)
+    [ "$dlq1" = "$dlq0" ] || die "flows-dlq grew across the upgrade: end offset $dlq0 -> $dlq1"
+    SUMMARY+=("upgrade: migrate Job completed $done_at, first of $n new Connect pods created $first")
+    SUMMARY+=("upgrade: flows-dlq end offset $dlq0 -> $dlq1, $(probe_rows) rows with upgrade_probe = 1")
+}
+if [ "${SANZU_KIND_UPGRADE:-1}" != 0 ]; then
+    phase "upgrade"
+    upgrade_phase
+else
+    SUMMARY+=("upgrade: skipped (SANZU_KIND_UPGRADE=0)")
+fi
+
+# The DLQ replay Job (templates/connect/dlq-replay.yaml) on the cluster: TLS, SCRAM and its ACLs.
+# ClickHouse rejects every 5th generator flow for a while (CHECK constraint, as tests/dlq_replay.sh
+# does on Docker); then a dry run must count them and write nothing, and a real run must store each
+# of them exactly once.
+replay_phase() {
+    local t_add t_drop on b a dlq0 dlq1 log out replayed
+    on=$(grep -h -m1 -o 'ON CLUSTER [^ ]*' deploy/helm/sanzu/files/clickhouse/migrations/0001_*.sql | sed -n 1p)
+    dlq_end() {
+        k exec "deploy/$KAFKA-kafka-exporter" -- curl -s localhost:9404/metrics | awk '
+            /^kafka_topic_partition_current_offset\{.*topic="flows-dlq"/ {c += $NF; n++}
+            END {print (n ? c : "none")}'
+    }
+    window() { chq "SELECT count() FROM sanzu.flows WHERE src_port % 5 = 0
+                    AND time_received BETWEEN toDateTime($((t_add - 120))) AND toDateTime($t_drop)"; }
+    # settled: the window count and the DLQ end offset unchanged over 15 s (Connect may still be
+    # catching up after the kill phase, and a replica may still be fetching parts).
+    settled() {
+        local s0 s1
+        s0="$(window) $(dlq_end)"; sleep 15; s1="$(window) $(dlq_end)"
+        [ "$s0" = "$s1" ]
+    }
+    run_job() { # run_job DRY -> job log in $work/replay-DRY.log
+        helm template "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml \
+            --set dlqReplay.enabled=true --set "dlqReplay.dryRun=$1" --set dlqReplay.class=insert:469 \
+            --show-only templates/connect/dlq-replay.yaml 2>/dev/null | k apply -f - >/dev/null ||
+            die "applying the dlq-replay Job (dryRun=$1)"
+        k wait --for=condition=complete "job/$REL-dlq-replay" --timeout=600s >/dev/null || {
+            k logs "job/$REL-dlq-replay" --tail=40 >&2 || true; die "dlq-replay Job (dryRun=$1) did not complete"; }
+        k logs "job/$REL-dlq-replay" > "$work/replay-$1.log"
+        k delete job "$REL-dlq-replay" --wait >/dev/null
+        k delete configmap "$REL-dlq-replay" --ignore-not-found >/dev/null
+    }
+    dlq0=$(dlq_end)
+    t_add=$(date +%s)
+    chq "ALTER TABLE sanzu.flows_local $on ADD CONSTRAINT kind_reject CHECK src_port % 5 != 0" >/dev/null
+    dlq_grew() { [ "$(dlq_end)" -gt "$dlq0" ]; }
+    wait_for "rejected rows on flows-dlq" 300 dlq_grew
+    sleep 20
+    chq "ALTER TABLE sanzu.flows_local $on DROP CONSTRAINT kind_reject" >/dev/null
+    t_drop=$(date +%s)
+    wait_for "row count and flows-dlq settled after the drop" 600 settled
+    dlq1=$(dlq_end)
+    b=$(window)
+
+    run_job true
+    out=$(grep '^total=' "$work/replay-true.log") || { cat "$work/replay-true.log" >&2; die "dry run printed no summary"; }
+    grep -q " replayed=$((dlq1 - dlq0)) " <<<" $out " ||
+        { cat "$work/replay-true.log" >&2; die "dry run: want replayed=$((dlq1 - dlq0)) (DLQ growth), got: $out"; }
+    a=$(window)
+    [ "$a" = "$b" ] || die "rows in the window changed during the dry run: $b -> $a"
+
+    run_job false
+    out=$(grep '^total=' "$work/replay-false.log") || { cat "$work/replay-false.log" >&2; die "replay printed no summary"; }
+    replayed=$(sed -n 's/.* replayed=\([0-9]*\) .*/\1/p' <<<"$out")
+    [ "$replayed" = $((dlq1 - dlq0)) ] || { cat "$work/replay-false.log" >&2; die "replay: want replayed=$((dlq1 - dlq0)), got: $out"; }
+    wait_for "row count settled after the replay" 300 settled
+    a=$(window)
+    [ "$a" = $((b + replayed)) ] || die "replay stored $((a - b)) rows, want exactly $replayed"
+    run_job false
+    out=$(grep '^total=' "$work/replay-false.log") || die "second replay printed no summary"
+    grep -q ' replayed=0 ' <<<" $out " || die "second replay with the same group: $out"
+    [ "$(window)" = "$a" ] || die "second replay changed the row count"
+    SUMMARY+=("dlq replay Job: $replayed rejected rows on flows-dlq, dry run wrote nothing, replay stored $((a - b)), second run replayed 0")
+}
+if [ "${SANZU_KIND_REPLAY:-1}" != 0 ]; then
+    phase "dlq replay"
+    replay_phase
+else
+    SUMMARY+=("dlq replay: skipped (SANZU_KIND_REPLAY=0)")
+fi
 
 phase end
 log "summary (cluster $name):"

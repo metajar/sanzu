@@ -111,7 +111,7 @@ Processors are independent (N1). Each owns its resource file, its data, its unit
 3. If the processor has data, put the source in `connect/data/` and its builder in `connect/data/tools/build_<name>.py`. The builder takes `--out` and `--epoch`, uses the stdlib only, and writes `gen/<name>.*` plus `gen/<name>.epoch`.
 4. Add `- resource: enrich_<name>` to the `try:` list in `connect/pipeline.yaml`.
 5. Add `connect/tests/harness/<name>.yaml` and `connect/tests/enrich_<name>_test.yaml`, with full 43-column rows in and every column asserted. Then run `make test`.
-6. **New columns (N5):** add an additive migration `clickhouse/migrations/02NN_<name>.sql` in the reserved range 0200-0299. Use `ALTER TABLE ... ADD COLUMN IF NOT EXISTS ... ON CLUSTER sanzu` on `flows_local` and `flows`. Set normalize's default for the column in `pipeline.yaml`, document it in `docs/schema.md`, and update the 43-column checks. v1 needed no new columns: every enrichment column has existed since `0001_flows.sql`.
+6. **New columns (N5):** add an additive migration `clickhouse/migrations/02NN_<name>.sql` in the reserved range 0200-0299. Use `ALTER TABLE ... ADD COLUMN IF NOT EXISTS ... ON CLUSTER '{cluster}'` on `flows_local` and `flows`. Set normalize's default for the column in `pipeline.yaml`, document it in `docs/schema.md`, and update the 43-column checks. v1 needed no new columns: every enrichment column has existed since `0001_flows.sql`.
 
 **Replace:** keep the label and columns, swap the file body or the data, and update the unit test.
 

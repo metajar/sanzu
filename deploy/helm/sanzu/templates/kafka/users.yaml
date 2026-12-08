@@ -31,9 +31,14 @@ spec:
   authorization:
     type: simple
     acls:
+      # Write on raw and Read on the DLQ are for the DLQ replay Job (docs/dlq-replay.md), which
+      # runs as this user. Its group is a prefix, so a second replay position
+      # (e.g. <group>-decode) needs no upgrade.
       - resource: {type: topic, name: {{ $raw }}, patternType: literal}
-        operations: [Read, Describe]
+        operations: [Read, Describe, Write]
       - resource: {type: group, name: {{ .Values.kafka.connectGroup }}, patternType: literal}
         operations: [Read]
       - resource: {type: topic, name: {{ $dlq }}, patternType: literal}
-        operations: [Write, Describe]
+        operations: [Write, Describe, Read]
+      - resource: {type: group, name: {{ .Values.dlqReplay.group }}, patternType: prefix}
+        operations: [Read]

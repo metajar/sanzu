@@ -38,8 +38,8 @@ Versions follow semantic versioning: a schema change that needs a migration, a c
 
 9. Upgrade a test install from the previous release (`helm upgrade` with the previous values) and check
    the migrations Job completed, Connect rolled, and no rows went to `flows-dlq`
-   (`SanzuDLQRateNonZero` silent). Note: migrations run post-upgrade, so add columns in one release and
-   start writing them in the next.
+   (`SanzuDLQRateNonZero` silent). Migrations run as a pre-upgrade hook (since 0.1.1), so a release may add
+   a column and start writing it; `make helm-kind` checks that order in its upgrade phase.
 10. Record the release, its commit and the load-test numbers used for sizing in the release notes.
 
 Not part of a release (owner decisions): no LICENSE file yet; no chart registry chosen.

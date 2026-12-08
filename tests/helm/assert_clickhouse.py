@@ -318,7 +318,7 @@ for case, e in EXPECT.items():
         if t.eq(len(jobs), 1, f"{case}: one migrations Job") and t.eq(len(cms), 1, f"{case}: migrations ConfigMap"):
             job, cm = jobs[0], cms[0]
             ann = job["metadata"].get("annotations", {})
-            t.eq(ann.get("helm.sh/hook"), "post-install,post-upgrade", f"{case}: hook")
+            t.eq(ann.get("helm.sh/hook"), "post-install,pre-upgrade", f"{case}: hook")
             t.eq(ann.get("helm.sh/hook-delete-policy"), "before-hook-creation", f"{case}: hook delete policy")
             t.eq(ann.get("helm.sh/hook-weight"), "0", f"{case}: hook weight")
             t.eq(dig(job, "spec", "backoffLimit"), 3, f"{case}: backoffLimit")
@@ -368,7 +368,7 @@ for case, e in EXPECT.items():
                 q = q.group(0)
                 t.ok("TABLE sanzu.flows_5m_local" in q and "TABLE sanzu.flows_1h_local" in q,
                      f"{case}: backup names both tables: {q}")
-                t.ok("ON CLUSTER $CLUSTER" in q, f"{case}: backup ON CLUSTER")
+                t.ok("ON CLUSTER '$CLUSTER'" in q, f"{case}: backup ON CLUSTER")
                 t.ok("TO S3(sanzu_backup, '$dest')" in q, f"{case}: backup to the named collection")
             t.ok("set -eu" in script and "--secure" in script and "--port 9440" in script,
                  f"{case}: backup fails on error and uses TLS")

@@ -94,6 +94,7 @@ Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top ta
 make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live rows)
 make test-dashboards  # make up, then tests/dashboards.py (provisioning, table rule, every panel query)
 make test-insert-dlq  # make up, then tests/insert_dlq.sh (rows ClickHouse rejects -> flows-dlq, rest stored)
+make test-dlq-replay  # make up, then tests/dlq_replay.sh (replay flows-dlq: exact counts, re-runs add nothing)
 make test-flowgen     # make up, then tests/flowgen_e2e.py (sFlow, NetFlow v9, IPFIX rows per exporter: address, rate, interfaces, enrichment)
 ```
 
@@ -176,7 +177,7 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 ## Extending
 
 - **Compose fragment:** add `deploy/docker/<name>.yaml` with its own services and volumes. Use no `container_name`, publish host ports only as `${VAR:-default}`, and set memory limits and a healthcheck. Then add one line to the `include:` list in `deploy/docker/compose.yaml`. To wait for the schema, depend on `clickhouse-migrate` with `condition: service_completed_successfully`.
-- **ClickHouse migration:** add `clickhouse/migrations/NNNN_<name>.sql` with the next number. Use `IF NOT EXISTS` and `ON CLUSTER sanzu` on every DDL, and keep changes additive (PRD S9). The runner applies new files on the next `make up` and records them in `sanzu.schema_migrations`; it never re-runs a recorded file. Document new columns in `docs/schema.md`.
+- **ClickHouse migration:** add `clickhouse/migrations/NNNN_<name>.sql` with the next number. Use `IF NOT EXISTS` and `ON CLUSTER '{cluster}'` on every DDL, and keep changes additive (PRD S9). The runner applies new files on the next `make up` and records them in `sanzu.schema_migrations`; it never re-runs a recorded file. Document new columns in `docs/schema.md`.
 - **Connect processor:** processors are resources in `connect/processors/*.yaml` that `pipeline.yaml` calls by name. A processor receives the row (all `flows` columns) and may only overwrite its own columns and append its name to `enrich_missing`. Add a unit test under `connect/tests/` and run `make test`.
 
 ## Known limits

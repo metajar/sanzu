@@ -32,7 +32,24 @@ helm install sanzu deploy/helm/sanzu -n sanzu --create-namespace -f my-values.ya
 
 `my-values.yaml` must choose the enrichment data, or the chart refuses to render ("connect: no enrichment data"): see [Enrichment data](#enrichment-data). For a throwaway demo, `--set connect.sampleData=true` is enough.
 
-Use `--timeout 20m` on the first install. The migrations hook Job waits until the operator has created every ClickHouse replica, and that can take several minutes. Upgrades re-run the Job, which applies only new migration files.
+Use `--timeout 20m` on install and upgrade. Schema migrations run in a Helm hook Job, which applies only new migration files.
+
+### Migrations and upgrades
+
+- **Upgrade**: the Job is a `pre-upgrade` hook. It finishes before Helm applies any upgraded resource, so new Connect pods never meet an old schema (0.1.0 ran it post-upgrade, and rows written to a column that did not exist yet went to `flows-dlq`). Migrations therefore run against the ClickHouse that is already deployed (old version and config) while the old Connect is still writing: they must be additive and backward compatible. A release that needs a newer ClickHouse for its migration has to upgrade ClickHouse first.
+- **First install**: the Job is a `post-install` hook, because ClickHouse does not exist before. It waits until every replica lists all `shardsCount` x `replicasCount` hosts. Connect may start before the tables exist; its inserts then fail with UNKNOWN_DATABASE (81) or UNKNOWN_TABLE (60), which are retried, not sent to `flows-dlq`.
+- **Adding shards or replicas**: on upgrade the Job only waits for the hosts already in the cluster. The new ones are created after it, and the Altinity operator copies the schema to them.
+- **Failed upgrade**: if ClickHouse is unreachable or a migration fails, the upgrade fails and no resource is changed (migrations already applied stay applied). Read `kubectl -n sanzu logs job/sanzu-clickhouse-migrate --all-containers`, fix the cause, run `helm upgrade` again. The Job gives up after `migrations.activeDeadlineSeconds` (1200).
+- **Failed first install**: before retrying with `helm upgrade`, wait until `kubectl -n sanzu get chi` shows `Completed`: the upgrade does not wait for replicas the cluster does not list yet.
+- **Rollback**: `helm rollback` runs no migrations; the schema stays at the newer version.
+- **Uninstall**: hook resources stay. Remove them with `kubectl -n sanzu delete job/sanzu-clickhouse-migrate configmap/sanzu-clickhouse-migrations-hook`.
+- **GitOps** (tools that render with `helm template`): `.Release.IsUpgrade` is never set there, so the Job always uses the install wait (full shard x replica count), which can hold a scale-out until the new replicas exist. Untested.
+
+### Names
+
+`kafka.topics.flowsRaw.name`, `kafka.topics.flowsDlq.name`, `kafka.connectGroup` and `clickhouse.cluster` reach every reference: the collector's topic, Connect's topics and group, KafkaTopics and ACLs, the Kafka Exporter filters (`kafka.kafkaExporter.groupRegex` / `topicRegex`, derived from the names when empty), the alert rules and the Pipeline health dashboard, the migrations (`ON CLUSTER '{cluster}'`, `Distributed('{cluster}', ...)`) and the backup CronJob. Topic names use lower-case letters, digits, `-` and `.`; the cluster name uses lower-case letters, digits and `-` (at most 15, as it is part of the ClickHouse pod names); the chart refuses other names (`tests/helm/values-fail/`).
+
+Set them at install time. Do not rename them on a running release: a renamed topic is a new, empty topic (unconsumed records stay in the old one), a renamed consumer group has no committed offsets, and renaming the ClickHouse cluster of an existing install is not supported. A ClickHouse not managed by the chart or the Docker stack must define the `cluster` macro (equal to `clickhouse.cluster`), or `migrate.sh` stops.
 
 Install from the repo checkout, or from a package made there with `helm package deploy/helm/sanzu`.
 
@@ -76,7 +93,7 @@ The chart refuses to render when the Connect ConfigMap files exceed 900 KiB. Con
 
 ## Security (PRD X1)
 
-- **Kafka**: one listener, `tls` on 9093, with SCRAM-SHA-512 and `simple` authorization; there is no plaintext listener. KafkaUsers `<release>-goflow2` (Write flows-raw) and `<release>-connect` (Read flows-raw, group sanzu-connect; Write flows-dlq). Clients trust the Strimzi cluster CA.
+- **Kafka**: one listener, `tls` on 9093, with SCRAM-SHA-512 and `simple` authorization; there is no plaintext listener. KafkaUsers `<release>-goflow2` (Write flows-raw) and `<release>-connect` (Read flows-raw, group sanzu-connect; Write flows-dlq; for the [DLQ replay](#replaying-the-dead-letter-topic) Job also Write flows-raw, Read flows-dlq and Read on groups prefixed `dlqReplay.group`, default `sanzu-dlq-replay`). Topic and group names as configured, see [Names](#names). Clients trust the Strimzi cluster CA.
 - **ClickHouse**: clients use HTTPS 8443 or native TLS 9440. Users are `sanzu_admin` (migrations, backups), `sanzu_ingest` (Connect: INSERT/SELECT on `sanzu.*`) `grafana` (readonly=2, SELECT on `sanzu.*`, per-query time and memory capped by `clickhouse.grafanaLimits` with constraints) and `sanzu_metrics` (Prometheus `clickhouse-tables` and `clickhouse-exporters` scrapes: SELECT on `system.parts`, plus SELECT on only the `flows_1m`/`flows_1h` columns the exporters query reads; no raw flows). The query-text logs (`system.query_log`, `query_thread_log`, `query_views_log`) expire after `clickhouse.queryLogTTLDays` (15, as raw flows). Their passwords are in Secret `<release>-clickhouse-users`, generated once and kept on upgrade; bring your own with `clickhouse.auth.existingSecret` (keys `admin-password`, `ingest-password`, `grafana-password`, `metrics-password`). Plaintext 8123/9000/9009 stay open only for the operator and the replicas themselves; a NetworkPolicy enforces that (`clickhouse.networkPolicy`). The certificate comes from `clickhouse.tls.existingSecret`, or a cert-manager `Certificate` (`clickhouse.tls.certManager.issuerRef`), or else a self-signed CA that Helm generates and keeps. Set `clickhouse.tls.interserver: true` to encrypt replica-to-replica traffic too.
 - **Grafana**: connects as the read-only `grafana` user over TLS. SSO goes through `grafana.env` / `grafana.envFromSecrets`, for example:
   ```yaml
@@ -167,10 +184,32 @@ How to scale:
 
 Known limit: goflow2 v2.2.7 hard-codes its Kafka producer to acks=1, and it has no flag to change that. If a broker crashes (as opposed to a graceful restart, which moves leadership first), it can lose the last few milliseconds of records it had accepted but not yet replicated. Those records were never acknowledged downstream. UDP loss before the collector cannot be recovered either (PRD M4).
 
+## Replaying the dead-letter topic
+
+`flows-dlq` records can be inspected and re-sent with a one-off Job, rendered on its own with the release's
+name, namespace and values:
+
+```sh
+helm get values sanzu -n sanzu -o yaml > values.yaml
+helm template sanzu deploy/helm/sanzu -n sanzu -f values.yaml --set dlqReplay.enabled=true \
+  --show-only templates/connect/dlq-replay.yaml | kubectl apply -n sanzu -f -
+kubectl logs -n sanzu -f job/sanzu-dlq-replay
+kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay
+```
+
+It is a dry run unless `dlqReplay.dryRun=false`; filter with `dlqReplay.class`, `from`, `to`. Each record is
+replayed once per consumer group (`dlqReplay.group`), except the last ~1 s of a run that died hard and an
+INSERT that completed but whose reply timed out: those records are sent again (insert rows then rely on a
+best-effort dedup token, decode records are stored twice). Do not reset the group or use a new one for
+classes already replayed. Rows dead-lettered by 0.1.0 are skipped
+(batching unknown); if that install never set `connect.pipeline.inputBatchCount` above 1, set
+`dlqReplay.includeLegacy=true`. Details and limits: [docs/dlq-replay.md](../../docs/dlq-replay.md). `make helm-kind` runs
+this Job (dry run, replay, second run) against rows ClickHouse rejected on the kind cluster.
+
 ## Backups (PRD S10)
 
 Off by default. `backup.enabled: true` adds a daily CronJob (`backup.schedule`) that runs
-`BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER sanzu TO S3(sanzu_backup, '<UTC timestamp>/')`.
+`BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>' TO S3(sanzu_backup, '<UTC timestamp>/')`.
 `sanzu_backup` is a ClickHouse named collection holding `backup.s3Endpoint` and the credentials from `backup.credentialsSecret` (keys `access-key-id`, `secret-access-key`). Without that secret, it uses environment or IAM credentials. No credential appears in a query or a log. `flows` itself is not backed up. Expire old backups with a bucket lifecycle rule.
 
 `ON CLUSTER` on replicated tables stores each shard's data once. Replicas agree through Keeper on which one writes each part. A backup taken from N shards restores to N shards.
@@ -181,11 +220,11 @@ Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
 2. Make sure the schema exists (install/upgrade runs the migrations Job) and the cluster has the same number of shards as when the backup was taken.
 3. `RESTORE` needs empty target tables. This deletes their current rows:
    ```sh
-   kubectl -n <ns> exec -it chi-<chi>-sanzu-0-0-0 -c clickhouse -- clickhouse-client \
+   kubectl -n <ns> exec -it chi-<chi>-<cluster>-0-0-0 -c clickhouse -- clickhouse-client \
      --user sanzu_admin --ask-password --multiquery --query "
-     TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER sanzu SYNC;
-     TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER sanzu SYNC;
-     RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER sanzu
+     TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER '<cluster>' SYNC;
+     TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>' SYNC;
+     RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>'
        FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/')"
    ```
    Replication fills the other replicas, and `sanzu.flows_5m` / `sanzu.flows_1h` show the rows straight away. `RESTORE ... AS <other name>` fails with `REPLICA_ALREADY_EXISTS`, because the backup keeps the Keeper paths. To compare, restore into a separate cluster.

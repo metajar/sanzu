@@ -39,6 +39,10 @@ kafka:
     "-Xmx": 2g
   # Broker config merged over the chart defaults (default.replication.factor 3, min.insync.replicas 2, ...).
   config: {}
+  # Topic names (lower case, digits, '-', '.') and connectGroup below are wired through: collector,
+  # Connect, KafkaTopic, ACLs, Kafka Exporter, alert rules and the pipeline health dashboard.
+  # Choose them at install: renaming a topic on a running release makes a new empty topic (records
+  # not yet consumed stay in the old one); a new group name starts without committed offsets.
   topics:
     flowsRaw:
       name: flows-raw
@@ -52,7 +56,7 @@ kafka:
       replicas: 3
       retentionHours: 168
       minInsyncReplicas: 2
-  # Consumer group Connect uses (fixed by connect/pipeline.yaml); granted Read in the Connect KafkaUser ACL.
+  # Consumer group Connect uses; granted Read in the Connect KafkaUser ACL.
   connectGroup: sanzu-connect
   # Pod spread across nodes for the node pool (soft: ScheduleAnyway).
   topologySpread:
@@ -61,8 +65,9 @@ kafka:
   # Consumer lag metrics (M2) via Strimzi's Kafka Exporter.
   kafkaExporter:
     enabled: true
-    groupRegex: "sanzu-connect"
-    topicRegex: "flows-.*"
+    # Empty: derived from connectGroup and the topic names above. A value set here is used as is.
+    groupRegex: ""
+    topicRegex: ""
   # JMX Prometheus exporter on brokers.
   metrics:
     enabled: true
@@ -71,6 +76,9 @@ kafka:
 clickhouse:
   # -- ClickHouseInstallation name; default "<release>".
   name: ""
+  # ClickHouse cluster name: lower-case letters, digits and '-', at most 15 (part of pod names;
+  # the chart refuses others). The migrations use the operator's {cluster} macro, so any valid
+  # name works on a new install. Renaming an existing one is not supported.
   cluster: sanzu
   shardsCount: 1
   replicasCount: 2
@@ -133,11 +141,16 @@ clickhouse:
 
 # ---------------------------------------------------------------- Migrations (S9)
 migrations:
-  # Helm hook Job (post-install, post-upgrade) running clickhouse/migrate.sh.
+  # Helm hook Job (post-install, pre-upgrade) running clickhouse/migrate.sh. On upgrade it finishes
+  # before any upgraded resource (Connect included) is applied; if ClickHouse is unreachable or a
+  # migration fails, the upgrade fails and nothing changes (kubectl logs job/<release>-clickhouse-migrate
+  # --all-containers, fix, run the upgrade again). With enabled: false the schema is yours to apply,
+  # before upgrading.
   enabled: true
+  # Per wait (replicas, then migrate.sh's own checks).
   waitTimeoutSeconds: 900
   backoffLimit: 3
-  # Give up on the hook Job after this many seconds (helm install --timeout must be larger).
+  # Give up on the hook Job after this many seconds (helm install/upgrade --timeout must be larger).
   activeDeadlineSeconds: 1200
   resources:
     requests: {cpu: 100m, memory: 256Mi}
@@ -247,6 +260,31 @@ connect:
   # ONLY: those values are written into flows and the flows_1h rollup (kept 365 days).
   # Ignored when dataVolume is set.
   sampleData: false
+
+# ---------------------------------------------------------------- DLQ replay (docs/dlq-replay.md)
+# One-off Job that inspects or re-sends flows-dlq. Leave enabled false in the release and
+# render the Job on its own: helm template ... --show-only templates/connect/dlq-replay.yaml
+dlqReplay:
+  enabled: false
+  # true: count and sample only. Set false to write.
+  dryRun: true
+  # Only classes matching this regex, e.g. "insert:469" or "^decode". Empty: all.
+  class: ""
+  # Only records dead-lettered in this range: unix seconds or a quoted RFC3339 time.
+  from: ""
+  to: ""
+  # Consumer group holding the replay position. The Connect KafkaUser may read every group
+  # with this prefix; another prefix needs a helm upgrade.
+  group: sanzu-dlq-replay
+  # Also insert rows written with connect.pipeline.inputBatchCount > 1. MAY DUPLICATE rows.
+  includeBatched: false
+  # Also insert rows dead-lettered by 0.1.0 (records without header sanzu_stage). Skipped by default:
+  # they cannot tell whether their input was batched. Set true only if that install never ran
+  # with connect.pipeline.inputBatchCount > 1.
+  includeLegacy: false
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 512Mi}
 
 # ---------------------------------------------------------------- Grafana (G1, G2, X1)
 grafana:

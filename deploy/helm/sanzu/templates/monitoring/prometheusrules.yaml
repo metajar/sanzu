@@ -1,9 +1,10 @@
 {{- /* One PrometheusRule per prometheus/rules/*.yml|*.yaml (standard rule file: top-level
-       groups), via the files/prometheus symlink, plus <fullname>-extra from extraGroups. */ -}}
+       groups), via the files/prometheus symlink, plus <fullname>-extra from extraGroups (verbatim).
+       The rule files name the default topics/group; the configured names are put in here. */ -}}
 {{- if .Values.monitoring.prometheusRules.enabled }}
 {{- range $path := splitList "\n" (include "sanzu.filesList" (dict "ctx" $ "globs" (list "files/prometheus/rules/*.yml" "files/prometheus/rules/*.yaml"))) }}
 {{- if $path }}
-{{- $doc := $.Files.Get $path | fromYaml }}
+{{- $doc := include "sanzu.kafka.renameDefaults" (dict "ctx" $ "text" ($.Files.Get $path)) | fromYaml }}
 {{- if hasKey $doc "Error" }}
 {{- fail (printf "%s: %s" $path $doc.Error) }}
 {{- end }}

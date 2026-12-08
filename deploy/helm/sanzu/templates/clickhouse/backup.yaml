@@ -1,7 +1,7 @@
 {{- /*
 Backups (S10): a daily CronJob runs, as sanzu_admin over TLS,
 
-  BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER <cluster>
+  BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>'
     TO S3(sanzu_backup, '<UTC yyyymmddThhmmssZ>/')
 
 sanzu_backup is a named collection in the CHI config (config.d/sanzu-backup.xml): url =
@@ -21,9 +21,9 @@ hosts finish; any host failing makes it fail, and the Job exits non-zero.
   3. RESTORE needs the target tables empty. Empty them (this deletes their current rows):
        kubectl -n <ns> exec -it chi-<chi>-<cluster>-0-0-0 -c clickhouse -- clickhouse-client \
          --user sanzu_admin --ask-password --multiquery --query "
-         TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER <cluster> SYNC;
-         TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER <cluster> SYNC;
-         RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER <cluster>
+         TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER '<cluster>' SYNC;
+         TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>' SYNC;
+         RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>'
            FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/')"
      Each shard restores its data once and replication fills its other replicas; the
      Distributed tables sanzu.flows_5m / sanzu.flows_1h show the rows right away.
@@ -79,7 +79,7 @@ spec:
                   dest="$(date -u +%Y%m%dT%H%M%SZ)/"
                   echo "backup: sanzu.flows_5m_local, sanzu.flows_1h_local -> sanzu_backup/$dest"
                   clickhouse-client --host "$CLICKHOUSE_HOST" --port 9440 --secure \
-                    --query "BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER $CLUSTER TO S3(sanzu_backup, '$dest')"
+                    --query "BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '$CLUSTER' TO S3(sanzu_backup, '$dest')"
                   echo "backup: done"
               env:
                 - {name: CLICKHOUSE_HOST, value: {{ include "sanzu.clickhouseHost" . | quote }}}

@@ -17,6 +17,9 @@
 #   CONNECT_MAX_IN_FLIGHT 4     parallel INSERTs
 #   CONNECT_INSERT_RETRIES 3    retries of a batch INSERT before it is split
 #   CONNECT_ROW_RETRIES  1      retries of a single-row INSERT after a data error
+#   KAFKA_TOPIC_RAW      flows-raw      input topic (Helm: kafka.topics.flowsRaw.name)
+#   KAFKA_TOPIC_DLQ      flows-dlq      dead-letter topic (Helm: kafka.topics.flowsDlq.name)
+#   KAFKA_CONSUMER_GROUP sanzu-connect  consumer group (Helm: kafka.connectGroup)
 #
 # Record format: goflow2 v2 `-format bin` writes <varint length><flowpb.FlowMessage>.
 # Decode: prepend byte 0x0A so the record is a valid sanzu.FlowEnvelope (see
@@ -35,6 +38,12 @@
 # Errors: if decode or normalize fails, the message gets its original bytes back
 # (metadata sanzu_raw, step dlq_restore), is flagged errored and goes to Kafka flows-dlq with
 # the error in header `sanzu_error`. Everything else is batched into ClickHouse.
+# Every flows-dlq record also carries headers `sanzu_stage` (decode: the payload is the
+# record as received from flows-raw; insert: the payload is the JSON row ClickHouse
+# rejected) and `sanzu_input_batch` (CONNECT_INPUT_BATCH_COUNT when it was written: above 1,
+# an insert record may be a good row of a rejected batch that WAS stored). Headers
+# `sanzu_replay_run` / `sanzu_replay_of`, set by the DLQ replay tool (docs/dlq-replay.md) on
+# records it re-sends to flows-raw, are carried over to flows-dlq if such a record fails again.
 # Kafka offsets are committed only after the output acknowledges (at-least-once).
 
 http:
@@ -52,8 +61,8 @@ input:
       - mechanism: "${KAFKA_SASL_MECHANISM:none}"
         username: "${KAFKA_SASL_USER:}"
         password: "${KAFKA_SASL_PASSWORD:}"
-    topics: [ flows-raw ]
-    consumer_group: sanzu-connect
+    topics: [ "${KAFKA_TOPIC_RAW:flows-raw}" ]
+    consumer_group: "${KAFKA_CONSUMER_GROUP:sanzu-connect}"
     checkpoint_limit: ${CONNECT_CHECKPOINT_LIMIT:20000}
     # Optional batching per partition before processing (count 1 = off). Load test B
     # ran with 2000 / 200ms: fewer, larger batches cut each processor's per-batch cost.
@@ -208,13 +217,15 @@ output:
               - mechanism: "${KAFKA_SASL_MECHANISM:none}"
                 username: "${KAFKA_SASL_USER:}"
                 password: "${KAFKA_SASL_PASSWORD:}"
-            topic: flows-dlq
+            topic: "${KAFKA_TOPIC_DLQ:flows-dlq}"
             key: '${! @kafka_key }'
             metadata:
-              include_patterns: [ "^sanzu_error$" ]
+              include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of)$" ]
           processors:
             - mapping: |
                 meta sanzu_error = error()
+                meta sanzu_stage = "decode"
+                meta sanzu_input_batch = "${CONNECT_INPUT_BATCH_COUNT:1}"
                 root = content()
       - output:
           # A rejected (TRANSIENT) row is retried here, 1s..10s apart, forever: the Kafka
@@ -284,13 +295,15 @@ output:
                               - mechanism: "${KAFKA_SASL_MECHANISM:none}"
                                 username: "${KAFKA_SASL_USER:}"
                                 password: "${KAFKA_SASL_PASSWORD:}"
-                            topic: flows-dlq
+                            topic: "${KAFKA_TOPIC_DLQ:flows-dlq}"
                             key: '${! @kafka_key }'
                             metadata:
-                              include_patterns: [ "^sanzu_error$" ]
+                              include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of)$" ]
                           processors:
                             - mapping: |
                                 meta sanzu_error = @fallback_error
+                                meta sanzu_stage = "insert"
+                                meta sanzu_input_batch = "${CONNECT_INPUT_BATCH_COUNT:1}"
                                 root = content()
                       - output:
                           label: row_retry

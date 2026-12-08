@@ -1,7 +1,7 @@
 -- 0001: per-flow table. Columns are the contract published in docs/schema.md.
 -- flows_local holds the data on every replica; flows is the Distributed table Connect writes to.
 
-CREATE TABLE IF NOT EXISTS sanzu.flows_local ON CLUSTER sanzu
+CREATE TABLE IF NOT EXISTS sanzu.flows_local ON CLUSTER '{cluster}'
 (
     time_received       DateTime,
     time_flow_start     DateTime,
@@ -58,6 +58,6 @@ ORDER BY (toStartOfFiveMinute(time_received), exporter_address, in_if_index, out
 TTL time_received + INTERVAL 15 DAY
 SETTINGS ttl_only_drop_parts = 1;
 
-CREATE TABLE IF NOT EXISTS sanzu.flows ON CLUSTER sanzu
+CREATE TABLE IF NOT EXISTS sanzu.flows ON CLUSTER '{cluster}'
 AS sanzu.flows_local
-ENGINE = Distributed(sanzu, sanzu, flows_local, rand());
+ENGINE = Distributed('{cluster}', sanzu, flows_local, rand());
