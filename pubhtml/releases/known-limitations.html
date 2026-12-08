@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Known limitations · Sanzu</title>
-<meta name="description" content="Everything Sanzu 0.1.0 does not do yet, grouped by area, with what each limit means for the person operating it.">
-<meta name="sanzu:source" content="CHANGELOG.md README.md">
+<meta name="description" content="Everything Sanzu 0.1.1 does not do yet, grouped by area, with what each limit means for the person operating it.">
+<meta name="sanzu:source" content="CHANGELOG.md README.md goflow2/README.md docs/dlq-replay.md deploy/helm/README.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/releases/known-limitations.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sanzu">
 <meta property="og:title" content="Known limitations · Sanzu">
-<meta property="og:description" content="Everything Sanzu 0.1.0 does not do yet, grouped by area, with what each limit means for the person operating it.">
+<meta property="og:description" content="Everything Sanzu 0.1.1 does not do yet, grouped by area, with what each limit means for the person operating it.">
 <meta property="og:url" content="https://sanzu.henrynetworks.com/releases/known-limitations.html">
 <meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
 <meta property="og:image:width" content="1200">
@@ -127,19 +127,19 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>Known limitations</h1>
-    <p class="lead">Read this before you rely on Sanzu: what version 0.1.0 does not do, and what that means for you.</p>
+    <p class="lead">Read this before you rely on Sanzu: what version 0.1.1 does not do, and what that means for you.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Releases</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 2</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
 
-<p>What Sanzu 0.1.0 does not do yet, or does only in part. The list merges the "Known limitations" of <a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md"><code>CHANGELOG.md</code></a> and the "Known limits" of <a href="https://github.com/metajar/sanzu/blob/main/README.md"><code>README.md</code></a>. The release is meant for an internal pilot below the measured capacity.</p>
+<p>What Sanzu 0.1.1 does not do yet, or does only in part. The list merges the "Known limitations" of <a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md"><code>CHANGELOG.md</code></a> and the "Known limits" of <a href="https://github.com/metajar/sanzu/blob/main/README.md"><code>README.md</code></a>. The release is meant for an internal pilot below the measured capacity. Five limits of 0.1.0 are gone: see <a href="#resolved-in-0-1-1">Resolved in 0.1.1</a>.</p>
 
 <h2 id="docker-stack">Docker stack</h2>
 <p>The Docker stack is for trying Sanzu and testing it. Production is the Kubernetes chart.</p>
@@ -147,16 +147,29 @@
 <table>
   <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
   <tbody>
-    <tr><td>The demo generator speaks NetFlow v5 only. It sends <code>sampling_rate</code> 0 and interface indexes 0, and the occasional record has 0 bytes or packets. An IPFIX generator was tried and dropped.</td><td>Its traffic shows no interface details and an unknown sampling rate. It makes <code>SanzuExporterUnknownSamplingRate</code> fire, correctly.</td><td><a href="../start/quick-start.html">Docker quick start</a></td></tr>
+    <tr><td>The NetFlow v5 <code>generator</code> sends <code>sampling_rate</code> 0 and interface indexes 0, and the occasional record has 0 bytes or packets.</td><td>Its traffic shows no interface details and an unknown sampling rate. It makes <code>SanzuExporterUnknownSamplingRate</code> fire, correctly.</td><td><a href="../start/quick-start.html">Docker quick start</a></td></tr>
+    <tr><td><code>flowgen</code> sends sFlow, NetFlow v9 and IPFIX with real sampling rates and interfaces, but with one fixed template each. No real exporter has been tested yet.</td><td>The variety of templates real routers send is untested. Check your first exporter as <a href="../start/onboarding-exporter.html">Onboard an exporter</a> describes.</td><td><a href="../start/onboarding-exporter.html">Onboard an exporter</a></td></tr>
+    <tr><td><code>flowgen</code> runs as root, with every capability dropped except <code>NET_RAW</code>.</td><td>It needs that to send NetFlow v9 and IPFIX from the inventory source addresses, because goflow2 takes the exporter address from the UDP source. It is a demo service; the Kubernetes chart does not run it.</td><td><a href="../operate/security.html">Security model</a></td></tr>
     <tr><td>Credentials are plaintext defaults: ClickHouse <code>default</code> has no password, <code>grafana</code>/<code>grafana</code> is read-only, Grafana is <code>admin/admin</code>. Kafka and ClickHouse run without TLS.</td><td>Local testing only. Published ports bind to <code>127.0.0.1</code> by default; do not open them on a network you do not trust.</td><td><a href="../operate/security.html">Security model</a></td></tr>
     <tr><td>One Kafka broker and one Keeper node, with no replication of Kafka data.</td><td>Losing the broker's volume loses the records buffered in Kafka.</td><td><a href="../architecture/kubernetes.html">High availability and backups</a></td></tr>
     <tr><td>Grafana installs the ClickHouse plugin on first start.</td><td>The first start needs internet access.</td><td><a href="../start/quick-start.html">Docker quick start</a></td></tr>
     <tr><td>No Alertmanager.</td><td>Alerts are visible only in Prometheus (<code>/alerts</code>); nothing is sent to you.</td><td><a href="../operate/monitoring.html">Monitoring and alerts</a></td></tr>
-    <tr><td>UDP loss ahead of goflow2 is not exported.</td><td>Datagrams dropped by the network or the kernel appear in no metric and cannot be recovered. You can read the kernel counters by hand.</td><td><a href="../operate/troubleshooting.html">Troubleshooting</a></td></tr>
   </tbody>
 </table>
 </div>
 
+<h2 id="collector">Collector</h2>
+<p>The collector is goflow2, which receives flow records over UDP. UDP has no retransmission: a datagram dropped before goflow2 reads it is lost.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
+  <tbody>
+    <tr><td>UDP loss is measured only at goflow2's sockets, not on the network or the host.</td><td><code>SanzuCollectorUdpLoss</code> sees datagrams the kernel dropped because goflow2's receive buffer was full. Loss on the network, on the host's interface or in Docker's published-port path appears in no Sanzu metric.</td><td><a href="../operate/monitoring.html">Monitoring and alerts</a></td></tr>
+    <tr><td>A hard UDP flood can run goflow2 out of memory. Its default internal queue holds up to 1,000,000 packets per listener, each with a 9000-byte buffer: far more than its memory limit of 256M (Docker) or 512Mi (Helm). This was present in 0.1.0 too.</td><td>A 3-second flood of about 600,000 packets/s killed goflow2 in Docker. The shipped configuration does not bound the queue. Bounding it (<code>?queue_size=N</code> on <code>-listen</code>, about 9 kB × N per listener) drops the excess and counts it in <code>goflow2_flow_dropped_packets_total</code> instead, which the alert <code>SanzuCollectorReceiveDrops</code> watches.</td><td><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md"><code>goflow2/README.md</code></a></td></tr>
+    <tr><td>goflow2 v2.2.7 does not set its socket receive buffer size (<code>SO_RCVBUF</code>).</td><td>Its sockets get the host's <code>net.core.rmem_default</code>. To give them more, raise <code>net.core.rmem_default</code> on the host (raising <code>rmem_max</code> alone changes nothing), then recreate goflow2.</td><td><a href="../operate/troubleshooting.html">Troubleshooting</a></td></tr>
+  </tbody>
+</table>
+</div>
 <h2 id="enrichment-data">Enrichment data</h2>
 <div class="table-wrap">
 <table>
@@ -174,8 +187,9 @@
   <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
   <tbody>
     <tr><td>Input batching ships off. Turning it on is faster, but a rejected row then sends its whole input batch to the DLQ.</td><td>As shipped, a rejected row sends only itself, at about 33 % more CPU per flow. If you turn batching on, the good rows of that batch are stored and also sit in the DLQ.</td><td><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></td></tr>
-    <tr><td>There is no DLQ replay tool yet.</td><td>Records in <code>flows-dlq</code> are not put back for you. The topic keeps them for the retention set on it (168 hours in the chart). Replaying a whole input batch would duplicate its good rows.</td><td><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></td></tr>
-    <tr><td>Migrations run after install and upgrade, as a <code>post-install,post-upgrade</code> hook.</td><td>An upgrade that adds a column can send rows to the DLQ until the hook finishes. Releases should add a column in one version and start writing it in the next.</td><td><a href="../operate/helm-install.html">Install on Kubernetes</a></td></tr>
+    <tr><td>DLQ replay sends each record once per consumer group. Its deduplication safety net works only within ClickHouse's deduplication window (with ClickHouse 26.8 defaults at most 1 hour, often much less on a busy cluster) and on a single-shard cluster.</td><td>Do not reset or delete a replay group, or replay with a new one, over classes already replayed: outside those limits a second replay stores the rows twice. Records that failed to decode are never deduplicated.</td><td><a href="../operate/dlq-replay.html">Replay the DLQ</a></td></tr>
+    <tr><td>Replay skips rows dead-lettered from a batched input unless you pass <code>--include-batched</code>.</td><td>With input batching on, the good rows of a rejected batch were already stored, and nothing in a record says which ones. Use <code>--include-batched</code> only after checking that the rows are missing.</td><td><a href="../operate/dlq-replay.html">Replay the DLQ</a></td></tr>
+    <tr><td>Replay inserts rejected rows one INSERT at a time per DLQ partition. <span class="badge badge-measured">measured</span></td><td>About 8 rows/s on the Docker stack, so 10,000 rows take about 20 minutes. For a very large DLQ, consider loading the rows in bulk by hand.</td><td><a href="../operate/dlq-replay.html">Replay the DLQ</a></td></tr>
   </tbody>
 </table>
 </div>
@@ -186,7 +200,8 @@
   <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
   <tbody>
     <tr><td>goflow2 v2.2.7 produces to Kafka with <code>acks=1</code>, hard-coded.</td><td>If a broker crashes, the last few milliseconds of records it accepted but had not replicated can be lost. A graceful restart moves leadership first.</td><td><a href="../architecture/kubernetes.html">High availability and backups</a></td></tr>
-    <tr><td><code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> are not wired through everywhere.</td><td>Keep the default topic and cluster names.</td><td><a href="../reference/helm-values.html">Helm values</a></td></tr>
+    <tr><td>Topic, consumer group and cluster names (<code>kafka.topics.*.name</code>, <code>kafka.connectGroup</code>, <code>clickhouse.cluster</code>) can be set only at install time.</td><td>Renaming them on a running release is not supported.</td><td><a href="../reference/helm-values.html">Helm values</a></td></tr>
+    <tr><td>Migrations run before the upgraded resources are applied, against the ClickHouse that is already deployed, while the old Connect still writes.</td><td>Migrations must stay additive and backward compatible. An upgrade fails, with nothing applied, if ClickHouse is unreachable or a migration fails. A release that needs a newer ClickHouse for its migration has to upgrade ClickHouse first.</td><td><a href="../operate/helm-install.html">Install on Kubernetes</a></td></tr>
   </tbody>
 </table>
 </div>
@@ -212,6 +227,15 @@
   </tbody>
 </table>
 </div>
+<h2 id="resolved-in-0-1-1">Resolved in 0.1.1</h2>
+<p>These limits of 0.1.0 no longer apply. Details in <a href="index.html#v0.1.1">Release notes</a>.</p>
+<ul>
+  <li>There was no DLQ replay tool. Now there is: <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</li>
+  <li>Migrations ran as a <code>post-install,post-upgrade</code> hook, so a release that added a column could send rows to the DLQ until the hook finished. They now run as a <code>pre-upgrade</code> hook, before Connect is upgraded.</li>
+  <li><code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> were not wired through everywhere. They now are.</li>
+  <li>The demo generator spoke NetFlow v5 only. <code>flowgen</code> adds sFlow, NetFlow v9 and IPFIX.</li>
+  <li>UDP loss ahead of goflow2 was not exported. Drops at goflow2's sockets now are, with an alert.</li>
+</ul>
 
 </article>
 <!-- site:pagefoot -->
@@ -227,11 +251,13 @@
   <p class="toc-heading" id="toc-heading">On this sheet</p>
   <ol>
     <li><a href="#docker-stack">Docker stack</a></li>
+    <li><a href="#collector">Collector</a></li>
     <li><a href="#enrichment-data">Enrichment data</a></li>
     <li><a href="#delivery-and-dlq">Delivery and DLQ</a></li>
     <li><a href="#kubernetes">Kubernetes</a></li>
     <li><a href="#performance">Performance</a></li>
     <li><a href="#project">Project</a></li>
+    <li><a href="#resolved-in-0-1-1">Resolved in 0.1.1</a></li>
   </ol>
 </aside>
 <!-- /site:toc -->

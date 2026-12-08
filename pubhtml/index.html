@@ -285,7 +285,7 @@
     <tr><th scope="row"><span class="stream" aria-hidden="true">3</span><span class="visually-hidden">Stream 3</span></th><td>Kafka → Connect</td><td>The same records, read by consumer group <code>sanzu-connect</code>.</td></tr>
     <tr><th scope="row"><span class="stream" aria-hidden="true">4</span><span class="visually-hidden">Stream 4</span></th><td>Connect → ClickHouse</td><td>Batches of decoded, enriched rows as one <code>JSONEachRow</code> INSERT over HTTP into <code>sanzu.flows</code>. Kafka offsets are committed only after ClickHouse acknowledges.</td></tr>
     <tr><th scope="row"><span class="stream" aria-hidden="true">5</span><span class="visually-hidden">Stream 5</span></th><td>ClickHouse → Grafana</td><td>SQL queries from a read-only user against <code>flows</code> and the rollups <code>flows_1m</code>, <code>flows_5m</code>, <code>flows_1h</code>.</td></tr>
-    <tr><th scope="row"><span class="stream" aria-hidden="true">E</span><span class="visually-hidden">Stream E</span></th><td>Connect → Kafka</td><td>Records that cannot be decoded and rows ClickHouse rejects, on topic <code>flows-dlq</code> with the error in header <code>sanzu_error</code>.</td></tr>
+    <tr><th scope="row"><span class="stream" aria-hidden="true">E</span><span class="visually-hidden">Stream E</span></th><td>Connect → Kafka</td><td>Records that cannot be decoded and rows ClickHouse rejects, on topic <code>flows-dlq</code> with the error in header <code>sanzu_error</code> and the stage in <code>sanzu_stage</code>. Once the cause is fixed they can be <a href="operate/dlq-replay.html">replayed</a>.</td></tr>
   </tbody>
 </table>
 </div>
@@ -302,7 +302,7 @@
 <p>It is built for one organisation (single tenant), with Grafana as the way in. It is not a billing system: delivery is at-least-once, so a crash can count a batch twice. It does no real-time detection or alerting on traffic itself; its alerts are about the health of the pipeline.</p>
 
 <h2 id="status">Status</h2>
-<p>Version 0.1.0 (2026-12-05) is the first release, meant for an internal pilot below the measured capacity. On one 16-vCPU test host the shipped configuration kept up at 16,000 flows/s <span class="badge badge-measured">measured</span>; the chart defaults are sized for about 5,000 flows/s. What was measured and what is extrapolated: <a href="operate/sizing.html">Sizing and scaling</a>. Everything that is not finished yet: <a href="releases/known-limitations.html">Known limitations</a>.</p>
+<p>Version 0.1.1 (2026-12-08) is the current release, meant like 0.1.0 (2026-12-05) for an internal pilot below the measured capacity. It adds a DLQ replay tool, runs migrations before an upgrade rolls out, wires custom topic and cluster names through the chart, sends NetFlow v9 and IPFIX in the Docker demo and alerts on UDP loss at the collector (<a href="releases/index.html#v0.1.1">release notes</a>). On one 16-vCPU test host the shipped configuration kept up at 16,000 flows/s <span class="badge badge-measured">measured</span>; the chart defaults are sized for about 5,000 flows/s. What was measured and what is extrapolated: <a href="operate/sizing.html">Sizing and scaling</a>. Everything that is not finished yet: <a href="releases/known-limitations.html">Known limitations</a>.</p>
 
 <h2 id="try-it">Try it</h2>
 <p>You need Docker with Compose v2, <code>make</code> and <code>curl</code>. From a clone of the repository:</p>

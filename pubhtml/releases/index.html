@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Release notes · Sanzu</title>
-<meta name="description" content="What each Sanzu version added, decided and left open, starting with 0.1.0, and how version numbers work.">
+<meta name="description" content="What each Sanzu version added, changed, decided and left open, 0.1.1 and 0.1.0, with upgrade steps and how version numbers work.">
 <meta name="sanzu:source" content="CHANGELOG.md VERSION">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/releases/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sanzu">
 <meta property="og:title" content="Release notes · Sanzu">
-<meta property="og:description" content="What each Sanzu version added, decided and left open, starting with 0.1.0, and how version numbers work.">
+<meta property="og:description" content="What each Sanzu version added, changed, decided and left open, 0.1.1 and 0.1.0, with upgrade steps and how version numbers work.">
 <meta property="og:url" content="https://sanzu.henrynetworks.com/releases/">
 <meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
 <meta property="og:image:width" content="1200">
@@ -127,7 +127,7 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>Release notes</h1>
-    <p class="lead">What changed in each version of Sanzu. There is one release so far: 0.1.0.</p>
+    <p class="lead">What changed in each version of Sanzu. Two releases so far: 0.1.1, the current one, and 0.1.0.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
@@ -141,6 +141,60 @@
 
 <p>What each version of Sanzu contains. Newest first. The full record is <a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md"><code>CHANGELOG.md</code></a>. Terms such as Kafka, ClickHouse and DLQ are in the <a href="../learn/glossary.html">glossary</a>; the dead-letter queue (DLQ) is the Kafka topic that holds records Sanzu could not store.</p>
 
+<h2 id="v0.1.1">0.1.1 · 2026-12-08</h2>
+<p>A hardening release. It resolves five known limitations of 0.1.0: there was no DLQ replay tool; migrations ran after an upgrade, so a release that added a column could send rows to <code>flows-dlq</code> until they finished; the <code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> values were not wired through; the generator spoke NetFlow v5 only; and UDP loss ahead of goflow2 was not exported. No column of <code>sanzu.flows</code> changed and no migration was added. Before upgrading a Helm release, read <a href="#v011-upgrade">Upgrade steps</a>.</p>
+<h3 id="v011-added">Added</h3>
+<h4 id="dlq-replay">DLQ replay</h4>
+<ul>
+  <li>A tool to inspect <code>flows-dlq</code> and send its records again once the cause is fixed. <code>--dry-run</code> prints counts and samples and writes and commits nothing. Records can be filtered by error class (<code>decode:</code>, <code>insert:&lt;ClickHouse code&gt;</code>) and time range.</li>
+  <li>Rows ClickHouse rejected are inserted again, one per INSERT. Records that failed to decode go back to <code>flows-raw</code>.</li>
+  <li>It runs in the pinned Connect image: <code>make dlq-replay ARGS=...</code> on the Docker stack, a one-off Job on Kubernetes (values <code>dlqReplay.*</code>).</li>
+  <li>It can be resumed: its progress is the offset of its own consumer group, <code>sanzu-dlq-replay</code>, committed only after ClickHouse or Kafka acknowledged.</li>
+  <li>Each record is replayed once per group. Rows dead-lettered from a batched input, which may already be stored, are skipped unless <code>--include-batched</code>. A per-row deduplication token is only a best-effort safety net: within ClickHouse's deduplication window, on a single shard.</li>
+  <li><code>flows-dlq</code> records now carry the headers <code>sanzu_stage</code> (<code>decode</code> or <code>insert</code>) and <code>sanzu_input_batch</code> besides <code>sanzu_error</code>. A replayed record that fails again carries <code>sanzu_replay_run</code> and <code>sanzu_replay_of</code>.</li>
+  <li>Tested by <code>make test-dlq-replay</code>: exact row counts, a second run that replays nothing, and an outage during a replay.</li>
+</ul>
+<p>How to use it: <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</p>
+<h4 id="netflow-v9-and-ipfix-in-the-docker-demo">NetFlow v9 and IPFIX in the Docker demo</h4>
+<ul>
+  <li><code>flowgen</code> (<code>generator/flowgen.py</code>, Python standard library only) replaces the <code>sflow-demo</code> service. It sends sFlow, NetFlow v9 and IPFIX, each with a real sampling rate and non-zero interface indexes (ifIndex) on inventory interfaces. The environment variable <code>FORMATS</code> selects the formats.</li>
+  <li>NetFlow v9 and IPFIX carry the sampling rate in an options record, sent again with the templates every 10 seconds.</li>
+  <li>Two new sample exporters: edge-4 (192.0.2.3, NetFlow v9, 1:100) and edge-5 (192.0.2.4, IPFIX, 1:2000), in <code>connect/data/exporters.csv</code> and <code>interfaces.csv</code>.</li>
+  <li>Memory stays flat: about 8 MiB over a 12.8-minute run.</li>
+  <li><code>make test-flowgen</code> checks, per exporter, that rows reach <code>sanzu.flows</code> with the right address, flow type, sampling rate, interfaces and enrichment. The NetFlow v5 <code>generator</code> is unchanged.</li>
+</ul>
+<p>See <a href="../start/quick-start.html">Docker quick start</a>.</p>
+<h4 id="udp-loss-ahead-of-the-collector">UDP loss ahead of the collector</h4>
+<ul>
+  <li>Packets the kernel drops on goflow2's sockets because the receive buffer is full are now exported. A node-exporter 1.13.1 runs in goflow2's network namespace: Docker service <code>goflow2-netstat</code>, Helm sidecar <code>udp-metrics</code> (values <code>goflow2.udpMetrics.enabled</code>, on by default, and <code>images.nodeExporter</code>). It needs no extra privileges and keeps the restricted pod security level. Prometheus scrapes it as job <code>goflow2-udp</code>.</li>
+  <li>Recording rules <code>sanzu:collector_udp_rcvbuf_drops:rate1m</code> and <code>sanzu:collector_udp_loss:ratio_rate5m</code>, the alert <code>SanzuCollectorUdpLoss</code> (more than 0.1% for 5 minutes) and a Pipeline health panel.</li>
+  <li><code>make test-udp-loss</code> floods goflow2 and checks that the metric rises.</li>
+</ul>
+<p>See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</p>
+<h4 id="helm-render-and-kind-checks">Helm render and kind checks</h4>
+<p>A custom-names render case (<code>tests/helm/values/custom-names.yaml</code>, <code>tests/helm/assert_names.py</code>); every case is also rendered as an upgrade (<code>tests/helm/assert_migrations.py</code>). <code>make helm-kind</code> gained an upgrade phase (a migration that adds a column, with Connect writing it: the migrations Job completes before any new Connect pod is created and no record reaches <code>flows-dlq</code>; skip with <code>SANZU_KIND_UPGRADE=0</code>) and a DLQ replay phase over TLS and SCRAM (skip with <code>SANZU_KIND_REPLAY=0</code>).</p>
+<h3 id="v011-changed">Changed</h3>
+<ul>
+  <li><strong>Helm: migrations before rollout.</strong> The migrations Job is a <code>post-install,pre-upgrade</code> hook (it was <code>post-install,post-upgrade</code>). On upgrade it finishes before Helm applies any upgraded resource, Connect included, so a release may add a column and write it in the same release. An upgrade now fails, with nothing applied, if ClickHouse is unreachable or a migration fails. Migrations must stay additive: they run against the deployed ClickHouse while the old Connect still writes. The migration-files ConfigMap is a hook too, renamed <code>&lt;fullname&gt;-clickhouse-migrations-hook</code>; <code>helm uninstall</code> leaves it and the Job behind.</li>
+  <li><strong>Helm: names wired through.</strong> <code>kafka.topics.flowsRaw.name</code>, <code>kafka.topics.flowsDlq.name</code>, <code>kafka.connectGroup</code> and <code>clickhouse.cluster</code> now reach goflow2, Connect (new environment variables <code>KAFKA_TOPIC_RAW</code>, <code>KAFKA_TOPIC_DLQ</code>, <code>KAFKA_CONSUMER_GROUP</code>; defaults unchanged), the KafkaTopics and ACLs, the Kafka Exporter filters, the alert rules, the Pipeline health dashboard, the migrations and the backup CronJob. The chart refuses topic names with upper case or <code>_</code>, identical raw and DLQ topics, and unusual group names. Set names at install time; renaming them on a running release is not supported.</li>
+  <li><strong>Migrations use the <code>{cluster}</code> macro</strong> (<code>ON CLUSTER '{cluster}'</code>, <code>Distributed('{cluster}', ...)</code>). Applied migrations are not run again, so existing tables are unchanged. A ClickHouse not managed by the chart or the Docker stack must define the <code>cluster</code> macro equal to <code>CLUSTER</code>, or <code>migrate.sh</code> stops.</li>
+  <li><strong>Helm ACLs:</strong> the Connect KafkaUser also gets Write on the raw topic, Read on the DLQ topic and Read on consumer groups prefixed <code>dlqReplay.group</code>, for the replay Job.</li>
+  <li>Helm: the goflow2 pod gets a second container (<code>udp-metrics</code>, port 9100) and, when <code>monitoring.serviceMonitors.enabled</code>, a PodMonitor <code>&lt;release&gt;-goflow2-udp</code>.</li>
+  <li>Docker: the service <code>sflow-demo</code> is now <code>flowgen</code>. It runs as root with every capability dropped except <code>NET_RAW</code>, so that it can send NetFlow v9 and IPFIX from the inventory source addresses (goflow2 takes the exporter address from the UDP source). Its sFlow variable <code>PORT</code> is now <code>SFLOW_PORT</code>.</li>
+</ul>
+<h3 id="v011-upgrade">Upgrade steps</h3>
+<ul>
+  <li>Use <code>--timeout 20m</code> on <code>helm upgrade</code> too: the migrations Job now runs inside the upgrade. No values change is needed for it.</li>
+  <li><code>kafka.kafkaExporter.groupRegex</code> and <code>topicRegex</code> now default to <code>""</code>, derived from the names (default names render as before). With custom names, drop any old explicit value of these two, including one carried by <code>--reuse-values</code>.</li>
+  <li>New values block <code>dlqReplay</code>, disabled by default. Run <code>helm upgrade</code> before running the replay Job, so the Connect user has the new ACLs.</li>
+  <li>To keep the 0.1.0 goflow2 pod shape, set <code>goflow2.udpMetrics.enabled: false</code>.</li>
+</ul>
+<h3 id="v011-known-limitations">Known limitations</h3>
+<ul>
+  <li>A hard UDP flood can run goflow2 out of memory: its default internal queue holds 1,000,000 packets per listener (9000-byte buffers), more than the 256M (Docker) or 512Mi (Helm) memory limit. This was present in 0.1.0 too. <code>make test-udp-loss</code> sends a fixed number of datagrams so it stays below that.</li>
+  <li>goflow2 v2.2.7 does not set <code>SO_RCVBUF</code>: its sockets get the host's <code>net.core.rmem_default</code>.</li>
+</ul>
+<p>The full list for this version: <a href="known-limitations.html">Known limitations</a>.</p>
 <h2 id="v0.1.0">0.1.0 · 2026-12-05</h2>
 <p>First release, for an internal <strong>pilot</strong> below the measured capacity (see <a href="#v010-sizing">Sizing</a>). Requirements are in <a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md"><code>docs/prd-netflow-pipeline.md</code></a>; versions in <a href="../reference/versions.html">Pinned versions</a>.</p>
 
@@ -198,9 +252,9 @@
 <ul>
   <li>No LICENSE file (owner decision pending); internal use only.</li>
   <li>The 50,000 flows/s gate was not met on one 16-vCPU host; it needs more Connect cores.</li>
-  <li>Input batching ships off, so a rejected row sends only itself to <code>flows-dlq</code>. Turning it on is faster, but a rejected row then sends its whole input batch, and a DLQ replay would duplicate the batch's good rows. There is no DLQ replay tool yet.</li>
-  <li>Migrations run as a <code>post-install,post-upgrade</code> hook: a release that adds a column can route rows to <code>flows-dlq</code> until the hook finishes.</li>
-  <li>The <code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> values are not wired through everywhere; keep the defaults.</li>
+  <li>Input batching ships off, so a rejected row sends only itself to <code>flows-dlq</code>. Turning it on is faster, but a rejected row then sends its whole input batch, and a DLQ replay would duplicate the batch's good rows. There is no DLQ replay tool yet. <em>Resolved in 0.1.1.</em></li>
+  <li>Migrations run as a <code>post-install,post-upgrade</code> hook: a release that adds a column can route rows to <code>flows-dlq</code> until the hook finishes. <em>Resolved in 0.1.1.</em></li>
+  <li>The <code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> values are not wired through everywhere; keep the defaults. <em>Resolved in 0.1.1.</em></li>
   <li>The Bento exit path (Bento is a fork kept as a fallback runtime for the same pipeline) is checked by lint and unit tests only.</li>
   <li>CI (<code>.woodpecker.yaml</code>) has not yet run on the Woodpecker agent; the repository must be enabled and trusted there first.</li>
 </ul>
@@ -228,6 +282,14 @@
 <aside class="toc" aria-labelledby="toc-heading">
   <p class="toc-heading" id="toc-heading">On this sheet</p>
   <ol>
+    <li><a href="#v0.1.1">0.1.1 · 2026-12-08</a>
+      <ol>
+        <li><a href="#v011-added">Added</a></li>
+        <li><a href="#v011-changed">Changed</a></li>
+        <li><a href="#v011-upgrade">Upgrade steps</a></li>
+        <li><a href="#v011-known-limitations">Known limitations</a></li>
+      </ol>
+    </li>
     <li><a href="#v0.1.0">0.1.0 · 2026-12-05</a>
       <ol>
         <li><a href="#v010-added">Added</a></li>
