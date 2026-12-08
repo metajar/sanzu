@@ -4,7 +4,7 @@
 -- flows_1h_mv: fires on inserts into each replica's flows_local (Distributed inserts land on
 -- one replica; the replicated target copies the rollup part to the other). New rows only.
 
-CREATE TABLE IF NOT EXISTS sanzu.flows_1h_local ON CLUSTER sanzu
+CREATE TABLE IF NOT EXISTS sanzu.flows_1h_local ON CLUSTER '{cluster}'
 (
     time_received       DateTime,
     sampling_rate       UInt64,
@@ -62,11 +62,11 @@ ORDER BY (time_received, exporter_address, in_if_index, out_if_index,
 TTL time_received + INTERVAL 365 DAY
 SETTINGS ttl_only_drop_parts = 1;
 
-CREATE TABLE IF NOT EXISTS sanzu.flows_1h ON CLUSTER sanzu
+CREATE TABLE IF NOT EXISTS sanzu.flows_1h ON CLUSTER '{cluster}'
 AS sanzu.flows_1h_local
-ENGINE = Distributed(sanzu, sanzu, flows_1h_local, rand());
+ENGINE = Distributed('{cluster}', sanzu, flows_1h_local, rand());
 
-CREATE MATERIALIZED VIEW IF NOT EXISTS sanzu.flows_1h_mv ON CLUSTER sanzu
+CREATE MATERIALIZED VIEW IF NOT EXISTS sanzu.flows_1h_mv ON CLUSTER '{cluster}'
 TO sanzu.flows_1h_local
 AS SELECT
     toStartOfHour(time_received) AS time_received,

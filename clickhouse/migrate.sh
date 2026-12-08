@@ -51,13 +51,17 @@ wait_for "Keeper" q "SELECT count() FROM system.zookeeper WHERE path = '/'"
 
 replicas=$(q "SELECT DISTINCT host_name || ':' || toString(port) FROM system.clusters WHERE cluster = '$CLUSTER'")
 [ -n "$replicas" ] || die "cluster '$CLUSTER' not found on $CLICKHOUSE_HOST"
+# The migration files say ON CLUSTER '{cluster}': a macro that differs from CLUSTER would put the
+# tables on another cluster than the one waited for here.
+macro=$(q "SELECT substitution FROM system.macros WHERE macro = 'cluster'")
+[ "$macro" = "$CLUSTER" ] || die "macro {cluster} is '$macro' on $CLICKHOUSE_HOST, want CLUSTER '$CLUSTER'"
 for r in $replicas; do
     wait_for "replica $r" ch "${r%:*}" "${r##*:}" --query "SELECT 1"
 done
 
-q "CREATE DATABASE IF NOT EXISTS sanzu ON CLUSTER $CLUSTER" >/dev/null \
+q "CREATE DATABASE IF NOT EXISTS sanzu ON CLUSTER '$CLUSTER'" >/dev/null \
     || die "creating database sanzu"
-q "CREATE TABLE IF NOT EXISTS sanzu.schema_migrations ON CLUSTER $CLUSTER
+q "CREATE TABLE IF NOT EXISTS sanzu.schema_migrations ON CLUSTER '$CLUSTER'
    (version String, applied_at DateTime)
    ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')
    ORDER BY version" >/dev/null \

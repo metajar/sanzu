@@ -368,7 +368,7 @@ for case, e in EXPECT.items():
                 q = q.group(0)
                 t.ok("TABLE sanzu.flows_5m_local" in q and "TABLE sanzu.flows_1h_local" in q,
                      f"{case}: backup names both tables: {q}")
-                t.ok("ON CLUSTER $CLUSTER" in q, f"{case}: backup ON CLUSTER")
+                t.ok("ON CLUSTER '$CLUSTER'" in q, f"{case}: backup ON CLUSTER")
                 t.ok("TO S3(sanzu_backup, '$dest')" in q, f"{case}: backup to the named collection")
             t.ok("set -eu" in script and "--secure" in script and "--port 9440" in script,
                  f"{case}: backup fails on error and uses TLS")
