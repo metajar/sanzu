@@ -22,7 +22,9 @@
 #      ENRICH_BENCH_EACH (0; 1 also times each processor alone), CONNECT_IMAGE.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-CONNECT_IMAGE=${CONNECT_IMAGE:-redpandadata/connect:4.121.0}
+# Connect and Bento here are the Sanzu builds of this checkout (enrichers/build/):
+# connect/processors/enrich_plugins.yaml needs them.
+CONNECT_IMAGE=${CONNECT_IMAGE:-$("$root/tests/enrichers_images.sh" connect)}
 CPUS=${ENRICH_BENCH_CPUS:-4}
 MIN=${ENRICH_BENCH_MIN:-50000}
 ROWS=${ENRICH_BENCH_ROWS:-1000000}

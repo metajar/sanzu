@@ -1,0 +1,35 @@
+# enrich_plugins: the Sanzu enrichers (docs/enrichers.md; connect/enrichers/README.md).
+#
+# One processor runs every enabled enricher in-process. It needs the Sanzu build of
+# Connect (enrichers/build/, `make connect-image`): the stock image does not know
+# `sanzu_enrichers`.
+#
+# Contract (see connect/pipeline.yaml):
+#   input   one normalized row of sanzu.flows, after the four CSV/mmdb processors.
+#   fills   the columns of the ENABLED enrichers (connect/enrichers/<name>.yaml);
+#           with none enabled it changes nothing.
+#   never   touch other columns or error/drop the message. Each enricher flags its
+#           own gaps in enrich_missing (<name>, <name>:unavailable, <name>:stale).
+#
+# This file never changes per deployment or per enricher: enable one with
+# SANZU_ENRICH_<NAME>_ENABLED=true.
+processor_resources:
+  # Guard (PRD N3), as in interface.yaml. The core cannot be built if a YAML file in
+  # connect/enrichers/ is malformed, names an unknown enricher or has unknown keys.
+  # Connect still starts: every flow is flagged "enrichers:unavailable", one error
+  # is counted per flow, and nothing goes to the DLQ for that reason.
+  - label: enrich_plugins
+    processors:
+      - switch:
+          - processors:
+              - resource: enrich_plugins_core
+      - catch:
+          - mutation: |
+              root.enrich_missing = if this.enrich_missing.contains("enrichers:unavailable") { this.enrich_missing } else { this.enrich_missing.append("enrichers:unavailable") }
+          - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: enrichers } }
+          - metric: { type: counter, name: sanzu_enrich_misses_total, labels: { processor: enrichers } }
+          - metric: { type: counter, name: sanzu_enrich_errors_total, labels: { processor: enrichers } }
+
+  - label: enrich_plugins_core
+    sanzu_enrichers:
+      dir: /connect/enrichers

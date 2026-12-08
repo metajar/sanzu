@@ -1,0 +1,51 @@
+// Command sanzu-connect is Redpanda Connect v4.121.0 with only the Apache-2.0
+// components the Sanzu configs use, plus the `sanzu_enrichers` processor and the
+// enrichers listed in imports.go. Build it with enrichers/build/Dockerfile: that
+// build also removes the one Redpanda Community License file upstream's Kafka
+// package pulls in (../../stub) and checks that none is left.
+//
+// Adding a component package: add its import here, `go mod tidy`, then
+// tests/enrichers_license.sh.
+package main
+
+import (
+	"context"
+
+	"github.com/redpanda-data/benthos/v4/public/service"
+
+	// io: file/stdin/stdout, http_client, http_server, `env()` etc.
+	_ "github.com/redpanda-data/connect/v4/public/components/io"
+	// kafka_franz and redpanda (connect/pipeline.yaml, connect/dlq/replay.yaml).
+	_ "github.com/redpanda-data/connect/v4/public/components/kafka"
+	// geoip_* Bloblang methods (connect/processors/geoip.yaml).
+	_ "github.com/redpanda-data/connect/v4/public/components/maxmind"
+	// metrics.prometheus.
+	_ "github.com/redpanda-data/connect/v4/public/components/prometheus"
+	// mapping, mutation, switch, retry, generate, drop and the other basics.
+	_ "github.com/redpanda-data/connect/v4/public/components/pure"
+	// protobuf: Connect publishes it only as part of pure/extended.
+	_ "github.com/redpanda-data/connect/v4/public/components/pure/extended"
+
+	_ "github.com/metajar/sanzu/enrichers/build/connect/engine"
+)
+
+// Set by the linker (enrichers/build/Dockerfile).
+var (
+	version   = "4.121.0-sanzu"
+	dateBuilt = ""
+)
+
+func main() {
+	service.RunCLI(context.Background(),
+		service.CLIOptSetVersion(version, dateBuilt),
+		service.CLIOptSetBinaryName("redpanda-connect"),
+		service.CLIOptSetProductName("Redpanda Connect (Sanzu build)"),
+		// The stock image's default config locations.
+		service.CLIOptSetDefaultConfigPaths(
+			"redpanda-connect.yaml", "/redpanda-connect.yaml",
+			"/etc/redpanda-connect/config.yaml", "/etc/redpanda-connect.yaml",
+			"connect.yaml", "/connect.yaml", "/etc/connect/config.yaml", "/etc/connect.yaml",
+			"/benthos.yaml", "/etc/benthos/config.yaml", "/etc/benthos.yaml",
+		),
+	)
+}

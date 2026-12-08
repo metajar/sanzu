@@ -1,0 +1,5 @@
+# Context: enrichers/. Everything there is Go source or small test data, except:
+**/vendor
+**/*.snap
+**/*.test
+**/*.out
