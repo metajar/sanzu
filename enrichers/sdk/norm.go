@@ -10,15 +10,17 @@ import (
 // Key normalizers selected by `sanzu:"...,norm=<name>"`. Each is applied to row
 // keys and to listed keys alike, and is idempotent.
 var normalizers = map[string]func(string) string{
-	"lower":     strings.ToLower,
-	"shorthost": NormShortHost,
-	"ifname":    NormIfName,
+	"lower":     normLower,
+	"shorthost": normShortHost,
+	"ifname":    normIfName,
 }
 
-// NormShortHost drops the domain of a host name ("sw1.example.net" -> "sw1").
-// An IP address is left alone.
-func NormShortHost(s string) string {
-	s = strings.TrimSpace(s)
+func normLower(s string) string { return strings.ToLower(s) }
+
+// normShortHost lower-cases a host name and drops its domain
+// ("SW1.example.net" -> "sw1"). An IP address keeps its dots.
+func normShortHost(s string) string {
+	s = strings.TrimSpace(strings.ToLower(s))
 	i := strings.IndexByte(s, '.')
 	if i <= 0 {
 		return s
@@ -63,9 +65,9 @@ var ifPrefixes = func() map[string]string {
 	return m
 }()
 
-// NormIfName canonicalizes a vendor interface name: lower case, no blank between
+// normIfName canonicalizes a vendor interface name: lower case, no blank between
 // type and unit, abbreviated types expanded ("Gi0/0/1" -> "gigabitethernet0/0/1").
-func NormIfName(s string) string {
+func normIfName(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	// The type word: letters, with inner hyphens ("port-channel").
 	i := 0

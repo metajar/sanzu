@@ -79,7 +79,7 @@ type boundBinding struct {
 
 type boundKey struct {
 	col        string
-	ifindex    bool   // 0 means "not reported"
+	ifindex    bool   // the text "0" also means "not reported"
 	producer   string // flag of the processor that fills col
 	producerUn string
 	sibling    string // ifindex column whose 0 explains an empty col
@@ -154,6 +154,9 @@ func (in *instance) extract(row Row, b *boundBinding, p unsafe.Pointer) keyStatu
 					status = max(status, keyBad)
 					continue
 				}
+				if n == "0" {
+					return keySkip
+				}
 				s = n
 			}
 			if c.ifindex && s == "0" {
@@ -174,19 +177,30 @@ func (in *instance) extract(row Row, b *boundBinding, p unsafe.Pointer) keyStatu
 				status = max(status, keyBad)
 				continue
 			}
-			if c.ifindex && n == 0 {
+			if n == 0 {
 				return keySkip
 			}
 			*(*uint64)(q) = n
 		}
 		if empty {
-			if c.explainsEmpty(row) {
+			if c.notReported(row, v) {
 				return keySkip
 			}
 			status = max(status, keyDependency)
 		}
 	}
 	return status
+}
+
+// notReported decides about an empty key (design 5.4). An empty string in a
+// column no processor fills is the flow not reporting it. A column that is
+// absent, or that a processor should have filled, is a failed dependency unless
+// that processor's silence is explained.
+func (c *boundKey) notReported(row Row, v any) bool {
+	if v != nil && c.producer == "" {
+		return true
+	}
+	return c.explainsEmpty(row)
 }
 
 // explainsEmpty reports that col is legitimately empty for this row: the
@@ -208,7 +222,8 @@ func (c *boundKey) explainsEmpty(row Row) bool {
 	for i := range keys {
 		k := &keys[i]
 		v := row[k.col]
-		if k.ifindex {
+		// A numeric 0 is not reported; a text "0" only in a numeric field.
+		if _, text := v.(string); !text || k.ifindex || c.upstream.def.keys[i].kind == kUint {
 			if n, ok := toUint(v); ok && n == 0 {
 				return true
 			}
@@ -221,7 +236,7 @@ func (c *boundKey) explainsEmpty(row Row) bool {
 				continue
 			}
 		}
-		if (v == nil || v == "") && k.explainsEmpty(row) {
+		if (v == nil || v == "") && k.notReported(row, v) {
 			return true
 		}
 	}

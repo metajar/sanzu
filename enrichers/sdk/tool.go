@@ -351,6 +351,11 @@ func (e *enricher[K]) toolList(ctx context.Context, emit func(key, values map[st
 func (e *enricher[K]) toolReset() { e.tbl.Store(nil) }
 
 func (e *enricher[K]) toolResolve(ctx context.Context, row Row, b *boundBinding) (v Verdict) {
+	defer func() {
+		if r := recover(); r != nil {
+			v = Verdict{Status: StatusUnavailable, Reason: reasonNames[rError], Flag: e.flagUn, Error: e.log.(redactingLogger).clean("panic: %v", []any{r})}
+		}
+	}()
 	unavailable := func(why reason, err error) Verdict {
 		v.Status, v.Reason, v.Flag = StatusUnavailable, reasonNames[why], e.flagUn
 		if err != nil {
@@ -362,11 +367,14 @@ func (e *enricher[K]) toolResolve(ctx context.Context, row Row, b *boundBinding)
 		v.Status, v.Values = StatusHit, e.named(vals)
 		return v
 	}
+	var k K
 	notFound := func() Verdict {
 		v.Status, v.Flag = StatusNotFound, e.flagNF
+		if e.expected(k) {
+			v.Flag = ""
+		}
 		return v
 	}
-	var k K
 	status := e.extract(row, b, unsafe.Pointer(&k))
 	switch status {
 	case keySkip:

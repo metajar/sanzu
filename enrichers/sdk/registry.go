@@ -348,6 +348,7 @@ type source[K comparable] struct {
 	lookup   func(context.Context, K) ([]any, error)
 	list     func(context.Context, func(K, []any, error)) error
 	prefixes func(context.Context, func(netip.Prefix, []any, error)) error
+	flagMiss func(K) bool // nil: every authoritative miss is flagged
 	close    func() error
 }
 
@@ -389,8 +390,11 @@ func adapt[K comparable, O any](v any, def *definition) (source[K], error) {
 			})
 		}
 	}
+	if f, ok := v.(MissFlagger[K]); ok {
+		s.flagMiss = f.FlagMiss
+	}
 	t := reflect.TypeOf(v)
-	for name, found := range map[string]bool{"Lookup": s.lookup != nil, "List": s.list != nil, "ListPrefixes": s.prefixes != nil} {
+	for name, found := range map[string]bool{"Lookup": s.lookup != nil, "List": s.list != nil, "ListPrefixes": s.prefixes != nil, "FlagMiss": s.flagMiss != nil} {
 		if _, has := t.MethodByName(name); has && !found {
 			return source[K]{}, fmt.Errorf("%s has a %s method with the wrong signature for this Key and Out", t, name)
 		}

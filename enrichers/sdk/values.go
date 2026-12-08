@@ -263,6 +263,8 @@ func normalizeKey(p unsafe.Pointer, keys []keyField) bool {
 			a := (*IP)(q)
 			a.Addr = normalizeAddr(a.Addr)
 			ok = ok && a.IsValid()
+		case kUint:
+			ok = ok && *(*uint64)(q) != 0 // a row's 0 is never looked up
 		}
 	}
 	return ok

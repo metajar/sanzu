@@ -234,7 +234,7 @@ func TestListLookupMismatchCounted(t *testing.T) {
 }
 
 type dupKey struct {
-	Name string `sanzu:"name,norm=shorthost,norm=lower"`
+	Name string `sanzu:"name,norm=shorthost"`
 }
 
 type dupOut struct {
@@ -247,8 +247,9 @@ func (dupSource) List(_ context.Context, emit func(dupKey, dupOut)) error {
 	emit(dupKey{"SW1.a.example"}, dupOut{"1"})
 	emit(dupKey{"sw1.b.example"}, dupOut{"2"}) // collides after normalization
 	emit(dupKey{"sw2.a.example"}, dupOut{"3"})
-	emit(dupKey{"SW2"}, dupOut{"3"}) // same value twice is not ambiguous
-	emit(dupKey{""}, dupOut{"4"})    // no row can match it
+	emit(dupKey{"SW2"}, dupOut{"3"}) // the same value twice is ambiguous too
+	emit(dupKey{"sw3"}, dupOut{"5"})
+	emit(dupKey{""}, dupOut{"4"}) // no row can match it
 	return nil
 }
 
@@ -259,15 +260,18 @@ func TestListedDuplicateKeysAreAmbiguous(t *testing.T) {
 	})
 	h := start(t, "")
 	a, b := sdktest.Row("exporter_name", "sw1"), sdktest.Row("exporter_name", "Sw2.other")
-	h.process(a, b)
-	if a["t_id"] != "" || strings.Join(sdktest.Flags(a), " ") != "t:unavailable" {
-		t.Errorf("ambiguous: id %v flags %v", a["t_id"], sdktest.Flags(a))
+	c := sdktest.Row("exporter_name", "SW3.x")
+	h.process(a, b, c)
+	for _, r := range []sdk.Row{a, b} {
+		if r["t_id"] != "" || strings.Join(sdktest.Flags(r), " ") != "t:unavailable" {
+			t.Errorf("ambiguous: id %v flags %v", r["t_id"], sdktest.Flags(r))
+		}
 	}
-	if b["t_id"] != "3" || len(sdktest.Flags(b)) != 0 {
-		t.Errorf("b: id %v flags %v", b["t_id"], sdktest.Flags(b))
+	if c["t_id"] != "5" || len(sdktest.Flags(c)) != 0 {
+		t.Errorf("c: id %v flags %v", c["t_id"], sdktest.Flags(c))
 	}
 	sdk.Observe(h.rt)
-	if h.metric("entries") != 2 || h.metric("unavailable_total", "ambiguous") != 1 {
+	if h.metric("entries") != 3 || h.metric("unavailable_total", "ambiguous") != 2 {
 		t.Errorf("entries %v", h.metric("entries"))
 	}
 }

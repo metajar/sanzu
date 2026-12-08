@@ -155,10 +155,13 @@ func (e *enricher[K]) syncOnce(ctx context.Context) syncResult {
 	}
 	if old := e.tbl.Load(); old != nil && old.size() > 0 {
 		removed := old.missingIn(t)
-		if t.size() == 0 || float64(removed) > e.settings.MaxDeleteRatio*float64(old.size()) {
+		// An empty list is never believed; otherwise a few deletions are, however
+		// large a share of a small table they are.
+		tooMany := removed > e.settings.MaxDeleteFloor && float64(removed) > e.settings.MaxDeleteRatio*float64(old.size())
+		if t.size() == 0 || tooMany {
 			e.m.syncRejected(1, e.name)
-			e.log.Errorf("enricher %s: sync rejected, the old table is kept: the list has %d entries and drops %d of %d (max_delete_ratio %g). If the deletion is intended, raise max_delete_ratio and remove the snapshot.",
-				e.name, t.size(), removed, old.size(), e.settings.MaxDeleteRatio)
+			e.log.Errorf("enricher %s: sync rejected, the old table is kept: the list has %d entries and drops %d of %d (max_delete_ratio %g, max_delete_floor %d). If the deletion is intended, raise one of them and remove the snapshot.",
+				e.name, t.size(), removed, old.size(), e.settings.MaxDeleteRatio, e.settings.MaxDeleteFloor)
 			return syncRejected
 		}
 	}

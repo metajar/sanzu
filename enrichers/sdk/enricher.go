@@ -269,11 +269,22 @@ func (e *enricher[K]) fromTable(row Row, b *boundBinding, k K, bt *batch[K]) {
 	}
 	// Absent from a complete table: authoritative, as of the table's age.
 	bt.st.hits++
-	e.flagNotFound(row, &bt.st)
-	if bt.stale {
+	if e.notFound(row, k, bt) && bt.stale {
 		e.flagStaleValue(row, &bt.st)
 	}
+}
+
+// expected reports that the source says absence is normal for this key.
+func (e *enricher[K]) expected(k K) bool { return e.src.flagMiss != nil && !e.src.flagMiss(k) }
+
+// notFound records an authoritative miss and reports whether it was flagged.
+func (e *enricher[K]) notFound(row Row, k K, bt *batch[K]) bool {
+	if e.expected(k) {
+		return false
+	}
+	e.flagNotFound(row, &bt.st)
 	e.misses.add(k)
+	return true
 }
 
 func (e *enricher[K]) fromCache(row Row, b *boundBinding, k K, bt *batch[K]) {
@@ -345,8 +356,7 @@ func (e *enricher[K]) serve(row Row, b *boundBinding, k K, c *centry, bt *batch[
 		}
 	case stNotFound:
 		e.write(row, b, e.defaults)
-		e.flagNotFound(row, &bt.st)
-		e.misses.add(k)
+		e.notFound(row, k, bt)
 	case stAmbiguous:
 		e.write(row, b, e.defaults)
 		e.flagUnavailable(row, rAmbiguous, &bt.st)

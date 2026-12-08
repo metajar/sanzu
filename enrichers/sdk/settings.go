@@ -15,6 +15,7 @@ var DefaultSettings = Settings{
 	SyncInterval:    10 * time.Minute,
 	PreloadWait:     2 * time.Minute,
 	MaxDeleteRatio:  0.10,
+	MaxDeleteFloor:  10,
 	TTL:             15 * time.Minute,
 	NegativeTTL:     time.Minute,
 	WaitBudget:      20 * time.Millisecond,
@@ -32,7 +33,7 @@ var DefaultSettings = Settings{
 var settingKeys = func() map[string]int {
 	names := map[string]string{
 		"SyncInterval": "sync_interval", "PreloadWait": "preload_wait", "StaleAfter": "stale_after",
-		"MaxDeleteRatio": "max_delete_ratio", "TTL": "ttl", "NegativeTTL": "negative_ttl",
+		"MaxDeleteRatio": "max_delete_ratio", "MaxDeleteFloor": "max_delete_floor", "TTL": "ttl", "NegativeTTL": "negative_ttl",
 		"WaitBudget": "wait_budget", "WaitAllowance": "wait_allowance", "SourceRPS": "source_rps",
 		"MaxInFlight": "max_in_flight", "Timeout": "timeout", "ListTimeout": "list_timeout",
 		"MaxBytes": "max_bytes", "BreakerFailures": "breaker_failures",
@@ -106,6 +107,7 @@ func (s Settings) validate() error {
 	pos("preload_wait", s.PreloadWait >= 0)
 	pos("stale_after", s.StaleAfter >= 0)
 	pos("max_delete_ratio", s.MaxDeleteRatio >= 0 && s.MaxDeleteRatio <= 1)
+	pos("max_delete_floor", s.MaxDeleteFloor >= 0)
 	pos("ttl", s.TTL > 0)
 	pos("negative_ttl", s.NegativeTTL >= 0)
 	pos("wait_budget", s.WaitBudget >= 0)

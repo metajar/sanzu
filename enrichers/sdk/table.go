@@ -168,9 +168,9 @@ func newBuilder[K comparable](def *definition, max int64) *builder[K] {
 	}
 }
 
-// add records vals for k. Two different values for one key (also after
-// normalization) make it ambiguous: the SDK never picks one. A nil vals marks a
-// value that cannot be written.
+// add records vals for k. A key emitted twice in one list (also after
+// normalization, even with equal values) is ambiguous: the SDK never picks one.
+// A nil vals marks a value that cannot be written.
 func (b *builder[K]) add(k K, vals []any) {
 	var zero K
 	size := mapSlot(unsafe.Sizeof(zero)+4) + keyBytes(unsafe.Pointer(&k), b.def.keys)
@@ -185,14 +185,10 @@ func put[K, M comparable](b *builder[K], m map[M]uint32, key M, vals []any, size
 	if b.over {
 		return
 	}
-	old, dup := m[key]
+	_, dup := m[key]
 	switch {
-	case dup && (old == idxAmbiguous || old == idxInvalid):
-		return
 	case dup:
-		if vals == nil || !equalValues(b.t.at(old), vals) {
-			m[key] = idxAmbiguous
-		}
+		m[key] = idxAmbiguous
 		return
 	case vals == nil:
 		m[key] = idxInvalid

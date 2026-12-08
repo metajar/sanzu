@@ -28,6 +28,9 @@ The contract is `sdk/api.go`. Rules that matter:
   `sdk.ErrAmbiguous` when several match, and any other error when you cannot tell.
 - If the source can enumerate everything, implement `List`: there is then no call
   per key at all. `List` must return an error if any part fails.
+- Where absence is normal (a public address is no customer), implement
+  `FlagMiss(k) bool` and return false: defaults, no flag.
+- A key that `List` emits twice is ambiguous, even with equal values.
 - Convert API objects to `Out` in one function used by both paths.
 - Do not cache, retry or rate-limit; honour the context. A panic in a goroutine
   you start yourself cannot be contained by the SDK.
@@ -54,7 +57,8 @@ exporter_team:
 |---|---|---|---|
 | `sync_interval` | 10m | listed | full list period (±10 %) |
 | `preload_wait` | 2m | listed | the first batch waits this long for the first lists |
-| `max_delete_ratio` | 0.10 | listed | a list dropping more than this share is rejected |
+| `max_delete_ratio` | 0.10 | listed | a list dropping more than this share is rejected ... |
+| `max_delete_floor` | 10 | listed | ... unless it drops at most this many entries (an empty list is always rejected) |
 | `lookup_unlisted` | false | listed | also `Lookup` keys absent from the list |
 | `ttl` / `negative_ttl` | 15m / 1m | lookup | lifetime of a value / of "not found" |
 | `wait_budget` | 20ms | lookup | longest a flow waits for a cold key |
@@ -78,12 +82,13 @@ value, unreachable source, missing column) degrades only that enricher.
 | `<name>:unavailable` | it could not be determined: error, timeout, breaker, degraded, list not loaded, ambiguous, missing column |
 | `<name>:stale` | older than `stale_after` because the source is failing (also added to a `<name>` verdict from such a table) |
 
-A key that was not reported (address `::`, ifindex 0, or a column whose
-processor already flagged the flow) is skipped without a flag. An enricher with a
+A key that was not reported (address `::`, a number 0, an empty string in a
+column no processor fills, or a column whose processor already flagged the flow)
+is skipped without a flag. An enricher with a
 missing ClickHouse column writes no columns at all, only the flag.
 
-A legitimate mass deletion above `max_delete_ratio` is rejected too: raise the
-ratio and remove `<snapshot_dir>/<name>.snap`.
+A legitimate mass deletion above both limits is rejected too: raise one and remove
+`<snapshot_dir>/<name>.snap`.
 
 ## Metrics
 

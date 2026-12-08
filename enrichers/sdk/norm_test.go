@@ -16,12 +16,12 @@ func TestNormalizers(t *testing.T) {
 		"xe-0/0/0": "xe-0/0/0", "et-0/0/1": "et-0/0/1", "ge-0/0/0.0": "ge-0/0/0.0", "ae0": "ae0",
 		"  Fa0/1 ": "fastethernet0/1", "Management1": "management1", "weird iface": "weird iface", "": "", "7": "7",
 	} {
-		if got := sdk.NormIfName(in); got != want {
+		if got := sdk.NormalizeIfName(in); got != want {
 			t.Errorf("ifname(%q) = %q, want %q", in, got, want)
 		}
 	}
-	for in, want := range map[string]string{"sw1.example.net": "sw1", "sw1": "sw1", "192.0.2.1": "192.0.2.1", "2001:db8::1": "2001:db8::1", ".hidden": ".hidden"} {
-		if got := sdk.NormShortHost(in); got != want {
+	for in, want := range map[string]string{"sw1.example.net": "sw1", "SW1.Example.NET": "sw1", "sw1": "sw1", "192.0.2.1": "192.0.2.1", "2001:db8::1": "2001:db8::1", ".hidden": ".hidden"} {
+		if got := sdk.NormalizeShortHost(in); got != want {
 			t.Errorf("shorthost(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -55,7 +55,7 @@ func FuzzNormalizersIdempotent(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
-		for name, fn := range map[string]func(string) string{"ifname": sdk.NormIfName, "shorthost": sdk.NormShortHost} {
+		for name, fn := range map[string]func(string) string{"ifname": sdk.NormalizeIfName, "shorthost": sdk.NormalizeShortHost, "lower": sdk.NormalizeLower} {
 			once := fn(s)
 			if twice := fn(once); twice != once {
 				t.Errorf("%s is not idempotent: %q -> %q -> %q", name, s, once, twice)
