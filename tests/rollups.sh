@@ -7,13 +7,21 @@
 #      give exact per-bucket sums in each rollup, read from the Distributed table and from each
 #      replica's _local table.
 #  (c) live: generator rows (not the marker) reach flows and all three rollups within LIVE_TIMEOUT.
-# Env overrides: ENV_FILE (./.env), LIVE_TIMEOUT seconds (90), SYNC_TIMEOUT seconds (30).
+#  (d) reconciliation (migration 0201), on both replicas: the stored data reconciles with no
+#      difference; injected drift (rows missing from 1m, extra bytes in 5m, a 1h row for an hour
+#      without raw rows, drift outside the rotation) is recorded in sanzu.rollup_reconcile; one
+#      check counts nothing, two make sanzu_rollup_mismatch_hours > 0 in Prometheus and
+#      SanzuRollupMismatch pending; the rebuild SQL of docs/rollups.md clears it; its INSERT
+#      without the DELETE is caught as a double count. Needs docker compose.
+# Env overrides: ENV_FILE (./.env), LIVE_TIMEOUT seconds (90), SYNC_TIMEOUT seconds (30),
+# PROM_TIMEOUT seconds (180).
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ENV_FILE="${ENV_FILE:-$ROOT/.env}"
 LIVE_TIMEOUT="${LIVE_TIMEOUT:-90}"
 SYNC_TIMEOUT="${SYNC_TIMEOUT:-30}"
+PROM_TIMEOUT="${PROM_TIMEOUT:-180}"
 
 fail() { echo "rollups: FAIL: $*" >&2; exit 1; }
 
@@ -91,6 +99,18 @@ done
 
 # ------------------------------------------------------------- (b) synthetic
 marker="TEST-$(date +%s)-$$"
+TABLES="flows_local flows_1m_local flows_5m_local flows_1h_local"
+checked=0
+# Remove the synthetic and injected rows (best effort; the stack is disposable anyway), then let
+# the reconciliation see the cleaned state.
+cleanup() {
+    for t in $TABLES; do
+        q "ALTER TABLE sanzu.$t DELETE WHERE startsWith(flow_type, '$marker') SETTINGS mutations_sync = 2" >/dev/null 2>&1 || true
+    done
+    [ "$checked" = 0 ] || (check_now) >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 # Two consecutive whole hours ending at the current hour (inside every TTL).
 H0=$(( ($(date +%s) / 3600 - 2) * 3600 ))
 H1=$(( H0 + 3600 ))
@@ -169,8 +189,163 @@ for t in flows flows_1m flows_5m flows_1h; do
     done
 done
 
-# Remove the synthetic rows (best effort; the stack is disposable anyway).
-for t in flows_local flows_1m_local flows_5m_local flows_1h_local; do
-    q "ALTER TABLE sanzu.$t DELETE WHERE flow_type = '$marker'" >/dev/null 2>&1 || true
+# -------------------------------------------------------- (d) reconciliation
+compose() {
+    if [ -f "$ENV_FILE" ]; then docker compose --env-file "$ENV_FILE" -f "$ROOT/deploy/docker/compose.yaml" "$@"
+    else docker compose -f "$ROOT/deploy/docker/compose.yaml" "$@"; fi
+}
+chx() { # chx REPLICA [clickhouse-client args...]
+    _h=$1; shift
+    compose exec -T "$_h" clickhouse-client "$@" </dev/null
+}
+check_now() { # run one reconciliation on each replica, after it has caught up
+    for _r in $REPLICAS; do
+        for _t in $TABLES; do chx "$_r" -q "SYSTEM SYNC REPLICA sanzu.$_t"; done
+        _before=$(chx "$_r" -q "SELECT toUnixTimestamp64Milli(max(check_time)) FROM sanzu.rollup_reconcile")
+        chx "$_r" -q "SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv"
+        _i=0
+        until [ "$(chx "$_r" -q "SELECT toUnixTimestamp64Milli(max(check_time)) > $_before FROM sanzu.rollup_reconcile")" = 1 ]; do
+            _i=$((_i + 1))
+            [ $_i -lt "$SYNC_TIMEOUT" ] || fail "$_r: no new check after SYSTEM REFRESH VIEW: $(chx "$_r" -q "SELECT status, exception FROM system.view_refreshes WHERE view = 'rollup_reconcile_mv'")"
+            sleep 1
+        done
+    done
+}
+expect_diff() { # expect_diff HOUR_UNIX ROLLUP "flows bytes packets" (raw - rollup, newest check)
+    for _r in $REPLICAS; do
+        _got=$(chx "$_r" -q "SELECT raw_flows - rollup_flows, raw_bytes - rollup_bytes, raw_packets - rollup_packets
+            FROM sanzu.rollup_reconcile WHERE hour = toDateTime($1) AND \`rollup\` = '$2'
+            ORDER BY check_time DESC LIMIT 1 FORMAT TSV" | tr '\t' ' ')
+        [ "$_got" = "$3" ] || fail "$_r rollup_reconcile hour $1 $2: raw - rollup is '$_got', want '$3'"
+    done
+}
+# The Prometheus scrape query itself, run as sanzu_metrics on each replica.
+SCRAPE_SQL=$(python3 - "$ROOT/prometheus/prometheus.yaml" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+i = next(n for n, l in enumerate(lines) if l.strip() == "- job_name: clickhouse-rollup-reconcile")
+i = next(n for n in range(i, len(lines)) if lines[n].strip() == "- >-")
+ind = len(lines[i + 1]) - len(lines[i + 1].lstrip())
+out = []
+for l in lines[i + 1:]:
+    if l.strip() and len(l) - len(l.lstrip()) < ind:
+        break
+    out.append(l.strip())
+print(" ".join(x for x in out if x))
+PY
+)
+expect_scrape() { # expect_scrape N1m N5m N1h (mismatched hours, per replica)
+    for _r in $REPLICAS; do
+        _out=$(chx "$_r" --user sanzu_metrics --password sanzu_metrics -q "$SCRAPE_SQL" 2>&1) \
+            || fail "$_r: reconcile scrape query as sanzu_metrics failed: $_out"
+        _got=""
+        for _R in $ROLLUPS; do
+            _got="$_got $(echo "$_out" | sed -n "s/^sanzu_rollup_mismatch_hours{.*rollup=\"$_R\".*} //p")"
+        done
+        [ "$_got" = " $1 $2 $3" ] || fail "$_r: mismatched hours (1m 5m 1h) are '$_got', want ' $1 $2 $3'"
+    done
+}
+PROM="http://localhost:$(envget PROMETHEUS_PORT 9090)/api/v1/query"
+expect_prom() { # expect_prom N1m N5m N1h: wait for the series on both replicas, and the alerts
+    _want=""
+    _alerts=""
+    for _r in $REPLICAS; do
+        _want="$_want$_r/1h=$3 $_r/1m=$1 $_r/5m=$2 "
+        [ "$3" = 0 ] || _alerts="$_alerts$_r/1h "
+        [ "$1" = 0 ] || _alerts="$_alerts$_r/1m "
+        [ "$2" = 0 ] || _alerts="$_alerts$_r/5m "
+    done
+    _t0=$(date +%s)
+    while :; do
+        _got=$(curl -sS "$PROM" --data-urlencode 'query=sanzu_rollup_mismatch_hours' | python3 -c '
+import json, sys
+r = json.load(sys.stdin)["data"]["result"]
+print("".join(sorted("%s/%s=%s " % (x["metric"]["replica"], x["metric"]["rollup"], x["value"][1]) for x in r)), end="")')
+        _gota=$(curl -sS "$PROM" --data-urlencode 'query=ALERTS{alertname="SanzuRollupMismatch",alertstate=~"pending|firing"}' | python3 -c '
+import json, sys
+r = json.load(sys.stdin)["data"]["result"]
+print("".join(sorted("%s/%s " % (x["metric"]["replica"], x["metric"]["rollup"]) for x in r)), end="")')
+        [ "$_got" = "$_want" ] && [ "$_gota" = "$_alerts" ] && return 0
+        [ $(( $(date +%s) - _t0 )) -lt "$PROM_TIMEOUT" ] || fail "Prometheus after ${PROM_TIMEOUT}s:
+series: '$_got' want '$_want'
+SanzuRollupMismatch pending/firing: '$_gota' want '$_alerts'"
+        sleep 5
+    done
+}
+# The rebuild SQL exactly as documented, for rollup $1 and the hour starting at unix time $2.
+REBUILD=$(awk '/<!-- rebuild-sql/{f=1; next} f && /^```sql/{g=1; next} g && /^```/{exit} g' "$ROOT/docs/rollups.md")
+[ -n "$REBUILD" ] || fail "no rebuild-sql block in docs/rollups.md"
+rebuild() { # rebuild ROLLUP HOUR_UNIX [insert-only]
+    case $1 in 1m) _fn=toStartOfMinute ;; 5m) _fn=toStartOfFiveMinute ;; 1h) _fn=toStartOfHour ;; esac
+    _sql=$(printf '%s\n' "$REBUILD" | sed "s/flows_1m_local/flows_$1_local/g; s/toStartOfMinute/$_fn/g")
+    [ "${3:-}" != insert-only ] || _sql=$(printf '%s\n' "$_sql" | sed '/^ALTER TABLE/,/;/d')
+    _from=$(q "SELECT toDateTime($2)")
+    _to=$(q "SELECT toDateTime($2 + 3600)")
+    printf '%s\n' "$_sql" | compose exec -T clickhouse-01 clickhouse-client \
+        --param_from="$_from" --param_to="$_to" --multiquery || fail "documented rebuild SQL failed for flows_$1"
+}
+
+HPREV=$(( H0 - 3600 ))        # a checked hour in which this test stored no raw rows
+HOLD=$(( H0 - 100 * 3600 ))   # older than the rotation: checked only while it differs
+
+# No drift: whatever the stack holds reconciles, and the newest check saw the synthetic hour.
+check_now
+checked=1
+for h in $REPLICAS; do
+    got=$(chx "$h" -q "SELECT count() >= 12, countIf(differs), sumIf(raw_flows, hour = toDateTime($H0) AND \`rollup\` = '1m') >= 4
+        FROM sanzu.rollup_reconcile WHERE check_time = (SELECT max(check_time) FROM sanzu.rollup_reconcile) FORMAT TSV")
+    [ "$got" = "$(printf '1\t0\t1')" ] || fail "$h without injected drift (rows>=12, differing, synthetic hour seen) = '$got':
+$(chx "$h" -q "SELECT * FROM sanzu.rollup_reconcile WHERE differs ORDER BY check_time DESC LIMIT 20")"
 done
+expect_scrape 0 0 0
+
+# Inject drift.
+q "ALTER TABLE sanzu.flows_1m_local DELETE WHERE flow_type = '$marker' AND time_received < toDateTime($H1) SETTINGS mutations_sync = 2" >/dev/null
+q "INSERT INTO sanzu.flows_5m_local (time_received, flow_type, bytes) VALUES (toDateTime($H0), '$marker-DRIFT', 5)" >/dev/null
+q "INSERT INTO sanzu.flows_1h_local (time_received, flow_type, bytes, packets, flow_count)
+   VALUES (toDateTime($HPREV), '$marker-DRIFT', 777, 7, 7), (toDateTime($HOLD), '$marker-DRIFT', 777, 7, 7)" >/dev/null
+# The old hour is only looked at because an earlier check found it differing: record such a check.
+for h in $REPLICAS; do
+    chx "$h" -q "INSERT INTO sanzu.rollup_reconcile (check_time, replica, hour, \`rollup\`, raw_flows) VALUES (now64(3), hostName(), toDateTime($HOLD), '1h', 1)"
+done
+prev_raw=$(q "SELECT -toInt64(count()) FROM sanzu.flows_local WHERE time_received >= toDateTime($HPREV) AND time_received < toDateTime($H0)")
+
+check_now
+expect_diff "$H0" 1m "4 1000 10"
+expect_diff "$H0" 5m "0 -5 0"
+expect_diff "$H0" 1h "0 0 0"
+expect_diff "$HPREV" 1h "-7 -777 -7"
+expect_diff "$HOLD" 1h "-7 -777 -7"
+[ "$prev_raw" != 0 ] || [ "$(q "SELECT raw_flows, rollup_flows FROM sanzu.rollup_reconcile WHERE hour = toDateTime($HPREV) AND \`rollup\` = '1h' ORDER BY check_time DESC LIMIT 1 FORMAT TSV")" = "$(printf '0\t7')" ] \
+    || fail "hour present only in flows_1h not recorded as raw 0, rollup 7"
+expect_scrape 0 0 0           # one check is not a mismatch
+check_now
+expect_scrape 1 1 2
+expect_prom 1 1 2
+
+# Repair with the documented SQL: everything clears.
+rebuild 1m "$H0"
+rebuild 5m "$H0"
+rebuild 1h "$HPREV"
+rebuild 1h "$HOLD"
+check_now
+for R in $ROLLUPS; do expect_diff "$H0" "$R" "0 0 0"; done
+expect_diff "$HPREV" 1h "0 0 0"
+expect_diff "$HOLD" 1h "0 0 0"
+expect_scrape 0 0 0
+
+# The INSERT without the DELETE counts the hour twice, and is caught.
+twice=$(q "SELECT -toInt64(count()), -toInt64(sum(bytes)), -toInt64(sum(packets)) FROM sanzu.flows_local
+    WHERE time_received >= toDateTime($H0) AND time_received < toDateTime($H1) FORMAT TSV" | tr '\t' ' ')
+rebuild 1m "$H0" insert-only
+check_now
+expect_diff "$H0" 1m "$twice"
+check_now
+expect_scrape 1 0 0
+rebuild 1m "$H0"
+check_now
+expect_diff "$H0" 1m "0 0 0"
+expect_scrape 0 0 0
+expect_prom 0 0 0
+
 exit 0
