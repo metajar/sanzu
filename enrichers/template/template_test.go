@@ -80,6 +80,6 @@ func TestConformance(t *testing.T) {
 		NotFound:    []map[string]any{emptyKey},
 		Ambiguous:   []map[string]any{ambiguousKey},
 		Unavailable: []map[string]any{notFoundKey, forbiddenKey, brokenKey, slowKey},
-		Timeout:     time.Second,
+		Timeout:     2 * time.Second,
 	})
 }

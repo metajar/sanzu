@@ -126,31 +126,36 @@ func (l *limiter) wait(ctx context.Context, now func() time.Time) bool {
 	}
 }
 
-// allowance bounds the total time batches may spend waiting on one enricher:
-// perSecond of waiting per second.
+// allowance bounds the thread time spent waiting on one enricher's source: the
+// waits of all batches, summed, per second (design 5.3).
+//
+// A batch may wait if any time is left, and is charged what it actually waited,
+// afterwards. Nothing is reserved, so batches behind one fast fetch do not shut
+// each other out. The price is an overshoot of at most concurrent waiters x
+// wait_budget; it is carried as a debt and repaid by time, so the long-run bound
+// holds.
 type allowance struct {
 	mu        sync.Mutex
 	perSecond time.Duration
-	avail     time.Duration
-	last      time.Time
+	avail     time.Duration // negative: overdrawn
+	last      time.Time     // last refill
 }
 
-// take reserves up to want and returns what was granted.
-func (a *allowance) take(now time.Time, want time.Duration) time.Duration {
+// open reports whether a batch may wait now.
+func (a *allowance) open(now time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if d := now.Sub(a.last); d > 0 {
-		a.avail = min(a.perSecond, a.avail+time.Duration(min(d, time.Second).Seconds()*float64(a.perSecond)))
+		refill := min(d, time.Hour).Seconds() * float64(a.perSecond)
+		a.avail = time.Duration(min(float64(a.perSecond), float64(a.avail)+refill))
 		a.last = now
 	}
-	grant := max(0, min(want, a.avail))
-	a.avail -= grant
-	return grant
+	return a.avail > 0
 }
 
-// refund returns the unused part of a grant.
-func (a *allowance) refund(d time.Duration) {
+// charge records a wait that is over.
+func (a *allowance) charge(waited time.Duration) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.avail = min(a.perSecond, a.avail+max(0, d))
+	a.avail -= waited
 }

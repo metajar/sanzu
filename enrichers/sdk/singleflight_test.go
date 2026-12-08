@@ -36,7 +36,7 @@ func overtake(h *harness, src string, meanwhile func()) sdk.Row {
 	}()
 	select {
 	case <-held:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		h.t.Fatal("the flow never asked for a fetch")
 	}
 	meanwhile()

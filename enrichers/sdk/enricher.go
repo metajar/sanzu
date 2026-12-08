@@ -297,14 +297,23 @@ func (e *enricher[K]) fromCache(row Row, b *boundBinding, k K, bt *batch[K]) {
 		if c.used.Load() != bt.now {
 			c.used.Store(bt.now)
 		}
-		age := time.Duration(bt.now - c.fetched)
-		switch c.state {
-		case stFound:
-			if age < e.settings.TTL {
+		if c.state == stError {
+			if bt.now < c.retryAt.Load() && !e.br.blocked(bt.now) {
+				e.write(row, b, e.defaults)
+				e.flagUnavailable(row, rError, &bt.st)
+				return
+			}
+		} else {
+			// An answer: found, not found or ambiguous.
+			ttl := e.settings.TTL
+			if c.state != stFound {
+				ttl = e.settings.NegativeTTL
+			}
+			if age := time.Duration(bt.now - c.fetched); age < ttl {
 				bt.st.hits++
 				e.serve(row, b, k, c, bt)
 				// Refresh ahead of expiry so that hot keys never miss.
-				if age >= e.settings.TTL*4/5 {
+				if age >= ttl*4/5 {
 					e.refresh(k, c, bt.now)
 				}
 				return
@@ -314,19 +323,7 @@ func (e *enricher[K]) fromCache(row Row, b *boundBinding, k K, bt *batch[K]) {
 				e.serve(row, b, k, c, bt)
 				return
 			}
-			fallback = c
-		case stNotFound, stAmbiguous:
-			if age < e.settings.NegativeTTL {
-				bt.st.hits++
-				e.serve(row, b, k, c, bt)
-				return
-			}
-		case stError:
-			if bt.now < c.retryAt.Load() && !e.br.blocked(bt.now) {
-				e.write(row, b, e.defaults)
-				e.flagUnavailable(row, rError, &bt.st)
-				return
-			}
+			fallback = c // serve it if the refetch gives no answer in time
 		}
 	}
 	if fallback == nil && e.br.blocked(bt.now) {
@@ -347,19 +344,23 @@ func (e *enricher[K]) fromCache(row Row, b *boundBinding, k K, bt *batch[K]) {
 	bt.pend = append(bt.pend, pending[K]{row: row, k: k, b: b, f: f, fallback: fallback})
 }
 
-// serve writes a cache entry's verdict.
+// serve writes a cache entry's verdict. An answer older than stale_after (its
+// refetches have been failing) says so.
 func (e *enricher[K]) serve(row Row, b *boundBinding, k K, c *centry, bt *batch[K]) {
+	stale := bt.now-c.fetched > int64(e.lookupStaleAfter())
 	switch c.state {
 	case stFound:
 		e.write(row, b, c.vals)
-		if bt.now-c.fetched > int64(e.lookupStaleAfter()) {
+		if stale {
 			e.flagStaleValue(row, &bt.st)
 		}
 		for o := e.oldest.Load(); c.fetched < o && !e.oldest.CompareAndSwap(o, c.fetched); o = e.oldest.Load() {
 		}
 	case stNotFound:
 		e.write(row, b, e.defaults)
-		e.notFound(row, k, bt)
+		if e.notFound(row, k, bt) && stale {
+			e.flagStaleValue(row, &bt.st)
+		}
 	case stAmbiguous:
 		e.write(row, b, e.defaults)
 		e.flagUnavailable(row, rAmbiguous, &bt.st)
@@ -369,14 +370,14 @@ func (e *enricher[K]) serve(row Row, b *boundBinding, k K, c *centry, bt *batch[
 	}
 }
 
-// await gives the batch's fetches one shared wait of at most wait_budget, paid
-// from the allowance, then settles every waiting flow.
+// await gives the batch's fetches one shared wait of at most wait_budget, if the
+// allowance has time left, then settles every waiting flow.
 func (e *enricher[K]) await(ctx context.Context, bt *batch[K]) {
-	budget := e.settings.WaitBudget
-	grant := e.allow.take(e.clock(), budget)
-	if grant > 0 {
+	late := rAllowance
+	if e.allow.open(e.clock()) {
+		late = rBudget
 		start := time.Now()
-		timer := time.NewTimer(grant)
+		timer := time.NewTimer(e.settings.WaitBudget)
 	wait:
 		for i := range bt.pend {
 			select {
@@ -388,11 +389,7 @@ func (e *enricher[K]) await(ctx context.Context, bt *batch[K]) {
 			}
 		}
 		timer.Stop()
-		e.allow.refund(grant - time.Since(start))
-	}
-	late := rBudget
-	if grant < budget {
-		late = rAllowance
+		e.allow.charge(time.Since(start))
 	}
 	bt.now = e.now()
 	for i := range bt.pend {
@@ -521,7 +518,7 @@ func (e *enricher[K]) fetch(ctx context.Context, j job[K], strs *interner) {
 		}
 		e.failed(err, now, probe)
 		hold := int64(min(errorHold, e.settings.NegativeTTL))
-		if old := e.cache.get(j.k); old != nil && old.state == stFound {
+		if old := e.cache.get(j.k); old != nil && old.state != stError {
 			old.retryAt.Store(now + hold) // keep serving it
 			return
 		}

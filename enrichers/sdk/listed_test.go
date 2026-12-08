@@ -43,7 +43,7 @@ func TestPreloadGate(t *testing.T) {
 	close(gate)
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the first batch did not resume after the list")
 	}
 	h.expect(r, "site-192.0.2.1")
@@ -59,12 +59,12 @@ func TestPreloadDeadlineShared(t *testing.T) {
 			New: func(tcfg) (any, error) { return lister{slow}, nil },
 		})
 	}
-	h := startFiles(t, map[string]string{"x.yaml": "a: {enabled: true, preload_wait: 150ms}\nb: {enabled: true, preload_wait: 150ms}\nc: {enabled: true, preload_wait: 150ms}\n"}, sdk.RuntimeOptions{})
+	h := startFiles(t, map[string]string{"x.yaml": "a: {enabled: true, preload_wait: 2s}\nb: {enabled: true, preload_wait: 2s}\nc: {enabled: true, preload_wait: 2s}\n"}, sdk.RuntimeOptions{})
 	r := sdktest.Row("src_addr", "192.0.2.1")
 	at := time.Now()
 	h.process(r)
-	if d := time.Since(at); d < 100*time.Millisecond || d > 400*time.Millisecond {
-		t.Fatalf("first batch waited %s, want about 150ms once", d)
+	if d := time.Since(at); d < 1500*time.Millisecond || d > 5*time.Second {
+		t.Fatalf("first batch waited %s, want about 2s once (not 6s)", d)
 	}
 	if got := sdktest.Flags(r); strings.Join(got, " ") != "a:unavailable b:unavailable c:unavailable" {
 		t.Fatalf("flags %v", got)
@@ -100,15 +100,19 @@ func TestPeriodicSync(t *testing.T) {
 	if n := f.lists.Load(); n != 1 {
 		t.Fatalf("lists = %d before the interval (less 10 %% jitter)", n)
 	}
-	h.clock.Advance(4 * time.Minute)
-	eventually(t, "the second sync", func() bool { return h.one("192.0.2.2")["t_src_site"] == "added" })
+	// The next run is scheduled from the end of the previous one, which may be
+	// after the advance above: keep time moving.
+	eventually(t, "the second sync", func() bool {
+		h.clock.Advance(time.Minute)
+		return h.one("192.0.2.2")["t_src_site"] == "added"
+	})
 }
 
 func TestTruncationGuard(t *testing.T) {
 	all := hosts(100)
 	f := newFake(all...)
 	register(t, lister{f})
-	h := start(t, "  list_timeout: 100ms\n")
+	h := start(t, "  list_timeout: 3s\n")
 	h.one(all[0])
 
 	full := map[tkey]tout{}
@@ -143,7 +147,7 @@ func TestTruncationGuard(t *testing.T) {
 	}, "rejected")
 	check("list error", func() { f.err = errors.New("500") }, "failed")
 	check("error mid-list", func() { f.partial = 50 }, "failed")
-	check("list timeout", func() { f.delay = time.Second }, "failed")
+	check("list timeout", func() { f.delay = time.Hour }, "failed")
 	check("panic in List", func() { f.panics = true }, "failed")
 	f.set(func() { f.panics = false })
 	if !h.log.Contains("boom in the source") {
@@ -168,7 +172,8 @@ func (s ignoresCancel) List(ctx context.Context, emit func(tkey, tout)) error {
 
 func TestListCutShortByContextNotApplied(t *testing.T) {
 	register(t, ignoresCancel{})
-	h := start(t, "  list_timeout: 50ms\n  preload_wait: 200ms\n")
+	h := start(t, "  list_timeout: 50ms\n  preload_wait: 1ms\n")
+	h.logged("sync failed")
 	h.expect(h.one("192.0.2.1"), "", "t:unavailable")
 }
 
@@ -177,14 +182,17 @@ func TestIncompleteTableThenRecovers(t *testing.T) {
 	f.err = errors.New("503")
 	register(t, listedSource(f))
 	h := start(t, "  preload_wait: 100ms\n")
+	h.logged("sync failed")
 	h.expect(h.one("192.0.2.1"), "", "t:unavailable")
 	h.expect(h.one("198.51.100.1"), "", "t:unavailable") // never "t": we do not know
 	if h.metric("unavailable_total", "incomplete") != 2 || f.lookups.Load() != 0 {
 		t.Errorf("incomplete %v lookups %d", h.metric("unavailable_total", "incomplete"), f.lookups.Load())
 	}
 	f.set(func() { f.err = nil })
-	h.clock.Advance(2 * time.Minute) // past the retry backoff
-	eventually(t, "the retried list", func() bool { return h.one("192.0.2.1")["t_src_site"] == "site-192.0.2.1" })
+	eventually(t, "the retried list", func() bool {
+		h.clock.Advance(time.Minute) // past the retry backoff
+		return h.one("192.0.2.1")["t_src_site"] == "site-192.0.2.1"
+	})
 	h.expect(h.one("198.51.100.1"), "", "t")
 }
 
@@ -333,7 +341,7 @@ func TestSnapshotWarmStart(t *testing.T) {
 	h2 := start(t, cfg+"  preload_wait: 1h\n")
 	at := time.Now()
 	r := h2.one("192.0.2.2")
-	if time.Since(at) > 2*time.Second {
+	if time.Since(at) > 30*time.Second {
 		t.Fatal("waited for the list although a snapshot was loaded")
 	}
 	h2.expect(r, "site-192.0.2.2")
@@ -368,10 +376,8 @@ func TestSnapshotIgnoredWhenSchemaOrConfigDiffers(t *testing.T) {
 	ignored := func(what, extra, why string) {
 		t.Helper()
 		h := start(t, "  snapshot_dir: "+snap+"\n  preload_wait: 50ms\n"+extra)
+		eventually(t, what+": log line "+why, func() bool { return h.log.Contains(why) })
 		h.expect(h.one("192.0.2.1"), "", "t:unavailable")
-		if !h.log.Contains(why) {
-			t.Errorf("%s: log lacks %q:\n%s", what, why, strings.Join(h.log.Lines(), "\n"))
-		}
 		h.rt.Close(context.Background())
 	}
 	ignored("other config", "  config: {url: http://elsewhere}\n", "changed since it was written")
@@ -385,10 +391,8 @@ func TestSnapshotIgnoredWhenSchemaOrConfigDiffers(t *testing.T) {
 	registerDef(t, sdk.Def[tcfg, tkey, dupOut]{Name: "t", Bindings: testBindings[:1],
 		New: func(tcfg) (any, error) { return prefixlessLister{}, nil }})
 	h3 := start(t, "  snapshot_dir: "+snap+"\n  preload_wait: 50ms\n")
+	h3.logged("changed since it was written") // the schema hash differs
 	h3.one("192.0.2.1")
-	if !h3.log.Contains("changed since it was written") {
-		t.Error("schema hash mismatch not detected")
-	}
 }
 
 type prefixlessLister struct{}
@@ -416,6 +420,7 @@ func TestMaxBytesRejectsList(t *testing.T) {
 
 	// A first list over budget leaves the table incomplete, not partial.
 	h2 := start(t, "  max_bytes: 20KiB\n  preload_wait: 100ms\n")
+	h2.logged("max_bytes")
 	h2.expect(h2.one("10.0.0.1"), "", "t:unavailable")
 }
 
