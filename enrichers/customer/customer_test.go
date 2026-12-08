@@ -2,13 +2,16 @@ package customer
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/metajar/sanzu/enrichers/sdk"
 	"github.com/metajar/sanzu/enrichers/sdk/sdktest"
@@ -158,4 +161,59 @@ func TestConformance(t *testing.T) {
 		},
 		NotFound: []map[string]any{key("::ffff:8.8.8.8"), key("2001:db8:2::1")},
 	})
+}
+
+// In the runtime: longest prefix match for IPv4 and IPv6, which addresses are
+// flagged, and what a broken file does to a running enricher.
+func TestInFlows(t *testing.T) {
+	source := file(t, header+
+		"10.0.0.0/8,C-1,Wide\n"+
+		"10.1.0.0/16,C-2,Middle\n"+
+		"10.1.2.0/24,C-3,Narrow\n"+
+		"10.1.2.3/32,C-4,Host\n"+
+		"2001:db8::/32,C-5,Wide6\n"+
+		"2001:db8:1::/48,C-6,Narrow6\n")
+	dir := t.TempDir()
+	yaml := fmt.Sprintf("customer:\n  enabled: true\n  sync_interval: 9m\n  config:\n    source: %q\n    own_ranges: [10.0.0.0/8, 172.16.0.0/12, 2001:db8::/32, 2001:aaaa::/32]\n", source)
+	if err := os.WriteFile(filepath.Join(dir, "customer.yaml"), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clock, metrics := sdktest.NewClock(), &sdktest.Metrics{}
+	rt, err := sdk.NewRuntime(sdk.RuntimeOptions{Dir: dir, Env: func(string) string { return "" }, Now: clock.Now, Metrics: metrics})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close(context.Background())
+
+	check := func(src, dst, srcID, dstID string, flags ...string) {
+		t.Helper()
+		r := sdktest.Row("src_addr", src, "dst_addr", dst)
+		rt.ProcessBatch(context.Background(), []sdk.Row{r})
+		if r["src_customer_id"] != srcID || r["dst_customer_id"] != dstID || !slices.Equal(sdktest.Flags(r), flags) {
+			t.Errorf("%s -> %s: %v %v flags %v, want %q %q %v", src, dst,
+				r["src_customer_id"], r["dst_customer_id"], sdktest.Flags(r), srcID, dstID, flags)
+		}
+	}
+	check("::ffff:10.200.0.1", "::ffff:10.1.200.1", "C-1", "C-2")
+	check("::ffff:10.1.2.200", "::ffff:10.1.2.3", "C-3", "C-4")
+	check("2001:0db8:0002:0000:0000:0000:0000:0001", "2001:0db8:0001:0000:0000:0000:0000:0001", "C-5", "C-6")
+	// Public, and private outside own_ranges: not a customer, no flag.
+	check("::ffff:8.8.8.8", "::ffff:192.168.1.1", "", "")
+	// Inside own_ranges without a customer: one flag, however many sides.
+	check("::ffff:172.16.0.1", "::ffff:10.0.0.1", "", "C-1", "customer")
+	check("::ffff:172.16.0.1", "2001:aaaa::1", "", "", "customer")
+	// Address not reported.
+	check("::", "::", "", "")
+
+	// The file breaks: the next sync is refused and the old table stays.
+	if err := os.WriteFile(source, []byte(header+"10.0.0.0/8,C-9,New\nbroken line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(10 * time.Minute)
+	for deadline := time.Now().Add(30 * time.Second); metrics.Get("sanzu_enrich_sync_rejected_total", "customer") == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the broken file was not refused")
+		}
+	}
+	check("::ffff:10.200.0.1", "::ffff:10.1.2.3", "C-1", "C-4")
 }
