@@ -23,13 +23,14 @@ In these runs (Docker, one shard):
 
 - **No acknowledged record was missing** from raw `flows_local` on either replica, under either
   setting, and `flows-dlq` did not grow.
-- **With `async_insert=0`, every rollup equalled the raw rows** of its replica (totals of flows,
-  bytes and packets per exporter), duplicates included. With `async_insert=1`, one `ch-kill` left
-  `flows_1m` and `flows_1h` differing from raw, and the rollup reconciliation reported it. The pinned
-  setting does not rule this out (see "When a rollup can differ from raw").
+- **A ClickHouse SIGKILL can leave rollups out of step with raw, under the pinned setting too:**
+  3 of 40 repeated `ch-kill` runs (and 1 of 8 other `async_insert=0` runs of that fault). Raw held
+  records twice that some rollups held once. The rollup reconciliation reports it; nothing prevents
+  it (see "When a rollup can differ from raw"). Everywhere else with `async_insert=0`, every rollup
+  equalled the raw rows of its replica (totals of flows, bytes and packets per exporter).
 - **With `async_insert=0`** (now pinned), the same block sent again within the deduplication window
   was dropped. A redelivery that Connect re-batched after being killed was **not**, nor was a resend
-  with no hash kept: that is where all the duplicates came from.
+  with no hash kept, nor the resend in the `ch-kill` cases above.
 - **With `async_insert=1`** (the server default since 26.2, and what Sanzu 0.1.1 ran) the same
   INSERT sent again was also stored again when ClickHouse flushed it together with other inserts.
 
@@ -74,9 +75,15 @@ offset Kafka gave it (produced with `acks=all`).
   each fault.
 
 The test fails on a missing or unknown ID, a row that differs from its record, a rollup that differs
-from raw, an audit finding, a difference recorded by the reconciliation, `flows-dlq` growth, or a fault that turns out not to have taken effect
+from raw, a reconciliation that does not record exactly what the tables show, an audit finding,
+`flows-dlq` growth, or a fault that turns out not to have taken effect
 (no failed or late INSERT; for `connect-kill`, no stored record with an uncommitted offset).
 Duplicates caused by a fault are reported, not failed; in `retry-block` they fail.
+
+One difference does not fail: after `ch-kill`, a rollup may differ from raw if the reconciliation
+records exactly that difference (per replica and rollup: flows, bytes and packets). The test then
+prints `ch-kill: rollup divergence (crash-durability), detected by reconciliation`. The four runs in
+the table below ran before this rule, so their divergence counted as a failure.
 
 At the end, also after a failure or an interrupt, the test deletes its rows from all four tables,
 resets the table settings, and verifies both: no row left, no difference in the reconciliation, table
@@ -107,7 +114,7 @@ replicas.
 | `async_insert=1`, run 2 | 1 | 473 | 22.1 to 13.1 | 0 |
 
 `retry-block` makes every run with `async_insert=1` fail, as it should; it inserts rows by hand,
-without provenance, so there is no audit for it. All runs with `async_insert=0` passed.
+without provenance, so there is no audit for it. Both runs with `async_insert=0` passed.
 
 ## Double counting after a crash between "stored" and "committed"
 
@@ -162,29 +169,57 @@ here are much larger per fault because the test holds the window open on purpose
 
 ## When a rollup can differ from raw
 
-An INSERT and its materialized views are not atomic
-([issue 104661](https://github.com/ClickHouse/ClickHouse/issues/104661)), so a failure can leave
-some tables written and others not. What the resend then does was probed deterministically (a
-temporary `CHECK` constraint on `flows_1m_local` made a 1,000-row INSERT into `sanzu.flows` fail
-after raw was written; the constraint was dropped before the resend):
+An INSERT and its materialized views are not crash-durable together
+([issue 104661](https://github.com/ClickHouse/ClickHouse/issues/104661)).
+
+**Measured rate, `async_insert=0`.** `ch-kill` alone, 40 runs in a row on one stack (1-minute load 10
+to 44), 150,000 records each:
+
+| Runs | Raw `flows_local` | `flows_1m` / `flows_5m` / `flows_1h` | Missing IDs |
+|---|---|---|---|
+| 37 | no duplicates | equal to raw | 0 |
+| 1 | 152,858 (+2,858) | 150,000 / 150,000 / 150,000 | 0 |
+| 1 | 160,000 (+10,000) | 150,000 / 150,000 / 150,000 | 0 |
+| 1 | 152,862 (+2,862) | 150,000 / 150,000 / 150,000 | 0 |
+
+One more `async_insert=0` run (in the full test suite, the other 7 full runs being clean) left raw
+and `flows_5m` at 159,976 and `flows_1m` and `flows_1h` at 150,000. With `async_insert=1` the same
+shape appeared in 1 of the 2 runs in the table above (9,050).
+
+In every case:
+
+- **raw was above the rollups, never below**, identical on both replicas;
+- **the rollups that differed held the correct count**: the extra rows are duplicates in raw (and, in
+  the two mixed cases, in `flows_5m` too);
+- the provenance audit counted exactly those duplicate rows;
+- ClickHouse deduplicated nothing (`DuplicatedInsertedBlocks` did not move). Why raw did not
+  recognise the resend is **not established**: the killed server kept no log entry of the first
+  attempt.
+
+**Detection.** The reconciliation reports it. It checks an hour once it is closed, 10 minutes after
+it ends, every 15 minutes, and counts it as mismatched at the second such check, about 30 minutes
+after the **hour ends** (so up to about an hour and a half after the crash;
+[rollups](../rollups.md#reconciliation)). Hours further back, such as a replayed backlog, wait for
+the rotation.
+
+**Repair.** The procedure is ["Rebuild a rollup from raw"](../rollups.md#rebuild-a-rollup-from-raw),
+but it **assumes raw is right, and in these cases raw was the wrong side**: rebuilding would copy the
+duplicates into rollups that were correct. Run the provenance audit for the hour first. If it reports
+duplicate rows there, do not rebuild until the duplicates are dealt with; no tested procedure for
+removing them is given here. Note that "another rollup agrees with raw" does not prove raw right:
+in the mixed cases `flows_5m` agreed with raw and both were wrong.
+
+**Prevention is a separate follow-up, not done here.**
+
+**A failed INSERT without a crash** behaves differently. In a deterministic probe, a temporary
+`CHECK` constraint on `flows_1m_local` made a 1,000-row INSERT into `sanzu.flows` fail after raw was
+written (every rollup 0, all six trials); the constraint was dropped before the resend:
 
 | Resend | Rows afterwards: raw / each rollup | Trials |
 |---|---|---|
 | The same block, `async_insert=0` | 1,000 / 1,000: repaired | 2 of 2 |
 | The same block, `async_insert=1`, nothing else queued | 1,000 / 1,000: repaired | 2 of 2 |
 | The block with one more row (batched differently), `async_insert=0` | **2,001 / 1,001: raw differs from the rollups** | 2 of 2 |
-
-After the failed INSERT, raw held 1,000 rows and every rollup 0 in all six trials.
-
-In `ch-kill`, `async_insert=1`, run 2, raw and `flows_5m` ended with 9,050 rows twice, `flows_1m`
-and `flows_1h` with the same rows once. The inference, not traced: the kill came after raw and
-`flows_5m` were written, and the resend, flushed in another mix, was stored in all four tables.
-
-So with `async_insert=0` a resend of the identical block completes a partial write, but a re-batched
-or post-window resend would leave raw above the rollups that missed the first attempt (the
-post-window case is inferred, not probed). No
-`async_insert=0` fault run hit that. The reconciliation does report this kind (it is a difference),
-unlike duplicates stored in all four tables.
 
 ## Why there are duplicates
 
@@ -227,8 +262,8 @@ Deduplication holds only while all of these do: the resent block has identical c
 boundaries; its hash is still in the window (defaults: 10,000 blocks and 3,600 s); there is one
 shard.
 
-**What produced no duplicates.** `ch-kill` gave none in any `async_insert=0` run: the killed server
-had not committed the INSERTs that were in flight (inferred from the counts).
+**`ch-kill` usually gives no duplicates**; the exceptions are under "When a rollup can differ from
+raw".
 
 ## Earlier runs
 
@@ -241,8 +276,8 @@ first `async_insert=1` run had no `keeper-stall`.
 
 ## Limits of this evidence
 
-- A handful of runs per setting. A crash at another instant can behave differently, as the one
-  partial write above shows; the test fails when a rollup differs from raw.
+- A handful of full runs per setting. A crash at another instant can behave differently, as the
+  `ch-kill` divergence shows; 40 runs of one fault do not give a precise rate.
 - A real expiry of the deduplication window (10,000 blocks, 3,600 s) was emulated, not waited for.
 - One shard only. With more shards and the `rand()` sharding key a resend splits into different
   blocks (inferred; not tested). A deterministic sharding key has not been shown to be enough to
