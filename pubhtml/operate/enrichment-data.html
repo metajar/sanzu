@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Refresh enrichment data · Sanzu</title>
 <meta name="description" content="Edit the exporter, interface and prefix files, replace the synthetic GeoIP database with real data, load it on Docker or Kubernetes and watch its age.">
-<meta name="sanzu:source" content="docs/enrichment.md connect/data/README.md connect/data/geoip/README.md deploy/helm/README.md">
+<meta name="sanzu:source" content="docs/enrichment.md connect/data/README.md connect/data/geoip/README.md deploy/helm/README.md connect/data/exporters.csv connect/data/interfaces.csv generator/README.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/operate/enrichment-data.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 8</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/README.md">connect/<wbr>data/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/geoip/README.md">connect/<wbr>data/<wbr>geoip/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/README.md">connect/<wbr>data/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/geoip/README.md">connect/<wbr>data/<wbr>geoip/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/exporters.csv">connect/<wbr>data/<wbr>exporters.csv</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/interfaces.csv">connect/<wbr>data/<wbr>interfaces.csv</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -160,10 +160,25 @@
 </div>
 <p>The comment lines at the top of each file document its format. Fields must not contain <code>|</code>. In <code>sampling_rate</code>, use nothing or a whole number from 1 to 4294967295.</p>
 
+<h3 id="the-demo-rows">The demo rows</h3>
+<p>The sample files describe, among others, these four exporters. <code>edge-4</code> and <code>edge-5</code> are new in 0.1.1. On each, interface index 1 is <code>external</code> and index 2 is <code>internal</code>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Exporter</th><th>Site</th><th>Demo format and sampling</th><th>Index 1</th><th>Index 2</th></tr></thead>
+  <tbody>
+    <tr><td><code>edge-2</code>, 192.0.2.1</td><td><code>north</code></td><td>sFlow, 1:1000</td><td><code>ge-0/0/0</code> peering-ix, 1 Gbit/s</td><td><code>ge-0/0/1</code> office-lan, 1 Gbit/s</td></tr>
+    <tr><td><code>edge-3</code>, 192.0.2.2</td><td><code>south</code></td><td>sFlow, 1:512</td><td><code>ge-0/0/0</code> transit-b, 1 Gbit/s</td><td><code>ge-0/0/1</code> branch-lan, 1 Gbit/s</td></tr>
+    <tr><td><code>edge-4</code>, 192.0.2.3</td><td><code>east</code></td><td>NetFlow v9, 1:100</td><td><code>ge-0/0/0</code> transit-c, 1 Gbit/s</td><td><code>ge-0/0/1</code> warehouse-lan, 1 Gbit/s</td></tr>
+    <tr><td><code>edge-5</code>, 192.0.2.4</td><td><code>west</code></td><td>IPFIX, 1:2000</td><td><code>xe-0/0/0</code> transit-d, 10 Gbit/s</td><td><code>xe-0/0/1</code> campus-lan, 10 Gbit/s</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The rows for <code>edge-4</code> and <code>edge-5</code> have no <code>sampling_rate</code> on purpose, so a stored rate of 100 or 2000 can only have come from the flows.</p>
+
 <h2 id="edit-build-load-docker">Edit, build, load (Docker)</h2>
 <ol class="steps">
   <li><span class="step-title">Edit the CSV files</span>
-    <p>Replace the sample rows with your own. Keep in mind that the Docker demo agents are the rows for 192.0.2.1 and 192.0.2.2: if you remove them, the demo traffic loses its names and boundaries.</p></li>
+    <p>Replace the sample rows with your own. Keep in mind that the demo exporters of the Docker service <code>flowgen</code> are the rows for 192.0.2.1 to 192.0.2.4 (<a href="#the-demo-rows">below</a>): if you change or remove them, the demo traffic loses its names or boundaries.</p></li>
   <li><span class="step-title">Compile</span>
     <pre><code>make enrich-data</code></pre>
     <p>This runs <code>connect/data/build</code> (needs <code>python3</code>). A bad address, a duplicate key or an invalid field stops it with a message.</p></li>
@@ -263,7 +278,11 @@ python3 connect/data/tools/geoip_compile.py COUNTRY.mmdb ASN.mmdb my-gen/geoip.m
 <aside class="toc" aria-labelledby="toc-heading">
   <p class="toc-heading" id="toc-heading">On this sheet</p>
   <ol>
-    <li><a href="#the-files">The files</a></li>
+    <li><a href="#the-files">The files</a>
+      <ol>
+        <li><a href="#the-demo-rows">The demo rows</a></li>
+      </ol>
+    </li>
     <li><a href="#edit-build-load-docker">Edit, build, load (Docker)</a></li>
     <li><a href="#geoip-replace-the-test-data">GeoIP: replace the test data</a>
       <ol>
