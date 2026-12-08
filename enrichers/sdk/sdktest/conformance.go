@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -242,6 +243,9 @@ func Conformance(t *testing.T, name string, fx Fixtures) {
 		}
 		defer rt.Close(context.Background())
 		info := tool.Info()
+		if !slices.ContainsFunc(rt.Columns(), func(c sdk.Column) bool { return c.Enricher == name }) {
+			t.Fatalf("%s is not enabled in Fixtures.Dir", name)
+		}
 		for _, c := range fx.Found {
 			row := Row()
 			for _, b := range info.Bindings {
