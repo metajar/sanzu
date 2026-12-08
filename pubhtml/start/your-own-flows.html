@@ -199,7 +199,7 @@
 <p>The stat <strong>Traffic not counted: unknown boundary</strong> on Traffic overview shows how much is left out for this reason. To fix it, add the exporter and its interfaces to the inventory: <a href="onboarding-exporter.html">Onboard an exporter</a>. Names and boundaries are written into each row when it is stored, so rows that arrived earlier stay unlabelled.</p>
 
 <h2 id="sampling-rate-0">Sampling rate 0</h2>
-<p>Routers usually look at only one packet in <em>N</em>, the <em>sampling rate</em>, and Sanzu multiplies bytes and packets by <em>N</em> when you query. A rate of 0 means the rate is unknown. That happens with NetFlow v5 without the sampling field, with NetFlow v9 or IPFIX before the router has sent its sampler option table, or with a device that never sends it.</p>
+<p>Routers usually look at only one packet in <em>N</em>, the <em>sampling rate</em>, and the dashboards multiply bytes and packets by <em>N</em> when they query. A rate of 0 means the rate is unknown. That happens with NetFlow v5 without the sampling field, with NetFlow v9 or IPFIX before the router has sent its sampler option table, or with a device that never sends it.</p>
 <ul>
   <li>Unknown traffic is counted 1:1. If the device really samples, its traffic is under-counted by that factor.</li>
   <li>Fix it by making the router send the sampler option table, or by setting <code>sampling_rate</code> for the exporter in <code>connect/data/exporters.csv</code> (<code>1</code> for an unsampled device).</li>

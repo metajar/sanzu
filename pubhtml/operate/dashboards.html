@@ -138,7 +138,7 @@
 <!-- /site:sheet -->
 </header>
 
-<p><em>Grafana</em> is the web application that draws the charts. All five dashboards are loaded from files in the repository into the folder <strong>Sanzu</strong>. Changes made in the browser cannot be saved: edit the JSON under <code>grafana/dashboards/</code> instead.</p>
+<p><em>Grafana</em> is the web application that draws the charts. All five dashboards are loaded from files in the repository into the folder <strong>Sanzu</strong>. Changes made in the browser cannot be saved: edit the JSON under <code>grafana/dashboards/</code> instead. In Grafana's list, two of them carry a prefix: <em>Sanzu / Top talkers</em> and <em>Sanzu / Exporters and interfaces</em>.</p>
 
 <div class="table-wrap">
 <table>
@@ -188,7 +188,7 @@
 
 <h3 id="other-settings">Other settings</h3>
 <ul>
-  <li><strong>Exporter</strong> limits the panels to chosen routers. Default: all.</li>
+  <li><strong>Exporter</strong> limits the panels to chosen routers. Default: all. (Raw flow search has its own text box instead.)</li>
   <li><strong>Flow export interval (s)</strong>: 60 (default), 30, 120 or 300. Set it to your routers' active timeout. A long flow is reported once per timeout, so narrower time steps would draw false spikes.</li>
 </ul>
 <p>Bytes and packets are multiplied by each record's sampling rate at query time. A rate of 0 (unknown) counts as 1. Flow record counts are never scaled.</p>
@@ -201,7 +201,7 @@
     <tr><td>Total traffic, Average bit rate, Total packets</td><td>Volume in the selected range, scaled.</td></tr>
     <tr><td>Flow records</td><td>How many records arrived (not scaled).</td></tr>
     <tr><td>Exporters</td><td>How many distinct routers reported. Ignores Count.</td></tr>
-    <tr><td>Traffic with unknown sampling rate</td><td>Share of reported bytes with rate 0. Ignores Count. Should be 0.</td></tr>
+    <tr><td>Traffic with unknown sampling rate</td><td>Share of reported bytes with rate 0. Ignores Count. 0 when every sampling rate is known; the Docker demo's NetFlow generator keeps it above 0.</td></tr>
     <tr><td>Traffic not counted: unknown boundary</td><td>Share Count cannot place because the interface has no boundary. Left out of the other panels.</td></tr>
     <tr><td>Traffic (bits/s) and Packets/s by IP version</td><td>IPv4 against IPv6 over time.</td></tr>
     <tr><td>Flows/s by flow type</td><td>Which export formats are arriving.</td></tr>

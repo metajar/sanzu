@@ -160,14 +160,14 @@ cd sanzu</code></pre>
     <p>You should see Compose report each service, and the command exit without an error.</p></li>
   <li><span class="step-title">Check that flows arrive</span>
     <pre><code>make smoke</code></pre>
-    <p>This runs <code>make up</code> again (it does nothing if the stack is already up) and then <code>tests/smoke.sh</code>. The script is quiet on success: after Compose’s status lines, <code>make</code> prints <code>tests/smoke.sh</code>, and you should see nothing more and no error. On failure it prints one line starting <code>smoke: FAIL:</code> with the reason.</p></li>
+    <p>This runs <code>make up</code> again and then <code>tests/smoke.sh</code>. On a running stack the second <code>make up</code> only runs the two one-shot jobs once more, which is safe. The script is quiet on success: after Compose’s status lines, <code>make</code> prints <code>tests/smoke.sh</code>, and you should see nothing more and no error. On failure it prints one line starting <code>smoke: FAIL:</code> with the reason.</p></li>
   <li><span class="step-title">Open Grafana</span>
     <p>Open <code>http://localhost:3000</code> and log in with <code>admin</code> / <code>admin</code>. The dashboards are in the folder <strong>Sanzu</strong>. Open <strong>Traffic overview</strong>.</p>
     <p>You should see traffic from the demo sources within the first minute or so.</p></li>
 </ol>
 
 <h3 id="what-the-smoke-test-checks">What the smoke test checks</h3>
-<p>Within 60 seconds (the default of its <code>TIMEOUT</code> variable), all of this must be true:</p>
+<p>All of this must be true. For the flow rows to appear, the script waits up to 60 seconds (the default of its <code>TIMEOUT</code> variable).</p>
 <ul>
   <li>Redpanda Connect, the service that decodes and stores flows, answers <code>/ready</code> with HTTP 200.</li>
   <li>Flow rows are in the table <code>sanzu.flows</code>, on both ClickHouse replicas, with a non-zero byte total.</li>
@@ -183,7 +183,7 @@ cd sanzu</code></pre>
 <table>
   <thead><tr><th>Source</th><th>What it sends</th><th>Where you see it</th></tr></thead>
   <tbody>
-    <tr><td><code>sflow-demo</code></td><td>sFlow from two agents that stand in for the sample exporters <code>edge-2</code> (192.0.2.1) and <code>edge-3</code> (192.0.2.2). They use interfaces from the inventory, one external and one internal, with a known sampling rate. About 8 flow samples a second per agent.</td><td>Every dashboard, including Traffic overview and Top talkers with their default settings.</td></tr>
+    <tr><td><code>sflow-demo</code></td><td>sFlow from two agents that stand in for the sample exporters <code>edge-2</code> (192.0.2.1) and <code>edge-3</code> (192.0.2.2). They use interfaces from the inventory, one external and one internal, with a known sampling rate. About 8 flow samples a second per agent.</td><td>All four traffic dashboards, including Traffic overview and Top talkers with their default settings.</td></tr>
     <tr><td><code>generator</code> (2 containers)</td><td>NetFlow v5, about 40 flows a second in total, from container addresses that are not in the inventory. Interface index 0 and sampling rate 0.</td><td>Exporters and interfaces, and Raw flow search. On Traffic overview and Top talkers only with <strong>Count</strong> set to <strong>Every record</strong>.</td></tr>
   </tbody>
 </table>
