@@ -1773,7 +1773,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Partitions below min.insync.replicas: producers using acks=all are refused for them. Normal: 0. Alert: SanzuKafkaUnderMinIsr.",
+      "description": "Partitions below min.insync.replicas: writes with acks=all (e.g. Connect's DLQ writes) are refused for them; goflow2 produces with acks=1, so flows keep arriving but may exist on one broker only. Normal: 0. Alert: SanzuKafkaUnderMinIsr.",
       "gridPos": {
         "h": 4,
         "w": 6,
