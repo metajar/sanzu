@@ -4,7 +4,7 @@
 Every manifest enricher has a values.yaml block (off). Off: its connect/enrichers YAML ships byte for
 byte, no token env. On (case "enrichers"): enabled/config/settings written into the YAML, tokens only
 as secretKeyRef, snapshot volume, extra CA; and the alert rule file becomes a PrometheusRule. The
-stale-data alert names every compiled-in enricher (all three are listed sources). Values that must
+stale-data alert names the shipped listed enrichers. Values that must
 refuse to render are in values-fail/enricher-*.yaml; the stock image in stock-connect-image.yaml.
 """
 import json, os, re, subprocess, tempfile
@@ -105,7 +105,10 @@ if "enrichers" in t.cases():
 stale = re.search(r'sanzu_enrich_data_age_seconds\{processor=~"([^"]+)"\}',
                   lib.repo_file("prometheus/rules/sanzu-enrichers.yaml").decode())
 if t.ok(stale, "no data age rule"):
-    compiled = sorted(n for n, e in manifest.items() if not e.get("type"))
-    t.eq(sorted(stale[1].split("|")), compiled, "SanzuEnricherDataStale names every compiled-in enricher")
+    # The manifest does not say which enrichers are listed (lookup-only ones must not be added), so
+    # check the shipped listed ones are there and no name is misspelt.
+    names = set(stale[1].split("|"))
+    t.ok({"customer", "netbox_device", "netbox_interface"} <= names, f"SanzuEnricherDataStale lacks a listed enricher: {names}")
+    t.ok(names <= set(manifest), f"SanzuEnricherDataStale names unknown enrichers: {names - set(manifest)}")
 
 t.done()

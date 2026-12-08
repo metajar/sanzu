@@ -239,7 +239,128 @@ names the ten most missed keys of each enricher every five minutes.
 
 ## Write your own in 15 minutes
 
-WALKTHROUGH
+You need Go (the version in `enrichers/go.mod`) and Docker. The example adds the team that owns
+each exporter, from a JSON API: `GET /devices?ip=192.0.2.1` returns
+`{"results": [{"owner_team": "core-net"}]}`, or an empty list for an unknown address. The column
+will be `exporter_team_team`.
+
+**1. Scaffold** (about 2 s):
+
+```sh
+cd enrichers
+go run ./cmd/sanzu-enrich new exporter_team --keys exporter_address:ip --outputs team
+```
+
+This writes `exporter_team/exporter_team.go` (Config, Key, Out, `Lookup`) and a test with an API
+double that answers: one object, none, two, 404, 403, 500 and a timeout.
+
+**2. Fit it to your API.** In `exporter_team.go`, three changes:
+
+```go
+type apiObject struct {
+	Team string `json:"owner_team"`          // the API's field name
+}
+
+// in Lookup: the API's query
+query := url.Values{"ip": {k.ExporterAddress.String()}}
+...
+s.get(ctx, "/devices?"+query.Encode(), &body)
+```
+
+and the same in the test's double (path `/devices`, query `ip`, field `owner_team`). Keep the error
+rules: `sdk.ErrNotFound` only when the API says there is no such object, `sdk.ErrAmbiguous` for
+several, any other error when you cannot tell. Do not cache or retry; the SDK does. If your API can
+list everything, add `List` and there is no call per key at all (see `enrichers/netbox/device.go`).
+
+**3. Test and generate** (about 10 s):
+
+```sh
+go test -race ./exporter_team
+cd .. && make enrichers-gen
+```
+
+`gen` writes the import, `connect/enrichers/exporter_team.yaml`, the migration
+`clickhouse/migrations/0303_enrich_exporter_team.sql`, and the docs, variable list and manifest.
+
+**4. Run it.** To try it, set in `connect/enrichers/exporter_team.yaml`:
+
+```yaml
+  enabled: true
+  config:
+    url: http://team-api:8000
+```
+
+then build, start the stack and give it an API. A stand-in, saved as `teamapi.py`:
+
+```python
+import http.server, json, urllib.parse
+TEAMS = {"192.0.2.1": "core-net", "192.0.2.2": "core-net", "192.0.2.3": "warehouse-it", "192.0.2.4": "campus-it"}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ip = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("ip", [""])[0]
+        self.send_response(200); self.end_headers()
+        self.wfile.write(json.dumps({"results": [{"owner_team": TEAMS[ip]}] if ip in TEAMS else []}).encode())
+http.server.ThreadingHTTPServer(("", 8000), H).serve_forever()
+```
+
+```sh
+make connect-image up
+docker run -d --rm --name team-api --network docker_default --network-alias team-api \
+  -v "$PWD/teamapi.py:/app.py:ro" python:3.13.18-alpine3.24 python3 /app.py
+curl -s localhost:8123/ --data-binary "SELECT exporter_team_team, count() FROM sanzu.flows
+  WHERE exporter_team_team != '' GROUP BY 1"
+```
+
+(`docker_default` is the stack's network; with `COMPOSE_PROJECT_NAME` set it is `<name>_default`.)
+Rows appear within about 30 s: the first calls fail before the API is up, and the SDK then leaves
+it alone for 30 s. Meanwhile those flows are stored flagged `exporter_team:unavailable`.
+
+**5. Before you commit.** Put the `${SANZU_ENRICH_EXPORTER_TEAM_ENABLED:false}` and
+`${SANZU_ENRICH_EXPORTER_TEAM_URL:}` defaults back (with an enricher on in the file, `make test`
+fails: the pipeline tests expect it off). To deploy it, add its variables to `environment:` in
+`deploy/docker/connect.yaml` (`make test-enrichers-e2e` checks) and an `enrichers.exporter_team`
+block to `deploy/helm/sanzu/values.yaml` (`make test-helm` checks). If it is a listed enricher, add
+it to the `SanzuEnricherDataStale` alert.
+
+Measured while writing this (16-core host, load 18-30, Docker images and Go modules already
+cached): scaffold 2 s, `go test -race` 6 s, `gen` 1 s, `make connect-image` 12 s, `make up` 30 s,
+first rows 29 s later. The rest of the 15 minutes is yours for step 2. A first build with empty
+caches takes longer (not measured).
+
+### The same as a separate service (`remote`)
+
+Any HTTP service that speaks the small protocol in
+[enrichers/remote/remote.go](../enrichers/remote/remote.go) works, in any language, with no rebuild
+of Connect: the cache, flags and metrics stay inside Connect. For Go, `remote.Serve` turns a source
+into such a service. Put the same `Key`, `Out` and `Lookup` in a `main` package:
+
+```go
+type source struct{ base string }
+
+func (s source) Lookup(ctx context.Context, k Key) (Out, error) { /* as above */ }
+
+func main() {
+	log.Fatal(remote.Serve(":9000", source{base: os.Getenv("TEAM_API")}))
+}
+```
+
+and declare it in `connect/enrichers/exporter_team.yaml` instead of a compiled-in package (the two
+cannot share a name):
+
+```yaml
+exporter_team:
+  type: remote
+  enabled: true
+  url: http://team-remote:9000
+  keys:
+    exporter_address: exporter_address
+  outputs:
+    team: string
+```
+
+`make enrichers-gen` still writes the migration; apply it (`make up`), run the service where Connect
+can reach it, and restart Connect. A token, if the service wants one, is
+`SANZU_ENRICH_EXPORTER_TEAM_TOKEN`, sent as `Authorization: Bearer`.
 
 ## Performance
 
