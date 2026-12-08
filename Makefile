@@ -3,15 +3,17 @@
 COMPOSE_FILE_PATH := deploy/docker/compose.yaml
 ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
+# Tag of the Sanzu Connect image (deploy/docker/connect.yaml, `make connect-image`).
+export SANZU_VERSION := $(shell cat VERSION)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers enrichers-gen
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 up: ## Start the full stack and wait until it is healthy
-	$(COMPOSE) up -d --wait
+	$(COMPOSE) up -d --wait --build
 
 down: ## Stop the stack and delete its containers, networks and volumes
 	$(COMPOSE) down -v --remove-orphans
@@ -34,6 +36,18 @@ check: ## Every check that needs no stack or cluster (what CI runs on each push:
 test-release: ## Release record is consistent: VERSION = chart version/appVersion, CHANGELOG entry, CI config
 	tests/release_check.sh
 
+connect-image: ## Build sanzu-connect:<VERSION>, Redpanda Connect with the Sanzu enrichers (enrichers/build/)
+	DOCKER_BUILDKIT=1 docker build --target connect -t sanzu-connect:$(SANZU_VERSION) -f enrichers/build/Dockerfile enrichers
+
+enrichers-gen: ## Write everything derived from the enricher definitions (needs Go; `sanzu-enrich gen`)
+	cd enrichers && go run ./cmd/sanzu-enrich gen
+
+test-enrichers: ## Enricher checks without a stack: Go vet/test -race, licences, broken sources, hit-path gate
+	tests/enrichers_unit.sh
+	tests/enrichers_license.sh
+	tests/enrichers_degraded.sh
+	tests/enrichers_gate.sh
+
 enrich-data: ## Compile connect/data sources into connect/data/gen (restart Connect after)
 	connect/data/build
 
@@ -46,7 +60,7 @@ test-enrichment-degraded: ## Missing/corrupt data file per processor: flows flag
 test-enrichment-e2e: up ## Start the stack, then check fixture flows are enriched end to end
 	tests/enrichment_e2e.sh
 
-bench-enrichment: ## Enrichment throughput in the pinned Connect image (warns below ENRICH_BENCH_MIN)
+bench-enrichment: ## Enrichment throughput in the Sanzu Connect image (warns below ENRICH_BENCH_MIN)
 	tests/enrichment_bench.sh
 
 bench-loadtest: ## Load test B: loader -> Kafka -> Connect -> ClickHouse, report in loadtest/results (LOADTEST_RATE, LOADTEST_DURATION, ...; see loadtest/README.md)

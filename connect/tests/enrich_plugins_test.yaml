@@ -1,0 +1,36 @@
+# Unit tests of enrich_plugins (connect/processors/enrich_plugins.yaml) and the
+# sanzu_enrichers processor. Needs the Sanzu builds (enrichers/build/):
+#   sanzu-connect test -r "/connect/processors/*.yaml" /connect/tests/enrich_plugins_test.yaml
+# The guard (a config directory that cannot be loaded) and broken sources through
+# the whole pipeline are in tests/enrichers_degraded.sh: a test file cannot mock a
+# resource loaded with -r.
+tests:
+  - name: with no enricher enabled the row is not changed
+    target_processors: './harness/plugins.yaml#/pipeline/processors'
+    input_batch:
+      - json_content: { exporter_address: "::ffff:192.0.2.1", bytes: 18446744073709551615, enrich_missing: [ geoip ] }
+    output_batches:
+      - - bloblang: '!errored()'
+          json_equals: { exporter_address: "::ffff:192.0.2.1", bytes: 18446744073709551615, enrich_missing: [ geoip ] }
+
+  - name: an enabled enricher writes its columns and flags an unreachable source
+    target_processors: './harness/plugins_fixture.yaml#/pipeline/processors'
+    input_batch:
+      - json_content: { exporter_address: "::ffff:192.0.2.1", enrich_missing: [ geoip ] }
+      # address not reported: skipped, defaults written, no flag
+      - json_content: { exporter_address: "::", enrich_missing: [] }
+    output_batches:
+      - - bloblang: '!errored()'
+          json_equals:
+            exporter_address: "::ffff:192.0.2.1"
+            enrich_missing: [ geoip, "unreachable:unavailable" ]
+            unreachable_team: ""
+            unreachable_speed: 0
+            unreachable_tags: []
+        - bloblang: '!errored()'
+          json_equals:
+            exporter_address: "::"
+            enrich_missing: []
+            unreachable_team: ""
+            unreachable_speed: 0
+            unreachable_tags: []

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Connect unit acceptance (no running stack needed; everything runs in containers):
 #  1. lint connect/pipeline.yaml + connect/processors/*.yaml in Redpanda Connect and Bento
+#     (the Sanzu builds), and connect/dlq/replay.yaml in Connect
 #  2. Connect config unit tests (connect/tests/*_test.yaml) pass in Connect and Bento
 #  3. the same tests pass on fixtures freshly built by connect/tests/fixtures/gen.sh
 #     (protobuf field order is not deterministic, so .bin files are not byte-compared)
@@ -9,8 +10,10 @@
 # Quiet on success; exits non-zero with a reason on failure.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-CONNECT_IMAGE=${CONNECT_IMAGE:-redpandadata/connect:4.121.0}
-BENTO_IMAGE=${BENTO_IMAGE:-ghcr.io/warpstreamlabs/bento:1.23.0}
+# Connect and Bento here are the Sanzu builds of this checkout (enrichers/build/):
+# connect/processors/enrich_plugins.yaml needs them.
+CONNECT_IMAGE=${CONNECT_IMAGE:-$("$root/tests/enrichers_images.sh" connect)}
+BENTO_IMAGE=${BENTO_IMAGE:-$("$root/tests/enrichers_images.sh" bento)}
 export CONNECT_IMAGE
 
 tmp=$(mktemp -d)
@@ -32,7 +35,7 @@ files="/connect/pipeline.yaml"
 for f in connect/processors/*.yaml; do files="$files /$f"; done
 
 # 1. lint
-run "$CONNECT_IMAGE" lint $files || fail "lint in $CONNECT_IMAGE"
+run "$CONNECT_IMAGE" lint $files /connect/dlq/replay.yaml || fail "lint in $CONNECT_IMAGE"
 run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" lint $files || fail "lint in $BENTO_IMAGE"
 
 # 2. unit tests
