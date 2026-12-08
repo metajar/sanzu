@@ -1,8 +1,9 @@
 // Command sanzu-connect is Redpanda Connect v4.121.0 with only the Apache-2.0
 // components the Sanzu configs use, plus the `sanzu_enrichers` processor and the
-// enrichers listed in imports.go. Build it with enrichers/build/Dockerfile: that
-// build also removes the one Redpanda Community License file upstream's Kafka
-// package pulls in (../../stub) and checks that none is left.
+// enrichers listed in imports.go. Build it with enrichers/build/Dockerfile.
+// Licence exception: upstream's Apache-2.0 Kafka package imports one Redpanda
+// Community License package (internal/serviceaccount, inert here); the image
+// build fails on any other (../../license-check.sh).
 //
 // Adding a component package: add its import here, `go mod tidy`, then
 // tests/enrichers_license.sh.

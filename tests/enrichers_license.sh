@@ -1,7 +1,7 @@
 #!/bin/sh
-# E1: the Sanzu Connect binary links no Redpanda Community License code. Runs the
-# image build's `license` stage (enrichers/build/license-check.sh); the image
-# cannot be built if it fails.
+# E1: the Sanzu Connect binary links no Redpanda Community License code beyond
+# the allow-list in enrichers/build/license-check.sh. Runs the image build's
+# `license` stage; the image cannot be built if it fails.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 log=$(mktemp)
