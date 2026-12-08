@@ -503,6 +503,81 @@ tests:
           - labels: 'sanzu:kafka_catchup_seconds:estimate{consumergroup="sanzu-connect", topic="flows-raw"}'
             value: 200.00000000000006
 
+  - name: 'catch-up: a 55 s old backlog that is not shrinking counts as caught up'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '994500+1500x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '5500x80'
+    promql_expr_test:
+      - expr: sanzu:kafka_lag_seconds:max
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:max{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 54.99
+      - expr: sanzu:kafka_catchup_seconds:estimate
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:kafka_catchup_seconds:estimate{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 0
+
+  - name: 'catch-up: a young backlog that is shrinking is 0 too, not a few seconds'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '994500+1515x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '5500-15x80'
+    promql_expr_test:
+      - expr: sanzu:kafka_catchup_seconds:estimate
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:kafka_catchup_seconds:estimate{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 0
+
+  - name: 'catch-up: 65 s old and not catching up is +Inf'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '993500+1500x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '6500x80'
+    promql_expr_test:
+      - expr: sanzu:kafka_lag_seconds:max
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:max{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 64.99
+      - expr: sanzu:kafka_catchup_seconds:estimate
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:kafka_catchup_seconds:estimate{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: .inf
+
+  # At 10m the backlog is 60000 - 40 * 300 = 48000 and the net rate 120 - 100 = 20/s: 2400 s.
+  - name: 'catch-up: old backlog, consuming faster than it arrives, gives a time'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '940000+1800x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '60000-300x80'
+    promql_expr_test:
+      - expr: sanzu:kafka_catchup_seconds:estimate
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:kafka_catchup_seconds:estimate{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 2400
+
   - name: 'a first commit is not counted as consumption; an idle topic has no ratio or skew'
     interval: 15s
     input_series:

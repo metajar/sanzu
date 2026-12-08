@@ -345,11 +345,15 @@ groups:
       - record: sanzu:kafka_lag_seconds_upper:max
         expr: max by (consumergroup, topic) (sanzu:kafka_lag_seconds_upper:partition or sanzu:kafka_lag_seconds_lower:partition)
 
-      # Time to drain the backlog at the current net rate: 0 with no backlog, +Inf when there is
-      # one and Connect is not consuming faster than data arrives.
+      # Time to drain the backlog at the current net rate. Caught up (0) while the oldest unread
+      # record is at most 60 s old: a healthy consumer always has some backlog in flight (output
+      # batches of up to 1 s, offsets committed every 5 s; the Docker stack read an age of about
+      # 16 s, upper bound 44 s), and dividing that by a near-zero net rate gives noise or +Inf.
+      # Above 60 s: backlog / (consume - produce), or +Inf when Connect is not consuming faster
+      # than data arrives.
       - record: sanzu:kafka_catchup_seconds:estimate
         expr: |
-          (sanzu:kafka_lag_messages:sum == 0)
+          (sanzu:kafka_lag_messages:sum and on (consumergroup, topic) (sanzu:kafka_lag_seconds:max <= 60)) * 0
           or sanzu:kafka_lag_messages:sum / on (consumergroup, topic) (-sanzu:kafka_lag_growth:rate5m > 0)
           or (sanzu:kafka_lag_messages:sum > 0 and on (consumergroup, topic) sanzu:kafka_lag_growth:rate5m >= 0) * +Inf
 

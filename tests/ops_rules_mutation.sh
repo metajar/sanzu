@@ -8,7 +8,7 @@
 #   thr*2 /2   each non-zero comparison threshold doubled and halved
 #   for*2 /2   the hold time doubled and halved
 # and a few numbers inside recording rules the alerts read (stall window, disk history guard,
-# retention constant, interpolation).
+# retention constant, interpolation, the 60 s caught-up age).
 # Each case loads only the rules the alert (transitively) needs; the same pruned set must PASS
 # unmutated first, so a pruning mistake cannot pass for a caught mutant.
 # All promtool runs happen in ONE container, in parallel (JOBS, default: CPU count).
@@ -145,6 +145,8 @@ RECORD_MUTANTS = [
     ("sanzu:kafka_topic_retention_seconds", "48 * 3600", "47 * 3600"),
     ("sanzu:kafka_lag_seconds:partition", "committed_offset:partition + 1 -", "committed_offset:partition + 100 -"),
     ("sanzu:kafka_consume_rate:rate5m", ">= 0\n", ">= -1\n"),
+    ("sanzu:kafka_catchup_seconds:estimate", "<= 60)", "<= 30)"),
+    ("sanzu:kafka_catchup_seconds:estimate", "<= 60)", "<= 120)"),
 ]
 for rule, old, new in RECORD_MUTANTS:
     block = records[rule]
