@@ -117,21 +117,25 @@ Go's GC held roughly 3-4x the live heap at peak (observed; no `GOMEMLIMIT` is se
 alone keeps the peak under half the limit, so the extra GC CPU is not worth it). With no bound
 the same flood OOM-killed goflow2 within a second.
 
-**Throughput is unaffected.** With N = 1500 the collector decoded 23,600 flows/s and 49,200
+**No queue drops at the tested rates.** With N = 1500 the collector decoded 23,600 flows/s and 49,200
 flows/s of valid flowgen traffic (sFlow + NetFlow v9 + IPFIX, 60 s each, same host and load)
 with `goflow2_flow_dropped_packets_total` unchanged (3 kernel `RcvbufErrors` at the 49k rate,
-none at 23.6k). A valid 25-record NetFlow v9 packet decodes in ~0.3 ms, so 1500 slots is about
-2 s of buffering at the pipeline's measured 16,000-19,500 flows/s end to end. A restart in
+none at 23.6k). A valid 25-record NetFlow v9 packet decodes in ~0.3 ms. How long 1500 slots last if decoding
+stalls depends on records per packet: at the pipeline's measured 16,000-19,500 flows/s end to
+end that is about 2 s with 25 records per packet, but only about 0.4 s with 5 (sFlow datagrams
+often carry a handful of samples). The no-drop result above is for flowgen's packets. A restart in
 Docker also restarts these counters at 0.
 
 **What drops look like.** When a queue is full the receive loop drops the packet and counts it
 in `goflow2_flow_dropped_packets_total` / `goflow2_flow_dropped_bytes_total` (labels
 `remote_ip`, `local_ip`, `local_port`); alert `SanzuCollectorReceiveDrops` fires on an increase
-over 5 minutes held for 1 minute. One caveat measured with `tests/udp_loss.sh`: a burst of drops
-that starts and ends inside one 15 s Prometheus scrape interval appears as a newly born counter
-series that is already flat, and `increase()` (the alert expression) does not see it; only drops
-sustained across two scrapes show up. `tests/udp_loss.sh` paces its flood over 30 s for exactly
-that reason.
+over 5 minutes held for 1 minute. goflow2 creates a labelled counter series on its first drop, so
+a burst that starts and ends inside one 15 s scrape interval appears as a series born already at
+its final value, which `increase()` alone does not see (measured with `tests/udp_loss.sh`). The
+alert therefore also counts, with its whole value, a series that did not exist 5 minutes ago on
+a target Prometheus was already scraping then (not after a Prometheus restart, when every series
+looks new); promtool tests cover both cases. `tests/udp_loss.sh` still paces its flood over 30 s
+so it exercises the sustained case.
 
 **Changing it.** Edit `-listen` in `deploy/docker/collector.yaml` (or `goflow2.queueSize` in
 Helm) and budget ~9.3 kB x N per listener of live heap. A custom `-listen` in

@@ -26,8 +26,23 @@ groups:
           description: "Connect has had more than 100000 unconsumed records on flows-raw for 10 minutes. Flows reach ClickHouse late; retention is 48 h."
 
       # M2, C7: goflow2 dropped received packets before decoding (its internal queue was full).
+      # goflow2 creates a labelled series on its first drop, so a burst that ends within one
+      # scrape gives a series born at its final value, which increase() does not see: a series
+      # that did not exist 5 minutes ago counts with its whole value instead, but only if this
+      # target was already scraped 5 minutes ago (after a Prometheus restart every series looks
+      # new, and old drops must not fire again).
       - alert: SanzuCollectorReceiveDrops
-        expr: sum by (instance) (increase(goflow2_flow_dropped_packets_total[5m])) > 0
+        expr: |-
+          sum by (instance) (
+            (
+              (
+                (goflow2_flow_dropped_packets_total unless goflow2_flow_dropped_packets_total offset 5m)
+                and on (instance) (up offset 5m)
+              ) + 0
+            )
+            or
+            increase(goflow2_flow_dropped_packets_total[5m])
+          ) > 0
         for: 1m
         labels:
           severity: warning

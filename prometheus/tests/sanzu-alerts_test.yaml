@@ -93,6 +93,49 @@ tests:
               summary: "goflow2 goflow2:8080 dropped 21 packets in 5 minutes"
               description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Packets the kernel dropped before goflow2 read them are counted separately (alert SanzuCollectorUdpLoss)."
 
+  # A drop burst inside one scrape interval: goflow2 creates the labelled series on its first
+  # drop, so the series is born already at its final value and increase() sees no rise. The
+  # alert counts a series that did not exist 5 minutes ago by its whole value.
+  - name: drop burst within one scrape is seen
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="goflow2:8080", remote_ip="10.0.0.3", local_ip="::", local_port="6343"}'
+        values: '_x19 6x40'
+      - series: 'up{job="goflow2", instance="goflow2:8080"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts: []
+      - eval_time: 6m30s
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: goflow2:8080
+            exp_annotations:
+              summary: "goflow2 goflow2:8080 dropped 6 packets in 5 minutes"
+              description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Packets the kernel dropped before goflow2 read them are counted separately (alert SanzuCollectorUdpLoss)."
+      - eval_time: 11m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts: []
+
+  # After a Prometheus restart an old non-zero counter looks newly born: it must not fire.
+  - name: old drops after a Prometheus restart stay silent
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="goflow2:8080", remote_ip="10.0.0.4", local_ip="::", local_port="2055"}'
+        values: '9x40'
+      - series: 'up{job="goflow2", instance="goflow2:8080"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts: []
+
   - name: flat drop counter stays silent
     interval: 15s
     input_series:
