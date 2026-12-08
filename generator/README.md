@@ -80,7 +80,7 @@ is one exporter, and goflow2 records the replica's container IP as
 Its records have ifIndex 0 and sampling rate 0 and come from addresses that are
 not in the inventory, so they have no interface boundary. The dashboards' default
 Count ("Entering at the edge") does not show them; the `flowgen` service
-(below) covers that.
+(above) covers that.
 
 ### Image
 

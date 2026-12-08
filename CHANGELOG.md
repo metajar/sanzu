@@ -14,7 +14,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   (v9/IPFIX through a samplingInterval options record, re-sent with the templates every 10 s) and
   non-zero ifIndexes on inventory interfaces; `FORMATS` selects any of them. New sample exporters
   edge-4 (192.0.2.3, NetFlow v9, 1:100) and edge-5 (192.0.2.4, IPFIX, 1:2000) in
-  `connect/data/exporters.csv` / `interfaces.csv`. Memory stays flat (about 8 MiB over 11 minutes).
+  `connect/data/exporters.csv` / `interfaces.csv`. Memory stays flat (about 8 MiB over a 12.8-minute run).
   `make test-flowgen` checks per exporter that rows reach `sanzu.flows` with the right address,
   flow type, sampling rate, interfaces and enrichment. Resolves the 0.1.0 limit "the generator
   speaks NetFlow v5 only" (the v5 `generator` itself is unchanged).
