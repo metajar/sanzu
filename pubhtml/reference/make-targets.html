@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Make targets · Sanzu</title>
 <meta name="description" content="Every make target in the Sanzu repository, what it does, what it needs, and whether make check and the CI suite run it.">
-<meta name="sanzu:source" content="Makefile ci/run.sh">
+<meta name="sanzu:source" content="Makefile ci/run.sh docs/dlq-replay.md tests/helm_kind.sh">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/reference/make-targets.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/ci/run.sh">ci/<wbr>run.sh</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/ci/run.sh">ci/<wbr>run.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/tests/helm_kind.sh">tests/<wbr>helm_kind.sh</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -154,6 +154,7 @@
     <tr><td><code>smoke</code></td><td>Start the stack, then check that flows reach ClickHouse (<code>tests/smoke.sh</code>); leaves it running.</td><td>yes</td><td>starts it</td><td>no</td><td>yes (first)</td></tr>
     <tr><td><code>ps</code></td><td>List the stack's containers.</td><td>yes</td><td>lists it</td><td>no</td><td>no</td></tr>
     <tr><td><code>logs</code></td><td>Follow logs; <code>SERVICE=name</code> picks one service.</td><td>yes</td><td>reads it</td><td>no</td><td>no</td></tr>
+    <tr><td><code>dlq-replay</code></td><td>Inspect or re-send <code>flows-dlq</code>, the dead-letter topic, on the running stack, for example <code>ARGS="--dry-run --class insert:469"</code>. Without <code>--dry-run</code> it writes. See <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</td><td>yes</td><td>must already run</td><td>no</td><td>no</td></tr>
     <tr><td><code>enrich-data</code></td><td>Compile the sources in <code>connect/data</code> into <code>connect/data/gen</code>. Restart Connect afterwards.</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
   </tbody>
 </table>
@@ -167,7 +168,7 @@
   <thead><tr><th>Target</th><th>What it does</th><th>Docker</th><th>Stack or cluster</th><th>In <code>make check</code></th><th>In <code>ci/run.sh suite</code></th></tr></thead>
   <tbody>
     <tr><td><code>check</code></td><td>The stack-free checks CI runs on each push: runs <code>ci/run.sh check</code>. It leaves out <code>test-enrichment-degraded</code>, which also needs no stack.</td><td>yes</td><td>no</td><td>is the check</td><td>no</td></tr>
-    <tr><td><code>test</code></td><td>Connect lint and unit tests (also under Bento), Compose port and fragment checks, enrichment checks, dashboard static check, sFlow demo encoder self-test, load test overlay check, site check.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
+    <tr><td><code>test</code></td><td>Connect lint and unit tests (also under Bento), Compose port and fragment checks, enrichment checks, dashboard static check, demo sender (<code>flowgen.py</code>) encoder self-test, load test overlay check, site check.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
     <tr><td><code>test-enrichment</code></td><td>Enrichment data in sync with its sources, data tool tests, each processor independent of the others.</td><td>yes</td><td>no</td><td>via <code>test</code></td><td>yes</td></tr>
     <tr><td><code>test-enrichment-degraded</code></td><td>A missing or corrupt data file per processor: flows are flagged, never errored or sent to the dead-letter topic.</td><td>yes</td><td>no</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-monitoring-rules</code></td><td>Prometheus config check and rule unit tests with <code>promtool</code>, plus a static check of the Pipeline health dashboard.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
@@ -186,6 +187,9 @@
     <tr><td><code>test-enrichment-e2e</code></td><td>Fixture flows are enriched end to end, nothing reaches <code>flows-dlq</code>, enrichment metrics exist.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-rollups</code></td><td>Rollup schema on both replicas, exact sums, live rows.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-insert-dlq</code></td><td>Rows ClickHouse rejects go to <code>flows-dlq</code> and the rest are stored; while ClickHouse is down nothing goes there.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-dlq-replay</code></td><td>DLQ replay: dry run, exact row counts after the fix, no duplicates on re-runs.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-flowgen</code></td><td>sFlow, NetFlow v9 and IPFIX flows arrive with exporter, sampling rate, interfaces and enrichment.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-udp-loss</code></td><td>Floods goflow2 and checks that the kernel UDP drop metric rises.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-security</code></td><td>Ports bind to loopback, query logs have a TTL, ClickHouse read users are limited.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-dashboards</code></td><td>Waits for rollup rows, then runs every dashboard query through Grafana.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-dashboards-boundary</code></td><td>Totals of the <code>Count</code> (boundary) filter and 60 s time bucketing on synthetic rows.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
@@ -202,7 +206,7 @@
   <tbody>
     <tr><td><code>bench-enrichment</code></td><td>Enrichment throughput in the pinned Connect image; warns below <code>ENRICH_BENCH_MIN</code> (50000 flows/s).</td><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
     <tr><td><code>bench-loadtest</code></td><td>Load test B: loader to Kafka to Connect to ClickHouse, report in <code>loadtest/results</code>. See <a href="benchmarks.html">Benchmarks</a>.</td><td>yes</td><td>starts its own</td><td>no</td><td>no</td></tr>
-    <tr><td><code>helm-kind</code></td><td>Installs the chart on a throwaway <code>kind</code> (Kubernetes in Docker) cluster, kills one pod per tier and checks that no acknowledged data is lost. About 10 minutes.</td><td>yes</td><td>creates a cluster</td><td>no</td><td>no</td></tr>
+    <tr><td><code>helm-kind</code></td><td>Installs the chart on a throwaway <code>kind</code> (Kubernetes in Docker) cluster, kills one pod per tier and checks that no acknowledged data is lost. Then it checks that an upgrade runs migrations before Connect rolls, and runs the DLQ replay Job. The script header says about 10 minutes.</td><td>yes</td><td>creates a cluster</td><td>no</td><td>no</td></tr>
   </tbody>
 </table>
 </div>

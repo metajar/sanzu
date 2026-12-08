@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install on Kubernetes · Sanzu</title>
 <meta name="description" content="Install Sanzu with Helm: prerequisites and operators, choosing enrichment data, the values that matter most, upgrades and the monitoring hooks.">
-<meta name="sanzu:source" content="deploy/helm/README.md deploy/helm/sanzu/values.yaml deploy/helm/sanzu/Chart.yaml">
+<meta name="sanzu:source" content="deploy/helm/README.md deploy/helm/sanzu/values.yaml deploy/helm/sanzu/Chart.yaml deploy/helm/sanzu/templates/clickhouse/migrations.yaml deploy/helm/sanzu/templates/collector/deployment.yaml deploy/helm/sanzu/templates/kafka/users.yaml docs/dlq-replay.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/operate/helm-install.html">
 <meta property="og:type" content="website">
@@ -134,24 +134,24 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 8</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/Chart.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>Chart.yaml</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/Chart.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>Chart.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/clickhouse/migrations.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>clickhouse/<wbr>migrations.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/collector/deployment.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>collector/<wbr>deployment.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/kafka/users.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>kafka/<wbr>users.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
 
-<p>Helm is the package installer for Kubernetes. An <em>operator</em> is a program in the cluster that runs a complex service for you: Strimzi runs <a href="../learn/glossary.html">Kafka</a>, and the Altinity operator runs <a href="../learn/glossary.html">ClickHouse</a>. The chart is in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/</a>, version 0.1.0.</p>
+<p>Helm is the package installer for Kubernetes. An <em>operator</em> is a program in the cluster that runs a complex service for you: Strimzi runs <a href="../learn/glossary.html">Kafka</a>, and the Altinity operator runs <a href="../learn/glossary.html">ClickHouse</a>. The chart is in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/</a>, version 0.1.1.</p>
 
 <h2 id="what-gets-deployed">What gets deployed</h2>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Part</th><th>Default shape</th><th>Job</th></tr></thead>
   <tbody>
-    <tr><td>goflow2</td><td>3 pods behind a UDP LoadBalancer</td><td>Receives flows from routers (NetFlow/IPFIX 2055, sFlow 6343).</td></tr>
+    <tr><td>goflow2</td><td>3 pods behind a UDP LoadBalancer, each with a <code>udp-metrics</code> sidecar (a second container in the same pod)</td><td>Receives flows from routers (NetFlow/IPFIX 2055, sFlow 6343). The sidecar counts packets the kernel dropped before goflow2 read them.</td></tr>
     <tr><td>Kafka (Strimzi)</td><td>3 nodes (KRaft); <code>flows-raw</code> with 24 partitions, 3 copies</td><td>Buffers records between collector and storage.</td></tr>
     <tr><td>Redpanda Connect</td><td>3 pods in one consumer group</td><td>Decodes, enriches and inserts.</td></tr>
     <tr><td>ClickHouse (Altinity)</td><td>1 shard, 2 replicas; 3 Keeper nodes</td><td>Stores raw flows and summaries.</td></tr>
     <tr><td>Grafana</td><td>1 deployment, read-only database user</td><td>Dashboards.</td></tr>
-    <tr><td>Jobs</td><td>Migrations hook Job; backup CronJob (off)</td><td>Creates tables; backs up the 5-minute and hourly summaries to S3.</td></tr>
+    <tr><td>Jobs</td><td>Migrations hook Job; backup CronJob (off); DLQ replay Job (off, run on demand)</td><td>Creates and changes tables; backs up the 5-minute and hourly summaries to S3; re-sends records from the dead-letter topic.</td></tr>
   </tbody>
 </table>
 </div>
@@ -183,7 +183,7 @@ helm install clickhouse-operator https://github.com/Altinity/clickhouse-operator
     <p>You must pick one, or the chart refuses to render with “connect: no enrichment data”. See <a href="#enrichment-data">Enrichment data</a> below.</p></li>
   <li><span class="step-title">Install the chart</span>
     <pre><code>helm install sanzu deploy/helm/sanzu -n sanzu --create-namespace -f my-values.yaml --timeout 20m</code></pre>
-    <p>Keep <code>--timeout 20m</code> on the first install. A migrations Job waits until the operator has created every ClickHouse replica, which can take several minutes. For a throwaway demo, replace <code>-f my-values.yaml</code> with <code>--set connect.sampleData=true</code>.</p>
+    <p>Use <code>--timeout 20m</code> on install and on every upgrade. The tables are created by a migrations Job, which on a first install waits until the operator has created every ClickHouse replica; that can take several minutes. Connect may start before the tables exist: its inserts then fail and are retried, not sent to the dead-letter topic. For a throwaway demo, replace <code>-f my-values.yaml</code> with <code>--set connect.sampleData=true</code>.</p>
     <p>The install notes list the Kafka and ClickHouse addresses, and print warnings if you use sample data or have not configured single sign-on.</p></li>
   <li><span class="step-title">Watch it come up</span>
     <pre><code>kubectl -n sanzu get kafka,kafkanodepool,kafkatopic,kafkauser,chi,chk,pods</code></pre></li>
@@ -247,19 +247,35 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
   </tbody>
 </table>
 </div>
-<div class="callout callout-warning">
-  <p class="callout-title">Keep these defaults</p>
-  <p>In 0.1.0, <code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> are not passed through everywhere. Do not change them.</p>
+
+<h2 id="names">Topic, group and cluster names</h2>
+<p>Four names can be set at install time. A <em>topic</em> is a named stream of records in Kafka, and a <em>consumer group</em> is the name under which readers record how far they have read.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Value</th><th>Default</th><th>Allowed</th></tr></thead>
+  <tbody>
+    <tr><td><code>kafka.topics.flowsRaw.name</code></td><td><code>flows-raw</code></td><td>Lower-case letters, digits, <code>-</code> and <code>.</code>; must differ from the DLQ topic</td></tr>
+    <tr><td><code>kafka.topics.flowsDlq.name</code></td><td><code>flows-dlq</code></td><td>The same</td></tr>
+    <tr><td><code>kafka.connectGroup</code></td><td><code>sanzu-connect</code></td><td>Letters, digits, <code>.</code>, <code>_</code> and <code>-</code></td></tr>
+    <tr><td><code>clickhouse.cluster</code></td><td><code>sanzu</code></td><td>Letters, digits and <code>-</code>, at most 15</td></tr>
+  </tbody>
+</table>
 </div>
+<p>The chart refuses to render with other names. Since 0.1.1 these names reach every reference: the collector's topic, Connect's topics and group, the KafkaTopics and access rules, the Kafka Exporter filters, the alert rules, the Pipeline health dashboard, the migrations and the backup CronJob. 0.1.0 did not pass them through everywhere.</p>
+<div class="callout callout-warning">
+  <p class="callout-title">Do not rename a running release</p>
+  <p>A renamed topic is a new, empty topic, and records not yet consumed stay in the old one. A renamed consumer group has no committed offsets. Renaming the ClickHouse cluster of an existing install is not supported.</p>
+</div>
+<p>A ClickHouse that neither the chart nor the Docker stack manages must define the <a href="../learn/glossary.html#cluster-macro">cluster macro</a>, a server setting named <code>cluster</code>, equal to <code>clickhouse.cluster</code>. Otherwise the migration script stops.</p>
 
 <h2 id="one-source-of-truth">One source of truth</h2>
-<p>The chart contains no copies of repository files. <code>deploy/helm/sanzu/files/</code> holds only symlinks, so Docker and Kubernetes run the same pipeline, tables, dashboards and rules.</p>
+<p>The chart contains no copies of repository files. <code>deploy/helm/sanzu/files/</code> holds only symlinks, so Docker and Kubernetes run the same pipeline, tables, dashboards and rules. The one change the chart makes: if you set other topic or group names, it writes them into the dashboards and alert rules.</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Symlink</th><th>Becomes</th></tr></thead>
   <tbody>
     <tr><td><code>files/clickhouse</code></td><td>The migrations ConfigMap for the hook Job</td></tr>
-    <tr><td><code>files/connect</code></td><td>The Connect ConfigMap at <code>/connect</code>: pipeline, processors, protobuf message definitions (sample data only with <code>sampleData</code>)</td></tr>
+    <tr><td><code>files/connect</code></td><td>The Connect ConfigMap at <code>/connect</code>: pipeline, processors, protobuf message definitions (sample data only with <code>sampleData</code>); the replay tool's ConfigMap when the replay Job is rendered</td></tr>
     <tr><td><code>files/goflow2</code></td><td><code>mapping.yaml</code></td></tr>
     <tr><td><code>files/grafana</code></td><td>Provisioning files and one ConfigMap per dashboard</td></tr>
     <tr><td><code>files/prometheus</code></td><td>One PrometheusRule per rule file, and the two ClickHouse scrape queries (table row counts, per-exporter health)</td></tr>
@@ -270,12 +286,34 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 
 <h2 id="upgrades">Upgrades</h2>
 <pre><code>helm upgrade sanzu deploy/helm/sanzu -n sanzu -f my-values.yaml --timeout 20m</code></pre>
-<p>Database changes ship as numbered <em>migration</em> files. A Job applies the new ones after each install or upgrade.</p>
-<div class="callout callout-warning">
-  <p class="callout-title">Migrations run after the new pods</p>
-  <p>The Job is a <code>post-install,post-upgrade</code> hook. A release that adds a column can therefore send rows to the dead-letter topic <code>flows-dlq</code> until the Job finishes. There is no replay tool for that topic yet.</p>
-</div>
+<p>Database changes ship as numbered <em>migration</em> files. A Job applies only the new ones. It is a <a href="../learn/glossary.html#helm-hook">Helm hook</a>, a resource Helm runs at a set point of an install or upgrade: <code>post-install,pre-upgrade</code>.</p>
+<ul>
+  <li><strong>On upgrade</strong> the Job finishes before Helm applies any upgraded resource, so new Connect pods never meet an old schema. The migrations run against the ClickHouse that is already deployed, while the old Connect is still writing, so they must be additive and backward compatible. A release whose migration needs a newer ClickHouse has to upgrade ClickHouse first. Since 0.1.1; 0.1.0 ran the Job after the upgrade, and rows written to a column that did not exist yet went to the <em>dead-letter topic</em> <code>flows-dlq</code> (DLQ), where records that could not be stored are kept.</li>
+  <li><strong>On first install</strong> the Job runs after the other resources, because ClickHouse does not exist before.</li>
+  <li><strong>Adding shards or replicas:</strong> on upgrade the Job waits only for the hosts already in the cluster. The new ones are created after it, and the Altinity operator copies the schema to them.</li>
+  <li><strong>Rollback:</strong> <code>helm rollback</code> runs no migrations. The schema stays at the newer version.</li>
+  <li><strong>GitOps</strong> tools that render with <code>helm template</code> never mark a run as an upgrade, so the Job always waits for the full shard and replica count. That can hold up a scale-out until the new replicas exist. This is untested.</li>
+</ul>
+
+<h3 id="when-an-upgrade-fails">When an upgrade fails</h3>
+<p>If ClickHouse is unreachable or a migration fails, the upgrade fails and no resource is changed. Migrations already applied stay applied. Read the Job's log, fix the cause and run <code>helm upgrade</code> again. The Job gives up after <code>migrations.activeDeadlineSeconds</code> (1200).</p>
+<pre><code>kubectl -n sanzu logs job/sanzu-clickhouse-migrate --all-containers</code></pre>
+<p>If a <em>first install</em> failed, wait until <code>kubectl -n sanzu get chi</code> shows <code>Completed</code> before you retry with <code>helm upgrade</code>: the upgrade does not wait for replicas the cluster does not list yet.</p>
+
+<h3 id="upgrading-from-0-1-0">Upgrading from 0.1.0</h3>
+<ul>
+  <li>The new order of the migrations needs no values change. Use <code>--timeout 20m</code>.</li>
+  <li>Run <code>helm upgrade</code> before you run the DLQ replay Job. The upgrade gives Connect's Kafka user the extra rights the Job needs: write on the raw topic, read on the DLQ topic, and read on consumer groups whose name starts with <code>dlqReplay.group</code>.</li>
+  <li>If you use your own topic or group names, remove any explicit <code>kafka.kafkaExporter.groupRegex</code> and <code>topicRegex</code>, including values carried over by <code>--reuse-values</code>. Empty values are derived from the names.</li>
+  <li>The goflow2 pod gains the <code>udp-metrics</code> container. Set <code>goflow2.udpMetrics.enabled: false</code> to keep the 0.1.0 pod shape.</li>
+  <li>The migrations ConfigMap is now a hook too, named <code>&lt;fullname&gt;-clickhouse-migrations-hook</code>.</li>
+</ul>
+<p><code>helm uninstall</code> leaves hook resources behind. Remove them by hand (names for a release called <code>sanzu</code>):</p>
+<pre><code>kubectl -n sanzu delete job/sanzu-clickhouse-migrate configmap/sanzu-clickhouse-migrations-hook</code></pre>
 <p>Switching an existing release to autoscaling removes <code>spec.replicas</code> from the Connect Deployment, so the upgrade briefly drops Connect to 1 pod until the autoscaler restores its minimum. Do it at a quiet time.</p>
+
+<h2 id="replaying-the-dead-letter-topic">Replaying the dead-letter topic</h2>
+<p>A one-off Job can inspect the DLQ and, once the cause is fixed, re-send its records. It is a dry run unless you set <code>dlqReplay.dryRun=false</code>. Commands, filters and limits: <a href="dlq-replay.html">Replay the DLQ</a>.</p>
 
 <h2 id="monitoring-hooks">Monitoring hooks</h2>
 <p>The chart does not install Prometheus. With the prometheus-operator in your cluster:</p>
@@ -283,7 +321,7 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 <table>
   <thead><tr><th>Value</th><th>Adds</th></tr></thead>
   <tbody>
-    <tr><td><code>monitoring.serviceMonitors.enabled</code></td><td>ServiceMonitors for goflow2 and Connect; PodMonitors for ClickHouse, Keeper, Kafka brokers and the Kafka Exporter</td></tr>
+    <tr><td><code>monitoring.serviceMonitors.enabled</code></td><td>ServiceMonitors for goflow2 and Connect; PodMonitors for goflow2's UDP counters, ClickHouse, Keeper, Kafka brokers and the Kafka Exporter</td></tr>
     <tr><td><code>monitoring.prometheusRules.enabled</code></td><td>One PrometheusRule per file in <code>prometheus/rules/</code>, plus <code>monitoring.prometheusRules.extraGroups</code></td></tr>
     <tr><td><code>monitoring.labels</code></td><td>Labels your Prometheus selects on, for example <code>release: kube-prometheus-stack</code></td></tr>
   </tbody>
@@ -291,10 +329,31 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 </div>
 <p>Turn on both. The exporter alerts need the monitors as well as the rules. What each alert means: <a href="monitoring.html">Monitoring and alerts</a>.</p>
 
+<h3 id="udp-loss-ahead-of-the-collector">UDP loss ahead of the collector</h3>
+<p>Flows travel as UDP datagrams, which are not resent. A datagram that arrives while goflow2's <a href="../learn/glossary.html#receive-buffer">receive buffer</a> is full is dropped by the kernel, and goflow2 never sees it. With <code>goflow2.udpMetrics.enabled</code> (default <code>true</code>) each goflow2 pod runs the <code>udp-metrics</code> sidecar, a <a href="../learn/glossary.html#node-exporter">node-exporter</a> on port 9100 that reads the kernel's UDP counters for that pod only. It needs no <code>hostNetwork</code>, <code>hostPath</code> or capability.</p>
+<ul>
+  <li>With <code>monitoring.serviceMonitors.enabled</code>, a PodMonitor named <code>&lt;release&gt;-goflow2-udp</code> scrapes it as job <code>goflow2-udp</code>.</li>
+  <li>The alert <code>SanzuCollectorUdpLoss</code> fires when the drop ratio stays above 0.1% for 5 minutes.</li>
+  <li>Not counted: loss on the network, on the node's interfaces and backlog, or in the load balancer path before the packet reaches the pod. Counters restart at 0 with a new pod.</li>
+</ul>
+<p>When the alert fires:</p>
+<ol>
+  <li>Check goflow2's CPU. A throttled or starved pod reads its sockets too slowly: raise <code>goflow2.resources.requests.cpu</code>, or add <code>goflow2.replicas</code>. Each exporter stays on one pod, so more replicas help only when many exporters share the load.</li>
+  <li>Raise the socket buffer on the nodes that run goflow2, for example <code>net.core.rmem_default=8388608</code> and <code>net.core.rmem_max=8388608</code>, through your node configuration. goflow2 v2.2.7 does not set its own buffer, so <code>rmem_max</code> alone changes nothing, and a pod's <code>securityContext.sysctls</code> cannot change it. Restart the Deployment afterwards.</li>
+  <li>With many exporters, open more sockets, each with its own buffer: set <code>goflow2.extraArgs</code> to <code>["-listen=netflow://:2055?count=8,sflow://:6343?count=4"]</code>. The last <code>-listen</code> wins. One exporter always lands on one socket.</li>
+</ol>
+<div class="callout callout-warning">
+  <p class="callout-title">A hard flood can run goflow2 out of memory</p>
+  <p>By default goflow2 queues up to 1,000,000 received packets per listener, with a 9000-byte buffer each, which is more than the pod's 512Mi limit. This was true in 0.1.0 too. Details: <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>, “UDP loss”.</p>
+</div>
+
+<h2 id="restoring-a-backup">Restoring a backup</h2>
+<p>Backups are off by default. Before a restore, make sure the schema exists (an install or upgrade runs the migrations Job) and that the cluster has as many shards as when the backup was taken. A restore needs empty target tables, so it deletes their current rows. The commands, which use your cluster name, are in <a href="../architecture/kubernetes.html">High availability and backups</a>.</p>
+
 <h2 id="remaining-reading">Remaining reading</h2>
 <ul>
   <li><a href="security.html">Security model</a>: users, passwords, TLS, network policy.</li>
-  <li><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>: backup and restore commands, and what <code>make helm-kind</code> proves.</li>
+  <li><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>: backup and restore, migrations and upgrades, and what <code>make helm-kind</code> proves.</li>
 </ul>
 
 </article>
@@ -315,9 +374,21 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
     <li><a href="#install">Install</a></li>
     <li><a href="#enrichment-data">Enrichment data</a></li>
     <li><a href="#the-values-that-matter-most">The values that matter most</a></li>
+    <li><a href="#names">Topic, group and cluster names</a></li>
     <li><a href="#one-source-of-truth">One source of truth</a></li>
-    <li><a href="#upgrades">Upgrades</a></li>
-    <li><a href="#monitoring-hooks">Monitoring hooks</a></li>
+    <li><a href="#upgrades">Upgrades</a>
+      <ol>
+        <li><a href="#when-an-upgrade-fails">When an upgrade fails</a></li>
+        <li><a href="#upgrading-from-0-1-0">Upgrading from 0.1.0</a></li>
+      </ol>
+    </li>
+    <li><a href="#replaying-the-dead-letter-topic">Replaying the dead-letter topic</a></li>
+    <li><a href="#monitoring-hooks">Monitoring hooks</a>
+      <ol>
+        <li><a href="#udp-loss-ahead-of-the-collector">UDP loss ahead of the collector</a></li>
+      </ol>
+    </li>
+    <li><a href="#restoring-a-backup">Restoring a backup</a></li>
     <li><a href="#remaining-reading">Remaining reading</a></li>
   </ol>
 </aside>

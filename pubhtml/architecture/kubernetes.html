@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>High availability and backups · Sanzu</title>
 <meta name="description" content="What the Sanzu Helm chart runs on Kubernetes, which failures each tier survives, what the kind test proves and does not, and how backup and restore work.">
-<meta name="sanzu:source" content="deploy/helm/README.md deploy/helm/sanzu/values.yaml docs/prd-netflow-pipeline.md">
+<meta name="sanzu:source" content="deploy/helm/README.md deploy/helm/sanzu/values.yaml docs/prd-netflow-pipeline.md deploy/helm/sanzu/templates/clickhouse/migrations.yaml deploy/helm/sanzu/templates/clickhouse/backup.yaml">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/architecture/kubernetes.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Architecture</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/clickhouse/migrations.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>clickhouse/<wbr>migrations.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/clickhouse/backup.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>clickhouse/<wbr>backup.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -145,18 +145,23 @@
 <table>
   <thead><tr><th>Tier</th><th>Chart default</th><th>Notes</th></tr></thead>
   <tbody>
-    <tr><td>goflow2</td><td>Deployment, 3 replicas</td><td>Behind a UDP LoadBalancer Service, ports 2055 and 6343. Spread over nodes; disruption budget allows 1 unavailable.</td></tr>
+    <tr><td>goflow2</td><td>Deployment, 3 replicas</td><td>Behind a UDP LoadBalancer Service, ports 2055 and 6343. Spread over nodes; disruption budget allows 1 unavailable. Each pod has a <code>udp-metrics</code> sidecar (a second container) that counts datagrams the kernel dropped before goflow2 read them.</td></tr>
     <tr><td>Kafka</td><td>3 combined controller and broker nodes (KRaft)</td><td>Replication factor 3, <code>min.insync.replicas</code> 2. One TLS listener with SCRAM-SHA-512 logins and per-user permissions. <code>flows-raw</code>: 24 partitions, 48 h. <code>flows-dlq</code>: 168 h.</td></tr>
     <tr><td>Connect</td><td>Deployment, 3 replicas</td><td>One consumer group, <code>sanzu-connect</code>. Disruption budget allows 1 unavailable. Optional CPU autoscaler.</td></tr>
     <tr><td>ClickHouse</td><td>1 shard of 2 replicas (<code>shardsCount</code> x <code>replicasCount</code>)</td><td>Clients connect over TLS.</td></tr>
     <tr><td>Keeper</td><td>3 nodes</td><td>Coordinates replication.</td></tr>
     <tr><td>Grafana</td><td>Bundled, 1 replica, can be disabled</td><td>Reads ClickHouse over TLS as a read-only user.</td></tr>
-    <tr><td>Migrations</td><td>Hook Job after install and upgrade</td><td>Applies only new migration files.</td></tr>
+    <tr><td>Migrations</td><td>Hook Job after a first install and before an upgrade</td><td>Applies only new migration files.</td></tr>
     <tr><td>Backups</td><td>CronJob, <strong>off</strong> by default</td><td>See below.</td></tr>
   </tbody>
 </table>
 </div>
 <p>The chart does not install Prometheus; it can add monitors and rules for the one you run. The chart also refuses to render until you choose the enrichment data. Users, certificates and network policy: <a href="../operate/security.html">Security model</a>. Every value: <a href="../reference/helm-values.html">Helm values</a>.</p>
+
+<p>The topic and consumer group names above are the defaults. Since 0.1.1 you can choose other topic, group and ClickHouse cluster names <a href="../operate/helm-install.html#names">at install time</a>.</p>
+
+<h2 id="migrations-before-rollout">Migrations before rollout</h2>
+<p>On an upgrade, the migrations Job finishes before Helm applies any upgraded resource, so new Connect pods never meet an old schema. The Job is a <a href="../learn/glossary.html#helm-hook">Helm hook</a>, <code>post-install,pre-upgrade</code>. The old Connect keeps writing to the deployed ClickHouse while it runs, so migrations must be additive. If ClickHouse is unreachable or a migration fails, the upgrade fails and no resource is changed. 0.1.0 ran the Job after the upgrade. Details: <a href="../operate/helm-install.html#upgrades">Upgrades</a>.</p>
 
 <h2 id="why-the-collector-s-load-balancer-is-configured-that-way">Why the collector's load balancer is configured that way</h2>
 <p>NetFlow v9 and IPFIX <a href="../learn/glossary.html#template">templates</a> are per exporter and live in the memory of the goflow2 pod that received them. So all packets from one exporter must keep reaching the same pod. Exporters point at one virtual IP, and the goflow2 Service sets two things:</p>
@@ -179,11 +184,12 @@
   </tbody>
 </table>
 </div>
-<p>Two losses cannot be undone in any layout: datagrams that never reached a collector, and the <code>acks=1</code> window above. The delivery guarantee in detail: <a href="delivery.html">Delivery, retries and the DLQ</a>.</p>
+<p>Two losses cannot be undone in any layout: datagrams that never reached a collector, and the <code>acks=1</code> window above. Of the first kind, drops at a full goflow2 socket buffer are counted, and with <a href="../operate/helm-install.html#monitoring-hooks">monitoring</a> turned on they raise the alert <code>SanzuCollectorUdpLoss</code>; loss on the network, on the node or in the load balancer path is not. The delivery guarantee in detail: <a href="delivery.html">Delivery, retries and the DLQ</a>.</p>
 
 <h2 id="what-has-been-tested">What has been tested</h2>
-<p><code>make test-helm</code> lints and renders the chart and validates the output against the schemas, with no cluster. <code>make helm-kind</code> installs it on a throwaway one-node kind cluster (Kubernetes 1.35.8) and kills one pod at a time: goflow2, Connect, a Kafka broker, a ClickHouse replica and a Keeper node, each by a normal delete and, except goflow2, also by a hard kill. A test producer writes marked records to <code>flows-raw</code> with <code>acks=all</code> and counts the acknowledgements.</p>
+<p><code>make test-helm</code> lints and renders the chart and validates the output against the schemas, with no cluster; every case is rendered both as an install and as an upgrade. <code>make helm-kind</code> installs it on a throwaway one-node kind cluster (Kubernetes 1.35.8) and kills one pod at a time: goflow2, Connect, a Kafka broker, a ClickHouse replica and a Keeper node, each by a normal delete and, except goflow2, also by a hard kill. A test producer writes marked records to <code>flows-raw</code> with <code>acks=all</code> and counts the acknowledgements.</p>
 <p>The run of 2026-12-05 with hard kills <span class="badge badge-measured">measured</span>: 15,364 acknowledged records over all 24 partitions, all 15,364 in ClickHouse, 0.67% duplicates, about 10.5 minutes. The test also checks that the DLQ is empty, that Grafana can query over TLS, that the read-only user cannot write and that a triggered backup holds both rollup tables.</p>
+<p>Since 0.1.1 <code>make helm-kind</code> has two more phases. The upgrade phase upgrades with a migration that adds a column and a Connect that writes it: the migration Job must complete before any new Connect pod is created, and no record may reach <code>flows-dlq</code>. The replay phase runs the <a href="../operate/dlq-replay.html">DLQ replay</a> Job over TLS: a dry run writes nothing, a replay stores each rejected row exactly once, and a second run replays none.</p>
 <div class="callout callout-warning">
 <p class="callout-title">Not proven by that test</p>
 <ul>
@@ -199,7 +205,7 @@
 
 <h2 id="backups">Backups</h2>
 <p>Only the long-lived summaries are backed up: <code>flows_5m</code> and <code>flows_1h</code>. Raw <code>flows</code> (15-day TTL) and <code>flows_1m</code> (7-day TTL) are not.</p>
-<p>With <code>backup.enabled: true</code>, a daily CronJob (default schedule <code>30 2 * * *</code>, time zone <code>Etc/UTC</code>) runs a ClickHouse <code>BACKUP</code> of the two local tables <code>ON CLUSTER</code> to S3-compatible object storage, under a folder named by the UTC time. Each shard's data is stored once.</p>
+<p>With <code>backup.enabled: true</code>, a daily CronJob (default schedule <code>30 2 * * *</code>, time zone <code>Etc/UTC</code>) runs a ClickHouse <code>BACKUP</code> of the two local tables <code>ON CLUSTER</code> (the cluster named by <code>clickhouse.cluster</code>) to S3-compatible object storage, under a folder named by the UTC time. Each shard's data is stored once.</p>
 <figure class="code"><figcaption>values file</figcaption>
 <pre><code>backup:
   enabled: true
@@ -211,15 +217,16 @@
 <h2 id="restore">Restore</h2>
 <ol class="steps">
   <li><span class="step-title">Pick a backup</span><p>Each run is under <code>&lt;s3Endpoint&gt;&lt;yyyymmddThhmmssZ&gt;/</code>.</p></li>
-  <li><span class="step-title">Match the cluster</span><p>The schema must exist (installing runs the migrations), with the same number of shards as when the backup was taken.</p></li>
+  <li><span class="step-title">Match the cluster</span><p>The schema must exist (an install or upgrade runs the migrations Job), with the same number of shards as when the backup was taken.</p></li>
   <li><span class="step-title">Empty the two tables and restore</span><p><code>RESTORE</code> needs empty targets, so this deletes their current rows.</p></li>
 </ol>
-<pre><code>kubectl -n &lt;ns&gt; exec -it chi-&lt;chi&gt;-sanzu-0-0-0 -c clickhouse -- clickhouse-client \
+<pre><code>kubectl -n &lt;ns&gt; exec -it chi-&lt;chi&gt;-&lt;cluster&gt;-0-0-0 -c clickhouse -- clickhouse-client \
   --user sanzu_admin --ask-password --multiquery --query "
-  TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER sanzu SYNC;
-  TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER sanzu SYNC;
-  RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER sanzu
+  TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER '&lt;cluster&gt;' SYNC;
+  TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER '&lt;cluster&gt;' SYNC;
+  RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '&lt;cluster&gt;'
     FROM S3(sanzu_backup, '&lt;yyyymmddThhmmssZ&gt;/')"</code></pre>
+<p><code>&lt;cluster&gt;</code> is <code>clickhouse.cluster</code> (default <code>sanzu</code>) and <code>&lt;chi&gt;</code> is the ClickHouseInstallation name (<code>clickhouse.name</code>, by default the release name).</p>
 <p>Replication fills the other replicas, and the rows show in <code>sanzu.flows_5m</code> and <code>sanzu.flows_1h</code> straight away. Restoring under another table name fails with <code>REPLICA_ALREADY_EXISTS</code>; to compare, restore into a separate cluster.</p>
 <p>Source: <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>.</p>
 
@@ -237,6 +244,7 @@
   <p class="toc-heading" id="toc-heading">On this sheet</p>
   <ol>
     <li><a href="#what-the-chart-runs">What the chart runs</a></li>
+    <li><a href="#migrations-before-rollout">Migrations before rollout</a></li>
     <li><a href="#why-the-collector-s-load-balancer-is-configured-that-way">Why the collector&#x27;s load balancer is configured that way</a></li>
     <li><a href="#what-survives-which-failure">What survives which failure</a></li>
     <li><a href="#what-has-been-tested">What has been tested</a></li>

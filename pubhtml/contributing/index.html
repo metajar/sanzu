@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Source, tests and CI · Sanzu</title>
 <meta name="description" content="Where things live in the Sanzu repository, how to extend it, what the tests and CI cover, and how a release is cut.">
-<meta name="sanzu:source" content="README.md Makefile ci/run.sh .woodpecker.yaml docs/release-checklist.md">
+<meta name="sanzu:source" content="README.md Makefile ci/run.sh .woodpecker.yaml docs/release-checklist.md clickhouse/migrate.sh docs/schema.md generator/README.md deploy/helm/README.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/contributing/">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Project</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 1</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/ci/run.sh">ci/<wbr>run.sh</a><a href="https://github.com/metajar/sanzu/blob/main/.woodpecker.yaml">.woodpecker.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/release-checklist.md">docs/<wbr>release-checklist.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/ci/run.sh">ci/<wbr>run.sh</a><a href="https://github.com/metajar/sanzu/blob/main/.woodpecker.yaml">.woodpecker.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/release-checklist.md">docs/<wbr>release-checklist.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrate.sh">clickhouse/<wbr>migrate.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -152,14 +152,14 @@ make check</code></pre>
     <tr><td><code>deploy/docker/</code></td><td><code>compose.yaml</code> (include list only) and one fragment per component</td></tr>
     <tr><td><code>clickhouse/config/</code></td><td>Server config (cluster, Keeper, metrics), per-replica macros, users, Keeper config</td></tr>
     <tr><td><code>clickhouse/migrate.sh</code>, <code>clickhouse/migrations/</code></td><td>Migration runner and numbered SQL migrations</td></tr>
-    <tr><td><code>connect/</code></td><td><code>pipeline.yaml</code>, enrichment processor resources <code>processors/</code>, vendored proto, config unit tests</td></tr>
+    <tr><td><code>connect/</code></td><td><code>pipeline.yaml</code>, enrichment processor resources <code>processors/</code>, DLQ replay tool <code>dlq/</code>, vendored proto, config unit tests</td></tr>
     <tr><td><code>connect/data/</code></td><td>Enrichment data sources (CSV), builders and compiled <code>gen/</code> data</td></tr>
-    <tr><td><code>goflow2/</code>, <code>generator/</code></td><td>Collector mapping and notes; generator notes</td></tr>
+    <tr><td><code>goflow2/</code>, <code>generator/</code></td><td>Collector mapping and notes; the <code>flowgen.py</code> demo sender and notes on both demo sources</td></tr>
     <tr><td><code>grafana/</code></td><td>Provisioning (datasources) and <code>dashboards/</code></td></tr>
     <tr><td><code>prometheus/</code></td><td><code>prometheus.yaml</code> (scrape config), <code>rules/</code> (recording and alert rules), <code>tests/</code> (promtool rule tests)</td></tr>
     <tr><td><code>tests/</code></td><td>Test scripts (see <a href="#tests">Tests</a>)</td></tr>
     <tr><td><code>deploy/helm/</code></td><td>Helm chart <code>sanzu</code> (Kubernetes) and its README</td></tr>
-    <tr><td><code>docs/</code></td><td>PRD, schema, pinned versions</td></tr>
+    <tr><td><code>docs/</code></td><td>PRD, schema, DLQ replay, pinned versions, release checklist</td></tr>
     <tr><td><code>loadtest/</code></td><td>Load test B harness</td></tr>
     <tr><td><code>ci/</code></td><td>CI entry point <code>run.sh</code> and its <code>env</code></td></tr>
     <tr><td><code>pubhtml/</code></td><td>This website</td></tr>
@@ -180,10 +180,10 @@ make check</code></pre>
 <p>A migration is a numbered SQL file that changes the database schema.</p>
 <ol class="steps">
   <li><span class="step-title">Create the file</span><p>Add <code>clickhouse/migrations/NNNN_&lt;name&gt;.sql</code> with the next number.</p></li>
-  <li><span class="step-title">Make it safe to apply</span><p>Use <code>IF NOT EXISTS</code> and <code>ON CLUSTER sanzu</code> on every DDL statement, and keep changes additive.</p></li>
+  <li><span class="step-title">Make it safe to apply</span><p>Use <code>IF NOT EXISTS</code> and <code>ON CLUSTER '{cluster}'</code> on every DDL (schema-changing) statement, name <code>'{cluster}'</code> in <code>Distributed</code> tables too, and keep changes additive. <code>{cluster}</code> is the <a href="../learn/glossary.html#cluster-macro">cluster macro</a>; <code>migrate.sh</code> stops if it differs from its <code>CLUSTER</code> setting.</p></li>
   <li><span class="step-title">Apply and document</span><p>The runner applies new files on the next <code>make up</code>, records them in <code>sanzu.schema_migrations</code> and never re-runs a recorded file. Document new columns in <code>docs/schema.md</code>.</p></li>
 </ol>
-<div class="callout callout-warning"><p class="callout-title">Upgrades on Kubernetes</p><p>Migrations run after the upgrade. Add a column in one release and start writing it in the next, or rows can go to <code>flows-dlq</code> until the migration Job finishes.</p></div>
+<div class="callout callout-note"><p class="callout-title">Upgrades on Kubernetes</p><p>Since 0.1.1 migrations run before the upgrade is applied, so one release may add a column and start writing it. They run against the deployed ClickHouse while the old Connect is still writing, so they must stay additive and backward compatible. A migration that needs a newer ClickHouse means upgrading ClickHouse first.</p></div>
 
 <h3 id="connect-processor">Add a Connect processor</h3>
 <p>Processors are resources in <code>connect/processors/*.yaml</code> that <code>pipeline.yaml</code> calls by name.</p>
@@ -202,10 +202,10 @@ make check</code></pre>
   <thead><tr><th>Test</th><th>Covers</th></tr></thead>
   <tbody>
     <tr><td><code>tests/smoke_connect.sh</code></td><td>Lint and unit tests of the pipeline in Redpanda Connect and Bento; the Connect Compose fragment is valid</td></tr>
-    <tr><td><code>tests/security_docker.sh static</code></td><td>Every published port binds to 127.0.0.1 by default and can be overridden</td></tr>
+    <tr><td><code>tests/security_docker.sh static</code></td><td>Every published port binds to 127.0.0.1 by default and can be overridden; the demo sender publishes none and keeps only the capability <code>NET_RAW</code></td></tr>
     <tr><td><code>tests/enrichment_check.sh</code></td><td>Compiled data in sync with its sources, data tool tests, the GeoIP file writer, each processor independent</td></tr>
     <tr><td><code>tests/dashboards_static.py</code></td><td>Dashboard JSON follows the conventions in <code>grafana/dashboards/README.md</code></td></tr>
-    <tr><td><code>generator/sflow_demo.py --selftest</code></td><td>The sFlow demo encoder</td></tr>
+    <tr><td><code>generator/flowgen.py --selftest</code></td><td>The demo sender's sFlow, NetFlow v9 and IPFIX encoders, without sending</td></tr>
     <tr><td><code>tests/loadtest_static.sh</code></td><td>The load test overlay switches off every demo flow source</td></tr>
     <tr><td><code>tests/site_check.sh</code></td><td>This website: links, anchors, metadata, search index, release notes</td></tr>
     <tr><td><code>tests/helm/run.sh</code></td><td>Chart lint, render, kubeconform and assertions</td></tr>
@@ -227,6 +227,9 @@ make check</code></pre>
     <tr><td><code>tests/enrichment_e2e.sh</code></td><td>Fixture flows are enriched correctly end to end</td></tr>
     <tr><td><code>tests/rollups.sh</code></td><td>Rollup schema, exact sums, live rows</td></tr>
     <tr><td><code>tests/insert_dlq.sh</code></td><td>Rejected rows go to the DLQ and the rest are stored</td></tr>
+    <tr><td><code>tests/dlq_replay.sh</code></td><td>DLQ replay: a dry run writes nothing, exact row counts after the fix, no duplicates on re-runs</td></tr>
+    <tr><td><code>tests/flowgen_e2e.py</code></td><td>sFlow, NetFlow v9 and IPFIX rows arrive with the right exporter, sampling rate, interfaces and enrichment</td></tr>
+    <tr><td><code>tests/udp_loss.sh</code></td><td>A flood of goflow2 makes the kernel UDP drop metric rise</td></tr>
     <tr><td><code>tests/security_docker.sh live</code></td><td>Loopback ports, query-log TTL, limited database users</td></tr>
     <tr><td><code>tests/dashboards.py</code></td><td>The four traffic dashboards: provisioning, table choice, every query</td></tr>
     <tr><td><code>tests/dashboards_boundary.py</code></td><td>The Count filter totals and time bucketing</td></tr>
@@ -236,7 +239,7 @@ make check</code></pre>
 </div>
 
 <h3 id="run-by-hand">Run by hand only</h3>
-<p><code>make helm-kind</code> (install on a throwaway Kubernetes cluster and kill pods), <code>make bench-loadtest</code> and <code>make bench-enrichment</code> are not in the suite. The scripts <code>tests/smoke_clickhouse.sh</code> and <code>tests/smoke_collector.sh</code> test one part of the stack and are not called by any make target.</p>
+<p><code>make helm-kind</code> (install on a throwaway Kubernetes cluster, kill pods, then check an upgrade and a DLQ replay), <code>make bench-loadtest</code> and <code>make bench-enrichment</code> are not in the suite. The scripts <code>tests/smoke_clickhouse.sh</code> and <code>tests/smoke_collector.sh</code> test one part of the stack and are not called by any make target.</p>
 
 <h2 id="ci">Continuous integration</h2>
 <p>CI means a server runs the tests for each change. The pipeline is <a href="https://github.com/metajar/sanzu/blob/main/.woodpecker.yaml"><code>.woodpecker.yaml</code></a> for Woodpecker CI.</p>
@@ -254,7 +257,7 @@ make check</code></pre>
 </table>
 </div>
 
-<p>Both steps' commands were run by hand on 2026-12-05 with plain <code>docker run</code> in the CI image: check passed in 71 s, the suite passed 14/14 in 345 s. The agent needs:</p>
+<p>Both steps' commands were run by hand on 2026-12-05 with plain <code>docker run</code> in the CI image: check passed in 71 s, the suite passed 14/14 in 345 s. That was before 0.1.1 added three targets to the suite. The agent needs:</p>
 <ul>
   <li>Docker on the host, reached through <code>/var/run/docker.sock</code>, and the repository marked trusted. These are host privileges.</li>
   <li>A host directory <code>/srv/sanzu-ci</code> mounted at the same path.</li>
@@ -272,7 +275,7 @@ make check</code></pre>
   <li><span class="step-title">Check the pins</span><p>Every image in <code>docs/versions.md</code> matches the Compose files, the chart values and the tests.</p></li>
   <li><span class="step-title">Set the version and changelog</span><p>Set <code>VERSION</code> and the chart's <code>version</code> and <code>appVersion</code>. Turn <code>[Unreleased]</code> in <code>CHANGELOG.md</code> into the new version, listing changes, migrations, changed values keys and new known limitations. <code>make test-release</code> and <code>make check</code> must pass.</p></li>
   <li><span class="step-title">Tag and package</span><p>Commit <code>release: X.Y.Z</code>, create an annotated tag <code>vX.Y.Z</code> and push it (release owner only). <code>helm package deploy/helm/sanzu</code> builds the chart package. No chart registry is chosen yet.</p></li>
-  <li><span class="step-title">Verify the upgrade</span><p>Upgrade a test install from the previous release and check that the migrations Job completed, Connect rolled and no rows reached <code>flows-dlq</code>. Record the release, its commit and the load test numbers.</p></li>
+  <li><span class="step-title">Verify the upgrade</span><p>Upgrade a test install from the previous release with the previous values, and check that the migrations Job completed, Connect rolled and no rows reached <code>flows-dlq</code>. Migrations run as a pre-upgrade hook, so a release may add a column and start writing it; <code>make helm-kind</code> checks that order in its upgrade phase. Record the release, its commit and the load test numbers.</p></li>
 </ol>
 
 <h2 id="editing-this-website">Editing this website</h2>
