@@ -154,8 +154,8 @@ def panel_sql(title):
     raise Fail(f"no panel {title!r}")
 
 
-def panel(title, t_from, t_to):
-    sql = panel_sql(title)
+def panel(title, t_from, t_to, table="sanzu.flows"):
+    sql = panel_sql(title).replace("FROM sanzu.flows\n", f"FROM {table}\n")
     sql = sql.replace("$__timeFilter(time_received)",
                       f"time_received >= toDateTime({t_from}) AND time_received <= toDateTime({t_to})")
     sql = sql.replace("$__fromTime", f"toDateTime({t_from})").replace("$__toTime", f"toDateTime({t_to})")
@@ -334,6 +334,14 @@ def edge_cases(tmp):
     res = audit(t, t + 100, "--table", SCRATCH, "--chunk", "60", rc=1)
     totals(res, "shared offsets", duplicate_rows=1, conflicting_pairs=1, reused_offsets=1)
     eq([e["same_record"] for e in res["duplicate_examples"]], [False], "conflict flagged")
+
+    # every partition counts its offsets from 0: equal offsets there are different records
+    q(f"TRUNCATE TABLE {SCRATCH}")
+    insert([(10, p, o, 1) for p in (6, 7) for o in (0, 1, 2)] + [(10, 7, 2, 1)])
+    eq(panel("Duplicate rows by Kafka offset", t, t + 100, SCRATCH), 1, "duplicate panel, shared offsets")
+    eq(panel("Kafka offsets without a stored row", t - 60, t + 400, SCRATCH), 0, "gap panel, two partitions")
+    totals(audit(t, t + 100, "--table", SCRATCH, rc=1), "shared offsets across partitions",
+           duplicate_rows=1, conflicting_pairs=0, missing=0)
 
 
 def main():
