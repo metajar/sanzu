@@ -84,7 +84,8 @@ value, unreachable source, missing column) degrades only that enricher.
 A key that was not reported (address `::`, a number 0, an empty string in a
 column no processor fills, or a column whose processor already flagged the flow)
 is skipped without a flag. An enricher with a
-missing ClickHouse column writes no columns at all, only the flag.
+column missing from `flows` or `flows_local` writes no columns at all, only the
+flag.
 
 A legitimate mass deletion above both limits is rejected too: raise one and remove
 `<snapshot_dir>/<name>.snap`.
