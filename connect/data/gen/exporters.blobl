@@ -8,6 +8,8 @@ map exporters_lookup {
     "0000:0000:0000:0000:0000:ffff:0aff:0002": "dist-2|north|distribution|",
     "0000:0000:0000:0000:0000:ffff:c000:0201": "edge-2|north|edge|1000",
     "0000:0000:0000:0000:0000:ffff:c000:0202": "edge-3|south|edge|",
+    "0000:0000:0000:0000:0000:ffff:c000:0203": "edge-4|east|edge|",
+    "0000:0000:0000:0000:0000:ffff:c000:0204": "edge-5|west|edge|",
     "0000:0000:0000:0000:0000:ffff:c0a8:0101": "edge-1|central|edge|1000",
     "2001:0db8:0000:0000:0000:0000:0000:0001": "core-1|central|core|",
     "2001:0db8:ffff:0000:0000:0000:0000:0010": "dc-fw-1|dc-east|firewall|",
@@ -15,6 +17,8 @@ map exporters_lookup {
     "::ffff:10.255.0.2": "dist-2|north|distribution|",
     "::ffff:192.0.2.1": "edge-2|north|edge|1000",
     "::ffff:192.0.2.2": "edge-3|south|edge|",
+    "::ffff:192.0.2.3": "edge-4|east|edge|",
+    "::ffff:192.0.2.4": "edge-5|west|edge|",
     "::ffff:192.168.1.1": "edge-1|central|edge|1000"
   }.get(this)
 }

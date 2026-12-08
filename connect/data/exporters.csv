@@ -10,9 +10,13 @@ address,name,site,role,sampling_rate
 # fixture exporters (connect/tests/fixtures); edge-1 has a default rate, core-1 none
 192.168.1.1,edge-1,central,edge,1000
 2001:db8::1,core-1,central,core,
-# sample data; 192.0.2.1/2 are also the Docker demo sFlow agents (generator/README.md)
+# sample data; 192.0.2.1-4 are also the Docker demo exporters (generator/README.md):
+# .1/.2 sFlow, .3 NetFlow v9, .4 IPFIX. .3/.4 have no default rate on purpose, so a
+# non-zero stored rate proves it came from their flows.
 192.0.2.1,edge-2,north,edge,1000
 192.0.2.2,edge-3,south,edge,
+192.0.2.3,edge-4,east,edge,
+192.0.2.4,edge-5,west,edge,
 10.255.0.1,dist-1,central,distribution,
 10.255.0.2,dist-2,north,distribution,
 2001:db8:ffff::10,dc-fw-1,dc-east,firewall,

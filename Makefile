@@ -5,7 +5,7 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-release check
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-release check
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -24,7 +24,7 @@ test: ## Unit-level checks that need no running stack
 	tests/security_docker.sh static
 	tests/enrichment_check.sh
 	@if [ -f tests/dashboards_static.py ]; then python3 tests/dashboards_static.py; fi
-	python3 generator/sflow_demo.py --selftest
+	python3 generator/flowgen.py --selftest
 	tests/loadtest_static.sh
 
 check: ## Every check that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
@@ -56,6 +56,9 @@ test-rollups: up ## Start the stack, then check the rollup tables (leaves it run
 
 test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to flows-dlq (rest stored, no endless retry; ClickHouse down => no DLQ)
 	tests/insert_dlq.sh
+
+test-flowgen: up ## Start the stack, then check sFlow, NetFlow v9 and IPFIX flows arrive with exporter, sampling rate, interfaces and enrichment
+	python3 tests/flowgen_e2e.py
 
 test-security: up ## Start the stack, then check ports bind to loopback, query-log TTL, ClickHouse read users (leaves it running)
 	tests/security_docker.sh live

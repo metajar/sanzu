@@ -14,8 +14,8 @@ uids sanzu-overview, sanzu-top-talkers, sanzu-exporters, sanzu-raw-flows):
      15 min range every panel also runs with each filter set to its first option value;
   4. the main time-series panel (first by position) of each rollup-capable dashboard returns rows
      for the last 15 min (raw flows) and, with `table` pinned to each rollup, for the last 2 h.
-     All variables keep their defaults, `boundary` (Count) included: the demo sFlow agents
-     (deploy/docker/demo.yaml) send on inventory interfaces with an external boundary, so a
+     All variables keep their defaults, `boundary` (Count) included: the demo exporters
+     (service flowgen, deploy/docker/demo.yaml) send on inventory interfaces with an external boundary, so a
      newcomer's default view after `make up` has traffic (the NetFlow generator has ifIndex 0
      and shows only under Count = Every record);
   5. `res` resolves, with export_interval at its default 60, to 60 for flows and flows_1m,
@@ -235,7 +235,7 @@ def wait_for_data(errs):
                 break
             if time.time() > deadline:
                 errs.append(f"no demo rows with in_if_boundary = external in sanzu.{t} after {limit}s"
-                            " (is the sflow-demo service running?)")
+                            " (is the flowgen service running?)")
                 return False
             time.sleep(2)
     return True

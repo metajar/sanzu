@@ -1,30 +1,37 @@
-# Demo sFlow agents (generator/sflow_demo.py) for the sample inventory exporters
-# edge-2 (192.0.2.1) and edge-3 (192.0.2.2). sFlow carries the agent address in
-# the datagram, so goflow2 records 192.0.2.x as sampler_address and Connect
-# enriches the flows with the sample interfaces (ifIndex 1 external, 2 internal)
-# and a known sampling rate. This is what the dashboards' default Count
-# ("Entering at the edge") shows after `make up`; the NetFlow `generator` has
-# ifIndex 0 and is only visible with Count = Every record. See generator/README.md.
+# Demo flow exporters (generator/flowgen.py) for the sample inventory exporters:
+# sFlow as edge-2 (192.0.2.1) and edge-3 (192.0.2.2), NetFlow v9 as edge-4
+# (192.0.2.3) and IPFIX as edge-5 (192.0.2.4). sFlow carries the agent address in
+# the datagram; for v9/IPFIX goflow2 uses the UDP source, so flowgen sends them
+# from a raw socket with that source (CAP_NET_RAW). Connect enriches the flows
+# with the sample interfaces (ifIndex 1 external, 2 internal) and each carries
+# its sampling rate. This is what the dashboards' default Count ("Entering at the
+# edge") shows after `make up`; the NetFlow v5 `generator` has ifIndex 0 and is
+# only visible with Count = Every record. See generator/README.md.
 # Run with kafka.yaml and collector.yaml so goflow2 resolves:
 #   docker compose --env-file .env -f deploy/docker/kafka.yaml -f deploy/docker/collector.yaml -f deploy/docker/demo.yaml up -d --wait
 services:
-  sflow-demo:
+  flowgen:
     image: python:3.13.18-alpine3.24
     restart: unless-stopped
     depends_on:
       goflow2:
         condition: service_healthy
-    command: ["python3", "-u", "/opt/sflow_demo.py"]
+    command: ["python3", "-u", "/opt/flowgen.py"]
     environment:
+      FORMATS: sflow,netflow9,ipfix
       TARGET: goflow2
-      PORT: "6343"
+      NETFLOW_PORT: "2055"
+      SFLOW_PORT: "6343"
     volumes:
-      - ../../generator/sflow_demo.py:/opt/sflow_demo.py:ro
+      - ../../generator/flowgen.py:/opt/flowgen.py:ro
     # No published ports: it sends to goflow2 on the compose network only, so it passes
-    # tests/security_docker.sh (nothing off loopback). It needs no privileges or writes.
-    user: "65534:65534"
+    # tests/security_docker.sh (nothing off loopback). Root only because Docker gives a
+    # non-root user no capabilities: every one is dropped except NET_RAW (raw socket for
+    # the v9/IPFIX source addresses), and it writes nothing.
+    user: "0:0"
     read_only: true
     cap_drop: [ALL]
+    cap_add: [NET_RAW]
     security_opt: ["no-new-privileges:true"]
     deploy:
       resources:

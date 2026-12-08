@@ -27,7 +27,7 @@ the full report is printed either way.
    `time_received_ns` and are keyed by their exporter address.
 3. `docker compose -f deploy/docker/compose.yaml -f loadtest/compose.override.yaml up -d --wait`.
    The override mounts `loadtest/data/gen` over `/connect/data/gen`, scales
-   `generator` and `sflow-demo` to 0 (checked by `tests/loadtest_static.sh`), sets CPU limits and Connect replicas, and passes the
+   `generator` and `flowgen` to 0 (checked by `tests/loadtest_static.sh`), sets CPU limits and Connect replicas, and passes the
    `CONNECT_*` tuning variables to Connect. `deploy/docker/*` is not changed.
 4. `loadtest/report.py`: starts the `loader` service (profile `loadtest`), samples
    every 10 s until it exits, waits for consumer lag 0 (max 5 min), writes

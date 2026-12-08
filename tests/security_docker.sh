@@ -36,10 +36,12 @@ static() {
     # goflow2 on the compose network only.
     env -u BIND_ADDR -u FLOW_BIND_ADDR docker compose -f "$COMPOSE_FILE_PATH" config --format json |
         python3 -c 'import json,sys
-s = json.load(sys.stdin)["services"].get("sflow-demo")
-sys.exit("sflow-demo service missing from compose.yaml" if s is None else
-         "sflow-demo publishes ports: %s" % s["ports"] if s.get("ports") else
-         "sflow-demo is not on the compose network" if s.get("network_mode") else 0)' ||
+s = json.load(sys.stdin)["services"].get("flowgen")
+sys.exit("flowgen service missing from compose.yaml" if s is None else
+         "flowgen publishes ports: %s" % s["ports"] if s.get("ports") else
+         "flowgen is not on the compose network" if s.get("network_mode") else
+         "flowgen capabilities: want drop ALL + add NET_RAW only" if
+         (s.get("cap_drop"), s.get("cap_add")) != (["ALL"], ["NET_RAW"]) else 0)' ||
         fail "demo fragment check failed"
     # Overrides: BIND_ADDR for every TCP port, FLOW_BIND_ADDR for the UDP flow ingest only.
     out=$(ports_of BIND_ADDR=192.0.2.1 FLOW_BIND_ADDR=192.0.2.2)
