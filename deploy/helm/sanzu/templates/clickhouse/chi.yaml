@@ -47,10 +47,27 @@ spec:
       {{ $k }}: {{ index $settings $k | toJson }}
       {{- end }}
     profiles:
+      # Insert semantics of Connect's user, pinned so that a server upgrade cannot change them
+      # (26.2 changed three of these defaults). Same values as
+      # clickhouse/config/server/users.d/sanzu-users.xml; measured in docs/benchmarks/insert-faults.md.
       # Connect writes through the Distributed table: with foreground inserts the INSERT returns
       # only after the rows are in a part on a replica of every target shard (PVC-backed), so a
       # Connect ack means the row is durable and will replicate.
       sanzu_ingest/distributed_foreground_insert: 1
+      # Synchronous inserts: every INSERT is its own block, so a retried identical batch is
+      # recognised and dropped. With async_insert=1 (the server default) concurrent INSERTs into the
+      # Distributed table are flushed as one block with one hash, and a retry that lands in another
+      # mix is stored again. wait_for_async_insert: if a request does turn async on, its ack still
+      # waits for the flush.
+      sanzu_ingest/async_insert: 0
+      sanzu_ingest/wait_for_async_insert: 1
+      # Drop a block already inserted (within ClickHouse's window, by default 10,000 blocks /
+      # 1 hour), in the rollups too. insert_deduplicate / async_insert_deduplicate are the older
+      # names deduplicate_insert supersedes (they apply under backward_compatible_choice).
+      sanzu_ingest/deduplicate_insert: enable
+      sanzu_ingest/insert_deduplicate: 1
+      sanzu_ingest/async_insert_deduplicate: 1
+      sanzu_ingest/deduplicate_blocks_in_dependent_materialized_views: 1
       # Read-only, but may change query settings (Grafana's plugin sets some) within the
       # constraints: time and memory per query capped (clickhouse.grafanaLimits).
       grafana/readonly: 2
@@ -95,7 +112,7 @@ spec:
       # podmonitors.yaml): row counts from system.parts, which lists only tables the user can see
       # (SHOW TABLES), and SELECT on exactly the rollup columns the exporters query reads
       # (Distributed tables plus the _local tables they read with `secret`, keeping the initial
-      # user). No grant on raw flows. Same grants as clickhouse/config/server/users.d/sanzu-users.xml.
+      # user), and the rollup reconciliation results. No grant on raw flows. Same grants as clickhouse/config/server/users.d/sanzu-users.xml.
       sanzu_metrics/password:
         valueFrom:
           secretKeyRef: {name: {{ $users }}, key: metrics-password}
@@ -109,6 +126,7 @@ spec:
         - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m_local
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local
+        - GRANT SELECT ON sanzu.rollup_reconcile
     files:
       # Server certificate for 8443/9440 (and 9010); the client side verifies replicas against the CA.
       config.d/sanzu-tls.xml: |

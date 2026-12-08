@@ -2,18 +2,33 @@
   Docker-only credentials (PRD X2): plaintext, for local testing.
   default: no password, full access (used by the migrator and inter-replica queries).
   sanzu_ingest: Connect, no password, INSERT/SELECT on sanzu only. Same user name, profile and
-  grants as the Helm chart (deploy/helm/sanzu/templates/clickhouse/chi.yaml): profile sanzu_ingest
-  sets distributed_foreground_insert=1, so an INSERT into the Distributed table sanzu.flows returns
-  only after the rows are in a part on every target shard. A Connect ack (and so the Kafka offset
-  commit, PRD E4) then means the rows are stored, and a row ClickHouse rejects fails the INSERT
-  itself instead of retrying forever in the background queue.
+  grants as the Helm chart (deploy/helm/sanzu/templates/clickhouse/chi.yaml). Profile sanzu_ingest
+  pins the insert semantics, identically in both, so that a server upgrade cannot change them
+  (26.2 changed three of these defaults). Measured in docs/benchmarks/insert-faults.md.
+    distributed_foreground_insert=1: an INSERT into the Distributed table sanzu.flows returns only
+      after the rows are in a part on every target shard, so a Connect ack (and so the Kafka offset
+      commit, PRD E4) means the rows are stored, and a row ClickHouse rejects fails the INSERT
+      itself instead of retrying forever in the background queue.
+    async_insert=0: every INSERT is its own block, so a retried identical batch is recognised and
+      dropped. With async_insert=1 (the server default) ClickHouse flushes concurrent INSERTs into
+      the Distributed table as one block with one hash, and a retry that lands in another mix is
+      stored again. Connect already batches (10,000 rows), so there is little left to coalesce.
+    wait_for_async_insert=1: if a request does turn async_insert on, its ack still waits for the
+      flush.
+    deduplicate_insert=enable: drop a block already inserted (within ClickHouse's window, by
+      default 10,000 blocks / 1 hour). insert_deduplicate=1 and async_insert_deduplicate=1 are the
+      older names it supersedes; they apply under deduplicate_insert=backward_compatible_choice.
+    deduplicate_blocks_in_dependent_materialized_views=1: the rollups drop it too.
   grafana/grafana: read-only (readonly=2 allows changing query settings, never writes),
   SELECT on database sanzu only. Profile limits cap one dashboard query (time, memory); the
-  constraints stop a Grafana Editor raising them per query. Same limits as the Helm chart.
+  constraints stop a Grafana Editor raising them per query. Same 120 s time limit as the Helm
+  chart; memory is capped at 1 GB per query here (each ClickHouse container has 2 GB), while the
+  chart's default is 4 GB (clickhouse.grafanaLimits).
   sanzu_metrics/sanzu_metrics: Prometheus' clickhouse-tables and clickhouse-exporters scrapes
   (prometheus/prometheus.yaml). SELECT on system.parts plus SHOW TABLES on sanzu (system.parts
   lists only tables the user can see), and SELECT on exactly the rollup columns the exporters
   scrape reads (flows_1m and flows_1h, Distributed plus _local; no addresses, AS or countries).
+  Also SELECT on sanzu.rollup_reconcile, the results of the rollup reconciliation.
   No grant on sanzu.flows / flows_local: the monitoring credential cannot read raw flows.
   Same grants as the Helm chart.
   Exposure: every published port binds to 127.0.0.1 (BIND_ADDR / FLOW_BIND_ADDR in deploy/docker),
@@ -36,6 +51,12 @@
         </sanzu_metrics>
         <sanzu_ingest>
             <distributed_foreground_insert>1</distributed_foreground_insert>
+            <async_insert>0</async_insert>
+            <wait_for_async_insert>1</wait_for_async_insert>
+            <deduplicate_insert>enable</deduplicate_insert>
+            <insert_deduplicate>1</insert_deduplicate>
+            <async_insert_deduplicate>1</async_insert_deduplicate>
+            <deduplicate_blocks_in_dependent_materialized_views>1</deduplicate_blocks_in_dependent_materialized_views>
         </sanzu_ingest>
     </profiles>
     <users>
@@ -84,6 +105,7 @@
                 <query>GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m_local</query>
                 <query>GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h</query>
                 <query>GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local</query>
+                <query>GRANT SELECT ON sanzu.rollup_reconcile</query>
             </grants>
         </sanzu_metrics>
     </users>
