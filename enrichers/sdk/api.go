@@ -81,6 +81,20 @@ type PrefixLister[O any] interface {
 	ListPrefixes(ctx context.Context, emit func(netip.Prefix, O)) error
 }
 
+// MissFlagger is optional. When a key is authoritatively not found (ErrNotFound,
+// or absent from a complete table), the SDK asks FlagMiss; false means "absence is
+// expected here" (e.g. a public address that is not a customer): defaults are
+// written and no flag is added. Without it, every authoritative miss is flagged
+// "<name>". FlagMiss must be cheap and pure (it runs on the hot path).
+type MissFlagger[K comparable] interface {
+	FlagMiss(k K) bool
+}
+
+// Duplicate keys: if List / ListPrefixes emits the same key (after
+// normalization) more than once in one full list, that key is ambiguous, even if
+// the values are identical: lookups of it flag "<name>:unavailable" (reason
+// "ambiguous") until a later list emits it once. Never last-wins.
+
 // ---------------------------------------------------------------------------
 // Definition and registration.
 
@@ -92,6 +106,10 @@ type PrefixLister[O any] interface {
 //	  Values come from connect/enrichers/<Name>.yaml `config:`; a Secret field
 //	  is read only from env SANZU_ENRICH_<NAME>_<FIELD> (upper case), never YAML.
 //	Key (K) field types: string, IP, uint64 (row numbers of any width).
+//	  A numeric row column bound to a string Key field arrives as plain decimal
+//	  ("3", "4294967295"; never exponent notation). A numeric key value 0, an
+//	  empty string or the zero IP means "not reported": the binding is skipped,
+//	  defaults written, no flag (subject to the dependency rule in design 5.4).
 //	  Options: norm=lower | norm=shorthost | norm=ifname (applied to row keys and
 //	  to keys emitted by List alike).
 //	Out (O) field types and ClickHouse columns:
@@ -142,7 +160,8 @@ type Settings struct {
 	SyncInterval    time.Duration // listed: full list period (default 10m, ±10 % jitter)
 	PreloadWait     time.Duration // first batch waits this long for first full lists (2m)
 	StaleAfter      time.Duration // flag ":stale" for values older than this (listed: 2 x SyncInterval; lookup: TTL)
-	MaxDeleteRatio  float64       // reject a full list removing more than this share (0.10)
+	MaxDeleteRatio  float64       // reject a full list removing more than this share (0.10) ...
+	MaxDeleteFloor  int           // ... unless it removes at most this many entries (10): small tables can shrink
 	TTL             time.Duration // lookup-only positive TTL (15m); refresh-ahead at 80 %
 	NegativeTTL     time.Duration // not-found TTL (1m)
 	WaitBudget      time.Duration // lookup-only: max wait per flow on a cold miss (20ms)
@@ -170,6 +189,19 @@ type IP struct{ netip.Addr }
 // ParseIP accepts the row form (IPv6 text, IPv4 as ::ffff:a.b.c.d), plain IPv4,
 // and an address with a prefix length (the length is dropped).
 func ParseIP(s string) (IP, error) { return parseIP(s) }
+
+// Normalizers, exported so a source can compare its own spelling with a
+// normalized key (e.g. a lookup by name against an exact-match API filter). They
+// are the functions behind the `norm=` Key tag options.
+
+// NormalizeIfName is norm=ifname: vendor abbreviations expanded, case folded.
+func NormalizeIfName(s string) string { return normIfName(s) }
+
+// NormalizeShortHost is norm=shorthost: lower case, domain stripped.
+func NormalizeShortHost(s string) string { return normShortHost(s) }
+
+// NormalizeLower is norm=lower.
+func NormalizeLower(s string) string { return normLower(s) }
 
 // Secret is a config string that is never logged or printed (String() redacts).
 type Secret string
