@@ -51,13 +51,13 @@
 <!-- site:nav -->
 <nav class="sidebar" id="sidebar" aria-label="Documentation">
   <div class="nav-section">
-    <p class="nav-heading">Overview</p>
+    <h2 class="nav-heading">Overview</h2>
     <ol class="nav-list">
       <li><a href="../index.html">Sanzu at a glance</a></li>
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Learn</p>
+    <h2 class="nav-heading">Learn</h2>
     <ol class="nav-list">
       <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
       <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
@@ -67,7 +67,7 @@
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Architecture</p>
+    <h2 class="nav-heading">Architecture</h2>
     <ol class="nav-list">
       <li><a href="../architecture/index.html">Overview and data contracts</a></li>
       <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
@@ -77,7 +77,7 @@
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Get started</p>
+    <h2 class="nav-heading">Get started</h2>
     <ol class="nav-list">
       <li><a href="../start/quick-start.html">Docker quick start</a></li>
       <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
@@ -85,7 +85,7 @@
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Operate</p>
+    <h2 class="nav-heading">Operate</h2>
     <ol class="nav-list">
       <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
       <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
@@ -97,7 +97,7 @@
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Reference</p>
+    <h2 class="nav-heading">Reference</h2>
     <ol class="nav-list">
       <li><a href="../reference/schema.html">Schema columns</a></li>
       <li><a href="../reference/make-targets.html">Make targets</a></li>
@@ -107,14 +107,14 @@
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Releases</p>
+    <h2 class="nav-heading">Releases</h2>
     <ol class="nav-list">
       <li><a href="../releases/index.html" aria-current="page">Release notes</a></li>
       <li><a href="../releases/known-limitations.html">Known limitations</a></li>
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Project</p>
+    <h2 class="nav-heading">Project</h2>
     <ol class="nav-list">
       <li><a href="../contributing/index.html">Source, tests and CI</a></li>
     </ol>
@@ -133,7 +133,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Releases</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 2</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/VERSION">VERSION</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a><a href="https://github.com/metajar/sanzu/blob/main/VERSION">VERSION</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -144,35 +144,35 @@
 <p>First release, for an internal <strong>pilot</strong> below the measured capacity (see <a href="#v010-sizing">Sizing</a>). Requirements are in <a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md"><code>docs/prd-netflow-pipeline.md</code></a>; versions in <a href="../reference/versions.html">Pinned versions</a>.</p>
 
 <h3 id="v010-added">Added</h3>
-<h4>Docker stack (milestone 1)</h4>
+<h4 id="docker-stack-milestone-1">Docker stack (milestone 1)</h4>
 <p>In <code>deploy/docker/</code>, run with <code>make up</code> and <code>make smoke</code>: goflow2 v2.2.7 (NetFlow v5/v9, IPFIX, sFlow) to the Kafka topic <code>flows-raw</code> (24 partitions) to Redpanda Connect 4.121.0 to replicated ClickHouse 26.8 LTS (2 replicas and Keeper, distributed tables) to Grafana 13.3, with demo flow sources (a NetFlow v5 generator and sFlow demo agents). Try it: <a href="../start/quick-start.html">Docker quick start</a>.</p>
-<h4>Schema, rollups and dashboards (milestone 2)</h4>
+<h4 id="schema-rollups-and-dashboards-milestone-2">Schema, rollups and dashboards (milestone 2)</h4>
 <ul>
   <li><code>sanzu.flows</code> with 43 columns (<a href="../reference/schema.html">Schema columns</a>).</li>
   <li><code>flows_1m</code>, <code>flows_5m</code> and <code>flows_1h</code> rollups filled by materialized views.</li>
   <li>Idempotent migrations.</li>
   <li>Dashboards Traffic overview, Top talkers, Exporters and interfaces, and Raw flow search, with a table choice per time range and a "Count" filter for boundary counting (no double counting of a flow seen at several exporters).</li>
 </ul>
-<h4>Enrichment (milestone 3)</h4>
+<h4 id="enrichment-milestone-3">Enrichment (milestone 3)</h4>
 <ul>
   <li>Exporter, interface, own-prefix and GeoIP/ASN processors, fed from CSV and MMDB sources compiled into <code>connect/data/gen/</code>.</li>
   <li>Misses are stored and flagged in <code>enrich_missing</code>, never dropped. A missing or corrupt data file degrades only its processor.</li>
   <li>Sampling rate from the inventory, export-interval resolution, and an exporter onboarding guide (<a href="../start/onboarding-exporter.html">Onboard an exporter</a>).</li>
 </ul>
-<h4>Error handling</h4>
+<h4 id="error-handling">Error handling</h4>
 <p>Undecodable records and rows ClickHouse rejects go to the Kafka topic <code>flows-dlq</code> with the error in header <code>sanzu_error</code>. Transient ClickHouse errors are retried without limit. Offsets are committed only after ClickHouse acknowledges (at-least-once). See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
-<h4>Monitoring</h4>
+<h4 id="monitoring">Monitoring</h4>
 <p>Prometheus with goflow2, Kafka (kafka-exporter), Connect and ClickHouse scrapes; recording and alert rules with promtool unit tests (lag, drops, DLQ, unknown exporters and sampling rates); a pipeline health dashboard. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</p>
-<h4>Helm chart (milestone 5)</h4>
+<h4 id="helm-chart-milestone-5">Helm chart (milestone 5)</h4>
 <ul>
   <li><code>deploy/helm/sanzu</code>: Strimzi Kafka (KRaft, TLS and SCRAM, ACLs), Altinity ClickHouse and Keeper (TLS, per-purpose users, NetworkPolicy, query-log TTL), goflow2 behind a UDP LoadBalancer, Connect replicas in one consumer group, a migrations hook Job, S3 backups and restricted pod security.</li>
   <li>No sample enrichment data unless <code>connect.sampleData=true</code>.</li>
   <li>Tested with lint and kubeconform (<code>make test-helm</code>) and a kind install with one pod killed per tier (<code>make helm-kind</code>).</li>
   <li>Connect autoscaling (<code>connect.autoscaling</code>): an optional HorizontalPodAutoscaler on CPU, with <code>maxReplicas</code> capped at the <code>flows-raw</code> partition count.</li>
 </ul>
-<h4>Benchmarks</h4>
+<h4 id="benchmarks">Benchmarks</h4>
 <p>Load test B (milestone 4, <code>make bench-loadtest</code>) and the enrichment micro-benchmark (<code>make bench-enrichment</code>). See <a href="../reference/benchmarks.html">Benchmarks</a>.</p>
-<h4>Release record</h4>
+<h4 id="release-record">Release record</h4>
 <p>This changelog, <code>VERSION</code>, <code>make test-release</code>, <code>make check</code> (the stack-free checks) and Woodpecker CI (<code>.woodpecker.yaml</code>, <code>ci/run.sh</code>): stack-free checks on every push, the full suite on <code>main</code>, cron and manual runs.</p>
 
 <h3 id="v010-decided">Decided</h3>

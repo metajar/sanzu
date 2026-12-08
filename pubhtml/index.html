@@ -52,13 +52,13 @@
 <!-- site:nav -->
 <nav class="sidebar" id="sidebar" aria-label="Documentation">
   <div class="nav-section">
-    <p class="nav-heading">Overview</p>
+    <h2 class="nav-heading">Overview</h2>
     <ol class="nav-list">
       <li><a href="index.html" aria-current="page">Sanzu at a glance</a></li>
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Learn</p>
+    <h2 class="nav-heading">Learn</h2>
     <ol class="nav-list">
       <li><a href="learn/flow-telemetry.html">What flow telemetry is</a></li>
       <li><a href="learn/why-a-pipeline.html">Why a pipeline</a></li>
@@ -68,7 +68,7 @@
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Architecture</p>
+    <h2 class="nav-heading">Architecture</h2>
     <ol class="nav-list">
       <li><a href="architecture/index.html">Overview and data contracts</a></li>
       <li><a href="architecture/delivery.html">Delivery, retries and the DLQ</a></li>
@@ -78,7 +78,7 @@
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Get started</p>
+    <h2 class="nav-heading">Get started</h2>
     <ol class="nav-list">
       <li><a href="start/quick-start.html">Docker quick start</a></li>
       <li><a href="start/your-own-flows.html">Send your own flows</a></li>
@@ -86,7 +86,7 @@
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Operate</p>
+    <h2 class="nav-heading">Operate</h2>
     <ol class="nav-list">
       <li><a href="operate/helm-install.html">Install on Kubernetes</a></li>
       <li><a href="operate/sizing.html">Sizing and scaling</a></li>
@@ -98,7 +98,7 @@
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Reference</p>
+    <h2 class="nav-heading">Reference</h2>
     <ol class="nav-list">
       <li><a href="reference/schema.html">Schema columns</a></li>
       <li><a href="reference/make-targets.html">Make targets</a></li>
@@ -108,14 +108,14 @@
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Releases</p>
+    <h2 class="nav-heading">Releases</h2>
     <ol class="nav-list">
       <li><a href="releases/index.html">Release notes</a></li>
       <li><a href="releases/known-limitations.html">Known limitations</a></li>
     </ol>
   </div>
   <div class="nav-section">
-    <p class="nav-heading">Project</p>
+    <h2 class="nav-heading">Project</h2>
     <ol class="nav-list">
       <li><a href="contributing/index.html">Source, tests and CI</a></li>
     </ol>
@@ -139,10 +139,8 @@
 <!-- /site:sheet -->
 </header>
 
-<p class="name-note">Named for the Sanzu River (<span lang="ja">三途の川</span>), the river of three crossings: every flow crosses it on its way from the network to the dashboards.</p>
-
 <h2 id="the-plant">The pipeline on one sheet</h2>
-<p>Six open-source programs, each doing one job: five carry the flows, joined by numbered streams, and Prometheus watches them all. Sanzu itself is the configuration, SQL, pipelines, dashboards and deployment manifests that join them: there are no custom services.</p>
+<p>Six open-source programs, each doing one job: five carry the flows, joined by numbered streams, and Prometheus watches them all. Sanzu itself is the configuration, SQL, pipelines, dashboards and deployment manifests that join them: there are no custom services. If these names are new to you, read <a href="learn/flow-telemetry.html">What flow telemetry is</a> first; this sheet will make sense after the Learn section.</p>
 
 <figure class="diagram" id="plant">
   <div class="diagram-scroll diagram-wide">
@@ -204,7 +202,7 @@
       <text class="d-code" x="770" y="180">flows</text>
       <text class="d-small" x="770" y="197">1m · 5m · 1h</text>
 
-      <rect class="d-box" x="935" y="110" width="130" height="100" rx="3"/>
+      <rect class="d-box" x="935" y="110" width="150" height="100" rx="3"/>
       <text class="d-title" x="950" y="136">Grafana</text>
       <text class="d-label" x="950" y="158">dashboards</text>
       <text class="d-small" x="950" y="180">Traffic, Top talkers,</text>
@@ -277,20 +275,22 @@
   <figcaption>The plant as it runs in the Docker stack. Kubernetes runs the same tiers with more replicas: see <a href="architecture/kubernetes.html">High availability and backups</a>.</figcaption>
 </figure>
 
+<p class="name-note">Named for the Sanzu River (<span lang="ja">三途の川</span>), the river of three crossings: every flow crosses it on its way from the network to the dashboards.</p>
+
 <div class="table-wrap">
 <table>
   <thead><tr><th>Stream</th><th>From → to</th><th>What crosses</th></tr></thead>
   <tbody>
-    <tr><td><span class="stream">1</span></td><td>Exporters → goflow2</td><td>NetFlow v5/v9 and IPFIX datagrams on UDP 2055, sFlow on UDP 6343.</td></tr>
-    <tr><td><span class="stream">2</span></td><td>goflow2 → Kafka</td><td>One protobuf <code>FlowMessage</code> per flow on topic <code>flows-raw</code>, keyed by a hash of the exporter address.</td></tr>
-    <tr><td><span class="stream">3</span></td><td>Kafka → Connect</td><td>The same records, read by consumer group <code>sanzu-connect</code>.</td></tr>
-    <tr><td><span class="stream">4</span></td><td>Connect → ClickHouse</td><td>Batches of decoded, enriched rows as one <code>JSONEachRow</code> INSERT over HTTP into <code>sanzu.flows</code>. Kafka offsets are committed only after ClickHouse acknowledges.</td></tr>
-    <tr><td><span class="stream">5</span></td><td>ClickHouse → Grafana</td><td>SQL queries from a read-only user against <code>flows</code> and the rollups <code>flows_1m</code>, <code>flows_5m</code>, <code>flows_1h</code>.</td></tr>
-    <tr><td><span class="stream">E</span></td><td>Connect → Kafka</td><td>Records that cannot be decoded and rows ClickHouse rejects, on topic <code>flows-dlq</code> with the error in header <code>sanzu_error</code>.</td></tr>
+    <tr><th scope="row"><span class="stream" aria-hidden="true">1</span><span class="visually-hidden">Stream 1</span></th><td>Exporters → goflow2</td><td>NetFlow v5/v9 and IPFIX datagrams on UDP 2055, sFlow on UDP 6343.</td></tr>
+    <tr><th scope="row"><span class="stream" aria-hidden="true">2</span><span class="visually-hidden">Stream 2</span></th><td>goflow2 → Kafka</td><td>One protobuf <code>FlowMessage</code> per flow on topic <code>flows-raw</code>, keyed by a hash of the exporter address.</td></tr>
+    <tr><th scope="row"><span class="stream" aria-hidden="true">3</span><span class="visually-hidden">Stream 3</span></th><td>Kafka → Connect</td><td>The same records, read by consumer group <code>sanzu-connect</code>.</td></tr>
+    <tr><th scope="row"><span class="stream" aria-hidden="true">4</span><span class="visually-hidden">Stream 4</span></th><td>Connect → ClickHouse</td><td>Batches of decoded, enriched rows as one <code>JSONEachRow</code> INSERT over HTTP into <code>sanzu.flows</code>. Kafka offsets are committed only after ClickHouse acknowledges.</td></tr>
+    <tr><th scope="row"><span class="stream" aria-hidden="true">5</span><span class="visually-hidden">Stream 5</span></th><td>ClickHouse → Grafana</td><td>SQL queries from a read-only user against <code>flows</code> and the rollups <code>flows_1m</code>, <code>flows_5m</code>, <code>flows_1h</code>.</td></tr>
+    <tr><th scope="row"><span class="stream" aria-hidden="true">E</span><span class="visually-hidden">Stream E</span></th><td>Connect → Kafka</td><td>Records that cannot be decoded and rows ClickHouse rejects, on topic <code>flows-dlq</code> with the error in header <code>sanzu_error</code>.</td></tr>
   </tbody>
 </table>
 </div>
-<p>Every stream is explained in <a href="architecture/index.html">Architecture: overview and data contracts</a>. If the words on this sheet are new to you, start with <a href="learn/flow-telemetry.html">What flow telemetry is</a>.</p>
+<p>Every stream is explained in <a href="architecture/index.html">Architecture: overview and data contracts</a>.</p>
 
 <h2 id="who-it-is-for">Who it is for</h2>
 <p>Network engineers who run their own network and want to answer two kinds of question:</p>
@@ -301,7 +301,7 @@
 <p>It is built for one organisation (single tenant), with Grafana as the way in. It is not a billing system: delivery is at-least-once, so a crash can count a batch twice. It does no real-time detection or alerting on traffic itself; its alerts are about the health of the pipeline.</p>
 
 <h2 id="status">Status</h2>
-<p>Version 0.1.0 (2026-12-05) is the first release, meant for an internal pilot below the measured capacity. On one 16-vCPU test host the shipped configuration kept up at 16,000 flows/s; the chart defaults suit about 5,000 flows/s. What was measured and what is extrapolated: <a href="operate/sizing.html">Sizing and scaling</a>. Everything that is not finished yet: <a href="releases/known-limitations.html">Known limitations</a>.</p>
+<p>Version 0.1.0 (2026-12-05) is the first release, meant for an internal pilot below the measured capacity. On one 16-vCPU test host the shipped configuration kept up at 16,000 flows/s <span class="badge badge-measured">measured</span>; the chart defaults are sized for about 5,000 flows/s. What was measured and what is extrapolated: <a href="operate/sizing.html">Sizing and scaling</a>. Everything that is not finished yet: <a href="releases/known-limitations.html">Known limitations</a>.</p>
 
 <h2 id="try-it">Try it</h2>
 <p>You need Docker with Compose v2, <code>make</code> and <code>curl</code>. From a clone of the repository:</p>

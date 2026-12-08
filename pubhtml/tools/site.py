@@ -104,7 +104,7 @@ def add_heading_ids(src):
         used.add(sid)
         return f'<h{level} id="{sid}"{attrs}>{inner}</h{level}>'
 
-    body = re.sub(r"<h([23])(\s[^>]*)?>(.*?)</h\1>", fix, body, flags=re.S)
+    body = re.sub(r"<h([234])(\s[^>]*)?>(.*?)</h\1>", fix, body, flags=re.S)
     return src[: m.start(2)] + body + src[m.end(2):]
 
 
@@ -189,7 +189,7 @@ def gen_nav(path, src):
     r = rel_prefix(path)
     out = ['<nav class="sidebar" id="sidebar" aria-label="Documentation">']
     for sec in CFG["sections"]:
-        out.append(f'  <div class="nav-section">\n    <p class="nav-heading">{esc(sec["title"])}</p>\n    <ol class="nav-list">')
+        out.append(f'  <div class="nav-section">\n    <h2 class="nav-heading">{esc(sec["title"])}</h2>\n    <ol class="nav-list">')
         for p, t in sec["pages"]:
             cur = ' aria-current="page"' if p == path else ""
             out.append(f'      <li><a href="{r}{p}"{cur}>{esc(t)}</a></li>')
@@ -205,7 +205,7 @@ def gh_blob(p):
 def gen_sheet(path, src):
     info = next((x for x in PAGES if x[0] == path), None)
     srcs = page_sources(src) or [f"pubhtml/{path}"]
-    links = ", ".join(f'<a href="{esc(gh_blob(s))}">{esc(s)}</a>' for s in srcs)
+    links = "".join(f'<a href="{esc(gh_blob(s))}">{esc(s).replace("/", "/<wbr>")}</a>' for s in srcs)
     cells = []
     if info:
         cells.append(("Section", esc(info[2])))

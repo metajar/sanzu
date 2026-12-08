@@ -4,6 +4,14 @@
   "use strict";
   var root = document.documentElement;
 
+  /* one polite live region for copy results and search counts */
+  var status = document.createElement("p");
+  status.className = "visually-hidden";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  document.body.appendChild(status);
+  function announce(msg) { status.textContent = ""; setTimeout(function () { status.textContent = msg; }, 50); }
+
   /* ---- theme toggle: system -> opposite -> back to system */
   var themeBtn = document.querySelector(".theme-toggle");
   function systemDark() { return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches; }
@@ -34,6 +42,9 @@
   var sidebar = document.getElementById("sidebar");
   function setNav(open) {
     root.classList.toggle("nav-open", open);
+    Array.prototype.forEach.call(document.querySelectorAll("main, .site-footer"), function (el) {
+      if (open) el.setAttribute("inert", ""); else el.removeAttribute("inert");
+    });
     if (navBtn) navBtn.setAttribute("aria-expanded", String(open));
     if (open && sidebar) {
       var cur = sidebar.querySelector('[aria-current="page"]') || sidebar.querySelector("a");
@@ -66,18 +77,21 @@
     });
   }
   Array.prototype.forEach.call(document.querySelectorAll("main pre"), function (pre) {
+    var wrap = document.createElement("div");
+    wrap.className = "code-wrap";
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
     var btn = document.createElement("button");
     btn.type = "button"; btn.className = "copy-btn"; btn.textContent = "Copy";
-    btn.setAttribute("aria-label", "Copy code to clipboard");
-    pre.classList.add("has-copy");
-    pre.appendChild(btn);
+    btn.title = "Copy this code";
+    wrap.appendChild(btn);
     btn.addEventListener("click", function () {
       var code = pre.querySelector("code") || pre;
       var text = code.innerText.replace(/\n$/, "");
       copyText(text).then(function () {
-        btn.textContent = "Copied"; btn.setAttribute("data-state", "done");
+        btn.textContent = "Copied"; btn.setAttribute("data-state", "done"); announce("Code copied to the clipboard");
       }, function () {
-        btn.textContent = "Select and copy"; btn.setAttribute("data-state", "error");
+        btn.textContent = "Select and copy"; btn.setAttribute("data-state", "error"); announce("Copy failed: select the code and copy it by hand");
       }).then(function () {
         setTimeout(function () { btn.textContent = "Copy"; btn.removeAttribute("data-state"); }, 1800);
       });
@@ -88,9 +102,23 @@
   Array.prototype.forEach.call(document.querySelectorAll(".doc h2[id], .doc h3[id]"), function (h) {
     var a = document.createElement("a");
     a.className = "heading-anchor"; a.href = "#" + h.id; a.textContent = "#";
-    a.setAttribute("aria-label", "Link to this section");
+    a.setAttribute("aria-hidden", "true"); a.tabIndex = -1; a.title = "Link to this section";
     h.appendChild(a);
   });
+
+  /* ---- contents for narrow screens: a collapsible copy at the top of the page */
+  var asideToc = document.querySelector(".toc > ol");
+  var tblock = document.querySelector(".doc > .titleblock");
+  if (asideToc && tblock) {
+    var det = document.createElement("details");
+    det.className = "toc-inline";
+    var sum = document.createElement("summary");
+    sum.textContent = "On this sheet";
+    det.appendChild(sum);
+    det.appendChild(asideToc.cloneNode(true));
+    tblock.parentNode.insertBefore(det, tblock.nextSibling);
+    det.addEventListener("click", function (e) { if (e.target.tagName === "A") det.open = false; });
+  }
 
   /* ---- contents: mark the section being read */
   var tocLinks = Array.prototype.slice.call(document.querySelectorAll(".toc a"));
@@ -189,6 +217,7 @@
     }
     open(true);
     updateActive();
+    announce(results.length ? results.length + (results.length === 1 ? " result" : " results") : "No results");
   }
   function open(on) {
     panel.hidden = !on;
