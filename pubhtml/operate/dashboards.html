@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dashboards tour · Sanzu</title>
 <meta name="description" content="The five Sanzu dashboards: what each panel answers, how the Count setting avoids double counting, how a table is picked and what the filters do.">
-<meta name="sanzu:source" content="grafana/dashboards/README.md grafana/dashboards/traffic-overview.json grafana/dashboards/top-talkers.json grafana/dashboards/exporters-interfaces.json grafana/dashboards/raw-flows.json grafana/dashboards/pipeline-health.json prometheus/rules/sanzu-recording.yaml deploy/helm/sanzu/templates/grafana/dashboards-configmaps.yaml">
+<meta name="sanzu:source" content="grafana/dashboards/README.md grafana/dashboards/traffic-overview.json grafana/dashboards/top-talkers.json grafana/dashboards/exporters-interfaces.json grafana/dashboards/raw-flows.json grafana/dashboards/pipeline-health.json grafana/dashboards/operations.json prometheus/rules/sanzu-ops-recording.yaml docs/operations-runbook.md prometheus/rules/sanzu-recording.yaml deploy/helm/sanzu/templates/grafana/dashboards-configmaps.yaml">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/operate/dashboards.html">
 <meta property="og:type" content="website">
@@ -127,19 +127,19 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>Dashboards tour</h1>
-    <p class="lead">Four dashboards show your traffic and one shows the pipeline's health. This is what each panel answers and what the settings above them do.</p>
+    <p class="lead">Four dashboards show your traffic and two show the pipeline's health. This is what each panel answers and what the settings above them do.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>4 of 8</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/traffic-overview.json">grafana/<wbr>dashboards/<wbr>traffic-overview.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/top-talkers.json">grafana/<wbr>dashboards/<wbr>top-talkers.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/exporters-interfaces.json">grafana/<wbr>dashboards/<wbr>exporters-interfaces.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/raw-flows.json">grafana/<wbr>dashboards/<wbr>raw-flows.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/grafana/dashboards-configmaps.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>grafana/<wbr>dashboards-configmaps.yaml</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/traffic-overview.json">grafana/<wbr>dashboards/<wbr>traffic-overview.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/top-talkers.json">grafana/<wbr>dashboards/<wbr>top-talkers.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/exporters-interfaces.json">grafana/<wbr>dashboards/<wbr>exporters-interfaces.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/raw-flows.json">grafana/<wbr>dashboards/<wbr>raw-flows.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/operations.json">grafana/<wbr>dashboards/<wbr>operations.json</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-ops-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/<wbr>operations-runbook.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/grafana/dashboards-configmaps.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>grafana/<wbr>dashboards-configmaps.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
 
-<p><em>Grafana</em> is the web application that draws the charts. All five dashboards are loaded from files in the repository into the folder <strong>Sanzu</strong>. Changes made in the browser cannot be saved: edit the JSON under <code>grafana/dashboards/</code> instead. In Grafana's list, two of them carry a prefix: <em>Sanzu / Top talkers</em> and <em>Sanzu / Exporters and interfaces</em>.</p>
+<p><em>Grafana</em> is the web application that draws the charts. All six dashboards are loaded from files in the repository into the folder <strong>Sanzu</strong>. Changes made in the browser cannot be saved: edit the JSON under <code>grafana/dashboards/</code> instead. In Grafana's list, two of them carry a prefix: <em>Sanzu / Top talkers</em> and <em>Sanzu / Exporters and interfaces</em>.</p>
 
 <div class="table-wrap">
 <table>
@@ -149,6 +149,7 @@
     <tr><td><a href="#top-talkers">Top talkers</a></td><td>Where does it come from or go?</td><td>ClickHouse</td><td>last 1 h</td></tr>
     <tr><td><a href="#exporters-and-interfaces">Exporters and interfaces</a></td><td>Which router and port, and how full?</td><td>ClickHouse</td><td>last 1 h</td></tr>
     <tr><td><a href="#raw-flow-search">Raw flow search</a></td><td>Who talked to whom?</td><td>ClickHouse</td><td>last 15 min</td></tr>
+    <tr><td><a href="#sanzu-operations">Sanzu operations</a></td><td>Is it keeping up, and is anything being lost?</td><td>Prometheus</td><td>last 1 h</td></tr>
     <tr><td><a href="#pipeline-health">Pipeline health</a></td><td>Is Sanzu itself working?</td><td>Prometheus</td><td>last 1 h</td></tr>
   </tbody>
 </table>
@@ -259,6 +260,26 @@
 </div>
 <p>An empty box matches everything. Rows show time, exporter, interface indexes, both addresses and ports, protocol, bytes and packets (scaled and as reported), sampling rate, AS numbers, TCP flags and flow type.</p>
 
+<h2 id="sanzu-operations">Sanzu operations</h2>
+<p>Open this one first when something seems late or missing. It is newer than the 0.1.1 release, reads Prometheus and refreshes every 30 seconds. Each panel's description says what is normal and what to do. The top row, <em>Is the pipeline keeping up?</em>, answers:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Panel</th><th>Answers</th></tr></thead>
+  <tbody>
+    <tr><td>Oldest unconsumed record age</td><td>How far behind Connect is, in time: estimate and upper bound. Red from 5 minutes.</td></tr>
+    <tr><td>Keep-up ratio</td><td>Records consumed for each record arriving. Under 100% the backlog grows.</td></tr>
+    <tr><td>Catch-up ETA</td><td>Time to drain the backlog at the current rates, <em>caught up</em> (oldest unread record 60 s old or less) or <em>not catching up</em>.</td></tr>
+    <tr><td>Data freshness</td><td>Age of the newest stored row.</td></tr>
+    <tr><td>Retention headroom; Retention used</td><td>How long until unread records can be deleted.</td></tr>
+    <tr><td>Collector loss</td><td>Share of datagrams goflow2 or its sockets dropped.</td></tr>
+    <tr><td>Records deleted unread</td><td>Flows Kafka removed before Connect read them. A lower bound: 0 does not prove there was no loss.</td></tr>
+    <tr><td>Firing Sanzu alerts; Alerts firing now</td><td>What needs attention, by name.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The rows below show Kafka lag per partition, the consumer group, the brokers, Connect, ClickHouse and the collector. The age figures are estimates with limits: <a href="monitoring.html#lag-in-time">Lag in time</a>. The alerts and their runbook: <a href="monitoring.html#operations-alerts">Operations alerts</a>.</p>
+<p>On Kubernetes the dashboard needs the operations rules loaded (<code>monitoring.prometheusRules.enabled</code> and <code>.ops.enabled</code>) and the chart's monitors. The Kafka disk panels need kubelet volume statistics, and <em>Connect autoscaler replicas</em> and <em>CPU vs limit per pod</em> need kube-state-metrics and cAdvisor. Those Kubernetes-only panels have not been run against a real cluster. <code>grafana.dashboards.operations.enabled: false</code> leaves the dashboard out.</p>
+
 <h2 id="pipeline-health">Pipeline health</h2>
 <p>This one reads Prometheus and refreshes every 30 seconds. The alert behind a panel is described in <a href="monitoring.html">Monitoring and alerts</a>.</p>
 <div class="table-wrap">
@@ -316,6 +337,7 @@
     <li><a href="#top-talkers">Top talkers</a></li>
     <li><a href="#exporters-and-interfaces">Exporters and interfaces</a></li>
     <li><a href="#raw-flow-search">Raw flow search</a></li>
+    <li><a href="#sanzu-operations">Sanzu operations</a></li>
     <li><a href="#pipeline-health">Pipeline health</a>
       <ol>
         <li><a href="#udp-drops-before-goflow2">UDP drops before goflow2</a></li>
