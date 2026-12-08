@@ -134,7 +134,7 @@ t.eq(dig(t.one(docs, "PrometheusRule", "sanzu-extra"), "spec", "groups", 0, "rul
 # monitoring-kafka-off: Kafka JMX metrics + exporter off -> no Kafka PodMonitors; rules off
 mk = t.load("monitoring-kafka-off")
 got = sorted((d["kind"], d["metadata"]["name"]) for d in mk if d.get("apiVersion") == GROUP)
-t.eq(got, [("PodMonitor", "sanzu-clickhouse"), ("PodMonitor", "sanzu-goflow2-udp"), ("PodMonitor", "sanzu-keeper"), ("ServiceMonitor", "sanzu-connect"), ("ServiceMonitor", "sanzu-goflow2")],
+t.eq(got, [("PodMonitor", "sanzu-clickhouse"), ("PodMonitor", "sanzu-clickhouse-ops"), ("PodMonitor", "sanzu-goflow2-udp"), ("PodMonitor", "sanzu-keeper"), ("ServiceMonitor", "sanzu-connect"), ("ServiceMonitor", "sanzu-goflow2")],
      "[monitoring-kafka-off] monitoring objects")
 t.eq(dig(t.one(mk, "ServiceMonitor", "sanzu-goflow2"), "spec", "endpoints", 0, "interval"), "15s",
      "[monitoring-kafka-off] interval from values")

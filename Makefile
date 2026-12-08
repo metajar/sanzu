@@ -83,6 +83,7 @@ test-dashboards-boundary: up ## Start the stack, then check the Count (boundary)
 test-monitoring: ## Check Prometheus targets, tier series and dashboard panels (needs a running stack; does not start it)
 	python3 tests/monitoring.py
 	python3 tests/monitoring_dashboard.py --live
+	python3 tests/operations_dashboard.py --live
 
 test-monitoring-rules: ## promtool config check + rule unit tests, dashboard static check (no stack needed)
 	tests/monitoring_rules.sh
