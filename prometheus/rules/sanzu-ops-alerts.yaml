@@ -184,7 +184,7 @@ groups:
           severity: critical
         annotations:
           summary: '{{ $value }} Kafka partitions are offline'
-          description: 'Partitions without a leader accept no writes and no reads. goflow2 cannot deliver flows for them and does not keep them: those flows are lost.'
+          description: 'Partitions without a leader accept no writes and no reads. goflow2 has no durable buffer: flows it cannot produce for them are lost.'
           runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaofflinepartitions
 
   - name: sanzu-ops-disks
@@ -360,8 +360,8 @@ groups:
           description: 'sanzu.flows_local has no rows while goflow2 is decoding flows. Check Connect errors, flows-dlq and Kafka lag.'
           runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzudatastale
 
-      # goflow2 decoded flows that did not appear in flows-raw: failed produce requests are not
-      # counted by goflow2 itself. 2% is above the error from scraping the two counters at different
+      # goflow2 decoded flows that did not appear in flows-raw (goflow2 exposes no metric for
+      # failed produce requests). 2% is above the error from scraping the two counters at different
       # moments over 5 minutes; ignored below 1 flow/s.
       - alert: SanzuCollectorKafkaShortfall
         expr: |

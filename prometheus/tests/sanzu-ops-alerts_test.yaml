@@ -456,7 +456,7 @@ tests:
               severity: 'critical'
             exp_annotations:
               summary: '2 Kafka partitions are offline'
-              description: 'Partitions without a leader accept no writes and no reads. goflow2 cannot deliver flows for them and does not keep them: those flows are lost.'
+              description: 'Partitions without a leader accept no writes and no reads. goflow2 has no durable buffer: flows it cannot produce for them are lost.'
               runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaofflinepartitions'
 
   - name: 'offline partitions: exporter leader -1'
@@ -477,7 +477,7 @@ tests:
               severity: 'critical'
             exp_annotations:
               summary: '1 Kafka partitions are offline'
-              description: 'Partitions without a leader accept no writes and no reads. goflow2 cannot deliver flows for them and does not keep them: those flows are lost.'
+              description: 'Partitions without a leader accept no writes and no reads. goflow2 has no durable buffer: flows it cannot produce for them are lost.'
               runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaofflinepartitions'
 
   - name: 'offline partitions: exporter has replicas but no leader'
@@ -500,7 +500,7 @@ tests:
               severity: 'critical'
             exp_annotations:
               summary: '1 Kafka partitions are offline'
-              description: 'Partitions without a leader accept no writes and no reads. goflow2 cannot deliver flows for them and does not keep them: those flows are lost.'
+              description: 'Partitions without a leader accept no writes and no reads. goflow2 has no durable buffer: flows it cannot produce for them are lost.'
               runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaofflinepartitions'
 
   - name: 'offline near miss: every partition has a leader'
