@@ -91,6 +91,48 @@ The repo's `connect/data/gen/` is **sample** data: a synthetic GeoIP DB (made-up
 
 The chart refuses to render when the Connect ConfigMap files exceed 900 KiB. Connect runs with `--chilled`, so a missing or broken data file degrades one processor instead of stopping Connect.
 
+## Connect image
+
+Connect runs the Sanzu build of Redpanda Connect 4.121.0 (`enrichers/build/`: Apache-2.0 components plus the enrichers), `images.connect`, default `ghcr.io/metajar/sanzu-connect` with the chart's `appVersion` as tag. That image is not published yet: build it with `make connect-image`, push it to your registry and point `images.connect` at it:
+
+```sh
+make connect-image
+docker tag sanzu-connect:$(cat VERSION) registry.example.com/sanzu-connect:$(cat VERSION)
+docker push registry.example.com/sanzu-connect:$(cat VERSION)
+helm upgrade --install sanzu deploy/helm/sanzu --set images.connect=registry.example.com/sanzu-connect ...
+```
+
+The stock `redpandadata/connect` image is refused at render time: it does not know the `sanzu_enrichers` processor and would not start with this chart's `/connect` tree. The DLQ replay Job uses the same image.
+
+## Enrichers
+
+All off by default ([docs/enrichers.md](../../docs/enrichers.md)). One block per enricher of `enrichers/manifest.json`:
+
+```yaml
+enrichers:
+  netbox_device:
+    enabled: true
+    config: {url: https://netbox.example.com}
+    secretRef: {token: {name: netbox-token, key: token}}   # kubectl create secret generic netbox-token --from-literal=token=...
+  netbox_interface:
+    enabled: true
+    config: {url: https://netbox.example.com, ifindex_field: snmp_index}
+    secretRef: {token: {name: netbox-token, key: token}}
+    settings: {sync_interval: 15m}
+```
+
+- `config` and `settings` are written into the enricher's `connect/enrichers/<name>.yaml` in the ConfigMap; the pods roll when they change. Unknown names and keys, a missing required value and a secret given as a value fail the render.
+- Tokens come only from existing Secrets (`secretRef.<field>: {name, key}`), as environment variables. A Secret you rotate is picked up at the next pod restart.
+- `customer` without `config.source` reads the repository's **sample** `customers.csv` (packaged with `connect.sampleData`), or `/connect/data/customers.csv` of your `connect.dataVolume`.
+- The ClickHouse columns come from the migrations the chart already runs.
+- **Snapshots** (warm start after a restart) go to `/var/lib/sanzu-enrich`: an `emptyDir` (`connect.enrichSnapshots.sizeLimit`), which survives a container restart but not a new pod. With `connect.enrichSnapshots.volume` (a volume source, e.g. a ReadWriteMany PVC) a new pod warm-starts too.
+- **Egress**: every Connect pod calls each source. The chart has no egress NetworkPolicy; if your cluster denies egress by default, allow Connect (`app.kubernetes.io/component: connect`) to reach NetBox (its HTTP or HTTPS port) and any customer CSV URL. 
+- **TLS**: public CAs are trusted. For a source with a private CA put its PEM in a Secret and add it: `connect.extraCaSecrets: [{name: netbox-ca, key: ca.crt}]`.
+
+### Memory
+
+MEMSIZING
+
 ## Security (PRD X1)
 
 - **Kafka**: one listener, `tls` on 9093, with SCRAM-SHA-512 and `simple` authorization; there is no plaintext listener. KafkaUsers `<release>-goflow2` (Write flows-raw) and `<release>-connect` (Read flows-raw, group sanzu-connect; Write flows-dlq; for the [DLQ replay](#replaying-the-dead-letter-topic) Job also Write flows-raw, Read flows-dlq and Read on groups prefixed `dlqReplay.group`, default `sanzu-dlq-replay`). Topic and group names as configured, see [Names](#names). Clients trust the Strimzi cluster CA.

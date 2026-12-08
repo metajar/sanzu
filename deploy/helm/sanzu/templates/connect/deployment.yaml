@@ -181,3 +181,10 @@ spec:
                   items:
                     - key: ca.crt
                       path: clickhouse-ca.crt
+              {{- range $i, $ca := $v.extraCaSecrets }}
+              - secret:
+                  name: {{ required "connect.extraCaSecrets[].name is required" $ca.name | quote }}
+                  items:
+                    - key: {{ required "connect.extraCaSecrets[].key is required" $ca.key | quote }}
+                      path: source-ca-{{ $i }}.crt
+              {{- end }}

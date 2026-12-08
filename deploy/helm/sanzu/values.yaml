@@ -263,6 +263,9 @@ connect:
   # ONLY: those values are written into flows and the flows_1h rollup (kept 365 days).
   # Ignored when dataVolume is set.
   sampleData: false
+  # Private CA certificates (PEM) to trust besides the public ones, e.g. for an internal NetBox:
+  #   extraCaSecrets: [{name: netbox-ca, key: ca.crt}]
+  extraCaSecrets: []
   # Go's soft memory limit (GOMEMLIMIT). Empty: 90 % of resources.limits.memory (Mi or Gi).
   goMemLimit: ""
   # The enrichers' warm-start snapshots (/var/lib/sanzu-enrich). Default: an emptyDir, which
