@@ -77,7 +77,15 @@ so delete it before the next run. Values: `dlqReplay.{dryRun,class,from,to,group
 as installed, so `sanzu-dlq-replay-decode` works without an upgrade. A plain `kubectl run` is
 not offered: the pod needs the user's Secrets, two CAs and the tool's files.
 
-## Never duplicating stored rows
+## Duplicates: the guarantee and its limits
+
+**Guarantee: each DLQ record is replayed once per consumer group.** Its offset is committed only
+after the INSERT (or the produce) was acknowledged, and every skipped record is reported. This
+holds whatever the ClickHouse settings or shard count. So:
+
+> **Do not reset or delete a group, or replay with a new one, over classes already replayed.**
+
+Which records are safe to send at all:
 
 - **Insert records were not stored**: the pipeline dead-letters a row only after an INSERT of
   that row alone failed. One exception: with input batching
@@ -85,18 +93,27 @@ not offered: the pod needs the user's Secrets, two CAs and the tool's files.
   its whole input batch to the DLQ, and the good rows of that batch *were* stored. Nothing in a
   record says which is which, so all of them are `skipped_batched`. `--include-batched` inserts
   them anyway; use it only after checking the rows are missing, or accept duplicates.
-- **A repeated insert is a no-op**: one row per INSERT, with
-  `insert_deduplication_token=sanzu-dlq:<topic>:<partition>:<offset>` of the *first*
-  dead-lettering (a `redlq` copy keeps it, so original and copy share the token). This covers
-  an interrupted run, and a second run over the same records, **while ClickHouse still
-  remembers the token** (see limits). The rollup views are deduplicated with it.
-- **Several shards**: `sanzu.flows` places rows with `rand()` and a shard knows only its own
-  tokens, so the token also picks the shard (`insert_shard_id`; `REPLAY_SHARDS`, set by Helm
-  from `clickhouse.shardsCount`).
-- **Decode records never reached ClickHouse**, so re-producing them adds nothing twice. It is
-  at-least-once, like the pipeline: a run killed between the produce and the offset commit
-  (up to about a second of work) sends those again, and **a second group re-sends everything**.
-  Nothing deduplicates those: replay decode records with one group only.
+- **Decode records never reached ClickHouse**, so re-producing them adds nothing twice.
+
+**Safety net (best effort, insert records only).** A run killed after an ack but before the
+commit (up to about a second of work) sends those records again. Each INSERT therefore carries
+`insert_deduplication_token=sanzu-dlq:<topic>:<partition>:<offset>` of the record's *first*
+dead-lettering (a `redlq` copy keeps it), with `async_insert=0`, `insert_deduplicate=1` and
+`deduplicate_blocks_in_dependent_materialized_views=1` (rollups) set on the request. It also
+makes a re-run with a fresh or reset group a no-op, **but only**:
+
+- **within the dedup window**: ClickHouse 26.8 defaults keep a token for **1 hour**
+  (`replicated_deduplication_window_seconds`) and for at most the last 10,000 inserted blocks
+  of the table (`replicated_deduplication_window`), live inserts included, so on a busy cluster
+  much less than an hour;
+- **on a single-shard cluster**. `sanzu.flows` places rows with `rand()` and a shard knows only
+  its own tokens. With more than one shard, assume a repeat duplicates. (The tool also pins a
+  token to one shard, `insert_shard_id` from `REPLAY_SHARDS`, which Helm sets from
+  `clickhouse.shardsCount`. That narrows the risk but is not tested on a real multi-shard
+  cluster, and changing the shard count moves the pins.)
+
+Outside those limits a second replay **duplicates insert rows**. **Decode re-produces are never
+deduplicated**: the same records sent twice are stored twice.
 
 ## Position of a group
 
@@ -104,15 +121,15 @@ A run commits each record to its group once it has been dealt with, so an interr
 (Ctrl-C, a deleted Job) resumes where it stopped. Consequences:
 
 - **Skipped records are passed too** (`skipped_filter`, `skipped_batched`). To replay another
-  class or time range later, use **another `--group`**, which reads the topic from the start.
-  For insert records that is safe within the dedup window; for decode records see above.
+  class or time range later, use **another `--group`** (it reads the topic from the start), with
+  a `--class` / `--from` / `--to` that excludes everything already replayed.
 - A run takes only what was in the DLQ when it started. What arrives later, including its own
   `redlq` records, is not committed: the next run of the same group picks it up. A record that
   can never succeed is therefore retried once by every run.
 - A dry run has no group: it scans the **whole retained topic**, not only what is after some
   group's position.
 - Kafka drops the offsets of a group unused for 7 days (broker default). Such a group starts
-  from the oldest record again.
+  from the oldest record again: treat it as a new group (see the guarantee above).
 
 ## Failures during a run
 
@@ -122,11 +139,6 @@ is retried until it succeeds; the run does not end meanwhile, and the errors are
 
 ## Limits
 
-- **Dedup window.** ClickHouse 26.8 defaults keep a token for **1 hour**
-  (`replicated_deduplication_window_seconds`) and for at most the last 10,000 inserted blocks
-  of the table (`replicated_deduplication_window`), live inserts included. On a busy cluster
-  that can be much less than an hour. Beyond it, only the group's position protects you:
-  do not replay insert records again with a new group (or a lapsed one) later.
 - **Speed.** Insert records go one INSERT at a time per DLQ partition (the chart's DLQ has one).
   Measured on the Docker stack: **about 8 rows/s** (554 rows in 70 s; one-row INSERT median
   108 ms server-side), so 10,000 rows take about 20 minutes. Each INSERT also makes a small part

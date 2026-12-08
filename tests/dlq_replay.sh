@@ -13,7 +13,9 @@
 #     a second group: D rows stored, the garbage back in flows-dlq once, tagged with the run.
 #  5. both groups again: nothing but the still-broken garbage is replayed.
 #  6. insert:469 with a fresh group (originals and re-DLQ'd copies): every INSERT is
-#     deduplicated by its token, in sanzu.flows and in the rollup.
+#     deduplicated by its token, in sanzu.flows and in the rollup. This proves the
+#     best-effort net only: within ClickHouse's dedup window, on the single-shard Docker
+#     cluster. The guarantee itself is once per group (steps 4 and 5).
 #  7. a record as 0.1.0 wrote it (sanzu_error only) is replayed; one from a batched input
 #     is skipped unless --include-batched.
 #  8. ClickHouse down: the run waits (longer than --idle) and stores the row once it is
@@ -198,7 +200,7 @@ grep -q '"action":"replayed","class":"decode:"' "$tmp/out" || fail "second full 
 sleep 5
 stored "$GOOD" "$BAD" "$D" "second replay"
 
-# 6. idempotency: a fresh group inserts every insert record again
+# 6. best-effort token (in window, single shard): a fresh group inserts every record again
 rollup_bad=$(rows flows_1m 31338 "$T_BAD" 100)
 [ "$rollup_bad" -eq "$BAD" ] || fail "rollup holds $rollup_bad of the replayed rows, want $BAD"
 replay --group "$G-again" --class insert:469

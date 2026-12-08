@@ -126,9 +126,11 @@ pipeline:
                   max_elapsed_time: 0s
                 processors:
                   - http:
-                      # async_insert=0 + a token: re-running over the same record is a no-op
-                      # while ClickHouse remembers the block (docs/dlq-replay.md, limits).
-                      url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&insert_deduplicate=1&insert_deduplication_token=${! ("sanzu-dlq:" + @sanzu_replay_of).escape_url_query() }${! @shard_param }'
+                      # No duplicates comes from the group: a record is committed once its INSERT
+                      # is acked. The token is only a best-effort net for a repeat (a crash
+                      # between the two): windowed, single-shard (docs/dlq-replay.md). Every
+                      # setting it needs is pinned here, not left to server defaults.
+                      url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&insert_deduplicate=1&deduplicate_blocks_in_dependent_materialized_views=1&insert_deduplication_token=${! ("sanzu-dlq:" + @sanzu_replay_of).escape_url_query() }${! @shard_param }'
                       verb: POST
                       headers:
                         Content-Type: application/x-ndjson
