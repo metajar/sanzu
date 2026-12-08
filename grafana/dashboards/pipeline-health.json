@@ -1205,7 +1205,7 @@
             "type": "grafana-clickhouse-datasource",
             "uid": "clickhouse"
           },
-          "description": "Exact: raw rows beyond the first of one (kafka_partition, kafka_offset), i.e. redelivered flows, by time_received. Rows without provenance are left out. Scans the raw flows of the range, so keep it short: ranges of many hours can exceed the 120 s query limit. docs/schema.md, Provenance.",
+          "description": "Exact: raw rows beyond the first of one (kafka_partition, kafka_offset), i.e. redelivered flows, by time_received. Rows without provenance are left out. Duplicates made before Kafka have two offsets and are not counted. Scans the raw flows of the range, so keep it short: ranges of many hours can exceed the 120 s query limit. docs/schema.md, Provenance.",
           "gridPos": {
             "h": 8,
             "w": 16,
@@ -1257,7 +1257,7 @@
             "type": "grafana-clickhouse-datasource",
             "uid": "clickhouse"
           },
-          "description": "Per partition, offsets between the lowest and highest stored in the range (first 60 s and last 2 min left out) that no row since the start of the range has: dead-lettered, lost, still being inserted, or stored without provenance during an upgrade. Records re-sent by a DLQ replay with a time_received before the range also count here. Offsets lost at the very edges are not seen. For the exact split run clickhouse/audit/provenance.py.",
+          "description": "Per partition, offsets between the lowest and highest stored in the range (first 60 s and last 2 min left out) that no row since the start of the range has: dead-lettered, lost, still being inserted, or stored without provenance during an upgrade. Records re-sent by a DLQ replay with a time_received before the range also count here. Offsets lost at the very edges are not seen, and neither is loss before Kafka (UDP drops, records a broker lost under goflow2's acks=1). For the exact split run clickhouse/audit/provenance.py; scope: docs/schema.md, Provenance.",
           "gridPos": {
             "h": 8,
             "w": 8,

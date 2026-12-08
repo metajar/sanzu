@@ -14,13 +14,19 @@ between them). All have time_received about 6 h ago, so the audit window holds o
   7. audit edge cases on a scratch table: pending and acknowledged-but-not-stored offsets,
      rows without provenance, a gap filled by an older time_received, block boundaries,
      different flows sharing an offset.
-Quiet on success (VERBOSE=1 shows the audits); non-zero with a reason on failure. Leaves
-the injected and deleted rows (6 h old) behind: raw and rollups differ for that minute.
+Step 5 makes raw and rollups differ, so on exit, passed or failed, every row of this run
+(it has its own exporter address) is deleted from flows_local and the three rollups, and
+the rollup reconciliation (migration 0201) is made to check the hour on both replicas: any
+difference left there fails the test.
+Quiet on success (VERBOSE=1 shows the audits); non-zero with a reason on failure.
 """
+import base64
+import ipaddress
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -39,6 +45,8 @@ ENV_FILE = os.environ.get("ENV_FILE", os.path.join(ROOT, ".env"))
 NO_P, NO_O = 65535, 18446744073709551615
 REJECT_PORT = 31339
 SCRATCH = "sanzu.provenance_audit_test"
+TABLES = ("flows_local", "flows_1m_local", "flows_5m_local", "flows_1h_local")
+REPLICAS = ("clickhouse-01", "clickhouse-02")
 
 
 class Fail(Exception):
@@ -136,11 +144,12 @@ def produce(tmp, burst):
         "-ec", "\n".join(script)])
 
 
-def flow(i, t, src_port):
+def flow(i, t, src_port, exporter):
     with open(os.path.join(ROOT, "connect", "tests", "fixtures", "flow_v4.json")) as f:
         d = json.load(f)
     d.update(time_received_ns=(t + i) * 10**9 + 1, time_flow_start_ns=(t + i - 10) * 10**9,
-             time_flow_end_ns=(t + i) * 10**9, src_port=src_port, dst_port=42000 + i)
+             time_flow_end_ns=(t + i) * 10**9, src_port=src_port, dst_port=42000 + i,
+             sampler_address=base64.b64encode(ipaddress.ip_address(exporter).packed).decode())
     return flowpb.record(flowpb.encode(d))
 
 
@@ -176,8 +185,57 @@ def static_checks():
                 raise Fail(f"connect/{name}: INSERT without input_format_skip_unknown_fields=1: {u[:120]}")
 
 
-def live(tmp):
+def chx(replica, sql):
+    return sh(COMPOSE + ["exec", "-T", replica, "clickhouse-client", "-q", sql]).strip()
+
+
+def reconciled(hours):
+    """Make the reconciliation of migration 0201 check these hours now, on both replicas, and
+    fail on any difference. It looks at an older hour only if that hour's newest check
+    differed, so such a row is recorded first (as tests/rollups.sh does)."""
+    for r in REPLICAS:
+        for table in TABLES:
+            chx(r, f"SYSTEM SYNC REPLICA sanzu.{table}")
+        for _ in range(5):  # a refresh already running may not include the hours: ask again
+            for h in hours:
+                chx(r, "INSERT INTO sanzu.rollup_reconcile (check_time, replica, hour, `rollup`, raw_flows) "
+                       f"VALUES (now64(3), hostName(), toDateTime({h}), '1h', 1)")
+            mark = chx(r, "SELECT toUnixTimestamp64Milli(now64(3))")
+            chx(r, "SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv")
+            chx(r, "SYSTEM WAIT VIEW sanzu.rollup_reconcile_mv")
+            new = (f"FROM sanzu.rollup_reconcile WHERE check_time > fromUnixTimestamp64Milli({mark}) "
+                   f"AND hour IN ({', '.join(f'toDateTime({h})' for h in hours)})")
+            if chx(r, f"SELECT uniqExact(hour, `rollup`) {new}") == str(3 * len(hours)):
+                break
+            time.sleep(2)
+        else:
+            raise Fail(f"{r}: the reconciliation did not check the test's hours")
+        bad = chx(r, "SELECT hour, `rollup`, raw_flows, rollup_flows, raw_bytes, rollup_bytes "
+                     f"{new} AND differs ORDER BY hour, `rollup`")
+        if bad:
+            raise Fail(f"{r}: raw and rollups differ after the test (hour, rollup, raw/rollup flows, "
+                       f"raw/rollup bytes):\n{bad}")
+
+
+def cleanup(run):
+    """Remove every row of this run from raw and the rollups, then prove they agree."""
+    q("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS prov_reject")
+    if "exporter" not in run:
+        return
+    # A record still being inserted could land between the deletes: let Connect finish first.
+    sh(COMPOSE + ["up", "-d", "--no-deps", "--wait", "connect"])
+    waitfor("cleanup: sanzu-connect did not commit past the test records",
+            lambda: all(committed().get(p, 0) >= e for p, e in run["ends"].items()), 60)
+    for table in TABLES:  # replicated: one replica is enough, and mutations_sync=2 waits for both
+        q(f"ALTER TABLE sanzu.{table} DELETE WHERE exporter_address = toIPv6('{run['exporter']}') "
+          "SETTINGS mutations_sync = 2")
+    reconciled(run["hours"])
+
+
+def live(tmp, run):
     start = int(time.time())
+    # an address of its own (benchmarking range), so that cleanup finds this run's rows
+    exporter = f"198.18.{start // 256 % 256}.{start % 256}"
     t = start - 6 * 3600
     # a minute that no earlier run (or anything else) has rows in
     while q(f"SELECT count() FROM sanzu.flows WHERE time_received >= toDateTime({t - 60}) "
@@ -188,11 +246,12 @@ def live(tmp):
     q(f"ALTER TABLE sanzu.flows_local ON CLUSTER sanzu ADD CONSTRAINT prov_reject CHECK src_port != {REJECT_PORT}")
 
     def rec(part, i, port=443):
-        return part, f"{tag}-{i}", flow(i, t, port)
+        return part, f"{tag}-{i}", flow(i, t, port, exporter)
 
     burst1 = [rec(0, i) for i in range(4)] + [
         rec(1, 8), rec(1, 9), (1, f"{tag}-garbage", b"not a goflow2 record"), rec(1, 10, REJECT_PORT)]
     burst2 = [rec(0, i) for i in range(4, 8)] + [rec(1, i) for i in range(11, 16)]
+    run.update(exporter=f"::ffff:{exporter}", hours=sorted({x - x % 3600 for x in (t, t + 15)}), ends={})
     produce(tmp, burst1)
     time.sleep(5)  # generator records get offsets between the two bursts
     produce(tmp, burst2)
@@ -204,6 +263,7 @@ def live(tmp):
     eq(len(where_is), 17, "records found in flows-raw")
     pair = {i: where_is[f"{tag}-{i}"] for i in range(16)}
     ends = {p: max(o for pp, o in where_is.values() if pp == p) + 1 for p in (0, 1)}
+    run["ends"] = ends
     waitfor("sanzu-connect did not commit past the test records",
             lambda: all(committed().get(p, 0) >= e for p, e in ends.items()))
 
@@ -350,22 +410,26 @@ def edge_cases(tmp):
 
 def main():
     tmp = tempfile.mkdtemp()
+    run, rc = {}, 0
+    errors = (Fail, OSError, subprocess.TimeoutExpired, ValueError, KeyError)
+    # a terminated test still cleans up
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
         static_checks()
         edge_cases(tmp)
-        live(tmp)
-    except (Fail, OSError, subprocess.TimeoutExpired, ValueError, KeyError) as e:
+        live(tmp, run)
+    except errors as e:
         print(f"provenance: FAIL: {type(e).__name__}: {e}", file=sys.stderr)
-        return 1
+        rc = 1
     finally:
-        for sql in ("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS prov_reject",
-                    f"DROP TABLE IF EXISTS {SCRATCH} SYNC"):
-            try:
-                q(sql)
-            except (Fail, OSError):
-                pass
+        try:
+            q(f"DROP TABLE IF EXISTS {SCRATCH} SYNC")
+            cleanup(run)
+        except errors as e:
+            print(f"provenance: FAIL: cleanup (raw and rollups may differ now): {e}", file=sys.stderr)
+            rc = 1
         shutil.rmtree(tmp, ignore_errors=True)
-    return 0
+    return rc
 
 
 if __name__ == "__main__":

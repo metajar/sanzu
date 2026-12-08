@@ -77,6 +77,7 @@ What it does not see:
 - a difference that cancels out within one hour (the same flows, bytes and packets lost and doubled);
 - wrong dimension values with right totals;
 - rows that never reached `flows_local` (loss before ClickHouse is not a raw/rollup difference);
+- duplicates stored through `flows_local`: a batch inserted again after a crash between "ClickHouse stored it" and "Kafka offset committed" (redelivered in different batches, or after the dedup window) fires the MVs again, so raw and all three rollups inflate together and still agree. The provenance audit finds those duplicates while the raw rows are retained ([schema.md](schema.md#audit)); measured rates are in [benchmarks/insert-faults.md](benchmarks/insert-faults.md). Preventing them is a separate follow-up, not done here;
 - differences between two replicas, as long as each replica is consistent with itself;
 - hours older than 47 hours that were never flagged, and any hour older than 6 days. A mismatched hour that is not repaired within 6 days drops out of the count and the alert clears, although the rollups stay wrong; its rows stay in `rollup_reconcile` for 30 days.
 
