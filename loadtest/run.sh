@@ -11,8 +11,12 @@ export LOADTEST_DURATION=${LOADTEST_DURATION:-600}
 env_arg=""
 [ -f .env ] && env_arg="--env-file .env"
 export LOADTEST_COMPOSE="docker compose $env_arg -f deploy/docker/compose.yaml -f loadtest/compose.override.yaml"
+if [ "${LOADTEST_ENRICHERS:-0}" = 1 ]; then
+  export LOADTEST_COMPOSE="docker compose $env_arg -f deploy/docker/compose.yaml -f deploy/docker/enrichers-demo.yaml -f loadtest/compose.override.yaml -f loadtest/enrichers.override.yaml"
+fi
 
 python3 loadtest/gen_data.py
+python3 loadtest/enrichers_seed.py customers loadtest/data/src loadtest/data/gen/customers.csv
 loadtest/check_record.sh
 teardown() {
   if [ "${LOADTEST_KEEP:-0}" = 1 ]; then

@@ -74,7 +74,8 @@ An enricher either **lists** its source (all three shipped ones) or **looks up**
   deletion, reaches flows within `sync_interval` + the time the list takes. A key that is not in a
   complete table is "not found" without a call.
 - **Lookup only** (`netbox_interface` with `mode: lookup`, `remote` without `list`). A value is
-  re-read after `ttl` (15 minutes), a "not found" after `negative_ttl` (1 minute). A flow with a key
+  re-read after `ttl` (15 minutes), a "not found" or "ambiguous" after `negative_ttl` (1 minute).
+  Both are refreshed ahead at 80 % of that time and served while they are refetched. A flow with a key
   not in the cache waits at most `wait_budget` (20 ms), and all flows together at most
   `wait_allowance` (50 ms per second per enricher and replica); after that it is stored flagged
   `:unavailable` while the answer is fetched for the flows that follow.
@@ -372,7 +373,7 @@ Measured cost, capacity numbers and the cache proof: [benchmarks/enrichers.md](b
 
 If you cannot run the Sanzu Connect image, an enumerable source can still be exported to a file and
 compiled into a Bloblang map, the way `connect/data/` and the four built-in processors work
-([enrichment.md](enrichment.md)). It costs about the same per flow as an in-process lookup, but:
+([enrichment.md](enrichment.md)). It also works from memory (per flow it costs more: about 6-7 µs against 1.2 µs for the SDK, [benchmarks](benchmarks/enrichers.md)), but:
 
 - Connect loads the data at start; refreshing means a restart, or `run -w`, which stops the whole
   pipeline while the map is parsed (measured: 0.23 s for 10,000 entries, 2.3 s for 100,000, per
