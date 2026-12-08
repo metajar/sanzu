@@ -235,7 +235,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Time to drain the current lag at the current surplus of consume over produce rate. 'caught up' when lag is 0; 'not catching up' when there is lag and Connect is not consuming faster than Kafka is filled. Normal: caught up, or seconds (a busy pipeline always has a little lag in flight). Alert: SanzuKafkaConsumerFallingBehind.",
+      "description": "Time to drain the current lag at the current surplus of consume over produce rate. 'caught up' when the oldest unconsumed record is at most 60 s old (records in flight in a healthy pipeline); 'not catching up' when it is older and Connect is not consuming faster than Kafka is filled. Normal: caught up. Alert: SanzuKafkaConsumerFallingBehind.",
       "gridPos": {
         "h": 4,
         "w": 6,
