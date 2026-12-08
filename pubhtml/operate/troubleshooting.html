@@ -285,7 +285,7 @@ make logs SERVICE=connect</code></pre>
 <p>A <em>class</em> is the stage and the ClickHouse error code. <code>decode:</code> means the record in <code>flows-raw</code> is not a flow record Connect can read. <code>insert:469</code> (a violated constraint) or <code>insert:16</code> (no such column) mean the database refused the row.</p>
 <p><strong>Fix</strong> the cause the error names, then replay that class:</p>
 <pre><code>make dlq-replay ARGS="--class insert:469"</code></pre>
-<p>Replay each record once only. Read <a href="dlq-replay.html">Replay the DLQ</a> first: it covers filters, Kubernetes, rows skipped because of input batching, and when a second replay duplicates rows. Records stay in the topic after a replay, so a non-empty topic does not by itself mean something is still broken. The smoke test expects the topic to be empty.</p>
+<p>Replay each record once only. Read <a href="dlq-replay.html">Replay the DLQ</a> first: it covers filters, Kubernetes, rows skipped because of input batching or because 0.1.0 wrote them, and when a second replay duplicates rows. Records stay in the topic after a replay, so a non-empty topic does not by itself mean something is still broken. The smoke test expects the topic to be empty.</p>
 
 <h2 id="rejects">ClickHouse is rejecting rows or inserts fail</h2>
 <p><strong>Check</strong> <code>make logs SERVICE=connect</code> for the error text, <code>make ps</code> for the two ClickHouse replicas, and the panel <em>Failed inserts and replication delay</em>. Connect treats the two kinds differently:</p>
@@ -298,7 +298,7 @@ make logs SERVICE=connect</code></pre>
   </tbody>
 </table>
 </div>
-<p><strong>Fix</strong> a temporary failure by restoring ClickHouse; the backlog drains by itself. For bad data, fix the cause and then <a href="#dlq">replay</a> the rows. Since 0.1.1 an upgrade runs the migrations first, so it no longer leaves new Connect pods writing to columns that are missing. Rows dead-lettered that way during a 0.1.0 upgrade can be replayed. Details: <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
+<p><strong>Fix</strong> a temporary failure by restoring ClickHouse; the backlog drains by itself. For bad data, fix the cause and then <a href="#dlq">replay</a> the rows. Since 0.1.1 an upgrade runs the migrations first, so it no longer leaves new Connect pods writing to columns that are missing. Rows dead-lettered that way during a 0.1.0 upgrade can be replayed: they are 0.1.0 records, so pass <code>--include-legacy</code> if that install never ran with input batching. Details: <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
 
 <h2 id="demo-alerts">Alerts fire in the demo</h2>
 <div class="table-wrap">

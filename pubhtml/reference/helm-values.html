@@ -216,7 +216,7 @@
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
     <tr><td><code>clickhouse.name</code></td><td><code>""</code></td><td>ClickHouseInstallation name. Empty: <code>&lt;release&gt;</code>.</td></tr>
-    <tr><td><code>clickhouse.cluster</code></td><td><code>sanzu</code></td><td>Cluster name: letters, digits and <code>-</code>, at most 15. The migrations use the operator's <a href="../learn/glossary.html#cluster-macro"><code>{cluster}</code> macro</a>, so any name works on a new install. Renaming an existing one is not supported.</td></tr>
+    <tr><td><code>clickhouse.cluster</code></td><td><code>sanzu</code></td><td>Cluster name: lower-case letters, digits and <code>-</code> (not at the ends), at most 15, as it is part of the ClickHouse pod names; the chart refuses others. The migrations use the operator's <a href="../learn/glossary.html#cluster-macro"><code>{cluster}</code> macro</a>, so any valid name works on a new install. Renaming an existing one is not supported.</td></tr>
     <tr><td><code>clickhouse.shardsCount</code></td><td><code>1</code></td><td>Number of shards (slices of the data).</td></tr>
     <tr><td><code>clickhouse.replicasCount</code></td><td><code>2</code></td><td>Copies of each shard.</td></tr>
     <tr><td><code>clickhouse.storage.size</code></td><td><code>500Gi</code></td><td>Volume size per ClickHouse pod.</td></tr>
@@ -357,6 +357,7 @@
     <tr><td><code>dlqReplay.to</code></td><td><code>""</code></td><td>Only records dead-lettered up to this time, in the same formats.</td></tr>
     <tr><td><code>dlqReplay.group</code></td><td><code>sanzu-dlq-replay</code></td><td>Consumer group holding the replay position. Connect's Kafka user may read every group with this prefix; another prefix needs a <code>helm upgrade</code>.</td></tr>
     <tr><td><code>dlqReplay.includeBatched</code></td><td><code>false</code></td><td>Also insert rows written while <code>connect.pipeline.inputBatchCount</code> was above 1. This may duplicate rows.</td></tr>
+    <tr><td><code>dlqReplay.includeLegacy</code></td><td><code>false</code></td><td>Also insert rows dead-lettered by 0.1.0 (records without header <code>sanzu_stage</code>), which cannot tell whether their input was batched. Set <code>true</code> only if that install never ran with <code>connect.pipeline.inputBatchCount</code> above 1.</td></tr>
     <tr><td><code>dlqReplay.resources.requests.cpu</code></td><td><code>100m</code></td><td>CPU request.</td></tr>
     <tr><td><code>dlqReplay.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
     <tr><td><code>dlqReplay.resources.limits.memory</code></td><td><code>512Mi</code></td><td>Memory limit.</td></tr>

@@ -192,7 +192,7 @@
   <dt id="dlq">DLQ (dead-letter queue)</dt>
   <dd>A place for messages that cannot be processed, so they do not block the rest. Sanzu's is the topic <code>flows-dlq</code>, which holds records that failed to decode and rows ClickHouse rejected. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
   <dt id="dlq-replay">DLQ replay</dt>
-  <dd>Sending records from <code>flows-dlq</code> through again after the cause is fixed: rejected rows are inserted again, decode failures go back to <code>flows-raw</code>. Each record is replayed once per replay consumer group. See <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</dd>
+  <dd>Sending records from <code>flows-dlq</code> through again after the cause is fixed: rejected rows are inserted again, decode failures go back to <code>flows-raw</code>. Each record is replayed once per replay consumer group, except the last moments of a run that died hard. See <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</dd>
   <dt id="at-least-once">At-least-once</dt>
   <dd>A delivery guarantee: an accepted record is not skipped, but after a failure it may be stored twice. Sanzu gives this from Kafka to ClickHouse. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
 </dl>
