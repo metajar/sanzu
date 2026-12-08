@@ -4,7 +4,7 @@
 netbox_interface:
   enabled: ${SANZU_ENRICH_NETBOX_INTERFACE_ENABLED:false}
   config:
-    url: ${SANZU_ENRICH_NETBOX_URL:}   # NetBox base URL, shared with netbox_device
+    url: ${SANZU_ENRICH_NETBOX_INTERFACE_URL:}   # NetBox base URL
     # NetBox interface custom field holding the SNMP ifIndex, e.g. snmp_index.
     # Empty: match by in_if_name / out_if_name from the interface processor.
     ifindex_field: ${SANZU_ENRICH_NETBOX_INTERFACE_IFINDEX_FIELD:}

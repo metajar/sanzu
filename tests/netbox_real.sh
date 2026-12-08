@@ -104,7 +104,7 @@ for token in "$token_v2" "$token_v1"; do
 done
 for e in netbox_device netbox_interface; do
 	echo "== sanzu-enrich $e list"
-	env "SANZU_ENRICH_NETBOX_URL=$url" "SANZU_ENRICH_${e^^}_ENABLED=true" "SANZU_ENRICH_${e^^}_TOKEN=$token_v2" \
+	env "SANZU_ENRICH_${e^^}_URL=$url" "SANZU_ENRICH_${e^^}_ENABLED=true" "SANZU_ENRICH_${e^^}_TOKEN=$token_v2" \
 		go run ./cmd/sanzu-enrich "$e" list
 done
 echo PASS

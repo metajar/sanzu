@@ -4,6 +4,6 @@
 netbox_device:
   enabled: ${SANZU_ENRICH_NETBOX_DEVICE_ENABLED:false}
   config:
-    url: ${SANZU_ENRICH_NETBOX_URL:}   # NetBox base URL, shared with netbox_interface
+    url: ${SANZU_ENRICH_NETBOX_DEVICE_URL:}   # NetBox base URL
   # sync_interval: 10m   # a NetBox change reaches flows within this plus the list time
   # snapshot_dir:        # overrides SANZU_ENRICH_SNAPSHOT_DIR (warm start)
