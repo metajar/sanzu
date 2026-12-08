@@ -131,7 +131,21 @@ enrichers:
 
 ### Memory
 
-MEMSIZING
+Every Connect replica holds the whole table of each listed enricher. Add to the Connect memory limit:
+
+**150 MiB per 100,000 entries** (all enrichers together; for NetBox, devices + interfaces)
+
+so `connect.resources.limits.memory` = 3Gi (the pipeline's own need at high rates) + 150 MiB x entries / 100,000, rounded up. 100k interfaces fit in the default 3Gi's headroom only at moderate rates: with 300k set 4Gi. `GOMEMLIMIT` follows at 90 % of the limit (`connect.goMemLimit` overrides). Raise the request too.
+
+Where it comes from, measured on the Docker stack with the NetBox test double (peak cgroup memory of the Connect container over several re-syncs, which hold the old and the new table and the pages being decoded; about 100 flows/s; no `GOMEMLIMIT`; load average 15-21 on 16 cores):
+
+| Interfaces | Peak | Over enrichers off (54 MiB) | Per entry |
+|---|---|---|---|
+| 100,000 (2,000 devices) | 170 MiB | 116 MiB | 1.2 KiB |
+| 300,000 | 446 MiB | 392 MiB | 1.3 KiB |
+| 600,000 | 705 MiB | 651 MiB | 1.1 KiB |
+
+The table itself is smaller: 252-277 heap bytes per interface entry (`sanzu_enrich_bytes` estimates 242-258). The rest is the re-sync. Each enricher is also capped at `max_bytes` (256 MiB of table, about a million entries): a larger list is refused (alert `SanzuEnricherSyncRejected`), so raise `settings.max_bytes` and the memory together. Lookup-only enrichers hold only the keys seen, under the same cap.
 
 ## Security (PRD X1)
 

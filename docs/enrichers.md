@@ -186,7 +186,9 @@ EOF
 make up
 ```
 
-Do not commit `.env`. Cache settings are edited in `connect/enrichers/<name>.yaml`.
+Do not commit `.env`. Cache settings are edited in `connect/enrichers/<name>.yaml`. The Docker
+Connect container has a 512 MiB memory limit (`deploy/docker/connect.yaml`); a NetBox with more than
+about 100,000 interfaces needs more ([sizing](../deploy/helm/README.md#memory)).
 
 ### Kubernetes
 
