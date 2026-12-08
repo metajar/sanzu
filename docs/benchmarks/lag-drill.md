@@ -1,6 +1,6 @@
 # Kafka lag drill
 
-`tests/lag_drill.sh` makes Connect fall behind, stops it until Kafka deletes records nobody read, restarts it, and checks what the ops rules and alerts ([operations runbook](../operations-runbook.md)) said at each step. It takes about an hour, **deletes data** in its own stack on purpose, and is not part of the test suite.
+`tests/lag_drill.sh` makes Connect fall behind, stops it until Kafka deletes records nobody read, restarts it, and checks what the ops rules and alerts ([operations runbook](../operations-runbook.md)) said at each step. It takes about an hour, **deletes data** on purpose: it first removes this checkout's Docker stack with its volumes (`down -v`, like `make down`), runs its own, and removes that at the end, and is not part of the test suite.
 
 ## Method
 

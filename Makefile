@@ -5,7 +5,7 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay lag-drill
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -51,6 +51,9 @@ bench-enrichment: ## Enrichment throughput in the pinned Connect image (warns be
 
 bench-loadtest: ## Load test B: loader -> Kafka -> Connect -> ClickHouse, report in loadtest/results (LOADTEST_RATE, LOADTEST_DURATION, ...; see loadtest/README.md)
 	loadtest/run.sh
+
+lag-drill: ## Kafka lag drill: throttle, stop and recover Connect until Kafka deletes unread records; check the ops alerts (~1 h; replaces this checkout's stack, down -v like make down; not in the suite; docs/benchmarks/lag-drill.md)
+	tests/lag_drill.sh
 
 test-rollups: up ## Start the stack, then check the rollup tables (leaves it running)
 	tests/rollups.sh

@@ -157,7 +157,7 @@ The operations alerts are in `prometheus/rules/sanzu-ops-alerts.yaml`. Each carr
 
 The retention the lag is compared with is a constant, 48 h, in `prometheus/rules/sanzu-ops-retention.yaml`; it is not read from Kafka. If you change the topic's retention, change it there too (the Helm chart does this from `kafka.topics.flowsRaw.retentionHours`).
 
-`make lag-drill` provokes a backlog on a running stack and records what these signals show: [docs/benchmarks/lag-drill.md](docs/benchmarks/lag-drill.md).
+`make lag-drill` (about an hour; it first removes this checkout's Docker stack and its data, like `make down`) starts its own stack, provokes a backlog until Kafka deletes unread records, and checks what these alerts and the age estimate show: [docs/benchmarks/lag-drill.md](docs/benchmarks/lag-drill.md).
 
 ### Broker JMX exporter
 

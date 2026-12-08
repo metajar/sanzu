@@ -29,6 +29,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   - Connect exports process and Go runtime metrics.
 - New Helm values `monitoring.prometheusRules.ops.enabled` and `grafana.dashboards.operations.enabled`
   (default `true`). The operations retention rule follows `kafka.topics.flowsRaw.retentionHours`.
+- Kafka lag drill, `make lag-drill` (about an hour, not in the suite; it replaces this checkout's Docker
+  stack, `down -v` like `make down`). It slows and then stops Connect until Kafka deletes unread records,
+  restarts it, and checks the order and recovery of the lag alerts and the age estimate against real record
+  timestamps. Its assertions fail on altered recordings. Method and a recorded run are in
+  [docs/benchmarks/lag-drill.md](docs/benchmarks/lag-drill.md).
 - Tests:
   - promtool unit tests for the new rules and alerts.
   - `tests/ops_rules_mutation.sh`: breaks each alert in turn and checks that a test fails.

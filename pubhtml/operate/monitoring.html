@@ -205,6 +205,7 @@
   <li>The retention compared against is a constant, 48 h, in <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-retention.yaml">sanzu-ops-retention.yaml</a>, not a value read from Kafka. The Helm chart sets it from <code>kafka.topics.flowsRaw.retentionHours</code>.</li>
 </ul>
 <p>All limits: <a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#how-to-read-lag">How to read lag</a> in the runbook.</p>
+<p>To see these signals in a real backlog, <code>make lag-drill</code> slows and then stops Connect until Kafka deletes unread records, restarts it, and checks the alert order and the age estimate (about an hour; it first removes this checkout's Docker stack and its data). The recorded run, with its timeline, is in <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/lag-drill.md">docs/benchmarks/lag-drill.md</a>: under steady load the age estimate was within 1 s of the real record timestamps, and the catch-up estimate read too long for the first minutes after Connect restarted.</p>
 
 <h2 id="operations-alerts">Operations alerts</h2>
 <p>Lag, distance to data loss and capacity, from <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-alerts.yaml">sanzu-ops-alerts.yaml</a>. Each name links to its runbook entry: what it means for your data, what to check and what to do. Thresholds are starting points.</p>
