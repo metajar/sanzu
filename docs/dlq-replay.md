@@ -176,6 +176,13 @@ A data error from ClickHouse (same list as `connect/pipeline.yaml`) sends the re
 the DLQ. Anything else (ClickHouse down, timeouts, 5xx such as too many parts, wrong password)
 is retried until it succeeds; the run does not end meanwhile, and the errors are on stderr.
 
+**A field the table has no column for** (`Code: 117 ... Unknown field found while parsing`) is
+retried too, as in the pipeline, although other `Code: 117` errors are data errors. The run waits
+on that record, printing the error, and goes on once the column exists (apply the missing
+migration). If no migration will add the column (a misspelt field from a custom processor), stop
+the run with Ctrl-C: the record is not committed, so every run of that group that selects its
+class will wait on it again. Its class is `insert:117`, which it shares with other parse errors.
+
 ## Limits
 
 - **Speed.** Insert records go one INSERT at a time per DLQ partition (the chart's DLQ has one).
