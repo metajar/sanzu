@@ -207,15 +207,15 @@
 </div>
 
 <h2 id="what-sanzu-does-not-do">What Sanzu does not do</h2>
-<p>These are deliberate non-goals of v1.</p>
+<p>These are deliberately outside v1:</p>
 <ul>
-  <li>No alerting on traffic, DDoS detection or any real-time detection. Its alerts are about the health of the pipeline.</li>
-  <li>No usage billing, or anything else that needs exact accounting.</li>
-  <li>No multi-tenancy, external distribution or offering it as a service.</li>
-  <li>No web console of its own. Grafana is the only interface.</li>
-  <li>No BGP enrichment through BMP (AS path, communities). Deferred to v2.</li>
-  <li>No hot and cold storage tiering to object storage.</li>
-  <li>No regional collector deployments. The design allows them; v1 is one central site.</li>
+  <li>Alerting on traffic, DDoS detection or any real-time detection. The alerts Sanzu does have are about the health of the pipeline.</li>
+  <li>Usage billing, or anything else that needs exact accounting.</li>
+  <li>Multi-tenancy, external distribution or offering it as a service.</li>
+  <li>A web console of its own: Grafana is the only interface.</li>
+  <li>BGP enrichment through BMP (AS path, communities), which is deferred to v2.</li>
+  <li>Hot and cold storage tiering to object storage, noted as a later option.</li>
+  <li>Regional collector deployments. The design allows them, but v1 is one central site.</li>
 </ul>
 <p>The stored data also leaves some things out in v1: VLAN, MAC addresses, MPLS labels, NAT translations and next hop.</p>
 
