@@ -7,6 +7,43 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+### Added
+
+- **NetFlow v9 and IPFIX in the Docker demo**: `flowgen` (`generator/flowgen.py`, Python standard
+  library, replaces `sflow-demo`) sends sFlow, NetFlow v9 and IPFIX, each with a real sampling rate
+  (v9/IPFIX through a samplingInterval options record, re-sent with the templates every 10 s) and
+  non-zero ifIndexes on inventory interfaces; `FORMATS` selects any of them. New sample exporters
+  edge-4 (192.0.2.3, NetFlow v9, 1:100) and edge-5 (192.0.2.4, IPFIX, 1:2000) in
+  `connect/data/exporters.csv` / `interfaces.csv`. Memory stays flat (about 8 MiB over 11 minutes).
+  `make test-flowgen` checks per exporter that rows reach `sanzu.flows` with the right address,
+  flow type, sampling rate, interfaces and enrichment. Resolves the 0.1.0 limit "the generator
+  speaks NetFlow v5 only" (the v5 `generator` itself is unchanged).
+- **UDP loss ahead of the collector** (PRD M4): packets the kernel drops on goflow2's sockets (full
+  receive buffer) are exported by a node-exporter 1.13.1 in goflow2's network namespace (Docker
+  service `goflow2-netstat`; Helm sidecar `udp-metrics`, values `goflow2.udpMetrics.enabled`,
+  default on, and `images.nodeExporter`; no extra privileges, pod security restricted), scraped as
+  job `goflow2-udp`. Recording rules `sanzu:collector_udp_rcvbuf_drops:rate1m` and
+  `sanzu:collector_udp_loss:ratio_rate5m`, alert `SanzuCollectorUdpLoss` (> 0.1% for 5 minutes), a
+  Pipeline health panel, and `make test-udp-loss` (floods goflow2 and checks the metric rises).
+  Resolves the 0.1.0 limit "UDP loss ahead of goflow2 is not exported".
+
+### Changed
+
+- Docker service `sflow-demo` is now `flowgen`. It runs as root with every capability dropped except
+  `NET_RAW`, to send NetFlow v9/IPFIX from the inventory source addresses (goflow2 takes the
+  exporter address from the UDP source). Its sFlow env `PORT` is now `SFLOW_PORT`.
+- Helm: the goflow2 pod gets a second container (`udp-metrics`, port 9100) and a PodMonitor
+  `<release>-goflow2-udp` when `monitoring.serviceMonitors.enabled`. Set
+  `goflow2.udpMetrics.enabled: false` to keep the 0.1.0 pod shape.
+
+### Known limitations
+
+- A hard UDP flood can run goflow2 out of memory: its default internal queue holds 1,000,000
+  packets per listener (9000-byte buffers), more than the 256M (Docker) / 512Mi (Helm) limit
+  (present in 0.1.0 too; see `goflow2/README.md`, *UDP loss*). `make test-udp-loss` sends a fixed
+  datagram count so it stays below that.
+- goflow2 v2.2.7 does not set `SO_RCVBUF`: its sockets get the host's `net.core.rmem_default`.
+
 ## [0.1.0] - 2026-12-05
 
 First release, for an internal **pilot** below the measured capacity (see "Sizing" below).

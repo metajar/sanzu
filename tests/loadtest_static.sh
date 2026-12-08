@@ -9,7 +9,7 @@ cfg=$(docker compose -f deploy/docker/compose.yaml -f loadtest/compose.override.
 printf '%s' "$cfg" | python3 -c '
 import json, sys
 svc = json.load(sys.stdin)["services"]
-sources = ["generator", "sflow-demo"]   # services that send flows to goflow2
+sources = ["generator", "flowgen"]   # services that send flows to goflow2
 bad = [s for s in sources if s in svc and (svc[s].get("deploy") or {}).get("replicas", 1) != 0]
 missing = [s for s in sources if s not in svc]
 if missing:

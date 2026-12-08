@@ -5,13 +5,13 @@
 #   docker compose ... -f loadtest/compose.override.yaml --profile loadtest up -d loader
 # `make bench-loadtest` does all of this (loadtest/run.sh). Knobs: loadtest/README.md.
 services:
-  # No NetFlow and no sFlow demo: the loader writes goflow2 records straight into flows-raw,
+  # No NetFlow generator and no flowgen: the loader writes goflow2 records straight into flows-raw,
   # and any other source would keep adding records after the loader stops (the drain never
   # reaches lag 0 and the stored/produced counts include its flows).
   generator:
     deploy:
       replicas: 0
-  sflow-demo:
+  flowgen:
     deploy:
       replicas: 0
 

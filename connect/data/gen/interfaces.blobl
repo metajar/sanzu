@@ -10,6 +10,10 @@ map interfaces_lookup {
     "0000:0000:0000:0000:0000:ffff:c000:0201/2": "ge-0/0/1|office-lan|1000000000|internal",
     "0000:0000:0000:0000:0000:ffff:c000:0202/1": "ge-0/0/0|transit-b|1000000000|external",
     "0000:0000:0000:0000:0000:ffff:c000:0202/2": "ge-0/0/1|branch-lan|1000000000|internal",
+    "0000:0000:0000:0000:0000:ffff:c000:0203/1": "ge-0/0/0|transit-c|1000000000|external",
+    "0000:0000:0000:0000:0000:ffff:c000:0203/2": "ge-0/0/1|warehouse-lan|1000000000|internal",
+    "0000:0000:0000:0000:0000:ffff:c000:0204/1": "xe-0/0/0|transit-d|10000000000|external",
+    "0000:0000:0000:0000:0000:ffff:c000:0204/2": "xe-0/0/1|campus-lan|10000000000|internal",
     "0000:0000:0000:0000:0000:ffff:c0a8:0101/3": "xe-0/0/1|transit-a|10000000000|external",
     "0000:0000:0000:0000:0000:ffff:c0a8:0101/7": "xe-0/0/2|core-1|10000000000|internal",
     "2001:0db8:0000:0000:0000:0000:0000:0001/1": "et-0/0/0|uplink edge-1, 100G|100000000000|internal",
@@ -22,6 +26,10 @@ map interfaces_lookup {
     "::ffff:192.0.2.1/2": "ge-0/0/1|office-lan|1000000000|internal",
     "::ffff:192.0.2.2/1": "ge-0/0/0|transit-b|1000000000|external",
     "::ffff:192.0.2.2/2": "ge-0/0/1|branch-lan|1000000000|internal",
+    "::ffff:192.0.2.3/1": "ge-0/0/0|transit-c|1000000000|external",
+    "::ffff:192.0.2.3/2": "ge-0/0/1|warehouse-lan|1000000000|internal",
+    "::ffff:192.0.2.4/1": "xe-0/0/0|transit-d|10000000000|external",
+    "::ffff:192.0.2.4/2": "xe-0/0/1|campus-lan|10000000000|internal",
     "::ffff:192.168.1.1/3": "xe-0/0/1|transit-a|10000000000|external",
     "::ffff:192.168.1.1/7": "xe-0/0/2|core-1|10000000000|internal"
   }.get(this)

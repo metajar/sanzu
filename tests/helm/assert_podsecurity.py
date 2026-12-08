@@ -9,7 +9,7 @@ no hostNetwork/hostPID/hostIPC/hostPath, not privileged, allowPrivilegeEscalatio
 capabilities drop ALL (add only NET_BIND_SERVICE), runAsNonRoot true and runAsUser != 0,
 seccompProfile RuntimeDefault or Localhost (pod or container level).
 Chart policy on top: automountServiceAccountToken false on our own workloads (none call the
-Kubernetes API), readOnlyRootFilesystem on goflow2, Connect, Grafana and clickhouse-client pods.
+Kubernetes API), readOnlyRootFilesystem on goflow2 and its udp-metrics sidecar, Connect, Grafana and clickhouse-client pods.
 """
 import lib
 from lib import dig
@@ -17,7 +17,7 @@ from lib import dig
 t = lib.Checks()
 
 WORKLOADS = ("Deployment", "StatefulSet", "DaemonSet", "Job")
-READ_ONLY = {"goflow2", "connect", "grafana", "migrate", "wait-for-cluster", "backup"}
+READ_ONLY = {"goflow2", "udp-metrics", "connect", "grafana", "migrate", "wait-for-cluster", "backup"}
 SECCOMP_OK = ("RuntimeDefault", "Localhost")
 
 

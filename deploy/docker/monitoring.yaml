@@ -1,6 +1,6 @@
 # Monitoring: Prometheus + a Kafka exporter (PRD 7.7 M1-M4).
 # Config: prometheus/prometheus.yaml; rules: prometheus/rules/*.yaml (rule tests: prometheus/tests/).
-# Scrapes goflow2 :8080, Connect :4195, both ClickHouse replicas (:9363 server metrics and an
+# Scrapes goflow2 :8080 (and its kernel UDP counters on goflow2:9100, collector.yaml), Connect :4195, both ClickHouse replicas (:9363 server metrics and an
 # :8123 SQL query for table row counts) and the Kafka exporter (Kafka has no native Prometheus
 # endpoint: brokers, topic offsets and consumer-group lag come from kafka-exporter).
 # Run with the rest of the stack (the targets must resolve):

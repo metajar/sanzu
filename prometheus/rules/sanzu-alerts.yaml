@@ -33,7 +33,19 @@ groups:
           severity: warning
         annotations:
           summary: "goflow2 {{ $labels.instance }} dropped {{ $value }} packets in 5 minutes"
-          description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Kernel socket-buffer drops ahead of goflow2 are not visible here (see README, Monitoring)."
+          description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Packets the kernel dropped before goflow2 read them are counted separately (alert SanzuCollectorUdpLoss)."
+
+      # M4: the kernel dropped datagrams on goflow2's sockets (receive buffer full) before
+      # goflow2 read them. 0.1% is the PRD loss budget (section 2 goal 4). A single burst
+      # stays in the 5 minute window for less than the 5 minute hold, so it does not fire.
+      - alert: SanzuCollectorUdpLoss
+        expr: sanzu:collector_udp_loss:ratio_rate5m > 0.001
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "goflow2 {{ $labels.instance }} loses {{ $value | humanizePercentage }} of UDP packets in the kernel"
+          description: "More than 0.1% of the datagrams arriving for goflow2 have been dropped because a socket receive buffer was full (node_netstat_Udp*_RcvbufErrors). Those flows are lost. Check goflow2 CPU, add replicas or sockets, or raise net.core.rmem_default on the host and restart goflow2 (see goflow2/README.md, UDP loss)."
 
       # C7: packets goflow2 could not decode. A restarted collector misses
       # NetFlow v9/IPFIX templates until exporters resend them (PRD risk 5),

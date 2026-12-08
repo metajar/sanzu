@@ -61,6 +61,17 @@ t.eq(dig(ke, "spec", "selector", "matchLabels"),
      "[ha] Kafka Exporter PodMonitor selector")
 t.eq(dig(ke, "spec", "podMetricsEndpoints", 0, "port"), "tcp-prometheus", "[ha] Kafka Exporter port")
 
+udp = t.one(docs, "PodMonitor", "sanzu-goflow2-udp")
+t.eq(dig(udp, "spec", "selector", "matchLabels"),
+     dig(t.one(docs, "Deployment", "sanzu-goflow2"), "spec", "selector", "matchLabels"),
+     "[ha] goflow2-udp PodMonitor selects the goflow2 pods")
+t.eq(dig(udp, "spec", "namespaceSelector", "matchNames"), ["sanzu"], "[ha] goflow2-udp namespace")
+t.eq(dig(udp, "spec", "podMetricsEndpoints", 0, "port"), "udp-metrics", "[ha] goflow2-udp port")
+t.eq(dig(udp, "spec", "podMetricsEndpoints", 0, "path"), "/metrics", "[ha] goflow2-udp path")
+off = t.load("udp-metrics-off")
+t.ok(t.all(off, "ServiceMonitor", "sanzu-goflow2"), "[udp-metrics-off] monitoring is on")
+t.eq(t.all(off, "PodMonitor", "sanzu-goflow2-udp"), [], "[udp-metrics-off] no goflow2-udp PodMonitor")
+
 # The repo's rule files (prometheus/rules/*.yaml, via the files/prometheus symlink): one
 # PrometheusRule each, groups identical to the file (parsed with the pinned helm, no PyYAML).
 def yaml_file(path):
@@ -90,6 +101,7 @@ def jobs_of(obj, key):
 for kind, name, key, want in (("ServiceMonitor", "sanzu-goflow2", "endpoints", ["goflow2"]),
                               ("ServiceMonitor", "sanzu-connect", "endpoints", ["connect"]),
                               ("PodMonitor", "sanzu-clickhouse", "podMetricsEndpoints", ["clickhouse", "clickhouse-tables", "clickhouse-exporters"]),
+                              ("PodMonitor", "sanzu-goflow2-udp", "podMetricsEndpoints", ["goflow2-udp"]),
                               ("PodMonitor", "sanzu-kafka-exporter", "podMetricsEndpoints", ["kafka"])):
     t.eq(jobs_of(t.one(docs, kind, name), key), want, f"[ha] {name} job labels")
     for j in want:
@@ -122,7 +134,7 @@ t.eq(dig(t.one(docs, "PrometheusRule", "sanzu-extra"), "spec", "groups", 0, "rul
 # monitoring-kafka-off: Kafka JMX metrics + exporter off -> no Kafka PodMonitors; rules off
 mk = t.load("monitoring-kafka-off")
 got = sorted((d["kind"], d["metadata"]["name"]) for d in mk if d.get("apiVersion") == GROUP)
-t.eq(got, [("PodMonitor", "sanzu-clickhouse"), ("PodMonitor", "sanzu-keeper"), ("ServiceMonitor", "sanzu-connect"), ("ServiceMonitor", "sanzu-goflow2")],
+t.eq(got, [("PodMonitor", "sanzu-clickhouse"), ("PodMonitor", "sanzu-goflow2-udp"), ("PodMonitor", "sanzu-keeper"), ("ServiceMonitor", "sanzu-connect"), ("ServiceMonitor", "sanzu-goflow2")],
      "[monitoring-kafka-off] monitoring objects")
 t.eq(dig(t.one(mk, "ServiceMonitor", "sanzu-goflow2"), "spec", "endpoints", 0, "interval"), "15s",
      "[monitoring-kafka-off] interval from values")

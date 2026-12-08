@@ -2,7 +2,7 @@
 
 Follow this page for every router, switch, firewall or host that sends flows to Sanzu. The dashboards are only correct when every exporter follows the same rules, so do not skip steps, and do not count an exporter in reports until step 4 passes.
 
-**Status.** No real exporter has been tested against this repo yet. The Docker generator sends NetFlow v5 with sampling rate 0 and ifIndex 0 (PRD T2). The router commands below are the vendors' documented settings, not configurations tested here. Check each one against your platform and software release, and record what you used in the pilot notes.
+**Status.** No real exporter has been tested against this repo yet. The Docker demo sends NetFlow v5 (rate 0, ifIndex 0) and, from `flowgen`, sFlow, NetFlow v9 and IPFIX with real sampling rates (v9/IPFIX via a samplingInterval options record) and ifIndexes, one fixed template per format (PRD T2). The router commands below are the vendors' documented settings, not configurations tested here. Check each one against your platform and software release, and record what you used in the pilot notes.
 
 ## 1. The rules
 

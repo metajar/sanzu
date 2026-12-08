@@ -58,7 +58,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Flow records per second at each tier (1 m rates from prometheus/rules/sanzu-recording.yaml). In steady state the lines overlap; a gap between two tiers is where flows are lost or queued. UDP loss ahead of goflow2 is not visible here (see the note below).",
+      "description": "Flow records per second at each tier (1 m rates from prometheus/rules/sanzu-recording.yaml). In steady state the lines overlap; a gap between two tiers is where flows are lost or queued. UDP loss ahead of goflow2 has its own panel under Drops and errors.",
       "gridPos": {
         "h": 9,
         "w": 16,
@@ -398,7 +398,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Packets the kernel drops before goflow2 reads them (full socket buffer) and packets lost on the network are **not** exported by goflow2 or the container. The panels show goflow2's own queue drops only. See README, *Monitoring*, for how to check the socket counters by hand."
+        "content": "Packets the kernel drops on goflow2's sockets (full receive buffer) are in **UDP drops before goflow2** under *Drops and errors*. Loss further upstream (network, host or node interface, Docker's port proxy) is **not** counted; compare with the exporters' own sent counters. See goflow2/README.md, *UDP loss*."
       },
       "targets": []
     },
@@ -565,7 +565,7 @@
       "description": "goflow2_flow_dropped_packets_total (alert SanzuCollectorReceiveDrops) and goflow2_flow_decoder_error_total (alert SanzuCollectorDecodeErrors). For the cause of NetFlow errors (e.g. template_not_found) query goflow2_flow_process_nf_errors_total by error.",
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
         "y": 20
       },
@@ -625,6 +625,100 @@
     },
     {
       "type": "timeseries",
+      "title": "UDP drops before goflow2 (kernel receive buffer)",
+      "id": 22,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Datagrams the kernel dropped because a goflow2 socket buffer was full (node_netstat_Udp*_RcvbufErrors of goflow2's network namespace), per goflow2 instance: drops/s (left) and the share of arriving datagrams over 5 minutes (right; alert SanzuCollectorUdpLoss above 0.1%). These never reach goflow2's own counters.",
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 20
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sanzu:collector_udp_rcvbuf_drops:rate1m",
+          "legendFormat": "drops/s {{instance}}",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sanzu:collector_udp_loss:ratio_rate5m",
+          "legendFormat": "loss ratio (5m) {{instance}}",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
       "title": "DLQ rate and Connect output errors",
       "id": 13,
       "datasource": {
@@ -634,8 +728,8 @@
       "description": "Flows Connect sent to flows-dlq (alert SanzuDLQRateNonZero) and errors of each Connect output (alert SanzuConnectOutputErrors).",
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 16,
         "y": 20
       },
       "fieldConfig": {
