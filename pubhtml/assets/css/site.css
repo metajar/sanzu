@@ -135,6 +135,8 @@ img, svg { max-width: 100%; height: auto; }
 a { color: var(--link); text-decoration-thickness: 1px; text-underline-offset: 0.2em; }
 a:hover { color: var(--link-hover); text-decoration-thickness: 2px; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 2px; }
+/* the skip link moves focus to <main tabindex="-1">; the target needs no ring of its own */
+main:focus { outline: none; }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .js-only { display: none !important; }
 .js .js-only { display: revert !important; }

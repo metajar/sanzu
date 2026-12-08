@@ -117,7 +117,8 @@ Rules the check enforces: relative links only inside the site, and link the file
 (`architecture/index.html`, not `architecture/`); external links only to `https://github.com/…`;
 links to this repo (`https://github.com/metajar/sanzu/blob/main/…`) must name a file that exists;
 no `style=` attributes, inline scripts or event handlers (the Content-Security-Policy blocks them);
-every `<img>` has `alt`; ids are unique.
+every `<img>` has `alt`; ids are unique; `<main id="main" tabindex="-1">` stays as in the template
+(the skip link moves focus there).
 
 ### Checks
 

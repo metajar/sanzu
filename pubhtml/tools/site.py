@@ -486,8 +486,8 @@ def cmd_check(only=None):
             for name in ("head", "header", "footer") + (("nav", "pagefoot") if p in NAV_PATHS else ()):
                 if f"<!-- site:{name} -->" not in src:
                     errors.append(f"{p}: missing region marker <!-- site:{name} -->")
-            if '<main id="main"' not in src:
-                errors.append(f'{p}: missing <main id="main">')
+            if '<main id="main" tabindex="-1">' not in src:
+                errors.append(f'{p}: missing <main id="main" tabindex="-1"> (skip-link target)')
             if p in NAV_PATHS and src.count("<h1") != 1:
                 errors.append(f"{p}: needs exactly one <h1>")
         lp = Links()
