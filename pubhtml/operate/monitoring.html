@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Monitoring and alerts · Sanzu</title>
 <meta name="description" content="What Prometheus scrapes, the flows-per-second series for each tier, every Sanzu alert with what to check, and the loss that no metric can show.">
-<meta name="sanzu:source" content="prometheus/prometheus.yaml prometheus/rules/sanzu-alerts.yaml prometheus/rules/sanzu-recording.yaml README.md grafana/dashboards/pipeline-health.json">
+<meta name="sanzu:source" content="prometheus/prometheus.yaml prometheus/rules/sanzu-alerts.yaml prometheus/rules/sanzu-recording.yaml README.md grafana/dashboards/pipeline-health.json goflow2/README.md deploy/helm/README.md deploy/helm/sanzu/templates/monitoring/podmonitors.yaml deploy/helm/sanzu/templates/monitoring/prometheusrules.yaml docs/dlq-replay.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/operate/monitoring.html">
 <meta property="og:type" content="website">
@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -92,6 +92,7 @@
       <li><a href="../operate/monitoring.html" aria-current="page">Monitoring and alerts</a></li>
       <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
       <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/dlq-replay.html">Replay the DLQ</a></li>
       <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
       <li><a href="../operate/security.html">Security model</a></li>
     </ol>
@@ -131,9 +132,9 @@
 <!-- site:sheet -->
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
-  <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 7</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/<wbr>prometheus.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a></dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 8</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/<wbr>prometheus.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/monitoring/podmonitors.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>monitoring/<wbr>podmonitors.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/monitoring/prometheusrules.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>monitoring/<wbr>prometheusrules.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -154,6 +155,7 @@
   <thead><tr><th>Job</th><th>Docker target</th><th>Key series</th></tr></thead>
   <tbody>
     <tr><td><code>goflow2</code></td><td><code>goflow2:8080</code></td><td><code>goflow2_flow_process_nf_flowset_total</code>, <code>…_nf_flowset_records_total</code>, <code>…_sf_samples_total</code>, <code>goflow2_flow_dropped_packets_total</code>, <code>goflow2_flow_decoder_error_total</code></td></tr>
+    <tr><td><code>goflow2-udp</code></td><td><code>goflow2:9100</code></td><td><code>node_netstat_Udp_RcvbufErrors</code>, <code>…_InDatagrams</code>, <code>…_InErrors</code>, <code>…_NoPorts</code> (<code>Udp6_</code> for IPv6), <code>node_udp_queues</code>: see <a href="#udp-loss">UDP loss</a></td></tr>
     <tr><td><code>kafka</code></td><td><code>kafka-exporter:9308</code></td><td><code>kafka_brokers</code>, <code>kafka_topic_partition_current_offset</code>, <code>kafka_consumergroup_lag</code> (-1 = nothing committed yet)</td></tr>
     <tr><td><code>connect</code></td><td><code>connect:4195</code></td><td><code>input_received</code>, <code>processor_received</code>, <code>output_sent</code>, <code>output_error</code>, <code>output_latency_ns</code>, <code>kafka_lag</code>, <code>sanzu_enrich_*</code></td></tr>
     <tr><td><code>clickhouse</code></td><td><code>clickhouse-01:9363</code>, <code>clickhouse-02:9363</code></td><td><code>ClickHouseProfileEvents_*</code> (inserted rows, insert queries and their time), <code>ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay</code></td></tr>
@@ -162,7 +164,7 @@
   </tbody>
 </table>
 </div>
-<p>On Kubernetes the monitors use the same job names, plus <code>keeper</code> and <code>kafka-broker</code>. The two SQL jobs log in as <code>sanzu_metrics</code>, which cannot read raw flows.</p>
+<p>On Kubernetes the monitors use the same job names, plus <code>keeper</code> and <code>kafka-broker</code>. The two SQL jobs log in as <code>sanzu_metrics</code>, which cannot read raw flows. With <code>monitoring.serviceMonitors.enabled</code>, the job <code>goflow2-udp</code> comes from the PodMonitor <code>&lt;release&gt;-goflow2-udp</code>, which reads a <a href="../learn/glossary.html#node-exporter">node-exporter</a> sidecar in each goflow2 pod (<code>goflow2.udpMetrics.enabled</code>, on by default).</p>
 
 <h2 id="one-rate-per-tier">One rate per tier</h2>
 <p>A <em>recording rule</em> computes a series ahead of time. <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">sanzu-recording.yaml</a> gives one flows-per-second figure per tier, as 1-minute rates. In steady state the first five lines overlap; a gap between two of them shows where flows queue or disappear.</p>
@@ -177,6 +179,8 @@
     <tr><td><code>sanzu:clickhouse_inserted_flows:rate1m</code></td><td>Rows added to <code>flows_local</code>, from the replica that grew most</td></tr>
     <tr><td><code>sanzu:dlq_flows:rate1m</code></td><td>Flows sent to the dead-letter topic</td></tr>
     <tr><td><code>sanzu:kafka_consumer_lag:sum</code></td><td>Records waiting for Connect</td></tr>
+    <tr><td><code>sanzu:collector_udp_rcvbuf_drops:rate1m</code></td><td>Datagrams a second, per goflow2 instance, that the kernel dropped because a socket receive buffer was full (IPv4 plus IPv6, 1-minute rate)</td></tr>
+    <tr><td><code>sanzu:collector_udp_loss:ratio_rate5m</code></td><td>Share of datagrams lost that way, per instance: drops / (read + drops) over 5 minutes; 0 when idle</td></tr>
   </tbody>
 </table>
 </div>
@@ -184,6 +188,7 @@
 
 <h2 id="alerts">Alerts</h2>
 <p>All are defined in <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">sanzu-alerts.yaml</a> and unit-tested in <a href="https://github.com/metajar/sanzu/blob/main/prometheus/tests/sanzu-alerts_test.yaml">prometheus/tests/</a>. The thresholds are starting points; tune them for your site. “Held” is how long the condition must stay true before the alert fires.</p>
+<p>The rule files name the default topics <code>flows-raw</code> and <code>flows-dlq</code> and the default consumer group <code>sanzu-connect</code>. This page does too. Since 0.1.1, the Helm chart puts your <code>kafka.topics.*.name</code> and <code>kafka.connectGroup</code> values into the rules it installs. Groups you add with <code>monitoring.prometheusRules.extraGroups</code> are copied unchanged.</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Alert</th><th>Condition</th><th>Held</th><th>Severity</th></tr></thead>
@@ -191,6 +196,7 @@
     <tr><td><a href="#sanzutargetdown"><code>SanzuTargetDown</code></a></td><td>a scrape target is down</td><td>2m</td><td>critical</td></tr>
     <tr><td><a href="#sanzukafkaconsumerlaghigh"><code>SanzuKafkaConsumerLagHigh</code></a></td><td>lag above 100,000 records</td><td>10m</td><td>warning</td></tr>
     <tr><td><a href="#sanzucollectorreceivedrops"><code>SanzuCollectorReceiveDrops</code></a></td><td>any dropped packet in 5 minutes</td><td>1m</td><td>warning</td></tr>
+    <tr><td><a href="#sanzucollectorudploss"><code>SanzuCollectorUdpLoss</code></a></td><td>the kernel drops over 0.1% of arriving datagrams</td><td>5m</td><td>warning</td></tr>
     <tr><td><a href="#sanzucollectordecodeerrors"><code>SanzuCollectorDecodeErrors</code></a></td><td>decode errors rising</td><td>10m</td><td>warning</td></tr>
     <tr><td><a href="#sanzudlqratenonzero"><code>SanzuDLQRateNonZero</code></a></td><td>anything written to the dead-letter topic</td><td>1m</td><td>warning</td></tr>
     <tr><td><a href="#sanzuconnectoutputerrors"><code>SanzuConnectOutputErrors</code></a></td><td>a Connect output reports errors</td><td>5m</td><td>warning</td></tr>
@@ -214,7 +220,18 @@
 <h3 id="sanzucollectorreceivedrops">SanzuCollectorReceiveDrops</h3>
 <p><strong>Rule:</strong> <code>goflow2_flow_dropped_packets_total</code> increased in the last 5 minutes, held 1 minute.</p>
 <p><strong>It means:</strong> goflow2 received packets but dropped them before decoding because its internal queue was full. Those flows are lost.</p>
-<p><strong>Do:</strong> the repository documents no fix or tuning setting for this. As general first checks, see whether goflow2 is short of CPU and whether Kafka, where it writes, is healthy. Kernel drops are a separate loss that this counter does not include; read them as described <a href="#udp-loss">below</a>.</p>
+<p><strong>Do:</strong> see whether goflow2 is short of CPU and whether Kafka, where it writes, is healthy. The queue holds up to 1,000,000 packets per listener by default, which is <a href="../start/your-own-flows.html#check-for-udp-loss">more than goflow2's memory limit can hold</a>; with a smaller <code>queue_size</code> set, the excess shows up in this counter. Kernel drops are a separate loss, covered by the next alert.</p>
+
+<h3 id="sanzucollectorudploss">SanzuCollectorUdpLoss</h3>
+<p><strong>Rule:</strong> <code>sanzu:collector_udp_loss:ratio_rate5m &gt; 0.001</code> (0.1%) for 5 minutes, per goflow2 instance. One short burst stays quiet.</p>
+<p>The summary reads <code>goflow2 {{ $labels.instance }} loses {{ $value | humanizePercentage }} of UDP packets in the kernel</code>. The description names the series <code>node_netstat_Udp*_RcvbufErrors</code>, says those flows are lost, and points to <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>.</p>
+<p><strong>It means:</strong> packets reached the host or pod, but a goflow2 socket's <a href="../learn/glossary.html#receive-buffer">receive buffer</a> was full, so the kernel dropped them before goflow2 read them.</p>
+<p><strong>Do:</strong> check goflow2's CPU first. Then raise <code>net.core.rmem_default</code> on the machine that runs goflow2 and restart goflow2, because goflow2 v2.2.7 does not set its own buffer size. With many exporters, open more sockets, or on Kubernetes add replicas. Docker commands: <a href="../start/your-own-flows.html#if-the-kernel-drops-packets">If the kernel drops packets</a>. Kubernetes:</p>
+<ul>
+  <li>Raise <code>goflow2.resources.requests.cpu</code>, or add <code>goflow2.replicas</code>. Each exporter stays on one pod, so more replicas help only when many exporters share the load.</li>
+  <li>Set <code>net.core.rmem_default</code> (for example 8388608, with <code>net.core.rmem_max</code> the same) on the nodes, through your node configuration. A pod cannot set it. Then restart the Deployment.</li>
+  <li>Open more sockets with <code>goflow2.extraArgs: ["-listen=netflow://:2055?count=8,sflow://:6343?count=4"]</code>. One exporter always lands on one socket.</li>
+</ul>
 
 <h3 id="sanzucollectordecodeerrors">SanzuCollectorDecodeErrors</h3>
 <p><strong>Rule:</strong> the 5-minute rate of <code>goflow2_flow_decoder_error_total</code> is above 0 for 10 minutes. The 10 minutes keep a short burst after a restart quiet.</p>
@@ -224,7 +241,7 @@
 <h3 id="sanzudlqratenonzero">SanzuDLQRateNonZero</h3>
 <p><strong>Rule:</strong> Connect's outputs <code>dlq</code> or <code>insert_dlq</code> send anything, held 1 minute.</p>
 <p><strong>It means:</strong> records that failed to decode, or rows ClickHouse rejected as bad data, are going to the <em>dead-letter topic</em> <code>flows-dlq</code>. They are not in the database.</p>
-<p><strong>Do:</strong> read the header <code>sanzu_error</code> of the records (see <a href="troubleshooting.html">Troubleshooting</a>) and fix that cause. After a release that adds a column, this can happen until the migration Job finishes. There is no replay tool yet.</p>
+<p><strong>Do:</strong> read the header <code>sanzu_error</code> of the records (see <a href="troubleshooting.html">Troubleshooting</a>) and fix that cause. Then you can send the records again: <a href="dlq-replay.html">Replay the DLQ</a>.</p>
 
 <h3 id="sanzuconnectoutputerrors">SanzuConnectOutputErrors</h3>
 <p><strong>Rule:</strong> <code>output_error</code> of a Connect output is rising for 5 minutes. The label names the output.</p>
@@ -244,7 +261,7 @@
 <h3 id="sanzuexporterunknownsamplingrate">SanzuExporterUnknownSamplingRate</h3>
 <p><strong>Rule:</strong> <code>sanzu_exporter_unknown_sampling_ratio</code> is above 0.01 for 15 minutes. The share is of reported bytes in the last 15 minutes, not scaled by sampling rate.</p>
 <p><strong>It means:</strong> neither the flows nor the inventory give a sampling rate, so dashboards count that traffic 1:1 and under-count it by the real rate.</p>
-<p><strong>Do:</strong> make the router send its sampler option table (Cisco: <code>option sampler-table</code>, refresh 60 s or less), or set its <code>sampling_rate</code> in <code>connect/data/exporters.csv</code>, run <code>make enrich-data</code> and restart Connect. Stored rows are not rescaled. In the Docker demo this fires for the two NetFlow generator containers, correctly.</p>
+<p><strong>Do:</strong> make the router send its sampler option table (Cisco: <code>option sampler-table</code>, refresh 60 s or less), or set its <code>sampling_rate</code> in <code>connect/data/exporters.csv</code>, run <code>make enrich-data</code> and restart Connect. Stored rows are not rescaled. In the Docker demo this fires for the two NetFlow v5 <code>generator</code> containers, correctly.</p>
 
 <div class="callout callout-warning">
   <p class="callout-title">Exporter alerts need their series</p>
@@ -252,16 +269,30 @@
 </div>
 
 <h2 id="pipeline-health">The Pipeline health dashboard</h2>
-<p>It reads Prometheus and shows, over the last hour by default: flows/s per tier; collector input and rows inserted; Kafka brokers and targets down; consumer lag in total and per partition; collector drops and decode errors; dead-letter rate and output errors; insert latency, insert query time, failed inserts and replication delay; and enrichment misses, miss ratio and data age per lookup. Panel by panel: <a href="dashboards.html">Dashboards tour</a>.</p>
+<p>It reads Prometheus and shows, over the last hour by default: flows/s per tier; collector input and rows inserted; Kafka brokers and targets down; consumer lag in total and per partition; collector drops and decode errors; kernel UDP drops ahead of goflow2; dead-letter rate and output errors; insert latency, insert query time, failed inserts and replication delay; and enrichment misses, miss ratio and data age per lookup. Panel by panel: <a href="dashboards.html">Dashboards tour</a>.</p>
 
 <h2 id="udp-loss">UDP loss ahead of the collector</h2>
-<p>Flows arrive over UDP, which never resends. goflow2 can report only what reached its process. Datagrams the kernel drops because the socket buffer is full, and packets lost on the network, are not exported by goflow2 or Docker, so no alert can see them. Check the kernel side by hand:</p>
-<pre><code>docker compose --env-file .env -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp</code></pre>
-<p>Leave out <code>--env-file .env</code> if you have no such file. Watch <code>RcvbufErrors</code> and <code>InErrors</code>. Network loss can only be estimated from the router's own counters or from NetFlow v9/IPFIX sequence numbers, which goflow2 does not expose. Lost flows cannot be recovered.</p>
+<p>Flows arrive over UDP, which never resends. goflow2 counts only packets it has read. A datagram that arrives while a socket's receive buffer is full is dropped by the kernel before that. Since 0.1.1 those drops are measured.</p>
+<p>A node-exporter with only its <code>netstat</code> and <code>udp_queues</code> collectors runs in goflow2's network namespace: the service <code>goflow2-netstat</code> in Docker, the sidecar <code>udp-metrics</code> in each goflow2 pod on Kubernetes. The counters therefore cover only goflow2's sockets (and the few DNS replies it gets). They restart at 0 when the namespace is recreated.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Series (<code>Udp6_</code> for IPv6 senders)</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>node_netstat_Udp_RcvbufErrors</code></td><td>Datagrams dropped because a receive buffer was full. These flows are lost.</td></tr>
+    <tr><td><code>node_netstat_Udp_InErrors</code></td><td>All receive errors, <code>RcvbufErrors</code> included</td></tr>
+    <tr><td><code>node_netstat_Udp_InDatagrams</code></td><td>Datagrams a socket read</td></tr>
+    <tr><td><code>node_netstat_Udp_NoPorts</code></td><td>Datagrams for a port nobody listens on, for example a wrong exporter port</td></tr>
+    <tr><td><code>node_udp_queues{queue="rx"}</code></td><td>Memory now held by datagrams waiting to be read</td></tr>
+  </tbody>
+</table>
+</div>
+<p>On Kubernetes, <code>SanzuCollectorUdpLoss</code> needs these series: <code>goflow2.udpMetrics.enabled</code> for the sidecar, <code>monitoring.serviceMonitors.enabled</code> for the PodMonitor, <code>monitoring.prometheusRules.enabled</code> for the rules, and a Prometheus that picks them up. If the Docker sidecar does not come back after goflow2 restarts, <code>SanzuTargetDown</code> fires for job <code>goflow2-udp</code>.</p>
+<p><strong>Still not counted:</strong> loss on the network, on the host's or node's interface, in Docker's published-port path, or in the load balancer path before a packet reaches the pod. Compare with the exporters' own sent counters. Lost flows cannot be recovered.</p>
 
 <h2 id="test-the-rules">Test the rules</h2>
 <pre><code>make test-monitoring-rules   # no stack: config check, rule unit tests, dashboard check
-make test-monitoring         # running stack: targets up, one series per tier, every panel has data</code></pre>
+make test-monitoring         # running stack: targets up, one series per tier, every panel has data
+make test-udp-loss           # starts the stack, floods goflow2, checks the drop metric rises</code></pre>
 
 </article>
 <!-- site:pagefoot -->
@@ -269,7 +300,7 @@ make test-monitoring         # running stack: targets up, one series per tier, e
   <a class="pager-prev" href="../operate/sizing.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Sizing and scaling</span></a>
   <a class="pager-next" href="../operate/dashboards.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Dashboards tour</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/monitoring.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/monitoring.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/monitoring.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/monitoring.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
@@ -284,6 +315,7 @@ make test-monitoring         # running stack: targets up, one series per tier, e
         <li><a href="#sanzutargetdown">SanzuTargetDown</a></li>
         <li><a href="#sanzukafkaconsumerlaghigh">SanzuKafkaConsumerLagHigh</a></li>
         <li><a href="#sanzucollectorreceivedrops">SanzuCollectorReceiveDrops</a></li>
+        <li><a href="#sanzucollectorudploss">SanzuCollectorUdpLoss</a></li>
         <li><a href="#sanzucollectordecodeerrors">SanzuCollectorDecodeErrors</a></li>
         <li><a href="#sanzudlqratenonzero">SanzuDLQRateNonZero</a></li>
         <li><a href="#sanzuconnectoutputerrors">SanzuConnectOutputErrors</a></li>

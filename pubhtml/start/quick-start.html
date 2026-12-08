@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Docker quick start · Sanzu</title>
 <meta name="description" content="Run the whole Sanzu pipeline on one machine with Docker: start it, check it with the smoke test, open Grafana and understand the demo traffic.">
-<meta name="sanzu:source" content="README.md Makefile tests/smoke.sh generator/README.md deploy/docker/compose.yaml">
+<meta name="sanzu:source" content="README.md Makefile tests/smoke.sh generator/README.md deploy/docker/compose.yaml deploy/docker/demo.yaml generator/flowgen.py">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/start/quick-start.html">
 <meta property="og:type" content="website">
@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -92,6 +92,7 @@
       <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
       <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
       <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/dlq-replay.html">Replay the DLQ</a></li>
       <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
       <li><a href="../operate/security.html">Security model</a></li>
     </ol>
@@ -132,8 +133,8 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Get started</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 3</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/tests/smoke.sh">tests/<wbr>smoke.sh</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/compose.yaml">deploy/<wbr>docker/<wbr>compose.yaml</a></dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/tests/smoke.sh">tests/<wbr>smoke.sh</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/compose.yaml">deploy/<wbr>docker/<wbr>compose.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/demo.yaml">deploy/<wbr>docker/<wbr>demo.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/generator/flowgen.py">generator/<wbr>flowgen.py</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -171,7 +172,7 @@ cd sanzu</code></pre>
 <ul>
   <li>Redpanda Connect, the service that decodes and stores flows, answers <code>/ready</code> with HTTP 200.</li>
   <li>Flow rows are in the table <code>sanzu.flows</code>, on both ClickHouse replicas, with a non-zero byte total.</li>
-  <li>Every NetFlow generator container shows up as an exporter.</li>
+  <li>Every NetFlow v5 <code>generator</code> container shows up as an exporter.</li>
   <li>The dead-letter topic <code>flows-dlq</code>, where records that cannot be processed go, is empty.</li>
   <li>Grafana's connection to ClickHouse passes its health check.</li>
 </ul>
@@ -183,18 +184,36 @@ cd sanzu</code></pre>
 <table>
   <thead><tr><th>Source</th><th>What it sends</th><th>Where you see it</th></tr></thead>
   <tbody>
-    <tr><td><code>sflow-demo</code></td><td>sFlow from two agents that stand in for the sample exporters <code>edge-2</code> (192.0.2.1) and <code>edge-3</code> (192.0.2.2). They use interfaces from the inventory, one external and one internal, with a known sampling rate. About 8 flow samples a second per agent.</td><td>All four traffic dashboards, including Traffic overview and Top talkers with their default settings.</td></tr>
+    <tr><td><code>flowgen</code> (1 container)</td><td>sFlow, NetFlow v9 and IPFIX, as stand-ins for four sample exporters (the table below). Each one uses two interfaces from the inventory, one external and one internal, and sends its own sampling rate.</td><td>All four traffic dashboards, including Traffic overview and Top talkers with their default settings.</td></tr>
     <tr><td><code>generator</code> (2 containers)</td><td>NetFlow v5, about 40 flows a second in total, from container addresses that are not in the inventory. Interface index 0 and sampling rate 0.</td><td>Exporters and interfaces, and Raw flow search. On Traffic overview and Top talkers only with <strong>Count</strong> set to <strong>Every record</strong>.</td></tr>
   </tbody>
 </table>
 </div>
 
-<h3 id="why-traffic-overview-shows-only-sflow-demo">Why Traffic overview shows only sflow-demo</h3>
-<p>A packet that crosses several routers is reported by each of them. To count it once, Traffic overview and Top talkers have a <strong>Count</strong> setting. Its default, <strong>Entering at the edge</strong>, counts only records whose input interface is marked <code>external</code> (facing another network) in your inventory. The NetFlow generator reports no interface at all, so its records match nothing. Switch Count to <strong>Every record</strong> to include them. <a href="../operate/dashboards.html">Dashboards tour</a> explains the other options.</p>
+<h3 id="what-flowgen-sends">What flowgen sends</h3>
+<p><code>flowgen</code> is a small Python program, <a href="https://github.com/metajar/sanzu/blob/main/generator/flowgen.py">generator/flowgen.py</a>. A <em>sampling rate</em> of 100 means that one sample stands for 100 packets.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Exporter</th><th>Address</th><th>Format</th><th>UDP port</th><th>Sampling rate</th></tr></thead>
+  <tbody>
+    <tr><td><code>edge-2</code></td><td><code>192.0.2.1</code></td><td>sFlow v5</td><td class="num">6343</td><td class="num">1000</td></tr>
+    <tr><td><code>edge-3</code></td><td><code>192.0.2.2</code></td><td>sFlow v5</td><td class="num">6343</td><td class="num">512</td></tr>
+    <tr><td><code>edge-4</code></td><td><code>192.0.2.3</code></td><td>NetFlow v9</td><td class="num">2055</td><td class="num">100</td></tr>
+    <tr><td><code>edge-5</code></td><td><code>192.0.2.4</code></td><td>IPFIX</td><td class="num">2055</td><td class="num">2000</td></tr>
+  </tbody>
+</table>
+</div>
+<p>By default each exporter sends one packet a second with 8 records. The service sets <code>FORMATS</code> to <code>sflow,netflow9,ipfix</code> in <a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/demo.yaml">deploy/docker/demo.yaml</a>; any one or several of those names can be listed. To check the stored rows of each exporter, run:</p>
+<pre><code>make test-flowgen</code></pre>
+<p>This runs <code>make up</code> first, needs <code>python3</code> and leaves the stack running. It checks each exporter's address, flow type, sampling rate, interfaces and enrichment.</p>
+<p><code>flowgen</code> runs as root with every Linux capability dropped except <code>NET_RAW</code>. For NetFlow v9 and IPFIX the collector takes the exporter address from the source of the UDP packet, and <code>NET_RAW</code> lets <code>flowgen</code> send from the inventory addresses of <code>edge-4</code> and <code>edge-5</code>.</p>
+
+<h3 id="why-traffic-overview-shows-only-flowgen">Why Traffic overview shows only flowgen</h3>
+<p>A packet that crosses several routers is reported by each of them. To count it once, Traffic overview and Top talkers have a <strong>Count</strong> setting. Its default, <strong>Entering at the edge</strong>, counts only records whose input interface is marked <code>external</code> (facing another network) in your inventory. The NetFlow v5 <code>generator</code> reports no interface at all, so its records match nothing. Switch Count to <strong>Every record</strong> to include them. <a href="../operate/dashboards.html">Dashboards tour</a> explains the other options.</p>
 
 <h2 id="prometheus-and-the-one-expected-alert">Prometheus and the one expected alert</h2>
 <p>Prometheus, which collects health metrics from every part of the pipeline, is at <code>http://localhost:9090</code>. Alerts are listed at <code>http://localhost:9090/alerts</code>; the Docker stack has no Alertmanager, so nothing is sent anywhere.</p>
-<p>After about 15 minutes, <code>SanzuExporterUnknownSamplingRate</code> fires for the two NetFlow generator exporters. This is correct and expected: they send sampling rate 0 (“I do not know how many packets each sample stands for”) and they are not in the inventory that could supply a rate.</p>
+<p>After about 15 minutes, <code>SanzuExporterUnknownSamplingRate</code> fires for the two NetFlow v5 <code>generator</code> exporters. This is correct and expected: they send sampling rate 0 (“I do not know how many packets each sample stands for”) and they are not in the inventory that could supply a rate.</p>
 <p>One more alert can appear on an old checkout. The sample enrichment data carries a fixed build date, so <code>SanzuEnrichmentDataStale</code> fires once that data is more than 35 days old (GeoIP) or 90 days old (the other tables). See <a href="../operate/enrichment-data.html">Refresh enrichment data</a>.</p>
 
 <h2 id="ports-and-addresses">Ports and addresses</h2>
@@ -250,7 +269,7 @@ make down                    # stop and delete containers, networks and volumes<
   <a class="pager-prev" href="../architecture/kubernetes.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">High availability and backups</span></a>
   <a class="pager-next" href="../start/your-own-flows.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Send your own flows</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/start/quick-start.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/start/quick-start.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/start/quick-start.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/start/quick-start.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
@@ -265,7 +284,8 @@ make down                    # stop and delete containers, networks and volumes<
     </li>
     <li><a href="#the-demo-traffic">The demo traffic</a>
       <ol>
-        <li><a href="#why-traffic-overview-shows-only-sflow-demo">Why Traffic overview shows only sflow-demo</a></li>
+        <li><a href="#what-flowgen-sends">What flowgen sends</a></li>
+        <li><a href="#why-traffic-overview-shows-only-flowgen">Why Traffic overview shows only flowgen</a></li>
       </ol>
     </li>
     <li><a href="#prometheus-and-the-one-expected-alert">Prometheus and the one expected alert</a></li>

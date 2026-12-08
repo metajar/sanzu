@@ -2,7 +2,7 @@
   "base_url": "https://sanzu.henrynetworks.com",
   "repo": "https://github.com/metajar/sanzu",
   "branch": "main",
-  "documents_version": "0.1.0",
+  "documents_version": "0.1.1",
   "sections": [
     {"title": "Overview", "pages": [
       ["index.html", "Sanzu at a glance"]
@@ -32,6 +32,7 @@
       ["operate/monitoring.html", "Monitoring and alerts"],
       ["operate/dashboards.html", "Dashboards tour"],
       ["operate/enrichment-data.html", "Refresh enrichment data"],
+      ["operate/dlq-replay.html", "Replay the DLQ"],
       ["operate/troubleshooting.html", "Troubleshooting"],
       ["operate/security.html", "Security model"]
     ]},

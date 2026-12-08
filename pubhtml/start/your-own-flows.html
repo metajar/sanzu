@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Send your own flows · Sanzu</title>
 <meta name="description" content="Point a real router or host at the Docker stack, open the flow ports safely, check that records arrive and understand why a new exporter looks missing at first.">
-<meta name="sanzu:source" content="README.md docs/onboarding-exporter.md docs/enrichment.md grafana/dashboards/README.md">
+<meta name="sanzu:source" content="README.md docs/onboarding-exporter.md docs/enrichment.md grafana/dashboards/README.md goflow2/README.md prometheus/rules/sanzu-alerts.yaml prometheus/rules/sanzu-recording.yaml deploy/docker/collector.yaml">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/start/your-own-flows.html">
 <meta property="og:type" content="website">
@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -92,6 +92,7 @@
       <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
       <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
       <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/dlq-replay.html">Replay the DLQ</a></li>
       <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
       <li><a href="../operate/security.html">Security model</a></li>
     </ol>
@@ -132,8 +133,8 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Get started</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 3</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/onboarding-exporter.md">docs/<wbr>onboarding-exporter.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a></dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/onboarding-exporter.md">docs/<wbr>onboarding-exporter.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/collector.yaml">deploy/<wbr>docker/<wbr>collector.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -208,9 +209,32 @@
 </ul>
 
 <h2 id="check-for-udp-loss">Check for UDP loss</h2>
-<p>Flows travel over UDP, which does not resend lost packets. If the host cannot keep up, the kernel drops datagrams before goflow2 reads them, and no metric reports it. Read the kernel counters in goflow2's network namespace:</p>
-<pre><code>docker compose -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp</code></pre>
-<p>If you have a <code>./.env</code> file, add <code>--env-file .env</code> after <code>docker compose</code>. Look at <code>RcvbufErrors</code> (socket buffer full) and <code>InErrors</code>; a value that keeps rising means loss. Packets lost on the network are not visible here at all. Lost flows cannot be recovered.</p>
+<p>Flows travel over UDP, which does not resend lost packets. Each socket has a <a href="../learn/glossary.html#receive-buffer">receive buffer</a> where arriving packets wait to be read. If goflow2 reads too slowly and the buffer fills, the kernel drops the next datagrams, and goflow2's own counters never see them. Lost flows cannot be recovered.</p>
+<p>Since 0.1.1 these drops are measured. The service <code>goflow2-netstat</code> runs <a href="../learn/glossary.html#node-exporter">node-exporter</a> inside goflow2's network namespace, and Prometheus scrapes it as job <code>goflow2-udp</code>. Look in either place:</p>
+<ul>
+  <li>The panel <strong>UDP drops before goflow2 (kernel receive buffer)</strong> on the <strong>Pipeline health</strong> dashboard in Grafana.</li>
+  <li>The alert <code>SanzuCollectorUdpLoss</code> in Prometheus. It fires when more than 0.1% of the datagrams arriving for goflow2 are dropped for this reason, for 5 minutes.</li>
+</ul>
+<p>Loss on the network, on the host's interface or in Docker's published-port path is still not counted.</p>
+
+<h3 id="if-the-kernel-drops-packets">If the kernel drops packets</h3>
+<ol class="steps">
+  <li><span class="step-title">Check goflow2's CPU</span>
+    <p>A collector short of CPU reads its sockets too slowly.</p></li>
+  <li><span class="step-title">Raise the socket buffer on the Docker host</span>
+    <p>goflow2 v2.2.7 does not set its own buffer size (<code>SO_RCVBUF</code>), so its sockets get the host's <code>net.core.rmem_default</code>. Raising <code>net.core.rmem_max</code> alone changes nothing, and a container cannot set this value. As root on the host:</p>
+    <pre><code>sysctl -w net.core.rmem_default=8388608 net.core.rmem_max=8388608</code></pre>
+    <p>Keep the setting across reboots with a file in <code>/etc/sysctl.d/</code>. The size applies when a socket opens, so recreate goflow2 (leave out <code>--env-file .env</code> if you have no <code>./.env</code>):</p>
+    <pre><code>docker compose --env-file .env -f deploy/docker/compose.yaml up -d --force-recreate goflow2</code></pre></li>
+  <li><span class="step-title">With many exporters, open more sockets</span>
+    <p>Each socket has its own buffer. The goflow2 flag is <code>-listen=netflow://:2055?count=8,sflow://:6343?count=4</code>, in <code>deploy/docker/collector.yaml</code>. One exporter always lands on one socket.</p></li>
+</ol>
+
+<div class="callout callout-warning">
+  <p class="callout-title">A hard flood can run goflow2 out of memory</p>
+  <p>Packets that goflow2 has read but not yet decoded wait in a queue in memory. By default it holds up to 1,000,000 packets per listener (<code>queue_size</code>), each with a 9000-byte buffer, far more than the 256M memory limit in Docker. A 3-second flood of about 600,000 packets a second got goflow2 killed for lack of memory there. This was also true in 0.1.0.</p>
+  <p>Adding <code>?queue_size=N</code> to a <code>-listen</code> address bounds the queue; budget about 9 kB times N for each listener. The excess is then dropped and counted in <code>goflow2_flow_dropped_packets_total</code> (alert <code>SanzuCollectorReceiveDrops</code>). The shipped configuration does not set it. See <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>.</p>
+</div>
 
 </article>
 <!-- site:pagefoot -->
@@ -218,7 +242,7 @@
   <a class="pager-prev" href="../start/quick-start.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Docker quick start</span></a>
   <a class="pager-next" href="../start/onboarding-exporter.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Onboard an exporter</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/start/your-own-flows.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/start/your-own-flows.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/start/your-own-flows.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/start/your-own-flows.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
@@ -235,7 +259,11 @@
     </li>
     <li><a href="#why-a-new-exporter-is-missing-from-traffic-overview">Why a new exporter is missing from Traffic overview</a></li>
     <li><a href="#sampling-rate-0">Sampling rate 0</a></li>
-    <li><a href="#check-for-udp-loss">Check for UDP loss</a></li>
+    <li><a href="#check-for-udp-loss">Check for UDP loss</a>
+      <ol>
+        <li><a href="#if-the-kernel-drops-packets">If the kernel drops packets</a></li>
+      </ol>
+    </li>
   </ol>
 </aside>
 <!-- /site:toc -->

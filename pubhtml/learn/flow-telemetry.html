@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>What flow telemetry is · Sanzu</title>
 <meta name="description" content="What a flow record is, who sends it, how NetFlow, IPFIX and sFlow differ, and what templates, sampling, timeouts and UDP mean for your numbers.">
-<meta name="sanzu:source" content="docs/prd-netflow-pipeline.md docs/onboarding-exporter.md docs/rollups.md goflow2/README.md">
+<meta name="sanzu:source" content="docs/prd-netflow-pipeline.md docs/onboarding-exporter.md docs/rollups.md goflow2/README.md generator/README.md README.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/learn/flow-telemetry.html">
 <meta property="og:type" content="website">
@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -92,6 +92,7 @@
       <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
       <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
       <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/dlq-replay.html">Replay the DLQ</a></li>
       <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
       <li><a href="../operate/security.html">Security model</a></li>
     </ol>
@@ -132,8 +133,8 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Learn</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 5</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/onboarding-exporter.md">docs/<wbr>onboarding-exporter.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a></dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/onboarding-exporter.md">docs/<wbr>onboarding-exporter.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -161,7 +162,7 @@
 <p>The device that makes the records is the <a href="glossary.html#exporter">exporter</a>. The program that receives them is the <a href="glossary.html#collector">collector</a>. Sanzu's requirements name exporters from Cisco, Arista, MikroTik, Juniper and Linux: routers, switches, firewalls, and Linux hosts running a probe such as softflowd or pmacct.</p>
 <div class="callout callout-warning">
 <p class="callout-title">Not yet tested with real devices</p>
-<p>No real exporter has been tested against the repo yet. The router commands in the onboarding guide are the vendors' documented settings. The Docker stack uses demo flow sources instead.</p>
+<p>No real exporter has been tested against the repo yet. The router commands in the onboarding guide are the vendors' documented settings. The Docker stack uses demo flow sources instead: <code>generator</code> sends NetFlow v5 with sampling rate 0 and interface index 0, and <code>flowgen</code> sends sFlow, NetFlow v9 and IPFIX with real sampling rates and interface numbers, with one fixed template for v9 and one for IPFIX.</p>
 </div>
 <p>Sanzu identifies an exporter by an address: the UDP source address of its export packets, or for <a href="glossary.html#sflow">sFlow</a> the agent address written inside the datagram. Give each exporter a stable address, such as a loopback. An address that changes with the outgoing interface makes one router look like several unknown ones.</p>
 
@@ -210,7 +211,7 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
 
 <h2 id="udp-records-can-be-lost">UDP: records can be lost</h2>
 <p>Exporters send over <a href="glossary.html#udp">UDP</a>, which has no acknowledgement and no resend. A datagram lost on the network, or dropped by the receiving host because the collector's socket buffer is full, is gone. The exporter never learns of it.</p>
-<p>goflow2 reports only what reaches its process. It counts packets dropped from its own queue (<code>goflow2_flow_dropped_packets_total</code>), but kernel drops and network loss do not appear in its metrics. Once a record is in Kafka it is protected by that buffer and by retries. The hand-over from goflow2 to Kafka has one small gap (a broker crash can lose the last few milliseconds of records); see <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
+<p>goflow2 reports only what reaches its process. It counts packets dropped from its own queue (<code>goflow2_flow_dropped_packets_total</code>). Since 0.1.1, Sanzu also counts datagrams the kernel dropped because a <a href="glossary.html#receive-buffer">receive buffer</a> was full, and alerts on them. Loss on the network is still not counted. Once a record is in Kafka it is protected by that buffer and by retries. The hand-over from goflow2 to Kafka has one small gap (a broker crash can lose the last few milliseconds of records); see <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
 
 <h2 id="next">Next</h2>
 <p>Records arrive continuously and cannot be asked for again. Something has to receive them, hold them, store them and show them, and those are different jobs: <a href="why-a-pipeline.html">Why a pipeline</a>.</p>
@@ -221,7 +222,7 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
   <a class="pager-prev" href="../index.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Sanzu at a glance</span></a>
   <a class="pager-next" href="../learn/why-a-pipeline.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Why a pipeline</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/learn/flow-telemetry.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/learn/flow-telemetry.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/learn/flow-telemetry.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/learn/flow-telemetry.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->

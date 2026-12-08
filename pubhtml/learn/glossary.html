@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Glossary · Sanzu</title>
 <meta name="description" content="Every term this site uses, from flow and exporter to consumer lag, materialized view and boundary counting, and what each one means in Sanzu.">
-<meta name="sanzu:source" content="docs/prd-netflow-pipeline.md docs/schema.md docs/enrichment.md docs/rollups.md">
+<meta name="sanzu:source" content="docs/prd-netflow-pipeline.md docs/schema.md docs/enrichment.md docs/rollups.md docs/dlq-replay.md goflow2/README.md deploy/helm/README.md generator/README.md clickhouse/migrate.sh">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/learn/glossary.html">
 <meta property="og:type" content="website">
@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -92,6 +92,7 @@
       <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
       <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
       <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/dlq-replay.html">Replay the DLQ</a></li>
       <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
       <li><a href="../operate/security.html">Security model</a></li>
     </ol>
@@ -132,8 +133,8 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Learn</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 5</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a></dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrate.sh">clickhouse/<wbr>migrate.sh</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -151,13 +152,13 @@
   <dt id="collector">Collector</dt>
   <dd>The program that receives flow records. In Sanzu this is goflow2. See <a href="components.html">The components</a>.</dd>
   <dt id="netflow-v5">NetFlow v5</dt>
-  <dd>A flow export format with a fixed record layout and no templates. The Docker stack's traffic generator speaks it. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dd>A flow export format with a fixed record layout and no templates. The Docker stack's demo source <code>generator</code> speaks it. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
   <dt id="netflow-v9">NetFlow v9</dt>
-  <dd>A flow export format whose record layout is described by <a href="#template">templates</a>. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dd>A flow export format whose record layout is described by <a href="#template">templates</a>. The Docker demo source <code>flowgen</code> sends it. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
   <dt id="ipfix">IPFIX</dt>
-  <dd>The IETF standard that grew out of NetFlow v9; it also uses templates. goflow2 receives it on the NetFlow port, UDP 2055. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dd>The IETF standard that grew out of NetFlow v9; it also uses templates. goflow2 receives it on the NetFlow port, UDP 2055. <code>flowgen</code> sends it in the Docker demo. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
   <dt id="sflow">sFlow</dt>
-  <dd>An export format that sends samples of single packets rather than summaries of flows. UDP 6343 in Sanzu. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
+  <dd>An export format that sends samples of single packets rather than summaries of flows. UDP 6343 in Sanzu. <code>flowgen</code> sends it in the Docker demo. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
   <dt id="template">Template</dt>
   <dd>In NetFlow v9 and IPFIX, the description of a record's fields, sent by the exporter and kept by the collector in memory. Data cannot be read without it. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
   <dt id="sampling-rate">Sampling rate</dt>
@@ -166,6 +167,8 @@
   <dd>How long an exporter lets a running flow go before sending a record for it. Sanzu requires 60 s or less. See <a href="flow-telemetry.html">What flow telemetry is</a>.</dd>
   <dt id="udp">UDP</dt>
   <dd>The network protocol flow exports use. It has no acknowledgement or resend, so a lost record stays lost. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
+  <dt id="receive-buffer">Socket receive buffer</dt>
+  <dd>Memory the operating system's kernel holds for datagrams a program has not read yet. When it is full, the kernel drops what arrives, and Sanzu counts those drops for goflow2. See <a href="../operate/troubleshooting.html#udp-loss">Troubleshooting</a>.</dd>
   <dt id="flows-s">flows/s</dt>
   <dd>Flow records per second, the unit Sanzu's capacity is given in. See <a href="../operate/sizing.html">Sizing and scaling</a>.</dd>
 </dl>
@@ -181,13 +184,15 @@
   <dt id="offset">Offset</dt>
   <dd>The position of a record in a partition. Connect commits an offset only after ClickHouse has confirmed the rows. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
   <dt id="consumer-group">Consumer group</dt>
-  <dd>Readers that divide a topic's partitions among themselves. All Connect replicas are in <code>sanzu-connect</code>. See <a href="components.html">The components</a>.</dd>
+  <dd>Readers that divide a topic's partitions among themselves. All Connect replicas are in <code>sanzu-connect</code> by default. See <a href="components.html">The components</a>.</dd>
   <dt id="consumer-lag">Consumer lag</dt>
   <dd>How many records are in Kafka that the group has not yet committed. A growing lag means processing is behind. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</dd>
   <dt id="kraft">KRaft</dt>
   <dd>The Kafka mode in which Kafka manages its own cluster metadata, with no separate coordination service. Sanzu runs Kafka this way. See <a href="components.html">The components</a>.</dd>
   <dt id="dlq">DLQ (dead-letter queue)</dt>
-  <dd>A place for messages that cannot be processed, so they do not block the rest. Sanzu's is the topic <code>flows-dlq</code>. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
+  <dd>A place for messages that cannot be processed, so they do not block the rest. Sanzu's is the topic <code>flows-dlq</code>, which holds records that failed to decode and rows ClickHouse rejected. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
+  <dt id="dlq-replay">DLQ replay</dt>
+  <dd>Sending records from <code>flows-dlq</code> through again after the cause is fixed: rejected rows are inserted again, decode failures go back to <code>flows-raw</code>. Each record is replayed once per replay consumer group, except the last moments of a run that died hard. See <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</dd>
   <dt id="at-least-once">At-least-once</dt>
   <dd>A delivery guarantee: an accepted record is not skipped, but after a failure it may be stored twice. Sanzu gives this from Kafka to ClickHouse. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
 </dl>
@@ -228,6 +233,8 @@
   <dd>A table with no data of its own that spreads inserts and queries over shards. <code>sanzu.flows</code> is one. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
   <dt id="materialized-view">Materialized view</dt>
   <dd>In ClickHouse, a query that runs on each inserted block and writes the result elsewhere. Sanzu's fill the rollups. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
+  <dt id="cluster-macro">Cluster macro (<code>{cluster}</code>)</dt>
+  <dd>A name each ClickHouse server defines for its cluster, which ClickHouse puts in place of <code>{cluster}</code> in a statement. Since 0.1.1 the migrations use it. It is <code>sanzu</code> in Docker and <code>clickhouse.cluster</code> on Helm. See <a href="../reference/schema.html">Schema columns</a>.</dd>
   <dt id="rollup">Rollup</dt>
   <dd>A table of totals per time bucket, without addresses and ports: <code>flows_1m</code>, <code>flows_5m</code>, <code>flows_1h</code>. See <a href="../architecture/storage.html">Schema, rollups and retention</a>.</dd>
   <dt id="ttl">TTL (time to live)</dt>
@@ -246,6 +253,8 @@
   <dd>One fetch of a program's metrics by Prometheus; every 15 s in the Docker stack, except a per-exporter query that runs every 60 s. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</dd>
   <dt id="recording-rule">Recording rule</dt>
   <dd>A Prometheus rule that stores the result of an expression as a new series, such as one flows/s series per tier. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</dd>
+  <dt id="node-exporter">node-exporter</dt>
+  <dd>A Prometheus program that publishes operating system counters as metrics. Sanzu runs it in goflow2's network namespace (the same private network view) to count UDP drops. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</dd>
   <dt id="alert-rule">Alert rule</dt>
   <dd>A Prometheus rule that fires when a condition holds, such as <code>SanzuKafkaConsumerLagHigh</code>. See <a href="../operate/monitoring.html">Monitoring and alerts</a>.</dd>
 </dl>
@@ -256,6 +265,8 @@
   <dd>The package manager for Kubernetes. Sanzu is installed there with it. See <a href="../operate/helm-install.html">Install on Kubernetes</a>.</dd>
   <dt id="chart">Chart</dt>
   <dd>A Helm package: templates plus default values. Sanzu's is <code>deploy/helm/sanzu</code>. See <a href="../reference/helm-values.html">Helm values</a>.</dd>
+  <dt id="helm-hook">Helm hook</dt>
+  <dd>A resource in a chart that Helm runs at a set point of an install or upgrade. Sanzu's database migrations run as one: <code>post-install</code> (after the first install creates the resources) and <code>pre-upgrade</code> (before an upgrade changes anything). See <a href="../operate/helm-install.html">Install on Kubernetes</a>.</dd>
   <dt id="operator">Operator</dt>
   <dd>A program running in Kubernetes that creates and looks after a complex system from a short description of it. Sanzu's chart needs two, installed beforehand. See <a href="../architecture/kubernetes.html">High availability and backups</a>.</dd>
   <dt id="strimzi">Strimzi</dt>
@@ -270,7 +281,7 @@
   <a class="pager-prev" href="../learn/life-of-a-flow.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">The life of one flow</span></a>
   <a class="pager-next" href="../architecture/index.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Overview and data contracts</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/learn/glossary.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/learn/glossary.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/learn/glossary.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/learn/glossary.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->

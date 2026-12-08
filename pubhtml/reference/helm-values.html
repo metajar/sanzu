@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Helm values · Sanzu</title>
 <meta name="description" content="Every value of the Sanzu Helm chart with its default and meaning, grouped by top-level key.">
-<meta name="sanzu:source" content="deploy/helm/sanzu/values.yaml deploy/helm/README.md">
+<meta name="sanzu:source" content="deploy/helm/sanzu/values.yaml deploy/helm/README.md deploy/helm/sanzu/templates/kafka/_kafka.tpl deploy/helm/sanzu/templates/kafka/users.yaml deploy/helm/sanzu/templates/connect/dlq-replay.yaml">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/reference/helm-values.html">
 <meta property="og:type" content="website">
@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -92,6 +92,7 @@
       <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
       <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
       <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/dlq-replay.html">Replay the DLQ</a></li>
       <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
       <li><a href="../operate/security.html">Security model</a></li>
     </ol>
@@ -132,8 +133,8 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 5</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a></dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/kafka/_kafka.tpl">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>kafka/<wbr>_kafka.tpl</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/kafka/users.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>kafka/<wbr>users.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/connect/dlq-replay.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>connect/<wbr>dlq-replay.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -144,7 +145,7 @@
 
 <div class="callout callout-warning"><p class="callout-title">Choose enrichment data</p><p>With neither <code>connect.dataVolume</code> nor <code>connect.sampleData</code> set, the chart refuses to render. For a throwaway demo, <code>--set connect.sampleData=true</code> is enough. Sample values are made up and are written into rollups kept for 365 days.</p></div>
 
-<div class="callout callout-note"><p class="callout-title">Known limitation</p><p><code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> are not wired through everywhere. Keep the defaults. See <a href="../releases/known-limitations.html">Known limitations</a>.</p></div>
+<div class="callout callout-note"><p class="callout-title">Set names at install time</p><p>Since 0.1.1, <code>kafka.topics.flowsRaw.name</code>, <code>kafka.topics.flowsDlq.name</code>, <code>kafka.connectGroup</code> and <code>clickhouse.cluster</code> reach every part of the release that uses them. Renaming them on a running release is not supported. The rules for each name are in <a href="../operate/helm-install.html#names">Install on Kubernetes</a>.</p></div>
 
 <h2 id="general">Names and images</h2>
 <p>The top-level keys <code>fullnameOverride</code>, <code>nameOverride</code>, <code>images</code>, <code>imagePullSecrets</code> and <code>commonLabels</code>.</p>
@@ -159,6 +160,7 @@
     <tr><td><code>images.goflow2</code></td><td><code>netsampler/goflow2:v2.2.7</code></td><td>goflow2 collector image.</td></tr>
     <tr><td><code>images.connect</code></td><td><code>redpandadata/connect:4.121.0</code></td><td>Redpanda Connect image.</td></tr>
     <tr><td><code>images.grafana</code></td><td><code>grafana/grafana:13.3.2</code></td><td>Grafana image.</td></tr>
+    <tr><td><code>images.nodeExporter</code></td><td><code>prom/node-exporter:v1.13.1</code></td><td>node-exporter image for goflow2's <code>udp-metrics</code> sidecar (<code>goflow2.udpMetrics</code>).</td></tr>
     <tr><td><code>images.pullPolicy</code></td><td><code>IfNotPresent</code></td><td>Image pull policy.</td></tr>
     <tr><td><code>imagePullSecrets</code></td><td><code>[]</code></td><td>Pull secrets for the images.</td></tr>
     <tr><td><code>commonLabels</code></td><td><code>{}</code></td><td>Extra labels on every object.</td></tr>
@@ -184,26 +186,28 @@
     <tr><td><code>kafka.jvmOptions.-Xms</code></td><td><code>2g</code></td><td>Initial Java heap.</td></tr>
     <tr><td><code>kafka.jvmOptions.-Xmx</code></td><td><code>2g</code></td><td>Maximum Java heap.</td></tr>
     <tr><td><code>kafka.config</code></td><td><code>{}</code></td><td>Broker config merged over the chart defaults (default.replication.factor 3, min.insync.replicas 2, and others).</td></tr>
-    <tr><td><code>kafka.topics.flowsRaw.name</code></td><td><code>flows-raw</code></td><td>Topic for raw flow records. Keep the default (see the note below).</td></tr>
+    <tr><td><code>kafka.topics.flowsRaw.name</code></td><td><code>flows-raw</code></td><td>Topic for raw flow records. Lower-case letters, digits, <code>-</code> and <code>.</code>; must differ from the DLQ topic. Set at install.</td></tr>
     <tr><td><code>kafka.topics.flowsRaw.partitions</code></td><td><code>24</code></td><td>Partitions. They cap how many Connect replicas can do work.</td></tr>
     <tr><td><code>kafka.topics.flowsRaw.replicas</code></td><td><code>3</code></td><td>Copies of each partition.</td></tr>
     <tr><td><code>kafka.topics.flowsRaw.retentionHours</code></td><td><code>48</code></td><td>Hours Kafka keeps records.</td></tr>
     <tr><td><code>kafka.topics.flowsRaw.minInsyncReplicas</code></td><td><code>2</code></td><td>Copies that must be in sync.</td></tr>
-    <tr><td><code>kafka.topics.flowsDlq.name</code></td><td><code>flows-dlq</code></td><td>Topic for dead-letter records (records that could not be stored). Keep the default (see the note below).</td></tr>
+    <tr><td><code>kafka.topics.flowsDlq.name</code></td><td><code>flows-dlq</code></td><td>Topic for dead-letter records (records that could not be stored). Same rules as the raw topic. Set at install.</td></tr>
     <tr><td><code>kafka.topics.flowsDlq.partitions</code></td><td><code>1</code></td><td>Partitions.</td></tr>
     <tr><td><code>kafka.topics.flowsDlq.replicas</code></td><td><code>3</code></td><td>Copies of each partition.</td></tr>
     <tr><td><code>kafka.topics.flowsDlq.retentionHours</code></td><td><code>168</code></td><td>Hours Kafka keeps records.</td></tr>
     <tr><td><code>kafka.topics.flowsDlq.minInsyncReplicas</code></td><td><code>2</code></td><td>Copies that must be in sync.</td></tr>
-    <tr><td><code>kafka.connectGroup</code></td><td><code>sanzu-connect</code></td><td>Consumer group Connect uses. Fixed by <code>connect/pipeline.yaml</code>; granted Read in the Connect KafkaUser ACL.</td></tr>
+    <tr><td><code>kafka.connectGroup</code></td><td><code>sanzu-connect</code></td><td>Consumer group Connect uses (letters, digits, <code>.</code>, <code>_</code>, <code>-</code>); granted Read in the Connect KafkaUser ACL. Set at install.</td></tr>
     <tr><td><code>kafka.topologySpread.topologyKey</code></td><td><code>kubernetes.io/hostname</code></td><td>Node label the pods are spread over (soft: ScheduleAnyway).</td></tr>
     <tr><td><code>kafka.topologySpread.maxSkew</code></td><td><code>1</code></td><td>Allowed imbalance of the spread.</td></tr>
     <tr><td><code>kafka.kafkaExporter.enabled</code></td><td><code>true</code></td><td>Strimzi Kafka Exporter, for consumer lag metrics.</td></tr>
-    <tr><td><code>kafka.kafkaExporter.groupRegex</code></td><td><code>sanzu-connect</code></td><td>Consumer groups it reports.</td></tr>
-    <tr><td><code>kafka.kafkaExporter.topicRegex</code></td><td><code>flows-.*</code></td><td>Topics it reports.</td></tr>
+    <tr><td><code>kafka.kafkaExporter.groupRegex</code></td><td><code>""</code></td><td>Consumer groups it reports. Empty: derived from <code>kafka.connectGroup</code>. A value set here is used as is.</td></tr>
+    <tr><td><code>kafka.kafkaExporter.topicRegex</code></td><td><code>""</code></td><td>Topics it reports. Empty: derived from the two topic names. A value set here is used as is.</td></tr>
     <tr><td><code>kafka.metrics.enabled</code></td><td><code>true</code></td><td>JMX Prometheus exporter on the brokers.</td></tr>
   </tbody>
 </table>
 </div>
+
+<p>With the default names the derived filters are <code>sanzu-connect</code> and <code>flows-.*</code>, as in 0.1.0. Upgrade step: if you use your own names, remove any explicit <code>groupRegex</code> or <code>topicRegex</code> set earlier, including one carried over by <code>--reuse-values</code>.</p>
 
 <h2 id="clickhouse">clickhouse</h2>
 <p>The database, run by the Altinity operator.</p>
@@ -212,7 +216,7 @@
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
     <tr><td><code>clickhouse.name</code></td><td><code>""</code></td><td>ClickHouseInstallation name. Empty: <code>&lt;release&gt;</code>.</td></tr>
-    <tr><td><code>clickhouse.cluster</code></td><td><code>sanzu</code></td><td>Cluster name. Keep the default (see the note below).</td></tr>
+    <tr><td><code>clickhouse.cluster</code></td><td><code>sanzu</code></td><td>Cluster name: lower-case letters, digits and <code>-</code> (not at the ends), at most 15, as it is part of the ClickHouse pod names; the chart refuses others. The migrations use the operator's <a href="../learn/glossary.html#cluster-macro"><code>{cluster}</code> macro</a>, so any valid name works on a new install. Renaming an existing one is not supported.</td></tr>
     <tr><td><code>clickhouse.shardsCount</code></td><td><code>1</code></td><td>Number of shards (slices of the data).</td></tr>
     <tr><td><code>clickhouse.replicasCount</code></td><td><code>2</code></td><td>Copies of each shard.</td></tr>
     <tr><td><code>clickhouse.storage.size</code></td><td><code>500Gi</code></td><td>Volume size per ClickHouse pod.</td></tr>
@@ -247,15 +251,15 @@
 </div>
 
 <h2 id="migrations">migrations</h2>
-<p>The Job that applies the schema.</p>
+<p>The Job that applies the schema. It is a <a href="../learn/glossary.html#helm-hook">Helm hook</a> run after a first install and before an upgrade (<code>post-install,pre-upgrade</code>; 0.1.0 ran it after upgrades). On upgrade it finishes before any upgraded resource, Connect included, is applied. If ClickHouse is unreachable or a migration fails, the upgrade fails and no resource is changed. See <a href="../operate/helm-install.html#upgrades">Upgrades</a>.</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
-    <tr><td><code>migrations.enabled</code></td><td><code>true</code></td><td>Helm hook Job (post-install, post-upgrade) that runs <code>clickhouse/migrate.sh</code>.</td></tr>
-    <tr><td><code>migrations.waitTimeoutSeconds</code></td><td><code>900</code></td><td>How long the migration Job waits for every ClickHouse replica to be ready.</td></tr>
+    <tr><td><code>migrations.enabled</code></td><td><code>true</code></td><td>Run <code>clickhouse/migrate.sh</code> in the hook Job. With <code>false</code> the schema is yours to apply, before upgrading.</td></tr>
+    <tr><td><code>migrations.waitTimeoutSeconds</code></td><td><code>900</code></td><td>Limit for each wait: first for the replicas, then <code>migrate.sh</code>'s own checks.</td></tr>
     <tr><td><code>migrations.backoffLimit</code></td><td><code>3</code></td><td>Job retries.</td></tr>
-    <tr><td><code>migrations.activeDeadlineSeconds</code></td><td><code>1200</code></td><td>Give up on the hook Job after this many seconds. <code>helm install --timeout</code> must be larger.</td></tr>
+    <tr><td><code>migrations.activeDeadlineSeconds</code></td><td><code>1200</code></td><td>Give up on the hook Job after this many seconds. <code>--timeout</code> of <code>helm install</code> and <code>helm upgrade</code> must be larger.</td></tr>
     <tr><td><code>migrations.resources.requests.cpu</code></td><td><code>100m</code></td><td>CPU request.</td></tr>
     <tr><td><code>migrations.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
     <tr><td><code>migrations.resources.limits.memory</code></td><td><code>512Mi</code></td><td>Memory limit.</td></tr>
@@ -264,7 +268,7 @@
 </div>
 
 <h2 id="backup">backup</h2>
-<p>Off by default. Background: <a href="../architecture/kubernetes.html">High availability and backups</a>; restore steps: <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md"><code>deploy/helm/README.md</code></a>.</p>
+<p>Off by default. Background: <a href="../architecture/kubernetes.html">High availability and backups</a>; restore steps: <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md"><code>deploy/helm/README.md</code></a>. The backup runs on the cluster named by <code>clickhouse.cluster</code>.</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
@@ -302,6 +306,10 @@
     <tr><td><code>goflow2.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
     <tr><td><code>goflow2.resources.limits.memory</code></td><td><code>512Mi</code></td><td>Memory limit.</td></tr>
     <tr><td><code>goflow2.extraArgs</code></td><td><code>[]</code></td><td>Extra command-line arguments for goflow2.</td></tr>
+    <tr><td><code>goflow2.udpMetrics.enabled</code></td><td><code>true</code></td><td>Add the <code>udp-metrics</code> sidecar: a <a href="../learn/glossary.html#node-exporter">node-exporter</a> on port 9100 that reads the kernel's UDP counters of the goflow2 pod. Scraped as job <code>goflow2-udp</code> when <code>monitoring.serviceMonitors</code> is on; alert <code>SanzuCollectorUdpLoss</code>.</td></tr>
+    <tr><td><code>goflow2.udpMetrics.resources.requests.cpu</code></td><td><code>10m</code></td><td>Sidecar CPU request.</td></tr>
+    <tr><td><code>goflow2.udpMetrics.resources.requests.memory</code></td><td><code>16Mi</code></td><td>Sidecar memory request.</td></tr>
+    <tr><td><code>goflow2.udpMetrics.resources.limits.memory</code></td><td><code>64Mi</code></td><td>Sidecar memory limit.</td></tr>
   </tbody>
 </table>
 </div>
@@ -332,6 +340,27 @@
     <tr><td><code>connect.env</code></td><td><code>[]</code></td><td>Extra environment, for example <code>GEOIP_DB</code> and <code>GEOIP_DB_EPOCH</code> for a real GeoIP database.</td></tr>
     <tr><td><code>connect.dataVolume</code></td><td><code>{}</code></td><td>Your enrichment data: any volume source, mounted at <code>/connect/data</code>. Must hold <code>gen/</code> built from your own files.</td></tr>
     <tr><td><code>connect.sampleData</code></td><td><code>false</code></td><td>Package the repo's made-up sample data. Demos and tests only. Ignored when <code>dataVolume</code> is set.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="dlqreplay">dlqReplay</h2>
+<p>A one-off Job that inspects or re-sends the dead-letter topic. Leave <code>enabled</code> at <code>false</code> in the release and render the Job on its own with <code>helm template ... --show-only templates/connect/dlq-replay.yaml</code>: <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>dlqReplay.enabled</code></td><td><code>false</code></td><td>Render the replay Job and its ConfigMap.</td></tr>
+    <tr><td><code>dlqReplay.dryRun</code></td><td><code>true</code></td><td>Count and sample only. Set <code>false</code> to write.</td></tr>
+    <tr><td><code>dlqReplay.class</code></td><td><code>""</code></td><td>Only error classes matching this regular expression, for example <code>insert:469</code> or <code>^decode</code>. Empty: all.</td></tr>
+    <tr><td><code>dlqReplay.from</code></td><td><code>""</code></td><td>Only records dead-lettered from this time: unix seconds or a quoted RFC3339 time.</td></tr>
+    <tr><td><code>dlqReplay.to</code></td><td><code>""</code></td><td>Only records dead-lettered up to this time, in the same formats.</td></tr>
+    <tr><td><code>dlqReplay.group</code></td><td><code>sanzu-dlq-replay</code></td><td>Consumer group holding the replay position. Connect's Kafka user may read every group with this prefix; another prefix needs a <code>helm upgrade</code>.</td></tr>
+    <tr><td><code>dlqReplay.includeBatched</code></td><td><code>false</code></td><td>Also insert rows written while <code>connect.pipeline.inputBatchCount</code> was above 1. This may duplicate rows.</td></tr>
+    <tr><td><code>dlqReplay.includeLegacy</code></td><td><code>false</code></td><td>Also insert rows dead-lettered by 0.1.0 (records without header <code>sanzu_stage</code>), which cannot tell whether their input was batched. Set <code>true</code> only if that install never ran with <code>connect.pipeline.inputBatchCount</code> above 1.</td></tr>
+    <tr><td><code>dlqReplay.resources.requests.cpu</code></td><td><code>100m</code></td><td>CPU request.</td></tr>
+    <tr><td><code>dlqReplay.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
+    <tr><td><code>dlqReplay.resources.limits.memory</code></td><td><code>512Mi</code></td><td>Memory limit.</td></tr>
   </tbody>
 </table>
 </div>
@@ -384,7 +413,7 @@
 <table>
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
-    <tr><td><code>podSecurity.goflow2.runAsUser</code></td><td><code>100</code></td><td>User id the pod runs as (user flow of netsampler/goflow2).</td></tr>
+    <tr><td><code>podSecurity.goflow2.runAsUser</code></td><td><code>100</code></td><td>User id the pod runs as (user flow of netsampler/goflow2). The <code>udp-metrics</code> sidecar runs as this user too.</td></tr>
     <tr><td><code>podSecurity.goflow2.runAsGroup</code></td><td><code>65533</code></td><td>Group id.</td></tr>
     <tr><td><code>podSecurity.connect.runAsUser</code></td><td><code>10001</code></td><td>User id the pod runs as (user connect of redpandadata/connect).</td></tr>
     <tr><td><code>podSecurity.connect.runAsGroup</code></td><td><code>10001</code></td><td>Group id.</td></tr>
@@ -403,7 +432,7 @@
   <a class="pager-prev" href="../reference/make-targets.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Make targets</span></a>
   <a class="pager-next" href="../reference/versions.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Pinned versions</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/helm-values.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/helm-values.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/helm-values.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/helm-values.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
@@ -417,6 +446,7 @@
     <li><a href="#backup">backup</a></li>
     <li><a href="#goflow2">goflow2</a></li>
     <li><a href="#connect">connect</a></li>
+    <li><a href="#dlqreplay">dlqReplay</a></li>
     <li><a href="#grafana">grafana</a></li>
     <li><a href="#monitoring">monitoring</a></li>
     <li><a href="#pod-security">podSecurity</a></li>

@@ -35,7 +35,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="index.html"><picture><source media="(max-width: 640px)" srcset="assets/sanzu-mark.svg" width="36" height="36"><img src="assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -93,6 +93,7 @@
       <li><a href="operate/monitoring.html">Monitoring and alerts</a></li>
       <li><a href="operate/dashboards.html">Dashboards tour</a></li>
       <li><a href="operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="operate/dlq-replay.html">Replay the DLQ</a></li>
       <li><a href="operate/troubleshooting.html">Troubleshooting</a></li>
       <li><a href="operate/security.html">Security model</a></li>
     </ol>
@@ -133,7 +134,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Overview</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 1</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Source</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -284,7 +285,7 @@
     <tr><th scope="row"><span class="stream" aria-hidden="true">3</span><span class="visually-hidden">Stream 3</span></th><td>Kafka → Connect</td><td>The same records, read by consumer group <code>sanzu-connect</code>.</td></tr>
     <tr><th scope="row"><span class="stream" aria-hidden="true">4</span><span class="visually-hidden">Stream 4</span></th><td>Connect → ClickHouse</td><td>Batches of decoded, enriched rows as one <code>JSONEachRow</code> INSERT over HTTP into <code>sanzu.flows</code>. Kafka offsets are committed only after ClickHouse acknowledges.</td></tr>
     <tr><th scope="row"><span class="stream" aria-hidden="true">5</span><span class="visually-hidden">Stream 5</span></th><td>ClickHouse → Grafana</td><td>SQL queries from a read-only user against <code>flows</code> and the rollups <code>flows_1m</code>, <code>flows_5m</code>, <code>flows_1h</code>.</td></tr>
-    <tr><th scope="row"><span class="stream" aria-hidden="true">E</span><span class="visually-hidden">Stream E</span></th><td>Connect → Kafka</td><td>Records that cannot be decoded and rows ClickHouse rejects, on topic <code>flows-dlq</code> with the error in header <code>sanzu_error</code>.</td></tr>
+    <tr><th scope="row"><span class="stream" aria-hidden="true">E</span><span class="visually-hidden">Stream E</span></th><td>Connect → Kafka</td><td>Records that cannot be decoded and rows ClickHouse rejects, on topic <code>flows-dlq</code> with the error in header <code>sanzu_error</code> and the stage in <code>sanzu_stage</code>. Once the cause is fixed they can be <a href="operate/dlq-replay.html">replayed</a>.</td></tr>
   </tbody>
 </table>
 </div>
@@ -301,7 +302,7 @@
 <p>It is built for one organisation (single tenant), with Grafana as the way in. It is not a billing system: delivery is at-least-once, so a crash can count a batch twice. It does no real-time detection or alerting on traffic itself; its alerts are about the health of the pipeline.</p>
 
 <h2 id="status">Status</h2>
-<p>Version 0.1.0 (2026-12-05) is the first release, meant for an internal pilot below the measured capacity. On one 16-vCPU test host the shipped configuration kept up at 16,000 flows/s <span class="badge badge-measured">measured</span>; the chart defaults are sized for about 5,000 flows/s. What was measured and what is extrapolated: <a href="operate/sizing.html">Sizing and scaling</a>. Everything that is not finished yet: <a href="releases/known-limitations.html">Known limitations</a>.</p>
+<p>Version 0.1.1 (2026-12-08) is the current release, meant like 0.1.0 (2026-12-05) for an internal pilot below the measured capacity. It adds a DLQ replay tool, runs migrations before an upgrade rolls out, wires custom topic and cluster names through the chart, sends NetFlow v9 and IPFIX in the Docker demo and alerts on UDP loss at the collector (<a href="releases/index.html#v0.1.1">release notes</a>). On one 16-vCPU test host the shipped configuration kept up at 16,000 flows/s <span class="badge badge-measured">measured</span>; the chart defaults are sized for about 5,000 flows/s. What was measured and what is extrapolated: <a href="operate/sizing.html">Sizing and scaling</a>. Everything that is not finished yet: <a href="releases/known-limitations.html">Known limitations</a>.</p>
 
 <h2 id="try-it">Try it</h2>
 <p>You need Docker with Compose v2, <code>make</code> and <code>curl</code>. From a clone of the repository:</p>
@@ -336,7 +337,7 @@ make smoke   # check that demo flows reach ClickHouse within 60 s</code></pre>
 <nav class="pager" aria-label="Previous and next sheet">
   <a class="pager-next" href="learn/flow-telemetry.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">What flow telemetry is</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/index.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/index.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/index.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/index.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc --><!-- /site:toc -->

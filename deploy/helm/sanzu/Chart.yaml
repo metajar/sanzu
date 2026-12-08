@@ -2,8 +2,8 @@ apiVersion: v2
 name: sanzu
 description: Sanzu flow telemetry pipeline (goflow2 -> Kafka -> Redpanda Connect -> ClickHouse -> Grafana) on Kubernetes, using the Strimzi and Altinity operators.
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.1.1
+appVersion: "0.1.1"
 kubeVersion: ">=1.32.0-0"
 keywords: [netflow, ipfix, sflow, clickhouse, kafka]
 annotations:

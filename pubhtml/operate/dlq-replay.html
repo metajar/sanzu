@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replay the DLQ · Sanzu</title>
+<meta name="description" content="Inspect flows-dlq and send its records through again after fixing the cause: dry run, filters, Docker and Kubernetes commands, and the limits on duplicates.">
+<meta name="sanzu:source" content="docs/dlq-replay.md connect/dlq/replay.sh connect/dlq/replay.yaml connect/pipeline.yaml deploy/helm/sanzu/templates/connect/dlq-replay.yaml deploy/helm/sanzu/values.yaml deploy/helm/README.md Makefile tests/dlq_replay.sh">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/operate/dlq-replay.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Replay the DLQ · Sanzu">
+<meta property="og:description" content="Inspect flows-dlq and send its records through again after fixing the cause: dry run, filters, Docker and Kubernetes commands, and the limits on duplicates.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/operate/dlq-replay.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/dlq-replay.html" aria-current="page">Replay the DLQ</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Replay the DLQ</h1>
+    <p class="lead">Records Sanzu could not process wait in the topic flows-dlq. Look at them, fix the cause, then send them through again.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>6 of 8</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/dlq/replay.sh">connect/<wbr>dlq/<wbr>replay.sh</a><a href="https://github.com/metajar/sanzu/blob/main/connect/dlq/replay.yaml">connect/<wbr>dlq/<wbr>replay.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/<wbr>pipeline.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/connect/dlq-replay.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>connect/<wbr>dlq-replay.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/tests/dlq_replay.sh">tests/<wbr>dlq_replay.sh</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<h2 id="what-is-in-flows-dlq">What is in flows-dlq</h2>
+<p>The <a href="../learn/glossary.html#dlq">dead-letter topic</a> <code>flows-dlq</code> is where Redpanda Connect, Sanzu's processing step, puts a record it cannot process, so that the records behind it are not blocked. <a href="../learn/glossary.html#dlq-replay">DLQ replay</a> sends such records through again once you have fixed the cause. The tool is <code>connect/dlq/</code> (<code>replay.sh</code> and <code>replay.yaml</code>), run in the pinned Connect image. It is new in 0.1.1.</p>
+<p>There are two kinds of record, told apart by the header <code>sanzu_stage</code>. A header is a named value stored with a Kafka message.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th><code>sanzu_stage</code></th><th>Record value</th><th>Why it is there</th><th>What replay does</th></tr></thead>
+  <tbody>
+    <tr><td><code>decode</code></td><td>The bytes as read from <code>flows-raw</code> (binary)</td><td>Decode or normalize failed</td><td>Writes it to <code>flows-raw</code> again, with the same key</td></tr>
+    <tr><td><code>insert</code></td><td>The row as one line of JSON, with the columns of <code>sanzu.flows</code></td><td>ClickHouse, the database, rejected it with a data error</td><td>Inserts it into <code>sanzu.flows</code></td></tr>
+  </tbody>
+</table>
+</div>
+<dl class="defs">
+  <dt><code>sanzu_error</code></dt>
+  <dd>The error text.</dd>
+  <dt><code>sanzu_input_batch</code></dt>
+  <dd>The value of <code>CONNECT_INPUT_BATCH_COUNT</code> when the record was written. Above 1, input batching was on.</dd>
+  <dt><code>sanzu_replay_run</code>, <code>sanzu_replay_of</code></dt>
+  <dd>Only on records that came back after a replay: which run sent it, and where it was first dead-lettered (<code>topic:partition:offset</code>).</dd>
+</dl>
+<p>Replay filters by <strong>class</strong>, which is <code>&lt;stage&gt;:&lt;ClickHouse code&gt;</code>. For example, <code>insert:469</code> is a violated constraint, <code>insert:16</code> is a missing column and <code>decode:</code> is every decode failure.</p>
+<p>Records written by 0.1.0 have only <code>sanzu_error</code>. They count as <code>insert</code> if it names a ClickHouse error (<code>Code: N</code> or <code>(400)</code>), otherwise as <code>decode</code>. A 0.1.0 <code>insert</code> record cannot say whether its input was batched, so replay skips it (<code>skipped_legacy</code>) unless you pass <code>--include-legacy</code>.</p>
+<div class="callout callout-warning">
+<p class="callout-title">Records from 0.1.0 are skipped by default</p>
+<p>0.1.0 already had input batching (<code>connect.pipeline.inputBatchCount</code>, <code>CONNECT_INPUT_BATCH_COUNT</code>), so a 0.1.0 insert record may be a good row of a rejected batch, already stored. If that install always ran with the shipped default (batching off, count 1), its insert records were not stored: replay them with <code>--include-legacy</code> (Helm <code>dlqReplay.includeLegacy=true</code>).</p>
+</div>
+
+<h2 id="the-workflow">The workflow</h2>
+<ol class="steps">
+  <li><span class="step-title">Look with a dry run</span><p>It counts records per action and class and shows a few samples. It writes nothing and creates no <a href="../learn/glossary.html#consumer-group">consumer group</a> (the named reader whose position Kafka remembers).</p></li>
+  <li><span class="step-title">Fix the cause</span><p>The error text in the samples says what to fix: a constraint, a missing column, a decoding bug.</p></li>
+  <li><span class="step-title">Replay what you fixed</span><p>Select it by class, and by time if needed. A rejected row is inserted again, one row per <code>INSERT</code>. A decode failure goes back to <code>flows-raw</code> and through the whole pipeline.</p></li>
+  <li><span class="step-title">Read the summary and check</span><p><code>redlq</code> means ClickHouse still rejects the row. The result of a decode replay is not in the summary: look for the rows, or for records carrying your run id in <code>flows-dlq</code>.</p></li>
+</ol>
+<div class="callout callout-warning">
+<p class="callout-title">Never replay the same records twice</p>
+<p>Do not reset or delete a replay group, or replay with a new group, over classes already replayed. See <a href="#duplicates">the guarantee and its limits</a>.</p>
+</div>
+
+<h2 id="docker">Run it on the Docker stack</h2>
+<p>With the stack running, from the repository root:</p>
+<pre><code>make dlq-replay ARGS="--dry-run"
+make dlq-replay ARGS="--dry-run --class insert:469"
+make dlq-replay ARGS="--class insert:469"</code></pre>
+<p>Run the third command only after the cause is fixed. The target does not start the stack. It joins the network <code>&lt;project&gt;_default</code>, where the project is <code>COMPOSE_PROJECT_NAME</code> from <code>./.env</code>, or <code>docker</code>. It passes only <code>ARGS</code> to the script, so use options here rather than environment variables.</p>
+
+<h2 id="kubernetes">Run it on Kubernetes</h2>
+<p>On Kubernetes the replay is a one-off Job that runs as Connect's Kafka user and ClickHouse user. Run <code>helm upgrade</code> to a 0.1.1 chart first: it adds the Kafka permissions (ACLs) the Job needs. Then render the Job alone, with the release's own name, namespace and values, so that Secret and cluster names match. These commands assume release and namespace <code>sanzu</code>:</p>
+<pre><code>helm get values sanzu -n sanzu -o yaml &gt; values.yaml
+helm template sanzu deploy/helm/sanzu -n sanzu -f values.yaml \
+  --set dlqReplay.enabled=true --set dlqReplay.dryRun=true --set dlqReplay.class=insert:469 \
+  --show-only templates/connect/dlq-replay.yaml | kubectl apply -n sanzu -f -
+kubectl logs -n sanzu -f job/sanzu-dlq-replay
+kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay</code></pre>
+<p>Leave <code>dlqReplay.enabled</code> at <code>false</code> in the release itself. <code>dlqReplay.dryRun</code> defaults to <code>true</code>: set it to <code>false</code> to write. A Job cannot be changed, so delete it before the next run. The Job does not retry by itself; a new run resumes from the group's position.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Value under <code>dlqReplay</code></th><th>Default</th><th>Same as</th></tr></thead>
+  <tbody>
+    <tr><td><code>dryRun</code></td><td><code>true</code></td><td><code>--dry-run</code></td></tr>
+    <tr><td><code>class</code></td><td>empty (all)</td><td><code>--class</code></td></tr>
+    <tr><td><code>from</code>, <code>to</code></td><td>empty</td><td><code>--from</code>, <code>--to</code> (quote an RFC3339 time)</td></tr>
+    <tr><td><code>group</code></td><td><code>sanzu-dlq-replay</code></td><td><code>--group</code></td></tr>
+    <tr><td><code>includeBatched</code></td><td><code>false</code></td><td><code>--include-batched</code></td></tr>
+    <tr><td><code>includeLegacy</code></td><td><code>false</code></td><td><code>--include-legacy</code></td></tr>
+    <tr><td><code>resources</code></td><td>requests 100m CPU and 256Mi, limit 512Mi</td><td>The Job's resources</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The Kafka user may read every group whose name starts with the installed <code>dlqReplay.group</code>, so a group such as <code>sanzu-dlq-replay-decode</code> needs no upgrade. Another prefix does.</p>
+
+<h2 id="options">Options</h2>
+<p>Each option is also an environment variable of <code>replay.sh</code>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Option and variable</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>--dry-run</code><br><code>REPLAY_DRY_RUN=true</code></td><td>Count and sample the whole retained topic. No writes, no consumer group.</td></tr>
+    <tr><td><code>--class REGEX</code><br><code>REPLAY_CLASS</code></td><td>Only classes matching this regular expression, such as <code>'^decode'</code>. It may match part of a class, so anchor it if that matters. Inside <code>ARGS</code>, write <code>$</code> as <code>$$</code>.</td></tr>
+    <tr><td><code>--from TIME</code><br><code>REPLAY_FROM</code></td><td>Only records dead-lettered at or after this time: unix seconds or RFC3339, such as <code>2026-01-31T12:00:00Z</code>.</td></tr>
+    <tr><td><code>--to TIME</code><br><code>REPLAY_TO</code></td><td>Only records dead-lettered at or before this time, including the whole of that second.</td></tr>
+    <tr><td><code>--group NAME</code><br><code>REPLAY_GROUP</code></td><td>The consumer group holding the replay position. Default <code>sanzu-dlq-replay</code>.</td></tr>
+    <tr><td><code>--include-batched</code><br><code>REPLAY_INCLUDE_BATCHED=true</code></td><td>Also insert rows from a batched input. This may duplicate stored rows.</td></tr>
+    <tr><td><code>--include-legacy</code><br><code>REPLAY_INCLUDE_LEGACY=true</code></td><td>Also insert rows dead-lettered by 0.1.0 (no <code>sanzu_stage</code> header). Safe only if that install never ran with input batching (<code>inputBatchCount</code> above 1).</td></tr>
+    <tr><td><code>--samples N</code><br><code>REPLAY_SAMPLES</code></td><td>How many records a dry run shows. Default 5.</td></tr>
+    <tr><td><code>--idle S</code><br><code>REPLAY_IDLE</code></td><td>Stop after this many seconds with nothing left to do. Default 20.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="reading-the-output">Reading the output</h2>
+<p>A real run prints one JSON line per record (<code>action</code>, <code>class</code>, <code>partition</code>, <code>offset</code>) and then a summary. A dry run prints only the samples and the summary.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Action</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>replayed</code></td><td>Inserted, or written to <code>flows-raw</code>. In a dry run: would be.</td></tr>
+    <tr><td><code>redlq</code></td><td>ClickHouse still rejects it. It is back in <code>flows-dlq</code> with the new error.</td></tr>
+    <tr><td><code>skipped_filter</code></td><td>Not selected by <code>--class</code>, <code>--from</code> or <code>--to</code>.</td></tr>
+    <tr><td><code>skipped_batched</code></td><td>An insert record from a batched input.</td></tr>
+    <tr><td><code>skipped_legacy</code></td><td>An insert record written by 0.1.0 (no <code>sanzu_stage</code>): batching unknown.</td></tr>
+    <tr><td><code>skipped_own_run</code></td><td>This run dead-lettered it. Left for the next run.</td></tr>
+    <tr><td><code>deferred_newer</code></td><td>Dead-lettered after this run started. Left for the next run.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The exit status is non-zero for bad options, a Connect failure, or Kafka connection or authorization errors. <code>redlq</code> records do not fail the run, so read the summary.</p>
+
+<h2 id="duplicates">Duplicates: the guarantee and its limits</h2>
+<p><strong>Each DLQ record is replayed once per consumer group, except the records of the last moments of a run that died hard.</strong> The group's <a href="../learn/glossary.html#offset">offset</a>, its bookmark in the topic, is committed only after ClickHouse or Kafka has acknowledged the write. Each <code>INSERT</code> pins <code>distributed_foreground_insert=1</code>, so the acknowledgement means the row is stored on its shard, not queued.</p>
+<p>The exception: offsets are committed about once a second. Two cases send records again:</p>
+<ul>
+  <li>a run killed hard (SIGKILL, out of memory, node loss) after an acknowledgement but before the next commit;</li>
+  <li>an <code>INSERT</code> that ClickHouse completed but whose reply timed out (30 s) and was retried.</li>
+</ul>
+<p>Insert records then depend on the <a href="#a-best-effort-safety-net">safety net below</a>; <strong>decode records are produced to <code>flows-raw</code> again and their rows stored twice.</strong> A clean stop (Ctrl-C, <code>kubectl delete job</code>) shuts Connect down gracefully and commits first: in testing, an interrupted and resumed run stored no extra rows.</p>
+<p>Which records are safe to send at all:</p>
+<ul>
+  <li><strong>Insert records were not stored.</strong> The pipeline dead-letters a row only after an <code>INSERT</code> of that row alone failed. The exception is input batching (<code>CONNECT_INPUT_BATCH_COUNT</code>, or <code>connect.pipeline.inputBatchCount</code>, above 1): a rejected row takes its whole input batch to the topic, although the good rows were stored. Nothing says which is which, so all are <code>skipped_batched</code>. Use <code>--include-batched</code> only after checking the rows are missing, or accept duplicates.</li>
+  <li><strong>Records written by 0.1.0</strong> carry no <code>sanzu_stage</code> or <code>sanzu_input_batch</code>, so their insert records may be good rows of a rejected batch. They are <code>skipped_legacy</code> by default; replay them with <code>--include-legacy</code> only if that install always ran with batching off.</li>
+  <li><strong>Decode records never reached ClickHouse</strong>, so sending them once adds nothing twice (apart from the hard-kill exception above).</li>
+</ul>
+
+<h3 id="a-best-effort-safety-net">A best-effort safety net</h3>
+<p>A run killed between an acknowledgement and the commit (up to about a second of work) sends those records again. For insert records, each <code>INSERT</code> therefore carries a deduplication token: a label ClickHouse remembers, so that it can drop a repeat. It is built from the record's first dead-lettering, and the request pins the settings it needs, including those for the <a href="../learn/glossary.html#rollup">rollup</a> tables. It also makes a re-run with a new or reset group add nothing, but only:</p>
+<ul>
+  <li><strong>Within the deduplication window.</strong> ClickHouse 26.8 defaults keep a token for 1 hour and for at most the last 10,000 inserted blocks of the table, live inserts included. On a busy cluster that is much less than an hour.</li>
+  <li><strong>On a single-shard cluster.</strong> <code>sanzu.flows</code> places rows on <a href="../learn/glossary.html#shard">shards</a> at random, and a shard knows only its own tokens. With more than one shard, assume a repeat duplicates. The tool pins each token to a shard, which narrows the risk but is not tested on a real multi-shard cluster.</li>
+</ul>
+<p>Outside those limits a second replay <strong>duplicates insert rows</strong>. Decode records are never deduplicated: sent twice, they are stored twice.</p>
+
+<h2 id="the-position-of-a-group">The position of a group</h2>
+<p>A run commits each record once it has dealt with it, so an interrupted run (Ctrl-C, a deleted Job) resumes where it stopped.</p>
+<ul>
+  <li><strong>Records skipped by a filter, as batched or as legacy are passed too.</strong> To replay another class or time range later, use another <code>--group</code>, which reads the topic from the start. Give it filters that exclude everything already replayed.</li>
+  <li><strong>A run takes only what was there when it started.</strong> Later arrivals, including its own <code>redlq</code> records, stay for the next run of the same group. A record that can never succeed is retried once by every run.</li>
+  <li><strong>A dry run ignores groups.</strong> It scans the whole retained topic.</li>
+  <li><strong>An unused group is forgotten.</strong> Kafka drops the offsets of a group unused for 7 days (broker default). Treat it as a new group.</li>
+</ul>
+
+<h2 id="failures-during-a-run">Failures during a run</h2>
+<p>A data error from ClickHouse, by the same test as <code>connect/pipeline.yaml</code>, sends the record back to <code>flows-dlq</code>. Anything else (ClickHouse down, a timeout, a server error such as too many parts, a wrong password) is retried until it succeeds. The run does not end meanwhile, and the errors are on standard error.</p>
+
+<h2 id="limits">Limits</h2>
+<ul>
+  <li><strong>Speed.</strong> Insert records go one at a time per partition of the topic, and the chart's topic has one. On the Docker stack this measured about 8 rows/s (554 rows in 70 s) <span class="badge badge-measured">measured</span>, so 10,000 rows take about 20 minutes. Each insert also leaves a small part for ClickHouse to merge. For a very large backlog, consider loading the rows in bulk by hand.</li>
+  <li><strong>A recreated topic</strong> restarts offsets, so new records can reuse tokens ClickHouse still remembers, and such a row is silently dropped. Wait out the window before replaying.</li>
+  <li><strong>The pipeline is at-least-once.</strong> If it dead-lettered a row twice, replay inserts it twice.</li>
+  <li><strong>Partitions.</strong> Dry runs read partitions 0 to 255. A real run supports up to 63.</li>
+</ul>
+
+<h2 id="reading-records-by-hand">Reading records by hand</h2>
+<p>On Docker, replace <code>&lt;project&gt;</code> with <code>COMPOSE_PROJECT_NAME</code> from <code>./.env</code>, default <code>docker</code>. The first command shows the last 5 records of each partition; the second shows a group's position. If you have a <code>./.env</code>, add <code>--env-file .env</code> after <code>compose</code> in the second.</p>
+<pre><code>docker run --rm --network &lt;project&gt;_default edenhill/kcat:1.7.1 -b kafka:9092 \
+  -t flows-dlq -C -o -5 -e -q -f '%p:%o %T %h\n%s\n'
+
+docker compose -f deploy/docker/compose.yaml exec kafka /opt/kafka/bin/kafka-consumer-groups.sh \
+  --bootstrap-server kafka:9092 --describe --group sanzu-dlq-replay</code></pre>
+<p>On Kubernetes the dry run is the easiest way in. The broker pods' <code>kafka-console-consumer.sh</code> needs a client configuration with the TLS and SCRAM settings of a user that may read the topic.</p>
+
+<h2 id="how-it-is-tested">How it is tested</h2>
+<p><code>make test-dlq-replay</code> checks exact row counts on the Docker stack: a dry run, a replay before and after the fix, second runs, 0.1.0 and batched records, and a ClickHouse outage during a replay (the run waits and stores the row once ClickHouse is back). <code>make helm-kind</code> runs the Job on a throwaway cluster: the dry run writes nothing, the replay stores each rejected row exactly once and a second run replays none. Why records land in the topic: <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>. The source of this page is <a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/dlq-replay.md</a>.</p>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../operate/enrichment-data.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Refresh enrichment data</span></a>
+  <a class="pager-next" href="../operate/troubleshooting.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Troubleshooting</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/dlq-replay.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/dlq-replay.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#what-is-in-flows-dlq">What is in flows-dlq</a></li>
+    <li><a href="#the-workflow">The workflow</a></li>
+    <li><a href="#docker">Run it on the Docker stack</a></li>
+    <li><a href="#kubernetes">Run it on Kubernetes</a></li>
+    <li><a href="#options">Options</a></li>
+    <li><a href="#reading-the-output">Reading the output</a></li>
+    <li><a href="#duplicates">Duplicates: the guarantee and its limits</a>
+      <ol>
+        <li><a href="#a-best-effort-safety-net">A best-effort safety net</a></li>
+      </ol>
+    </li>
+    <li><a href="#the-position-of-a-group">The position of a group</a></li>
+    <li><a href="#failures-during-a-run">Failures during a run</a></li>
+    <li><a href="#limits">Limits</a></li>
+    <li><a href="#reading-records-by-hand">Reading records by hand</a></li>
+    <li><a href="#how-it-is-tested">How it is tested</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>
