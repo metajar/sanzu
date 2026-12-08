@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>High availability and backups · Sanzu</title>
+<meta name="description" content="What the Sanzu Helm chart runs on Kubernetes, which failures each tier survives, what the kind test proves and does not, and how backup and restore work.">
+<meta name="sanzu:source" content="deploy/helm/README.md deploy/helm/sanzu/values.yaml docs/prd-netflow-pipeline.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/architecture/kubernetes.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="High availability and backups · Sanzu">
+<meta property="og:description" content="What the Sanzu Helm chart runs on Kubernetes, which failures each tier survives, what the kind test proves and does not, and how backup and restore work.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/architecture/kubernetes.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <p class="nav-heading">Overview</p>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Learn</p>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Architecture</p>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html" aria-current="page">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Get started</p>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Operate</p>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Reference</p>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Releases</p>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Project</p>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>High availability and backups</h1>
+    <p class="lead">The Helm chart runs the same pipeline as the Docker stack with more than one copy of each tier, TLS and authentication. This page says what that survives, and what has not been tested.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Architecture</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/helm/sanzu/values.yaml</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/prd-netflow-pipeline.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<h2 id="what-the-chart-runs">What the chart runs</h2>
+<p>Production is Kubernetes. The chart in <code>deploy/helm/sanzu</code> relies on two <a href="../learn/glossary.html#operator">operators</a> installed beforehand, <a href="https://github.com/strimzi/strimzi-kafka-operator">Strimzi</a> for Kafka and the <a href="https://github.com/Altinity/clickhouse-operator">Altinity operator</a> for ClickHouse, and on a UDP-capable load balancer (MetalLB, or Cilium in BGP mode). Installing it: <a href="../operate/helm-install.html">Install on Kubernetes</a>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Tier</th><th>Chart default</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td>goflow2</td><td>Deployment, 3 replicas</td><td>Behind a UDP LoadBalancer Service, ports 2055 and 6343. Spread over nodes; disruption budget allows 1 unavailable.</td></tr>
+    <tr><td>Kafka</td><td>3 combined controller and broker nodes (KRaft)</td><td>Replication factor 3, <code>min.insync.replicas</code> 2. One TLS listener with SCRAM-SHA-512 logins and per-user permissions. <code>flows-raw</code>: 24 partitions, 48 h. <code>flows-dlq</code>: 168 h.</td></tr>
+    <tr><td>Connect</td><td>Deployment, 3 replicas</td><td>One consumer group, <code>sanzu-connect</code>. Disruption budget allows 1 unavailable. Optional CPU autoscaler.</td></tr>
+    <tr><td>ClickHouse</td><td>1 shard of 2 replicas (<code>shardsCount</code> x <code>replicasCount</code>)</td><td>Clients connect over TLS.</td></tr>
+    <tr><td>Keeper</td><td>3 nodes</td><td>Coordinates replication.</td></tr>
+    <tr><td>Grafana</td><td>Bundled, can be disabled</td><td>Reads ClickHouse over TLS as a read-only user.</td></tr>
+    <tr><td>Migrations</td><td>Hook Job after install and upgrade</td><td>Applies only new migration files.</td></tr>
+    <tr><td>Backups</td><td>CronJob, <strong>off</strong> by default</td><td>See below.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Prometheus is not installed by the chart; it can add monitors and rules for yours. The chart also refuses to render until you choose the enrichment data. Users, certificates and network policy: <a href="../operate/security.html">Security model</a>. Every value: <a href="../reference/helm-values.html">Helm values</a>.</p>
+
+<h2 id="why-the-collector-s-load-balancer-is-configured-that-way">Why the collector's load balancer is configured that way</h2>
+<p>NetFlow v9 and IPFIX <a href="../learn/glossary.html#template">templates</a> are per exporter and live in the memory of the goflow2 pod that received them. So all packets from one exporter must keep reaching the same pod. Exporters point at one virtual IP, and the goflow2 Service sets two things:</p>
+<ul>
+  <li><code>sessionAffinity: ClientIP</code> keeps packets from one source address on one pod.</li>
+  <li><code>externalTrafficPolicy: Local</code> preserves the exporter's source address. goflow2 records that address as the exporter's identity, and enrichment looks it up. Without it, the address could be rewritten on the way.</li>
+</ul>
+<p>This assumes a load balancer that hashes on the source address and preserves it.</p>
+
+<h2 id="what-survives-which-failure">What survives which failure</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>You lose</th><th>What happens</th><th>Data effect</th></tr></thead>
+  <tbody>
+    <tr><td>One goflow2 pod</td><td>The load balancer moves its exporters to another pod.</td><td>Packets in flight are lost, and v9/IPFIX data is dropped until the exporter re-sends templates. Keep template refresh at 60 s or less.</td></tr>
+    <tr><td>One Kafka node</td><td>Partitions fail over. Connect's offsets live in Kafka.</td><td>After a crash, the last few milliseconds of records can be lost (goflow2 uses <code>acks=1</code>).</td></tr>
+    <tr><td>One Connect pod</td><td>The group rebalances and uncommitted batches are read again.</td><td>Possible duplicates, no loss.</td></tr>
+    <tr><td>One ClickHouse replica</td><td>Inserts go to the other replica.</td><td>Acknowledged rows are in a replicated part on persistent storage.</td></tr>
+    <tr><td>One Keeper node</td><td>Two of three remain.</td><td>Covered by the pod-kill test below.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Two losses cannot be undone in any layout: datagrams that never reached a collector, and the <code>acks=1</code> window above. The delivery guarantee in detail: <a href="delivery.html">Delivery, retries and the DLQ</a>.</p>
+
+<h2 id="what-has-been-tested">What has been tested</h2>
+<p><code>make test-helm</code> lints and renders the chart and validates the output against the schemas, with no cluster. <code>make helm-kind</code> installs it on a throwaway one-node kind cluster (Kubernetes 1.35.8) and kills one pod at a time: goflow2, Connect, a Kafka broker, a ClickHouse replica and a Keeper node, each by a normal delete and, except goflow2, also by a hard kill. A test producer writes marked records to <code>flows-raw</code> with <code>acks=all</code> and counts the acknowledgements.</p>
+<p>The run of 2026-12-05 with hard kills <span class="badge badge-measured">measured</span>: 15,364 acknowledged records over all 24 partitions, all 15,364 in ClickHouse, 0.67% duplicates, about 10.5 minutes. The test also checks that the DLQ is empty, that Grafana can query over TLS, that the read-only user cannot write and that a triggered backup holds both rollup tables.</p>
+<div class="callout callout-warning">
+<p class="callout-title">Not proven by that test</p>
+<ul>
+  <li>The UDP load balancer path: MetalLB or Cilium BGP, <code>externalTrafficPolicy: Local</code>, the source address preserved, one exporter staying on one pod. kind has no LoadBalancer, so the test runs the Service as ClusterIP.</li>
+  <li>Pod spreading over nodes, and disruption budgets during node drains.</li>
+  <li>Durability on real storage classes, including the loss of a whole node. Only pods are killed.</li>
+  <li>Throughput and sizing on Kubernetes.</li>
+  <li>cert-manager certificate issuance and single sign-on against a real identity provider.</li>
+  <li>Enrichment data from your own volume (<code>connect.dataVolume</code>).</li>
+</ul>
+<p>The records also enter at Kafka, so the exporter-to-collector hop is outside the count.</p>
+</div>
+
+<h2 id="backups">Backups</h2>
+<p>Only the long-lived summaries are backed up: <code>flows_5m</code> and <code>flows_1h</code>. Raw <code>flows</code> (15-day TTL) and <code>flows_1m</code> (7-day TTL) are not.</p>
+<p>With <code>backup.enabled: true</code>, a daily CronJob (default schedule <code>30 2 * * *</code>, time zone <code>Etc/UTC</code>) runs a ClickHouse <code>BACKUP</code> of the two local tables <code>ON CLUSTER</code> to S3-compatible object storage, under a folder named by the UTC time. Each shard's data is stored once.</p>
+<figure class="code"><figcaption>values file</figcaption>
+<pre><code>backup:
+  enabled: true
+  s3Endpoint: https://s3.eu-west-1.amazonaws.com/my-bucket/sanzu/   # trailing slash
+  credentialsSecret: my-s3-credentials   # keys access-key-id, secret-access-key</code></pre>
+</figure>
+<p>Without <code>credentialsSecret</code>, environment or IAM credentials are used. The chart does not delete old backups: set a lifecycle rule on the bucket.</p>
+
+<h2 id="restore">Restore</h2>
+<ol class="steps">
+  <li><span class="step-title">Pick a backup</span><p>Each run is under <code>&lt;s3Endpoint&gt;&lt;yyyymmddThhmmssZ&gt;/</code>.</p></li>
+  <li><span class="step-title">Match the cluster</span><p>The schema must exist (installing runs the migrations), with the same number of shards as when the backup was taken.</p></li>
+  <li><span class="step-title">Empty the two tables and restore</span><p><code>RESTORE</code> needs empty targets, so this deletes their current rows.</p></li>
+</ol>
+<pre><code>kubectl -n &lt;ns&gt; exec -it chi-&lt;chi&gt;-sanzu-0-0-0 -c clickhouse -- clickhouse-client \
+  --user sanzu_admin --ask-password --multiquery --query "
+  TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER sanzu SYNC;
+  TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER sanzu SYNC;
+  RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER sanzu
+    FROM S3(sanzu_backup, '&lt;yyyymmddThhmmssZ&gt;/')"</code></pre>
+<p>Replication fills the other replicas, and the rows show in <code>sanzu.flows_5m</code> and <code>sanzu.flows_1h</code> straight away. Restoring under another table name fails with <code>REPLICA_ALREADY_EXISTS</code>; to compare, restore into a separate cluster.</p>
+<p>Source: <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>.</p>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../architecture/storage.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Schema, rollups and retention</span></a>
+  <a class="pager-next" href="../start/quick-start.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Docker quick start</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/architecture/kubernetes.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/architecture/kubernetes.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#what-the-chart-runs">What the chart runs</a></li>
+    <li><a href="#why-the-collector-s-load-balancer-is-configured-that-way">Why the collector&#x27;s load balancer is configured that way</a></li>
+    <li><a href="#what-survives-which-failure">What survives which failure</a></li>
+    <li><a href="#what-has-been-tested">What has been tested</a></li>
+    <li><a href="#backups">Backups</a></li>
+    <li><a href="#restore">Restore</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>
