@@ -1,7 +1,9 @@
-# Ingest options: Cilium/MetalLB LB settings, extra goflow2 flags, Connect extra env and batch size,
-# and a dataVolume replacing /connect/data (data/** then stays out of the ConfigMap). sampleData is
-# also set: dataVolume wins, so no sample data is packaged and NOTES has no sample-data warning.
+# Ingest options: Cilium/MetalLB LB settings, extra goflow2 flags, a bigger goflow2 decode
+# queue (goflow2.queueSize), Connect extra env and batch size, and a dataVolume replacing
+# /connect/data (data/** then stays out of the ConfigMap). sampleData is also set: dataVolume
+# wins, so no sample data is packaged and NOTES has no sample-data warning.
 goflow2:
+  queueSize: 4096
   extraArgs: ["-loglevel=debug"]
   service:
     loadBalancerIP: 192.0.2.20

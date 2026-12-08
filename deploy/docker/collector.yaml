@@ -4,6 +4,9 @@
 # goflow2 decodes NetFlow v5/v9/IPFIX (udp 2055) and sFlow (udp 6343) and
 # writes varint-length-delimited flowpb.FlowMessage records to flows-raw,
 # keyed by a hash of the exporter (sampler) address. See goflow2/README.md.
+# queue_size bounds the per-listener decode queue (goflow2's default is
+# 1,000,000 packets x 9 kB, which OOM-kills the 256M container under a flood);
+# excess is dropped and counted in goflow2_flow_dropped_packets_total.
 # goflow2-netstat exports the kernel's UDP counters of goflow2's network namespace
 # (packets dropped before goflow2 could read them, PRD M4) on goflow2:9100.
 
@@ -15,7 +18,7 @@ services:
       kafka-init:
         condition: service_completed_successfully
     command:
-      - -listen=netflow://:2055,sflow://:6343
+      - -listen=netflow://:2055?queue_size=1500,sflow://:6343?queue_size=1500
       - -addr=:8080
       - -format=bin
       - -mapping=/etc/goflow2/mapping.yaml
