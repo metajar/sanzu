@@ -53,7 +53,7 @@ back to the source file for every claim a reader may want to verify.
 
 ## Capabilities and Constraints
 
-- Version 0.1.0 (2026-12-05) is the only release; it is an internal pilot release.
+- Two releases: 0.1.0 (2026-12-05) and 0.1.1 (2026-12-08), the current one; both are for an internal pilot. The site documents the current release (`documents_version` in `tools/site.json`).
 - No LICENSE file yet (owner decision pending): the site must not state a license.
 - Measured numbers come only from `docs/benchmarks/load-test-b.md` and `CHANGELOG.md`; anything
   above the measured range is labeled extrapolated.
