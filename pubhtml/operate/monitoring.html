@@ -286,7 +286,7 @@
   </tbody>
 </table>
 </div>
-<p>On Kubernetes, <code>SanzuCollectorUdpLoss</code> needs these series: <code>goflow2.udpMetrics.enabled</code> for the sidecar, <code>monitoring.serviceMonitors.enabled</code> for the PodMonitor, and a Prometheus that picks it up. If the Docker sidecar does not come back after goflow2 restarts, <code>SanzuTargetDown</code> fires for job <code>goflow2-udp</code>.</p>
+<p>On Kubernetes, <code>SanzuCollectorUdpLoss</code> needs these series: <code>goflow2.udpMetrics.enabled</code> for the sidecar, <code>monitoring.serviceMonitors.enabled</code> for the PodMonitor, <code>monitoring.prometheusRules.enabled</code> for the rules, and a Prometheus that picks them up. If the Docker sidecar does not come back after goflow2 restarts, <code>SanzuTargetDown</code> fires for job <code>goflow2-udp</code>.</p>
 <p><strong>Still not counted:</strong> loss on the network, on the host's or node's interface, in Docker's published-port path, or in the load balancer path before a packet reaches the pod. Compare with the exporters' own sent counters. Lost flows cannot be recovered.</p>
 
 <h2 id="test-the-rules">Test the rules</h2>

@@ -263,7 +263,7 @@ kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay</code></
 <h2 id="the-position-of-a-group">The position of a group</h2>
 <p>A run commits each record once it has dealt with it, so an interrupted run (Ctrl-C, a deleted Job) resumes where it stopped.</p>
 <ul>
-  <li><strong>Skipped records are passed too.</strong> To replay another class or time range later, use another <code>--group</code>, which reads the topic from the start. Give it filters that exclude everything already replayed.</li>
+  <li><strong>Records skipped by a filter or as batched are passed too.</strong> To replay another class or time range later, use another <code>--group</code>, which reads the topic from the start. Give it filters that exclude everything already replayed.</li>
   <li><strong>A run takes only what was there when it started.</strong> Later arrivals, including its own <code>redlq</code> records, stay for the next run of the same group. A record that can never succeed is retried once by every run.</li>
   <li><strong>A dry run ignores groups.</strong> It scans the whole retained topic.</li>
   <li><strong>An unused group is forgotten.</strong> Kafka drops the offsets of a group unused for 7 days (broker default). Treat it as a new group.</li>
@@ -281,7 +281,7 @@ kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay</code></
 </ul>
 
 <h2 id="reading-records-by-hand">Reading records by hand</h2>
-<p>On Docker, replace <code>&lt;project&gt;</code> with <code>COMPOSE_PROJECT_NAME</code> from <code>./.env</code>, default <code>docker</code>. The first command shows the last 5 records of each partition; the second shows a group's position.</p>
+<p>On Docker, replace <code>&lt;project&gt;</code> with <code>COMPOSE_PROJECT_NAME</code> from <code>./.env</code>, default <code>docker</code>. The first command shows the last 5 records of each partition; the second shows a group's position. If you have a <code>./.env</code>, add <code>--env-file .env</code> after <code>compose</code> in the second.</p>
 <pre><code>docker run --rm --network &lt;project&gt;_default edenhill/kcat:1.7.1 -b kafka:9092 \
   -t flows-dlq -C -o -5 -e -q -f '%p:%o %T %h\n%s\n'
 

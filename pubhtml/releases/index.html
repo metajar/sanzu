@@ -152,7 +152,7 @@
   <li>It can be resumed: its progress is the offset of its own consumer group, <code>sanzu-dlq-replay</code>, committed only after ClickHouse or Kafka acknowledged.</li>
   <li>Each record is replayed once per group. Rows dead-lettered from a batched input, which may already be stored, are skipped unless <code>--include-batched</code>. A per-row deduplication token is only a best-effort safety net: within ClickHouse's deduplication window, on a single shard.</li>
   <li><code>flows-dlq</code> records now carry the headers <code>sanzu_stage</code> (<code>decode</code> or <code>insert</code>) and <code>sanzu_input_batch</code> besides <code>sanzu_error</code>. A replayed record that fails again carries <code>sanzu_replay_run</code> and <code>sanzu_replay_of</code>.</li>
-  <li>Tested by <code>make test-dlq-replay</code>: a dry run, exact row counts after the fix, and a second run that replays nothing.</li>
+  <li>Tested by <code>make test-dlq-replay</code>: a dry run, exact row counts after the fix, and second runs that store no row twice.</li>
 </ul>
 <p>How to use it: <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</p>
 <h4 id="netflow-v9-and-ipfix-in-the-docker-demo">NetFlow v9 and IPFIX in the Docker demo</h4>
@@ -252,7 +252,7 @@
 <ul>
   <li>No LICENSE file (owner decision pending); internal use only.</li>
   <li>The 50,000 flows/s gate was not met on one 16-vCPU host; it needs more Connect cores.</li>
-  <li>Input batching ships off, so a rejected row sends only itself to <code>flows-dlq</code>. Turning it on is faster, but a rejected row then sends its whole input batch, and a DLQ replay would duplicate the batch's good rows. There is no DLQ replay tool yet. <em>Resolved in 0.1.1.</em></li>
+  <li>Input batching ships off, so a rejected row sends only itself to <code>flows-dlq</code>. Turning it on is faster, but a rejected row then sends its whole input batch, and a DLQ replay would duplicate the batch's good rows. There is no DLQ replay tool yet. <em>0.1.1 added the tool; by default it skips rows from a batched input.</em></li>
   <li>Migrations run as a <code>post-install,post-upgrade</code> hook: a release that adds a column can route rows to <code>flows-dlq</code> until the hook finishes. <em>Resolved in 0.1.1.</em></li>
   <li>The <code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> values are not wired through everywhere; keep the defaults. <em>Resolved in 0.1.1.</em></li>
   <li>The Bento exit path (Bento is a fork kept as a fallback runtime for the same pipeline) is checked by lint and unit tests only.</li>

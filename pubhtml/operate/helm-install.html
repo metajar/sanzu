@@ -261,7 +261,7 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
   </tbody>
 </table>
 </div>
-<p>The chart refuses to render with other names. Since 0.1.1 these names reach every reference: the collector's topic, Connect's topics and group, the KafkaTopics and access rules, the Kafka Exporter filters, the alert rules, the Pipeline health dashboard, the migrations and the backup CronJob. 0.1.0 did not pass them through everywhere.</p>
+<p>The chart refuses to render with other topic or group names; it does not check the cluster name. Since 0.1.1 these names reach every reference: the collector's topic, Connect's topics and group, the KafkaTopics and access rules, the Kafka Exporter filters, the alert rules, the Pipeline health dashboard, the migrations and the backup CronJob. 0.1.0 did not pass them through everywhere.</p>
 <div class="callout callout-warning">
   <p class="callout-title">Do not rename a running release</p>
   <p>A renamed topic is a new, empty topic, and records not yet consumed stay in the old one. A renamed consumer group has no committed offsets. Renaming the ClickHouse cluster of an existing install is not supported.</p>

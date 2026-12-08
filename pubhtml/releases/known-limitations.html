@@ -148,7 +148,7 @@
   <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
   <tbody>
     <tr><td>The NetFlow v5 <code>generator</code> sends <code>sampling_rate</code> 0 and interface indexes 0, and the occasional record has 0 bytes or packets.</td><td>Its traffic shows no interface details and an unknown sampling rate. It makes <code>SanzuExporterUnknownSamplingRate</code> fire, correctly.</td><td><a href="../start/quick-start.html">Docker quick start</a></td></tr>
-    <tr><td><code>flowgen</code> sends sFlow, NetFlow v9 and IPFIX with real sampling rates and interfaces, but with one fixed template each. No real exporter has been tested yet.</td><td>The variety of templates real routers send is untested. Check your first exporter as <a href="../start/onboarding-exporter.html">Onboard an exporter</a> describes.</td><td><a href="../start/onboarding-exporter.html">Onboard an exporter</a></td></tr>
+    <tr><td><code>flowgen</code> sends sFlow, NetFlow v9 and IPFIX with real sampling rates and interfaces, but with only one fixed data template each for NetFlow v9 and IPFIX. No real exporter has been tested yet.</td><td>The variety of templates real routers send is untested. Check your first exporter as <a href="../start/onboarding-exporter.html">Onboard an exporter</a> describes.</td><td><a href="../start/onboarding-exporter.html">Onboard an exporter</a></td></tr>
     <tr><td><code>flowgen</code> runs as root, with every capability dropped except <code>NET_RAW</code>.</td><td>It needs that to send NetFlow v9 and IPFIX from the inventory source addresses, because goflow2 takes the exporter address from the UDP source. It is a demo service; the Kubernetes chart does not run it.</td><td><a href="../operate/security.html">Security model</a></td></tr>
     <tr><td>Credentials are plaintext defaults: ClickHouse <code>default</code> has no password, <code>grafana</code>/<code>grafana</code> is read-only, Grafana is <code>admin/admin</code>. Kafka and ClickHouse run without TLS.</td><td>Local testing only. Published ports bind to <code>127.0.0.1</code> by default; do not open them on a network you do not trust.</td><td><a href="../operate/security.html">Security model</a></td></tr>
     <tr><td>One Kafka broker and one Keeper node, with no replication of Kafka data.</td><td>Losing the broker's volume loses the records buffered in Kafka.</td><td><a href="../architecture/kubernetes.html">High availability and backups</a></td></tr>
@@ -233,7 +233,7 @@
   <li>There was no DLQ replay tool. Now there is: <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</li>
   <li>Migrations ran as a <code>post-install,post-upgrade</code> hook, so a release that added a column could send rows to the DLQ until the hook finished. They now run as a <code>pre-upgrade</code> hook, before Connect is upgraded.</li>
   <li><code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> were not wired through everywhere. They now are.</li>
-  <li>The demo generator spoke NetFlow v5 only. <code>flowgen</code> adds sFlow, NetFlow v9 and IPFIX.</li>
+  <li>The demo generator spoke NetFlow v5 only. <code>flowgen</code> adds NetFlow v9 and IPFIX to the demo's sFlow.</li>
   <li>UDP loss ahead of goflow2 was not exported. Drops at goflow2's sockets now are, with an alert.</li>
 </ul>
 
