@@ -372,7 +372,8 @@
   <tbody>
     <tr><td><code>grafana.enabled</code></td><td><code>true</code></td><td>Run the bundled Grafana. Dashboard ConfigMaps render either way.</td></tr>
     <tr><td><code>grafana.plugins</code></td><td><code>grafana-clickhouse-datasource@4.25.0</code></td><td>Grafana plugin to install (ClickHouse datasource).</td></tr>
-    <tr><td><code>grafana.prometheusUrl</code></td><td><code>http://prometheus-operated.monitoring.svc:9090</code></td><td>Prometheus behind the Pipeline health dashboard.</td></tr>
+    <tr><td><code>grafana.prometheusUrl</code></td><td><code>http://prometheus-operated.monitoring.svc:9090</code></td><td>Prometheus behind the Pipeline health and Sanzu operations dashboards.</td></tr>
+    <tr><td><code>grafana.dashboards.operations.enabled</code></td><td><code>true</code></td><td>Install the <a href="../operate/dashboards.html#sanzu-operations">Sanzu operations</a> dashboard (newer than 0.1.1).</td></tr>
     <tr><td><code>grafana.service.type</code></td><td><code>ClusterIP</code></td><td>Service type.</td></tr>
     <tr><td><code>grafana.service.port</code></td><td><code>3000</code></td><td>Service port.</td></tr>
     <tr><td><code>grafana.service.annotations</code></td><td><code>{}</code></td><td>Service annotations.</td></tr>
@@ -402,6 +403,7 @@
     <tr><td><code>monitoring.serviceMonitors.enabled</code></td><td><code>false</code></td><td>Render ServiceMonitors and PodMonitors (needs prometheus-operator CRDs).</td></tr>
     <tr><td><code>monitoring.serviceMonitors.interval</code></td><td><code>30s</code></td><td>Scrape interval.</td></tr>
     <tr><td><code>monitoring.prometheusRules.enabled</code></td><td><code>false</code></td><td>One PrometheusRule per rule file in <code>prometheus/rules/</code> of the repo, plus <code>extraGroups</code>.</td></tr>
+    <tr><td><code>monitoring.prometheusRules.ops.enabled</code></td><td><code>true</code></td><td>With the rules enabled, include the operations rules (<code>sanzu-ops-*.yaml</code>); their retention follows <code>kafka.topics.flowsRaw.retentionHours</code> (newer than 0.1.1).</td></tr>
     <tr><td><code>monitoring.prometheusRules.extraGroups</code></td><td><code>[]</code></td><td>Extra rule groups.</td></tr>
   </tbody>
 </table>
