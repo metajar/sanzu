@@ -165,7 +165,7 @@
 <table>
   <thead><tr><th>Target</th><th>What it does</th><th>Docker</th><th>Stack or cluster</th><th>In <code>make check</code></th><th>In <code>ci/run.sh suite</code></th></tr></thead>
   <tbody>
-    <tr><td><code>check</code></td><td>Every check that needs no stack or cluster: runs <code>ci/run.sh check</code>.</td><td>yes</td><td>no</td><td>is the check</td><td>no</td></tr>
+    <tr><td><code>check</code></td><td>The stack-free checks CI runs on each push: runs <code>ci/run.sh check</code>. It leaves out <code>test-enrichment-degraded</code>, which also needs no stack.</td><td>yes</td><td>no</td><td>is the check</td><td>no</td></tr>
     <tr><td><code>test</code></td><td>Connect lint and unit tests (also under Bento), Compose port and fragment checks, enrichment checks, dashboard static check, sFlow demo encoder self-test, load test overlay check, site check.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
     <tr><td><code>test-enrichment</code></td><td>Enrichment data in sync with its sources, data tool tests, each processor independent of the others.</td><td>yes</td><td>no</td><td>via <code>test</code></td><td>yes</td></tr>
     <tr><td><code>test-enrichment-degraded</code></td><td>A missing or corrupt data file per processor: flows are flagged, never errored or sent to the dead-letter topic.</td><td>yes</td><td>no</td><td>no</td><td>yes</td></tr>

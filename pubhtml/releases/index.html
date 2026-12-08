@@ -173,7 +173,7 @@
 <h4>Benchmarks</h4>
 <p>Load test B (milestone 4, <code>make bench-loadtest</code>) and the enrichment micro-benchmark (<code>make bench-enrichment</code>). See <a href="../reference/benchmarks.html">Benchmarks</a>.</p>
 <h4>Release record</h4>
-<p>This changelog, <code>VERSION</code>, <code>make test-release</code>, <code>make check</code> (every stack-free check) and Woodpecker CI (<code>.woodpecker.yaml</code>, <code>ci/run.sh</code>): stack-free checks on every push, the full suite on <code>main</code>, cron and manual runs.</p>
+<p>This changelog, <code>VERSION</code>, <code>make test-release</code>, <code>make check</code> (the stack-free checks) and Woodpecker CI (<code>.woodpecker.yaml</code>, <code>ci/run.sh</code>): stack-free checks on every push, the full suite on <code>main</code>, cron and manual runs.</p>
 
 <h3 id="v010-decided">Decided</h3>
 <p><strong>The E8 benchmark gate was not met on the 16-vCPU test host; Connect is kept</strong> (owner decision 2026-12-05). Connect sustained about 32k flows/s on 16 vCPUs with input batching on. The Go consumer will not be built. Throughput scales with Connect replicas, up to the 24 partitions of <code>flows-raw</code>. Size by the table in <a href="../reference/benchmarks.html">Benchmarks</a>.</p>

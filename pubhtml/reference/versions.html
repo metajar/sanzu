@@ -201,7 +201,7 @@
   <tbody>
     <tr><td>Bento</td><td><code>ghcr.io/warpstreamlabs/bento:1.23.0</code></td><td><code>tests/smoke_connect.sh</code></td><td>Proves the Connect config also lints and passes its unit tests under the MIT-licensed Bento fork (fallback runtime).</td></tr>
     <tr><td>kcat</td><td><code>edenhill/kcat:1.7.1</code></td><td><code>tests/smoke_collector.sh</code></td><td>Reads <code>flows-raw</code> with keys to check the collector's output.</td></tr>
-    <tr><td>Python</td><td><code>python:3.13.18-alpine3.24</code></td><td><code>tests/smoke_collector.sh</code></td><td>Decodes FlowMessage records with the stdlib. Exact patch tag (image built 2026-11-05, index digest <code>sha256:9ef1a599f863…</code>).</td></tr>
+    <tr><td>Python</td><td><code>python:3.13.18-alpine3.24</code></td><td><code>tests/smoke_collector.sh</code>, <code>deploy/docker/demo.yaml</code> (<code>sflow-demo</code>)</td><td>Decodes FlowMessage records with the stdlib in the test; the Docker stack's sFlow demo source runs on it too, so it is not test-only. Exact patch tag (image built 2026-11-05, index digest <code>sha256:9ef1a599f863…</code>).</td></tr>
     <tr><td>busybox</td><td><code>busybox</code> (not pulled)</td><td><code>tests/smoke_connect.sh</code></td><td>Stand-in service in a <code>docker compose config</code> check only; never pulled or run.</td></tr>
     <tr><td>SeaweedFS</td><td><code>chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9</code></td><td><code>tests/helm/kind/s3.yaml</code></td><td>In-cluster S3 for the backup check in <code>make helm-kind</code>. MinIO's images are no longer published on Docker Hub or quay.io.</td></tr>
   </tbody>

@@ -127,7 +127,7 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>Sanzu</h1>
-    <p class="lead">A self-hosted pipeline for flow telemetry. Your routers describe the traffic they forward as NetFlow, IPFIX or sFlow records; Sanzu collects every record, enriches it with what you know about your network, and keeps it queryable in Grafana: full detail for 15 days, summaries for a year.</p>
+    <p class="lead">A self-hosted pipeline for flow telemetry. Your routers describe the traffic they forward as NetFlow, IPFIX or sFlow records; Sanzu collects those records, enriches them with what you know about your network, and keeps them queryable in Grafana: full detail for 15 days, summaries for a year.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
@@ -175,7 +175,7 @@
       <text class="d-title" x="50" y="136">Exporters</text>
       <text class="d-label" x="50" y="158">routers, switches,</text>
       <text class="d-label" x="50" y="175">Linux hosts</text>
-      <text class="d-small" x="50" y="197">sampled flows</text>
+      <text class="d-small" x="50" y="197">flow records</text>
 
       <rect class="d-box" x="215" y="110" width="130" height="100" rx="3"/>
       <text class="d-title" x="230" y="136">goflow2</text>
@@ -194,8 +194,8 @@
       <text class="d-label" x="590" y="158">decode, enrich</text>
       <rect class="d-box-soft" x="590" y="172" width="22" height="22"/><text class="d-small" x="596" y="187">ex</text>
       <rect class="d-box-soft" x="615" y="172" width="22" height="22"/><text class="d-small" x="621" y="187">if</text>
-      <rect class="d-box-soft" x="640" y="172" width="22" height="22"/><text class="d-small" x="644" y="187">pfx</text>
-      <rect class="d-box-soft" x="665" y="172" width="22" height="22"/><text class="d-small" x="669" y="187">geo</text>
+      <rect class="d-box-soft" x="640" y="172" width="22" height="22"/><text class="d-small" x="644" y="187">geo</text>
+      <rect class="d-box-soft" x="665" y="172" width="22" height="22"/><text class="d-small" x="669" y="187">pfx</text>
 
       <rect class="d-store" x="761" y="104" width="124" height="100" rx="8"/>
       <rect class="d-store" x="755" y="110" width="124" height="100" rx="8"/>
@@ -282,7 +282,7 @@
   <thead><tr><th>Stream</th><th>From → to</th><th>What crosses</th></tr></thead>
   <tbody>
     <tr><td><span class="stream">1</span></td><td>Exporters → goflow2</td><td>NetFlow v5/v9 and IPFIX datagrams on UDP 2055, sFlow on UDP 6343.</td></tr>
-    <tr><td><span class="stream">2</span></td><td>goflow2 → Kafka</td><td>One protobuf <code>FlowMessage</code> per flow on topic <code>flows-raw</code>, keyed by exporter address.</td></tr>
+    <tr><td><span class="stream">2</span></td><td>goflow2 → Kafka</td><td>One protobuf <code>FlowMessage</code> per flow on topic <code>flows-raw</code>, keyed by a hash of the exporter address.</td></tr>
     <tr><td><span class="stream">3</span></td><td>Kafka → Connect</td><td>The same records, read by consumer group <code>sanzu-connect</code>.</td></tr>
     <tr><td><span class="stream">4</span></td><td>Connect → ClickHouse</td><td>Batches of decoded, enriched rows as one <code>JSONEachRow</code> INSERT over HTTP into <code>sanzu.flows</code>. Kafka offsets are committed only after ClickHouse acknowledges.</td></tr>
     <tr><td><span class="stream">5</span></td><td>ClickHouse → Grafana</td><td>SQL queries from a read-only user against <code>flows</code> and the rollups <code>flows_1m</code>, <code>flows_5m</code>, <code>flows_1h</code>.</td></tr>
@@ -298,12 +298,12 @@
   <li><strong>Capacity and peering</strong>: how much traffic goes where, through which interface, to which autonomous system, over the last year.</li>
   <li><strong>Forensics</strong>: who talked to this address last Tuesday, with every flow record of the last 15 days.</li>
 </ul>
-<p>It is built for one organisation (single tenant) behind its own Grafana login. It is not a billing system: delivery is at-least-once, so a crash can count a batch twice. It does no real-time detection or alerting on traffic itself; its alerts are about the health of the pipeline.</p>
+<p>It is built for one organisation (single tenant), with Grafana as the way in. It is not a billing system: delivery is at-least-once, so a crash can count a batch twice. It does no real-time detection or alerting on traffic itself; its alerts are about the health of the pipeline.</p>
 
 <h2 id="status">Status</h2>
 <p>Version 0.1.0 (2026-12-05) is the first release, meant for an internal pilot below the measured capacity. On one 16-vCPU test host the shipped configuration kept up at 16,000 flows/s; the chart defaults suit about 5,000 flows/s. What was measured and what is extrapolated: <a href="operate/sizing.html">Sizing and scaling</a>. Everything that is not finished yet: <a href="releases/known-limitations.html">Known limitations</a>.</p>
 
-<h2 id="try-it">Try it in five minutes</h2>
+<h2 id="try-it">Try it</h2>
 <p>You need Docker with Compose v2, <code>make</code> and <code>curl</code>. From a clone of the repository:</p>
 <pre><code>make up      # start the stack and wait until every service is healthy
 make smoke   # check that demo flows reach ClickHouse within 60 s</code></pre>
