@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helm values · Sanzu</title>
+<meta name="description" content="Every value of the Sanzu Helm chart with its default and meaning, grouped by top-level key.">
+<meta name="sanzu:source" content="deploy/helm/sanzu/values.yaml deploy/helm/README.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/reference/helm-values.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Helm values · Sanzu">
+<meta property="og:description" content="Every value of the Sanzu Helm chart with its default and meaning, grouped by top-level key.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/reference/helm-values.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <p class="nav-heading">Overview</p>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Learn</p>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Architecture</p>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Get started</p>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Operate</p>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Reference</p>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html" aria-current="page">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Releases</p>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Project</p>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Helm values</h1>
+    <p class="lead">Every setting of the Kubernetes chart, its default and what it does.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/helm/sanzu/values.yaml</a>, <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p>Helm is the Kubernetes package manager; a <em>chart</em> is a package and its <em>values</em> are the settings. These are all the values of the <code>sanzu</code> chart with their defaults, from <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml"><code>deploy/helm/sanzu/values.yaml</code></a>. Put your changes in your own file and pass it with <code>-f</code>:</p>
+<pre><code>helm install sanzu deploy/helm/sanzu -n sanzu --create-namespace -f my-values.yaml --timeout 20m</code></pre>
+<p>The chart expects the Strimzi operator 1.3.1 (runs Kafka) and the Altinity clickhouse-operator 0.27.4 (runs ClickHouse) to be installed already, and Kubernetes 1.32 or later. The walk-through is <a href="../operate/helm-install.html">Install on Kubernetes</a>.</p>
+
+<div class="callout callout-warning"><p class="callout-title">Choose enrichment data</p><p>With neither <code>connect.dataVolume</code> nor <code>connect.sampleData</code> set, the chart refuses to render. For a throwaway demo, <code>--set connect.sampleData=true</code> is enough. Sample values are made up and are written into rollups kept for 365 days.</p></div>
+
+<div class="callout callout-note"><p class="callout-title">Known limitation</p><p><code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> are not wired through everywhere. Keep the defaults. See <a href="../releases/known-limitations.html">Known limitations</a>.</p></div>
+
+<h2 id="general">Names and images</h2>
+<p>The top-level keys <code>fullnameOverride</code>, <code>nameOverride</code>, <code>images</code>, <code>imagePullSecrets</code> and <code>commonLabels</code>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>fullnameOverride</code></td><td><code>""</code></td><td>Override the release-derived name prefix.</td></tr>
+    <tr><td><code>nameOverride</code></td><td><code>""</code></td><td>Override the chart name used in object names and labels.</td></tr>
+    <tr><td><code>images.clickhouse</code></td><td><code>clickhouse/clickhouse-server:26.8.55.16</code></td><td>ClickHouse server image.</td></tr>
+    <tr><td><code>images.keeper</code></td><td><code>clickhouse/clickhouse-keeper:26.8.55.16</code></td><td>ClickHouse Keeper image (coordinates the replicas).</td></tr>
+    <tr><td><code>images.goflow2</code></td><td><code>netsampler/goflow2:v2.2.7</code></td><td>goflow2 collector image.</td></tr>
+    <tr><td><code>images.connect</code></td><td><code>redpandadata/connect:4.121.0</code></td><td>Redpanda Connect image.</td></tr>
+    <tr><td><code>images.grafana</code></td><td><code>grafana/grafana:13.3.2</code></td><td>Grafana image.</td></tr>
+    <tr><td><code>images.pullPolicy</code></td><td><code>IfNotPresent</code></td><td>Image pull policy.</td></tr>
+    <tr><td><code>imagePullSecrets</code></td><td><code>[]</code></td><td>Pull secrets for the images.</td></tr>
+    <tr><td><code>commonLabels</code></td><td><code>{}</code></td><td>Extra labels on every object.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="kafka">kafka</h2>
+<p>The message log between collector and ETL, run by Strimzi.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>kafka.name</code></td><td><code>""</code></td><td>Strimzi Kafka cluster name. Empty: <code>&lt;release&gt;-kafka</code>.</td></tr>
+    <tr><td><code>kafka.version</code></td><td><code>4.3.2</code></td><td>Kafka version Strimzi runs. Differs from the Docker stack on purpose: see <a href="versions.html">Pinned versions</a>.</td></tr>
+    <tr><td><code>kafka.replicas</code></td><td><code>3</code></td><td>Nodes in the one node pool; each is both controller and broker.</td></tr>
+    <tr><td><code>kafka.storage.size</code></td><td><code>100Gi</code></td><td>Volume size per node.</td></tr>
+    <tr><td><code>kafka.storage.storageClass</code></td><td><code>""</code></td><td>Storage class. Empty by default.</td></tr>
+    <tr><td><code>kafka.storage.deleteClaim</code></td><td><code>false</code></td><td>Whether the volume claim is deleted with the cluster.</td></tr>
+    <tr><td><code>kafka.resources.requests.cpu</code></td><td><code>1</code></td><td>CPU request per node.</td></tr>
+    <tr><td><code>kafka.resources.requests.memory</code></td><td><code>4Gi</code></td><td>Memory request per node.</td></tr>
+    <tr><td><code>kafka.resources.limits.memory</code></td><td><code>4Gi</code></td><td>Memory limit per node.</td></tr>
+    <tr><td><code>kafka.jvmOptions.-Xms</code></td><td><code>2g</code></td><td>Initial Java heap.</td></tr>
+    <tr><td><code>kafka.jvmOptions.-Xmx</code></td><td><code>2g</code></td><td>Maximum Java heap.</td></tr>
+    <tr><td><code>kafka.config</code></td><td><code>{}</code></td><td>Broker config merged over the chart defaults (default.replication.factor 3, min.insync.replicas 2, and others).</td></tr>
+    <tr><td><code>kafka.topics.flowsRaw.name</code></td><td><code>flows-raw</code></td><td>Topic for raw flow records. Keep the default (see the note below).</td></tr>
+    <tr><td><code>kafka.topics.flowsRaw.partitions</code></td><td><code>24</code></td><td>Partitions. They cap how many Connect replicas can do work.</td></tr>
+    <tr><td><code>kafka.topics.flowsRaw.replicas</code></td><td><code>3</code></td><td>Copies of each partition.</td></tr>
+    <tr><td><code>kafka.topics.flowsRaw.retentionHours</code></td><td><code>48</code></td><td>Hours Kafka keeps records.</td></tr>
+    <tr><td><code>kafka.topics.flowsRaw.minInsyncReplicas</code></td><td><code>2</code></td><td>Copies that must be in sync.</td></tr>
+    <tr><td><code>kafka.topics.flowsDlq.name</code></td><td><code>flows-dlq</code></td><td>Topic for dead-letter records (records that could not be stored). Keep the default (see the note below).</td></tr>
+    <tr><td><code>kafka.topics.flowsDlq.partitions</code></td><td><code>1</code></td><td>Partitions.</td></tr>
+    <tr><td><code>kafka.topics.flowsDlq.replicas</code></td><td><code>3</code></td><td>Copies of each partition.</td></tr>
+    <tr><td><code>kafka.topics.flowsDlq.retentionHours</code></td><td><code>168</code></td><td>Hours Kafka keeps records.</td></tr>
+    <tr><td><code>kafka.topics.flowsDlq.minInsyncReplicas</code></td><td><code>2</code></td><td>Copies that must be in sync.</td></tr>
+    <tr><td><code>kafka.connectGroup</code></td><td><code>sanzu-connect</code></td><td>Consumer group Connect uses. Fixed by <code>connect/pipeline.yaml</code>; granted Read in the Connect KafkaUser ACL.</td></tr>
+    <tr><td><code>kafka.topologySpread.topologyKey</code></td><td><code>kubernetes.io/hostname</code></td><td>Node label the pods are spread over (soft: ScheduleAnyway).</td></tr>
+    <tr><td><code>kafka.topologySpread.maxSkew</code></td><td><code>1</code></td><td>Allowed imbalance of the spread.</td></tr>
+    <tr><td><code>kafka.kafkaExporter.enabled</code></td><td><code>true</code></td><td>Strimzi Kafka Exporter, for consumer lag metrics.</td></tr>
+    <tr><td><code>kafka.kafkaExporter.groupRegex</code></td><td><code>sanzu-connect</code></td><td>Consumer groups it reports.</td></tr>
+    <tr><td><code>kafka.kafkaExporter.topicRegex</code></td><td><code>flows-.*</code></td><td>Topics it reports.</td></tr>
+    <tr><td><code>kafka.metrics.enabled</code></td><td><code>true</code></td><td>JMX Prometheus exporter on the brokers.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="clickhouse">clickhouse</h2>
+<p>The database, run by the Altinity operator.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>clickhouse.name</code></td><td><code>""</code></td><td>ClickHouseInstallation name. Empty: <code>&lt;release&gt;</code>.</td></tr>
+    <tr><td><code>clickhouse.cluster</code></td><td><code>sanzu</code></td><td>Cluster name. Keep the default (see the note below).</td></tr>
+    <tr><td><code>clickhouse.shardsCount</code></td><td><code>1</code></td><td>Number of shards (slices of the data).</td></tr>
+    <tr><td><code>clickhouse.replicasCount</code></td><td><code>2</code></td><td>Copies of each shard.</td></tr>
+    <tr><td><code>clickhouse.storage.size</code></td><td><code>500Gi</code></td><td>Volume size per ClickHouse pod.</td></tr>
+    <tr><td><code>clickhouse.storage.storageClass</code></td><td><code>""</code></td><td>Storage class. Empty by default.</td></tr>
+    <tr><td><code>clickhouse.resources.requests.cpu</code></td><td><code>2</code></td><td>CPU request per ClickHouse pod.</td></tr>
+    <tr><td><code>clickhouse.resources.requests.memory</code></td><td><code>8Gi</code></td><td>Memory request.</td></tr>
+    <tr><td><code>clickhouse.resources.limits.memory</code></td><td><code>8Gi</code></td><td>Memory limit.</td></tr>
+    <tr><td><code>clickhouse.keeper.replicas</code></td><td><code>3</code></td><td>Keeper pods.</td></tr>
+    <tr><td><code>clickhouse.keeper.storage.size</code></td><td><code>10Gi</code></td><td>Keeper volume size.</td></tr>
+    <tr><td><code>clickhouse.keeper.storage.storageClass</code></td><td><code>""</code></td><td>Keeper storage class. Empty by default.</td></tr>
+    <tr><td><code>clickhouse.keeper.resources.requests.cpu</code></td><td><code>250m</code></td><td>Keeper CPU request.</td></tr>
+    <tr><td><code>clickhouse.keeper.resources.requests.memory</code></td><td><code>512Mi</code></td><td>Keeper memory request.</td></tr>
+    <tr><td><code>clickhouse.keeper.resources.limits.memory</code></td><td><code>1Gi</code></td><td>Keeper memory limit.</td></tr>
+    <tr><td><code>clickhouse.keeper.metricsPort</code></td><td><code>7000</code></td><td>Keeper Prometheus endpoint port (<code>/metrics</code>).</td></tr>
+    <tr><td><code>clickhouse.auth.existingSecret</code></td><td><code>""</code></td><td>Secret with keys <code>admin-password</code>, <code>ingest-password</code>, <code>grafana-password</code>, <code>metrics-password</code>. Empty: passwords are generated once and kept across upgrades.</td></tr>
+    <tr><td><code>clickhouse.grafanaLimits.maxExecutionTime</code></td><td><code>120</code></td><td>Seconds one query of the Grafana user may run. A Grafana editor cannot raise it.</td></tr>
+    <tr><td><code>clickhouse.grafanaLimits.maxMemoryUsage</code></td><td><code>4000000000</code></td><td>Bytes of memory per Grafana query (the default server limit is 8Gi).</td></tr>
+    <tr><td><code>clickhouse.queryLogTTLDays</code></td><td><code>15</code></td><td>Days the query-text logs are kept. They hold the text of every query, including searched IPs; the default matches raw flows.</td></tr>
+    <tr><td><code>clickhouse.tls.existingSecret</code></td><td><code>""</code></td><td>Secret with <code>tls.crt</code>, <code>tls.key</code>, <code>ca.crt</code>. Takes precedence when set.</td></tr>
+    <tr><td><code>clickhouse.tls.certManager.issuerRef</code></td><td><code>{}</code></td><td>Set to render a cert-manager Certificate, for example <code>{kind: ClusterIssuer, name: internal-ca}</code>.</td></tr>
+    <tr><td><code>clickhouse.tls.selfSignedValidityDays</code></td><td><code>3650</code></td><td>Used when neither of the two above is set: Helm generates a self-signed CA and server certificate once.</td></tr>
+    <tr><td><code>clickhouse.tls.interserver</code></td><td><code>false</code></td><td>Also encrypt replica-to-replica part fetches (port 9010). Distributed queries between replicas always use TLS on 9440.</td></tr>
+    <tr><td><code>clickhouse.tls.extraDnsNames</code></td><td><code>[]</code></td><td>Extra certificate names (SANs) for the generated or cert-manager certificate. An existing certificate must cover <code>clickhouse-&lt;chi&gt;.&lt;ns&gt;.svc</code> and each <code>chi-&lt;chi&gt;-&lt;cluster&gt;-&lt;shard&gt;-&lt;replica&gt;</code> name.</td></tr>
+    <tr><td><code>clickhouse.networkPolicy.enabled</code></td><td><code>true</code></td><td>Restrict plaintext ports 8123, 9000 and 9009 to ClickHouse pods and the operator namespace.</td></tr>
+    <tr><td><code>clickhouse.networkPolicy.operatorNamespace</code></td><td><code>kube-system</code></td><td>Namespace of the Altinity operator.</td></tr>
+    <tr><td><code>clickhouse.networkPolicy.metricsFrom</code></td><td><code>[{namespaceSelector: {}}]</code></td><td>Who may scrape port 9363 and the Keeper metrics port. Default: any pod in the cluster.</td></tr>
+    <tr><td><code>clickhouse.nodeSelector</code></td><td><code>{}</code></td><td>Node selector for ClickHouse and Keeper pods.</td></tr>
+    <tr><td><code>clickhouse.tolerations</code></td><td><code>[]</code></td><td>Tolerations for ClickHouse and Keeper pods. Preferred anti-affinity across nodes is built in.</td></tr>
+    <tr><td><code>clickhouse.settings</code></td><td><code>{}</code></td><td>Extra server settings merged into the ClickHouseInstallation.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="migrations">migrations</h2>
+<p>The Job that applies the schema.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>migrations.enabled</code></td><td><code>true</code></td><td>Helm hook Job (post-install, post-upgrade) that runs <code>clickhouse/migrate.sh</code>.</td></tr>
+    <tr><td><code>migrations.waitTimeoutSeconds</code></td><td><code>900</code></td><td>How long the migration Job waits for every ClickHouse replica to be ready.</td></tr>
+    <tr><td><code>migrations.backoffLimit</code></td><td><code>3</code></td><td>Job retries.</td></tr>
+    <tr><td><code>migrations.activeDeadlineSeconds</code></td><td><code>1200</code></td><td>Give up on the hook Job after this many seconds. <code>helm install --timeout</code> must be larger.</td></tr>
+    <tr><td><code>migrations.resources.requests.cpu</code></td><td><code>100m</code></td><td>CPU request.</td></tr>
+    <tr><td><code>migrations.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
+    <tr><td><code>migrations.resources.limits.memory</code></td><td><code>512Mi</code></td><td>Memory limit.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="backup">backup</h2>
+<p>Off by default. Background: <a href="../architecture/kubernetes.html">High availability and backups</a>; restore steps: <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md"><code>deploy/helm/README.md</code></a>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>backup.enabled</code></td><td><code>false</code></td><td>Daily <code>BACKUP</code> of <code>flows_5m</code> and <code>flows_1h</code> to S3-compatible object storage. Raw flows are not backed up.</td></tr>
+    <tr><td><code>backup.schedule</code></td><td><code>30 2 * * *</code></td><td>Cron schedule.</td></tr>
+    <tr><td><code>backup.s3Endpoint</code></td><td><code>""</code></td><td>Target URL with a trailing slash, for example <code>https://s3.eu-west-1.amazonaws.com/my-bucket/sanzu/</code>.</td></tr>
+    <tr><td><code>backup.credentialsSecret</code></td><td><code>""</code></td><td>Secret with keys <code>access-key-id</code>, <code>secret-access-key</code>. Empty: environment or IAM credentials.</td></tr>
+    <tr><td><code>backup.successfulJobsHistoryLimit</code></td><td><code>3</code></td><td>Successful Jobs kept.</td></tr>
+    <tr><td><code>backup.failedJobsHistoryLimit</code></td><td><code>3</code></td><td>Failed Jobs kept.</td></tr>
+    <tr><td><code>backup.timeZone</code></td><td><code>Etc/UTC</code></td><td>Time zone of the schedule.</td></tr>
+    <tr><td><code>backup.backoffLimit</code></td><td><code>1</code></td><td>Job retries.</td></tr>
+    <tr><td><code>backup.resources.requests.cpu</code></td><td><code>100m</code></td><td>CPU request.</td></tr>
+    <tr><td><code>backup.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
+    <tr><td><code>backup.resources.limits.memory</code></td><td><code>512Mi</code></td><td>Memory limit.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="goflow2">goflow2</h2>
+<p>The collectors that receive NetFlow, IPFIX and sFlow over UDP.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>goflow2.replicas</code></td><td><code>3</code></td><td>Collector pods.</td></tr>
+    <tr><td><code>goflow2.service.type</code></td><td><code>LoadBalancer</code></td><td>Service type in front of the collectors.</td></tr>
+    <tr><td><code>goflow2.service.annotations</code></td><td><code>{}</code></td><td>Service annotations, for example MetalLB or Cilium BGP.</td></tr>
+    <tr><td><code>goflow2.service.loadBalancerIP</code></td><td><code>""</code></td><td>Requested load balancer address.</td></tr>
+    <tr><td><code>goflow2.service.loadBalancerClass</code></td><td><code>""</code></td><td>Load balancer class.</td></tr>
+    <tr><td><code>goflow2.service.netflowPort</code></td><td><code>2055</code></td><td>UDP port for NetFlow and IPFIX.</td></tr>
+    <tr><td><code>goflow2.service.sflowPort</code></td><td><code>6343</code></td><td>UDP port for sFlow.</td></tr>
+    <tr><td><code>goflow2.flushFreq</code></td><td><code>1s</code></td><td>How often goflow2 flushes records to Kafka (<code>-transport.kafka.flushfreq</code>).</td></tr>
+    <tr><td><code>goflow2.resources.requests.cpu</code></td><td><code>500m</code></td><td>CPU request per pod.</td></tr>
+    <tr><td><code>goflow2.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
+    <tr><td><code>goflow2.resources.limits.memory</code></td><td><code>512Mi</code></td><td>Memory limit.</td></tr>
+    <tr><td><code>goflow2.extraArgs</code></td><td><code>[]</code></td><td>Extra command-line arguments for goflow2.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="connect">connect</h2>
+<p>The Redpanda Connect pipeline that decodes, enriches and inserts. Sizing: <a href="../operate/sizing.html">Sizing and scaling</a>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>connect.replicas</code></td><td><code>3</code></td><td>Connect pods in one consumer group. Ignored when autoscaling is on.</td></tr>
+    <tr><td><code>connect.resources.requests.cpu</code></td><td><code>1</code></td><td>CPU per pod. The defaults (3 pods x 1 CPU) suit about 5,000 flows/s.</td></tr>
+    <tr><td><code>connect.resources.requests.memory</code></td><td><code>1Gi</code></td><td>Memory request.</td></tr>
+    <tr><td><code>connect.resources.limits.memory</code></td><td><code>3Gi</code></td><td>Memory limit. Keep 3Gi: 1Gi made Go's garbage collector thrash at high rates.</td></tr>
+    <tr><td><code>connect.autoscaling.enabled</code></td><td><code>false</code></td><td>CPU-based HorizontalPodAutoscaler. It then owns the replica count.</td></tr>
+    <tr><td><code>connect.autoscaling.minReplicas</code></td><td><code>3</code></td><td>Lowest replica count.</td></tr>
+    <tr><td><code>connect.autoscaling.maxReplicas</code></td><td><code>12</code></td><td>Highest replica count; may not exceed <code>kafka.topics.flowsRaw.partitions</code>.</td></tr>
+    <tr><td><code>connect.autoscaling.targetCPUUtilizationPercentage</code></td><td><code>70</code></td><td>Target CPU as a percentage of the CPU request.</td></tr>
+    <tr><td><code>connect.autoscaling.scaleDownStabilizationSeconds</code></td><td><code>600</code></td><td>Window before scaling down.</td></tr>
+    <tr><td><code>connect.output.batchCount</code></td><td><code>10000</code></td><td>Rows per INSERT into ClickHouse.</td></tr>
+    <tr><td><code>connect.output.maxInFlight</code></td><td><code>4</code></td><td>Parallel INSERTs.</td></tr>
+    <tr><td><code>connect.output.insertRetries</code></td><td><code>3</code></td><td>Retries of a batch INSERT before it is split into rows.</td></tr>
+    <tr><td><code>connect.output.rowRetries</code></td><td><code>1</code></td><td>Retries of one row after a data error; a row that still fails goes to <code>flows-dlq</code>. Transient failures are retried without limit.</td></tr>
+    <tr><td><code>connect.pipeline.threads</code></td><td><code>-1</code></td><td>Processing threads per replica; <code>-1</code> is one per CPU.</td></tr>
+    <tr><td><code>connect.pipeline.checkpointLimit</code></td><td><code>20000</code></td><td>Unacknowledged flows per partition.</td></tr>
+    <tr><td><code>connect.pipeline.inputBatchCount</code></td><td><code>1</code></td><td>Per-partition batch before processing. <code>1</code> is off; more is faster but a rejected row then sends its whole input batch to <code>flows-dlq</code>.</td></tr>
+    <tr><td><code>connect.pipeline.inputBatchPeriod</code></td><td><code>50ms</code></td><td>Longest wait to fill an input batch.</td></tr>
+    <tr><td><code>connect.env</code></td><td><code>[]</code></td><td>Extra environment, for example <code>GEOIP_DB</code> and <code>GEOIP_DB_EPOCH</code> for a real GeoIP database.</td></tr>
+    <tr><td><code>connect.dataVolume</code></td><td><code>{}</code></td><td>Your enrichment data: any volume source, mounted at <code>/connect/data</code>. Must hold <code>gen/</code> built from your own files.</td></tr>
+    <tr><td><code>connect.sampleData</code></td><td><code>false</code></td><td>Package the repo's made-up sample data. Demos and tests only. Ignored when <code>dataVolume</code> is set.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="grafana">grafana</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>grafana.enabled</code></td><td><code>true</code></td><td>Run the bundled Grafana. Dashboard ConfigMaps render either way.</td></tr>
+    <tr><td><code>grafana.plugins</code></td><td><code>grafana-clickhouse-datasource@4.25.0</code></td><td>Grafana plugin to install (ClickHouse datasource).</td></tr>
+    <tr><td><code>grafana.prometheusUrl</code></td><td><code>http://prometheus-operated.monitoring.svc:9090</code></td><td>Prometheus behind the Pipeline health dashboard.</td></tr>
+    <tr><td><code>grafana.service.type</code></td><td><code>ClusterIP</code></td><td>Service type.</td></tr>
+    <tr><td><code>grafana.service.port</code></td><td><code>3000</code></td><td>Service port.</td></tr>
+    <tr><td><code>grafana.service.annotations</code></td><td><code>{}</code></td><td>Service annotations.</td></tr>
+    <tr><td><code>grafana.env</code></td><td><code>{}</code></td><td>Extra Grafana environment, for example <code>GF_AUTH_*</code> for single sign-on. Merged over the chart's.</td></tr>
+    <tr><td><code>grafana.envFromSecrets</code></td><td><code>[]</code></td><td>Secrets whose keys all become environment variables.</td></tr>
+    <tr><td><code>grafana.adminSecret</code></td><td><code>""</code></td><td>Secret with keys <code>admin-user</code>, <code>admin-password</code>. Empty: generated once.</td></tr>
+    <tr><td><code>grafana.persistence.enabled</code></td><td><code>false</code></td><td>Keep Grafana's data on a volume.</td></tr>
+    <tr><td><code>grafana.persistence.size</code></td><td><code>1Gi</code></td><td>Volume size.</td></tr>
+    <tr><td><code>grafana.persistence.storageClass</code></td><td><code>""</code></td><td>Storage class.</td></tr>
+    <tr><td><code>grafana.resources.requests.cpu</code></td><td><code>100m</code></td><td>CPU request.</td></tr>
+    <tr><td><code>grafana.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
+    <tr><td><code>grafana.resources.limits.memory</code></td><td><code>1Gi</code></td><td>Memory limit. The ClickHouse plugin needs headroom on its first query.</td></tr>
+    <tr><td><code>grafana.dashboardLabel</code></td><td><code>grafana_dashboard</code></td><td>Label on the dashboard ConfigMaps.</td></tr>
+    <tr><td><code>grafana.dashboardFolderAnnotation</code></td><td><code>grafana_folder</code></td><td>Annotation key for the folder, for a Grafana sidecar.</td></tr>
+    <tr><td><code>grafana.dashboardFolder</code></td><td><code>Sanzu</code></td><td>Folder name.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="monitoring">monitoring</h2>
+<p>Hooks for a Prometheus that you already run.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>monitoring.labels</code></td><td><code>{}</code></td><td>Extra labels so your Prometheus selects these objects.</td></tr>
+    <tr><td><code>monitoring.serviceMonitors.enabled</code></td><td><code>false</code></td><td>Render ServiceMonitors and PodMonitors (needs prometheus-operator CRDs).</td></tr>
+    <tr><td><code>monitoring.serviceMonitors.interval</code></td><td><code>30s</code></td><td>Scrape interval.</td></tr>
+    <tr><td><code>monitoring.prometheusRules.enabled</code></td><td><code>false</code></td><td>One PrometheusRule per rule file in <code>prometheus/rules/</code> of the repo, plus <code>extraGroups</code>.</td></tr>
+    <tr><td><code>monitoring.prometheusRules.extraGroups</code></td><td><code>[]</code></td><td>Extra rule groups.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="pod-security">podSecurity</h2>
+<p>User and group ids per pod. Change them only together with a custom image. Every pod also gets <code>runAsNonRoot</code>, seccomp <code>RuntimeDefault</code>, no privilege escalation and all capabilities dropped.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>podSecurity.goflow2.runAsUser</code></td><td><code>100</code></td><td>User id the pod runs as (user flow of netsampler/goflow2).</td></tr>
+    <tr><td><code>podSecurity.goflow2.runAsGroup</code></td><td><code>65533</code></td><td>Group id.</td></tr>
+    <tr><td><code>podSecurity.connect.runAsUser</code></td><td><code>10001</code></td><td>User id the pod runs as (user connect of redpandadata/connect).</td></tr>
+    <tr><td><code>podSecurity.connect.runAsGroup</code></td><td><code>10001</code></td><td>Group id.</td></tr>
+    <tr><td><code>podSecurity.grafana.runAsUser</code></td><td><code>472</code></td><td>User id the pod runs as (user grafana of grafana/grafana).</td></tr>
+    <tr><td><code>podSecurity.grafana.runAsGroup</code></td><td><code>472</code></td><td>Group id.</td></tr>
+    <tr><td><code>podSecurity.clickhouse.runAsUser</code></td><td><code>101</code></td><td>User id the pod runs as (user clickhouse of the server, Keeper and client images).</td></tr>
+    <tr><td><code>podSecurity.clickhouse.runAsGroup</code></td><td><code>101</code></td><td>Group id.</td></tr>
+    <tr><td><code>podSecurity.kafka.fsGroup</code></td><td><code>0</code></td><td>Strimzi pods keep the operator's image user (1001); only the fsGroup is set here.</td></tr>
+  </tbody>
+</table>
+</div>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../reference/make-targets.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Make targets</span></a>
+  <a class="pager-next" href="../reference/versions.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Pinned versions</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/helm-values.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/helm-values.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#general">Names and images</a></li>
+    <li><a href="#kafka">kafka</a></li>
+    <li><a href="#clickhouse">clickhouse</a></li>
+    <li><a href="#migrations">migrations</a></li>
+    <li><a href="#backup">backup</a></li>
+    <li><a href="#goflow2">goflow2</a></li>
+    <li><a href="#connect">connect</a></li>
+    <li><a href="#grafana">grafana</a></li>
+    <li><a href="#monitoring">monitoring</a></li>
+    <li><a href="#pod-security">podSecurity</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>
