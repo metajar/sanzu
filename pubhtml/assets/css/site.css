@@ -202,7 +202,7 @@ a:hover { color: var(--link-hover); text-decoration-thickness: 2px; }
 .search-result-title { display: block; font-weight: 600; color: var(--ink); }
 .search-result-where { display: block; font-family: var(--font-draw); font-size: 0.875rem; color: var(--muted); }
 .search-result-snippet { display: block; font-size: 0.9rem; color: var(--muted); margin-top: 2px; }
-.search-result mark { background: var(--sel); color: inherit; border-radius: 1px; }
+.search-result mark { background: var(--sel); color: inherit; border-radius: 2px; }
 .search-empty { padding: 12px; margin: 0; color: var(--muted); font-size: 0.95rem; }
 
 /* ------------------------------------------------------------------ layout */
@@ -442,7 +442,10 @@ figure.diagram figcaption, figure.code-caption figcaption { font-size: 0.9rem; c
 .d-tag { fill: var(--bg); stroke: var(--ink); stroke-width: 1.5; }
 .d-tag-text { font-family: var(--font-draw); font-weight: 700; font-size: 13px; fill: var(--ink); text-anchor: middle; dominant-baseline: central; }
 .d-inst { fill: var(--bg); stroke: var(--muted); stroke-width: 1.2; }
-.d-ghost { opacity: 0.35; }
+/* ghosted: drawn in the pale rule colour, labels stay muted but readable (AA) */
+.d-ghost .d-box, .d-ghost .d-store, .d-ghost .d-box-soft, .d-ghost .d-tag { stroke: var(--rule); }
+.d-ghost .d-line-s1, .d-ghost .d-line-s2, .d-ghost .d-line-s3, .d-ghost .d-line-err { stroke: var(--rule); }
+.d-ghost text { fill: var(--muted); }
 .d-strip-name { font-family: var(--font-draw); font-weight: 700; font-size: 15px; fill: var(--ink); text-anchor: middle; dominant-baseline: central; }
 .d-strip-code { font-family: var(--font-code); font-size: 12px; fill: var(--text); text-anchor: middle; dominant-baseline: central; }
 figure.diagram-strip { margin: 0.75rem 0 1.25rem; }

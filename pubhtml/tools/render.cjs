@@ -5,6 +5,11 @@
 //     mcr.microsoft.com/playwright:v1.49.0-jammy node /site/tools/render.cjs [--shots]
 //
 // PW is a playwright-core package directory; the image's own Chromium is used.
+//
+// To render through the nginx image instead (real headers, 404 handling), run the site container
+// and share its network namespace so the origin is localhost:
+//   docker run -d --name docs sanzu-docs && docker run --rm --network container:docs \
+//     -e BASE=http://localhost/ ... node /site/tools/render.cjs
 "use strict";
 const http = require("http");
 const fs = require("fs");
@@ -36,8 +41,9 @@ const SHOT_PAGES = process.env.ONLY ? pages : ["index.html", "learn/flow-telemet
 const VIEWPORTS = { desktop: { width: 1440, height: 900 }, mobile: { width: 390, height: 844 } };
 
 (async () => {
-  await new Promise((r) => server.listen(8099, "127.0.0.1", r));
-  const base = "http://127.0.0.1:8099/";
+  // BASE=http://host:port/ renders a running server (for example the nginx image) instead of /site
+  if (!process.env.BASE) await new Promise((r) => server.listen(8099, "127.0.0.1", r));
+  const base = process.env.BASE || "http://127.0.0.1:8099/";
   const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
   const problems = [];
   for (const scheme of ["light", "dark"]) {
@@ -46,7 +52,11 @@ const VIEWPORTS = { desktop: { width: 1440, height: 900 }, mobile: { width: 390,
       for (const p of pages) {
         const page = await ctx.newPage();
         const where = `${p} [${scheme} ${vname}]`;
-        page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") problems.push(`${where}: console ${m.type()}: ${m.text()}`); });
+        page.on("console", (m) => {
+          // the 404 page is served with status 404 by nginx; that load is the point, not a fault
+          if (p === "404.html" && /status of 404/.test(m.text()) && m.location().url === base + p) return;
+          if (m.type() === "error" || m.type() === "warning") problems.push(`${where}: console ${m.type()}: ${m.text()}`);
+        });
         page.on("pageerror", (e) => problems.push(`${where}: page error: ${e.message}`));
         page.on("requestfailed", (r) => problems.push(`${where}: request failed: ${r.url()}`));
         page.on("request", (r) => { if (!r.url().startsWith(base) && !r.url().startsWith("data:")) problems.push(`${where}: external request ${r.url()}`); });
@@ -74,7 +84,7 @@ const VIEWPORTS = { desktop: { width: 1440, height: 900 }, mobile: { width: 390,
     }
   }
   await browser.close();
-  server.close();
+  if (!process.env.BASE) server.close();
   if (problems.length) {
     problems.forEach((p) => console.log("FAIL " + p));
     console.log(`render: ${problems.length} problem(s)`);
