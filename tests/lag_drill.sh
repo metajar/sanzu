@@ -1,11 +1,11 @@
 #!/bin/sh
 # Kafka lag drill (make lag-drill): make Connect fall behind, stop it until Kafka deletes unread
 # records, then let it catch up, and check that the operations rules and alerts say so.
-# About 50 minutes. DELETES DATA on purpose (its own stack only: it starts from `down -v`).
+# About 55 minutes. DELETES DATA on purpose (its own stack only: it starts from `down -v`).
 # Not part of the suite. Method and a recorded run: docs/benchmarks/lag-drill.md.
 #
 # Knobs: DRILL_RATE (flows/s, 2000), DRILL_CPUS (first Connect CPU limit when throttling, 0.4),
-# DRILL_WARMUP_S (480), DRILL_KEEP=1 (leave the stack up, retention restored).
+# DRILL_WARMUP_S (900; shorter fails, see drill.py), DRILL_KEEP=1 (leave the stack up, retention restored).
 # Results: tests/lag_drill/results/<UTC>/ (timeline.txt, samples.jsonl).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)

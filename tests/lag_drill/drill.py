@@ -23,7 +23,11 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 COMPOSE = shlex.split(os.environ["DRILL_COMPOSE"])
 RATE = int(os.environ.get("LOADTEST_RATE", "2000"))
 CPUS = float(os.environ.get("DRILL_CPUS", "0.4"))
-WARMUP_S = int(os.environ.get("DRILL_WARMUP_S", "480"))
+# The age upper bound needs Prometheus history as old as the next ladder step: 30 min once the age
+# passes 15 min. The age cannot pass 900 s sooner than 900 s after the throttle starts, so 900 s of
+# warmup guarantees that history (with less, HeadroomCritical fires late and the estimate is only
+# the lower bound).
+WARMUP_S = int(os.environ.get("DRILL_WARMUP_S", "900"))
 RETENTION_MS = 1500 * 1000   # = tests/lag_drill/retention.yaml
 G = '{consumergroup="sanzu-connect", topic="flows-raw"}'
 

@@ -79,7 +79,7 @@ Limits:
 
 ## SanzuKafkaRetentionHeadroomLow
 
-**Meaning.** The oldest unread record has used more than half of the topic retention (24 h of 48 h), for 5 minutes. The conservative age is used, and it moves in ladder steps: with 48 h retention the alert can fire from 20 h.
+**Meaning.** The oldest unread record has used more than half of the topic retention (24 h of 48 h), for 5 minutes. The conservative age is used, and it moves in ladder steps: with 48 h retention the alert can fire from about 20 h behind.
 
 **Impact on accuracy.** At risk. Records that reach retention unread are lost.
 
@@ -94,7 +94,7 @@ Limits:
 
 ## SanzuKafkaRetentionHeadroomCritical
 
-**Meaning.** More than three quarters of the retention is used (36 h of 48 h), for 1 minute.
+**Meaning.** More than three quarters of the retention is used (36 h of 48 h), for 1 minute. Because the conservative age moves in ladder steps, with 48 h retention this can fire from about 30 h behind; `sanzu:kafka_lag_seconds:max` is the better estimate of the real age.
 
 **Impact on accuracy.** Flows will be deleted unread unless consumption catches up or retention is raised. The headroom in the alert text is the estimate of the time left; a negative value means records are already past retention and survive only until their segment is removed.
 
