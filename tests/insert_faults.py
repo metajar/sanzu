@@ -7,7 +7,8 @@ docs/benchmarks/insert-faults.md.
 
 Each fault produces its own records into flows-raw: its own exporter addresses, one unique
 src_addr per record (the sequence number) and known bytes/packets, so the generator traffic
-that keeps running is never counted. Faults (FAULTS, default all):
+that keeps running is never counted. The set of acknowledged IDs is read back from Kafka with
+each record's partition and offset, and compared with the stored IDs, ID by ID. Faults (FAULTS, default all):
 
   retry-block   the same INSERT blocks sent again, concurrently, to both replicas, as
                 sanzu_ingest: every copy must be deduplicated, raw and rollups (no fault;
@@ -20,14 +21,21 @@ that keeps running is never counted. Faults (FAULTS, default all):
   keeper-stall  `docker pause` clickhouse-keeper for STALL_S: clickhouse-01 has the whole
                 request but cannot commit it before Connect gives up and sends it again
 
-FAILS when a produced record is missing from raw (either replica) or from a rollup, when a
-rollup differs from the raw rows of the same replica, when stored values differ from the
-produced ones, when something reached flows-dlq, when a fault did not take effect, or (for
-retry-block only) on any duplicate. Duplicates caused by faults are reported, not failed.
+  missing     acknowledged IDs with no row
+  duplicates  sum over the IDs of (rows - 1)
+
+FAILS when an ID is missing from raw (either replica) or a row has an unknown ID, when a
+stored row's bytes, packets or kafka_partition/kafka_offset differ from its record's, when a
+rollup differs from the raw rows of the same replica (totals per exporter: rollups keep no
+IDs), when clickhouse/audit/provenance.py (run after each fault) reports unexplained offsets
+or disagrees with the ID count, when something reached flows-dlq, when a fault did not take
+effect, or (retry-block only) on any duplicate. Duplicates caused by faults are reported, not
+failed.
 
 Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40),
 ENV_FILE (./.env), REPORT_JSON (write the results there), SABOTAGE (proof that the checks
-can fail, applied before counting: lose-raw, alter-raw, lose-rollup, extra-rollup; the
+can fail, applied before counting: lose-raw, alter-raw, swap-raw (one ID lost, another
+stored twice: the totals still match), wrong-offset, lose-rollup, extra-rollup; the
 sabotaged run's rows are removed afterwards, so no raw/rollup drift stays behind).
 """
 import collections
@@ -57,6 +65,7 @@ SABOTAGE = os.environ.get("SABOTAGE", "")
 EXPORTERS = 12
 REPLICAS = ("clickhouse-01", "clickhouse-02")
 ROLLUPS = ("flows_1m", "flows_5m", "flows_1h")
+AUDIT = os.path.join(ROOT, "clickhouse", "audit", "provenance.py")
 FAULT_AT = 0.15  # fault once this share of the run is stored
 SERVICES = ("clickhouse-keeper", "kafka", "clickhouse-01", "clickhouse-02", "connect")
 
@@ -225,6 +234,7 @@ class Dataset:
             t[1] += self.bytes_of(i)
             t[2] += self.packets_of(i)
         self.offset = {}  # sequence number -> (partition, offset), filled by produce()
+        self.second = 0  # time_received of every record
 
     @staticmethod
     def bytes_of(i):
@@ -242,7 +252,7 @@ class Dataset:
 
     def produce(self):
         """Produce to flows-raw (key = exporter address) and read back each record's offset."""
-        now = int(time.time())
+        now = self.second = int(time.time())
         t0 = (now - 5) * 1000
         keys = [e.encode() for e in self.exp_text]
         parts = []
@@ -256,7 +266,7 @@ class Dataset:
                 "bytes": self.bytes_of(i), "packets": self.packets_of(i)})
             parts.append(keys[i % EXPORTERS] + b"|SZK|" + flowpb.record(msg))
         run(["docker", "run", "--rm", "-i", "--network", NETWORK, KCAT_IMAGE, "-b", "kafka:9092",
-             "-t", "flows-raw", "-P", "-K", "|SZK|", "-D", "|SZR|",
+             "-t", "flows-raw", "-P", "-K", "|SZK|", "-D", "|SZR|", "-X", "acks=all",
              "-X", "topic.partitioner=murmur2_random"], data=b"|SZR|".join(parts))
         out = run(["docker", "run", "--rm", "--network", NETWORK, KCAT_IMAGE, "-b", "kafka:9092",
                    "-t", "flows-raw", "-C", "-e", "-q", "-o", "s@%d" % t0, "-f", "%p %o %S\n%s"],
@@ -397,7 +407,7 @@ def fault_connect_kill(ds, info):
         raise Fail("Connect restarted before the committed offsets were read")
     stored = ds.stored_ids()
     uncommitted = {i for i, (p, o) in ds.offset.items() if o >= committed.get(p, 0)}
-    info["uncommitted_ids"] = uncommitted
+    info["committed_at_kill"] = committed
     info["window"] = {
         "stored_before_restart": len(stored),
         "redelivered_records_all": sum(ends[p] - committed.get(p, 0) for p in ds.partitions),
@@ -479,6 +489,17 @@ def sabotage(ds):
     if SABOTAGE == "lose-raw":
         ch("DELETE FROM sanzu.flows_local WHERE %s AND cityHash64(src_addr) %% 1000 = 0 "
            "SETTINGS lightweight_deletes_sync = 2" % ds.where)
+    elif SABOTAGE == "swap-raw":  # one ID lost, another stored twice: every total still matches
+        # 21000 = lcm(12 exporters, 1000 byte values, 7 packet values); needs RECORDS > 22000
+        lost, twice = ds.src(1000), ds.src(22000)
+        ch("DELETE FROM sanzu.flows_local WHERE %s AND src_addr = toIPv6('%s') "
+           "SETTINGS lightweight_deletes_sync = 2" % (ds.where, ipv6_text(lost)))
+        ch("INSERT INTO sanzu.flows_local SELECT * FROM sanzu.flows_local WHERE %s AND "
+           "src_addr = toIPv6('%s') LIMIT 1 SETTINGS deduplicate_insert_select = 'disable'"
+           % (ds.where, ipv6_text(twice)))
+    elif SABOTAGE == "wrong-offset":
+        ch("ALTER TABLE sanzu.flows_local UPDATE kafka_offset = kafka_offset + 1000000000 WHERE %s "
+           "AND cityHash64(src_addr) %% 1000 = 0 SETTINGS mutations_sync = 2" % ds.where)
     elif SABOTAGE == "lose-rollup":
         ch("DELETE FROM sanzu.flows_5m_local WHERE exporter_address = toIPv6('%s') "
            "SETTINGS lightweight_deletes_sync = 2" % exp)
@@ -508,72 +529,115 @@ def remove(ds):
     log("SABOTAGE: test rows removed from raw and the rollups")
 
 
+def stored_by_id(ds, replica):
+    """sequence number -> what flows_local on `replica` holds for it."""
+    got = {}
+    for r in rows(
+            "SELECT hex(src_addr), count(), sum(bytes), sum(packets), min(bytes), max(bytes), "
+            "min(packets), max(packets), min(kafka_partition), max(kafka_partition), "
+            "min(kafka_offset), max(kafka_offset) FROM %s WHERE %s GROUP BY src_addr"
+            % (on(replica, "flows"), ds.where)):
+        got[ds.seq_of_hex(r[0])] = [int(x) for x in r[1:]]
+    return got
+
+
 def measure(fault, ds):
-    result, problems = [], []
-    want = ds.per_exporter
+    result, problems, stored = [], [], {}
+    acked = set(range(ds.n))  # all read back from Kafka (retry-block: all INSERTs succeeded)
     for r in REPLICAS:
-        raw = {}
-        for e, count, uniq, b, p, ub, up in rows(
-                "SELECT toString(exporter_address), sum(c), count(), sum(sb), sum(sp), sum(ab), sum(ap) "
-                "FROM (SELECT exporter_address, src_addr, count() c, sum(bytes) sb, sum(packets) sp, "
-                "any(bytes) ab, any(packets) ap FROM %s WHERE %s GROUP BY 1, 2) GROUP BY 1"
-                % (on(r, "flows"), ds.where)):
-            raw[e] = [int(x) for x in (count, uniq, b, p, ub, up)]
-        raw = {ipv6_norm(e): v for e, v in raw.items()}
-        stored = sum(v[0] for v in raw.values())
-        uniq = sum(v[1] for v in raw.values())
-        row = dict(fault=fault, table="flows", replica=r, produced=ds.n, stored=stored,
-                   missing=ds.n - uniq, duplicates=stored - uniq)
-        result.append(row)
-        if row["missing"]:
-            problems.append("%s: %d records missing from flows_local on %s" % (fault, row["missing"], r))
-        elif any(raw[ipv6_norm(e)][4:6] != w[1:] for e, w in want.items()):
-            problems.append("%s: bytes/packets of the stored records differ from the produced ones on %s"
-                            % (fault, r))
+        got = stored[r] = stored_by_id(ds, r)
+        missing, unknown = acked - got.keys(), got.keys() - acked
+        duplicates = sum(g[0] - 1 for g in got.values())
+        times = collections.Counter(g[0] for g in got.values() if g[0] > 1)
+        wrong_values = wrong_offsets = 0
+        raw = collections.defaultdict(lambda: [0, 0, 0])  # exporter -> rows, bytes, packets
+        for i, g in got.items():
+            c, sb, sp, bmin, bmax, pmin, pmax, kp0, kp1, ko0, ko1 = g
+            t = raw[ds.exp_text[i % EXPORTERS]]
+            t[0] += c
+            t[1] += sb
+            t[2] += sp
+            wrong_values += (bmin, bmax, pmin, pmax) != (ds.bytes_of(i), ds.bytes_of(i),
+                                                         ds.packets_of(i), ds.packets_of(i))
+            if i in ds.offset:
+                wrong_offsets += ((kp0, ko0), (kp1, ko1)) != (ds.offset[i], ds.offset[i])
+        result.append(dict(fault=fault, table="flows", replica=r, acked=ds.n,
+                           rows=sum(g[0] for g in got.values()), missing=len(missing),
+                           duplicates=duplicates, times_stored=dict(times)))
+        for n, what in ((len(missing), "acknowledged IDs missing from"),
+                        (len(unknown), "IDs never produced in"),
+                        (wrong_values, "IDs with other bytes/packets than their record in"),
+                        (wrong_offsets, "IDs whose kafka_partition/kafka_offset is not their record's in")):
+            if n:
+                problems.append("%s: %d %s flows_local on %s" % (fault, n, what, r))
         for t in ROLLUPS:
-            got = {ipv6_norm(e): [int(f), int(b), int(p)] for e, f, b, p in rows(
+            have = {ipv6_norm(e): [int(f), int(b), int(p)] for e, f, b, p in rows(
                 "SELECT toString(exporter_address), sum(flow_count), sum(bytes), sum(packets) "
                 "FROM %s WHERE %s GROUP BY 1" % (on(r, t), ds.where))}
-            missing = dups = 0
-            short = differs = False
-            for e, w in want.items():
-                k = ipv6_norm(e)
-                g = got.get(k, [0, 0, 0])
-                missing += max(0, w[0] - g[0])
-                dups += max(0, g[0] - w[0])
-                short = short or any(g[j] < w[j] for j in range(3))
-                have = raw.get(k, [0] * 6)
-                differs = differs or g != [have[0], have[2], have[3]]
-            row = dict(fault=fault, table=t, replica=r, produced=ds.n,
-                       stored=sum(g[0] for g in got.values()), missing=missing, duplicates=dups,
-                       equals_raw=not differs)
-            result.append(row)
-            if short:
-                problems.append("%s: %s on %s is short of the produced flows/bytes/packets "
-                                "(%d flows missing)" % (fault, t, r, missing))
+            differs = have != {ipv6_norm(e): v for e, v in raw.items()}
+            total = sum(v[0] for v in have.values())
+            result.append(dict(fault=fault, table=t, replica=r, acked=ds.n, rows=total,
+                               equals_raw=not differs))
             if differs:
                 problems.append("%s: %s on %s differs from flows_local on %s (rollup %d flows, raw %d)"
-                                % (fault, t, r, r, row["stored"], stored))
-    return result, problems
+                                % (fault, t, r, r, total, sum(v[0] for v in raw.values())))
+    return result, problems, stored
+
+
+def attribute(ds, stored, info):
+    """Which Kafka records the duplicate rows (clickhouse-01) came from, by their provenance."""
+    dup = {i: g for i, g in stored.items() if g[0] > 1}
+    pairs = {i: (g[7], g[9]) for i, g in dup.items()}  # kafka_partition, kafka_offset
+    out = {"duplicated_ids": len(dup),
+           "duplicated_ids_same_offset_on_every_row": sum(
+               1 for i, g in dup.items() if (g[7], g[9]) == (g[8], g[10]) == ds.offset.get(i))}
+    if "committed_at_kill" in info:
+        c = info["committed_at_kill"]
+        out["duplicated_offsets_not_committed_at_kill"] = sum(1 for p, o in pairs.values() if o >= c.get(p, 0))
+        out["duplicated_ids_stored_before_restart"] = len(dup.keys() & info["stored_uncommitted_ids"])
+    return out
+
+
+def audit(fault, ds, duplicates):
+    """clickhouse/audit/provenance.py over the second all the fault's records carry."""
+    p = subprocess.run([sys.executable, AUDIT, "--docker", "--json", "--from", str(ds.second),
+                        "--to", str(ds.second + 1)], capture_output=True, text=True, timeout=300,
+                       env=dict(os.environ, ENV_FILE=ENV_PATH or ""), cwd=ROOT)
+    if p.returncode not in (0, 1):
+        raise Fail("provenance audit exit %d: %s" % (p.returncode, p.stderr[-400:]))
+    result = json.loads(p.stdout)
+    t = result["totals"]
+    # Gaps: only this fault's partitions. The audit also follows every other partition's newest
+    # row up to the committed offset, so an older gap there would be blamed on this fault.
+    mine = [g for k, g in result["partitions"].items() if int(k) in ds.partitions]
+    for key in ("missing", "unexplained", "pending", "dead_lettered"):
+        t[key] = sum(g[key] for g in mine)
+    # the window also holds generator flows of that second
+    others = int(ch("SELECT count() - uniqExact(kafka_partition, kafka_offset) FROM sanzu.flows "
+                    "WHERE time_received = toDateTime(%d) AND kafka_partition != 65535 AND NOT (%s)"
+                    % (ds.second, ds.where)))
+    note = {k: t[k] for k in ("duplicate_rows", "missing", "unexplained", "pending", "dead_lettered")}
+    note["duplicate_rows_other_traffic"] = others
+    problems = []
+    if t["unexplained"] or t["conflicting_pairs"] or t["reused_offsets"]:
+        problems.append("%s: provenance audit: %s" % (fault, t))
+    if t["duplicate_rows"] != duplicates + others:
+        problems.append("%s: provenance audit counts %d duplicate rows, the ID comparison %d (+%d of "
+                        "other traffic)" % (fault, t["duplicate_rows"], duplicates, others))
+    return note, problems
 
 
 def ipv6_norm(text):
     return socket.inet_ntop(socket.AF_INET6, socket.inet_pton(socket.AF_INET6, text))
 
 
-def duplicated_ids(ds):
-    return {ds.seq_of_hex(r[0]) for r in rows(
-        "SELECT hex(src_addr) FROM sanzu.flows_local WHERE %s GROUP BY src_addr HAVING count() > 1"
-        % ds.where)}
-
-
 def table(result):
-    out = ["%-13s %-9s %-14s %9s %9s %8s %10s %s"
-           % ("fault", "table", "replica", "produced", "stored", "missing", "duplicates", "=raw")]
+    out = ["%-13s %-9s %-14s %7s %7s %8s %10s %s"
+           % ("fault", "table", "replica", "acked", "rows", "missing", "duplicates", "=raw")]
     for r in result:
-        out.append("%-13s %-9s %-14s %9d %9d %8d %10d %s" % (
-            r["fault"], r["table"], r["replica"], r["produced"], r["stored"], r["missing"],
-            r["duplicates"], {True: "yes", False: "NO", None: "-"}[r.get("equals_raw")]))
+        out.append("%-13s %-9s %-14s %7d %7d %8s %10s %s" % (
+            r["fault"], r["table"], r["replica"], r["acked"], r["rows"], r.get("missing", "-"),
+            r.get("duplicates", "-"), {True: "yes", False: "NO", None: "-"}[r.get("equals_raw")]))
     return "\n".join(out)
 
 
@@ -632,20 +696,21 @@ def main():
                                 "hit nothing" % fault)
         try:
             sabotage(ds)
-            part, bad = measure(fault, ds)
-            dup = duplicated_ids(ds)
+            part, bad, stored = measure(fault, ds)
+            first = stored[REPLICAS[0]]
+            if "window" in info:
+                note.update(info["window"])
+            if fault == "retry-block":
+                note["inserts_sent"] = info["inserts_sent"]
+                bad += ["retry-block: %d duplicates on %s: a re-sent block was not deduplicated"
+                        % (r["duplicates"], r["replica"]) for r in part if r.get("duplicates")]
+            else:  # retry-block inserts rows without provenance
+                note.update(attribute(ds, first, info))
+                note["audit"], audit_bad = audit(fault, ds, sum(g[0] - 1 for g in first.values()))
+                bad += audit_bad
         finally:
             if SABOTAGE:
                 remove(ds)
-        if "window" in info:
-            note.update(info["window"])
-            note["duplicated_ids"] = len(dup)
-            note["duplicated_ids_stored_but_uncommitted"] = len(dup & info["stored_uncommitted_ids"])
-            note["duplicated_ids_other"] = len(dup - info["stored_uncommitted_ids"])
-        if fault == "retry-block":
-            note["inserts_sent"] = info["inserts_sent"]
-            bad += ["retry-block: %d duplicates in %s on %s: a retried block was not deduplicated"
-                    % (r["duplicates"], r["table"], r["replica"]) for r in part if r["duplicates"]]
         note["seconds"] = round(time.time() - t0)
         log("%s: %s" % (fault, json.dumps(note)))
         report["faults"][fault] = {"note": note, "rows": part}
@@ -664,7 +729,7 @@ def main():
             json.dump(report, f, indent=1)
     if problems:
         raise Fail("\n  " + "\n  ".join(problems))
-    log("OK: nothing missing, every rollup equals raw")
+    log("OK: no acknowledged ID missing, every rollup equals raw")
 
 
 def on_signal(*_):
