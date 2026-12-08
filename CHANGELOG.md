@@ -69,7 +69,8 @@ generator spoke NetFlow v5 only; UDP loss ahead of goflow2 was not exported (ent
   (new env `KAFKA_TOPIC_RAW`, `KAFKA_TOPIC_DLQ`, `KAFKA_CONSUMER_GROUP` in `connect/pipeline.yaml`,
   defaults unchanged), KafkaTopics and ACLs, the Kafka Exporter filters, the alert rules, the
   Pipeline health dashboard, the migrations and the backup CronJob. The chart refuses topic names
-  with upper case or `_`, identical raw and DLQ topics, and unusual group names. Set names at install
+  with upper case or `_`, identical raw and DLQ topics, unusual group names, and a `clickhouse.cluster`
+  that is not lower-case letters, digits and `-` of at most 15 characters. Set names at install
   time; renaming them on a running release is not supported.
 - **Migrations use the `{cluster}` macro** (`ON CLUSTER '{cluster}'`, `Distributed('{cluster}', ...)`).
   Applied migrations are not re-run, so existing tables are unchanged. A ClickHouse not managed by the

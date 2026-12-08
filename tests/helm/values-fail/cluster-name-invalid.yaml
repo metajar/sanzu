@@ -1,0 +1,6 @@
+# clickhouse.cluster is part of pod/Service names: upper case and '_' must refuse to render.
+# expect: clickhouse.cluster "Bad_Name"
+connect:
+  sampleData: true
+clickhouse:
+  cluster: Bad_Name

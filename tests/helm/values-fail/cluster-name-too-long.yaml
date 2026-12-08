@@ -1,0 +1,6 @@
+# clickhouse.cluster longer than 15 characters must refuse to render.
+# expect: at most 15 characters
+connect:
+  sampleData: true
+clickhouse:
+  cluster: flows-cluster-prod

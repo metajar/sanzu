@@ -86,3 +86,12 @@ podAntiAffinity:
 {{- define "sanzu.clickhouse.clientContainerSecurity" -}}
 {{- include "sanzu.containerSecurity" (dict "readOnly" true) -}}
 {{- end -}}
+
+{{/* clickhouse.cluster becomes part of pod and Service names (chi-<chi>-<cluster>-<shard>-<replica>)
+     and is quoted into ON CLUSTER '...': a DNS label of at most 15 characters, checked early. */}}
+{{- define "sanzu.clickhouse.validateCluster" -}}
+{{- $c := toString .Values.clickhouse.cluster -}}
+{{- if or (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $c)) (gt (len $c) 15) -}}
+{{- fail (printf "clickhouse.cluster %q: use lower-case letters, digits and '-' (not at the ends), at most 15 characters (it is part of the ClickHouse pod and Service names)" $c) -}}
+{{- end -}}
+{{- end -}}
