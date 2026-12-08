@@ -102,5 +102,9 @@ after=$(q "SELECT groupArray(version) FROM (SELECT version FROM sanzu.schema_mig
 [ "$before" = "$after" ] || fail "schema_migrations changed on re-run: '$before' -> '$after'"
 [ "$after" != "[]" ] || fail "schema_migrations is empty"
 
-# The test row stays: deleting it from raw only would leave it counted in the rollups.
+# Remove the test row from raw AND the rollups (best effort): deleting it from one side only
+# would be drift that the rollup reconciliation reports.
+for t in flows_local flows_1m_local flows_5m_local flows_1h_local; do
+    q "DELETE FROM sanzu.$t WHERE exporter_name = '$marker'" >/dev/null 2>&1 || true
+done
 exit 0

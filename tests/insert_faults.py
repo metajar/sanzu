@@ -27,7 +27,8 @@ retry-block only) on any duplicate. Duplicates caused by faults are reported, no
 
 Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40),
 ENV_FILE (./.env), REPORT_JSON (write the results there), SABOTAGE (proof that the checks
-can fail, applied before counting: lose-raw, alter-raw, lose-rollup, extra-rollup).
+can fail, applied before counting: lose-raw, alter-raw, lose-rollup, extra-rollup; the
+sabotaged run's rows are removed afterwards, so no raw/rollup drift stays behind).
 """
 import collections
 import json
@@ -494,6 +495,19 @@ def sabotage(ds):
         sync_replicas()
 
 
+def remove(ds):
+    """Delete a sabotaged dataset from raw and every rollup: the rollup reconciliation must not
+    find the drift the sabotage made."""
+    for t in ("flows",) + ROLLUPS:
+        ch("DELETE FROM sanzu.%s_local WHERE %s SETTINGS lightweight_deletes_sync = 2" % (t, ds.where))
+    sync_replicas()
+    left = {t: int(ch("SELECT count() FROM clusterAllReplicas(sanzu, sanzu.%s_local) WHERE %s"
+                      % (t, ds.where))) for t in ("flows",) + ROLLUPS}
+    if any(left.values()):
+        raise Fail("sabotaged rows left behind: %s" % left)
+    log("SABOTAGE: test rows removed from raw and the rollups")
+
+
 def measure(fault, ds):
     result, problems = [], []
     want = ds.per_exporter
@@ -616,9 +630,13 @@ def main():
             if not any(evidence.values()):
                 problems.append("%s: no INSERT failed or outlasted Connect's timeout, so the fault "
                                 "hit nothing" % fault)
-        sabotage(ds)
-        part, bad = measure(fault, ds)
-        dup = duplicated_ids(ds)
+        try:
+            sabotage(ds)
+            part, bad = measure(fault, ds)
+            dup = duplicated_ids(ds)
+        finally:
+            if SABOTAGE:
+                remove(ds)
         if "window" in info:
             note.update(info["window"])
             note["duplicated_ids"] = len(dup)
