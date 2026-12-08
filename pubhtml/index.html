@@ -34,7 +34,7 @@
 <header class="masthead">
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
-    <a class="brand" href="index.html"><img src="assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <a class="brand" href="index.html"><picture><source media="(max-width: 640px)" srcset="assets/sanzu-mark.svg" width="36" height="36"><img src="assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
     <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
@@ -140,8 +140,6 @@
 </header>
 
 <h2 id="the-plant">The pipeline on one sheet</h2>
-<p>Six open-source programs, each doing one job: five carry the flows, joined by numbered streams, and Prometheus watches them all. Sanzu itself is the configuration, SQL, pipelines, dashboards and deployment manifests that join them: there are no custom services. If these names are new to you, read <a href="learn/flow-telemetry.html">What flow telemetry is</a> first; this sheet will make sense after the Learn section.</p>
-
 <figure class="diagram" id="plant">
   <div class="diagram-scroll diagram-wide">
     <svg viewBox="0 0 1100 360" role="img" aria-labelledby="plant-title plant-desc">
@@ -275,7 +273,7 @@
   <figcaption>The plant as it runs in the Docker stack. Kubernetes runs the same tiers with more replicas: see <a href="architecture/kubernetes.html">High availability and backups</a>.</figcaption>
 </figure>
 
-<p class="name-note">Named for the Sanzu River (<span lang="ja">三途の川</span>), the river of three crossings: every flow crosses it on its way from the network to the dashboards.</p>
+<p>Six open-source programs, each doing one job: five carry the flows, joined by numbered streams, and Prometheus watches them all. Sanzu itself is the configuration, SQL, pipelines, dashboards and deployment manifests that join them: there are no custom services. If these names are new to you, read <a href="learn/flow-telemetry.html">What flow telemetry is</a> first; this sheet will make sense after the Learn section.</p>
 
 <div class="table-wrap">
 <table>
@@ -291,6 +289,8 @@
 </table>
 </div>
 <p>Every stream is explained in <a href="architecture/index.html">Architecture: overview and data contracts</a>.</p>
+
+<p class="name-note">Named for the Sanzu River (<span lang="ja">三途の川</span>), the river of three crossings: every flow crosses it on its way from the network to the dashboards.</p>
 
 <h2 id="who-it-is-for">Who it is for</h2>
 <p>Network engineers who run their own network and want to answer two kinds of question:</p>

@@ -33,7 +33,7 @@
 <header class="masthead">
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
-    <a class="brand" href="../index.html"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
     <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
@@ -141,9 +141,47 @@
 <p>The record we follow is the example in the schema documentation: a router named <code>edge-1</code> sees a packet from <code>198.51.100.7</code> port 443 to <code>10.1.2.3</code> port 51234. It came in on a transit link and left toward the core. The names and addresses are illustrative; they are not the sample inventory shipped in <code>connect/data/</code>.</p>
 
 <h2 id="1-the-router-exports-it"><span class="stream">1</span> The router exports it</h2>
+<figure class="diagram diagram-strip">
+  <div class="diagram-scroll">
+    <svg viewBox="0 0 744 124" role="img" aria-labelledby="strip-1">
+      <title id="strip-1">Stream 1 highlighted: an exporter sends the record over UDP to goflow2. Other tiers shown faded.</title>
+      <g><path class="d-line-s1" d="M110 32 H134"/><rect class="d-tag" x="114" y="24" width="16" height="16" transform="rotate(45 122 32)"/><text class="d-tag-text" x="122" y="33">1</text></g>
+      <g class="d-ghost"><path class="d-line-s2" d="M234 32 H258"/><rect class="d-tag" x="238" y="24" width="16" height="16" transform="rotate(45 246 32)"/><text class="d-tag-text" x="246" y="33">2</text></g>
+      <g class="d-ghost"><path class="d-line-s2" d="M358 32 H382"/><rect class="d-tag" x="362" y="24" width="16" height="16" transform="rotate(45 370 32)"/><text class="d-tag-text" x="370" y="33">3</text></g>
+      <g class="d-ghost"><path class="d-line-s3" d="M482 32 H506"/><rect class="d-tag" x="486" y="24" width="16" height="16" transform="rotate(45 494 32)"/><text class="d-tag-text" x="494" y="33">4</text></g>
+      <g class="d-ghost"><path class="d-line-s3" d="M606 32 H630"/><rect class="d-tag" x="610" y="24" width="16" height="16" transform="rotate(45 618 32)"/><text class="d-tag-text" x="618" y="33">5</text></g>
+      <g><rect class="d-box" x="10" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="60" y="33">Exporters</text></g>
+      <g><rect class="d-box" x="134" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="184" y="33">goflow2</text></g>
+      <g class="d-ghost"><rect class="d-store" x="258" y="10" width="100" height="44" rx="14"/><text class="d-strip-name" x="308" y="33">Kafka</text></g>
+      <g class="d-ghost"><rect class="d-box" x="382" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="432" y="33">Connect</text></g>
+      <g class="d-ghost"><rect class="d-store" x="506" y="10" width="100" height="44" rx="6"/><text class="d-strip-name" x="556" y="33">ClickHouse</text></g>
+      <g class="d-ghost"><rect class="d-box" x="630" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="680" y="33">Grafana</text></g>
+      <g class="d-ghost"><path class="d-line-err" d="M432 54 V84"/><rect class="d-tag" x="424" y="61" width="16" height="16" transform="rotate(45 432 69)"/><text class="d-tag-text" x="432" y="70">E</text><rect class="d-box-soft" x="382" y="84" width="100" height="30" rx="3"/><text class="d-strip-code" x="432" y="100">flows-dlq</text></g>
+    </svg>
+  </div>
+</figure>
 <p>The router samples one packet in 1000, notes this one in its flow table and, within the <a href="glossary.html#active-timeout">active timeout</a>, sends a record about the flow in an <a href="glossary.html#ipfix">IPFIX</a> datagram to UDP port 2055. The record says 1,500 bytes in 1 packet, in on interface 10, out on interface 20, source AS 64500. It says nothing about router names, countries or who owns the destination.</p>
 
 <h2 id="2-goflow2-turns-it-into-one-kafka-message"><span class="stream">2</span> goflow2 turns it into one Kafka message</h2>
+<figure class="diagram diagram-strip">
+  <div class="diagram-scroll">
+    <svg viewBox="0 0 744 124" role="img" aria-labelledby="strip-2">
+      <title id="strip-2">Stream 2 highlighted: goflow2 publishes the record to the Kafka topic flows-raw. Other tiers shown faded.</title>
+      <g class="d-ghost"><path class="d-line-s1" d="M110 32 H134"/><rect class="d-tag" x="114" y="24" width="16" height="16" transform="rotate(45 122 32)"/><text class="d-tag-text" x="122" y="33">1</text></g>
+      <g><path class="d-line-s2" d="M234 32 H258"/><rect class="d-tag" x="238" y="24" width="16" height="16" transform="rotate(45 246 32)"/><text class="d-tag-text" x="246" y="33">2</text></g>
+      <g class="d-ghost"><path class="d-line-s2" d="M358 32 H382"/><rect class="d-tag" x="362" y="24" width="16" height="16" transform="rotate(45 370 32)"/><text class="d-tag-text" x="370" y="33">3</text></g>
+      <g class="d-ghost"><path class="d-line-s3" d="M482 32 H506"/><rect class="d-tag" x="486" y="24" width="16" height="16" transform="rotate(45 494 32)"/><text class="d-tag-text" x="494" y="33">4</text></g>
+      <g class="d-ghost"><path class="d-line-s3" d="M606 32 H630"/><rect class="d-tag" x="610" y="24" width="16" height="16" transform="rotate(45 618 32)"/><text class="d-tag-text" x="618" y="33">5</text></g>
+      <g class="d-ghost"><rect class="d-box" x="10" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="60" y="33">Exporters</text></g>
+      <g><rect class="d-box" x="134" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="184" y="33">goflow2</text></g>
+      <g><rect class="d-store" x="258" y="10" width="100" height="44" rx="14"/><text class="d-strip-name" x="308" y="33">Kafka</text></g>
+      <g class="d-ghost"><rect class="d-box" x="382" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="432" y="33">Connect</text></g>
+      <g class="d-ghost"><rect class="d-store" x="506" y="10" width="100" height="44" rx="6"/><text class="d-strip-name" x="556" y="33">ClickHouse</text></g>
+      <g class="d-ghost"><rect class="d-box" x="630" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="680" y="33">Grafana</text></g>
+      <g class="d-ghost"><path class="d-line-err" d="M432 54 V84"/><rect class="d-tag" x="424" y="61" width="16" height="16" transform="rotate(45 432 69)"/><text class="d-tag-text" x="432" y="70">E</text><rect class="d-box-soft" x="382" y="84" width="100" height="30" rx="3"/><text class="d-strip-code" x="432" y="100">flows-dlq</text></g>
+    </svg>
+  </div>
+</figure>
 <p>goflow2 decodes the datagram with the template it learned earlier from this exporter. It writes a protobuf <code>FlowMessage</code> to the topic <code>flows-raw</code>. These are the fields Sanzu uses:</p>
 <div class="table-wrap">
 <table>
@@ -165,6 +203,25 @@
 <p>The message <strong>key</strong> is a 4-byte FNV-32 hash of <code>sampler_address</code>. Every record from <code>edge-1</code> gets the same key and so lands in the same one of the 24 partitions.</p>
 
 <h2 id="3-connect-reads-and-processes-it"><span class="stream">3</span> Connect reads and processes it</h2>
+<figure class="diagram diagram-strip">
+  <div class="diagram-scroll">
+    <svg viewBox="0 0 744 124" role="img" aria-labelledby="strip-3">
+      <title id="strip-3">Stream 3 highlighted: Redpanda Connect reads the record from Kafka. Other tiers shown faded.</title>
+      <g class="d-ghost"><path class="d-line-s1" d="M110 32 H134"/><rect class="d-tag" x="114" y="24" width="16" height="16" transform="rotate(45 122 32)"/><text class="d-tag-text" x="122" y="33">1</text></g>
+      <g class="d-ghost"><path class="d-line-s2" d="M234 32 H258"/><rect class="d-tag" x="238" y="24" width="16" height="16" transform="rotate(45 246 32)"/><text class="d-tag-text" x="246" y="33">2</text></g>
+      <g><path class="d-line-s2" d="M358 32 H382"/><rect class="d-tag" x="362" y="24" width="16" height="16" transform="rotate(45 370 32)"/><text class="d-tag-text" x="370" y="33">3</text></g>
+      <g class="d-ghost"><path class="d-line-s3" d="M482 32 H506"/><rect class="d-tag" x="486" y="24" width="16" height="16" transform="rotate(45 494 32)"/><text class="d-tag-text" x="494" y="33">4</text></g>
+      <g class="d-ghost"><path class="d-line-s3" d="M606 32 H630"/><rect class="d-tag" x="610" y="24" width="16" height="16" transform="rotate(45 618 32)"/><text class="d-tag-text" x="618" y="33">5</text></g>
+      <g class="d-ghost"><rect class="d-box" x="10" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="60" y="33">Exporters</text></g>
+      <g class="d-ghost"><rect class="d-box" x="134" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="184" y="33">goflow2</text></g>
+      <g><rect class="d-store" x="258" y="10" width="100" height="44" rx="14"/><text class="d-strip-name" x="308" y="33">Kafka</text></g>
+      <g><rect class="d-box" x="382" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="432" y="33">Connect</text></g>
+      <g class="d-ghost"><rect class="d-store" x="506" y="10" width="100" height="44" rx="6"/><text class="d-strip-name" x="556" y="33">ClickHouse</text></g>
+      <g class="d-ghost"><rect class="d-box" x="630" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="680" y="33">Grafana</text></g>
+      <g class="d-ghost"><path class="d-line-err" d="M432 54 V84"/><rect class="d-tag" x="424" y="61" width="16" height="16" transform="rotate(45 432 69)"/><text class="d-tag-text" x="432" y="70">E</text><rect class="d-box-soft" x="382" y="84" width="100" height="30" rx="3"/><text class="d-strip-code" x="432" y="100">flows-dlq</text></g>
+    </svg>
+  </div>
+</figure>
 <p>One Redpanda Connect replica, a member of the consumer group <code>sanzu-connect</code>, owns that partition and reads the message. Then, in order:</p>
 <ol class="steps">
   <li><span class="step-title">Decode</span><p>Connect puts one byte (<code>0x0A</code>) in front of the record, which makes it a valid <code>sanzu.FlowEnvelope</code>, and decodes it with the stock <code>protobuf</code> processor. The original bytes are kept aside in case something fails.</p></li>
@@ -177,6 +234,25 @@
 <p>All lookups are answered from data loaded into memory at start. No processor calls out over the network. See <a href="../architecture/enrichment.html">Enrichment design</a>.</p>
 
 <h2 id="4-it-is-inserted-into-clickhouse"><span class="stream">4</span> It is inserted into ClickHouse</h2>
+<figure class="diagram diagram-strip">
+  <div class="diagram-scroll">
+    <svg viewBox="0 0 744 124" role="img" aria-labelledby="strip-4">
+      <title id="strip-4">Stream 4 highlighted: Connect inserts the row into ClickHouse. Other tiers shown faded.</title>
+      <g class="d-ghost"><path class="d-line-s1" d="M110 32 H134"/><rect class="d-tag" x="114" y="24" width="16" height="16" transform="rotate(45 122 32)"/><text class="d-tag-text" x="122" y="33">1</text></g>
+      <g class="d-ghost"><path class="d-line-s2" d="M234 32 H258"/><rect class="d-tag" x="238" y="24" width="16" height="16" transform="rotate(45 246 32)"/><text class="d-tag-text" x="246" y="33">2</text></g>
+      <g class="d-ghost"><path class="d-line-s2" d="M358 32 H382"/><rect class="d-tag" x="362" y="24" width="16" height="16" transform="rotate(45 370 32)"/><text class="d-tag-text" x="370" y="33">3</text></g>
+      <g><path class="d-line-s3" d="M482 32 H506"/><rect class="d-tag" x="486" y="24" width="16" height="16" transform="rotate(45 494 32)"/><text class="d-tag-text" x="494" y="33">4</text></g>
+      <g class="d-ghost"><path class="d-line-s3" d="M606 32 H630"/><rect class="d-tag" x="610" y="24" width="16" height="16" transform="rotate(45 618 32)"/><text class="d-tag-text" x="618" y="33">5</text></g>
+      <g class="d-ghost"><rect class="d-box" x="10" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="60" y="33">Exporters</text></g>
+      <g class="d-ghost"><rect class="d-box" x="134" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="184" y="33">goflow2</text></g>
+      <g class="d-ghost"><rect class="d-store" x="258" y="10" width="100" height="44" rx="14"/><text class="d-strip-name" x="308" y="33">Kafka</text></g>
+      <g><rect class="d-box" x="382" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="432" y="33">Connect</text></g>
+      <g><rect class="d-store" x="506" y="10" width="100" height="44" rx="6"/><text class="d-strip-name" x="556" y="33">ClickHouse</text></g>
+      <g class="d-ghost"><rect class="d-box" x="630" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="680" y="33">Grafana</text></g>
+      <g class="d-ghost"><path class="d-line-err" d="M432 54 V84"/><rect class="d-tag" x="424" y="61" width="16" height="16" transform="rotate(45 432 69)"/><text class="d-tag-text" x="432" y="70">E</text><rect class="d-box-soft" x="382" y="84" width="100" height="30" rx="3"/><text class="d-strip-code" x="432" y="100">flows-dlq</text></g>
+    </svg>
+  </div>
+</figure>
 <p>Connect collects rows into a batch of up to 10,000 or one second, whichever comes first, and sends it as one HTTP request: <code>INSERT INTO sanzu.flows FORMAT JSONEachRow</code>. Each row is one line of JSON. Ours, wrapped here to be readable:</p>
 <figure class="code"><figcaption>docs/schema.md, example row</figcaption>
 <pre><code>{"time_received":1764892800,"time_flow_start":1764892790,"time_flow_end":1764892799,
@@ -204,6 +280,25 @@
 <p>In a rollup our record loses its identity. Addresses and ports are dropped, <code>time_received</code> is rounded down to the minute, 5 minutes or hour, and the record is summed with every other row that has the same remaining values: <code>bytes</code>, <code>packets</code> and a <code>flow_count</code>.</p>
 
 <h2 id="5-a-dashboard-asks-for-it"><span class="stream">5</span> A dashboard asks for it</h2>
+<figure class="diagram diagram-strip">
+  <div class="diagram-scroll">
+    <svg viewBox="0 0 744 124" role="img" aria-labelledby="strip-5">
+      <title id="strip-5">Stream 5 highlighted: Grafana queries ClickHouse. Other tiers shown faded.</title>
+      <g class="d-ghost"><path class="d-line-s1" d="M110 32 H134"/><rect class="d-tag" x="114" y="24" width="16" height="16" transform="rotate(45 122 32)"/><text class="d-tag-text" x="122" y="33">1</text></g>
+      <g class="d-ghost"><path class="d-line-s2" d="M234 32 H258"/><rect class="d-tag" x="238" y="24" width="16" height="16" transform="rotate(45 246 32)"/><text class="d-tag-text" x="246" y="33">2</text></g>
+      <g class="d-ghost"><path class="d-line-s2" d="M358 32 H382"/><rect class="d-tag" x="362" y="24" width="16" height="16" transform="rotate(45 370 32)"/><text class="d-tag-text" x="370" y="33">3</text></g>
+      <g class="d-ghost"><path class="d-line-s3" d="M482 32 H506"/><rect class="d-tag" x="486" y="24" width="16" height="16" transform="rotate(45 494 32)"/><text class="d-tag-text" x="494" y="33">4</text></g>
+      <g><path class="d-line-s3" d="M606 32 H630"/><rect class="d-tag" x="610" y="24" width="16" height="16" transform="rotate(45 618 32)"/><text class="d-tag-text" x="618" y="33">5</text></g>
+      <g class="d-ghost"><rect class="d-box" x="10" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="60" y="33">Exporters</text></g>
+      <g class="d-ghost"><rect class="d-box" x="134" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="184" y="33">goflow2</text></g>
+      <g class="d-ghost"><rect class="d-store" x="258" y="10" width="100" height="44" rx="14"/><text class="d-strip-name" x="308" y="33">Kafka</text></g>
+      <g class="d-ghost"><rect class="d-box" x="382" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="432" y="33">Connect</text></g>
+      <g><rect class="d-store" x="506" y="10" width="100" height="44" rx="6"/><text class="d-strip-name" x="556" y="33">ClickHouse</text></g>
+      <g><rect class="d-box" x="630" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="680" y="33">Grafana</text></g>
+      <g class="d-ghost"><path class="d-line-err" d="M432 54 V84"/><rect class="d-tag" x="424" y="61" width="16" height="16" transform="rotate(45 432 69)"/><text class="d-tag-text" x="432" y="70">E</text><rect class="d-box-soft" x="382" y="84" width="100" height="30" rx="3"/><text class="d-strip-code" x="432" y="100">flows-dlq</text></g>
+    </svg>
+  </div>
+</figure>
 <p>You open Traffic overview. Before drawing anything, the dashboard picks one table from the time range you chose:</p>
 <div class="table-wrap">
 <table>
@@ -231,6 +326,25 @@ ORDER BY time</code></pre>
 <p>To find the record itself, with its addresses and ports, use Raw flow search. It reads <code>flows</code> only, so it covers the last 15 days.</p>
 
 <h2 id="when-something-goes-wrong-e">When something goes wrong <span class="stream">E</span></h2>
+<figure class="diagram diagram-strip">
+  <div class="diagram-scroll">
+    <svg viewBox="0 0 744 124" role="img" aria-labelledby="strip-E">
+      <title id="strip-E">Stream E highlighted: Connect sends records it cannot decode or store to the Kafka topic flows-dlq. Other tiers shown faded.</title>
+      <g class="d-ghost"><path class="d-line-s1" d="M110 32 H134"/><rect class="d-tag" x="114" y="24" width="16" height="16" transform="rotate(45 122 32)"/><text class="d-tag-text" x="122" y="33">1</text></g>
+      <g class="d-ghost"><path class="d-line-s2" d="M234 32 H258"/><rect class="d-tag" x="238" y="24" width="16" height="16" transform="rotate(45 246 32)"/><text class="d-tag-text" x="246" y="33">2</text></g>
+      <g class="d-ghost"><path class="d-line-s2" d="M358 32 H382"/><rect class="d-tag" x="362" y="24" width="16" height="16" transform="rotate(45 370 32)"/><text class="d-tag-text" x="370" y="33">3</text></g>
+      <g class="d-ghost"><path class="d-line-s3" d="M482 32 H506"/><rect class="d-tag" x="486" y="24" width="16" height="16" transform="rotate(45 494 32)"/><text class="d-tag-text" x="494" y="33">4</text></g>
+      <g class="d-ghost"><path class="d-line-s3" d="M606 32 H630"/><rect class="d-tag" x="610" y="24" width="16" height="16" transform="rotate(45 618 32)"/><text class="d-tag-text" x="618" y="33">5</text></g>
+      <g class="d-ghost"><rect class="d-box" x="10" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="60" y="33">Exporters</text></g>
+      <g class="d-ghost"><rect class="d-box" x="134" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="184" y="33">goflow2</text></g>
+      <g class="d-ghost"><rect class="d-store" x="258" y="10" width="100" height="44" rx="14"/><text class="d-strip-name" x="308" y="33">Kafka</text></g>
+      <g><rect class="d-box" x="382" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="432" y="33">Connect</text></g>
+      <g class="d-ghost"><rect class="d-store" x="506" y="10" width="100" height="44" rx="6"/><text class="d-strip-name" x="556" y="33">ClickHouse</text></g>
+      <g class="d-ghost"><rect class="d-box" x="630" y="10" width="100" height="44" rx="3"/><text class="d-strip-name" x="680" y="33">Grafana</text></g>
+      <g><path class="d-line-err" d="M432 54 V84"/><rect class="d-tag" x="424" y="61" width="16" height="16" transform="rotate(45 432 69)"/><text class="d-tag-text" x="432" y="70">E</text><rect class="d-box-soft" x="382" y="84" width="100" height="30" rx="3"/><text class="d-strip-code" x="432" y="100">flows-dlq</text></g>
+    </svg>
+  </div>
+</figure>
 <div class="table-wrap">
 <table>
   <thead><tr><th>What fails</th><th>What happens to the record</th></tr></thead>

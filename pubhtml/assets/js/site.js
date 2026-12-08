@@ -60,7 +60,7 @@
       if (root.classList.contains("nav-open") && !sidebar.contains(e.target) && !navBtn.contains(e.target)) setNav(false);
     });
     var cur = sidebar.querySelector('[aria-current="page"]');
-    if (cur && cur.scrollIntoView && window.innerWidth > 959) cur.scrollIntoView({ block: "nearest" });
+    if (cur && window.innerWidth > 959) { var rail = cur.closest(".sidebar"); if (rail) rail.scrollTop = Math.max(0, rail.scrollTop + cur.getBoundingClientRect().top - rail.getBoundingClientRect().top - rail.clientHeight / 3); }
   }
 
   /* ---- copy buttons on code blocks */

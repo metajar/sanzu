@@ -170,7 +170,7 @@ def gen_header(path, src):
 <header class="masthead">
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false">{ICON_MENU}<span class="visually-hidden">Menu</span></button>
-    <a class="brand" href="{r}index.html"><img src="{r}assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <a class="brand" href="{r}index.html"><picture><source media="(max-width: 640px)" srcset="{r}assets/sanzu-mark.svg" width="36" height="36"><img src="{r}assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
     <span class="brand-rev" title="This site documents Sanzu {VER}">rev {VER}</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>

@@ -249,6 +249,17 @@ main { min-width: 0; padding: 36px clamp(20px, 4vw, 56px) 48px; }
 /* sheets before the current one: solid nodes; after it: hollow */
 .nav-section:has(~ .nav-section [aria-current="page"]) .nav-list a::before,
 .nav-list li:has(~ li [aria-current="page"]) a::before { background: var(--ink); border-color: var(--ink); opacity: 0.55; }
+/* the travelled path: line drawn solid up to the current node, faint after it */
+.nav-list a::before { z-index: 1; }
+.nav-section:has(~ .nav-section [aria-current="page"]) .nav-list a::after,
+.nav-list li:has(~ li [aria-current="page"]) a::after,
+.nav-list a[aria-current="page"]::after {
+  content: ""; position: absolute; left: 3.25px; top: 0; bottom: 0; width: 1.5px; background: var(--ink); opacity: 0.6;
+}
+.nav-list li:first-child a::after { top: 10px; }
+.nav-list li:last-child a::after { bottom: 10px; }
+.nav-list a[aria-current="page"]::after { bottom: auto; height: 0.9em; }
+.nav-list li:first-child a[aria-current="page"]::after { display: none; }
 .nav-list a[aria-current="page"] { color: var(--ink); font-weight: 650; }
 .nav-list a[aria-current="page"]::before { background: var(--ink); border-color: var(--ink); width: 9px; height: 9px; left: -0.5px; top: 0.66em; }
 
@@ -432,6 +443,11 @@ figure.diagram figcaption, figure.code-caption figcaption { font-size: 0.9rem; c
 .d-tag-text { font-family: var(--font-draw); font-weight: 700; font-size: 13px; fill: var(--ink); text-anchor: middle; dominant-baseline: central; }
 .d-inst { fill: var(--bg); stroke: var(--muted); stroke-width: 1.2; }
 .d-ghost { opacity: 0.35; }
+.d-strip-name { font-family: var(--font-draw); font-weight: 700; font-size: 15px; fill: var(--ink); text-anchor: middle; dominant-baseline: central; }
+.d-strip-code { font-family: var(--font-code); font-size: 12px; fill: var(--text); text-anchor: middle; dominant-baseline: central; }
+figure.diagram-strip { margin: 0.75rem 0 1.25rem; }
+figure.diagram-strip .diagram-scroll { padding: 8px 10px; }
+figure.diagram-strip svg { min-width: 560px; }
 .d-err-text { font-family: var(--font-read); font-size: 12px; fill: var(--warn-ink); }
 
 /* flow pulse along the process line: the one authored motion */
