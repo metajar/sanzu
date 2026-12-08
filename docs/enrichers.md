@@ -128,7 +128,7 @@ NetBox is your source of truth.
 | Setting | Variable (Docker) | Helm |
 |---|---|---|
 | on/off | `SANZU_ENRICH_NETBOX_DEVICE_ENABLED`, `SANZU_ENRICH_NETBOX_INTERFACE_ENABLED` | `enrichers.<name>.enabled` |
-| URL | `SANZU_ENRICH_NETBOX_URL` (one for both) | `enrichers.<name>.config.url` |
+| URL | `SANZU_ENRICH_NETBOX_DEVICE_URL`, `SANZU_ENRICH_NETBOX_INTERFACE_URL` | `enrichers.<name>.config.url` |
 | token | `SANZU_ENRICH_NETBOX_DEVICE_TOKEN`, `SANZU_ENRICH_NETBOX_INTERFACE_TOKEN` | `enrichers.<name>.secretRef.token` |
 | ifIndex custom field | `SANZU_ENRICH_NETBOX_INTERFACE_IFINDEX_FIELD` | `enrichers.netbox_interface.config.ifindex_field` |
 | list or lookup | `SANZU_ENRICH_NETBOX_INTERFACE_MODE` | `enrichers.netbox_interface.config.mode` |
@@ -180,7 +180,7 @@ own NetBox:
 ```sh
 cat >> .env <<'EOF'
 SANZU_ENRICH_NETBOX_DEVICE_ENABLED=true
-SANZU_ENRICH_NETBOX_URL=https://netbox.example.com
+SANZU_ENRICH_NETBOX_DEVICE_URL=https://netbox.example.com
 SANZU_ENRICH_NETBOX_DEVICE_TOKEN=...
 EOF
 make up

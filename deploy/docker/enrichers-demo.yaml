@@ -30,12 +30,15 @@ services:
 
   connect:
     environment:
-      SANZU_ENRICH_NETBOX_URL: ${SANZU_ENRICH_NETBOX_URL:-http://netbox-double:8000}
       SANZU_ENRICH_NETBOX_DEVICE_ENABLED: ${SANZU_ENRICH_NETBOX_DEVICE_ENABLED:-true}
+      SANZU_ENRICH_NETBOX_DEVICE_URL: ${SANZU_ENRICH_NETBOX_DEVICE_URL:-http://netbox-double:8000}
       SANZU_ENRICH_NETBOX_DEVICE_TOKEN: ${SANZU_ENRICH_NETBOX_DEVICE_TOKEN:-sanzu-demo-token}
       SANZU_ENRICH_NETBOX_INTERFACE_ENABLED: ${SANZU_ENRICH_NETBOX_INTERFACE_ENABLED:-true}
+      SANZU_ENRICH_NETBOX_INTERFACE_URL: ${SANZU_ENRICH_NETBOX_INTERFACE_URL:-http://netbox-double:8000}
+      # match interfaces by ifIndex (the double's custom field), not by the CSV's names
+      SANZU_ENRICH_NETBOX_INTERFACE_IFINDEX_FIELD: ${SANZU_ENRICH_NETBOX_INTERFACE_IFINDEX_FIELD-snmp_index}
       SANZU_ENRICH_NETBOX_INTERFACE_TOKEN: ${SANZU_ENRICH_NETBOX_INTERFACE_TOKEN:-sanzu-demo-token}
       SANZU_ENRICH_CUSTOMER_ENABLED: ${SANZU_ENRICH_CUSTOMER_ENABLED:-true}
       # the demo's own address space: an address in it without a customer is flagged "customer"
-      SANZU_ENRICH_CUSTOMER_OWN_RANGES: ${SANZU_ENRICH_CUSTOMER_OWN_RANGES:-10.0.0.0/8,2001:db8::/32}
+      SANZU_ENRICH_CUSTOMER_OWN_RANGES: ${SANZU_ENRICH_CUSTOMER_OWN_RANGES:-10.0.0.0/8,192.0.2.0/25}
     # No depends_on netbox-double on purpose: Connect starts (and flags flows) while NetBox is down.
