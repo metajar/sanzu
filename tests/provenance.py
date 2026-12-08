@@ -322,6 +322,10 @@ def edge_cases(tmp):
     res = audit(t, t + 100, "--table", SCRATCH, "--committed", write("committed2", "4 104\n"),
                 "--dlq-headers", dlq_file)
     totals(res, "pending", missing=2, dead_lettered=1, pending=1, unexplained=0)
+    # a partition without a committed offset excuses nothing as pending
+    res = audit(t, t + 100, "--table", SCRATCH, "--committed", write("committed_other", "9 1\n"),
+                "--dlq-headers", dlq_file, rc=1)
+    totals(res, "partition without a committed offset", missing=2, dead_lettered=1, pending=0, unexplained=1)
     # later rows exist, so the window does not reach the head: no tail
     insert([(500, 4, 109, 1)])
     res = audit(t, t + 100, "--table", SCRATCH, "--committed", write("committed3", "4 110\n"),

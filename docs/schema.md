@@ -131,7 +131,7 @@ It reports, for the rows with `time_received` in the window:
 Exit status: 0 clean, 1 duplicates or unexplained offsets, 2 the audit could not run. `--json` gives the per-partition figures and examples.
 
 - `--docker` reads the committed offsets and `flows-dlq` of this directory's Docker stack. Elsewhere, set `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` and pass `--committed FILE` (lines `partition offset`, from `kafka-consumer-groups.sh --describe`) and `--dlq-headers FILE` (`kcat -C -e -q -f '%h\n'` of `flows-dlq`). Without them, dead-lettered records count as unexplained. A read-only user is enough.
-- **Window edges.** Offsets lost just before the window's first or after its last stored offset are not counted. Overlap consecutive windows by a few minutes. When the window reaches the newest stored row and committed offsets are known, it is extended to them, so acknowledged records that were never stored show.
+- **Window edges.** Offsets lost just before the window's first or after its last stored offset are not counted, and a partition with no stored row at all is not reported. Overlap consecutive windows by a few minutes. When the window reaches the newest stored row and committed offsets are known, it is extended to them, so acknowledged records that were never stored show.
 - **Dead-lettered records** can only be matched while they are in `flows-dlq` (its retention), and only those written since this release (older ones have no `sanzu_source`).
 - Rows older than the 15-day TTL are gone: audit well inside it. Run it on a settled window; a replica that lags can show offsets as missing that are on the other one.
 

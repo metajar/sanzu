@@ -15,7 +15,7 @@ rows with time_received in [--from, --to):
   the committed offset (records acknowledged but not stored).
 
 Limits: offsets missing before the first or after the last stored one of the window are not
-seen (overlap consecutive windows by a few minutes). Rows without provenance (65535) are
+seen (overlap consecutive windows by a few minutes), nor is a partition that has no row. Rows without provenance (65535) are
 counted and left out.
 
 Exit status: 0 clean, 1 duplicates or unexplained missing offsets, 2 the audit failed.
@@ -240,8 +240,9 @@ def gaps(ch, t_from, t_to, lookback, committed, dlq, examples, chunk_distinct):
         r["missing"] = size(ranges)
         r["expected"], r["stored"] = hi - lo + 1, hi - lo + 1 - r["missing"]
         pending = []
-        if committed is not None:
-            c = committed.get(p, 0)
+        # no committed offset known for the partition: nothing may be excused as pending
+        if committed is not None and p in committed:
+            c = committed[p]
             pending = [[max(a, c), b] for a, b in ranges if b >= c]
             ranges = [[a, min(b, c - 1)] for a, b in ranges if a < c]
         unexplained = without(ranges, dlq.get(p, [])) if dlq else ranges
