@@ -209,11 +209,14 @@ func TestInFlows(t *testing.T) {
 	if err := os.WriteFile(source, []byte(header+"10.0.0.0/8,C-9,New\nbroken line\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	clock.Advance(10 * time.Minute)
-	for deadline := time.Now().Add(30 * time.Second); metrics.Get("sanzu_enrich_sync_rejected_total", "customer") == 0; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
+	// Step the clock until the next sync is due. (One big jump could land before
+	// the SDK has scheduled it.) The sync is due before stale_after (18m).
+	for steps := 0; metrics.Get("sanzu_enrich_sync_rejected_total", "customer") == 0; steps++ {
+		if steps == 30 {
 			t.Fatal("the broken file was not refused")
 		}
+		clock.Advance(30 * time.Second)
+		time.Sleep(150 * time.Millisecond) // the SDK looks at the clock every 100ms
 	}
 	check("::ffff:10.200.0.1", "::ffff:10.1.2.3", "C-1", "C-4")
 }

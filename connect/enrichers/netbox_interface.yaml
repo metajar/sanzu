@@ -9,6 +9,6 @@ netbox_interface:
     # Empty: match by in_if_name / out_if_name from the interface processor.
     ifindex_field: ${SANZU_ENRICH_NETBOX_INTERFACE_IFINDEX_FIELD:}
     mode: ${SANZU_ENRICH_NETBOX_INTERFACE_MODE:list}   # list | lookup
-  snapshot_dir: ${SANZU_ENRICH_SNAPSHOT_DIR:}
   # sync_interval: 10m   # mode list
   # ttl: 15m             # mode lookup
+  # snapshot_dir:        # overrides SANZU_ENRICH_SNAPSHOT_DIR (warm start)

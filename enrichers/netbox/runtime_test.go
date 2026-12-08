@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,7 +40,7 @@ func start(t testing.TB, clock *sdktest.Clock, yaml string) *harness {
 	h := &harness{t: t, clock: clock, metrics: &sdktest.Metrics{}, log: &sdktest.Logger{}}
 	var err error
 	h.rt, err = sdk.NewRuntime(sdk.RuntimeOptions{
-		Dir: dir, Env: func(string) string { return testToken }, // the only variables read are the tokens
+		Dir: dir, Env: tokens,
 		Logger: h.log, Metrics: h.metrics, Now: clock.Now,
 	})
 	if err != nil {
@@ -47,6 +48,14 @@ func start(t testing.TB, clock *sdktest.Clock, yaml string) *harness {
 	}
 	t.Cleanup(func() { h.rt.Close(context.Background()) })
 	return h
+}
+
+// tokens is the environment of the runtime: the two tokens and nothing else.
+func tokens(name string) string {
+	if strings.HasSuffix(name, "_TOKEN") {
+		return testToken
+	}
+	return ""
 }
 
 // listedYAML enables a listed enricher. The SDK jitters sync_interval by 10 %,

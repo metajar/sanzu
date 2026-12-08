@@ -10,5 +10,5 @@ customer:
     # Space you assign to customers, comma separated (e.g. 10.0.0.0/8): an
     # address in it with no customer is flagged "customer". Empty: never flag.
     own_ranges: ${SANZU_ENRICH_CUSTOMER_OWN_RANGES:}
-  snapshot_dir: ${SANZU_ENRICH_SNAPSHOT_DIR:}
   # sync_interval: 10m
+  # snapshot_dir:        # overrides SANZU_ENRICH_SNAPSHOT_DIR (warm start)
