@@ -15,3 +15,7 @@ func registered() []string                                { return nil }
 
 // DefaultSettings are the SDK defaults (design section 5). U1 fills them in.
 var DefaultSettings = Settings{}
+
+func normIfName(s string) string    { return s }
+func normShortHost(s string) string { return s }
+func normLower(s string) string     { return s }
