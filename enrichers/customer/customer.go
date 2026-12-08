@@ -84,6 +84,13 @@ type source struct {
 	own   []netip.Prefix
 }
 
+// What this source can do. The SDK finds out from the methods; these lines make
+// the compiler check their signatures.
+var (
+	_ sdk.PrefixLister[Out] = (*source)(nil)
+	_ sdk.MissFlagger[Key]  = (*source)(nil)
+)
+
 func newSource(cfg Config) (*source, error) {
 	if cfg.Source == "" {
 		return nil, errors.New("customer: source is empty")

@@ -101,6 +101,12 @@ type interfaceLookup struct {
 // List method is what makes the SDK treat it as listed.
 type interfaceList struct{ interfaceLookup }
 
+var (
+	_ sdk.Looker[InterfaceKey, InterfaceOut] = (*interfaceLookup)(nil)
+	_ sdk.Looker[InterfaceKey, InterfaceOut] = (*interfaceList)(nil)
+	_ sdk.Lister[InterfaceKey, InterfaceOut] = (*interfaceList)(nil)
+)
+
 func newInterfaceSource(cfg InterfaceConfig) (any, error) {
 	c, err := newClient(cfg.URL, cfg.Token)
 	if err != nil {

@@ -58,6 +58,13 @@ func init() {
 
 type deviceSource struct{ c *client }
 
+// What this source can do. The SDK finds out from the methods; these lines make
+// the compiler check their signatures.
+var (
+	_ sdk.Lister[DeviceKey, DeviceOut] = (*deviceSource)(nil)
+	_ sdk.Looker[DeviceKey, DeviceOut] = (*deviceSource)(nil)
+)
+
 func newDeviceSource(cfg DeviceConfig) (*deviceSource, error) {
 	c, err := newClient(cfg.URL, cfg.Token)
 	if err != nil {
