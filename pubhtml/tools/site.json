@@ -32,6 +32,7 @@
       ["operate/monitoring.html", "Monitoring and alerts"],
       ["operate/dashboards.html", "Dashboards tour"],
       ["operate/enrichment-data.html", "Refresh enrichment data"],
+      ["operate/dlq-replay.html", "Replay the DLQ"],
       ["operate/troubleshooting.html", "Troubleshooting"],
       ["operate/security.html", "Security model"]
     ]},
