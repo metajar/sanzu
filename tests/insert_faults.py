@@ -34,17 +34,23 @@ and the rollups and the table settings are reset (also after a failure), and bot
 FAILS when an ID is missing from raw (either replica) or a row has an unknown ID, when a
 stored row's bytes, packets or kafka_partition/kafka_offset differ from its record's, when a
 rollup differs from the raw rows of the same replica (totals per exporter: rollups keep no
-IDs), when clickhouse/audit/provenance.py (run after each fault) reports unexplained offsets
-or disagrees with the ID count, when the rollup reconciliation records a difference or does
-not see the fault's rows, when something reached flows-dlq, when a fault did not take
-effect, or (retry-block only) on any duplicate. Duplicates caused by faults are reported, not
-failed.
+IDs), when the rollup reconciliation does not see the fault's rows or records another
+difference than the tables show, when clickhouse/audit/provenance.py (run after each fault)
+reports unexplained offsets or disagrees with the ID count, when something reached
+flows-dlq, when a fault did not take effect, or (retry-block only) on any duplicate.
+Duplicates caused by faults are reported, not failed.
+
+One difference between a rollup and raw does not fail: after ch-kill, when the reconciliation
+reports exactly it (per replica and rollup: flows, bytes, packets). An INSERT and its
+materialized views are not crash-durable together (ClickHouse issue 104661). The test prints
+"ch-kill: rollup divergence (crash-durability), detected by reconciliation".
 
 Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40),
 ENV_FILE (./.env), REPORT_JSON (write the results there), KEEP=1 (leave the test rows in),
 SABOTAGE (proof that the checks can fail, applied before counting: lose-raw, alter-raw,
 swap-raw (one ID lost, another stored twice: the totals still match), wrong-offset,
-lose-rollup, extra-rollup).
+lose-rollup, extra-rollup). With any fault but ch-kill each of them must fail the run; with
+ch-kill, lose-rollup and extra-rollup are tolerated divergences if the reconciliation sees them.
 """
 import collections
 import json
@@ -522,37 +528,76 @@ def window_overrides():
 
 def reconcile():
     """Refresh sanzu.rollup_reconcile_mv on each replica; return its newest check of HOUR:
-    {replica: {rollup: (raw_flows, rollup_flows, differs)}}."""
+    {replica: {rollup: {"raw": (flows, bytes, packets), "rollup": (...), "differs": 0|1}}}."""
     out = {}
+    columns = ("raw_flows", "raw_bytes", "raw_packets", "rollup_flows", "rollup_bytes",
+               "rollup_packets", "differs")
     for r in REPLICAS:
         since = ch("SELECT toUnixTimestamp64Milli(now64(3))").strip()
         system_on(r, "SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv",
                   "SYSTEM WAIT VIEW sanzu.rollup_reconcile_mv")
 
         def newest(r=r, since=since):
-            got = rows("SELECT `rollup`, argMax(raw_flows, check_time), argMax(rollup_flows, check_time), "
-                       "argMax(differs, check_time) FROM remote('%s', sanzu.rollup_reconcile) "
+            got = rows("SELECT `rollup`, %s FROM remote('%s', sanzu.rollup_reconcile) "
                        "WHERE hour = toDateTime(%d) AND check_time >= fromUnixTimestamp64Milli(%s) "
-                       "GROUP BY `rollup`" % (r, HOUR, since))
-            return got if len(got) == 3 else None
+                       "GROUP BY `rollup`"
+                       % (", ".join("argMax(%s, check_time)" % c for c in columns), r, HOUR, since))
+            return got if len(got) == len(ROLLUPS) else None
 
         got = wait("no new reconciliation of the test hour on %s" % r, newest, 90)
-        out[r] = {k: (int(a), int(b), int(d)) for k, a, b, d in got}
+        out[r] = {}
+        for k, *v in got:
+            v = [int(x) for x in v]
+            out[r][k] = {"raw": v[0:3], "rollup": v[3:6], "differs": v[6]}
     return out
 
 
+def gap(check):
+    """raw minus rollup (flows, bytes, packets) in one reconciliation row."""
+    return [a - b for a, b in zip(check["raw"], check["rollup"])]
+
+
 def reconcile_check(fault, before, part):
-    """The reconciliation saw this fault's rows (duplicates included) and recorded no difference."""
+    """Compare each rollup with raw, and the reconciliation with both.
+
+    The reconciliation must have counted this fault's rows, and the change it records in
+    raw - rollup, per replica and rollup, must equal what the tables show. A rollup that differs
+    from raw fails, except after ch-kill when the reconciliation reports exactly that difference:
+    an INSERT and its materialized views are not crash-durable together (ClickHouse issue 104661).
+    """
     after = reconcile()
-    stored = {r["replica"]: r["rows"] for r in part if r["table"] == "flows"}
-    problems = []
-    note = {"differing": sum(v[2] for rep in after.values() for v in rep.values()),
-            "raw_flows_grew_by": {r: after[r]["1m"][0] - before[r]["1m"][0] for r in REPLICAS}}
-    if note["differing"]:
-        problems.append("%s: rollup_reconcile records a difference: %s" % (fault, after))
-    if note["raw_flows_grew_by"] != stored:
-        problems.append("%s: rollup_reconcile raw_flows grew by %s, the fault stored %s"
-                        % (fault, note["raw_flows_grew_by"], stored))
+    by = {(r["replica"], r["table"]): r for r in part}
+    problems, divergence = [], []
+    for replica in REPLICAS:
+        raw = by[replica, "flows"]
+        grew = after[replica]["1m"]["raw"][0] - before[replica]["1m"]["raw"][0]
+        if grew != raw["rows"]:
+            problems.append("%s: rollup_reconcile raw_flows on %s grew by %d, the fault stored %d"
+                            % (fault, replica, grew, raw["rows"]))
+        for table in ROLLUPS:
+            name = table[len("flows_"):]
+            row = by[replica, table]
+            measured = [raw[k] - row[k] for k in ("extra_flows", "extra_bytes", "extra_packets")]
+            check = after[replica][name]
+            recorded = [a - b for a, b in zip(gap(check), gap(before[replica][name]))]
+            reported = recorded == measured and check["differs"] == int(any(gap(check)))
+            if not reported:
+                problems.append("%s: rollup_reconcile on %s records raw - %s = %s (differs=%d), the "
+                                "tables show %s (flows, bytes, packets)"
+                                % (fault, replica, table, recorded, check["differs"], measured))
+            if row["equals_raw"]:
+                continue
+            if fault == "ch-kill" and reported and any(measured):
+                divergence.append({"replica": replica, "table": table, "raw_minus_rollup": measured})
+            else:
+                problems.append("%s: %s on %s differs from flows_local on %s (rollup %d flows, raw %d)"
+                                % (fault, table, replica, replica, row["rows"], raw["rows"]))
+    note = {"differing": sum(c["differs"] for rep in after.values() for c in rep.values())}
+    if divergence:
+        note["divergence"] = divergence
+        log("ch-kill: rollup divergence (crash-durability), detected by reconciliation: %s" % "; ".join(
+            "%s on %s: raw - rollup = %+d flows, %+d bytes, %+d packets"
+            % (d["table"], d["replica"], *d["raw_minus_rollup"]) for d in divergence))
     return after, note, problems
 
 
@@ -587,12 +632,12 @@ def delete_datasets():
     left = {t: int(ch("SELECT count() FROM clusterAllReplicas(sanzu, sanzu.%s_local) WHERE %s"
                       % (t, where))) for t in ("flows",) + ROLLUPS}
     after = reconcile()
-    differing = sum(v[2] for rep in after.values() for v in rep.values())
+    differing = sum(c["differs"] for rep in after.values() for c in rep.values())
     if any(left.values()) or differing:
         return ["rows left %s, reconciliation %s" % (left, after)]
     log("cleanup: test rows left in raw and rollups: %d; rollup_reconcile differences for the test "
         "hour: 0 (%s)" % (sum(left.values()), ", ".join(
-            "%s raw=%d" % (r, after[r]["1m"][0]) for r in REPLICAS)))
+            "%s raw=%d" % (r, after[r]["1m"]["raw"][0]) for r in REPLICAS)))
     return []
 
 
@@ -627,7 +672,7 @@ def sabotage(ds):
     elif SABOTAGE:
         raise Fail("unknown SABOTAGE=%s" % SABOTAGE)
     if SABOTAGE:
-        log("SABOTAGE=%s applied: this run must FAIL" % SABOTAGE)
+        log("SABOTAGE=%s applied" % SABOTAGE)
         sync_replicas()
 
 
@@ -687,9 +732,6 @@ def measure(fault, ds):
             total = sum(v[0] for v in have.values())
             result.append(dict(fault=fault, table=t, replica=r, acked=ds.n, rows=total,
                                equals_raw=not differs, **extra(have)))
-            if differs:
-                problems.append("%s: %s on %s differs from flows_local on %s (rollup %d flows, raw %d)"
-                                % (fault, t, r, r, total, sum(v[0] for v in raw.values())))
     return result, problems, stored
 
 
@@ -857,7 +899,11 @@ def main(definitions):
             json.dump(report, f, indent=1)
     if problems:
         raise Fail("\n  " + "\n  ".join(problems))
-    log("OK: no acknowledged ID missing, every rollup equals raw")
+    diverged = sorted({d["table"] for f in report["faults"].values()
+                       for d in f["note"]["reconcile"].get("divergence", ())})
+    log("OK: no acknowledged ID missing, " + (
+        "every rollup equals raw" if not diverged else
+        "rollups equal raw except %s after ch-kill, reported by the reconciliation" % ", ".join(diverged)))
 
 
 def on_signal(*_):
