@@ -1,0 +1,14 @@
+# customer: customer ID and name of source and destination address
+# (src_customer_*, dst_customer_*). Contract: enrichers/customer/customer.go.
+# Optional secret: SANZU_ENRICH_CUSTOMER_TOKEN, the Authorization header of an
+# http(s) source (environment only).
+customer:
+  enabled: ${SANZU_ENRICH_CUSTOMER_ENABLED:false}
+  config:
+    # A CSV file or http(s) URL; the default is the demo data.
+    source: ${SANZU_ENRICH_CUSTOMER_SOURCE:/connect/data/customers.csv}
+    # Space you assign to customers, comma separated (e.g. 10.0.0.0/8): an
+    # address in it with no customer is flagged "customer". Empty: never flag.
+    own_ranges: ${SANZU_ENRICH_CUSTOMER_OWN_RANGES:}
+  # sync_interval: 10m
+  # snapshot_dir:        # overrides SANZU_ENRICH_SNAPSHOT_DIR (warm start)

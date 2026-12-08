@@ -3,5 +3,7 @@
 package main
 
 import (
+	_ "github.com/metajar/sanzu/enrichers/customer"
+	_ "github.com/metajar/sanzu/enrichers/netbox"
 	_ "github.com/metajar/sanzu/enrichers/remote"
 )

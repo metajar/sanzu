@@ -3,10 +3,14 @@
 package main
 
 import (
+	_ "github.com/metajar/sanzu/enrichers/customer"
+	_ "github.com/metajar/sanzu/enrichers/netbox"
 	_ "github.com/metajar/sanzu/enrichers/remote"
 )
 
 // generatedImports is what this binary was built with.
 var generatedImports = []string{
+	"github.com/metajar/sanzu/enrichers/customer",
+	"github.com/metajar/sanzu/enrichers/netbox",
 	"github.com/metajar/sanzu/enrichers/remote",
 }
