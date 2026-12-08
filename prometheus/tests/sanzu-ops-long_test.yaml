@@ -1,5 +1,5 @@
 # promtool tests for the alerts of sanzu-ops-alerts.yaml whose cases span hours: retention
-# headroom, deleted-unread and the disks. Evaluated every minute to keep them quick.
+# headroom, deleted-unread and the disks. Evaluated every 30 s (not 15 s) to keep them quick.
 # Retention is 4 h here (sanzu-ops-retention-4h.yaml) instead of 48 h; the real constant is tested
 # in sanzu-ops-recording_test.yaml. In the headroom cases the consumer stops at 1h (C stays put),
 # so the age of the oldest unread record is t - 1h and the upper bound moves 2h -> 3h -> 4h.
@@ -8,7 +8,7 @@ rule_files:
   - ../rules/sanzu-ops-recording.yaml
   - ../rules/sanzu-ops-alerts.yaml
 
-evaluation_interval: 1m
+evaluation_interval: 30s
 group_eval_order:
   - sanzu-ops-retention
   - sanzu-ops-kafka
@@ -18,14 +18,14 @@ group_eval_order:
 
 tests:
   - name: 'headroom low: over half of retention used'
-    interval: 1m
+    interval: 30s
     input_series:
       - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
-        values: '0+60x330'
+        values: '0+30x660'
       - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
-        values: '0+60x60 3600x270'
+        values: '0+30x120 3600x540'
       - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
-        values: '0x60 60+60x269'
+        values: '0x120 30+30x539'
     alert_rule_test:
       - eval_time: 3h
         alertname: SanzuKafkaRetentionHeadroomLow
@@ -46,28 +46,28 @@ tests:
               runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaretentionheadroomlow'
 
   - name: 'headroom low near miss: constantly 1.5 h behind (upper bound 2 h = exactly half)'
-    interval: 1m
+    interval: 30s
     input_series:
       - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
-        values: '0+60x330'
+        values: '0+30x660'
       - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
-        values: '-1x89 0+60x240'
+        values: '-1x179 0+30x480'
       - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
-        values: '-1x89 5400x240'
+        values: '-1x179 5400x480'
     alert_rule_test:
       - eval_time: 5h
         alertname: SanzuKafkaRetentionHeadroomLow
         exp_alerts: []
 
   - name: 'headroom critical: over three quarters used'
-    interval: 1m
+    interval: 30s
     input_series:
       - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
-        values: '0+60x330'
+        values: '0+30x660'
       - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
-        values: '0+60x60 3600x270'
+        values: '0+30x120 3600x540'
       - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
-        values: '0x60 60+60x269'
+        values: '0x120 30+30x539'
     alert_rule_test:
       - eval_time: 4h
         alertname: SanzuKafkaRetentionHeadroomCritical
@@ -75,7 +75,7 @@ tests:
       - eval_time: 4h1m
         alertname: SanzuKafkaRetentionHeadroomCritical
         exp_alerts: []
-      - eval_time: 4h2m
+      - eval_time: 4h1m30s
         alertname: SanzuKafkaRetentionHeadroomCritical
         exp_alerts:
           - exp_labels:
@@ -88,14 +88,14 @@ tests:
               runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaretentionheadroomcritical'
 
   - name: 'headroom critical near miss: constantly 2.5 h behind (upper bound 3 h)'
-    interval: 1m
+    interval: 30s
     input_series:
       - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
-        values: '0+60x330'
+        values: '0+30x660'
       - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
-        values: '-1x149 0+60x180'
+        values: '-1x299 0+30x360'
       - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
-        values: '-1x149 9000x180'
+        values: '-1x299 9000x360'
     alert_rule_test:
       - eval_time: 5h
         alertname: SanzuKafkaRetentionHeadroomCritical

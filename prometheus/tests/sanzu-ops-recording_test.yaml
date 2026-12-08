@@ -460,6 +460,32 @@ tests:
           - labels: 'sanzu:kafka_partitions_stalled:count{consumergroup="sanzu-connect", topic="flows-raw"}'
             value: 1
 
+  # Partition 0 commits every 5 minutes. Partition 1 has had a backlog for 15 seconds only.
+  - name: 'not stalled: a slow committer, and a quiet partition that just got a record'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+100x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '500x19 600x20 700x20 800x20'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '99500+100x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '10x78 11x2'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="1"}'
+        values: '10x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="1"}'
+        values: '0x78 1x2'
+    promql_expr_test:
+      - expr: sanzu:kafka_partition_stalled:lag_messages
+        eval_time: 19m45s
+        exp_samples: []
+      - expr: sanzu:kafka_partitions_stalled:count
+        eval_time: 19m45s
+        exp_samples:
+          - labels: 'sanzu:kafka_partitions_stalled:count{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 0
+
   # At 5m lag = 40000, net rate 300 - 100 = 200/s.
   - name: 'catch-up while draining: 60000 behind, 200 records/s net'
     interval: 15s

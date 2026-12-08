@@ -397,6 +397,16 @@ tests:
         alertname: SanzuKafkaUnderReplicated
         exp_alerts: []
 
+  - name: 'under-replicated near miss: all replicas in sync'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_under_replicated_partition{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SanzuKafkaUnderReplicated
+        exp_alerts: []
+
   - name: 'under min ISR for 1 minute'
     interval: 15s
     input_series:
@@ -553,6 +563,58 @@ tests:
               description: 'Consuming 5% slower than records arrive, with Connect at the partition count or the autoscaler maximum. Add CPU per replica, raise the maximum, or add partitions.'
               runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuconnectscaleceiling'
 
+  - name: 'scale ceiling: a 3% shortfall is enough'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1455x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '99000+1455x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+45x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '1000+45x100'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '2x100'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: 'Connect is falling behind flows-raw and cannot scale out further'
+              description: 'Consuming 3% slower than records arrive, with Connect at the partition count or the autoscaler maximum. Add CPU per replica, raise the maximum, or add partitions.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuconnectscaleceiling'
+
+  - name: 'scale ceiling near miss: 1.5% shortfall'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1477.5x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '99000+1477.5x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+22.5x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '1000+22.5x100'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '2x100'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts: []
+
   - name: 'scale ceiling: autoscaler at its maximum'
     interval: 15s
     input_series:
@@ -698,6 +760,16 @@ tests:
       - eval_time: 10m
         alertname: SanzuClickHouseInsertsDelayed
         exp_alerts: []
+      - eval_time: 12m
+        alertname: SanzuClickHouseInsertsDelayed
+        exp_alerts: []
+
+  - name: 'delayed near miss: old delays, counter flat'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseProfileEvents_DelayedInserts{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '7x60'
+    alert_rule_test:
       - eval_time: 12m
         alertname: SanzuClickHouseInsertsDelayed
         exp_alerts: []
@@ -899,6 +971,24 @@ tests:
               severity: 'warning'
             exp_annotations:
               summary: '3% of decoded flows are not reaching flows-raw'
+              description: 'For 15 minutes goflow2 has decoded more flows than Kafka appended. The missing flows are lost. Check goflow2 logs for produce errors and the Kafka brokers.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzucollectorkafkashortfall'
+
+  - name: 'collector shortfall at 1.6 flows/s, just above the idle cut-off'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+24x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0x100'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+            exp_annotations:
+              summary: '100% of decoded flows are not reaching flows-raw'
               description: 'For 15 minutes goflow2 has decoded more flows than Kafka appended. The missing flows are lost. Check goflow2 logs for produce errors and the Kafka brokers.'
               runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzucollectorkafkashortfall'
 
