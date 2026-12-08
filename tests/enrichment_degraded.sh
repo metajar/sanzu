@@ -16,8 +16,10 @@
 # Quiet on success; exits non-zero with a reason on failure.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-CONNECT_IMAGE=${CONNECT_IMAGE:-redpandadata/connect:4.121.0}
-BENTO_IMAGE=${BENTO_IMAGE:-ghcr.io/warpstreamlabs/bento:1.23.0}
+# Connect and Bento here are the Sanzu builds of this checkout (enrichers/build/):
+# connect/processors/enrich_plugins.yaml needs them.
+CONNECT_IMAGE=${CONNECT_IMAGE:-$("$root/tests/enrichers_images.sh" connect)}
+BENTO_IMAGE=${BENTO_IMAGE:-$("$root/tests/enrichers_images.sh" bento)}
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -66,6 +68,8 @@ grep -Eq '^[[:space:]]*command:.*"run",[[:space:]]*"--chilled"' deploy/docker/co
 checked=0
 for pf in connect/processors/*.yaml; do
   name=$(basename "$pf" .yaml)
+  # no data files of its own: tests/enrichers_degraded.sh breaks its sources
+  [ "$name" = enrich_plugins ] && continue
   files=$(grep -o '/connect/data/gen/[A-Za-z0-9_.-]*' "$pf" | sort -u)
   [ -n "$files" ] || fail "$pf references no /connect/data/gen/ file"
   for path in $files; do
