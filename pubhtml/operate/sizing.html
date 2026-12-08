@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sizing and scaling · Sanzu</title>
 <meta name="description" content="How many cores Sanzu needs for a given flow rate: what was measured in load test B, what is extrapolated, and how to scale each tier.">
-<meta name="sanzu:source" content="docs/benchmarks/load-test-b.md deploy/helm/README.md CHANGELOG.md">
+<meta name="sanzu:source" content="docs/benchmarks/load-test-b.md deploy/helm/README.md CHANGELOG.md goflow2/README.md docs/dlq-replay.md prometheus/rules/sanzu-alerts.yaml">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/operate/sizing.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 8</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -212,7 +212,7 @@
 <p>Scaling on consumer lag instead of CPU needs an external-metrics adapter (KEDA's Kafka scaler or prometheus-adapter). The chart does not ship one.</p>
 
 <h3 id="connect-input-batching">Connect: input batching</h3>
-<p>Setting <code>connect.pipeline.inputBatchCount: 2000</code> and <code>inputBatchPeriod: 200ms</code> processes records in groups. In the test this raised the rate from 2,440 to 3,260 flows/s per core, so about a quarter fewer cores <span class="badge badge-measured">measured</span>. The price: one row that ClickHouse rejects sends its whole group to the dead-letter topic, while the good rows are also stored. Replaying that topic would duplicate them. That is why it ships off.</p>
+<p>Setting <code>connect.pipeline.inputBatchCount: 2000</code> and <code>inputBatchPeriod: 200ms</code> processes records in groups. In the test this raised the rate from 2,440 to 3,260 flows/s per core, so about a quarter fewer cores <span class="badge badge-measured">measured</span>. The price: one row that ClickHouse rejects sends its whole group to the dead-letter topic, while the good rows are also stored. The <a href="dlq-replay.html">replay tool</a> therefore skips those records unless you pass <code>--include-batched</code>, which can duplicate rows. That is why it ships off.</p>
 
 <h3 id="clickhouse-more-shards">ClickHouse: more shards</h3>
 <p>A <em>shard</em> holds part of the data; each shard has two replicas for safety. <code>clickhouse.shardsCount</code> adds shards, and the tables already use distributed names, so no schema change is needed. Backups taken from N shards restore only to N shards.</p>
@@ -228,6 +228,7 @@
   <tbody>
     <tr><td>Lag grows, Connect at its CPU request</td><td>Not enough Connect</td><td>Add replicas or CPU.</td></tr>
     <tr><td>Lag grows, Connect mostly idle</td><td>ClickHouse is slow, or one hot partition</td><td>Check insert latency and lag per partition on Pipeline health.</td></tr>
+    <tr><td><code>SanzuCollectorUdpLoss</code> fires</td><td>goflow2 reads its sockets too slowly, or their buffers are too small</td><td>Check goflow2's CPU first: see <a href="troubleshooting.html#udp-loss">UDP datagrams are being lost</a>.</td></tr>
   </tbody>
 </table>
 </div>

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Delivery, retries and the DLQ · Sanzu</title>
 <meta name="description" content="Sanzu's delivery guarantee stage by stage: when offsets are committed, what is retried, what reaches flows-dlq, and where loss or duplicates can happen.">
-<meta name="sanzu:source" content="connect/pipeline.yaml deploy/helm/README.md tests/insert_dlq.sh docs/benchmarks/load-test-b.md CHANGELOG.md">
+<meta name="sanzu:source" content="connect/pipeline.yaml deploy/helm/README.md tests/insert_dlq.sh docs/benchmarks/load-test-b.md CHANGELOG.md docs/dlq-replay.md goflow2/README.md prometheus/rules/sanzu-alerts.yaml">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/architecture/delivery.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Architecture</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/<wbr>pipeline.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/tests/insert_dlq.sh">tests/<wbr>insert_dlq.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/<wbr>pipeline.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/tests/insert_dlq.sh">tests/<wbr>insert_dlq.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -282,16 +282,17 @@
 <p><code>tests/insert_dlq.sh</code> (<code>make test-insert-dlq</code>) checks both halves on a running Docker stack. It adds a constraint that rejects chosen rows, and expects exactly the good rows in ClickHouse, exactly the bad ones in <code>flows-dlq</code> and committed offsets past them. Then it stops <code>clickhouse-01</code> for 20 s and expects nothing in the DLQ and each flow stored exactly once after the restart.</p>
 
 <h2 id="the-dead-letter-topic-e">The dead-letter topic <span class="stream">E</span></h2>
-<p>Two kinds of record end up in <code>flows-dlq</code>. Both keep the original Kafka key and carry the error text in the header <code>sanzu_error</code>.</p>
+<p>Two kinds of record end up in <code>flows-dlq</code>. Both keep the original Kafka key.</p>
 <div class="table-wrap">
 <table>
-  <thead><tr><th>Cause</th><th>Record value</th></tr></thead>
+  <thead><tr><th>Cause</th><th>Record value</th><th><code>sanzu_stage</code></th></tr></thead>
   <tbody>
-    <tr><td>Decode or normalize failed (for example, bytes that are not a flow message, or an address that is neither 4 nor 16 bytes)</td><td>The original bytes, as received from <code>flows-raw</code></td></tr>
-    <tr><td>ClickHouse rejected the row as bad data</td><td>The enriched row as Connect tried to insert it</td></tr>
+    <tr><td>Decode or normalize failed (for example, bytes that are not a flow message, or an address that is neither 4 nor 16 bytes)</td><td>The original bytes, as received from <code>flows-raw</code></td><td><code>decode</code></td></tr>
+    <tr><td>ClickHouse rejected the row as bad data</td><td>The enriched row as Connect tried to insert it</td><td><code>insert</code></td></tr>
   </tbody>
 </table>
 </div>
+<p>Each record carries headers, named values stored with the message: <code>sanzu_error</code> (the error text), <code>sanzu_stage</code> and <code>sanzu_input_batch</code> (the value of <code>CONNECT_INPUT_BATCH_COUNT</code> when it was written). The last two are new in 0.1.1; records written by 0.1.0 have only <code>sanzu_error</code>. A replayed record that fails again also carries <code>sanzu_replay_run</code> and <code>sanzu_replay_of</code>.</p>
 <p>What does <em>not</em> go there:</p>
 <ul>
   <li>Transient insert failures, however long they last.</li>
@@ -300,11 +301,11 @@
 <p>The topic has one partition. Docker keeps one copy; the Helm chart keeps three, for 168 hours. The alert <code>SanzuDLQRateNonZero</code> fires when Connect writes to it. To look at the error headers on the Docker stack (default project name <code>docker</code>):</p>
 <pre><code>docker run --rm --network docker_default edenhill/kcat:1.7.1 \
   -b kafka:9092 -t flows-dlq -C -e -q -f '%h\n'</code></pre>
-<div class="callout callout-warning">
-<p class="callout-title">There is no DLQ replay tool yet</p>
-<p>Version 0.1.0 keeps the rejected records so you can see why they failed. It does not put them back into the pipeline for you.</p>
-</div>
-<p>One upgrade case to know: on Kubernetes the migrations run after the new pods are created (a <code>post-install,post-upgrade</code> hook), so a release that adds a column can send rows to <code>flows-dlq</code> until the Job finishes.</p>
+<h3 id="replaying-it">Replaying it</h3>
+<p>Once the cause is fixed, the <a href="../learn/glossary.html#dlq-replay">replay tool</a> (new in 0.1.1) sends the records through again. A rejected row is inserted again, one row per <code>INSERT</code>. A record that failed to decode goes back to <code>flows-raw</code>. A dry run first shows what is there. Each record is replayed once per replay consumer group. Procedure, options and limits: <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</p>
+<h3 id="upgrades-and-the-schema">Upgrades and the schema</h3>
+<p>On Kubernetes the database migrations are a <a href="../learn/glossary.html#helm-hook">Helm hook</a> Job. Since 0.1.1, on upgrade it runs <em>before</em> Helm applies any upgraded resource (<code>pre-upgrade</code>), so new Connect pods do not meet an old schema. If ClickHouse is unreachable or a migration fails, the upgrade fails and no resource is changed; migrations already applied stay applied. In 0.1.0 the Job ran after the upgrade, and rows written to a column that did not exist yet went to <code>flows-dlq</code>.</p>
+<p>On a first install the Job runs after the resources are created (<code>post-install</code>). Connect may start before the tables exist. Its inserts then fail with an unknown database or table, which is retried, not dead-lettered.</p>
 
 <h2 id="why-input-batching-is-off">Why input batching is off</h2>
 <p>Connect can group records from a partition into a batch <em>before</em> processing them (<code>CONNECT_INPUT_BATCH_COUNT</code>, default 1, which is off). It saves CPU, because each processor pays its overhead once per batch.</p>
@@ -317,12 +318,11 @@
   </tbody>
 </table>
 </div>
-<p>Both figures are from load test B on one 16-vCPU host on 2026-12-05. With batching on, the good rows of that batch are also stored, so nothing is lost, but anyone replaying the DLQ would insert them twice. That is why the faster setting is not the default. On Kubernetes the values are <code>connect.pipeline.inputBatchCount</code> and <code>inputBatchPeriod</code>.</p>
+<p>Both figures are from load test B on one 16-vCPU host on 2026-12-05. With batching on, the good rows of that batch are also stored, so nothing is lost, but inserting them again from the DLQ would store them twice. The replay tool therefore skips insert records written with batching on, unless you pass <code>--include-batched</code>. That is why the faster setting is not the default. On Kubernetes the values are <code>connect.pipeline.inputBatchCount</code> and <code>inputBatchPeriod</code>.</p>
 
 <h2 id="loss-ahead-of-kafka">Loss ahead of Kafka</h2>
 <h3 id="udp-before-goflow2">UDP, before goflow2</h3>
-<p>Nothing acknowledges a flow export. <code>goflow2_flow_dropped_packets_total</code> counts what goflow2 dropped from its own queue. Datagrams the kernel drops because the socket buffer is full, and packets lost on the network, are not exported as metrics and cannot be recovered. In Docker the kernel counters can be read by hand (if you run the stack with a <code>.env</code> file, add <code>--env-file .env</code> after <code>compose</code>):</p>
-<pre><code>docker compose -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp</code></pre>
+<p>Nothing acknowledges a flow export. <code>goflow2_flow_dropped_packets_total</code> counts what goflow2 dropped from its own queue. The kernel also drops datagrams when a socket <a href="../learn/glossary.html#receive-buffer">receive buffer</a> is full, before goflow2 sees them. Since 0.1.1 a <a href="../learn/glossary.html#node-exporter">node-exporter</a> beside goflow2 exports that count, and the alert <code>SanzuCollectorUdpLoss</code> fires when more than 0.1% of arriving datagrams are dropped this way for 5 minutes. Loss on the network, on the host's interface, or on the way to the container or pod is still not counted. None of the lost flows can be recovered. What to do: <a href="../operate/troubleshooting.html#udp-loss">UDP datagrams are being lost</a>.</p>
 
 <h3 id="goflow2-to-kafka-acks-1">goflow2 to Kafka: acks=1</h3>
 <p>goflow2 v2.2.7 hard-codes its Kafka producer to <code>acks=1</code>: the partition leader confirms a record before the followers have it, and there is no flag to change that. On Kubernetes, with three brokers, a broker <em>crash</em> can lose the last few milliseconds of records. A graceful restart moves leadership first and does not. Those records had not been acknowledged to anything downstream.</p>
@@ -333,6 +333,7 @@
   <li>In the single-pod-kill run on a kind cluster, with hard kills, all 15,364 acknowledged test records were stored and 0.67% were duplicated by the killed consumers <span class="badge badge-measured">measured</span>.</li>
   <li>In load test run B2, with no failures, stored rows never exceeded produced records <span class="badge badge-measured">measured</span>.</li>
 </ul>
+<p>Replaying the dead-letter topic can also duplicate rows if the same records are sent twice, for example with a new replay group: see <a href="../operate/dlq-replay.html#duplicates">the guarantee and its limits</a>.</p>
 <p>Related: <a href="kubernetes.html">High availability and backups</a> and <a href="../operate/troubleshooting.html">Troubleshooting</a>.</p>
 
 </article>
@@ -351,7 +352,12 @@
     <li><a href="#the-guarantee-hop-by-hop">The guarantee, hop by hop</a></li>
     <li><a href="#offsets-follow-the-acknowledgement">Offsets follow the acknowledgement</a></li>
     <li><a href="#what-happens-when-an-insert-fails">What happens when an insert fails</a></li>
-    <li><a href="#the-dead-letter-topic-e">The dead-letter topic E</a></li>
+    <li><a href="#the-dead-letter-topic-e">The dead-letter topic E</a>
+      <ol>
+        <li><a href="#replaying-it">Replaying it</a></li>
+        <li><a href="#upgrades-and-the-schema">Upgrades and the schema</a></li>
+      </ol>
+    </li>
     <li><a href="#why-input-batching-is-off">Why input batching is off</a></li>
     <li><a href="#loss-ahead-of-kafka">Loss ahead of Kafka</a>
       <ol>

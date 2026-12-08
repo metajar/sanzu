@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Why a pipeline · Sanzu</title>
 <meta name="description" content="The six jobs of a flow system, why Sanzu gives each its own tier, what that buys when something fails or grows, and what Sanzu does not try to do.">
-<meta name="sanzu:source" content="docs/prd-netflow-pipeline.md">
+<meta name="sanzu:source" content="docs/prd-netflow-pipeline.md docs/dlq-replay.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/learn/why-a-pipeline.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Learn</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Source</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -181,8 +181,9 @@
 
 <h3 id="failures-stay-where-they-happen">Failures stay where they happen</h3>
 <ul>
-  <li>A record that cannot be decoded goes to a separate dead-letter topic and does not block the ones behind it.</li>
+  <li>A record that cannot be decoded goes to a separate <a href="glossary.html#dlq">dead-letter topic</a> and does not block the ones behind it.</li>
   <li>A row that ClickHouse rejects is separated from its batch and sent to the same topic; the good rows are stored.</li>
+  <li>Records in that topic can be <a href="../operate/dlq-replay.html">replayed</a> once the cause is fixed.</li>
   <li>An enrichment that has no answer, or whose data file is broken, leaves its own fields empty and flags the flow. The flow is stored.</li>
   <li>On Kubernetes, the collector, Kafka, Connect, ClickHouse and Keeper each run more than one pod, so losing one leaves the rest working; see <a href="../architecture/kubernetes.html">High availability and backups</a>.</li>
 </ul>
