@@ -1,0 +1,86 @@
+# Sanzu Docker stack. Ports and project name come from .env when present
+# (written by the hub's .aitools/bin/setup-worktree); otherwise compose defaults apply.
+COMPOSE_FILE_PATH := deploy/docker/compose.yaml
+ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
+COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
+
+.DEFAULT_GOAL := help
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-release check
+
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+up: ## Start the full stack and wait until it is healthy
+	$(COMPOSE) up -d --wait
+
+down: ## Stop the stack and delete its containers, networks and volumes
+	$(COMPOSE) down -v --remove-orphans
+
+smoke: up ## Start the stack, then check flows reach ClickHouse (leaves it running)
+	tests/smoke.sh
+
+test: ## Unit-level checks that need no running stack
+	tests/smoke_connect.sh
+	tests/security_docker.sh static
+	tests/enrichment_check.sh
+	@if [ -f tests/dashboards_static.py ]; then python3 tests/dashboards_static.py; fi
+	python3 generator/sflow_demo.py --selftest
+	tests/loadtest_static.sh
+
+check: ## Every check that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
+	ci/run.sh check
+
+test-release: ## Release record is consistent: VERSION = chart version/appVersion, CHANGELOG entry, CI config
+	tests/release_check.sh
+
+enrich-data: ## Compile connect/data sources into connect/data/gen (restart Connect after)
+	connect/data/build
+
+test-enrichment: ## Enrichment checks without a stack (data in sync, tools, N1 independence)
+	tests/enrichment_check.sh
+
+test-enrichment-degraded: ## Missing/corrupt data file per processor: flows flagged, never errored or sent to the DLQ
+	tests/enrichment_degraded.sh
+
+test-enrichment-e2e: up ## Start the stack, then check fixture flows are enriched end to end
+	tests/enrichment_e2e.sh
+
+bench-enrichment: ## Enrichment throughput in the pinned Connect image (warns below ENRICH_BENCH_MIN)
+	tests/enrichment_bench.sh
+
+bench-loadtest: ## Load test B: loader -> Kafka -> Connect -> ClickHouse, report in loadtest/results (LOADTEST_RATE, LOADTEST_DURATION, ...; see loadtest/README.md)
+	loadtest/run.sh
+
+test-rollups: up ## Start the stack, then check the rollup tables (leaves it running)
+	tests/rollups.sh
+
+test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to flows-dlq (rest stored, no endless retry; ClickHouse down => no DLQ)
+	tests/insert_dlq.sh
+
+test-security: up ## Start the stack, then check ports bind to loopback, query-log TTL, ClickHouse read users (leaves it running)
+	tests/security_docker.sh live
+
+test-dashboards: up ## Start the stack, wait for rollup rows, then check the dashboards live
+	python3 tests/dashboards.py
+
+test-dashboards-boundary: up ## Start the stack, then check the Count (boundary) filter totals and 60 s res bucketing on synthetic rows
+	python3 tests/dashboards_boundary.py
+
+test-monitoring: ## Check Prometheus targets, tier series and dashboard panels (needs a running stack; does not start it)
+	python3 tests/monitoring.py
+	python3 tests/monitoring_dashboard.py --live
+
+test-monitoring-rules: ## promtool config check + rule unit tests, dashboard static check (no stack needed)
+	tests/monitoring_rules.sh
+
+test-helm: ## Helm chart checks, no cluster: lint, render, kubeconform (+ operator CRDs), assertions
+	tests/helm/run.sh
+
+helm-kind: ## Install the chart on a throwaway kind cluster, kill one pod per tier, check no acked data lost (slow; not in the suite)
+	tests/helm_kind.sh
+
+ps: ## List the stack's containers
+	$(COMPOSE) ps -a
+
+logs: ## Follow logs (SERVICE=name to pick one)
+	$(COMPOSE) logs -f --tail=100 $(SERVICE)

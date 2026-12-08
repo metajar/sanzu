@@ -1,0 +1,46 @@
+{{- /*
+Optional CPU-based HorizontalPodAutoscaler for Connect (connect.autoscaling.enabled).
+Connect is CPU-bound (docs/benchmarks/load-test-b.md#sizing), so CPU utilisation of the
+requests tracks the flow rate. Replicas beyond the flows-raw partition count would sit idle
+in the consumer group, so maxReplicas may not exceed kafka.topics.flowsRaw.partitions.
+Scaling on consumer lag needs an external-metrics adapter (KEDA, prometheus-adapter) and is
+not part of the chart.
+*/ -}}
+{{- $a := .Values.connect.autoscaling }}
+{{- if $a.enabled }}
+{{- $parts := int .Values.kafka.topics.flowsRaw.partitions }}
+{{- if gt (int $a.maxReplicas) $parts }}
+{{- fail (printf "connect.autoscaling.maxReplicas (%d) exceeds kafka.topics.flowsRaw.partitions (%d): extra Connect replicas would get no partition" (int $a.maxReplicas) $parts) }}
+{{- end }}
+{{- if gt (int $a.minReplicas) (int $a.maxReplicas) }}
+{{- fail "connect.autoscaling.minReplicas exceeds maxReplicas" }}
+{{- end }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "sanzu.fullname" . }}-connect
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "connect") | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "sanzu.fullname" . }}-connect
+  minReplicas: {{ $a.minReplicas }}
+  maxReplicas: {{ $a.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $a.targetCPUUtilizationPercentage }}
+  behavior:
+    # A rebalance pauses consumption of the moved partitions for a few seconds:
+    # scale down slowly so a short dip does not cause a rebalance storm.
+    scaleDown:
+      stabilizationWindowSeconds: {{ $a.scaleDownStabilizationSeconds }}
+      policies:
+        - {type: Pods, value: 1, periodSeconds: 120}
+{{- end }}

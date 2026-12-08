@@ -1,0 +1,126 @@
+# enrich_exporter: exporter metadata (PRD 7.5, N1-N6).
+#
+# Contract (see connect/pipeline.yaml):
+#   input   one normalized row of sanzu.flows (every column present).
+#   fills   exporter_name, exporter_site, exporter_role (keyed by exporter_address);
+#           sampling_rate, only when the flow reports 0 and the inventory has a rate.
+#   never   touch other columns, block on a slow/failed source, or error/drop
+#           the message (an errored message would be sent to the DLQ).
+#
+# Source   connect/data/exporters.csv (address,name,site,role,sampling_rate), compiled by
+#          connect/data/tools/build_exporters.py into connect/data/gen/exporters.blobl:
+#          a Bloblang literal {"<exporter_address>": "name|site|role|rate"} (rate ''
+#          when not set) built once when the config is parsed. No per-message I/O.
+# Miss     exporter_address not in the table (including "::"): the three columns
+#          are set to '' and "exporter" is appended to enrich_missing (once, after
+#          any existing entries). A lookup error is handled the same way and also
+#          counted as an error.
+# Sampling A flow with sampling_rate 0 (the collector did not know the rate) gets the
+#          inventory rate when the exporter has one. Otherwise (no rate, exporter
+#          miss, lookup error, unbuildable core) "sampling" is appended to
+#          enrich_missing (once, after "exporter" if both). A non-zero rate is never
+#          changed.
+# Refresh  edit the CSV, `make enrich-data` (connect/data/build), restart Connect.
+#          sanzu_enrich_data_age_seconds shows how old the loaded data is.
+# Metrics  (label processor="exporter")
+#          sanzu_enrich_lookups_total      counter: flows looked up (every flow)
+#          sanzu_enrich_misses_total       counter: flows flagged "exporter" (a "sampling"
+#                                                   flag alone is not counted)
+#          sanzu_enrich_errors_total       counter: flows whose lookup raised an error
+#          sanzu_enrich_sampling_default_total counter: flows given the inventory rate
+#          sanzu_enrich_data_age_seconds   gauge:   now - build epoch of exporters.blobl,
+#                                                   set on the first flow, every 1000th
+#                                                   hit and every "exporter" miss
+#          The temporary metadata sanzu_enrich_exporter (set only on those flows) is
+#          removed before returning.
+# Cost     hot path (hit, rate reported) = one mutation without metadata (one extra
+#          comparison for the rate) + one switch check + one counter. A hit that
+#          takes the inventory rate adds a small metadata object, a second switch
+#          check and one counter. Every column is present and typed (pipeline.yaml
+#          contract); the pipeline calls this resource inside its top-level `try`, so errored
+#          messages never reach it. The `catch` below only sees (and clears) an error
+#          raised by this resource's own mapping on input that breaks the contract.
+processor_resources:
+  # Guard (PRD N3, E6, N1). The pipeline calls enrich_exporter. The work is in
+  # enrich_exporter_core below, which loads its data files when Connect builds it.
+  # If a data file is missing or corrupt, the core cannot be built: Connect still
+  # starts, and every call to the core errors. The guard turns that into a flagged
+  # flow (columns left empty, "exporter" appended to enrich_missing, one error counted)
+  # so the other processors and the ClickHouse insert carry on and nothing goes to
+  # the DLQ for that reason. tests/enrichment_degraded.sh proves it per data file.
+  - label: enrich_exporter
+    processors:
+      # A core that failed to build returns a processor-level error, which would skip
+      # the catch below; inside a one-case switch it becomes a normal message error.
+      # switch, not try: try runs its children message by message (like for_each),
+      # which cost about 20 us CPU per flow for the four guards; switch keeps the
+      # batch, so the healthy path costs about the same as calling the core directly.
+      - switch:
+          - processors:
+              - resource: enrich_exporter_core
+      - catch:
+          - mutation: |
+              let m = if this.enrich_missing.contains("exporter") { this.enrich_missing } else { this.enrich_missing.append("exporter") }
+              root.enrich_missing = if this.sampling_rate == 0 && !$m.contains("sampling") { $m.append("sampling") } else { $m }
+          - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: exporter } }
+          - metric: { type: counter, name: sanzu_enrich_misses_total, labels: { processor: exporter } }
+          - metric: { type: counter, name: sanzu_enrich_errors_total, labels: { processor: exporter } }
+
+  - label: enrich_exporter_core
+    processors:
+      - mutation: |
+          import "/connect/data/gen/exporters.blobl"
+          import "/connect/data/gen/exporters_meta.blobl"
+          # get() treats "." as a path separator: escape "~" and "." in the key.
+          # f = [name, site, role, rate] on a hit (rate "" when the inventory has none),
+          # ["", "", "", "", "m"] on a miss, ["", "", "", "", "e"] on a lookup error.
+          let f = this.exporter_address.replace_all("~", "~0").replace_all(".", "~1").apply("exporters_lookup").catch("||||e").or("||||m").split("|")
+          root.exporter_name = $f.index(0)
+          root.exporter_site = $f.index(1)
+          root.exporter_role = $f.index(2)
+          if $f.length() > 4 {
+            let m = if this.enrich_missing.contains("exporter") { this.enrich_missing } else { this.enrich_missing.append("exporter") }
+            root.enrich_missing = if this.sampling_rate == 0 && !$m.contains("sampling") { $m.append("sampling") } else { $m }
+            meta sanzu_enrich_exporter = {"miss": 1, "error": if $f.index(4) == "e" { 1 } else { 0 }, "age": timestamp_unix() - null.apply("exporters_meta").epoch}
+          } else {
+            # Rate 0 = unknown to the collector: use the inventory default, else flag it.
+            # A flow with a non-zero rate is never changed (one comparison).
+            let d = if this.sampling_rate == 0 { if $f.index(3) == "" { -1 } else { $f.index(3).int64() } } else { 0 }
+            if $d > 0 {
+              root.sampling_rate = $d
+            } else if $d < 0 && !this.enrich_missing.contains("sampling") {
+              root.enrich_missing = this.enrich_missing.append("sampling")
+            }
+            if counter() % 1000 == 1 {
+              meta sanzu_enrich_exporter = {"miss": 0, "error": 0, "default": if $d > 0 { 1 } else { 0 }, "age": timestamp_unix() - null.apply("exporters_meta").epoch}
+            } else if $d > 0 {
+              meta sanzu_enrich_exporter = {"default": 1}
+            }
+          }
+      # Fallback, unreachable for contract rows: never leave the message errored.
+      - catch:
+          - mutation: |
+              import "/connect/data/gen/exporters_meta.blobl"
+              meta sanzu_enrich_exporter = {"miss": 1, "error": 1, "age": (timestamp_unix() - null.apply("exporters_meta").epoch).catch(0)}
+              if this.type().catch("") == "object" {
+                let m = if this.enrich_missing.type().catch("") == "array" { this.enrich_missing } else { [] }
+                let m = if $m.contains("exporter") { $m } else { $m.append("exporter") }
+                root.enrich_missing = if this.sampling_rate.catch(1) == 0 && !$m.contains("sampling") { $m.append("sampling") } else { $m }
+              }
+      - switch:
+          - check: '@sanzu_enrich_exporter == null'
+            processors:
+              - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: exporter } }
+          # hit that only took the inventory sampling rate (no age refresh due)
+          - check: '@sanzu_enrich_exporter.age == null'
+            processors:
+              - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: exporter } }
+              - metric: { type: counter, name: sanzu_enrich_sampling_default_total, labels: { processor: exporter } }
+              - mutation: 'meta sanzu_enrich_exporter = deleted()'
+          - processors:
+              - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: exporter } }
+              - metric: { type: counter_by, name: sanzu_enrich_misses_total, labels: { processor: exporter }, value: '${! @sanzu_enrich_exporter.miss }' }
+              - metric: { type: counter_by, name: sanzu_enrich_errors_total, labels: { processor: exporter }, value: '${! @sanzu_enrich_exporter.error }' }
+              - metric: { type: counter_by, name: sanzu_enrich_sampling_default_total, labels: { processor: exporter }, value: '${! @sanzu_enrich_exporter.default.or(0) }' }
+              - metric: { type: gauge, name: sanzu_enrich_data_age_seconds, labels: { processor: exporter }, value: '${! @sanzu_enrich_exporter.age }' }
+              - mutation: 'meta sanzu_enrich_exporter = deleted()'

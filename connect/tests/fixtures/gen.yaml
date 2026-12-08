@@ -1,0 +1,31 @@
+# Regenerates the binary fixtures *.bin from *.json in this directory, in the
+# exact goflow2 v2 `-format bin` record layout: <varint length><FlowMessage>.
+# The varint is computed here independently of the pipeline's 0x0A envelope trick.
+# Run (from the repo root): connect/tests/fixtures/gen.sh
+input:
+  file:
+    paths: [ /connect/tests/fixtures/*.json ]
+    scanner:
+      to_the_end: {}
+pipeline:
+  processors:
+    - protobuf:
+        operator: from_json
+        message: flowpb.FlowMessage
+        import_paths: [ /connect/proto ]
+    - mapping: |
+        let n = content().length()
+        let prefix = if $n < 128 {
+          "%02x".format($n)
+        } else if $n < 16384 {
+          "%02x%02x".format(($n % 128 + 128).int64(), ($n / 128).floor().int64())
+        } else {
+          throw("fixture too long for a 2-byte varint")
+        }
+        root = $prefix.decode("hex").string() + content().string()
+output:
+  file:
+    path: '${! @path.trim_suffix(".json") }.bin'
+    codec: all-bytes
+logger:
+  level: WARN

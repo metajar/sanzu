@@ -1,0 +1,32 @@
+# Demo sFlow agents (generator/sflow_demo.py) for the sample inventory exporters
+# edge-2 (192.0.2.1) and edge-3 (192.0.2.2). sFlow carries the agent address in
+# the datagram, so goflow2 records 192.0.2.x as sampler_address and Connect
+# enriches the flows with the sample interfaces (ifIndex 1 external, 2 internal)
+# and a known sampling rate. This is what the dashboards' default Count
+# ("Entering at the edge") shows after `make up`; the NetFlow `generator` has
+# ifIndex 0 and is only visible with Count = Every record. See generator/README.md.
+# Run with kafka.yaml and collector.yaml so goflow2 resolves:
+#   docker compose --env-file .env -f deploy/docker/kafka.yaml -f deploy/docker/collector.yaml -f deploy/docker/demo.yaml up -d --wait
+services:
+  sflow-demo:
+    image: python:3.13.18-alpine3.24
+    restart: unless-stopped
+    depends_on:
+      goflow2:
+        condition: service_healthy
+    command: ["python3", "-u", "/opt/sflow_demo.py"]
+    environment:
+      TARGET: goflow2
+      PORT: "6343"
+    volumes:
+      - ../../generator/sflow_demo.py:/opt/sflow_demo.py:ro
+    # No published ports: it sends to goflow2 on the compose network only, so it passes
+    # tests/security_docker.sh (nothing off loopback). It needs no privileges or writes.
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    deploy:
+      resources:
+        limits:
+          memory: 64M

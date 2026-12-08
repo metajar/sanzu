@@ -1,0 +1,100 @@
+# ClickHouse fragment: Keeper + cluster `sanzu` (1 shard x 2 replicas) + migration runner.
+# Runnable alone:  docker compose --env-file .env -f deploy/docker/clickhouse.yaml up -d --wait
+# Image pin: ClickHouse 26.8 LTS, server and keeper both 26.8.55.16.
+
+x-clickhouse-server: &clickhouse-server
+  image: clickhouse/clickhouse-server:26.8.55.16
+  restart: unless-stopped
+  depends_on:
+    clickhouse-keeper:
+      condition: service_healthy
+  environment:
+    # Our users.d file defines `default` (no password, any network), `sanzu_ingest` (Connect)
+    # and `grafana`.
+    CLICKHOUSE_SKIP_USER_SETUP: "1"
+  ulimits:
+    nofile:
+      soft: 262144
+      hard: 262144
+  mem_limit: 2g
+  healthcheck:
+    test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+    interval: 3s
+    timeout: 5s
+    retries: 40
+    start_period: 10s
+
+services:
+  clickhouse-keeper:
+    image: clickhouse/clickhouse-keeper:26.8.55.16
+    hostname: clickhouse-keeper
+    restart: unless-stopped
+    mem_limit: 512m
+    volumes:
+      - ../../clickhouse/config/keeper/keeper_config.xml:/etc/clickhouse-keeper/keeper_config.xml:ro
+      - clickhouse-keeper-data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-keeper-client -h localhost -p 9181 -q ruok | grep -q imok"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  clickhouse-01:
+    <<: *clickhouse-server
+    hostname: clickhouse-01
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${CLICKHOUSE_HTTP_PORT:-8123}:8123"
+      - "${BIND_ADDR:-127.0.0.1}:${CLICKHOUSE_NATIVE_PORT:-9000}:9000"
+    volumes:
+      - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
+      - ../../clickhouse/config/server/macros/clickhouse-01.xml:/etc/clickhouse-server/config.d/macros.xml:ro
+      - ../../clickhouse/config/server/users.d/sanzu-users.xml:/etc/clickhouse-server/users.d/sanzu-users.xml:ro
+      - clickhouse-01-data:/var/lib/clickhouse
+
+  clickhouse-02:
+    <<: *clickhouse-server
+    hostname: clickhouse-02
+    volumes:
+      - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
+      - ../../clickhouse/config/server/macros/clickhouse-02.xml:/etc/clickhouse-server/config.d/macros.xml:ro
+      - ../../clickhouse/config/server/users.d/sanzu-users.xml:/etc/clickhouse-server/users.d/sanzu-users.xml:ro
+      - clickhouse-02-data:/var/lib/clickhouse
+
+  # One-shot: applies clickhouse/migrations/NNNN_*.sql cluster-wide, then exits 0.
+  clickhouse-migrate:
+    image: clickhouse/clickhouse-server:26.8.55.16
+    restart: "no"
+    depends_on:
+      clickhouse-01:
+        condition: service_healthy
+      clickhouse-02:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/migrate.sh"]
+    environment:
+      CLICKHOUSE_HOST: clickhouse-01
+      CLICKHOUSE_PORT: "9000"
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ""
+      MIGRATIONS_DIR: /migrations
+    volumes:
+      - ../../clickhouse/migrate.sh:/migrate.sh:ro
+      - ../../clickhouse/migrations:/migrations:ro
+
+  # Marker that idles once migrations succeeded. `up --wait` treats any exited container
+  # as a failure unless something depends on it with service_completed_successfully, so
+  # this service makes `up --wait` block on (and fail with) the migrator. Other fragments
+  # may depend on either this (service_started) or clickhouse-migrate directly.
+  clickhouse-ready:
+    image: clickhouse/clickhouse-server:26.8.55.16
+    restart: "no"
+    mem_limit: 32m
+    depends_on:
+      clickhouse-migrate:
+        condition: service_completed_successfully
+    entrypoint: ["sleep", "infinity"]
+    init: true
+
+volumes:
+  clickhouse-keeper-data:
+  clickhouse-01-data:
+  clickhouse-02-data:

@@ -1,0 +1,16 @@
+# Prometheus datasource for the "Pipeline health" dashboard (grafana/dashboards/pipeline-health.json).
+# Server: deploy/docker/monitoring.yaml. Not the default datasource (ClickHouse is).
+# Shared by Docker and Helm: the URL is a Grafana env expansion, set by deploy/docker/grafana.yaml
+# (http://prometheus:9090) and by the chart (grafana.prometheusUrl).
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: $SANZU_PROMETHEUS_URL
+    isDefault: false
+    editable: false
+    jsonData:
+      httpMethod: POST
+      timeInterval: 15s

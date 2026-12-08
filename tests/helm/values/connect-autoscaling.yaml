@@ -1,0 +1,12 @@
+# Connect HPA on CPU (connect.autoscaling): the Deployment has no replicas field, the HPA
+# targets it with the partition-capped maxReplicas. Requests sized as in the sizing table.
+connect:
+  sampleData: true
+  resources:
+    requests: {cpu: "4", memory: 2Gi}
+    limits: {memory: 3Gi}
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 24
+    targetCPUUtilizationPercentage: 75

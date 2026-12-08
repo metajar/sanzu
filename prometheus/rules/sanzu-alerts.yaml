@@ -1,0 +1,113 @@
+# Sanzu alert rules (PRD 7.7 M2, C7, N4, risk 3).
+# Plain Prometheus rule file: the Helm chart loads it as-is (no templating).
+# Thresholds are starting points for the Docker stack; tune them per site.
+# Tested by prometheus/tests/sanzu-alerts_test.yaml (make test-monitoring-rules).
+groups:
+  - name: sanzu-pipeline
+    rules:
+      - alert: SanzuTargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Scrape target {{ $labels.job }}/{{ $labels.instance }} is down"
+          description: "Prometheus has failed to scrape {{ $labels.instance }} (job {{ $labels.job }}) for 2 minutes."
+
+      # M2: Connect is falling behind Kafka flows-raw. kafka-exporter reports
+      # -1 for a partition with no committed offset yet; those are skipped.
+      - alert: SanzuKafkaConsumerLagHigh
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-raw"} >= 0) > 100000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Consumer group {{ $labels.consumergroup }} lags {{ $value }} records on {{ $labels.topic }}"
+          description: "Connect has had more than 100000 unconsumed records on flows-raw for 10 minutes. Flows reach ClickHouse late; retention is 48 h."
+
+      # M2, C7: goflow2 dropped received packets before decoding (its internal queue was full).
+      - alert: SanzuCollectorReceiveDrops
+        expr: sum by (instance) (increase(goflow2_flow_dropped_packets_total[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "goflow2 {{ $labels.instance }} dropped {{ $value }} packets in 5 minutes"
+          description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Kernel socket-buffer drops ahead of goflow2 are not visible here (see README, Monitoring)."
+
+      # C7: packets goflow2 could not decode. A restarted collector misses
+      # NetFlow v9/IPFIX templates until exporters resend them (PRD risk 5),
+      # hence the 10 minute hold.
+      - alert: SanzuCollectorDecodeErrors
+        expr: sum by (instance, name) (rate(goflow2_flow_decoder_error_total[5m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "goflow2 {{ $labels.instance }} fails to decode {{ $labels.name }} packets"
+          description: "goflow2_flow_decoder_error_total has been rising for 10 minutes ({{ printf \"%.2f\" $value }}/s). Check goflow2_flow_process_nf_errors_total for the cause (e.g. template_not_found)."
+
+      - alert: SanzuDLQRateNonZero
+        expr: sum by (instance) (rate(output_sent{job="connect", label=~"dlq|insert_dlq"}[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connect sends {{ printf \"%.2f\" $value }} flows/s to flows-dlq"
+          description: "Records that failed decode or normalize, or rows ClickHouse rejected as bad data, are going to Kafka flows-dlq; the error is in header sanzu_error."
+
+      - alert: SanzuConnectOutputErrors
+        expr: sum by (instance, label) (rate(output_error{job="connect"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connect output {{ $labels.label }} is failing ({{ printf \"%.2f\" $value }} errors/s)"
+          description: "Connect output {{ $labels.label }} has reported errors for 5 minutes. Writes are retried, so lag grows until the output recovers."
+
+      # N4, PRD risk 3: an enrichment processor serves old data. Per-processor
+      # thresholds: DB-IP/GeoLite publish monthly, so geoip gets 35 days (a
+      # missed monthly refresh); the hand-edited inventories (exporter,
+      # interface, prefix) are often stable for months, so 90 days.
+      - alert: SanzuEnrichmentDataStale
+        expr: |
+          max by (processor) (sanzu_enrich_data_age_seconds{processor="geoip"}) > 35 * 86400
+          or
+          max by (processor) (sanzu_enrich_data_age_seconds{processor!="geoip"}) > 90 * 86400
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Enrichment data of processor {{ $labels.processor }} is {{ $value | humanizeDuration }} old"
+          description: "{{ if eq $labels.processor \"geoip\" }}The GeoIP database is more than 35 days old: a monthly refresh was missed. Fetch the current release (connect/data/geoip/fetch-dbip.sh), set GEOIP_DB_EPOCH and restart Connect.{{ else }}The {{ $labels.processor }} inventory has not been rebuilt in 90 days. Check it is current (new routers, interfaces, prefixes), then run make enrich-data, commit connect/data/gen and restart Connect; rebuilding an unchanged inventory also clears this.{{ end }}"
+
+  # Per-exporter health from ClickHouse (scrape job clickhouse-exporters in
+  # prometheus/prometheus.yaml). One target (clickhouse-01) runs the query on the
+  # Distributed tables; the by () aggregation keeps the rules right if a second
+  # target is ever added.
+  - name: sanzu-exporters
+    rules:
+      # A router that stops exporting otherwise just looks like a traffic drop.
+      # The metric covers exporters seen in the last 7 days; one silent for
+      # longer drops out and the alert resolves.
+      - alert: SanzuExporterSilent
+        expr: min by (exporter, exporter_name) (sanzu_exporter_last_flow_age_seconds) > 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Exporter {{ $labels.exporter }} ({{ $labels.exporter_name }}) has sent no flows for {{ $value | humanizeDuration }}"
+          description: "No flows from {{ $labels.exporter }} ({{ $labels.exporter_name }}) have reached sanzu.flows_1m for more than 10 minutes, although it exported in the last 7 days. Check the router (flow export config, export source address, ACLs/route to the collector VIP), then goflow2 (decode errors, SanzuCollector* alerts) and the pipeline (Kafka lag, Connect errors). If the router was decommissioned on purpose, the alert clears 7 days after its last flow."
+
+      # Flows with sampling_rate 0 after enrichment: neither the flow nor the
+      # exporter inventory knew the rate, so dashboards count them 1:1. The ratio
+      # is over reported (unscaled) bytes, so a 1:100 exporter losing its rate on
+      # 10% of its records reads 0.10, not 0.001 (tests/dashboards_boundary.py).
+      - alert: SanzuExporterUnknownSamplingRate
+        expr: max by (exporter, exporter_name) (sanzu_exporter_unknown_sampling_ratio) > 0.01
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of bytes from exporter {{ $labels.exporter }} ({{ $labels.exporter_name }}) have no sampling rate"
+          description: "Over the last 15 minutes more than 1% of the bytes reported by {{ $labels.exporter }} ({{ $labels.exporter_name }}) arrived with sampling_rate 0 and the exporter inventory has no rate for it, so dashboards under-count that traffic by the real sampling rate. Check that the router sends its sampler option table (Cisco: option sampler-table; refresh <= 60 s), or set its sampling_rate in connect/data/exporters.csv, run make enrich-data and restart Connect. Stored rows are not rescaled."

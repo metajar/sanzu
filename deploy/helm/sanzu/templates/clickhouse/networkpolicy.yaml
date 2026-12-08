@@ -1,0 +1,65 @@
+{{- /*
+Plaintext ClickHouse ports (8123 HTTP, 9000 native, 9009 interserver, 9010) and all Keeper ports
+are reachable only from this release's ClickHouse/Keeper pods and the operator namespace.
+TLS ports 8443/9440 are open to any client (passwords + TLS protect them); metrics to metricsFrom.
+*/ -}}
+{{- $np := .Values.clickhouse.networkPolicy -}}
+{{- if $np.enabled }}
+{{- $chi := include "sanzu.chiName" . -}}
+{{- $chk := include "sanzu.chkName" . -}}
+{{- $internal := list
+  (dict "podSelector" (dict "matchLabels" (dict "clickhouse.altinity.com/chi" $chi)))
+  (dict "podSelector" (dict "matchLabels" (dict "clickhouse-keeper.altinity.com/chk" $chk)))
+  (dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $np.operatorNamespace))) -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "sanzu.fullname" . }}-clickhouse
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "clickhouse") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      clickhouse.altinity.com/chi: {{ $chi | quote }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- toYaml $internal | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: 8123}
+        - {protocol: TCP, port: 9000}
+        - {protocol: TCP, port: 9009}
+        - {protocol: TCP, port: 9010}
+    - ports:
+        - {protocol: TCP, port: 8443}
+        - {protocol: TCP, port: 9440}
+    - from:
+        {{- toYaml $np.metricsFrom | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: 9363}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "sanzu.fullname" . }}-keeper
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "keeper") | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      clickhouse-keeper.altinity.com/chk: {{ $chk | quote }}
+  policyTypes: [Ingress]
+  ingress:
+    # zk client 2181, zk TLS 2281, raft 9444, http_control (readiness) 9182
+    - from:
+        {{- toYaml $internal | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: 2181}
+        - {protocol: TCP, port: 2281}
+        - {protocol: TCP, port: 9444}
+        - {protocol: TCP, port: 9182}
+    - from:
+        {{- toYaml $np.metricsFrom | nindent 8 }}
+      ports:
+        - {protocol: TCP, port: {{ int .Values.clickhouse.keeper.metricsPort }}}
+{{- end }}

@@ -1,0 +1,120 @@
+# promtool unit tests for prometheus/rules/sanzu-recording.yaml.
+# Run: make test-monitoring-rules. Counters rise linearly, so rate()[1m] is exact.
+rule_files:
+  - ../rules/sanzu-recording.yaml
+
+evaluation_interval: 15s
+# rate() over float counters is off by an ulp; compare with a tolerance.
+fuzzy_compare: true
+
+tests:
+  - interval: 15s
+    input_series:
+      # collector: v5 records (30/s), IPFIX records (10/s), sFlow flow samples (5/s);
+      # templates and counter samples are not flows.
+      - series: 'goflow2_flow_process_nf_flowset_total{router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+450x10'
+      - series: 'goflow2_flow_process_nf_flowset_records_total{router="10.0.0.2", version="10", type="DataFlowSet"}'
+        values: '0+150x10'
+      - series: 'goflow2_flow_process_nf_flowset_records_total{router="10.0.0.2", version="10", type="TemplateFlowSet"}'
+        values: '0+999x10'
+      - series: 'goflow2_flow_process_sf_samples_total{router="10.0.0.3", agent="10.0.0.3", version="5", type="FlowSample"}'
+        values: '0+75x10'
+      - series: 'goflow2_flow_process_sf_samples_total{router="10.0.0.3", agent="10.0.0.3", version="5", type="CounterSample"}'
+        values: '0+999x10'
+      # Kafka flows-raw offsets over two partitions (20/s); flows-dlq ignored.
+      - series: 'kafka_topic_partition_current_offset{topic="flows-raw", partition="0"}'
+        values: '0+150x10'
+      - series: 'kafka_topic_partition_current_offset{topic="flows-raw", partition="1"}'
+        values: '0+150x10'
+      - series: 'kafka_topic_partition_current_offset{topic="flows-dlq", partition="0"}'
+        values: '0+999x10'
+      # Connect: in 12/s, to ClickHouse 11/s, to DLQ 1/s; output_sent{clickhouse} counts batches.
+      - series: 'input_received{job="connect", label="flows_raw", path="root.input"}'
+        values: '0+180x10'
+      - series: 'processor_received{job="connect", label="", path="root.output.switch.cases.1.output.retry.output.fallback.0.batching.processors.0"}'
+        values: '0+165x10'
+      - series: 'processor_received{job="connect", label="", path="root.pipeline.processors.0"}'
+        values: '0+999x10'
+      - series: 'output_sent{job="connect", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '0+15x10'
+      - series: 'output_sent{job="connect", label="clickhouse", path="root.output.switch.cases.1.output"}'
+        values: '0+1x10'
+      # ClickHouse: flows_local grows 10/s on both replicas; rollups ignored.
+      - series: 'sanzu_clickhouse_table_rows{instance="clickhouse-01:8123", table="flows_local"}'
+        values: '1000+150x10'
+      - series: 'sanzu_clickhouse_table_rows{instance="clickhouse-02:8123", table="flows_local"}'
+        values: '1000+150x10'
+      - series: 'sanzu_clickhouse_table_rows{instance="clickhouse-01:8123", table="flows_1m_local"}'
+        values: '0+999x10'
+      # lag: summed over partitions of sanzu-connect only
+      - series: 'kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '5x10'
+      - series: 'kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '7x10'
+      - series: 'kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-raw", partition="2"}'
+        values: '-1x10'
+      - series: 'kafka_consumergroup_lag{consumergroup="other", topic="flows-raw", partition="0"}'
+        values: '1000x10'
+    promql_expr_test:
+      - expr: sanzu:collector_flows:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:collector_flows:rate1m'
+            value: 45
+      - expr: sanzu:kafka_in_flows:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:kafka_in_flows:rate1m'
+            value: 20
+      - expr: sanzu:connect_in_flows:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:connect_in_flows:rate1m'
+            value: 12
+      - expr: sanzu:connect_out_flows:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:connect_out_flows:rate1m'
+            value: 11
+      - expr: sanzu:dlq_flows:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:dlq_flows:rate1m'
+            value: 1
+      - expr: sanzu:clickhouse_inserted_flows:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:clickhouse_inserted_flows:rate1m'
+            value: 10
+      - expr: sanzu:kafka_consumer_lag:sum
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:kafka_consumer_lag:sum{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 12
+
+  # Missing inputs: a collector without sFlow/IPFIX still records, the DLQ rate
+  # is 0 without any DLQ series, and shrinking tables (TTL drops) clamp to 0.
+  - name: absent inputs and shrinking tables
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+15x10'
+      - series: 'sanzu_clickhouse_table_rows{instance="clickhouse-01:8123", table="flows_local"}'
+        values: '5000-150x10'
+    promql_expr_test:
+      - expr: sanzu:collector_flows:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:collector_flows:rate1m'
+            value: 1
+      - expr: sanzu:dlq_flows:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:dlq_flows:rate1m'
+            value: 0
+      - expr: sanzu:clickhouse_inserted_flows:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:clickhouse_inserted_flows:rate1m'
+            value: 0

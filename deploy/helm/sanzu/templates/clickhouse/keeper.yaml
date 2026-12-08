@@ -1,0 +1,77 @@
+{{- /*
+ClickHouse Keeper (Altinity operator). The operator creates the client Service keeper-<chk>
+(zk 2181, raft 9444); the CHI points its zookeeper nodes at it.
+*/ -}}
+{{- $k := .Values.clickhouse.keeper -}}
+{{- $chk := include "sanzu.chkName" . -}}
+apiVersion: clickhouse-keeper.altinity.com/v1
+kind: ClickHouseKeeperInstallation
+metadata:
+  name: {{ $chk }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "keeper") | nindent 4 }}
+spec:
+  defaults:
+    templates:
+      podTemplate: keeper
+      dataVolumeClaimTemplate: data
+  configuration:
+    clusters:
+      - name: keeper
+        layout:
+          replicasCount: {{ int $k.replicas }}
+    settings:
+      logger/level: information
+      logger/console: "true"
+      prometheus/endpoint: /metrics
+      prometheus/port: {{ int $k.metricsPort | quote }}
+      prometheus/metrics: "true"
+      prometheus/events: "true"
+      prometheus/asynchronous_metrics: "true"
+      prometheus/errors: "true"
+  templates:
+    podTemplates:
+      - name: keeper
+        metadata:
+          labels:
+            {{- include "sanzu.labels" (dict "ctx" $ "component" "keeper") | nindent 12 }}
+        spec:
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.clickhouse.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.clickhouse.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          affinity:
+            {{- include "sanzu.clickhouse.antiAffinity" (dict "key" "clickhouse-keeper.altinity.com/chk" "value" $chk) | nindent 12 }}
+          automountServiceAccountToken: false
+          securityContext:
+            {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "clickhouse") | nindent 12 }}
+          containers:
+            - name: clickhouse-keeper
+              image: {{ include "sanzu.image" (dict "ctx" $ "key" "keeper") }}
+              imagePullPolicy: {{ .Values.images.pullPolicy }}
+              ports:
+                - name: metrics
+                  containerPort: {{ int $k.metricsPort }}
+              # readOnlyRootFilesystem stays off: keeper writes its preprocessed config under /etc.
+              securityContext:
+                {{- include "sanzu.containerSecurity" (dict "readOnly" false) | nindent 16 }}
+              resources:
+                {{- toYaml $k.resources | nindent 16 }}
+    volumeClaimTemplates:
+      - name: data
+        spec:
+          accessModes: [ReadWriteOnce]
+          {{- with $k.storage.storageClass }}
+          storageClassName: {{ . }}
+          {{- end }}
+          resources:
+            requests:
+              storage: {{ $k.storage.size }}

@@ -1,0 +1,117 @@
+# enrich_interface: interface metadata (PRD 7.5, N1-N6).
+#
+# Contract (see connect/pipeline.yaml):
+#   input   one normalized row of sanzu.flows (every column present).
+#   fills   in_if_name, in_if_description, in_if_speed, in_if_boundary,
+#           out_if_name, out_if_description, out_if_speed, out_if_boundary
+#           (keyed by exporter_address + in_if_index / out_if_index;
+#           boundary is '', 'external' or 'internal'; speed in bit/s).
+#   never   touch other columns, block on a slow/failed source, or error/drop
+#           the message (an errored message would be sent to the DLQ).
+#
+# Source   connect/data/interfaces.csv (exporter_address,if_index,name,description,
+#          speed,boundary), compiled by connect/data/tools/build_interfaces.py into
+#          connect/data/gen/interfaces.blobl: a Bloblang literal
+#          {"<exporter_address>/<if_index>": "name|description|speed|boundary"}
+#          built once when the config is parsed. No per-message I/O.
+# Miss     a NON-ZERO in_if_index / out_if_index with no (exporter, index) entry:
+#          that side's four columns are set to ''/0 and "interface" is appended to
+#          enrich_missing (once per flow, after any existing entries). Index 0 means
+#          "not reported": not looked up, columns set to ''/0, not flagged. A lookup
+#          error is handled like a miss and also counted as an error.
+# Refresh  edit the CSV, `make enrich-data` (connect/data/build), restart Connect.
+#          sanzu_enrich_data_age_seconds shows how old the loaded data is.
+# Metrics  (label processor="interface")
+#          sanzu_enrich_lookups_total      counter: flows with at least one non-zero index
+#          sanzu_enrich_misses_total       counter: flows flagged in enrich_missing
+#          sanzu_enrich_errors_total       counter: flows whose lookup raised an error
+#          sanzu_enrich_data_age_seconds   gauge:   now - build epoch of interfaces.blobl,
+#                                                   set on the first flow, every 1000th
+#                                                   other flow and every flagged flow
+#          The temporary metadata sanzu_enrich_interface (set only on flagged, both-index-0
+#          and age-refresh flows) is removed before returning.
+# Cost     hot path (both sides hit) = one mutation without metadata + one switch check
+#          + one counter. Every column is present and typed (pipeline.yaml contract:
+#          indexes are uint32); the pipeline calls this resource inside its top-level
+#          `try`, so errored messages never reach it. The `catch` below only sees (and
+#          clears) an error raised by this resource's own mapping on input that breaks
+#          the contract.
+processor_resources:
+  # Guard (PRD N3, E6, N1). The pipeline calls enrich_interface. The work is in
+  # enrich_interface_core below, which loads its data files when Connect builds it.
+  # If a data file is missing or corrupt, the core cannot be built: Connect still
+  # starts, and every call to the core errors. The guard turns that into a flagged
+  # flow (columns left empty, "interface" appended to enrich_missing, one error counted)
+  # so the other processors and the ClickHouse insert carry on and nothing goes to
+  # the DLQ for that reason. tests/enrichment_degraded.sh proves it per data file.
+  - label: enrich_interface
+    processors:
+      # A core that failed to build returns a processor-level error, which would skip
+      # the catch below; inside a one-case switch it becomes a normal message error.
+      # switch, not try: try runs its children message by message (like for_each),
+      # which cost about 20 us CPU per flow for the four guards; switch keeps the
+      # batch, so the healthy path costs about the same as calling the core directly.
+      - switch:
+          - processors:
+              - resource: enrich_interface_core
+      - catch:
+          - mutation: |
+              root.enrich_missing = if this.enrich_missing.contains("interface") { this.enrich_missing } else { this.enrich_missing.append("interface") }
+          - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: interface } }
+          - metric: { type: counter, name: sanzu_enrich_misses_total, labels: { processor: interface } }
+          - metric: { type: counter, name: sanzu_enrich_errors_total, labels: { processor: interface } }
+
+  - label: enrich_interface_core
+    processors:
+      - mutation: |
+          import "/connect/data/gen/interfaces.blobl"
+          import "/connect/data/gen/interfaces_meta.blobl"
+          # get() treats "." as a path separator: escape "~" and "." in the key.
+          # Per side: [name, description, speed, boundary] on a hit or index 0,
+          # [.., "m"] on a miss, [.., "e"] on a lookup error.
+          let k = this.exporter_address.replace_all("~", "~0").replace_all(".", "~1") + "/"
+          let i = if this.in_if_index == 0 { ["", "", "0", ""] } else {
+            ($k + this.in_if_index.string()).apply("interfaces_lookup").catch("||0||e").or("||0||m").split("|")
+          }
+          let o = if this.out_if_index == 0 { ["", "", "0", ""] } else {
+            ($k + this.out_if_index.string()).apply("interfaces_lookup").catch("||0||e").or("||0||m").split("|")
+          }
+          root.in_if_name = $i.index(0)
+          root.in_if_description = $i.index(1)
+          root.in_if_speed = $i.index(2).uint64()
+          root.in_if_boundary = $i.index(3)
+          root.out_if_name = $o.index(0)
+          root.out_if_description = $o.index(1)
+          root.out_if_speed = $o.index(2).uint64()
+          root.out_if_boundary = $o.index(3)
+          if $i.length() + $o.length() > 8 {
+            if !this.enrich_missing.contains("interface") { root.enrich_missing = this.enrich_missing.append("interface") }
+            meta sanzu_enrich_interface = {"looked": 1, "miss": 1, "error": if $i.index(4).or("") == "e" || $o.index(4).or("") == "e" { 1 } else { 0 }, "age": timestamp_unix() - null.apply("interfaces_meta").epoch}
+          } else if counter() % 1000 == 1 {
+            meta sanzu_enrich_interface = {"looked": if this.in_if_index == 0 && this.out_if_index == 0 { 0 } else { 1 }, "miss": 0, "error": 0, "age": timestamp_unix() - null.apply("interfaces_meta").epoch}
+          } else if this.in_if_index == 0 && this.out_if_index == 0 {
+            meta sanzu_enrich_interface = 0
+          }
+      # Fallback, unreachable for contract rows: never leave the message errored.
+      - catch:
+          - mutation: |
+              import "/connect/data/gen/interfaces_meta.blobl"
+              meta sanzu_enrich_interface = {"looked": 1, "miss": 1, "error": 1, "age": (timestamp_unix() - null.apply("interfaces_meta").epoch).catch(0)}
+              if this.type().catch("") == "object" {
+                let m = if this.enrich_missing.type().catch("") == "array" { this.enrich_missing } else { [] }
+                root.enrich_missing = if $m.contains("interface") { $m } else { $m.append("interface") }
+              }
+      - switch:
+          - check: '@sanzu_enrich_interface == null'
+            processors:
+              - metric: { type: counter, name: sanzu_enrich_lookups_total, labels: { processor: interface } }
+          # both indexes 0: nothing looked up, nothing to count
+          - check: '@sanzu_enrich_interface == 0'
+            processors:
+              - mutation: 'meta sanzu_enrich_interface = deleted()'
+          - processors:
+              - metric: { type: counter_by, name: sanzu_enrich_lookups_total, labels: { processor: interface }, value: '${! @sanzu_enrich_interface.looked }' }
+              - metric: { type: counter_by, name: sanzu_enrich_misses_total, labels: { processor: interface }, value: '${! @sanzu_enrich_interface.miss }' }
+              - metric: { type: counter_by, name: sanzu_enrich_errors_total, labels: { processor: interface }, value: '${! @sanzu_enrich_interface.error }' }
+              - metric: { type: gauge, name: sanzu_enrich_data_age_seconds, labels: { processor: interface }, value: '${! @sanzu_enrich_interface.age }' }
+              - mutation: 'meta sanzu_enrich_interface = deleted()'

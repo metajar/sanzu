@@ -1,0 +1,25 @@
+# ClickHouse datasource (grafana-clickhouse-datasource 4.25.0).
+# Read-only user `grafana` (readonly=2, SELECT on sanzu.*).
+# One file for Docker and Kubernetes: environment-specific values are Grafana env
+# expansions ($VAR), set by deploy/docker/grafana.yaml (Docker-only credentials, PRD X2)
+# and by the Helm chart (deploy/helm/sanzu, TLS on 9440 with the ClickHouse CA).
+# tlsAuthWithCACert follows SANZU_CLICKHOUSE_SECURE: the plugin turns TLS on whenever it is
+# true, so it must be false on the plaintext Docker port. An empty CA means system roots.
+apiVersion: 1
+datasources:
+  - name: ClickHouse
+    uid: clickhouse
+    type: grafana-clickhouse-datasource
+    isDefault: true
+    editable: false
+    jsonData:
+      host: $SANZU_CLICKHOUSE_HOST
+      port: $SANZU_CLICKHOUSE_PORT
+      protocol: native
+      secure: $SANZU_CLICKHOUSE_SECURE
+      tlsAuthWithCACert: $SANZU_CLICKHOUSE_SECURE
+      username: $SANZU_CLICKHOUSE_USER
+      defaultDatabase: sanzu
+    secureJsonData:
+      password: $SANZU_CLICKHOUSE_PASSWORD
+      tlsCACert: $SANZU_CLICKHOUSE_CA_CERT

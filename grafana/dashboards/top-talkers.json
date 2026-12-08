@@ -1,0 +1,1162 @@
+{
+  "id": null,
+  "uid": "sanzu-top-talkers",
+  "title": "Sanzu / Top talkers",
+  "description": "Top sources or destinations by AS, country and own prefix. Reads flows or a rollup table chosen from the time range.",
+  "tags": [
+    "sanzu",
+    "top-talkers"
+  ],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "1m",
+  "schemaVersion": 41,
+  "version": 1,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "fiscalYearStartMonth": 0,
+  "liveNow": false,
+  "weekStart": "",
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "sanzu"
+      ],
+      "asDropdown": true,
+      "title": "Sanzu",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "type": "query",
+        "name": "table",
+        "label": "table",
+        "hide": 2,
+        "refresh": 2,
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT multiIf(\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 3600    AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 15*86400, 'flows',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 86400   AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 7*86400,  'flows_1m',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 31*86400 AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_5m',\n  'flows_1h')",
+        "definition": "SELECT multiIf(\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 3600    AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 15*86400, 'flows',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 86400   AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 7*86400,  'flows_1m',\n  toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime) <= 31*86400 AND toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_5m',\n  'flows_1h')",
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "sort": 0,
+        "skipUrlSync": false
+      },
+      {
+        "type": "custom",
+        "name": "export_interval",
+        "label": "Flow export interval (s)",
+        "description": "Active timeout of the exporters: a long flow is flushed once per this many seconds. Time buckets are never narrower than this, so a flush is not drawn as a spike.",
+        "hide": 0,
+        "query": "60,30,120,300",
+        "options": [
+          {
+            "selected": true,
+            "text": "60",
+            "value": "60"
+          },
+          {
+            "selected": false,
+            "text": "30",
+            "value": "30"
+          },
+          {
+            "selected": false,
+            "text": "120",
+            "value": "120"
+          },
+          {
+            "selected": false,
+            "text": "300",
+            "value": "300"
+          }
+        ],
+        "current": {
+          "selected": true,
+          "text": "60",
+          "value": "60"
+        },
+        "includeAll": false,
+        "multi": false,
+        "skipUrlSync": false
+      },
+      {
+        "type": "query",
+        "name": "res",
+        "label": "res",
+        "hide": 2,
+        "refresh": 2,
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), '${table}' = 'flows_5m', greatest(300, ${export_interval}), '${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
+        "definition": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), '${table}' = 'flows_5m', greatest(300, ${export_interval}), '${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "sort": 0,
+        "skipUrlSync": false
+      },
+      {
+        "type": "query",
+        "name": "flow_count_expr",
+        "label": "flow_count_expr",
+        "hide": 2,
+        "refresh": 2,
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
+        "definition": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "sort": 0,
+        "skipUrlSync": false
+      },
+      {
+        "type": "query",
+        "name": "exporter",
+        "label": "Exporter",
+        "hide": 0,
+        "refresh": 2,
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT DISTINCT toString(exporter_address) AS __value, if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS __text FROM sanzu.${table} WHERE $__timeFilter(time_received) ORDER BY __text",
+        "definition": "SELECT DISTINCT toString(exporter_address) AS __value, if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS __text FROM sanzu.${table} WHERE $__timeFilter(time_received) ORDER BY __text",
+        "includeAll": true,
+        "allValue": "'__all__'",
+        "multi": true,
+        "options": [],
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "regex": "",
+        "sort": 1,
+        "skipUrlSync": false
+      },
+      {
+        "type": "custom",
+        "name": "boundary",
+        "label": "Count",
+        "description": "Which flow records are counted. Entering at the edge counts each packet once at the external interface where it entered (needs ingress-only sampling and interface boundaries in the inventory). See grafana/dashboards/README.md.",
+        "hide": 0,
+        "query": "Entering at the edge (in = external) : in,Leaving at the edge (out = external) : out,Crossing the edge (in or out external) : edge,Every record (no filter; double-counts) : all",
+        "options": [
+          {
+            "selected": true,
+            "text": "Entering at the edge (in = external)",
+            "value": "in"
+          },
+          {
+            "selected": false,
+            "text": "Leaving at the edge (out = external)",
+            "value": "out"
+          },
+          {
+            "selected": false,
+            "text": "Crossing the edge (in or out external)",
+            "value": "edge"
+          },
+          {
+            "selected": false,
+            "text": "Every record (no filter; double-counts)",
+            "value": "all"
+          }
+        ],
+        "current": {
+          "selected": true,
+          "text": "Entering at the edge (in = external)",
+          "value": "in"
+        },
+        "includeAll": false,
+        "multi": false,
+        "skipUrlSync": false
+      },
+      {
+        "type": "custom",
+        "name": "direction",
+        "label": "Direction",
+        "hide": 0,
+        "query": "src,dst",
+        "options": [
+          {
+            "selected": true,
+            "text": "src",
+            "value": "src"
+          },
+          {
+            "selected": false,
+            "text": "dst",
+            "value": "dst"
+          }
+        ],
+        "current": {
+          "selected": true,
+          "text": "src",
+          "value": "src"
+        },
+        "includeAll": false,
+        "multi": false,
+        "skipUrlSync": false
+      },
+      {
+        "type": "custom",
+        "name": "topn",
+        "label": "Top N",
+        "hide": 0,
+        "query": "10,20,50",
+        "options": [
+          {
+            "selected": true,
+            "text": "10",
+            "value": "10"
+          },
+          {
+            "selected": false,
+            "text": "20",
+            "value": "20"
+          },
+          {
+            "selected": false,
+            "text": "50",
+            "value": "50"
+          }
+        ],
+        "current": {
+          "selected": true,
+          "text": "10",
+          "value": "10"
+        },
+        "includeAll": false,
+        "multi": false,
+        "skipUrlSync": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "id": 1,
+      "title": "Overview",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Traffic by ${direction} AS (top 10) · ${boundary:text}",
+      "description": "Bits/s over time for the 10 busiest ASes in the range. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 2,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 1
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Top ${topn} ${direction} AS · ${boundary:text}",
+      "description": "Average bits/s over the selected range. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "color": {
+            "mode": "continuous-BlYlRd"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [],
+          "fields": ""
+        }
+      },
+      "id": 3,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 8,
+        "x": 0,
+        "y": 10
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Top ${topn} ${direction} country · ${boundary:text}",
+      "description": "Average bits/s over the selected range. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "color": {
+            "mode": "continuous-BlYlRd"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [],
+          "fields": ""
+        }
+      },
+      "id": 4,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 8,
+        "x": 8,
+        "y": 10
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Top ${topn} ${direction} own prefix · ${boundary:text}",
+      "description": "Average bits/s over the selected range. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "color": {
+            "mode": "continuous-BlYlRd"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [],
+          "fields": ""
+        }
+      },
+      "id": 5,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 8,
+        "x": 16,
+        "y": 10
+      }
+    },
+    {
+      "type": "row",
+      "id": 6,
+      "title": "Countries",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Traffic by ${direction} country (top 10) · ${boundary:text}",
+      "description": "Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 7,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 16,
+        "x": 0,
+        "y": 21
+      }
+    },
+    {
+      "type": "table",
+      "title": "Top ${direction} countries · ${boundary:text}",
+      "description": "Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT\n  if(if('${direction}' = 'dst', dst_country, src_country) = '', '(unknown)', if('${direction}' = 'dst', dst_country, src_country)) AS `country`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`,\n  ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY `country`\nORDER BY `bits/s` DESC\nLIMIT ${topn}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bits/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "packets/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "pps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "flows/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "id": 8,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 16,
+        "y": 21
+      }
+    },
+    {
+      "type": "row",
+      "id": 9,
+      "title": "Autonomous systems",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "panels": []
+    },
+    {
+      "type": "table",
+      "title": "Top ${direction} AS · ${boundary:text}",
+      "description": "Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT\n  if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS `AS`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`,\n  ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY `AS`\nORDER BY `bits/s` DESC\nLIMIT ${topn}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bits/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "packets/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "pps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "flows/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "id": 10,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 8,
+        "x": 0,
+        "y": 31
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Packets by ${direction} AS (top 10) · ${boundary:text}",
+      "description": "Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS label, sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS pps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_as, src_as) = 0, '(unknown)', concat('AS', toString(if('${direction}' = 'dst', dst_as, src_as)))) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "pps",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 11,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 16,
+        "x": 8,
+        "y": 31
+      }
+    },
+    {
+      "type": "row",
+      "id": 12,
+      "title": "Own prefixes",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 40
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Traffic by ${direction} own prefix (top 10) · ${boundary:text}",
+      "description": "Prefixes from the own-prefix list (*_net_name). Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 0,
+          "queryType": "timeseries",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time, if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n  AND label IN (\n    SELECT if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS l FROM sanzu.${table}\n    WHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\n    GROUP BY l ORDER BY sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) DESC LIMIT 10)\nGROUP BY time, label\nORDER BY time",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true,
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 13,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 41
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Top ${topn} ${direction} prefix site · ${boundary:text}",
+      "description": "Average bits/s by own-prefix site. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_site, src_net_site) = '', '(unknown)', if('${direction}' = 'dst', dst_net_site, src_net_site)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "color": {
+            "mode": "continuous-BlYlRd"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [],
+          "fields": ""
+        }
+      },
+      "id": 14,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 50
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Top ${topn} ${direction} prefix role · ${boundary:text}",
+      "description": "Average bits/s by own-prefix role. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_role, src_net_role) = '', '(unknown)', if('${direction}' = 'dst', dst_net_role, src_net_role)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "color": {
+            "mode": "continuous-BlYlRd"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [],
+          "fields": ""
+        }
+      },
+      "id": 15,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 50
+      }
+    },
+    {
+      "type": "bargauge",
+      "title": "Top ${topn} ${direction} prefix tenant · ${boundary:text}",
+      "description": "Average bits/s by own-prefix tenant. Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT if(if('${direction}' = 'dst', dst_net_tenant, src_net_tenant) = '', '(unknown)', if('${direction}' = 'dst', dst_net_tenant, src_net_tenant)) AS label, 8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY label\nORDER BY bps DESC\nLIMIT ${topn}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "min": 0,
+          "color": {
+            "mode": "continuous-BlYlRd"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": true,
+        "valueMode": "color",
+        "namePlacement": "left",
+        "sizing": "auto",
+        "reduceOptions": {
+          "values": true,
+          "calcs": [],
+          "fields": ""
+        }
+      },
+      "id": 16,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 50
+      }
+    },
+    {
+      "type": "table",
+      "title": "Top ${direction} own prefixes by site / role / tenant · ${boundary:text}",
+      "description": "Direction picks the src_* or dst_* columns. Empty values and AS 0 show as (unknown) until enrichment fills them.",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "format": 1,
+          "queryType": "table",
+          "pluginVersion": "4.25.0",
+          "rawSql": "SELECT\n  if(if('${direction}' = 'dst', dst_net_name, src_net_name) = '', '(unknown)', if('${direction}' = 'dst', dst_net_name, src_net_name)) AS `prefix`,\n  if(if('${direction}' = 'dst', dst_net_site, src_net_site) = '', '(unknown)', if('${direction}' = 'dst', dst_net_site, src_net_site)) AS `site`,\n  if(if('${direction}' = 'dst', dst_net_role, src_net_role) = '', '(unknown)', if('${direction}' = 'dst', dst_net_role, src_net_role)) AS `role`,\n  if(if('${direction}' = 'dst', dst_net_tenant, src_net_tenant) = '', '(unknown)', if('${direction}' = 'dst', dst_net_tenant, src_net_tenant)) AS `tenant`,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`,\n  ${flow_count_expr:raw} / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `flows/s`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received) AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY `prefix`, `site`, `role`, `tenant`\nORDER BY `bits/s` DESC\nLIMIT ${topn}",
+          "refId": "A"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bits/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "packets/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "pps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "flows/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "id": 17,
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 58
+      }
+    }
+  ]
+}

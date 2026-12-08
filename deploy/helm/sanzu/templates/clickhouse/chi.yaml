@@ -1,0 +1,286 @@
+{{- /*
+ClickHouseInstallation: cluster <clickhouse.cluster> (sanzu), shardsCount x replicasCount, Keeper from
+the CHK above. The operator writes macros {cluster}, {shard} and {replica} (= pod hostname
+chi-<chi>-<cluster>-<shard>-<replica>) that clickhouse/migrations/*.sql rely on.
+
+Ports: 8123 / 9000 / 9009 plaintext for the operator and replica traffic only (NetworkPolicy),
+8443 HTTPS and 9440 native TLS for every client, 9363 Prometheus.
+The cluster is `secure: yes`, so remote_servers (system.clusters) lists each replica on 9440 with
+TLS: Distributed queries/inserts between replicas and migrate.sh's per-replica checks use TLS.
+`secret: auto` makes Distributed queries keep the initial user on the remote replicas.
+*/ -}}
+{{- $ch := .Values.clickhouse -}}
+{{- $chi := include "sanzu.chiName" . -}}
+{{- $users := include "sanzu.chSecretName" . -}}
+{{- $tlsDir := "/etc/clickhouse-server/tls" -}}
+{{- $settings := dict "tcp_port_secure" 9440 "https_port" 8443 -}}
+{{- if $ch.tls.interserver }}{{ $_ := set $settings "interserver_https_port" 9010 }}{{ end -}}
+{{- $settings = merge (deepCopy $ch.settings) $settings -}}
+apiVersion: clickhouse.altinity.com/v1
+kind: ClickHouseInstallation
+metadata:
+  name: {{ $chi }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "clickhouse") | nindent 4 }}
+spec:
+  defaults:
+    templates:
+      podTemplate: clickhouse
+      dataVolumeClaimTemplate: data
+      serviceTemplate: client
+  configuration:
+    zookeeper:
+      nodes:
+        - host: {{ printf "keeper-%s" (include "sanzu.chkName" .) }}
+          port: 2181
+    clusters:
+      - name: {{ $ch.cluster }}
+        secure: "yes"
+        secret:
+          auto: "true"
+        layout:
+          shardsCount: {{ int $ch.shardsCount }}
+          replicasCount: {{ int $ch.replicasCount }}
+    settings:
+      {{- range $k := keys $settings | sortAlpha }}
+      {{ $k }}: {{ index $settings $k | toJson }}
+      {{- end }}
+    profiles:
+      # Connect writes through the Distributed table: with foreground inserts the INSERT returns
+      # only after the rows are in a part on a replica of every target shard (PVC-backed), so a
+      # Connect ack means the row is durable and will replicate.
+      sanzu_ingest/distributed_foreground_insert: 1
+      # Read-only, but may change query settings (Grafana's plugin sets some) within the
+      # constraints: time and memory per query capped (clickhouse.grafanaLimits).
+      grafana/readonly: 2
+      grafana/max_execution_time: {{ int64 $ch.grafanaLimits.maxExecutionTime }}
+      grafana/max_memory_usage: {{ int64 $ch.grafanaLimits.maxMemoryUsage }}
+      grafana/constraints/max_execution_time/max: {{ int64 $ch.grafanaLimits.maxExecutionTime }}
+      grafana/constraints/max_memory_usage/max: {{ int64 $ch.grafanaLimits.maxMemoryUsage }}
+      sanzu_metrics/readonly: 1
+      sanzu_metrics/max_execution_time: 10
+    users:
+      # Migrations and backups.
+      sanzu_admin/password:
+        valueFrom:
+          secretKeyRef: {name: {{ $users }}, key: admin-password}
+      sanzu_admin/networks/ip: ["::/0"]
+      sanzu_admin/profile: default
+      sanzu_admin/quota: default
+      # ALL includes access management (CREATE USER, GRANT) and named collections (backups).
+      # access_management / named_collection_control cannot be set as well: ClickHouse refuses
+      # any other access setting next to <grants> (Code 36) and the server would not start.
+      sanzu_admin/grants/query:
+        - GRANT ALL ON *.* WITH GRANT OPTION
+      # Connect.
+      sanzu_ingest/password:
+        valueFrom:
+          secretKeyRef: {name: {{ $users }}, key: ingest-password}
+      sanzu_ingest/networks/ip: ["::/0"]
+      sanzu_ingest/profile: sanzu_ingest
+      sanzu_ingest/quota: default
+      sanzu_ingest/grants/query:
+        - GRANT INSERT, SELECT ON sanzu.*
+      # Grafana.
+      grafana/password:
+        valueFrom:
+          secretKeyRef: {name: {{ $users }}, key: grafana-password}
+      grafana/networks/ip: ["::/0"]
+      grafana/profile: grafana
+      grafana/quota: default
+      grafana/grants/query:
+        - GRANT SELECT ON sanzu.*
+      # Prometheus' clickhouse-tables and clickhouse-exporters scrapes (templates/monitoring/
+      # podmonitors.yaml): row counts from system.parts, which lists only tables the user can see
+      # (SHOW TABLES), and SELECT on exactly the rollup columns the exporters query reads
+      # (Distributed tables plus the _local tables they read with `secret`, keeping the initial
+      # user). No grant on raw flows. Same grants as clickhouse/config/server/users.d/sanzu-users.xml.
+      sanzu_metrics/password:
+        valueFrom:
+          secretKeyRef: {name: {{ $users }}, key: metrics-password}
+      sanzu_metrics/networks/ip: ["::/0"]
+      sanzu_metrics/profile: sanzu_metrics
+      sanzu_metrics/quota: default
+      sanzu_metrics/grants/query:
+        - GRANT SELECT ON system.parts
+        - GRANT SHOW TABLES ON sanzu.*
+        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m
+        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m_local
+        - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h
+        - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local
+    files:
+      # Server certificate for 8443/9440 (and 9010); the client side verifies replicas against the CA.
+      config.d/sanzu-tls.xml: |
+        <clickhouse>
+            <openSSL>
+                <server>
+                    <certificateFile>{{ $tlsDir }}/tls.crt</certificateFile>
+                    <privateKeyFile>{{ $tlsDir }}/tls.key</privateKeyFile>
+                    <caConfig>{{ $tlsDir }}/ca.crt</caConfig>
+                    <verificationMode>none</verificationMode>
+                    <loadDefaultCAFile>false</loadDefaultCAFile>
+                    <cacheSessions>true</cacheSessions>
+                    <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+                    <preferServerCiphers>true</preferServerCiphers>
+                </server>
+                <client>
+                    <caConfig>{{ $tlsDir }}/ca.crt</caConfig>
+                    <!-- also the system CAs, for HTTPS to S3 (backups) -->
+                    <loadDefaultCAFile>true</loadDefaultCAFile>
+                    <verificationMode>strict</verificationMode>
+                    <cacheSessions>true</cacheSessions>
+                    <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1</disableProtocols>
+                    <invalidCertificateHandler>
+                        <name>RejectCertificateHandler</name>
+                    </invalidCertificateHandler>
+                </client>
+            </openSSL>
+        </clickhouse>
+      # Query-text system logs expire with raw flows (clickhouse.queryLogTTLDays), as in
+      # clickhouse/config/server/config.d/sanzu.xml (Docker). The Altinity operator ships its own
+      # query_log with an <engine> (config.d/01-clickhouse-03-query_log.xml); ClickHouse refuses to
+      # start when a merged entry has both <engine> and <ttl>, so query_log replaces the operator's
+      # entry and carries the TTL inside <engine>. The operator gives the other two no <engine>.
+      config.d/sanzu-query-log.xml: |
+        <clickhouse>
+            <query_log replace="1">
+                <database>system</database>
+                <table>query_log</table>
+                <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</engine>
+                <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+            </query_log>
+            <query_thread_log>
+                <database>system</database>
+                <table>query_thread_log</table>
+                <ttl>event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</ttl>
+                <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+            </query_thread_log>
+            <query_views_log>
+                <database>system</database>
+                <table>query_views_log</table>
+                <ttl>event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</ttl>
+                <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+            </query_views_log>
+        </clickhouse>
+      # Same endpoint as clickhouse/config/server/config.d/sanzu.xml (Docker).
+      config.d/sanzu-prometheus.xml: |
+        <clickhouse>
+            <prometheus>
+                <endpoint>/metrics</endpoint>
+                <port>9363</port>
+                <metrics>true</metrics>
+                <events>true</events>
+                <asynchronous_metrics>true</asynchronous_metrics>
+                <errors>true</errors>
+            </prometheus>
+        </clickhouse>
+      {{- if .Values.backup.enabled }}
+      # Backup destination (S10). Credentials come from the pod environment, never from a query.
+      config.d/sanzu-backup.xml: |
+        <clickhouse>
+            <named_collections>
+                <sanzu_backup>
+                    <url>{{ required "backup.s3Endpoint is required when backup.enabled" .Values.backup.s3Endpoint | replace "&" "&amp;" | replace "<" "&lt;" | replace ">" "&gt;" }}</url>
+                    {{- if .Values.backup.credentialsSecret }}
+                    <access_key_id from_env="SANZU_BACKUP_ACCESS_KEY_ID"/>
+                    <secret_access_key from_env="SANZU_BACKUP_SECRET_ACCESS_KEY"/>
+                    {{- else }}
+                    <use_environment_credentials>1</use_environment_credentials>
+                    {{- end }}
+                </sanzu_backup>
+            </named_collections>
+        </clickhouse>
+      {{- end }}
+  templates:
+    serviceTemplates:
+      # Client Service clickhouse-<chi>: TLS ports only.
+      - name: client
+        generateName: {{ printf "clickhouse-%s" $chi }}
+        metadata:
+          labels:
+            {{- include "sanzu.labels" (dict "ctx" $ "component" "clickhouse") | nindent 12 }}
+        spec:
+          type: ClusterIP
+          ports:
+            - name: https
+              port: 8443
+              targetPort: 8443
+            - name: secureclient
+              port: 9440
+              targetPort: 9440
+    podTemplates:
+      - name: clickhouse
+        metadata:
+          labels:
+            {{- include "sanzu.labels" (dict "ctx" $ "component" "clickhouse") | nindent 12 }}
+        spec:
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $ch.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $ch.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          affinity:
+            {{- include "sanzu.clickhouse.antiAffinity" (dict "key" "clickhouse.altinity.com/chi" "value" $chi) | nindent 12 }}
+          automountServiceAccountToken: false
+          securityContext:
+            {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "clickhouse") | nindent 12 }}
+          containers:
+            - name: clickhouse
+              image: {{ include "sanzu.image" (dict "ctx" $ "key" "clickhouse") }}
+              imagePullPolicy: {{ .Values.images.pullPolicy }}
+              # Names match the operator's, so it does not add duplicates.
+              ports:
+                - {name: http, containerPort: 8123}
+                - {name: tcp, containerPort: 9000}
+                - {name: interserver, containerPort: 9009}
+                - {name: https, containerPort: 8443}
+                - {name: secureclient, containerPort: 9440}
+                {{- if $ch.tls.interserver }}
+                - {name: interserver-tls, containerPort: 9010}
+                {{- end }}
+                - {name: metrics, containerPort: 9363}
+              {{- if and .Values.backup.enabled .Values.backup.credentialsSecret }}
+              env:
+                - name: SANZU_BACKUP_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef: {name: {{ .Values.backup.credentialsSecret }}, key: access-key-id}
+                - name: SANZU_BACKUP_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef: {name: {{ .Values.backup.credentialsSecret }}, key: secret-access-key}
+              {{- end }}
+              # readOnlyRootFilesystem stays off: the image entrypoint and the server write under
+              # /etc/clickhouse-server (users.d, preprocessed configs); checked with docker --read-only.
+              securityContext:
+                {{- include "sanzu.containerSecurity" (dict "readOnly" false) | nindent 16 }}
+              volumeMounts:
+                - name: tls
+                  mountPath: {{ $tlsDir }}
+                  readOnly: true
+              resources:
+                {{- toYaml $ch.resources | nindent 16 }}
+          volumes:
+            - name: tls
+              secret:
+                secretName: {{ include "sanzu.chTlsSecretName" . }}
+                defaultMode: 0440
+                items:
+                  - {key: tls.crt, path: tls.crt}
+                  - {key: tls.key, path: tls.key}
+                  - {key: ca.crt, path: ca.crt}
+    volumeClaimTemplates:
+      - name: data
+        spec:
+          accessModes: [ReadWriteOnce]
+          {{- with $ch.storage.storageClass }}
+          storageClassName: {{ . }}
+          {{- end }}
+          resources:
+            requests:
+              storage: {{ $ch.storage.size }}

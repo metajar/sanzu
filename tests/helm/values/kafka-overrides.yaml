@@ -1,0 +1,14 @@
+# Kafka unit: kafka.config overrides the chart defaults; exporter and JMX metrics off; storage class set.
+kafka:
+  config:
+    min.insync.replicas: 1
+    log.retention.check.interval.ms: 60000
+  storage:
+    storageClass: fast-ssd
+    deleteClaim: true
+  kafkaExporter:
+    enabled: false
+  metrics:
+    enabled: false
+connect:
+  sampleData: true

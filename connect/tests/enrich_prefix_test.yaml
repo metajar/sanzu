@@ -1,0 +1,256 @@
+# Unit tests for enrich_prefix (connect/processors/prefix.yaml) against the sample
+# data in connect/data/prefixes.csv (compiled into connect/data/gen/prefixes.mmdb).
+#
+# Run (repo connect/ mounted at /connect):
+#   redpanda-connect test -r "/connect/processors/*.yaml" /connect/tests/enrich_prefix_test.yaml
+#   bento -r "/connect/processors/*.yaml" test /connect/tests/enrich_prefix_test.yaml
+#
+# Every input is a full 43-column row; every expected output is the full row
+# (json_equals is exact, so any column the processor should not touch is checked
+# unchanged). &row is the base row: non-default values in the other processors'
+# columns prove only src_net_* / dst_net_* / enrich_missing change. YAML merge keys
+# (<<: *row) override only the columns named. The `ok` check also asserts the
+# message is not errored and no sanzu_prefix_* metadata is left behind.
+tests:
+  - name: v4 hits on both sides (fixture src 10.0.0.1, public own prefix as dst)
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
+    input_batch:
+      - json_content: &row
+          time_received: 1733312000
+          time_flow_start: 1733311990
+          time_flow_end: 1733311999
+          sampling_rate: 100
+          flow_type: IPFIX
+          exporter_address: "::ffff:192.168.1.1"
+          exporter_name: edge1
+          exporter_site: dc1
+          exporter_role: border
+          in_if_index: 3
+          out_if_index: 7
+          in_if_name: xe-0/0/3
+          in_if_description: uplink
+          in_if_boundary: external
+          out_if_name: xe-0/0/7
+          out_if_description: core
+          out_if_boundary: internal
+          in_if_speed: 10000
+          out_if_speed: 10000
+          src_addr: "::ffff:10.0.0.1"
+          dst_addr: "::ffff:192.0.2.10"
+          src_port: 443
+          dst_port: 51234
+          src_as: 64500
+          dst_as: 64501
+          src_country: ""
+          dst_country: US
+          src_net_name: ""
+          src_net_site: ""
+          src_net_role: ""
+          src_net_tenant: ""
+          dst_net_name: ""
+          dst_net_site: ""
+          dst_net_role: ""
+          dst_net_tenant: ""
+          ip_version: 4
+          proto: 6
+          tcp_flags: 27
+          ip_tos: 16
+          forwarding_status: 64
+          bytes: 1500
+          packets: 3
+          enrich_missing: []
+    output_batches:
+      - - bloblang: &ok '!errored() && this.keys().length() == 43 && @.keys().filter(k -> k.has_prefix("sanzu_prefix")).length() == 0'
+          json_equals:
+            <<: *row
+            src_net_name: dc1-servers
+            src_net_site: dc1
+            src_net_role: servers
+            src_net_tenant: core
+            dst_net_name: public-web
+            dst_net_site: dc1
+            dst_net_role: dmz
+            dst_net_tenant: web
+
+  - name: longest prefix wins (/16 < /24 < /25)
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
+    input_batch:
+      - json_content: { <<: *row, src_addr: "::ffff:10.0.1.5", dst_addr: "::ffff:10.0.1.200" }
+      - json_content: { <<: *row, src_addr: "::ffff:10.0.2.1", dst_addr: "::ffff:10.0.1.127" }
+    output_batches:
+      - - bloblang: *ok
+          json_equals:
+            <<: *row
+            src_addr: "::ffff:10.0.1.5"
+            dst_addr: "::ffff:10.0.1.200"
+            src_net_name: dc1-db
+            src_net_site: dc1
+            src_net_role: database
+            src_net_tenant: payments
+            dst_net_name: dc1-db-replica
+            dst_net_site: dc1
+            dst_net_role: database
+            dst_net_tenant: payments
+        - bloblang: *ok
+          json_equals:
+            <<: *row
+            src_addr: "::ffff:10.0.2.1"
+            dst_addr: "::ffff:10.0.1.127"
+            src_net_name: dc1-servers
+            src_net_site: dc1
+            src_net_role: servers
+            src_net_tenant: core
+            dst_net_name: dc1-db
+            dst_net_site: dc1
+            dst_net_role: database
+            dst_net_tenant: payments
+
+  - name: v6 hits (fixture src 2001:db8:1::10; /64 inside /48 wins; ULA with empty tenant)
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
+    input_batch:
+      - json_content:
+          <<: *row
+          ip_version: 6
+          src_addr: "2001:0db8:0001:0000:0000:0000:0000:0010"
+          dst_addr: "2001:0db8:0001:0020:0000:0000:0000:0001"
+      - json_content:
+          <<: *row
+          ip_version: 6
+          src_addr: "fd00:0010:0000:0000:0000:0000:0000:0001"
+          dst_addr: "2a00:1450:4001:082a:0000:0000:0000:200e"
+    output_batches:
+      - - bloblang: *ok
+          json_equals:
+            <<: *row
+            ip_version: 6
+            src_addr: "2001:0db8:0001:0000:0000:0000:0000:0010"
+            dst_addr: "2001:0db8:0001:0020:0000:0000:0000:0001"
+            src_net_name: dc1-v6
+            src_net_site: dc1
+            src_net_role: servers
+            src_net_tenant: core
+            dst_net_name: dc1-v6-db
+            dst_net_site: dc1
+            dst_net_role: database
+            dst_net_tenant: payments
+        - bloblang: *ok
+          json_equals:
+            <<: *row
+            ip_version: 6
+            src_addr: "fd00:0010:0000:0000:0000:0000:0000:0001"
+            dst_addr: "2a00:1450:4001:082a:0000:0000:0000:200e"
+            src_net_name: lab-ula
+            src_net_site: lab
+            src_net_role: lab
+            src_net_tenant: ""
+
+  - name: private address without own prefix is flagged once (v4 and v6, both sides)
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
+    input_batch:
+      - json_content: { <<: *row, src_addr: "::ffff:10.99.0.1", dst_addr: "::ffff:203.0.113.9" }
+      - json_content: { <<: *row, src_addr: "::ffff:172.16.5.5", dst_addr: "::ffff:100.64.0.1" }
+      - json_content: { <<: *row, ip_version: 6, src_addr: "fd99:0000:0000:0000:0000:0000:0000:0001", dst_addr: "2001:0db8:0001:0000:0000:0000:0000:0010" }
+      - json_content: { <<: *row, src_addr: "::ffff:10.0.0.1", dst_addr: "::ffff:192.168.7.7" }
+    output_batches:
+      - - bloblang: *ok
+          json_equals:
+            <<: *row
+            src_addr: "::ffff:10.99.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            enrich_missing: [ prefix ]
+        - bloblang: *ok
+          json_equals:
+            <<: *row
+            src_addr: "::ffff:172.16.5.5"
+            dst_addr: "::ffff:100.64.0.1"
+            enrich_missing: [ prefix ]
+        - bloblang: *ok
+          json_equals:
+            <<: *row
+            ip_version: 6
+            src_addr: "fd99:0000:0000:0000:0000:0000:0000:0001"
+            dst_addr: "2001:0db8:0001:0000:0000:0000:0000:0010"
+            dst_net_name: dc1-v6
+            dst_net_site: dc1
+            dst_net_role: servers
+            dst_net_tenant: core
+            enrich_missing: [ prefix ]
+        - bloblang: *ok
+          json_equals:
+            <<: *row
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:192.168.7.7"
+            src_net_name: dc1-servers
+            src_net_site: dc1
+            src_net_role: servers
+            src_net_tenant: core
+            enrich_missing: [ prefix ]
+
+  - name: public address without own prefix is external, not flagged (fixture dst 203.0.113.9, v6 dst 2a00:1450::)
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
+    input_batch:
+      - json_content: { <<: *row, src_addr: "::ffff:198.51.100.1", dst_addr: "::ffff:203.0.113.9" }
+      - json_content: { <<: *row, ip_version: 6, src_addr: "2001:0db8:0002:0000:0000:0000:0000:0001", dst_addr: "2a00:1450:4001:082a:0000:0000:0000:200e" }
+    output_batches:
+      - - bloblang: *ok
+          json_equals: { <<: *row, src_addr: "::ffff:198.51.100.1", dst_addr: "::ffff:203.0.113.9" }
+        - bloblang: *ok
+          json_equals: { <<: *row, ip_version: 6, src_addr: "2001:0db8:0002:0000:0000:0000:0000:0001", dst_addr: "2a00:1450:4001:082a:0000:0000:0000:200e" }
+
+  - name: missing address (::) is not looked up and not flagged
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
+    input_batch:
+      - json_content: { <<: *row, src_addr: "::", dst_addr: "::" }
+      - json_content: { <<: *row, src_addr: "::", dst_addr: "::ffff:10.0.0.1" }
+    output_batches:
+      - - bloblang: *ok
+          json_equals: { <<: *row, src_addr: "::", dst_addr: "::" }
+        - bloblang: *ok
+          json_equals:
+            <<: *row
+            src_addr: "::"
+            dst_addr: "::ffff:10.0.0.1"
+            dst_net_name: dc1-servers
+            dst_net_site: dc1
+            dst_net_role: servers
+            dst_net_tenant: core
+
+  - name: existing enrich_missing entries are kept and prefix is appended once
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
+    input_batch:
+      - json_content: { <<: *row, src_addr: "::ffff:10.99.0.1", dst_addr: "::ffff:172.31.0.1", enrich_missing: [ exporter, geoip ] }
+      - json_content: { <<: *row, enrich_missing: [ exporter, interface ] }
+    output_batches:
+      - - bloblang: *ok
+          json_equals:
+            <<: *row
+            src_addr: "::ffff:10.99.0.1"
+            dst_addr: "::ffff:172.31.0.1"
+            enrich_missing: [ exporter, geoip, prefix ]
+        - bloblang: *ok
+          json_equals:
+            <<: *row
+            src_net_name: dc1-servers
+            src_net_site: dc1
+            src_net_role: servers
+            src_net_tenant: core
+            dst_net_name: public-web
+            dst_net_site: dc1
+            dst_net_role: dmz
+            dst_net_tenant: web
+            enrich_missing: [ exporter, interface ]
+
+  - name: lookup error (unparseable address) is flagged, message not errored
+    target_processors: './harness/prefix.yaml#/pipeline/processors'
+    input_batch:
+      - json_content: { <<: *row, src_addr: "not-an-ip", enrich_missing: [ geoip ] }
+    output_batches:
+      - - bloblang: *ok
+          json_equals:
+            <<: *row
+            src_addr: "not-an-ip"
+            dst_net_name: public-web
+            dst_net_site: dc1
+            dst_net_role: dmz
+            dst_net_tenant: web
+            enrich_missing: [ geoip, prefix ]

@@ -1,0 +1,6 @@
+# Test harness for enrich_interface (connect/processors/interface.yaml): the resource alone,
+# so connect/tests/enrich_interface_test.yaml does not depend on the processor's
+# position in connect/pipeline.yaml (N1: processors can be added/removed freely).
+pipeline:
+  processors:
+    - resource: enrich_interface

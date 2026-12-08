@@ -1,0 +1,15 @@
+# Grafana unit: persistent /var/lib/grafana, SSO env from Secrets, LoadBalancer Service.
+grafana:
+  persistence:
+    enabled: true
+    storageClass: fast-ssd
+  envFromSecrets: [grafana-oauth, grafana-extra]
+  env:
+    GF_SERVER_ROOT_URL: https://grafana.example.com/
+    GF_ANALYTICS_REPORTING_ENABLED: "true"
+    GF_SECURITY_ADMIN_PASSWORD: ignored
+  service:
+    type: LoadBalancer
+    port: 80
+connect:
+  sampleData: true

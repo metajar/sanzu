@@ -1,0 +1,5 @@
+# Grafana unit: no bundled Grafana; dashboard ConfigMaps still render (for an existing Grafana sidecar).
+grafana:
+  enabled: false
+connect:
+  sampleData: true

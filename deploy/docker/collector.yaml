@@ -1,0 +1,57 @@
+# Flow collector (goflow2) + mock exporters (generator).
+# Used together with kafka.yaml:
+#   docker compose --env-file .env -f deploy/docker/kafka.yaml -f deploy/docker/collector.yaml up -d --wait
+# goflow2 decodes NetFlow v5/v9/IPFIX (udp 2055) and sFlow (udp 6343) and
+# writes varint-length-delimited flowpb.FlowMessage records to flows-raw,
+# keyed by a hash of the exporter (sampler) address. See goflow2/README.md.
+
+services:
+  goflow2:
+    image: netsampler/goflow2:v2.2.7
+    restart: unless-stopped
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    command:
+      - -listen=netflow://:2055,sflow://:6343
+      - -addr=:8080
+      - -format=bin
+      - -mapping=/etc/goflow2/mapping.yaml
+      - -transport=kafka
+      - -transport.kafka.brokers=kafka:9092
+      - -transport.kafka.topic=flows-raw
+      - -transport.kafka.hashing
+      - -transport.kafka.version=2.8.0
+      - -transport.kafka.flushfreq=1s
+    volumes:
+      - ../../goflow2/mapping.yaml:/etc/goflow2/mapping.yaml:ro
+    ports:
+      - "${FLOW_BIND_ADDR:-127.0.0.1}:${NETFLOW_PORT:-2055}:2055/udp"
+      - "${FLOW_BIND_ADDR:-127.0.0.1}:${SFLOW_PORT:-6343}:6343/udp"
+      - "${BIND_ADDR:-127.0.0.1}:${GOFLOW2_METRICS_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/__health"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  # Mock NetFlow v5 exporters. Each replica is one exporter: goflow2 sees
+  # the replica's container IP as sampler_address. See generator/README.md
+  # for why this is nflow-generator and not the IPFIX generator.
+  generator:
+    image: networkstatic/nflow-generator@sha256:e8a187f9f68abc8bf45b26d2091a9dc3baa63feea5048d8608e1f42c2f6146fd
+    restart: unless-stopped
+    depends_on:
+      goflow2:
+        condition: service_healthy
+    command: ["-t", "goflow2", "-p", "2055"]
+    deploy:
+      replicas: 2
+      resources:
+        limits:
+          memory: 128M

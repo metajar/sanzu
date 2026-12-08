@@ -1,0 +1,58 @@
+# Monitoring: Prometheus + a Kafka exporter (PRD 7.7 M1-M4).
+# Config: prometheus/prometheus.yaml; rules: prometheus/rules/*.yaml (rule tests: prometheus/tests/).
+# Scrapes goflow2 :8080, Connect :4195, both ClickHouse replicas (:9363 server metrics and an
+# :8123 SQL query for table row counts) and the Kafka exporter (Kafka has no native Prometheus
+# endpoint: brokers, topic offsets and consumer-group lag come from kafka-exporter).
+# Run with the rest of the stack (the targets must resolve):
+#   docker compose --env-file .env -f deploy/docker/compose.yaml up -d --wait
+services:
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yaml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+      - --web.enable-lifecycle
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ../../prometheus/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - ../../prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.11.0
+    restart: unless-stopped
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    command:
+      - --kafka.server=kafka:9092
+      - --kafka.version=3.9.0
+      - --topic.filter=^flows-.*
+      - --group.filter=^sanzu-.*
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9308/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
+      start_period: 5s
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+volumes:
+  prometheus-data:

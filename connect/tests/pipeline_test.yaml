@@ -1,0 +1,124 @@
+# Connect config unit tests for connect/pipeline.yaml (all pipeline processors:
+# decode, normalize and the enrich_* resources with the sample data in
+# connect/data/; per-processor cases are in enrich_*_test.yaml).
+#
+# Run from the repo root (tests/smoke_connect.sh does this in a container):
+#   redpanda-connect test -r "/connect/processors/*.yaml" /connect/tests/pipeline_test.yaml
+#
+# Inputs are binary goflow2 records (<varint length><FlowMessage>) built from
+# fixtures/*.json by fixtures/gen.sh. flow_v6.bin is >127 bytes so its length
+# prefix is a 2-byte varint.
+tests:
+  - name: ipv4 flow becomes one row with exactly the sanzu.flows columns
+    target_processors: '../pipeline.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_v4.bin
+    output_batches:
+      - - bloblang: '!errored() && this.keys().length() == 43'
+          json_equals:
+            time_received: 1733312000
+            time_flow_start: 1733311990
+            time_flow_end: 1733311999
+            sampling_rate: 100
+            flow_type: IPFIX
+            exporter_address: "::ffff:192.168.1.1"
+            exporter_name: edge-1
+            exporter_site: central
+            exporter_role: edge
+            in_if_index: 3
+            out_if_index: 7
+            in_if_name: "xe-0/0/1"
+            in_if_description: transit-a
+            in_if_boundary: external
+            out_if_name: "xe-0/0/2"
+            out_if_description: core-1
+            out_if_boundary: internal
+            in_if_speed: 10000000000
+            out_if_speed: 10000000000
+            src_addr: "::ffff:10.0.0.1"
+            dst_addr: "::ffff:203.0.113.9"
+            src_port: 443
+            dst_port: 51234
+            src_as: 64500
+            dst_as: 64497
+            src_country: ""
+            dst_country: AU
+            src_net_name: dc1-servers
+            src_net_site: dc1
+            src_net_role: servers
+            src_net_tenant: core
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 4
+            proto: 6
+            tcp_flags: 27
+            ip_tos: 16
+            forwarding_status: 64
+            bytes: 1500
+            packets: 3
+            enrich_missing: []
+
+  - name: ipv6 flow with 2-byte varint prefix and 64-bit counters
+    target_processors: '../pipeline.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_v6.bin
+    output_batches:
+      - - bloblang: |
+            !errored() && this.keys().length() == 43 &&
+            content().string().contains("\"bytes\":18446744073709551615") &&
+            content().string().contains("\"packets\":4294967296")
+          json_equals:
+            time_received: 1733312061
+            time_flow_start: 0
+            time_flow_end: 1733312060
+            sampling_rate: 1
+            flow_type: NETFLOW_V9
+            exporter_address: "2001:0db8:0000:0000:0000:0000:0000:0001"
+            exporter_name: core-1
+            exporter_site: central
+            exporter_role: core
+            in_if_index: 4294967295
+            out_if_index: 1
+            in_if_name: lo0
+            in_if_description: loopback
+            in_if_boundary: ""
+            out_if_name: "et-0/0/0"
+            out_if_description: "uplink edge-1, 100G"
+            out_if_boundary: internal
+            in_if_speed: 0
+            out_if_speed: 100000000000
+            src_addr: "2001:0db8:0000:0001:0000:0000:0000:0010"
+            dst_addr: "2a00:1450:4001:082a:0000:0000:0000:200e"
+            src_port: 53
+            dst_port: 65535
+            src_as: 4200000000
+            dst_as: 15169
+            src_country: DE
+            dst_country: IE
+            src_net_name: dc2-v6
+            src_net_site: dc2
+            src_net_role: servers
+            src_net_tenant: core
+            dst_net_name: ""
+            dst_net_site: ""
+            dst_net_role: ""
+            dst_net_tenant: ""
+            ip_version: 6
+            proto: 17
+            tcp_flags: 0
+            ip_tos: 0
+            forwarding_status: 0
+            bytes: 18446744073709551615
+            packets: 4294967296
+            enrich_missing: []
+
+  - name: undecodable payload is errored and keeps its original bytes (DLQ branch)
+    target_processors: '../pipeline.yaml#/pipeline/processors'
+    input_batch:
+      - content: 'this is not a goflow2 record'
+      - content: "\u0005ab"
+    output_batches:
+      - - bloblang: 'errored() && content().string() == "this is not a goflow2 record"'
+        - bloblang: 'errored() && content().string() == "\u0005ab"'

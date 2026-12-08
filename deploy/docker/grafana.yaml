@@ -1,0 +1,47 @@
+# Grafana with the ClickHouse datasource plugin preinstalled.
+# Datasource provisioned from grafana/provisioning (uid `clickhouse`, user grafana).
+# Dashboards directory grafana/dashboards is mounted at /var/lib/grafana/dashboards
+# (a dashboard provider is added by a later task).
+# Run with clickhouse.yaml so clickhouse-01 resolves:
+#   docker compose --env-file .env -f deploy/docker/clickhouse.yaml -f deploy/docker/grafana.yaml up -d --wait
+# Docker-only login admin/admin (PRD X2).
+services:
+  grafana:
+    image: grafana/grafana:13.3.2
+    restart: unless-stopped
+    environment:
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-clickhouse-datasource@4.25.0
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # Expanded by grafana/provisioning/datasources/clickhouse.yaml (shared with Helm).
+      SANZU_CLICKHOUSE_HOST: clickhouse-01
+      SANZU_CLICKHOUSE_PORT: "9000"
+      SANZU_CLICKHOUSE_SECURE: "false"
+      SANZU_CLICKHOUSE_USER: grafana
+      SANZU_CLICKHOUSE_PASSWORD: grafana
+      SANZU_CLICKHOUSE_CA_CERT: ""
+      # Expanded by grafana/provisioning/datasources/prometheus.yaml.
+      SANZU_PROMETHEUS_URL: http://prometheus:9090
+    ports:
+      - "${BIND_ADDR:-127.0.0.1}:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ../../grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../../grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+volumes:
+  grafana-data:

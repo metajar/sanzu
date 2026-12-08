@@ -1,0 +1,124 @@
+{{- /*
+goflow2 collector: NetFlow v5/v9/IPFIX (udp 2055) + sFlow (udp 6343) -> Kafka flows-raw.
+Same flags as deploy/docker/collector.yaml (see goflow2/README.md), plus TLS + SCRAM-SHA-512
+against the Strimzi "tls" listener (9093) with the KafkaUser <release>-goflow2.
+
+Known limit: goflow2 v2.2.7 hard-codes the producer to acks=1 (sarama WaitForLocal; there is
+no flag). A broker crash can lose the last few ms of in-flight records, as can UDP before the
+collector. Neither was ever acknowledged downstream.
+*/ -}}
+{{- $files := dict "ctx" $ "globs" (list "files/goflow2/mapping.yaml") "prefix" "files/goflow2/" }}
+{{- $v := .Values.goflow2 }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sanzu.fullname" . }}-goflow2
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
+spec:
+  replicas: {{ $v.replicas }}
+  selector:
+    matchLabels:
+      {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "goflow2") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sanzu.labels" (dict "ctx" $ "component" "goflow2") | nindent 8 }}
+      annotations:
+        checksum/mapping: {{ include "sanzu.filesChecksum" $files }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "goflow2") | nindent 14 }}
+      # goflow2 never calls the Kubernetes API.
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "goflow2") | nindent 8 }}
+      containers:
+        - name: goflow2
+          image: {{ include "sanzu.image" (dict "ctx" $ "key" "goflow2") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args:
+            - -listen=netflow://:2055,sflow://:6343
+            - -addr=:8080
+            - -format=bin
+            - -mapping=/etc/goflow2/mapping.yaml
+            - -transport=kafka
+            - -transport.kafka.brokers={{ include "sanzu.kafkaBootstrap" . }}
+            - -transport.kafka.topic=flows-raw
+            - -transport.kafka.hashing
+            - -transport.kafka.version=2.8.0
+            - -transport.kafka.flushfreq={{ $v.flushFreq }}
+            - -transport.kafka.tls
+            - -transport.kafka.tls.ca=/etc/sanzu/kafka-ca/ca.crt
+            - -transport.kafka.sasl=scram-sha512
+            {{- range $v.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            - name: KAFKA_SASL_USER
+              value: {{ include "sanzu.kafkaUserGoflow2" . | quote }}
+            - name: KAFKA_SASL_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sanzu.kafkaUserGoflow2" . }}
+                  key: password
+          ports:
+            - name: netflow
+              containerPort: 2055
+              protocol: UDP
+            - name: sflow
+              containerPort: 6343
+              protocol: UDP
+            - name: metrics
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet: {path: /__health, port: metrics}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /__health, port: metrics}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          {{- with $v.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- include "sanzu.containerSecurity" (dict "readOnly" true) | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: mapping
+              mountPath: /etc/goflow2
+              readOnly: true
+            - name: kafka-ca
+              mountPath: /etc/sanzu/kafka-ca
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: mapping
+          configMap:
+            name: {{ include "sanzu.fullname" . }}-goflow2-mapping
+            items:
+              {{- include "sanzu.filesVolumeItems" $files | nindent 14 }}
+        - name: kafka-ca
+          secret:
+            secretName: {{ include "sanzu.kafkaCaSecret" . }}
+            items:
+              - key: ca.crt
+                path: ca.crt

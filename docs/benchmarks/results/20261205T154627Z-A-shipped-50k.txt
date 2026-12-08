@@ -1,0 +1,58 @@
+Sanzu load test B (T5) 20261205T154627Z: FAIL
+  FAIL: sustained 19569.0 rows/s < 0.98 x 50000
+  FAIL: loss 50.6575% > 0.1%
+target            50000 flows/s x 300 s
+knobs             CONNECT_REPLICAS=2 CONNECT_CPUS=5 CH_CPUS=3 KAFKA_CPUS=2 LOADER_CPUS=1 CONNECT_THREADS=default CONNECT_BATCH_COUNT=default CONNECT_MAX_IN_FLIGHT=default CONNECT_CHECKPOINT_LIMIT=default CONNECT_INPUT_BATCH_COUNT=default CONNECT_INPUT_BATCH_PERIOD=default CONNECT_MEM=3G
+fleet             240 known + 20 unknown exporters (90% known, Zipf s=1.0: top1 14.8%, top10 43.5% of flows), 8277 interfaces, 50 own prefixes
+produced          15006208, loader ran 314.0 s (first 9.7 s: start-up) = 49269.0 flows/s (loader exit 0)
+stored            7404434 (loss 50.6575%, duplicates n/a (not drained))
+sustained         19569.0 rows/s into ClickHouse (steady window [79.7, 319.7] s)
+consumer lag      max 9032388.0, avg 5220606.0 (Prometheus kafka_consumergroup_lag, 15 s scrape)
+time-to-queryable p50 16.6 s, p99 18.6 s, max 18.6 s (now - newest time_received, while producing)
+drain             None s after the loader stopped
+cpu cores         loader avg 0.52 max 0.60  kafka avg 0.45 max 1.97  connect avg 8.01 max 8.50  clickhouse avg 1.99 max 3.78  other avg 0.07 max 0.27
+partitions        24/24 non-empty, min 70496 max 2545789 mean 625258.7, skew max/mean 4.072 (K5)
+enrich miss ratio exporter 13.27%  geoip 0.00%  interface 18.40%  prefix 5.23%
+dlq               0 records
+timeline (t s, rows, lag, ttq s, cpu loader/kafka/connect/clickhouse):
+      10 produce       1270       26   0.6  0.51/0.43/7.91/1.27
+      20 produce     185857   192014   4.5  0.50/0.27/7.82/1.45
+      30 produce     393864   635740   8.5  0.52/0.96/8.18/2.19
+      40 produce     604773   635740   8.6  0.49/0.12/7.95/2.38
+      50 produce     795017  1068692  13.5  0.48/0.13/8.45/0.67
+      60 produce    1003195  1500950  14.6  0.55/0.09/7.80/1.39
+      70 produce    1215823  1500950  15.6  0.53/0.29/8.26/1.30
+      80 produce    1401980  1932112  16.6  0.58/1.88/7.57/2.59
+      90 produce    1606632  2360185  16.5  0.57/0.12/7.84/1.74
+     100 produce    1813855  2360185  16.6  0.52/0.07/7.97/1.69
+     110 produce    2001293  2805877  17.6  0.53/0.07/7.63/0.74
+     120 produce    2188645  3247699  17.6  0.52/0.08/8.34/1.64
+     130 produce    2395289  3247699  18.6  0.49/1.84/8.33/1.52
+     140 produce    2581458  3696007  17.6  0.50/0.09/8.24/1.87
+     150 produce    2782781  4131588  17.6  0.48/0.08/8.50/1.77
+     160 produce    2990533  4131588  17.6  0.49/0.09/8.02/0.72
+     170 produce    3186035  4559776  17.6  0.51/0.08/8.17/1.59
+     180 produce    3390142  5019559  17.6  0.59/1.76/7.75/2.19
+     190 produce    3582736  5019559  17.6  0.58/0.09/8.39/1.79
+     200 produce    3777735  5453333  17.6  0.60/0.10/7.92/1.95
+     210 produce    3962394  5901563  17.6  0.58/0.12/8.19/2.03
+     220 produce    4165358  5901563  17.7  0.59/0.09/8.14/1.17
+     230 produce    4360017  6356138  17.6  0.55/1.68/7.88/1.89
+     240 produce    4554178  6788325  16.6  0.49/0.08/8.27/1.86
+     250 produce    4745215  6788325  16.7  0.52/0.50/7.94/1.39
+     260 produce    4937905  7243887  16.6  0.56/0.08/7.92/3.78
+     270 produce    5140035  7679100  16.7  0.54/0.08/8.04/3.24
+     280 produce    5318704  7679100  16.6  0.59/1.97/7.89/2.00
+     290 produce    5505198  8152843  15.6  0.54/0.09/7.79/3.29
+     300 produce    5708901  8582063  15.6  0.56/0.08/7.94/3.19
+     310 produce    5892447  8582063  15.6  0.56/0.08/7.65/1.94
+     320 produce    6098627  9032388  15.6  0.00/0.02/7.98/2.08
+     330 drain      6304667  8784378  15.7  0.00/1.65/7.47/1.98
+     337 drain      6447992  8784378  23.2  0.00/0.02/8.24/2.68
+     345 drain      6593940  8479266  30.7  0.00/0.04/8.08/2.32
+     352 drain      6738831  8479266  38.2  0.00/0.03/8.31/1.55
+     360 drain      6896179  8183951  45.8  0.00/0.02/8.14/1.83
+     367 drain      7050983  8183951  53.3  0.00/1.60/7.80/2.40
+     375 drain      7206184  7871199  60.9  0.00/0.02/8.99/1.58
+     382 drain      7353622  7871199  22.4  0.00/0.02/8.00/1.91
+results           loadtest/results/20261205T154627Z

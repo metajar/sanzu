@@ -1,0 +1,13 @@
+# Compose project and host ports for CI runs (copied to .env by ci/run.sh). Distinct
+# from the developer checkout (compose defaults) and the agent worktree slots, so a CI
+# run never collides with a stack someone else has up on the same Docker host.
+COMPOSE_PROJECT_NAME=sanzu-ci
+GRAFANA_PORT=23000
+PROMETHEUS_PORT=29090
+CLICKHOUSE_HTTP_PORT=28123
+CLICKHOUSE_NATIVE_PORT=29000
+KAFKA_PORT=29092
+CONNECT_HTTP_PORT=24195
+GOFLOW2_METRICS_PORT=28080
+NETFLOW_PORT=22055
+SFLOW_PORT=26343

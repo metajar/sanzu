@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Run the full test suite in the current worktree: stack up + smoke, every `test*` make target, stack down.
+
+Prints one line per failing target (with the last lines of its output) and a one-line summary.
+Exit 0 only if every target passed. Use --verbose to stream all output.
+"""
+import argparse, re, subprocess, sys, time
+
+def run(target, verbose):
+    p = subprocess.run(["make", target], stdout=None if verbose else subprocess.PIPE,
+                       stderr=None if verbose else subprocess.STDOUT, text=True)
+    return p.returncode, (p.stdout or "")
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--tail", type=int, default=15, help="lines of output shown per failure")
+    a = ap.parse_args()
+    try:
+        mk = open("Makefile").read()
+    except OSError:
+        sys.exit("suite: no Makefile in the current directory")
+    tests = sorted(set(re.findall(r"^(test[a-z0-9_-]*):", mk, re.M)))
+    t0, failed = time.time(), []
+    run("down", a.verbose)
+    for t in ["smoke"] + tests:
+        rc, out = run(t, a.verbose)
+        if rc:
+            failed.append(t)
+            print(f"FAIL {t} (exit {rc})\n" + "\n".join(out.splitlines()[-a.tail:]))
+    rc, _ = run("down", a.verbose)
+    if rc:
+        failed.append("down")
+    n = len(tests) + 1
+    print(f"suite: {'FAILED ' + ','.join(failed) if failed else 'OK'} ({n - len([f for f in failed if f != 'down'])}/{n} targets, {time.time() - t0:.0f}s)")
+    sys.exit(1 if failed else 0)
+
+if __name__ == "__main__":
+    main()

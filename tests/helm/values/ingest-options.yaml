@@ -1,0 +1,19 @@
+# Ingest options: Cilium/MetalLB LB settings, extra goflow2 flags, Connect extra env and batch size,
+# and a dataVolume replacing /connect/data (data/** then stays out of the ConfigMap). sampleData is
+# also set: dataVolume wins, so no sample data is packaged and NOTES has no sample-data warning.
+goflow2:
+  extraArgs: ["-loglevel=debug"]
+  service:
+    loadBalancerIP: 192.0.2.20
+    loadBalancerClass: io.cilium/bgp-control-plane
+connect:
+  output:
+    batchCount: 5000
+  env:
+    - name: GEOIP_DB
+      value: /connect/data/geoip/geoip.mmdb
+  sampleData: true
+  dataVolume:
+    persistentVolumeClaim:
+      claimName: sanzu-connect-data
+      readOnly: true

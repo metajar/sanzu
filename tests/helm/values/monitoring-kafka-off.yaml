@@ -1,0 +1,12 @@
+# Monitoring unit: monitors on, rules off; Kafka JMX metrics and exporter off, so no Kafka PodMonitors.
+monitoring:
+  serviceMonitors:
+    enabled: true
+    interval: 15s
+kafka:
+  kafkaExporter:
+    enabled: false
+  metrics:
+    enabled: false
+connect:
+  sampleData: true
