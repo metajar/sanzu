@@ -190,9 +190,21 @@ def missing_ranges(ch, since, spans):
     return result
 
 
-def count_in(ranges, offsets_sorted):
-    return sum(bisect.bisect_right(offsets_sorted, b) - bisect.bisect_left(offsets_sorted, a)
-               for a, b in ranges)
+def without(ranges, offsets_sorted):
+    """ranges minus the given offsets."""
+    out = []
+    for a, b in ranges:
+        for o in offsets_sorted[bisect.bisect_left(offsets_sorted, a):bisect.bisect_right(offsets_sorted, b)]:
+            if o > a:
+                out.append([a, o - 1])
+            a = o + 1
+        if a <= b:
+            out.append([a, b])
+    return out
+
+
+def size(ranges):
+    return sum(b - a + 1 for a, b in ranges)
 
 
 def gaps(ch, t_from, t_to, lookback, committed, dlq, examples, chunk_distinct):
@@ -225,26 +237,18 @@ def gaps(ch, t_from, t_to, lookback, committed, dlq, examples, chunk_distinct):
     for p, r in sorted(result.items()):
         lo, hi = r["first"], r["last"]
         ranges = found.get(p, [])
-        total = sum(b - a + 1 for a, b in ranges)
-        r["expected"], r["missing"] = hi - lo + 1, total
-        r["stored"] = r["expected"] - total
+        r["missing"] = size(ranges)
+        r["expected"], r["stored"] = hi - lo + 1, hi - lo + 1 - r["missing"]
         pending = []
         if committed is not None:
             c = committed.get(p, 0)
             pending = [[max(a, c), b] for a, b in ranges if b >= c]
             ranges = [[a, min(b, c - 1)] for a, b in ranges if a < c]
-        r["pending"] = sum(b - a + 1 for a, b in pending)
-        r["dead_lettered"] = None if dlq is None else count_in(ranges, dlq.get(p, []))
-        r["unexplained"] = total - r["pending"] - (r["dead_lettered"] or 0)
-        shown = []
-        known = set(dlq.get(p, [])) if dlq else set()
-        for a, b in ranges:
-            if len(shown) >= examples:
-                break
-            if b - a < 10000 and all(o in known for o in range(a, b + 1)):
-                continue
-            shown.append([a, b])
-        r["examples"] = shown
+        unexplained = without(ranges, dlq.get(p, [])) if dlq else ranges
+        r["pending"] = size(pending)
+        r["dead_lettered"] = None if dlq is None else size(ranges) - size(unexplained)
+        r["unexplained"] = size(unexplained)
+        r["examples"] = unexplained[:examples]  # unexplained offsets only
     return result, reused
 
 
