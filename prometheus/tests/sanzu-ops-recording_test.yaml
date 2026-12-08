@@ -1,0 +1,662 @@
+# promtool tests for prometheus/rules/sanzu-ops-recording.yaml and sanzu-ops-retention.yaml:
+# exact values for every recorded series. Lag-ladder cases first.
+rule_files:
+  - ../rules/sanzu-ops-retention.yaml
+  - ../rules/sanzu-ops-recording.yaml
+
+evaluation_interval: 15s
+group_eval_order:
+  - sanzu-ops-retention
+  - sanzu-ops-kafka
+  - sanzu-ops-capacity
+fuzzy_compare: true
+
+tests:
+  # E(1h) = 1360000, C = 1347000: record C was appended 129.99 s ago.
+  - name: 'ladder: steady 100 records/s, 13000 behind = 129.99 s'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000000+1500x240'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '987000+1500x240'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '13000x240'
+    promql_expr_test:
+      - expr: sanzu:kafka_lag_seconds:partition
+        eval_time: 1h
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 129.99
+      - expr: sanzu:kafka_lag_seconds_lower:partition
+        eval_time: 1h
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_lower:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 120
+      - expr: sanzu:kafka_lag_seconds_upper:partition
+        eval_time: 1h
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 300
+      - expr: sanzu:kafka_ladder_lower_offset:partition
+        eval_time: 1h
+        exp_samples:
+          - labels: 'sanzu:kafka_ladder_lower_offset:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 1348000
+      - expr: sanzu:kafka_ladder_upper_offset:partition
+        eval_time: 1h
+        exp_samples:
+          - labels: 'sanzu:kafka_ladder_upper_offset:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 1330000
+      - expr: sanzu:kafka_committed_offset:partition
+        eval_time: 1h
+        exp_samples:
+          - labels: 'sanzu:kafka_committed_offset:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 1347000
+
+  # The consumer stops at 1h (C = 360000), so the true age at t is t - 1h - 0.01 s.
+  - name: 'ladder: stopped consumer, the age grows 1 s per second'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x360'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '0+1500x240 360000x120'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '0x240 1500+1500x119'
+    promql_expr_test:
+      - expr: sanzu:kafka_lag_seconds:partition
+        eval_time: 1h5m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 299.99
+      - expr: sanzu:kafka_lag_seconds:partition
+        eval_time: 1h5m15s
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 314.99
+      - expr: sanzu:kafka_lag_seconds:partition
+        eval_time: 1h5m30s
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 329.99
+      - expr: sanzu:kafka_lag_seconds:partition
+        eval_time: 1h30m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 1799.99
+      - expr: sanzu:kafka_lag_seconds_upper:partition
+        eval_time: 1h30m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 1800
+      - expr: sanzu:kafka_lag_seconds_lower:partition
+        eval_time: 1h30m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_lower:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 900
+
+  # 60000 records arrive at once at 10m, C sits in the middle of them. The true age at 15m is
+  # 300-315 s; the estimate (455 s) is off, but never outside [lower, upper], and upper >= true age.
+  - name: 'ladder: bursty production, error stays inside the bracket'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000x39 61000x45'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '1000x39 30000x45'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '0x39 31000x45'
+    promql_expr_test:
+      - expr: sanzu:kafka_lag_seconds_lower:partition
+        eval_time: 15m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_lower:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 300
+      - expr: sanzu:kafka_lag_seconds_upper:partition
+        eval_time: 15m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 600
+      - expr: sanzu:kafka_lag_seconds:partition
+        eval_time: 15m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 454.995
+      - expr: sanzu:kafka_lag_seconds_lower:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_lower:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 600
+      - expr: sanzu:kafka_lag_seconds_upper:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 900
+      - expr: sanzu:kafka_lag_seconds:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 754.995
+
+  # No E samples between 5m and 7m. C = 31000 is above E at 5m (30000), so at 10m the youngest
+  # ladder sample not holding the record is the one at 5m.
+  - name: 'ladder: scrape gap, the upper bound uses the real sample time'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x20 _x7 42000+1500x40'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '31000x68'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '0x68'
+    promql_expr_test:
+      - expr: sanzu:kafka_lag_seconds_upper:partition
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 300
+      - expr: sanzu:kafka_lag_seconds_upper:partition
+        eval_time: 10m15s
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 315
+      - expr: sanzu:kafka_lag_seconds_lower:partition
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_lower:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 120
+
+  # Samples stop at 5m and resume at 8m. At 9m30s the 2m lookback (7m30s) finds the 5m sample
+  # (E = 30000 <= C): the bound is 270 s, not 120 s.
+  - name: 'ladder: scrape gap, a nominal 2m lookback that lands on an older sample reports its true age'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x20 _x11 48000+1500x40'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '31000x72'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '0x72'
+    promql_expr_test:
+      - expr: sanzu:kafka_lag_seconds_upper:partition
+        eval_time: 9m30s
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 270
+
+  - name: 'ladder: caught up is 0, and no committed offset (-1) gives no series'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '0+1500x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '0x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '0+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="1"}'
+        values: '-1x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="1"}'
+        values: '-1x80'
+    promql_expr_test:
+      - expr: sanzu:kafka_lag_seconds:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 0
+      - expr: sanzu:kafka_lag_seconds_upper:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 0
+      - expr: sanzu:kafka_lag_seconds_lower:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_lower:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 0
+      - expr: sanzu:kafka_lag_messages:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_messages:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 0
+      - expr: sanzu:kafka_committed_offset:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_committed_offset:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 120000
+      - expr: sanzu:kafka_catchup_seconds:estimate
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_catchup_seconds:estimate{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 0
+      - expr: sanzu:kafka_partitions_stalled:count
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_partitions_stalled:count{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 0
+
+  # Partition 0: E was above C in all 20 minutes of history: no upper bound, estimate = lower.
+  - name: 'ladder: history shorter than the age falls back to the lower bound'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '100x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '900+1500x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '1000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="1"}'
+        values: '1000+1500x20 31000x60'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="1"}'
+        values: '0x20 1500+1500x59'
+    promql_expr_test:
+      - expr: sanzu:kafka_lag_seconds:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 900
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+            value: 899.99
+      - expr: sanzu:kafka_lag_seconds_upper:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+            value: 900
+      - expr: sanzu:kafka_lag_seconds_lower:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_lower:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 900
+          - labels: 'sanzu:kafka_lag_seconds_lower:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+            value: 600
+      - expr: sanzu:kafka_lag_seconds_upper:max
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:max{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 900
+
+  - name: 'ladder: the max over partitions counts a partition that has only a lower bound'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '100x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '1000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="1"}'
+        values: '-1x60 90000+1500x20'
+    promql_expr_test:
+      - expr: sanzu:kafka_lag_seconds_upper:max
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:max{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 900
+      - expr: sanzu:kafka_lag_seconds:max
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:max{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 900
+
+  - name: 'rates, backlog, retention, skew and stalls: partition 1 falls behind, 3 is stuck'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '99000+1500x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '1000x80'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '100000+3000x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="1"}'
+        values: '99000+1500x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="1"}'
+        values: '1000+1500x80'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '0x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="2"}'
+        values: '5000x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="2"}'
+        values: '-1x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="2"}'
+        values: '-1x80'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="2"}'
+        values: '0x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="3"}'
+        values: '10000x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="3"}'
+        values: '2000x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="3"}'
+        values: '8000x80'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="3"}'
+        values: '2500x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-dlq", partition="0"}'
+        values: '0+999x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="other", partition="0"}'
+        values: '999999x80'
+    promql_expr_test:
+      - expr: sanzu:kafka_produce_rate:rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_produce_rate:rate5m{partition="0", topic="flows-raw"}'
+            value: 100
+          - labels: 'sanzu:kafka_produce_rate:rate5m{partition="1", topic="flows-raw"}'
+            value: 200
+          - labels: 'sanzu:kafka_produce_rate:rate5m{partition="2", topic="flows-raw"}'
+            value: 0
+          - labels: 'sanzu:kafka_produce_rate:rate5m{partition="3", topic="flows-raw"}'
+            value: 0
+      - expr: sanzu:kafka_consume_rate:rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_consume_rate:rate5m{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 100
+          - labels: 'sanzu:kafka_consume_rate:rate5m{consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+            value: 100
+          - labels: 'sanzu:kafka_consume_rate:rate5m{consumergroup="sanzu-connect", topic="flows-raw", partition="3"}'
+            value: 0
+      - expr: sanzu:kafka_produce_rate:sum_rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_produce_rate:sum_rate5m{topic="flows-raw"}'
+            value: 300
+      - expr: sanzu:kafka_consume_rate:sum_rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_consume_rate:sum_rate5m{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 200
+      - expr: sanzu:kafka_keepup:ratio_rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_keepup:ratio_rate5m{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 0.6666666666666666
+      - expr: sanzu:kafka_lag_growth:rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_growth:rate5m{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 99.99999999999997
+      - expr: sanzu:kafka_lag_messages:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_messages:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 1000
+          - labels: 'sanzu:kafka_lag_messages:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+            value: 121000
+          - labels: 'sanzu:kafka_lag_messages:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="3"}'
+            value: 8000
+      - expr: sanzu:kafka_lag_messages:sum
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_messages:sum{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 130000
+      - expr: sanzu:kafka_deleted_unread:messages
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_deleted_unread:messages{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 0
+          - labels: 'sanzu:kafka_deleted_unread:messages{consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+            value: 0
+          - labels: 'sanzu:kafka_deleted_unread:messages{consumergroup="sanzu-connect", topic="flows-raw", partition="3"}'
+            value: 500
+      - expr: sanzu:kafka_lag_seconds:partition
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 9.99
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+            value: 604.995
+          - labels: 'sanzu:kafka_lag_seconds:partition{consumergroup="sanzu-connect", topic="flows-raw", partition="3"}'
+            value: 900
+      - expr: sanzu:kafka_lag_seconds:max
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds:max{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 900
+      - expr: sanzu:kafka_lag_seconds_upper:max
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_lag_seconds_upper:max{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 900
+      - expr: sanzu:kafka_catchup_seconds:estimate
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_catchup_seconds:estimate{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: .inf
+      - expr: sanzu:kafka_topic_retention_seconds
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_topic_retention_seconds{topic="flows-raw"}'
+            value: 172800
+      - expr: sanzu:kafka_retention_used:ratio
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_retention_used:ratio{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 0.005208333333333333
+      - expr: sanzu:kafka_retention_headroom_seconds
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_retention_headroom_seconds{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 171900
+      - expr: sanzu:kafka_partition_skew:ratio_rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_partition_skew:ratio_rate5m{topic="flows-raw"}'
+            value: 2.6666666666666665
+      - expr: sanzu:kafka_partition_stalled:lag_messages
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_partition_stalled:lag_messages{consumergroup="sanzu-connect", topic="flows-raw", partition="3"}'
+            value: 8000
+      - expr: sanzu:kafka_partitions_stalled:count
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_partitions_stalled:count{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 1
+
+  # At 5m lag = 40000, net rate 300 - 100 = 200/s.
+  - name: 'catch-up while draining: 60000 behind, 200 records/s net'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '0+4500x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '100000-3000x80'
+    promql_expr_test:
+      - expr: sanzu:kafka_catchup_seconds:estimate
+        eval_time: 5m
+        exp_samples:
+          - labels: 'sanzu:kafka_catchup_seconds:estimate{consumergroup="sanzu-connect", topic="flows-raw"}'
+            value: 200.00000000000006
+
+  - name: 'a first commit is not counted as consumption; an idle topic has no ratio or skew'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '5000x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", consumergroup="sanzu-connect", partition="0"}'
+        values: '-1x39 5000x41'
+    promql_expr_test:
+      - expr: sanzu:kafka_consume_rate:rate5m
+        eval_time: 12m
+        exp_samples: []
+      - expr: sanzu:kafka_consume_rate:rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'sanzu:kafka_consume_rate:rate5m{consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+            value: 0
+      - expr: sanzu:kafka_keepup:ratio_rate5m
+        eval_time: 20m
+        exp_samples: []
+      - expr: sanzu:kafka_partition_skew:ratio_rate5m
+        eval_time: 20m
+        exp_samples: []
+
+  # 10 B/s and 20 B/s of growth. No time-to-full before there is 1 h of history, and none for
+  # the PVC that is not shrinking; the ClickHouse PVC is not a Kafka disk.
+  - name: 'disks: free share and time to full (Docker volume, Strimzi PVC, ClickHouse)'
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="kafka-disk", instance="kafka-disk:9100", mountpoint="/var/lib/kafka/data", fstype="ext4"}'
+        values: '10000000-600x150'
+      - series: 'node_filesystem_size_bytes{job="kafka-disk", instance="kafka-disk:9100", mountpoint="/var/lib/kafka/data", fstype="ext4"}'
+        values: '20000000x150'
+      - series: 'kubelet_volume_stats_available_bytes{job="kubelet", namespace="sanzu", persistentvolumeclaim="data-0-sanzu-kafka-dual-role-0"}'
+        values: '250x150'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="kubelet", namespace="sanzu", persistentvolumeclaim="data-0-sanzu-kafka-dual-role-0"}'
+        values: '1000x150'
+      - series: 'kubelet_volume_stats_available_bytes{job="kubelet", namespace="sanzu", persistentvolumeclaim="data-volume-chi-sanzu-0-0-0"}'
+        values: '1x150'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="kubelet", namespace="sanzu", persistentvolumeclaim="data-volume-chi-sanzu-0-0-0"}'
+        values: '1000x150'
+      - series: 'ClickHouseAsyncMetrics_FilesystemMainPathAvailableBytes{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '5000000-1200x150'
+      - series: 'ClickHouseAsyncMetrics_FilesystemMainPathTotalBytes{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '10000000x150'
+    promql_expr_test:
+      - expr: sanzu:kafka_disk_free:ratio
+        eval_time: 2h
+        exp_samples:
+          - labels: 'sanzu:kafka_disk_free:ratio{instance="kafka-disk:9100"}'
+            value: 0.4964
+          - labels: 'sanzu:kafka_disk_free:ratio{instance="data-0-sanzu-kafka-dual-role-0"}'
+            value: 0.25
+      - expr: sanzu:kafka_disk_full_in_seconds:predict6h
+        eval_time: 2h
+        exp_samples:
+          - labels: 'sanzu:kafka_disk_full_in_seconds:predict6h{instance="kafka-disk:9100"}'
+            value: 992800
+      - expr: sanzu:kafka_disk_full_in_seconds:predict6h
+        eval_time: 30m
+        exp_samples: []
+      - expr: sanzu:clickhouse_disk_free:ratio
+        eval_time: 2h
+        exp_samples:
+          - labels: 'sanzu:clickhouse_disk_free:ratio{instance="clickhouse-01:9363"}'
+            value: 0.4856
+      - expr: sanzu:clickhouse_disk_full_in_seconds:predict6h
+        eval_time: 2h
+        exp_samples:
+          - labels: 'sanzu:clickhouse_disk_full_in_seconds:predict6h{instance="clickhouse-01:9363"}'
+            value: 242800
+      - expr: sanzu:clickhouse_disk_full_in_seconds:predict6h
+        eval_time: 30m
+        exp_samples: []
+
+  - name: 'a growing Strimzi PVC gets a time to full'
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{job="kubelet", namespace="sanzu", persistentvolumeclaim="data-0-sanzu-kafka-dual-role-0"}'
+        values: '1000000-60x150'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="kubelet", namespace="sanzu", persistentvolumeclaim="data-0-sanzu-kafka-dual-role-0"}'
+        values: '2000000x150'
+    promql_expr_test:
+      - expr: sanzu:kafka_disk_full_in_seconds:predict6h
+        eval_time: 2h
+        exp_samples:
+          - labels: 'sanzu:kafka_disk_full_in_seconds:predict6h{instance="data-0-sanzu-kafka-dual-role-0"}'
+            value: 992800
+
+  - name: 'freshness: newest flows_local row on any replica'
+    interval: 15s
+    input_series:
+      - series: 'sanzu_clickhouse_newest_row_seconds{job="clickhouse-ops", instance="clickhouse-01:8123", database="sanzu", table="flows_local"}'
+        values: '500x80'
+      - series: 'sanzu_clickhouse_newest_row_seconds{job="clickhouse-ops", instance="clickhouse-02:8123", database="sanzu", table="flows_local"}'
+        values: '600x80'
+      - series: 'sanzu_clickhouse_newest_row_seconds{job="clickhouse-ops", instance="clickhouse-01:8123", database="sanzu", table="flows_1h_local"}'
+        values: '900x80'
+    promql_expr_test:
+      - expr: sanzu:pipeline_freshness_seconds
+        eval_time: 15m
+        exp_samples:
+          - labels: 'sanzu:pipeline_freshness_seconds{}'
+            value: 300
+
+  # goflow2-a: 998 read/s, 1 kernel drop/s, 2 queue drops/s: 3 / 999. goflow2-b is idle, no IPv6.
+  - name: 'collector loss: kernel drops plus goflow2 drops, joined across the two scrape ports'
+    interval: 15s
+    input_series:
+      - series: 'node_netstat_Udp_InDatagrams{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0+14970x40'
+      - series: 'node_netstat_Udp_RcvbufErrors{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0+15x40'
+      - series: 'node_netstat_Udp6_InDatagrams{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0x40'
+      - series: 'node_netstat_Udp6_RcvbufErrors{job="goflow2-udp", instance="goflow2-a:9100"}'
+        values: '0x40'
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="goflow2-a:8080", local_port="2055"}'
+        values: '0+15x40'
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="goflow2-a:8080", local_port="6343"}'
+        values: '0+15x40'
+      - series: 'node_netstat_Udp_InDatagrams{job="goflow2-udp", instance="goflow2-b:9100"}'
+        values: '0x40'
+      - series: 'node_netstat_Udp_RcvbufErrors{job="goflow2-udp", instance="goflow2-b:9100"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: sanzu:collector_loss:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:collector_loss:ratio_rate5m{instance="goflow2-a"}'
+            value: 0.003003003003003003
+          - labels: 'sanzu:collector_loss:ratio_rate5m{instance="goflow2-b"}'
+            value: 0
+
+  # Decoded 50 + 20 + 10 + 20 = 100/s, appended 90/s.
+  - name: 'collector to Kafka shortfall: v5 + v9 + IPFIX + sFlow against appends'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.5", version="5", type="DataFlowSet"}'
+        values: '0+750x40'
+      - series: 'goflow2_flow_process_nf_flowset_records_total{job="goflow2", instance="goflow2:8080", router="10.0.0.9", version="9", type="DataFlowSet"}'
+        values: '0+300x40'
+      - series: 'goflow2_flow_process_nf_flowset_records_total{job="goflow2", instance="goflow2:8080", router="10.0.0.10", version="10", type="DataFlowSet"}'
+        values: '0+150x40'
+      - series: 'goflow2_flow_process_nf_flowset_records_total{job="goflow2", instance="goflow2:8080", router="10.0.0.9", version="9", type="TemplateFlowSet"}'
+        values: '0+999x40'
+      - series: 'goflow2_flow_process_sf_samples_total{job="goflow2", instance="goflow2:8080", type="FlowSample"}'
+        values: '0+300x40'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+675x40'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '0+675x40'
+    promql_expr_test:
+      - expr: sanzu:collector_kafka_shortfall:ratio_rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:collector_kafka_shortfall:ratio_rate5m{}'
+            value: 0.09999999999999998
+
+  - name: 'shortfall is absent when the collector is idle'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.5", version="5", type="DataFlowSet"}'
+        values: '500x40'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '500x40'
+    promql_expr_test:
+      - expr: sanzu:collector_kafka_shortfall:ratio_rate5m
+        eval_time: 10m
+        exp_samples: []
+
+  - name: 'Connect CPU cores'
+    interval: 15s
+    input_series:
+      - series: 'process_cpu_seconds_total{job="connect", instance="connect:4195"}'
+        values: '0+7.5x40'
+      - series: 'process_cpu_seconds_total{job="kafka", instance="kafka-exporter:9308"}'
+        values: '0+15x40'
+    promql_expr_test:
+      - expr: sanzu:connect_cpu_cores:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'sanzu:connect_cpu_cores:rate5m{instance="connect:4195"}'
+            value: 0.5

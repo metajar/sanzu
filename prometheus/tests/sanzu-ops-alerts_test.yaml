@@ -1,0 +1,927 @@
+# promtool tests for prometheus/rules/sanzu-ops-alerts.yaml (retention headroom, deleted-unread and
+# the disks are in sanzu-ops-long_test.yaml). Inputs are raw exporter series, so each case also runs the
+# recording rules the alert reads. Every alert has a firing case and a near miss;
+# tests/ops_rules_mutation.sh checks that these tests catch broken alerts.
+rule_files:
+  - ../rules/sanzu-ops-retention.yaml
+  - ../rules/sanzu-recording.yaml
+  - ../rules/sanzu-ops-recording.yaml
+  - ../rules/sanzu-ops-alerts.yaml
+
+evaluation_interval: 15s
+group_eval_order:
+  - sanzu-ops-retention
+  - sanzu-flow-rates
+  - sanzu-udp-loss
+  - sanzu-ops-kafka
+  - sanzu-ops-capacity
+  - sanzu-ops-kafka-lag
+  - sanzu-ops-kafka-brokers
+  - sanzu-ops-disks
+  - sanzu-ops-clickhouse
+  - sanzu-ops-end-to-end
+
+tests:
+  - name: 'falling behind: 3% shortfall for 10 minutes'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1455x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+45x80'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: 'sanzu-connect is consuming 3% slower than flows-raw is filling'
+              description: 'Connect has committed more than 2% fewer records than arrived for 10 minutes, so the backlog is growing. Nothing is lost yet; flows reach ClickHouse later and later until retention deletes them unread.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaconsumerfallingbehind'
+
+  - name: 'falling behind near miss: 1.5% shortfall'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1477.5x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+22.5x80'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts: []
+
+  - name: 'falling behind near miss: consumer pauses 2 minutes in a burst, then catches up'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x120'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '100000+1500x20 130000x7 133000+3000x19 190000+1500x72'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1x20 1500+1500x7 10500-500x19 1x72'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts: []
+
+  - name: 'falling behind near miss: no backlog'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1455x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '0x80'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts: []
+
+  - name: 'lag time: consumer stopped, age passes 5 minutes and stays'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '0+1500x40 60000x60'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '0x40 1500+1500x59'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: SanzuKafkaLagTimeHigh
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: SanzuKafkaLagTimeHigh
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: 'sanzu-connect is 10m 59s behind on flows-raw'
+              description: 'The oldest unread record of the worst partition has been more than 5 minutes old for 5 minutes. Flows reach ClickHouse that late.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkalagtimehigh'
+
+  - name: 'lag time near miss: constantly 250 s behind'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000000+1500x120'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '975000+1500x120'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '25000x120'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: SanzuKafkaLagTimeHigh
+        exp_alerts: []
+
+  - name: 'stalled: partition 0 stops, 1 keeps up, 2 gets its first record in a long time'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '500x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '500x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '1000+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '900+1500x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '100x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="2"}'
+        values: '10x62 11x18'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="2"}'
+        values: '10x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="2"}'
+        values: '0x62 1x18'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuKafkaPartitionStalled
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SanzuKafkaPartitionStalled
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+              partition: '0'
+            exp_annotations:
+              summary: 'Partition 0 of flows-raw is not being consumed (500 records waiting)'
+              description: 'sanzu-connect has committed nothing on this partition for more than 15 minutes while records wait. They are lost when they pass retention.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkapartitionstalled'
+
+  - name: 'stalled near miss: slow, but commits every 9 minutes'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+100x160'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '500x35 600x35 700x35 800x55'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99500+100x160'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: SanzuKafkaPartitionStalled
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: SanzuKafkaPartitionStalled
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: SanzuKafkaPartitionStalled
+        exp_alerts: []
+
+  - name: 'unconsumed: -1 and missing commit fire; committed and idle partitions do not'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '0+1500x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="2"}'
+        values: '0+1500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="2"}'
+        values: '0+1500x80'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="3"}'
+        values: '500x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="3"}'
+        values: '-1x80'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuKafkaPartitionUnconsumed
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: SanzuKafkaPartitionUnconsumed
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+              partition: '0'
+            exp_annotations:
+              summary: 'Partition 0 of flows-raw receives records but has never been committed'
+              description: 'Records have been arriving (100.0/s) for 15 minutes on a partition with no committed offset for sanzu-connect. Lag and age metrics do not cover it.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkapartitionunconsumed'
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+              partition: '1'
+            exp_annotations:
+              summary: 'Partition 1 of flows-raw receives records but has never been committed'
+              description: 'Records have been arriving (100.0/s) for 15 minutes on a partition with no committed offset for sanzu-connect. Lag and age metrics do not cover it.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkapartitionunconsumed'
+
+  - name: 'unconsumed near miss: first commit after 10 minutes'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x120'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x39 60000+1500x81'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: SanzuKafkaPartitionUnconsumed
+        exp_alerts: []
+
+  - name: 'group empty: 0 members while producing'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x60'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuKafkaConsumerGroupEmpty
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SanzuKafkaConsumerGroupEmpty
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+              consumergroup: 'sanzu-connect'
+            exp_annotations:
+              summary: 'Consumer group sanzu-connect has no members while records arrive'
+              description: 'No Connect instance has been in the group for 5 minutes. Records wait in Kafka and are lost when they pass retention.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaconsumergroupempty'
+
+  - name: 'group empty: Kafka no longer knows the group'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuKafkaConsumerGroupEmpty
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SanzuKafkaConsumerGroupEmpty
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+              consumergroup: 'sanzu-connect'
+            exp_annotations:
+              summary: 'Consumer group sanzu-connect has no members while records arrive'
+              description: 'No Connect instance has been in the group for 5 minutes. Records wait in Kafka and are lost when they pass retention.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaconsumergroupempty'
+
+  - name: 'group empty near miss: one member'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x60'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SanzuKafkaConsumerGroupEmpty
+        exp_alerts: []
+
+  - name: 'group empty near miss: no members but nothing arrives'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '500x60'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SanzuKafkaConsumerGroupEmpty
+        exp_alerts: []
+
+  - name: 'group empty near miss: 3 minute restart'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x60'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '1x19 0x11 1x29'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: SanzuKafkaConsumerGroupEmpty
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: SanzuKafkaConsumerGroupEmpty
+        exp_alerts: []
+
+  - name: 'rebalance storm: 7 membership changes in 30 minutes'
+    interval: 15s
+    input_series:
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '1x3 0x3 1x3 0x3 1x3 0x3 1x3 0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuKafkaRebalanceStorm
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+            exp_annotations:
+              summary: 'Consumer group sanzu-connect membership changed 7 times in 30 minutes'
+              description: 'Members keep joining and leaving. Consumption pauses during rebalances and uncommitted batches are read again (duplicates).'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkarebalancestorm'
+
+  - name: 'rebalance near miss: 6 changes (three restarts)'
+    interval: 15s
+    input_series:
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '1x3 0x3 1x3 0x3 1x3 0x3 1x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuKafkaRebalanceStorm
+        exp_alerts: []
+
+  - name: 'under-replicated for 10 minutes'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_under_replicated_partition{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1x60'
+      - series: 'kafka_topic_partition_under_replicated_partition{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '1x60'
+      - series: 'kafka_topic_partition_under_replicated_partition{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="2"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuKafkaUnderReplicated
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SanzuKafkaUnderReplicated
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: '2 partitions of flows-raw are under-replicated'
+              description: 'Some replicas have been out of sync for 10 minutes. One more broker failure can take partitions offline or lose records.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaunderreplicated'
+
+  - name: 'under-replicated near miss: 8 minute broker restart'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_under_replicated_partition{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1x31 0x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SanzuKafkaUnderReplicated
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: SanzuKafkaUnderReplicated
+        exp_alerts: []
+
+  - name: 'under min ISR for 1 minute'
+    interval: 15s
+    input_series:
+      - series: 'kafka_server_replicamanager_underminisrpartitioncount{job="kafka-broker", instance="broker-0:9404"}'
+        values: '3x20'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: SanzuKafkaUnderMinIsr
+        exp_alerts: []
+      - eval_time: 1m15s
+        alertname: SanzuKafkaUnderMinIsr
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+              instance: 'broker-0:9404'
+            exp_annotations:
+              summary: 'Broker broker-0:9404 leads 3 partitions below min.insync.replicas'
+              description: 'Writes with acks=all are refused for these partitions. goflow2 (acks=1) keeps writing to the leader alone, so records can be lost if that broker fails.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaunderminisr'
+
+  - name: 'under min ISR near miss: 45 s, and a healthy broker'
+    interval: 15s
+    input_series:
+      - series: 'kafka_server_replicamanager_underminisrpartitioncount{job="kafka-broker", instance="broker-0:9404"}'
+        values: '1x3 0x20'
+    alert_rule_test:
+      - eval_time: 1m15s
+        alertname: SanzuKafkaUnderMinIsr
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SanzuKafkaUnderMinIsr
+        exp_alerts: []
+
+  - name: 'offline partitions: controller count'
+    interval: 15s
+    input_series:
+      - series: 'kafka_controller_kafkacontroller_offlinepartitionscount{job="kafka-broker", instance="broker-0:9404"}'
+        values: '2x20'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: SanzuKafkaOfflinePartitions
+        exp_alerts: []
+      - eval_time: 1m15s
+        alertname: SanzuKafkaOfflinePartitions
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+            exp_annotations:
+              summary: '2 Kafka partitions are offline'
+              description: 'Partitions without a leader accept no writes and no reads. goflow2 cannot deliver flows for them and does not keep them: those flows are lost.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaofflinepartitions'
+
+  - name: 'offline partitions: exporter leader -1'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_leader{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '-1x20'
+      - series: 'kafka_topic_partition_leader{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: SanzuKafkaOfflinePartitions
+        exp_alerts: []
+      - eval_time: 1m15s
+        alertname: SanzuKafkaOfflinePartitions
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+            exp_annotations:
+              summary: '1 Kafka partitions are offline'
+              description: 'Partitions without a leader accept no writes and no reads. goflow2 cannot deliver flows for them and does not keep them: those flows are lost.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaofflinepartitions'
+
+  - name: 'offline partitions: exporter has replicas but no leader'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_replicas{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '3x20'
+      - series: 'kafka_topic_partition_replicas{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '3x20'
+      - series: 'kafka_topic_partition_leader{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: SanzuKafkaOfflinePartitions
+        exp_alerts: []
+      - eval_time: 1m15s
+        alertname: SanzuKafkaOfflinePartitions
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+            exp_annotations:
+              summary: '1 Kafka partitions are offline'
+              description: 'Partitions without a leader accept no writes and no reads. goflow2 cannot deliver flows for them and does not keep them: those flows are lost.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaofflinepartitions'
+
+  - name: 'offline near miss: every partition has a leader'
+    interval: 15s
+    input_series:
+      - series: 'kafka_controller_kafkacontroller_offlinepartitionscount{job="kafka-broker", instance="broker-0:9404"}'
+        values: '0x20'
+      - series: 'kafka_topic_partition_replicas{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '3x20'
+      - series: 'kafka_topic_partition_leader{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SanzuKafkaOfflinePartitions
+        exp_alerts: []
+
+  - name: 'offline near miss: 45 s leader election'
+    interval: 15s
+    input_series:
+      - series: 'kafka_controller_kafkacontroller_offlinepartitionscount{job="kafka-broker", instance="broker-0:9404"}'
+        values: '1x3 0x20'
+    alert_rule_test:
+      - eval_time: 1m15s
+        alertname: SanzuKafkaOfflinePartitions
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: SanzuKafkaOfflinePartitions
+        exp_alerts: []
+
+  - name: 'scale ceiling: as many members as partitions'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1425x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+75x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '99000+1425x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '1000+75x100'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '2x100'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: 'Connect is falling behind flows-raw and cannot scale out further'
+              description: 'Consuming 5% slower than records arrive, with Connect at the partition count or the autoscaler maximum. Add CPU per replica, raise the maximum, or add partitions.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuconnectscaleceiling'
+
+  - name: 'scale ceiling: autoscaler at its maximum'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1425x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+75x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '99000+1425x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '1000+75x100'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '1x100'
+      - series: 'kube_horizontalpodautoscaler_status_current_replicas{job="kube-state-metrics", namespace="sanzu", horizontalpodautoscaler="sanzu-connect"}'
+        values: '6x100'
+      - series: 'kube_horizontalpodautoscaler_spec_max_replicas{job="kube-state-metrics", namespace="sanzu", horizontalpodautoscaler="sanzu-connect"}'
+        values: '6x100'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: 'Connect is falling behind flows-raw and cannot scale out further'
+              description: 'Consuming 5% slower than records arrive, with Connect at the partition count or the autoscaler maximum. Add CPU per replica, raise the maximum, or add partitions.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuconnectscaleceiling'
+
+  - name: 'scale ceiling near miss: room to scale (1 member, autoscaler 5 of 6, another HPA full)'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1425x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+75x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '99000+1425x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '1000+75x100'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '1x100'
+      - series: 'kube_horizontalpodautoscaler_status_current_replicas{job="kube-state-metrics", namespace="sanzu", horizontalpodautoscaler="sanzu-connect"}'
+        values: '5x100'
+      - series: 'kube_horizontalpodautoscaler_spec_max_replicas{job="kube-state-metrics", namespace="sanzu", horizontalpodautoscaler="sanzu-connect"}'
+        values: '6x100'
+      - series: 'kube_horizontalpodautoscaler_status_current_replicas{job="kube-state-metrics", namespace="sanzu", horizontalpodautoscaler="other-connect"}'
+        values: '3x100'
+      - series: 'kube_horizontalpodautoscaler_spec_max_replicas{job="kube-state-metrics", namespace="sanzu", horizontalpodautoscaler="other-connect"}'
+        values: '3x100'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts: []
+
+  - name: 'scale ceiling near miss: at the ceiling but keeping up'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1500x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000x100'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '2x100'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts: []
+
+  - name: 'too many parts'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_MaxPartCountForPartition{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '600x80'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuClickHouseTooManyParts
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SanzuClickHouseTooManyParts
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              instance: 'clickhouse-01:9363'
+            exp_annotations:
+              summary: 'ClickHouse clickhouse-01:9363 has 600 active parts in one partition'
+              description: 'Above 500 for 15 minutes. At 1000 inserts are slowed, at 3000 they are refused and records back up in Kafka.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousetoomanyparts'
+
+  - name: 'parts near miss: 450'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_MaxPartCountForPartition{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '450x80'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: SanzuClickHouseTooManyParts
+        exp_alerts: []
+
+  - name: 'inserts delayed for 5 minutes'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseProfileEvents_DelayedInserts{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '0+15x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuClickHouseInsertsDelayed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SanzuClickHouseInsertsDelayed
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              instance: 'clickhouse-01:9363'
+            exp_annotations:
+              summary: 'ClickHouse clickhouse-01:9363 is delaying inserts'
+              description: 'Inserts have been slowed for 5 minutes (1.00 delayed inserts/s) because of too many parts. Connect slows down and Kafka lag grows.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhouseinsertsdelayed'
+
+  - name: 'delayed near miss: one delayed insert'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseProfileEvents_DelayedInserts{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '0x20 1x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SanzuClickHouseInsertsDelayed
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: SanzuClickHouseInsertsDelayed
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: SanzuClickHouseInsertsDelayed
+        exp_alerts: []
+
+  - name: 'one rejected insert fires at once'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseProfileEvents_RejectedInserts{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '0x20 1x40'
+    alert_rule_test:
+      - eval_time: 4m45s
+        alertname: SanzuClickHouseInsertsRejected
+        exp_alerts: []
+      - eval_time: 5m30s
+        alertname: SanzuClickHouseInsertsRejected
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+              instance: 'clickhouse-01:9363'
+            exp_annotations:
+              summary: 'ClickHouse clickhouse-01:9363 rejected inserts'
+              description: '1 inserts were refused in the last 5 minutes (too many parts). Connect retries them; check flows-dlq and Kafka lag.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhouseinsertsrejected'
+
+  - name: 'rejected near miss: old rejections, counter flat'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseProfileEvents_RejectedInserts{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '7x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SanzuClickHouseInsertsRejected
+        exp_alerts: []
+
+  - name: 'replica read-only for 2 minutes'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseMetrics_ReadonlyReplica{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '4x30'
+    alert_rule_test:
+      - eval_time: 1m45s
+        alertname: SanzuClickHouseReplicaReadonly
+        exp_alerts: []
+      - eval_time: 2m15s
+        alertname: SanzuClickHouseReplicaReadonly
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+              instance: 'clickhouse-01:9363'
+            exp_annotations:
+              summary: 'ClickHouse clickhouse-01:9363 has 4 read-only replicated tables'
+              description: 'Inserts into these tables fail, so records back up in Kafka. Usually Keeper is down or unreachable.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousereplicareadonly'
+
+  - name: 'read-only near miss: 90 s Keeper election'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseMetrics_ReadonlyReplica{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '1x6 0x20'
+    alert_rule_test:
+      - eval_time: 2m15s
+        alertname: SanzuClickHouseReplicaReadonly
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: SanzuClickHouseReplicaReadonly
+        exp_alerts: []
+
+  - name: 'replication lag over 5 minutes'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '400x60'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuClickHouseReplicationLag
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SanzuClickHouseReplicationLag
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              instance: 'clickhouse-01:9363'
+            exp_annotations:
+              summary: 'ClickHouse clickhouse-01:9363 replication is 6m 40s behind'
+              description: 'A replica has lagged more than 5 minutes for 10 minutes. Its query results miss recent flows.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousereplicationlag'
+
+  - name: 'replication lag near miss: 250 s'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '250x60'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuClickHouseReplicationLag
+        exp_alerts: []
+
+  - name: 'data stale: inserts stop at 10m while flows keep arriving'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+150x100'
+      - series: 'sanzu_clickhouse_newest_row_seconds{job="clickhouse-ops", instance="clickhouse-01:8123", database="sanzu", table="flows_local"}'
+        values: '0+15x40 600x60'
+      - series: 'up{job="clickhouse-ops", instance="clickhouse-01:8123"}'
+        values: '1x100'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: SanzuDataStale
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: SanzuDataStale
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              reason: 'stale'
+            exp_annotations:
+              summary: 'Newest stored flow is 11m 0s old'
+              description: 'goflow2 is decoding flows but nothing newer than 5 minutes has reached sanzu.flows_local. Check Kafka lag, Connect errors and flows-dlq.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzudatastale'
+
+  - name: 'data stale near miss: always 240 s behind'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+150x100'
+      - series: 'sanzu_clickhouse_newest_row_seconds{job="clickhouse-ops", instance="clickhouse-01:8123", database="sanzu", table="flows_local"}'
+        values: '-240+15x100'
+      - series: 'up{job="clickhouse-ops", instance="clickhouse-01:8123"}'
+        values: '1x100'
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: SanzuDataStale
+        exp_alerts: []
+
+  - name: 'data stale near miss: old data but the collector is idle'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '500x100'
+      - series: 'sanzu_clickhouse_newest_row_seconds{job="clickhouse-ops", instance="clickhouse-01:8123", database="sanzu", table="flows_local"}'
+        values: '0x100'
+      - series: 'up{job="clickhouse-ops", instance="clickhouse-01:8123"}'
+        values: '1x100'
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: SanzuDataStale
+        exp_alerts: []
+
+  - name: 'no stored rows at all while flows arrive'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+150x60'
+      - series: 'up{job="clickhouse-ops", instance="clickhouse-01:8123"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuDataStale
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SanzuDataStale
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              reason: 'no_rows'
+            exp_annotations:
+              summary: 'No stored flows although the collector decodes 10.0/s'
+              description: 'sanzu.flows_local has no rows while goflow2 is decoding flows. Check Connect errors, flows-dlq and Kafka lag.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzudatastale'
+
+  - name: 'no rows near miss: the SQL scrape is down, so nothing is known'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+150x60'
+      - series: 'up{job="clickhouse-ops", instance="clickhouse-01:8123"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuDataStale
+        exp_alerts: []
+
+  - name: 'collector shortfall: 3% of decoded flows never reach Kafka'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+1500x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1455x100'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+            exp_annotations:
+              summary: '3% of decoded flows are not reaching flows-raw'
+              description: 'For 15 minutes goflow2 has decoded more flows than Kafka appended. The missing flows are lost. Check goflow2 logs for produce errors and the Kafka brokers.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzucollectorkafkashortfall'
+
+  - name: 'shortfall near miss: 1.5%'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+1500x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1477.5x100'
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts: []
+
+  - name: 'shortfall near miss: under 1 flow/s'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+12x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0x100'
+    alert_rule_test:
+      - eval_time: 22m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts: []

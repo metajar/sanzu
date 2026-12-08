@@ -1,0 +1,323 @@
+# promtool tests for the alerts of sanzu-ops-alerts.yaml whose cases span hours: retention
+# headroom, deleted-unread and the disks. Evaluated every minute to keep them quick.
+# Retention is 4 h here (sanzu-ops-retention-4h.yaml) instead of 48 h; the real constant is tested
+# in sanzu-ops-recording_test.yaml. In the headroom cases the consumer stops at 1h (C stays put),
+# so the age of the oldest unread record is t - 1h and the upper bound moves 2h -> 3h -> 4h.
+rule_files:
+  - sanzu-ops-retention-4h.yaml
+  - ../rules/sanzu-ops-recording.yaml
+  - ../rules/sanzu-ops-alerts.yaml
+
+evaluation_interval: 1m
+group_eval_order:
+  - sanzu-ops-retention
+  - sanzu-ops-kafka
+  - sanzu-ops-capacity
+  - sanzu-ops-kafka-lag
+  - sanzu-ops-disks
+
+tests:
+  - name: 'headroom low: over half of retention used'
+    interval: 1m
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+60x330'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '0+60x60 3600x270'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '0x60 60+60x269'
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: SanzuKafkaRetentionHeadroomLow
+        exp_alerts: []
+      - eval_time: 3h5m
+        alertname: SanzuKafkaRetentionHeadroomLow
+        exp_alerts: []
+      - eval_time: 3h8m
+        alertname: SanzuKafkaRetentionHeadroomLow
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: 'Oldest unread records on flows-raw have used 75% of retention'
+              description: 'Time left before the oldest unread record may be deleted: about 1h 0m 0s. Unread records that pass retention are lost.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaretentionheadroomlow'
+
+  - name: 'headroom low near miss: constantly 1.5 h behind (upper bound 2 h = exactly half)'
+    interval: 1m
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+60x330'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x89 0+60x240'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x89 5400x240'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: SanzuKafkaRetentionHeadroomLow
+        exp_alerts: []
+
+  - name: 'headroom critical: over three quarters used'
+    interval: 1m
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+60x330'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '0+60x60 3600x270'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '0x60 60+60x269'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: SanzuKafkaRetentionHeadroomCritical
+        exp_alerts: []
+      - eval_time: 4h1m
+        alertname: SanzuKafkaRetentionHeadroomCritical
+        exp_alerts: []
+      - eval_time: 4h2m
+        alertname: SanzuKafkaRetentionHeadroomCritical
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: 'Flows will be deleted unread: flows-raw retention is 100% used'
+              description: 'Time left before the oldest unread record may be deleted: about 0s (negative: already past retention). Raise the topic retention now, then fix consumption.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaretentionheadroomcritical'
+
+  - name: 'headroom critical near miss: constantly 2.5 h behind (upper bound 3 h)'
+    interval: 1m
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+60x330'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x149 0+60x180'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x149 9000x180'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: SanzuKafkaRetentionHeadroomCritical
+        exp_alerts: []
+
+  - name: 'deleted unread: seen at once and kept for an hour after the consumer moves on'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000x320'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '100x39 150x281'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0x19 150x301'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '900x39 850x281'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuKafkaFlowsDeletedUnread
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SanzuKafkaFlowsDeletedUnread
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: '50 flow records on flows-raw were deleted before sanzu-connect read them'
+              description: 'Kafka removed records that the consumer group had not committed (log start offset above committed offset, seen in the last hour). Those flows are lost unless another copy exists.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaflowsdeletedunread'
+      - eval_time: 1h
+        alertname: SanzuKafkaFlowsDeletedUnread
+        exp_alerts:
+          - exp_labels:
+              severity: 'critical'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: '50 flow records on flows-raw were deleted before sanzu-connect read them'
+              description: 'Kafka removed records that the consumer group had not committed (log start offset above committed offset, seen in the last hour). Those flows are lost unless another copy exists.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaflowsdeletedunread'
+      - eval_time: 1h12m
+        alertname: SanzuKafkaFlowsDeletedUnread
+        exp_alerts: []
+
+  - name: 'deleted unread near miss: log start reaches the committed offset exactly'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '1000x80'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '100x80'
+      - series: 'kafka_topic_partition_oldest_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '900x80'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SanzuKafkaFlowsDeletedUnread
+        exp_alerts: []
+
+  - name: 'kafka disk: 14% free for 10 minutes'
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="kafka-disk", instance="kafka-disk:9100", mountpoint="/var/lib/kafka/data", fstype="ext4"}'
+        values: '14000x30'
+      - series: 'node_filesystem_size_bytes{job="kafka-disk", instance="kafka-disk:9100", mountpoint="/var/lib/kafka/data", fstype="ext4"}'
+        values: '100000x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuKafkaDiskFillingUp
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SanzuKafkaDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              instance: 'kafka-disk:9100'
+              reason: 'low_free'
+            exp_annotations:
+              summary: 'Kafka disk kafka-disk:9100 has 14% free'
+              description: 'Less than 15% free for 10 minutes. A full Kafka disk stops the broker: flows arriving after that are lost.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkadiskfillingup'
+
+  - name: 'kafka disk near miss: 16% free'
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="kafka-disk", instance="kafka-disk:9100", mountpoint="/var/lib/kafka/data", fstype="ext4"}'
+        values: '16000x30'
+      - series: 'node_filesystem_size_bytes{job="kafka-disk", instance="kafka-disk:9100", mountpoint="/var/lib/kafka/data", fstype="ext4"}'
+        values: '100000x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: SanzuKafkaDiskFillingUp
+        exp_alerts: []
+
+  - name: 'kafka disk: full in under 3 days at the current rate, for 30 minutes'
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="kafka-disk", instance="kafka-disk:9100", mountpoint="/var/lib/kafka/data", fstype="ext4"}'
+        values: '1000000000-276000x120'
+      - series: 'node_filesystem_size_bytes{job="kafka-disk", instance="kafka-disk:9100", mountpoint="/var/lib/kafka/data", fstype="ext4"}'
+        values: '2000000000x120'
+    alert_rule_test:
+      - eval_time: 1h29m
+        alertname: SanzuKafkaDiskFillingUp
+        exp_alerts: []
+      - eval_time: 1h35m
+        alertname: SanzuKafkaDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              instance: 'kafka-disk:9100'
+              reason: 'filling'
+            exp_annotations:
+              summary: 'Kafka disk kafka-disk:9100 is full in 2d 10h 48m 11s at the current rate'
+              description: 'Free space has been shrinking fast enough to run out within 3 days. A full Kafka disk stops the broker: flows arriving after that are lost.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkadiskfillingup'
+
+  - name: 'kafka disk near miss: full in more than 3 days'
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="kafka-disk", instance="kafka-disk:9100", mountpoint="/var/lib/kafka/data", fstype="ext4"}'
+        values: '1000000000-180000x150'
+      - series: 'node_filesystem_size_bytes{job="kafka-disk", instance="kafka-disk:9100", mountpoint="/var/lib/kafka/data", fstype="ext4"}'
+        values: '2000000000x150'
+    alert_rule_test:
+      - eval_time: 2h20m
+        alertname: SanzuKafkaDiskFillingUp
+        exp_alerts: []
+
+  - name: 'clickhouse disk: 14% free for 10 minutes'
+    interval: 1m
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_FilesystemMainPathAvailableBytes{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '14000x30'
+      - series: 'ClickHouseAsyncMetrics_FilesystemMainPathTotalBytes{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '100000x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuClickHouseDiskFillingUp
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SanzuClickHouseDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              instance: 'clickhouse-01:9363'
+              reason: 'low_free'
+            exp_annotations:
+              summary: 'ClickHouse disk clickhouse-01:9363 has 14% free'
+              description: 'Less than 15% free for 10 minutes. A full ClickHouse disk fails inserts: records wait in Kafka and are lost if they pass retention.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousediskfillingup'
+
+  - name: 'clickhouse disk near miss: 16% free'
+    interval: 1m
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_FilesystemMainPathAvailableBytes{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '16000x30'
+      - series: 'ClickHouseAsyncMetrics_FilesystemMainPathTotalBytes{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '100000x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: SanzuClickHouseDiskFillingUp
+        exp_alerts: []
+
+  - name: 'clickhouse disk: full in under 3 days at the current rate, for 30 minutes'
+    interval: 1m
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_FilesystemMainPathAvailableBytes{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '1000000000-276000x120'
+      - series: 'ClickHouseAsyncMetrics_FilesystemMainPathTotalBytes{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '2000000000x120'
+    alert_rule_test:
+      - eval_time: 1h29m
+        alertname: SanzuClickHouseDiskFillingUp
+        exp_alerts: []
+      - eval_time: 1h35m
+        alertname: SanzuClickHouseDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              instance: 'clickhouse-01:9363'
+              reason: 'filling'
+            exp_annotations:
+              summary: 'ClickHouse disk clickhouse-01:9363 is full in 2d 10h 48m 11s at the current rate'
+              description: 'Free space has been shrinking fast enough to run out within 3 days. A full ClickHouse disk fails inserts: records wait in Kafka and are lost if they pass retention.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousediskfillingup'
+
+  - name: 'clickhouse disk near miss: full in more than 3 days'
+    interval: 1m
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_FilesystemMainPathAvailableBytes{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '1000000000-180000x150'
+      - series: 'ClickHouseAsyncMetrics_FilesystemMainPathTotalBytes{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '2000000000x150'
+    alert_rule_test:
+      - eval_time: 2h20m
+        alertname: SanzuClickHouseDiskFillingUp
+        exp_alerts: []
+
+  - name: 'kafka disk on Kubernetes: Strimzi PVC low, another PVC ignored'
+    interval: 1m
+    input_series:
+      - series: 'kubelet_volume_stats_available_bytes{job="kubelet", instance="10.0.0.1:10250", namespace="sanzu", persistentvolumeclaim="data-0-sanzu-kafka-dual-role-0"}'
+        values: '10x30'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="kubelet", instance="10.0.0.1:10250", namespace="sanzu", persistentvolumeclaim="data-0-sanzu-kafka-dual-role-0"}'
+        values: '100x30'
+      - series: 'kubelet_volume_stats_available_bytes{job="kubelet", instance="10.0.0.1:10250", namespace="sanzu", persistentvolumeclaim="data-volume-chi-sanzu-0-0-0"}'
+        values: '1x30'
+      - series: 'kubelet_volume_stats_capacity_bytes{job="kubelet", instance="10.0.0.1:10250", namespace="sanzu", persistentvolumeclaim="data-volume-chi-sanzu-0-0-0"}'
+        values: '100x30'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: SanzuKafkaDiskFillingUp
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              instance: 'data-0-sanzu-kafka-dual-role-0'
+              reason: 'low_free'
+            exp_annotations:
+              summary: 'Kafka disk data-0-sanzu-kafka-dual-role-0 has 10% free'
+              description: 'Less than 15% free for 10 minutes. A full Kafka disk stops the broker: flows arriving after that are lost.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkadiskfillingup'
