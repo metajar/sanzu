@@ -25,6 +25,8 @@ INGEST_PROFILE = {
     "insert_deduplicate": 1,
     "async_insert_deduplicate": 1,
     "deduplicate_blocks_in_dependent_materialized_views": 1,
+    # a row with a column the table lacks fails loudly instead of losing that value
+    "input_format_skip_unknown_fields": 0,
 }
 DOCKER_INGEST_PROFILE = {el.tag: (el.text or "").strip() for el in ET.fromstring(
     lib.repo_file("clickhouse/config/server/users.d/sanzu-users.xml")).find("profiles/sanzu_ingest")}

@@ -69,6 +69,9 @@ spec:
       sanzu_ingest/insert_deduplicate: 1
       sanzu_ingest/async_insert_deduplicate: 1
       sanzu_ingest/deduplicate_blocks_in_dependent_materialized_views: 1
+      # A row carrying a column the table does not have (yet) must fail the INSERT, never be stored
+      # with that value silently dropped (the server default is 1). A request can still override it.
+      sanzu_ingest/input_format_skip_unknown_fields: 0
       # Read-only, but may change query settings (Grafana's plugin sets some) within the
       # constraints: time and memory per query capped (clickhouse.grafanaLimits).
       grafana/readonly: 2

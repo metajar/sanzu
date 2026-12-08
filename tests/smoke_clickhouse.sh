@@ -37,7 +37,7 @@ q "SELECT 1" >/dev/null 2>&1 || fail "ClickHouse HTTP not answering on $URL"
 #    profile sanzu_ingest, clickhouse/config/server/users.d/sanzu-users.xml).
 settings="distributed_foreground_insert=true async_insert=false wait_for_async_insert=true
 deduplicate_insert=enable insert_deduplicate=true async_insert_deduplicate=true
-deduplicate_blocks_in_dependent_materialized_views=true"
+deduplicate_blocks_in_dependent_materialized_views=true input_format_skip_unknown_fields=false"
 for s in $settings; do
     name=${s%=*}
     got=$(chq sanzu_ingest: "SELECT toString(getSetting('$name'))") ||

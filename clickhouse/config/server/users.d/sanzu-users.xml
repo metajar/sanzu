@@ -9,8 +9,9 @@
       after the rows are in a part on every target shard, so a Connect ack (and so the Kafka offset
       commit, PRD E4) means the rows are stored, and a row ClickHouse rejects fails the INSERT
       itself instead of retrying forever in the background queue.
-    async_insert=0: every INSERT is its own block, so a retried identical batch is recognised and
-      dropped. With async_insert=1 (the server default) ClickHouse flushes concurrent INSERTs into
+    async_insert=0: every INSERT is its own block, so the same block sent again is dropped
+      (identical contents, within the dedup window, one shard; a re-batched redelivery after a
+      Connect restart is not). With async_insert=1 (the server default) ClickHouse flushes concurrent INSERTs into
       the Distributed table as one block with one hash, and a retry that lands in another mix is
       stored again. Connect already batches (10,000 rows), so there is little left to coalesce.
     wait_for_async_insert=1: if a request does turn async_insert on, its ack still waits for the
@@ -19,6 +20,9 @@
       default 10,000 blocks / 1 hour). insert_deduplicate=1 and async_insert_deduplicate=1 are the
       older names it supersedes; they apply under deduplicate_insert=backward_compatible_choice.
     deduplicate_blocks_in_dependent_materialized_views=1: the rollups drop it too.
+    input_format_skip_unknown_fields=0: a row carrying a column the table does not have (yet)
+      must fail the INSERT, never be stored with that value silently dropped (the server default
+      is 1). A setting on the request still overrides the profile.
   grafana/grafana: read-only (readonly=2 allows changing query settings, never writes),
   SELECT on database sanzu only. Profile limits cap one dashboard query (time, memory); the
   constraints stop a Grafana Editor raising them per query. Same 120 s time limit as the Helm
@@ -57,6 +61,7 @@
             <insert_deduplicate>1</insert_deduplicate>
             <async_insert_deduplicate>1</async_insert_deduplicate>
             <deduplicate_blocks_in_dependent_materialized_views>1</deduplicate_blocks_in_dependent_materialized_views>
+            <input_format_skip_unknown_fields>0</input_format_skip_unknown_fields>
         </sanzu_ingest>
     </profiles>
     <users>
