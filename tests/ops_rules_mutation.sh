@@ -6,6 +6,8 @@
 #   never      the expression never returns anything
 #   always     the expression is always non-empty ("or on () vector(1)")
 #   thr*2 /2   each non-zero comparison threshold doubled and halved
+#   thr*1.1 /1.1  and moved by 10% each way. A changes() count is a whole number, so 10% of 6 would
+#              not change the result (> 6.6 is > 6): those get the next integer up and down instead.
 #   for*2 /2   the hold time doubled and halved
 # and a few numbers inside recording rules the alerts read (stall window, disk history guard,
 # retention constant, interpolation, the 60 s caught-up age).
@@ -105,8 +107,13 @@ def mutants(block):
         if value == 0:
             continue
         a, b = expr_start + m.start(1), expr_start + m.end(1)
-        for factor, label in ((2, "*2"), (0.5, "/2")):
-            yield f"thr {m.group(1)}{label}", block[:a] + f"{value * factor:g}" + block[b:]
+        moved = [("*2", value * 2), ("/2", value / 2)]
+        if "changes(" in block[expr_start:expr_end]:
+            moved += [("+1", value + 1), ("-1", value - 1)]
+        else:
+            moved += [("*1.1", value * 1.1), ("/1.1", value / 1.1)]
+        for label, new in moved:
+            yield f"thr {m.group(1)}{label}", block[:a] + f"{new:.10g}" + block[b:]
     m = re.search(r"(?m)^        for: (\d+)([smh])$", block)
     if m:
         seconds = int(m.group(1)) * UNITS[m.group(2)]
