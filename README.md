@@ -18,14 +18,14 @@ Needs Docker with Compose v2 (`docker compose`), `make`, `curl`.
 ```sh
 make up      # start the stack and wait until every service is healthy
 make smoke   # make up, then check flows reach ClickHouse within 60 s (stack keeps running)
-make test    # checks that need no stack (Connect lint + config unit tests, enrichment checks, dashboard static check, sFlow demo encoder)
+make test    # checks that need no stack (Connect lint + config unit tests, enrichment checks, dashboard static check, flowgen encoders)
 make ps      # list containers;  make logs [SERVICE=connect]
 make down    # stop and delete containers, networks and volumes
 ```
 
 After `make up`, open Grafana (`http://localhost:3000`, admin/admin; port per `GRAFANA_PORT`), folder **Sanzu**. Two demo sources run in the stack (`generator/README.md`):
 
-- `sflow-demo`: two sFlow agents that stand in for the sample exporters edge-2 and edge-3 of `connect/data/exporters.csv`, on interfaces from `interfaces.csv` (one external, one internal) with a known sampling rate. This is the traffic Traffic overview and Top talkers show with their default **Count** ("Entering at the edge").
+- `flowgen`: sFlow, NetFlow v9 and IPFIX exporters that stand in for the sample exporters edge-2 to edge-5 of `connect/data/exporters.csv` (sFlow edge-2/edge-3, NetFlow v9 edge-4, IPFIX edge-5), on interfaces from `interfaces.csv` (one external, one internal), each sending its own sampling rate. This is the traffic Traffic overview and Top talkers show with their default **Count** ("Entering at the edge"). `FORMATS` selects the formats; `make test-flowgen` checks each one end to end.
 - `generator`: NetFlow v5 records with ifIndex 0 and sampling rate 0 from container addresses that are not in the inventory. It appears on Exporters and interfaces and Raw flow search, but on Traffic overview and Top talkers only with **Count = Every record**, and it makes `SanzuExporterUnknownSamplingRate` fire after 15 minutes (correctly: its rate is unknown).
 
 Host ports and the Compose project name come from `./.env` when present. In the agent fleet, `<HUB>/.aitools/bin/setup-worktree` writes a `.env` per worktree so parallel stacks don't collide. Without `.env`, the defaults below apply.
@@ -86,12 +86,13 @@ To add a router or other flow exporter (router settings, inventory, health check
 
 Materialized views fill three rollup tables from every insert into `flows`: `flows_1m` (kept 7 days), `flows_5m` (90 days) and `flows_1h` (365 days). They have the same columns as `flows`, without addresses and ports, plus a `flow_count` measure. Details: [docs/rollups.md](docs/rollups.md).
 
-Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top talkers, Exporters and interfaces, and Raw flow search. Dashboards 1-3 pick `flows` or a rollup from the selected time range, through a hidden `table` variable. Traffic overview and Top talkers count each packet once, where it enters the network on an `external` interface (variable **Count**). In the Docker demo that is the `sflow-demo` traffic; to include the NetFlow generator too, set Count to **Every record**. Raw search reads `flows` only, so it covers the last 15 days. Conventions: [grafana/dashboards/README.md](grafana/dashboards/README.md).
+Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top talkers, Exporters and interfaces, and Raw flow search. Dashboards 1-3 pick `flows` or a rollup from the selected time range, through a hidden `table` variable. Traffic overview and Top talkers count each packet once, where it enters the network on an `external` interface (variable **Count**). In the Docker demo that is the `flowgen` traffic; to include the NetFlow v5 generator too, set Count to **Every record**. Raw search reads `flows` only, so it covers the last 15 days. Conventions: [grafana/dashboards/README.md](grafana/dashboards/README.md).
 
 ```sh
 make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live rows)
 make test-dashboards  # make up, then tests/dashboards.py (provisioning, table rule, every panel query)
 make test-insert-dlq  # make up, then tests/insert_dlq.sh (rows ClickHouse rejects -> flows-dlq, rest stored)
+make test-flowgen     # make up, then tests/flowgen_e2e.py (sFlow, NetFlow v9, IPFIX rows per exporter: address, rate, interfaces, enrichment)
 ```
 
 ## Monitoring
@@ -175,7 +176,7 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 
 ## Known limits
 
-- The generator speaks NetFlow v5 only. It sends `sampling_rate` 0 and interface indexes 0, and the occasional record has 0 bytes or packets. The IPFIX generator was tried and dropped (see `generator/README.md`).
+- The NetFlow v5 `generator` sends `sampling_rate` 0 and interface indexes 0, and the occasional record has 0 bytes or packets. `flowgen` covers sFlow, NetFlow v9 and IPFIX with real rates and interfaces, but with one fixed template each; real exporters' template variety is still untested (PRD T2). `flowgen` runs as root with only `CAP_NET_RAW`, to send v9/IPFIX from the inventory source addresses (see `generator/README.md`).
 - The enrichment processors (exporter, interface, GeoIP, prefix) are real, but they ship with sample data. The default GeoIP DB is **synthetic test data**: switch to DB-IP Lite or MaxMind as described in [docs/enrichment.md](docs/enrichment.md).
 - Docker credentials are plaintext defaults, for local testing only (PRD X2): ClickHouse `default` has no password, `grafana`/`grafana` is read-only, and the Grafana login is admin/admin. Kafka and ClickHouse run without TLS.
 - Single Kafka broker and single Keeper node, with no replication of Kafka data.
