@@ -39,20 +39,27 @@ docker run --rm -p 8080:80 sanzu-docs          # then open http://localhost:8080
 One Dokploy **Application**, built from this repository's `Dockerfile`:
 
 1. In Dokploy, open (or create) a Project, then **Create Service → Application**. Name it `sanzu-docs`.
-2. **Provider: GitHub**. Choose the GitHub App connection that can see `metajar/sanzu`, then
-   repository `sanzu`, branch `main`. (A public repo can also use the **Git** provider with
-   `https://github.com/metajar/sanzu.git`.)
-3. **Build Type: Dockerfile**. Set **Docker File** to `Dockerfile`, **Docker Context Path** to `.`
-   and **Build Path** to `/pubhtml` (the build path is the folder the context and Dockerfile are
-   relative to). Save.
-4. **Domains → Add Domain**: host `sanzu.henrynetworks.com`, path `/`, **Container Port `80`**,
-   **HTTPS on**, certificate provider **Let's Encrypt**. The DNS `A`/`AAAA` record for
+2. **Provider: GitHub**. Choose the GitHub account connection (Dokploy's GitHub App) that can see
+   `metajar/sanzu`, then repository `sanzu`, branch `main`, **Build Path** `/pubhtml`. Save.
+   (A public repo can also use the **Git** provider with URL `https://github.com/metajar/sanzu.git`,
+   branch `main`, build path `/pubhtml`.)
+3. **Build Type: Dockerfile**. **Dockerfile Path** `Dockerfile`; leave **Docker Context Path** empty
+   (it defaults to the Dockerfile's folder) or set it to `.`; leave **Docker Build Stage** empty. Save.
+   The build context must end up being the `pubhtml/` folder. If your Dokploy version resolves these
+   paths from the repository root instead, the equivalent setting is Build Path `/`, Dockerfile Path
+   `pubhtml/Dockerfile`, Docker Context Path `pubhtml`. A wrong context fails the build at
+   `COPY nginx.conf` (file not found).
+4. **Domains → Add Domain**: **Host** `sanzu.henrynetworks.com`, **Path** `/`, **Container Port**
+   `80`, **HTTPS** on, **Certificate Provider** `Let's Encrypt`. The DNS `A`/`AAAA` record for
    `sanzu.henrynetworks.com` must already point at the Dokploy server, or the certificate request fails.
 5. **Deploy**. When the deployment log ends, open https://sanzu.henrynetworks.com/ and
    https://sanzu.henrynetworks.com/no-such-page (it must show the "Sheet not found" page).
-6. Optional: turn on **Auto Deploy** (General tab) so each push to `main` redeploys. With the
-   GitHub provider this works through the GitHub App; otherwise copy the webhook URL Dokploy shows
-   into the repository's webhook settings.
+6. Redeploy on push: with the GitHub provider, pushes to `main` deploy automatically through the
+   GitHub App. With the Git provider, turn on **Auto Deploy** in the General tab and add the webhook
+   URL Dokploy shows to the repository's webhook settings on GitHub.
+
+Field names follow the Dokploy docs (docs.dokploy.com: Applications → Build Type, Domains,
+Auto Deploy) as of 2026-12-08.
 
 The container listens on port 80 only and has a health endpoint at `/healthz`. HTTPS is terminated
 by Dokploy's Traefik in front of it; nginx sends HSTS, a strict Content-Security-Policy and the
