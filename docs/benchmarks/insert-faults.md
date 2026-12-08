@@ -199,7 +199,7 @@ In every case:
 **Detection.** The reconciliation reports it. It checks an hour once it is closed, 10 minutes after
 it ends, every 15 minutes, and counts it as mismatched at the second such check, about 30 minutes
 after the **hour ends** (so up to about an hour and a half after the crash;
-[rollups](../rollups.md#reconciliation)). Hours further back, such as a replayed backlog, wait for
+[rollups](../rollups.md#reconciliation-raw-against-the-rollups)). Hours further back, such as a replayed backlog, wait for
 the rotation.
 
 **Repair.** The procedure is ["Rebuild a rollup from raw"](../rollups.md#rebuild-a-rollup-from-raw),
