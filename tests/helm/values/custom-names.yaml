@@ -1,0 +1,18 @@
+# Non-default topic, consumer group and ClickHouse cluster names (tests/helm/assert_names.py).
+# The hyphen in the cluster name checks that ON CLUSTER quotes it.
+kafka:
+  topics:
+    flowsRaw: {name: netflow.in}
+    flowsDlq: {name: netflow-rejected}
+  connectGroup: netflow_etl
+clickhouse:
+  cluster: flow-db
+connect:
+  sampleData: true
+backup:
+  enabled: true
+  s3Endpoint: https://s3.example.internal/sanzu-backups/
+  credentialsSecret: sanzu-backup-s3
+monitoring:
+  prometheusRules:
+    enabled: true
