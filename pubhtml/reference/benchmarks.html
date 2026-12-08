@@ -138,7 +138,7 @@
 <!-- /site:sheet -->
 </header>
 
-<p>Two benchmarks exist. <strong>Load test B</strong> measures the running pipeline: how many flow records per second get from Kafka through Redpanda Connect into ClickHouse. The <strong>enrichment micro-benchmark</strong> measures only the lookups Connect adds to each record, without a stack. The sources are <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md"><code>docs/benchmarks/load-test-b.md</code></a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md"><code>docs/enrichment.md</code></a>. All numbers come from one test host on 2026-12-05; your hardware and traffic mix will differ.</p>
+<p>Two benchmarks exist. <strong>Load test B</strong> measures the running pipeline: how many flow records per second get from Kafka through Redpanda Connect into ClickHouse. The <strong>enrichment micro-benchmark</strong> measures only the lookups Connect adds to each record, without a stack. The sources are <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md"><code>docs/benchmarks/load-test-b.md</code></a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md"><code>docs/enrichment.md</code></a>. All numbers were measured on 2026-12-05 on a single machine; your hardware and traffic mix will differ.</p>
 
 <h2 id="verdict">Load test B: verdict and decision</h2>
 <p>The requirement document (PRD) set a gate, called E8: the Connect pipeline had to sustain 50,000 flows/s, or a small custom consumer written in Go would replace it. <strong>The gate was not met on the 16-vCPU test host.</strong> <span class="badge badge-measured">measured</span></p>

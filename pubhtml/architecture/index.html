@@ -126,7 +126,7 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>Overview and data contracts</h1>
-    <p class="lead">Sanzu is six tiers joined by five streams. Each tier is a stock open-source program configured from this repository, each grows by adding units, and each stream has a fixed format, so any tier can be replaced without touching the others.</p>
+    <p class="lead">Sanzu is six tiers joined by five streams. Each tier is a stock open-source program configured from this repository, the tiers that carry flows grow by adding units, and each stream has a fixed format that both of its ends rely on.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
@@ -143,7 +143,7 @@
 <ul>
   <li><strong>No custom services.</strong> Every running program is an existing open-source project. The repository holds configuration, SQL, pipelines, dashboards and deployment manifests. (The one planned exception, a Go consumer to replace Connect if it was too slow, was decided against in 0.1.0: see <a href="../operate/sizing.html">Sizing and scaling</a>.)</li>
   <li><strong>Every tier scales by adding units</strong>: collector replicas, Kafka partitions, Connect replicas, ClickHouse shards. None needs a redesign or a schema change to grow.</li>
-  <li><strong>Queryable within 60 seconds</strong> of receipt, with under 0.1% loss between the collector and ClickHouse.</li>
+  <li><strong>Target: queryable within 60 seconds</strong> of receipt, with under 0.1% loss between the collector and ClickHouse.</li>
   <li><strong>At-least-once delivery.</strong> Rare duplicates are accepted; exactly-once is not worth its cost for sampled data. Details: <a href="delivery.html">Delivery, retries and the DLQ</a>.</li>
   <li><strong>Time received is the time basis.</strong> Exporter clocks and long-lived flows are unreliable for bucketing, so rows are placed by when Sanzu received them.</li>
 </ul>
@@ -199,7 +199,7 @@
 <p>On each insert, materialized views fill three rollup tables, <code>flows_1m</code>, <code>flows_5m</code> and <code>flows_1h</code>. Retention: raw flows 15 days, rollups 7 days, 90 days and 365 days. Design: <a href="storage.html">Schema, rollups and retention</a>.</p>
 
 <h3 id="stream-5">Stream 5: ClickHouse to Grafana</h3>
-<p><span class="stream">5</span> Grafana reads with the read-only ClickHouse user <code>grafana</code> through the official ClickHouse data source (native protocol). The dashboards pick the raw table or a rollup from the selected time range, and count each packet once where it enters the network. Tour: <a href="../operate/dashboards.html">Dashboards tour</a>.</p>
+<p><span class="stream">5</span> Grafana reads with the read-only ClickHouse user <code>grafana</code> through the official ClickHouse data source (native protocol). Traffic overview, Top talkers, and Exporters and interfaces pick the raw table or a rollup from the selected time range; Raw flow search reads raw flows only. By default, Traffic overview and Top talkers count each packet once, where it enters the network. Tour: <a href="../operate/dashboards.html">Dashboards tour</a>.</p>
 
 <h3 id="stream-e">Stream E: the dead-letter topic</h3>
 <p><span class="stream">E</span> Two kinds of record go to Kafka topic <code>flows-dlq</code>, each with the error text in Kafka header <code>sanzu_error</code>:</p>

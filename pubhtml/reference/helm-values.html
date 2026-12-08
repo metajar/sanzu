@@ -153,7 +153,7 @@
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
     <tr><td><code>fullnameOverride</code></td><td><code>""</code></td><td>Override the release-derived name prefix.</td></tr>
-    <tr><td><code>nameOverride</code></td><td><code>""</code></td><td>Override the chart name used in object names and labels.</td></tr>
+    <tr><td><code>nameOverride</code></td><td><code>""</code></td><td>Override the chart name in the <code>app.kubernetes.io/name</code> label. Object names come from the release name or <code>fullnameOverride</code>.</td></tr>
     <tr><td><code>images.clickhouse</code></td><td><code>clickhouse/clickhouse-server:26.8.55.16</code></td><td>ClickHouse server image.</td></tr>
     <tr><td><code>images.keeper</code></td><td><code>clickhouse/clickhouse-keeper:26.8.55.16</code></td><td>ClickHouse Keeper image (coordinates the replicas).</td></tr>
     <tr><td><code>images.goflow2</code></td><td><code>netsampler/goflow2:v2.2.7</code></td><td>goflow2 collector image.</td></tr>
