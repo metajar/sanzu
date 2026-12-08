@@ -1,5 +1,5 @@
 -- 0200: Kafka provenance of every raw flow (docs/schema.md "Provenance").
--- kafka_partition / kafka_offset: the flows-raw record the row came from. goflow2 writes one
+-- kafka_partition / kafka_offset: the Kafka record of the raw topic that the row came from. goflow2 writes one
 -- record per flow, so the pair identifies a flow.
 -- Rows without provenance (stored before this migration, dead-lettered by 0.1.x and replayed,
 -- or inserted by hand) read as 65535 / 18446744073709551615, which no real record has: the
