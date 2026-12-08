@@ -92,13 +92,18 @@ for case in t.cases():
          p + "KafkaTopic topicName")
     t.eq(sorted(d["metadata"]["name"] for d in t.all(docs, "KafkaTopic")), sorted((raw, dlq)),
          p + "KafkaTopic names")
+    replay_group = v.get("dlqReplay", {}).get("group") or "sanzu-dlq-replay"
     for u in t.all(docs, "KafkaUser"):
+        groups = []
         for a in dig(u, "spec", "authorization", "acls", default=[]):
             r = a["resource"]
             if r["type"] == "topic":
                 t.ok(r["name"] in (raw, dlq), p + f"{u['metadata']['name']}: ACL on unknown topic {r['name']}")
-            if r["type"] == "group" and u["metadata"]["name"].endswith("-connect"):
-                t.eq(r["name"], group, p + "Connect ACL group")
+            if r["type"] == "group":
+                groups.append((r["name"], r.get("patternType")))
+        if u["metadata"]["name"].endswith("-connect"):
+            # the pipeline's group (literal) and the DLQ replay groups (prefix dlqReplay.group)
+            t.eq(sorted(groups), sorted([(group, "literal"), (replay_group, "prefix")]), p + "Connect ACL groups")
     ke = dig(t.one(docs, "Kafka"), "spec", "kafkaExporter")
     if ke is not None:
         user = v["kafka"]["kafkaExporter"]
