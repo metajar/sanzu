@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Make targets · Sanzu</title>
+<meta name="description" content="Every make target in the Sanzu repository, what it does, what it needs, and whether make check and the CI suite run it.">
+<meta name="sanzu:source" content="Makefile ci/run.sh">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/reference/make-targets.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Make targets · Sanzu">
+<meta property="og:description" content="Every make target in the Sanzu repository, what it does, what it needs, and whether make check and the CI suite run it.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/reference/make-targets.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html" aria-current="page">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Make targets</h1>
+    <p class="lead">Every target of the Makefile: what it does, what it needs, and whether CI runs it.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/ci/run.sh">ci/<wbr>run.sh</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p>The <a href="https://github.com/metajar/sanzu/blob/main/Makefile"><code>Makefile</code></a> is the front door to the repository: it starts the Docker stack, runs the tests and the benchmarks. Run targets from the repository root. <code>make</code> alone runs <code>make help</code>. The Compose project name and host ports come from <code>./.env</code> when that file exists, otherwise the Compose defaults apply.</p>
+
+<p>In the tables, <strong>stack</strong> means the Docker stack on your machine (goflow2, Kafka, Redpanda Connect, ClickHouse, Grafana, Prometheus; see <a href="../learn/components.html">The components</a>). "Starts it" means the target runs <code>make up</code> first and leaves the stack running. "Via <code>test</code>" means the same script also runs as part of <code>make test</code>.</p>
+
+<h2 id="run-the-stack">Run the stack</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Target</th><th>What it does</th><th>Docker</th><th>Stack or cluster</th><th>In <code>make check</code></th><th>In <code>ci/run.sh suite</code></th></tr></thead>
+  <tbody>
+    <tr><td><code>help</code></td><td>Show the list of targets.</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
+    <tr><td><code>up</code></td><td>Start the full stack and wait until it is healthy.</td><td>yes</td><td>starts it</td><td>no</td><td>through <code>smoke</code></td></tr>
+    <tr><td><code>down</code></td><td>Stop the stack and delete its containers, networks and volumes.</td><td>yes</td><td>no</td><td>no</td><td>before and after</td></tr>
+    <tr><td><code>smoke</code></td><td>Start the stack, then check that flows reach ClickHouse (<code>tests/smoke.sh</code>); leaves it running.</td><td>yes</td><td>starts it</td><td>no</td><td>yes (first)</td></tr>
+    <tr><td><code>ps</code></td><td>List the stack's containers.</td><td>yes</td><td>lists it</td><td>no</td><td>no</td></tr>
+    <tr><td><code>logs</code></td><td>Follow logs; <code>SERVICE=name</code> picks one service.</td><td>yes</td><td>reads it</td><td>no</td><td>no</td></tr>
+    <tr><td><code>enrich-data</code></td><td>Compile the sources in <code>connect/data</code> into <code>connect/data/gen</code>. Restart Connect afterwards.</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="callout callout-warning"><p class="callout-title">down deletes data</p><p><code>make down</code> removes the volumes, so every stored flow in the Docker stack is gone.</p></div>
+
+<h2 id="stack-free-tests">Tests that need no running stack</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Target</th><th>What it does</th><th>Docker</th><th>Stack or cluster</th><th>In <code>make check</code></th><th>In <code>ci/run.sh suite</code></th></tr></thead>
+  <tbody>
+    <tr><td><code>check</code></td><td>The stack-free checks CI runs on each push: runs <code>ci/run.sh check</code>. It leaves out <code>test-enrichment-degraded</code>, which also needs no stack.</td><td>yes</td><td>no</td><td>is the check</td><td>no</td></tr>
+    <tr><td><code>test</code></td><td>Connect lint and unit tests (also under Bento), Compose port and fragment checks, enrichment checks, dashboard static check, sFlow demo encoder self-test, load test overlay check, site check.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
+    <tr><td><code>test-enrichment</code></td><td>Enrichment data in sync with its sources, data tool tests, each processor independent of the others.</td><td>yes</td><td>no</td><td>via <code>test</code></td><td>yes</td></tr>
+    <tr><td><code>test-enrichment-degraded</code></td><td>A missing or corrupt data file per processor: flows are flagged, never errored or sent to the dead-letter topic.</td><td>yes</td><td>no</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-monitoring-rules</code></td><td>Prometheus config check and rule unit tests with <code>promtool</code>, plus a static check of the Pipeline health dashboard.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
+    <tr><td><code>test-helm</code></td><td>Helm chart checks without a cluster: lint, render, kubeconform with the operator CRDs, assertions. Downloads pinned <code>helm</code> and <code>kubeconform</code>.</td><td>no</td><td>no</td><td>yes</td><td>yes</td></tr>
+    <tr><td><code>test-release</code></td><td><code>VERSION</code> equals the chart <code>version</code> and <code>appVersion</code>, <code>CHANGELOG.md</code> has the entry, the CI config is consistent.</td><td>no</td><td>no</td><td>yes</td><td>yes</td></tr>
+    <tr><td><code>test-site</code></td><td>Documentation site check: links, anchors, metadata, search index, release notes. Needs <code>python3</code> only.</td><td>no</td><td>no</td><td>via <code>test</code></td><td>yes</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="stack-tests">Tests against the running stack</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Target</th><th>What it does</th><th>Docker</th><th>Stack or cluster</th><th>In <code>make check</code></th><th>In <code>ci/run.sh suite</code></th></tr></thead>
+  <tbody>
+    <tr><td><code>test-enrichment-e2e</code></td><td>Fixture flows are enriched end to end, nothing reaches <code>flows-dlq</code>, enrichment metrics exist.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-rollups</code></td><td>Rollup schema on both replicas, exact sums, live rows.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-insert-dlq</code></td><td>Rows ClickHouse rejects go to <code>flows-dlq</code> and the rest are stored; while ClickHouse is down nothing goes there.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-security</code></td><td>Ports bind to loopback, query logs have a TTL, ClickHouse read users are limited.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-dashboards</code></td><td>Waits for rollup rows, then runs every dashboard query through Grafana.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-dashboards-boundary</code></td><td>Totals of the <code>Count</code> (boundary) filter and 60 s time bucketing on synthetic rows.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-monitoring</code></td><td>Prometheus targets are up, each tier has series, every health dashboard panel has data. Does not start the stack.</td><td>yes</td><td>must already run</td><td>no</td><td>yes</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="benchmarks-and-kubernetes">Benchmarks and Kubernetes</h2>
+<p>These are slow or need a quiet machine, so neither <code>make check</code> nor the suite runs them.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Target</th><th>What it does</th><th>Docker</th><th>Stack or cluster</th><th>In <code>make check</code></th><th>In <code>ci/run.sh suite</code></th></tr></thead>
+  <tbody>
+    <tr><td><code>bench-enrichment</code></td><td>Enrichment throughput in the pinned Connect image; warns below <code>ENRICH_BENCH_MIN</code> (50000 flows/s).</td><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
+    <tr><td><code>bench-loadtest</code></td><td>Load test B: loader to Kafka to Connect to ClickHouse, report in <code>loadtest/results</code>. See <a href="benchmarks.html">Benchmarks</a>.</td><td>yes</td><td>starts its own</td><td>no</td><td>no</td></tr>
+    <tr><td><code>helm-kind</code></td><td>Installs the chart on a throwaway <code>kind</code> (Kubernetes in Docker) cluster, kills one pod per tier and checks that no acknowledged data is lost. About 10 minutes.</td><td>yes</td><td>creates a cluster</td><td>no</td><td>no</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="callout callout-warning"><p class="callout-title">bench-loadtest resets the stack</p><p>It starts from a fresh stack (<code>down -v</code> first) and removes it with its volumes at the end unless <code>LOADTEST_KEEP=1</code>. Run it only where no other Sanzu stack holds data you need.</p></div>
+
+<h2 id="what-check-and-suite-run">What check and suite run</h2>
+<p><code>make check</code> calls <code>ci/run.sh check</code>, which runs <code>make test</code>, <code>test-helm</code>, <code>test-monitoring-rules</code> and <code>test-release</code>. It needs Docker (for the pinned tool images), <code>python3</code> and <code>curl</code>.</p>
+<p><code>ci/run.sh suite</code> is the full run: <code>make down</code>, then <code>make smoke</code>, then every Makefile target whose name starts with <code>test</code> in sorted order, then <code>make down</code>. It needs Docker and Compose and brings the whole stack up on the host. The script's header estimates 5 to 10 minutes.</p>
+<pre><code>make check
+ci/run.sh suite</code></pre>
+<p>Both print one line per target and a summary, and exit 1 if any target failed. When the <code>CI</code> variable is set, <code>ci/run.sh</code> first copies <code>ci/env</code> to <code>.env</code>, so a CI run uses its own project name and ports. When CI runs these: <a href="../contributing/index.html">Source, tests and CI</a>.</p>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../reference/schema.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Schema columns</span></a>
+  <a class="pager-next" href="../reference/helm-values.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Helm values</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/make-targets.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/make-targets.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#run-the-stack">Run the stack</a></li>
+    <li><a href="#stack-free-tests">Tests that need no running stack</a></li>
+    <li><a href="#stack-tests">Tests against the running stack</a></li>
+    <li><a href="#benchmarks-and-kubernetes">Benchmarks and Kubernetes</a></li>
+    <li><a href="#what-check-and-suite-run">What check and suite run</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

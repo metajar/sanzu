@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delivery, retries and the DLQ · Sanzu</title>
+<meta name="description" content="Sanzu's delivery guarantee stage by stage: when offsets are committed, what is retried, what reaches flows-dlq, and where loss or duplicates can happen.">
+<meta name="sanzu:source" content="connect/pipeline.yaml deploy/helm/README.md tests/insert_dlq.sh docs/benchmarks/load-test-b.md CHANGELOG.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/architecture/delivery.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Delivery, retries and the DLQ · Sanzu">
+<meta property="og:description" content="Sanzu&#x27;s delivery guarantee stage by stage: when offsets are committed, what is retried, what reaches flows-dlq, and where loss or duplicates can happen.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/architecture/delivery.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html" aria-current="page">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Delivery, retries and the DLQ</h1>
+    <p class="lead">From Kafka to ClickHouse, delivery is at-least-once: a record is not skipped, but a failure can store it twice. Ahead of Kafka, records can be lost.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Architecture</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/<wbr>pipeline.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/tests/insert_dlq.sh">tests/<wbr>insert_dlq.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<h2 id="the-guarantee-hop-by-hop">The guarantee, hop by hop</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Stream</th><th>Hop</th><th>Guarantee</th><th>Loss or duplicate can happen when</th></tr></thead>
+  <tbody>
+    <tr><td><span class="stream">1</span></td><td>Exporter → goflow2</td><td>None (UDP)</td><td>The network drops a datagram, the receiving socket buffer is full, or goflow2 lacks the template after a restart.</td></tr>
+    <tr><td><span class="stream">2</span></td><td>goflow2 → Kafka</td><td>Acknowledged by the partition leader only (<code>acks=1</code>)</td><td>A broker crashes before the record is replicated.</td></tr>
+    <tr><td><span class="stream">3</span> <span class="stream">4</span></td><td>Kafka → Connect → ClickHouse</td><td>At-least-once</td><td>Connect dies or the group rebalances after an insert and before the commit (duplicate).</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Exactly-once delivery was considered and left out: its cost is not justified for sampled data. The consequence is accepted openly. A crash can count a batch twice, which is tolerable for capacity and forensics and would not be for billing. Sanzu is not a billing system.</p>
+
+<h2 id="offsets-follow-the-acknowledgement">Offsets follow the acknowledgement</h2>
+<p>An <a href="../learn/glossary.html#offset">offset</a> is a consumer group's bookmark in a partition. Connect's <code>kafka_franz</code> input commits it only after the output has acknowledged the records (requirement E4). Until then, a restart reads them again.</p>
+<p>For that acknowledgement to mean something, ClickHouse must not say yes early. A <a href="../learn/glossary.html#distributed-table">Distributed table</a> can by default accept an insert, queue it locally and forward it later. The ClickHouse user Connect uses, <code>sanzu_ingest</code>, has <code>distributed_foreground_insert=1</code> in Docker and on Kubernetes. An acknowledgement therefore means the rows are on every target shard, and a row ClickHouse rejects fails the <code>INSERT</code> itself.</p>
+<p>Two settings bound how much is in flight:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Variable</th><th class="num">Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>CONNECT_CHECKPOINT_LIMIT</code></td><td class="num">20000</td><td>Flows per partition that may be unacknowledged.</td></tr>
+    <tr><td><code>CONNECT_MAX_IN_FLIGHT</code></td><td class="num">4</td><td>Parallel inserts.</td></tr>
+    <tr><td><code>CONNECT_BATCH_COUNT</code></td><td class="num">10000</td><td>Rows per insert. A batch is also sent after 1 s.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="what-happens-when-an-insert-fails">What happens when an insert fails</h2>
+<p>The output is a chain, written so that one bad row never blocks the topic and an outage never fills the dead-letter topic.</p>
+
+<figure class="diagram">
+  <div class="diagram-scroll diagram-wide">
+    <svg viewBox="0 0 760 330" role="img" aria-labelledby="ins-title ins-desc">
+      <title id="ins-title">The insert chain</title>
+      <desc id="ins-desc">A batch is inserted into ClickHouse. If acknowledged, the offsets can be committed. If it fails with a transient error, it is retried from the start, 1 to 10 seconds apart, without limit. If it fails with a data error, each row is inserted alone. A row that succeeds is stored. A row that still fails with a data error goes to flows-dlq. A row that fails with a transient error goes back to the retry.</desc>
+      <path class="d-line-s3" d="M180 60 H322"/>
+      <polygon class="d-arrow-s3" points="330,60 320,54 320,66"/>
+      <path class="d-line-err" d="M110 90 V142"/>
+      <polygon class="d-arrow-err" points="110,150 104,140 116,140"/>
+      <path class="d-line-err" d="M110 210 V262"/>
+      <polygon class="d-arrow-err" points="110,270 104,260 116,260"/>
+      <path class="d-line-s3" d="M180 180 H322"/>
+      <polygon class="d-arrow-s3" points="330,180 320,174 320,186"/>
+      <path class="d-line" d="M180 76 H260 V128 H514"/>
+      <polygon class="d-arrow" points="522,128 512,122 512,134"/>
+      <path class="d-line" d="M180 200 H280 V232 H460 V148 H514"/>
+      <polygon class="d-arrow" points="522,148 512,142 512,154"/>
+      <path class="d-signal" d="M600 106 V22 H110 V26"/>
+      <polygon class="d-arrow" points="110,30 105,21 115,21"/>
+
+      <rect class="d-box" x="40" y="30" width="140" height="60" rx="3"/>
+      <text class="d-title" x="54" y="56">Batch INSERT</text>
+      <text class="d-small" x="54" y="76">up to 10,000 rows</text>
+
+      <rect class="d-box" x="330" y="30" width="170" height="60" rx="3"/>
+      <text class="d-title" x="344" y="56">Acknowledged</text>
+      <text class="d-small" x="344" y="76">offsets can be committed</text>
+
+      <rect class="d-box" x="40" y="150" width="140" height="60" rx="3"/>
+      <text class="d-title" x="54" y="176">One row alone</text>
+      <text class="d-small" x="54" y="196">async_insert=0</text>
+
+      <rect class="d-box" x="330" y="150" width="100" height="60" rx="3"/>
+      <text class="d-title" x="344" y="186">Stored</text>
+
+      <rect class="d-store" x="40" y="270" width="140" height="44" rx="22"/>
+      <text class="d-code" x="78" y="297">flows-dlq</text>
+
+      <rect class="d-box" x="522" y="106" width="200" height="64" rx="3"/>
+      <text class="d-title" x="536" y="132">Retry from the start</text>
+      <text class="d-small" x="536" y="154">1 s to 10 s apart, no limit</text>
+
+      <text class="d-small" x="196" y="52">success</text>
+      <text class="d-small" x="268" y="120">transient error</text>
+      <text class="d-err-text" x="122" y="122">data error</text>
+      <text class="d-small" x="196" y="172">success</text>
+      <text class="d-small" x="292" y="250">transient error</text>
+      <text class="d-err-text" x="122" y="244">data error again</text>
+    </svg>
+  </div>
+  <div class="diagram-scroll diagram-tall">
+    <svg viewBox="0 0 360 450" role="img" aria-labelledby="ins-title-t ins-desc-t">
+      <title id="ins-title-t">The insert chain</title>
+      <desc id="ins-desc-t">A batch is inserted. On success it is acknowledged. On a data error each row is inserted alone, and a row that is still rejected goes to flows-dlq. On a transient error, at either step, the insert is retried from the start without limit.</desc>
+      <path class="d-line-err" d="M100 90 V162"/>
+      <polygon class="d-arrow-err" points="100,170 94,160 106,160"/>
+      <path class="d-line-err" d="M100 230 V312"/>
+      <polygon class="d-arrow-err" points="100,320 94,310 106,310"/>
+      <path class="d-line-s3" d="M180 60 H212"/>
+      <polygon class="d-arrow-s3" points="220,60 210,54 210,66"/>
+      <path class="d-line-s3" d="M180 188 H212"/>
+      <polygon class="d-arrow-s3" points="220,188 210,182 210,194"/>
+      <path class="d-line" d="M180 78 H196 V380 H206"/>
+      <path class="d-line" d="M180 214 H196"/>
+      <polygon class="d-arrow" points="214,380 204,374 204,386"/>
+
+      <rect class="d-box" x="20" y="30" width="160" height="60" rx="3"/>
+      <text class="d-title" x="34" y="56">Batch INSERT</text>
+      <text class="d-small" x="34" y="76">up to 10,000 rows</text>
+      <rect class="d-box" x="220" y="30" width="125" height="60" rx="3"/>
+      <text class="d-title" x="232" y="56">Stored</text>
+      <text class="d-small" x="232" y="76">then commit</text>
+
+      <rect class="d-box" x="20" y="170" width="160" height="60" rx="3"/>
+      <text class="d-title" x="34" y="196">One row alone</text>
+      <text class="d-small" x="34" y="216">async_insert=0</text>
+      <rect class="d-box" x="220" y="170" width="125" height="46" rx="3"/>
+      <text class="d-title" x="232" y="199">Stored</text>
+
+      <rect class="d-store" x="20" y="320" width="140" height="44" rx="22"/>
+      <text class="d-code" x="58" y="347">flows-dlq</text>
+      <rect class="d-box" x="214" y="352" width="136" height="64" rx="3"/>
+      <text class="d-title" x="226" y="378">Retry</text>
+      <text class="d-small" x="226" y="396">from the start,</text>
+      <text class="d-small" x="226" y="410">no limit</text>
+
+      <text class="d-err-text" x="112" y="132">data error</text>
+      <text class="d-err-text" x="112" y="272">data error</text>
+      <text class="d-err-text" x="112" y="288">again</text>
+      <text class="d-small" x="204" y="300">transient</text>
+      <text class="d-small" x="204" y="316">error</text>
+    </svg>
+  </div>
+  <figcaption>The output of <code>connect/pipeline.yaml</code>. "Data error" means ClickHouse rejected the content; everything else is "transient".</figcaption>
+</figure>
+
+<ol class="steps">
+  <li><span class="step-title">Insert the batch</span><p>One <code>JSONEachRow</code> insert, with a 30 s timeout, retried <code>CONNECT_INSERT_RETRIES</code> times (default 3; 1 s apart, backing off to at most 10 s). An HTTP 400 is not retried: it will fail again.</p></li>
+  <li><span class="step-title">Sort the error</span><p>A <strong>data error</strong> is HTTP 400, or one of the ClickHouse exception codes listed in the pipeline for parse, type and constraint failures. Anything else is <strong>transient</strong>: connection refused, a timeout, or a 5xx such as too many parts or the memory limit.</p></li>
+  <li><span class="step-title">Split on a data error</span><p>Each row of the failed batch is inserted on its own, retried <code>CONNECT_ROW_RETRIES</code> times (default 1), with <code>async_insert=0</code> so ClickHouse cannot flush it together with a neighbor and fail both. The good rows are stored.</p></li>
+  <li><span class="step-title">Dead-letter what is still rejected</span><p>A row that fails alone with a data error goes to <code>flows-dlq</code>.</p></li>
+  <li><span class="step-title">Retry the rest forever</span><p>A transient failure, at either step, is rejected back to a <code>retry</code> output that starts the chain again, 1 to 10 s apart, with no limit. The offset stays uncommitted meanwhile.</p></li>
+</ol>
+
+<div class="callout callout-note">
+<p class="callout-title">ClickHouse down means no DLQ, only waiting</p>
+<p>An unavailable database is a transient error. Records wait in Kafka, <a href="../learn/glossary.html#consumer-lag">consumer lag</a> rises, and the backlog is inserted when ClickHouse returns. The limit is Kafka's retention of <code>flows-raw</code>, 48 hours as shipped: an outage longer than that lets the oldest records expire.</p>
+</div>
+
+<p><code>tests/insert_dlq.sh</code> (<code>make test-insert-dlq</code>) checks both halves on a running Docker stack. It adds a constraint that rejects chosen rows, and expects exactly the good rows in ClickHouse, exactly the bad ones in <code>flows-dlq</code> and committed offsets past them. Then it stops <code>clickhouse-01</code> for 20 s and expects nothing in the DLQ and each flow stored exactly once after the restart.</p>
+
+<h2 id="the-dead-letter-topic-e">The dead-letter topic <span class="stream">E</span></h2>
+<p>Two kinds of record end up in <code>flows-dlq</code>. Both keep the original Kafka key and carry the error text in the header <code>sanzu_error</code>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Cause</th><th>Record value</th></tr></thead>
+  <tbody>
+    <tr><td>Decode or normalize failed (for example, bytes that are not a flow message, or an address that is neither 4 nor 16 bytes)</td><td>The original bytes, as received from <code>flows-raw</code></td></tr>
+    <tr><td>ClickHouse rejected the row as bad data</td><td>The enriched row as Connect tried to insert it</td></tr>
+  </tbody>
+</table>
+</div>
+<p>What does <em>not</em> go there:</p>
+<ul>
+  <li>Transient insert failures, however long they last.</li>
+  <li>Enrichment misses. A flow that a processor cannot enrich is stored and flagged in <code>enrich_missing</code>, including when the processor's data file is missing or corrupt.</li>
+</ul>
+<p>The topic has one partition. Docker keeps one copy; the Helm chart keeps three, for 168 hours. The alert <code>SanzuDLQRateNonZero</code> fires when Connect writes to it. To look at the error headers on the Docker stack (default project name <code>docker</code>):</p>
+<pre><code>docker run --rm --network docker_default edenhill/kcat:1.7.1 \
+  -b kafka:9092 -t flows-dlq -C -e -q -f '%h\n'</code></pre>
+<div class="callout callout-warning">
+<p class="callout-title">There is no DLQ replay tool yet</p>
+<p>Version 0.1.0 keeps the rejected records so you can see why they failed. It does not put them back into the pipeline for you.</p>
+</div>
+<p>One upgrade case to know: on Kubernetes the migrations run after the new pods are created (a <code>post-install,post-upgrade</code> hook), so a release that adds a column can send rows to <code>flows-dlq</code> until the Job finishes.</p>
+
+<h2 id="why-input-batching-is-off">Why input batching is off</h2>
+<p>Connect can group records from a partition into a batch <em>before</em> processing them (<code>CONNECT_INPUT_BATCH_COUNT</code>, default 1, which is off). It saves CPU, because each processor pays its overhead once per batch.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Input batching</th><th class="num">Flows/s per Connect core</th><th>A rejected row sends to the DLQ</th></tr></thead>
+  <tbody>
+    <tr><td>Off (shipped)</td><td class="num">about 2,440 <span class="badge badge-measured">measured</span></td><td>That row only</td></tr>
+    <tr><td>On (2000 records, 200 ms)</td><td class="num">3,260 <span class="badge badge-measured">measured</span></td><td>Its whole input batch</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Both figures are from load test B on one 16-vCPU host on 2026-12-05. With batching on, the good rows of that batch are also stored, so nothing is lost, but anyone replaying the DLQ would insert them twice. That is why the faster setting is not the default. On Kubernetes the values are <code>connect.pipeline.inputBatchCount</code> and <code>inputBatchPeriod</code>.</p>
+
+<h2 id="loss-ahead-of-kafka">Loss ahead of Kafka</h2>
+<h3 id="udp-before-goflow2">UDP, before goflow2</h3>
+<p>Nothing acknowledges a flow export. <code>goflow2_flow_dropped_packets_total</code> counts what goflow2 dropped from its own queue. Datagrams the kernel drops because the socket buffer is full, and packets lost on the network, are not exported as metrics and cannot be recovered. In Docker the kernel counters can be read by hand (if you run the stack with a <code>.env</code> file, add <code>--env-file .env</code> after <code>compose</code>):</p>
+<pre><code>docker compose -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp</code></pre>
+
+<h3 id="goflow2-to-kafka-acks-1">goflow2 to Kafka: acks=1</h3>
+<p>goflow2 v2.2.7 hard-codes its Kafka producer to <code>acks=1</code>: the partition leader confirms a record before the followers have it, and there is no flag to change that. On Kubernetes, with three brokers, a broker <em>crash</em> can lose the last few milliseconds of records. A graceful restart moves leadership first and does not. Those records had not been acknowledged to anything downstream.</p>
+
+<h2 id="where-duplicates-come-from">Where duplicates come from</h2>
+<p>A duplicate happens when rows are inserted and the offset commit does not follow: a Connect pod is killed, or the consumer group rebalances (for example when a replica is added or removed) and uncommitted batches are read again.</p>
+<ul>
+  <li>In the single-pod-kill run on a kind cluster, with hard kills, all 15,364 acknowledged test records were stored and 0.67% were duplicated by the killed consumers <span class="badge badge-measured">measured</span>.</li>
+  <li>In load test run B2, with no failures, stored rows never exceeded produced records <span class="badge badge-measured">measured</span>.</li>
+</ul>
+<p>Related: <a href="kubernetes.html">High availability and backups</a> and <a href="../operate/troubleshooting.html">Troubleshooting</a>.</p>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../architecture/index.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Overview and data contracts</span></a>
+  <a class="pager-next" href="../architecture/enrichment.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Enrichment design</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/architecture/delivery.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/architecture/delivery.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#the-guarantee-hop-by-hop">The guarantee, hop by hop</a></li>
+    <li><a href="#offsets-follow-the-acknowledgement">Offsets follow the acknowledgement</a></li>
+    <li><a href="#what-happens-when-an-insert-fails">What happens when an insert fails</a></li>
+    <li><a href="#the-dead-letter-topic-e">The dead-letter topic E</a></li>
+    <li><a href="#why-input-batching-is-off">Why input batching is off</a></li>
+    <li><a href="#loss-ahead-of-kafka">Loss ahead of Kafka</a>
+      <ol>
+        <li><a href="#udp-before-goflow2">UDP, before goflow2</a></li>
+        <li><a href="#goflow2-to-kafka-acks-1">goflow2 to Kafka: acks=1</a></li>
+      </ol>
+    </li>
+    <li><a href="#where-duplicates-come-from">Where duplicates come from</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

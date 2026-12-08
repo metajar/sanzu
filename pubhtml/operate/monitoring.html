@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitoring and alerts · Sanzu</title>
+<meta name="description" content="What Prometheus scrapes, the flows-per-second series for each tier, every Sanzu alert with what to check, and the loss that no metric can show.">
+<meta name="sanzu:source" content="prometheus/prometheus.yaml prometheus/rules/sanzu-alerts.yaml prometheus/rules/sanzu-recording.yaml README.md grafana/dashboards/pipeline-health.json">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/operate/monitoring.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Monitoring and alerts · Sanzu">
+<meta property="og:description" content="What Prometheus scrapes, the flows-per-second series for each tier, every Sanzu alert with what to check, and the loss that no metric can show.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/operate/monitoring.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html" aria-current="page">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Monitoring and alerts</h1>
+    <p class="lead">Prometheus watches every tier of the pipeline. Here is what it collects, what each alert means and what to do about it.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 7</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/<wbr>prometheus.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p><em>Prometheus</em> is a program that reads (“scrapes”) numbers from each service at fixed intervals and evaluates rules over them. A rule that stays true for long enough is a firing <em>alert</em>. These alerts are about the health of the pipeline; Sanzu does no alerting on the traffic itself.</p>
+
+<h2 id="where-to-look">Where to look</h2>
+<ul>
+  <li><strong>Docker:</strong> alerts at <code>http://localhost:9090/alerts</code> (port <code>PROMETHEUS_PORT</code>). There is no Alertmanager, so nothing is sent anywhere. Prometheus keeps 7 days of data, up to 1 GB.</li>
+  <li><strong>Kubernetes:</strong> the chart brings no Prometheus. Set <code>monitoring.serviceMonitors.enabled</code> and <code>monitoring.prometheusRules.enabled</code> for yours, and route the alerts as you do others.</li>
+  <li><strong>Grafana:</strong> the <a href="#pipeline-health">Pipeline health</a> dashboard.</li>
+</ul>
+
+<h2 id="what-is-scraped">What is scraped</h2>
+<p>In Docker, every 15 seconds, except where noted (the chart's monitors use <code>monitoring.serviceMonitors.interval</code>, default 30 seconds). The Docker configuration is <a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/prometheus.yaml</a>; Prometheus also scrapes itself.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Job</th><th>Docker target</th><th>Key series</th></tr></thead>
+  <tbody>
+    <tr><td><code>goflow2</code></td><td><code>goflow2:8080</code></td><td><code>goflow2_flow_process_nf_flowset_total</code>, <code>…_nf_flowset_records_total</code>, <code>…_sf_samples_total</code>, <code>goflow2_flow_dropped_packets_total</code>, <code>goflow2_flow_decoder_error_total</code></td></tr>
+    <tr><td><code>kafka</code></td><td><code>kafka-exporter:9308</code></td><td><code>kafka_brokers</code>, <code>kafka_topic_partition_current_offset</code>, <code>kafka_consumergroup_lag</code> (-1 = nothing committed yet)</td></tr>
+    <tr><td><code>connect</code></td><td><code>connect:4195</code></td><td><code>input_received</code>, <code>processor_received</code>, <code>output_sent</code>, <code>output_error</code>, <code>output_latency_ns</code>, <code>kafka_lag</code>, <code>sanzu_enrich_*</code></td></tr>
+    <tr><td><code>clickhouse</code></td><td><code>clickhouse-01:9363</code>, <code>clickhouse-02:9363</code></td><td><code>ClickHouseProfileEvents_*</code> (inserted rows, insert queries and their time), <code>ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay</code></td></tr>
+    <tr><td><code>clickhouse-tables</code></td><td>both replicas, HTTP 8123</td><td><code>sanzu_clickhouse_table_rows{table}</code>: active rows per table, from a read-only SQL query</td></tr>
+    <tr><td><code>clickhouse-exporters</code> (every 60 s)</td><td><code>clickhouse-01:8123</code> only</td><td><code>sanzu_exporter_last_flow_age_seconds</code>, <code>sanzu_exporter_unknown_sampling_ratio</code>, per exporter</td></tr>
+  </tbody>
+</table>
+</div>
+<p>On Kubernetes the monitors use the same job names, plus <code>keeper</code> and <code>kafka-broker</code>. The two SQL jobs log in as <code>sanzu_metrics</code>, which cannot read raw flows.</p>
+
+<h2 id="one-rate-per-tier">One rate per tier</h2>
+<p>A <em>recording rule</em> computes a series ahead of time. <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">sanzu-recording.yaml</a> gives one flows-per-second figure per tier, as 1-minute rates. In steady state the first five lines overlap; a gap between two of them shows where flows queue or disappear.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Series</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>sanzu:collector_flows:rate1m</code></td><td>Records goflow2 decoded (NetFlow v5, v9/IPFIX and sFlow added up)</td></tr>
+    <tr><td><code>sanzu:kafka_in_flows:rate1m</code></td><td>Records appended to <code>flows-raw</code></td></tr>
+    <tr><td><code>sanzu:connect_in_flows:rate1m</code></td><td>Records Connect read</td></tr>
+    <tr><td><code>sanzu:connect_out_flows:rate1m</code></td><td>Flows Connect handed to the ClickHouse output</td></tr>
+    <tr><td><code>sanzu:clickhouse_inserted_flows:rate1m</code></td><td>Rows added to <code>flows_local</code>, from the replica that grew most</td></tr>
+    <tr><td><code>sanzu:dlq_flows:rate1m</code></td><td>Flows sent to the dead-letter topic</td></tr>
+    <tr><td><code>sanzu:kafka_consumer_lag:sum</code></td><td>Records waiting for Connect</td></tr>
+  </tbody>
+</table>
+</div>
+<p><code>sanzu:connect_out_flows:rate1m</code> reads a processor by its position in <code>connect/pipeline.yaml</code>. If you change the output layout there, update the rule.</p>
+
+<h2 id="alerts">Alerts</h2>
+<p>All are defined in <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">sanzu-alerts.yaml</a> and unit-tested in <a href="https://github.com/metajar/sanzu/blob/main/prometheus/tests/sanzu-alerts_test.yaml">prometheus/tests/</a>. The thresholds are starting points; tune them for your site. “Held” is how long the condition must stay true before the alert fires.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Alert</th><th>Condition</th><th>Held</th><th>Severity</th></tr></thead>
+  <tbody>
+    <tr><td><a href="#sanzutargetdown"><code>SanzuTargetDown</code></a></td><td>a scrape target is down</td><td>2m</td><td>critical</td></tr>
+    <tr><td><a href="#sanzukafkaconsumerlaghigh"><code>SanzuKafkaConsumerLagHigh</code></a></td><td>lag above 100,000 records</td><td>10m</td><td>warning</td></tr>
+    <tr><td><a href="#sanzucollectorreceivedrops"><code>SanzuCollectorReceiveDrops</code></a></td><td>any dropped packet in 5 minutes</td><td>1m</td><td>warning</td></tr>
+    <tr><td><a href="#sanzucollectordecodeerrors"><code>SanzuCollectorDecodeErrors</code></a></td><td>decode errors rising</td><td>10m</td><td>warning</td></tr>
+    <tr><td><a href="#sanzudlqratenonzero"><code>SanzuDLQRateNonZero</code></a></td><td>anything written to the dead-letter topic</td><td>1m</td><td>warning</td></tr>
+    <tr><td><a href="#sanzuconnectoutputerrors"><code>SanzuConnectOutputErrors</code></a></td><td>a Connect output reports errors</td><td>5m</td><td>warning</td></tr>
+    <tr><td><a href="#sanzuenrichmentdatastale"><code>SanzuEnrichmentDataStale</code></a></td><td>GeoIP over 35 days old, inventory over 90</td><td>15m</td><td>warning</td></tr>
+    <tr><td><a href="#sanzuexportersilent"><code>SanzuExporterSilent</code></a></td><td>no flows from an exporter for over 10 minutes</td><td>5m</td><td>warning</td></tr>
+    <tr><td><a href="#sanzuexporterunknownsamplingrate"><code>SanzuExporterUnknownSamplingRate</code></a></td><td>over 1% of an exporter's bytes without a rate</td><td>15m</td><td>warning</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3 id="sanzutargetdown">SanzuTargetDown</h3>
+<p><strong>Rule:</strong> <code>up == 0</code> for 2 minutes. Prometheus cannot scrape one service; the labels name the job and instance.</p>
+<p><strong>It means:</strong> that service is down or unreachable, and the other alerts that depend on its metrics are blind.</p>
+<p><strong>Do:</strong> check the service (<code>make ps</code> and <code>make logs SERVICE=name</code> in Docker; <code>kubectl get pods</code> on Kubernetes). If the target is a ClickHouse query job, also check that the database accepts the <code>sanzu_metrics</code> login.</p>
+
+<h3 id="sanzukafkaconsumerlaghigh">SanzuKafkaConsumerLagHigh</h3>
+<p><strong>Rule:</strong> the lag of consumer group <code>sanzu-connect</code> on <code>flows-raw</code>, summed over partitions, is above 100,000 for 10 minutes. Partitions with no committed offset are skipped.</p>
+<p><strong>It means:</strong> Connect is falling behind, so flows reach ClickHouse late. Kafka keeps them 48 hours; an older backlog is lost.</p>
+<p><strong>Do:</strong> if Connect is at its CPU request, add replicas. If it is idle, look at ClickHouse (insert latency, output errors) and at <em>Lag per partition</em>: one partition far above the rest means one very busy exporter. See <a href="sizing.html">Sizing and scaling</a>.</p>
+
+<h3 id="sanzucollectorreceivedrops">SanzuCollectorReceiveDrops</h3>
+<p><strong>Rule:</strong> <code>goflow2_flow_dropped_packets_total</code> increased in the last 5 minutes, held 1 minute.</p>
+<p><strong>It means:</strong> goflow2 received packets but dropped them before decoding because its internal queue was full. Those flows are lost.</p>
+<p><strong>Do:</strong> the repository documents no fix or tuning setting for this. As general first checks, see whether goflow2 is short of CPU and whether Kafka, where it writes, is healthy. Kernel drops are a separate loss that this counter does not include; read them as described <a href="#udp-loss">below</a>.</p>
+
+<h3 id="sanzucollectordecodeerrors">SanzuCollectorDecodeErrors</h3>
+<p><strong>Rule:</strong> the 5-minute rate of <code>goflow2_flow_decoder_error_total</code> is above 0 for 10 minutes. The 10 minutes keep a short burst after a restart quiet.</p>
+<p><strong>It means:</strong> some packets cannot be decoded. A restarted collector cannot read NetFlow v9 or IPFIX data until the exporter re-sends its templates.</p>
+<p><strong>Do:</strong> query <code>goflow2_flow_process_nf_errors_total</code> by error for the cause, for example <code>template_not_found</code>. Set the router's template refresh to 60 seconds or less, and check it sends to the right port for its format.</p>
+
+<h3 id="sanzudlqratenonzero">SanzuDLQRateNonZero</h3>
+<p><strong>Rule:</strong> Connect's outputs <code>dlq</code> or <code>insert_dlq</code> send anything, held 1 minute.</p>
+<p><strong>It means:</strong> records that failed to decode, or rows ClickHouse rejected as bad data, are going to the <em>dead-letter topic</em> <code>flows-dlq</code>. They are not in the database.</p>
+<p><strong>Do:</strong> read the header <code>sanzu_error</code> of the records (see <a href="troubleshooting.html">Troubleshooting</a>) and fix that cause. After a release that adds a column, this can happen until the migration Job finishes. There is no replay tool yet.</p>
+
+<h3 id="sanzuconnectoutputerrors">SanzuConnectOutputErrors</h3>
+<p><strong>Rule:</strong> <code>output_error</code> of a Connect output is rising for 5 minutes. The label names the output.</p>
+<p><strong>It means:</strong> writes fail. Temporary errors are retried without limit and the Kafka position is not advanced, so lag grows until the output recovers.</p>
+<p><strong>Do:</strong> for <code>clickhouse</code> outputs, check that ClickHouse is up, accepts the <code>sanzu_ingest</code> login and has disk and memory; the Connect log has the error text. For <code>dlq</code> outputs, check Kafka.</p>
+
+<h3 id="sanzuenrichmentdatastale">SanzuEnrichmentDataStale</h3>
+<p><strong>Rule:</strong> <code>sanzu_enrich_data_age_seconds</code> is above 35 days for <code>geoip</code>, or above 90 days for <code>exporter</code>, <code>interface</code> or <code>prefix</code>, for 15 minutes.</p>
+<p><strong>It means:</strong> a monthly GeoIP refresh was missed, or the inventory has not been rebuilt for three months.</p>
+<p><strong>Do:</strong> GeoIP: fetch and compile the current release, set <code>GEOIP_DB_EPOCH</code>, and recreate Connect (in Docker <code>make up</code>; a plain restart keeps the old setting). Inventory: check it is current, then run <code>make enrich-data</code>, commit and restart Connect. Rebuilding an unchanged inventory also clears the alert. Steps: <a href="enrichment-data.html">Refresh enrichment data</a>.</p>
+
+<h3 id="sanzuexportersilent">SanzuExporterSilent</h3>
+<p><strong>Rule:</strong> <code>sanzu_exporter_last_flow_age_seconds</code> is above 600 for 5 minutes, per exporter.</p>
+<p><strong>It means:</strong> an exporter seen in the last 7 days has had no flows in the 1-minute summary for over 10 minutes. Without this alert it would just look like less traffic.</p>
+<p><strong>Do:</strong> check the router (export configuration, source address, access lists, route to the collector), then goflow2 (decode errors and the <code>SanzuCollector*</code> alerts), then the pipeline (lag, Connect errors). If the router was removed on purpose, the alert clears 7 days after its last flow.</p>
+
+<h3 id="sanzuexporterunknownsamplingrate">SanzuExporterUnknownSamplingRate</h3>
+<p><strong>Rule:</strong> <code>sanzu_exporter_unknown_sampling_ratio</code> is above 0.01 for 15 minutes. The share is of reported bytes in the last 15 minutes, not scaled by sampling rate.</p>
+<p><strong>It means:</strong> neither the flows nor the inventory give a sampling rate, so dashboards count that traffic 1:1 and under-count it by the real rate.</p>
+<p><strong>Do:</strong> make the router send its sampler option table (Cisco: <code>option sampler-table</code>, refresh 60 s or less), or set its <code>sampling_rate</code> in <code>connect/data/exporters.csv</code>, run <code>make enrich-data</code> and restart Connect. Stored rows are not rescaled. In the Docker demo this fires for the two NetFlow generator containers, correctly.</p>
+
+<div class="callout callout-warning">
+  <p class="callout-title">Exporter alerts need their series</p>
+  <p>The last two alerts read the <code>clickhouse-exporters</code> job. On Kubernetes it exists only with <code>monitoring.serviceMonitors.enabled</code>; without it the rules load and never fire. The job also reads from one ClickHouse pod only: if that pod is down, the series go stale.</p>
+</div>
+
+<h2 id="pipeline-health">The Pipeline health dashboard</h2>
+<p>It reads Prometheus and shows, over the last hour by default: flows/s per tier; collector input and rows inserted; Kafka brokers and targets down; consumer lag in total and per partition; collector drops and decode errors; dead-letter rate and output errors; insert latency, insert query time, failed inserts and replication delay; and enrichment misses, miss ratio and data age per lookup. Panel by panel: <a href="dashboards.html">Dashboards tour</a>.</p>
+
+<h2 id="udp-loss">UDP loss ahead of the collector</h2>
+<p>Flows arrive over UDP, which never resends. goflow2 can report only what reached its process. Datagrams the kernel drops because the socket buffer is full, and packets lost on the network, are not exported by goflow2 or Docker, so no alert can see them. Check the kernel side by hand:</p>
+<pre><code>docker compose --env-file .env -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp</code></pre>
+<p>Leave out <code>--env-file .env</code> if you have no such file. Watch <code>RcvbufErrors</code> and <code>InErrors</code>. Network loss can only be estimated from the router's own counters or from NetFlow v9/IPFIX sequence numbers, which goflow2 does not expose. Lost flows cannot be recovered.</p>
+
+<h2 id="test-the-rules">Test the rules</h2>
+<pre><code>make test-monitoring-rules   # no stack: config check, rule unit tests, dashboard check
+make test-monitoring         # running stack: targets up, one series per tier, every panel has data</code></pre>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../operate/sizing.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Sizing and scaling</span></a>
+  <a class="pager-next" href="../operate/dashboards.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Dashboards tour</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/monitoring.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/monitoring.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#where-to-look">Where to look</a></li>
+    <li><a href="#what-is-scraped">What is scraped</a></li>
+    <li><a href="#one-rate-per-tier">One rate per tier</a></li>
+    <li><a href="#alerts">Alerts</a>
+      <ol>
+        <li><a href="#sanzutargetdown">SanzuTargetDown</a></li>
+        <li><a href="#sanzukafkaconsumerlaghigh">SanzuKafkaConsumerLagHigh</a></li>
+        <li><a href="#sanzucollectorreceivedrops">SanzuCollectorReceiveDrops</a></li>
+        <li><a href="#sanzucollectordecodeerrors">SanzuCollectorDecodeErrors</a></li>
+        <li><a href="#sanzudlqratenonzero">SanzuDLQRateNonZero</a></li>
+        <li><a href="#sanzuconnectoutputerrors">SanzuConnectOutputErrors</a></li>
+        <li><a href="#sanzuenrichmentdatastale">SanzuEnrichmentDataStale</a></li>
+        <li><a href="#sanzuexportersilent">SanzuExporterSilent</a></li>
+        <li><a href="#sanzuexporterunknownsamplingrate">SanzuExporterUnknownSamplingRate</a></li>
+      </ol>
+    </li>
+    <li><a href="#pipeline-health">The Pipeline health dashboard</a></li>
+    <li><a href="#udp-loss">UDP loss ahead of the collector</a></li>
+    <li><a href="#test-the-rules">Test the rules</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

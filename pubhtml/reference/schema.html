@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schema columns · Sanzu</title>
+<meta name="description" content="All 43 columns of sanzu.flows with type, meaning and who fills them, the rollup tables, an example row and the database users.">
+<meta name="sanzu:source" content="docs/schema.md docs/rollups.md clickhouse/migrations/0001_flows.sql clickhouse/migrations/0100_flows_1m.sql">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/reference/schema.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Schema columns · Sanzu">
+<meta property="og:description" content="All 43 columns of sanzu.flows with type, meaning and who fills them, the rollup tables, an example row and the database users.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/reference/schema.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html" aria-current="page">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Schema columns</h1>
+    <p class="lead">Every column Sanzu stores for a flow, what it means and which step fills it, followed by the rollup tables and the database users.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0001_flows.sql">clickhouse/<wbr>migrations/<wbr>0001_flows.sql</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0100_flows_1m.sql">clickhouse/<wbr>migrations/<wbr>0100_flows_1m.sql</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p>One row of <code>sanzu.flows</code> is one flow record: a router's summary of some traffic between two endpoints (see <a href="../learn/glossary.html">the glossary</a>). The table has 43 columns. They are the contract between <a href="../learn/components.html">Redpanda Connect</a>, which writes the rows, and the Grafana dashboards, which read them. The definition is in <a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0001_flows.sql"><code>clickhouse/migrations/0001_flows.sql</code></a>.</p>
+
+<h2 id="tables">Tables</h2>
+<p>ClickHouse is the database. The cluster <code>sanzu</code> has 1 shard and the replicas <code>clickhouse-01</code> and <code>clickhouse-02</code>, coordinated by ClickHouse Keeper. A <em>local</em> table holds the data on one replica; a <em>distributed</em> table is the front door to all of them.</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Table</th><th>Engine</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td><code>sanzu.flows_local</code></td><td><code>ReplicatedMergeTree</code></td><td>One per replica. Partitioned by <code>toYYYYMMDD(time_received)</code>, ordered by <code>(toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)</code>, rows kept 15 days (<code>ttl_only_drop_parts = 1</code>).</td></tr>
+    <tr><td><code>sanzu.flows</code></td><td><code>Distributed(sanzu, sanzu, flows_local, rand())</code></td><td>Connect inserts here. Queries read here.</td></tr>
+    <tr><td><code>sanzu.schema_migrations</code></td><td><code>ReplicatedMergeTree</code></td><td><code>version String, applied_at DateTime</code>, written by <code>clickhouse/migrate.sh</code>.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="reading-the-columns">Reading the columns</h2>
+<ul>
+  <li>A field that is not set takes its type's default: strings <code>''</code>, numbers <code>0</code>, arrays <code>[]</code>, IPv6 <code>::</code>.</li>
+  <li><code>LowCardinality(String)</code> is a string stored as a dictionary, for values that repeat often.</li>
+  <li>Times are Unix seconds. IP addresses are IPv6 text; an IPv4 address is written as <code>::ffff:a.b.c.d</code>.</li>
+  <li><code>bytes</code> and <code>packets</code> are stored as reported. Queries scale them (see <a href="#querying">Querying</a>).</li>
+  <li><code>normalize</code> is the Connect step that turns the collector's record into a row. The four <code>enrich_*</code> processors then add what you know about your network: <a href="../architecture/enrichment.html">Enrichment design</a>.</li>
+</ul>
+
+<h2 id="time-and-type">Time, sampling and flow type</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Column</th><th>Type</th><th>Meaning</th><th>Filled by</th></tr></thead>
+  <tbody>
+    <tr><td><code>time_received</code></td><td><code>DateTime</code></td><td>When the collector received the record. Partitions, retention and rollup buckets use it.</td><td><code>normalize</code> (from goflow2 <code>time_received_ns</code>)</td></tr>
+    <tr><td><code>time_flow_start</code></td><td><code>DateTime</code></td><td>Start of the flow.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>time_flow_end</code></td><td><code>DateTime</code></td><td>End of the flow.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>sampling_rate</code></td><td><code>UInt64</code></td><td>Sampling rate of the record; 0 means unknown.</td><td><code>normalize</code>; <code>enrich_exporter</code> fills the inventory rate when goflow2 reports 0</td></tr>
+    <tr><td><code>flow_type</code></td><td><code>LowCardinality(String)</code></td><td>goflow2 type name, for example <code>NETFLOW_V9</code>, <code>IPFIX</code>, <code>SFLOW_5</code>.</td><td><code>normalize</code></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="exporter">Exporter</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Column</th><th>Type</th><th>Meaning</th><th>Filled by</th></tr></thead>
+  <tbody>
+    <tr><td><code>exporter_address</code></td><td><code>IPv6</code></td><td>Address of the device that sent the record.</td><td><code>normalize</code> (from <code>sampler_address</code>)</td></tr>
+    <tr><td><code>exporter_name</code></td><td><code>LowCardinality(String)</code></td><td>Exporter name from your inventory.</td><td><code>enrich_exporter</code></td></tr>
+    <tr><td><code>exporter_site</code></td><td><code>LowCardinality(String)</code></td><td>Exporter site from your inventory.</td><td><code>enrich_exporter</code></td></tr>
+    <tr><td><code>exporter_role</code></td><td><code>LowCardinality(String)</code></td><td>Exporter role from your inventory.</td><td><code>enrich_exporter</code></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="interfaces">Interfaces</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Column</th><th>Type</th><th>Meaning</th><th>Filled by</th></tr></thead>
+  <tbody>
+    <tr><td><code>in_if_index</code></td><td><code>UInt32</code></td><td>Number (ifIndex) of the interface the traffic entered.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>out_if_index</code></td><td><code>UInt32</code></td><td>Number (ifIndex) of the interface the traffic left.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>in_if_name</code></td><td><code>LowCardinality(String)</code></td><td>Name of the input interface.</td><td><code>enrich_interface</code></td></tr>
+    <tr><td><code>in_if_description</code></td><td><code>LowCardinality(String)</code></td><td>Description of the input interface.</td><td><code>enrich_interface</code></td></tr>
+    <tr><td><code>in_if_boundary</code></td><td><code>LowCardinality(String)</code></td><td>Whether the input interface faces outside: <code>''</code>, <code>external</code> or <code>internal</code>.</td><td><code>enrich_interface</code></td></tr>
+    <tr><td><code>out_if_name</code></td><td><code>LowCardinality(String)</code></td><td>Name of the output interface.</td><td><code>enrich_interface</code></td></tr>
+    <tr><td><code>out_if_description</code></td><td><code>LowCardinality(String)</code></td><td>Description of the output interface.</td><td><code>enrich_interface</code></td></tr>
+    <tr><td><code>out_if_boundary</code></td><td><code>LowCardinality(String)</code></td><td><code>''</code>, <code>external</code> or <code>internal</code>.</td><td><code>enrich_interface</code></td></tr>
+    <tr><td><code>in_if_speed</code></td><td><code>UInt64</code></td><td>Speed of the input interface in bit/s.</td><td><code>enrich_interface</code></td></tr>
+    <tr><td><code>out_if_speed</code></td><td><code>UInt64</code></td><td>Speed of the output interface in bit/s.</td><td><code>enrich_interface</code></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="endpoints">Addresses, ports, AS and country</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Column</th><th>Type</th><th>Meaning</th><th>Filled by</th></tr></thead>
+  <tbody>
+    <tr><td><code>src_addr</code></td><td><code>IPv6</code></td><td>Source IP address.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>dst_addr</code></td><td><code>IPv6</code></td><td>Destination IP address.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>src_port</code></td><td><code>UInt16</code></td><td>Source port.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>dst_port</code></td><td><code>UInt16</code></td><td>Destination port.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>src_as</code></td><td><code>UInt32</code></td><td>Source autonomous system (AS) number.</td><td><code>normalize</code> (the AS in the flow); <code>enrich_geoip</code> fills it when 0</td></tr>
+    <tr><td><code>dst_as</code></td><td><code>UInt32</code></td><td>Destination AS number.</td><td><code>normalize</code> (the AS in the flow); <code>enrich_geoip</code> fills it when 0</td></tr>
+    <tr><td><code>src_country</code></td><td><code>LowCardinality(String)</code></td><td>Source country, ISO 3166 alpha-2.</td><td><code>enrich_geoip</code></td></tr>
+    <tr><td><code>dst_country</code></td><td><code>LowCardinality(String)</code></td><td>Destination country, ISO 3166 alpha-2.</td><td><code>enrich_geoip</code></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="own-networks">Your own networks</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Column</th><th>Type</th><th>Meaning</th><th>Filled by</th></tr></thead>
+  <tbody>
+    <tr><td><code>src_net_name</code></td><td><code>LowCardinality(String)</code></td><td>Name of the own prefix that matches the source address.</td><td><code>enrich_prefix</code></td></tr>
+    <tr><td><code>src_net_site</code></td><td><code>LowCardinality(String)</code></td><td>Site of the own prefix that matches the source address.</td><td><code>enrich_prefix</code></td></tr>
+    <tr><td><code>src_net_role</code></td><td><code>LowCardinality(String)</code></td><td>Role of the own prefix that matches the source address.</td><td><code>enrich_prefix</code></td></tr>
+    <tr><td><code>src_net_tenant</code></td><td><code>LowCardinality(String)</code></td><td>Tenant of the own prefix that matches the source address.</td><td><code>enrich_prefix</code></td></tr>
+    <tr><td><code>dst_net_name</code></td><td><code>LowCardinality(String)</code></td><td>Name of the own prefix that matches the destination address.</td><td><code>enrich_prefix</code></td></tr>
+    <tr><td><code>dst_net_site</code></td><td><code>LowCardinality(String)</code></td><td>Site of the own prefix that matches the destination address.</td><td><code>enrich_prefix</code></td></tr>
+    <tr><td><code>dst_net_role</code></td><td><code>LowCardinality(String)</code></td><td>Role of the own prefix that matches the destination address.</td><td><code>enrich_prefix</code></td></tr>
+    <tr><td><code>dst_net_tenant</code></td><td><code>LowCardinality(String)</code></td><td>Tenant of the own prefix that matches the destination address.</td><td><code>enrich_prefix</code></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="protocol-and-counters">Protocol and counters</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Column</th><th>Type</th><th>Meaning</th><th>Filled by</th></tr></thead>
+  <tbody>
+    <tr><td><code>ip_version</code></td><td><code>UInt8</code></td><td>4, 6, or 0 for unknown.</td><td><code>normalize</code> (from the EtherType)</td></tr>
+    <tr><td><code>proto</code></td><td><code>UInt8</code></td><td>IP protocol number.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>tcp_flags</code></td><td><code>UInt16</code></td><td>TCP flags.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>ip_tos</code></td><td><code>UInt8</code></td><td>IP type of service byte.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>forwarding_status</code></td><td><code>UInt8</code></td><td>Forwarding status reported by the exporter.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>bytes</code></td><td><code>UInt64</code></td><td>Bytes as reported, not scaled by <code>sampling_rate</code>.</td><td><code>normalize</code></td></tr>
+    <tr><td><code>packets</code></td><td><code>UInt64</code></td><td>Packets as reported, not scaled.</td><td><code>normalize</code></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="data-quality">Data quality</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Column</th><th>Type</th><th>Meaning</th><th>Filled by</th></tr></thead>
+  <tbody>
+    <tr><td><code>enrich_missing</code></td><td><code>Array(LowCardinality(String))</code></td><td>Which lookups found nothing: <code>exporter</code>, <code>interface</code>, <code>geoip</code>, <code>prefix</code>, and <code>sampling</code> when the sampling rate is unknown.</td><td>each processor appends its own name on a miss</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="rollups">Rollup tables</h2>
+<p>A rollup is a pre-added copy of the data for long time ranges. Materialized views (queries ClickHouse runs on every insert) fill three of them from each insert into <code>flows_local</code>. Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md"><code>docs/rollups.md</code></a>.</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Table</th><th>Bucket of <code>time_received</code></th><th>Partition</th><th>Kept</th></tr></thead>
+  <tbody>
+    <tr><td><code>flows_1m</code></td><td><code>toStartOfMinute</code></td><td><code>toYYYYMMDD(time_received)</code></td><td>7 days</td></tr>
+    <tr><td><code>flows_5m</code></td><td><code>toStartOfFiveMinute</code></td><td><code>toYYYYMMDD(time_received)</code></td><td>90 days</td></tr>
+    <tr><td><code>flows_1h</code></td><td><code>toStartOfHour</code></td><td><code>toYYYYMM(time_received)</code></td><td>365 days</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>For each rollup <code>R</code> there are three objects: <code>sanzu.flows_R_local</code> (<code>ReplicatedSummingMergeTree</code>, one per replica, holds the data), <code>sanzu.flows_R</code> (distributed, queries read here) and <code>sanzu.flows_R_mv</code> (the materialized view). The views see new inserts only.</p>
+
+<h3 id="rollup-columns">Rollup columns</h3>
+<p>A rollup has 37 columns: the bucket start, 33 dimensions and 3 measures. Names and types are the same as in <code>flows</code>, so dashboard SQL works on any of the four tables (except where it needs a column the rollups drop).</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Role</th><th>Columns</th></tr></thead>
+  <tbody>
+    <tr><td>Bucket start</td><td><code>time_received</code> (<code>DateTime</code>)</td></tr>
+    <tr><td>Dimensions, in <code>ORDER BY</code> order after <code>time_received</code></td><td><code>exporter_address</code>, <code>in_if_index</code>, <code>out_if_index</code>, <code>sampling_rate</code>, <code>flow_type</code>, <code>exporter_name</code>, <code>exporter_site</code>, <code>exporter_role</code>, <code>in_if_name</code>, <code>in_if_description</code>, <code>in_if_boundary</code>, <code>out_if_name</code>, <code>out_if_description</code>, <code>out_if_boundary</code>, <code>in_if_speed</code>, <code>out_if_speed</code>, <code>src_as</code>, <code>dst_as</code>, <code>src_country</code>, <code>dst_country</code>, <code>src_net_name</code>, <code>src_net_site</code>, <code>src_net_role</code>, <code>src_net_tenant</code>, <code>dst_net_name</code>, <code>dst_net_site</code>, <code>dst_net_role</code>, <code>dst_net_tenant</code>, <code>ip_version</code>, <code>proto</code>, <code>tcp_flags</code>, <code>ip_tos</code>, <code>forwarding_status</code></td></tr>
+    <tr><td>Not kept</td><td><code>src_addr</code>, <code>dst_addr</code>, <code>src_port</code>, <code>dst_port</code> (addresses and ports stay in <code>flows</code>, 15 days); <code>time_flow_start</code>, <code>time_flow_end</code> (not the bucketing time); <code>enrich_missing</code> (a data-quality flag)</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3 id="rollup-measures">Rollup measures</h3>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Column</th><th>Type</th><th>Value</th></tr></thead>
+  <tbody>
+    <tr><td><code>bytes</code></td><td><code>UInt64</code></td><td><code>sum(bytes)</code>, unscaled</td></tr>
+    <tr><td><code>packets</code></td><td><code>UInt64</code></td><td><code>sum(packets)</code>, unscaled</td></tr>
+    <tr><td><code>flow_count</code></td><td><code>UInt64</code></td><td><code>count()</code> of raw flows</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="querying">Querying</h2>
+<p>An exporter that samples reports only part of its traffic. Multiply at query time. Every dashboard treats an unknown rate (0) as 1 and uses exactly:</p>
+<pre><code>sum(bytes   * if(sampling_rate = 0, 1, sampling_rate))
+sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
+<ul>
+  <li>On a rollup, always <code>sum()</code> the measures and <code>GROUP BY</code> what you need. Rows with equal keys are collapsed only when ClickHouse merges data in the background.</li>
+  <li>Count flows with <code>count()</code> on <code>flows</code> and <code>sum(flow_count)</code> on a rollup.</li>
+  <li>For rates, divide by the bucket width, never less than the table resolution (60, 300 or 3600 s).</li>
+  <li>If an exporter samples but neither reports its rate nor has one in the inventory, its traffic is under-counted by that rate.</li>
+</ul>
+
+<h2 id="example-row">Example row</h2>
+<p>One line of <code>INSERT INTO sanzu.flows FORMAT JSONEachRow</code>, as <code>normalize</code> writes it with every column set. It is wrapped here; on the wire it is one line.</p>
+<figure class="code"><figcaption>docs/schema.md</figcaption>
+<pre><code>{"time_received":1764892800,"time_flow_start":1764892790,"time_flow_end":1764892799,
+ "sampling_rate":1000,"flow_type":"IPFIX",
+ "exporter_address":"::ffff:192.0.2.1","exporter_name":"edge-1","exporter_site":"central","exporter_role":"edge",
+ "in_if_index":10,"out_if_index":20,
+ "in_if_name":"xe-0/0/1","in_if_description":"transit-a","in_if_boundary":"external",
+ "out_if_name":"xe-0/0/2","out_if_description":"core-1","out_if_boundary":"internal",
+ "in_if_speed":10000000000,"out_if_speed":10000000000,
+ "src_addr":"::ffff:198.51.100.7","dst_addr":"::ffff:10.1.2.3","src_port":443,"dst_port":51234,
+ "src_as":64500,"dst_as":0,"src_country":"US","dst_country":"",
+ "src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"",
+ "dst_net_name":"office-lan","dst_net_site":"central","dst_net_role":"users","dst_net_tenant":"corp",
+ "ip_version":4,"proto":6,"tcp_flags":24,"ip_tos":0,"forwarding_status":64,
+ "bytes":1500,"packets":1,"enrich_missing":["prefix"]}</code></pre>
+</figure>
+
+<h2 id="access">Access in the Docker stack</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>User</th><th>Password</th><th>Rights</th></tr></thead>
+  <tbody>
+    <tr><td><code>default</code></td><td>none</td><td>Everything. Docker only. Used by the migrator.</td></tr>
+    <tr><td><code>sanzu_ingest</code></td><td>none</td><td>Connect. <code>GRANT INSERT, SELECT ON sanzu.*</code>, profile <code>sanzu_ingest</code> (<code>distributed_foreground_insert = 1</code>).</td></tr>
+    <tr><td><code>grafana</code></td><td><code>grafana</code></td><td><code>readonly = 2</code>, <code>GRANT SELECT ON sanzu.*</code>; per-query time and memory caps that cannot be raised.</td></tr>
+    <tr><td><code>sanzu_metrics</code></td><td><code>sanzu_metrics</code></td><td>Prometheus. Reads <code>system.parts</code> and only the <code>flows_1m</code> / <code>flows_1h</code> columns the exporter query needs. Cannot read raw flows.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="callout callout-warning"><p class="callout-title">Demo credentials</p><p>These logins are for local testing. Do not expose the Docker stack on an untrusted network. Kubernetes uses TLS and generated passwords: <a href="../operate/security.html">Security model</a>.</p></div>
+
+<h2 id="changing-the-schema">Changing the schema</h2>
+<p><code>clickhouse/migrate.sh</code> applies the numbered files in <code>clickhouse/migrations/</code> in order, records each in <code>sanzu.schema_migrations</code> and never re-runs a recorded file. Changes are additive. See <a href="../contributing/index.html">Source, tests and CI</a>.</p>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../operate/security.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Security model</span></a>
+  <a class="pager-next" href="../reference/make-targets.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Make targets</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/schema.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/schema.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#tables">Tables</a></li>
+    <li><a href="#reading-the-columns">Reading the columns</a></li>
+    <li><a href="#time-and-type">Time, sampling and flow type</a></li>
+    <li><a href="#exporter">Exporter</a></li>
+    <li><a href="#interfaces">Interfaces</a></li>
+    <li><a href="#endpoints">Addresses, ports, AS and country</a></li>
+    <li><a href="#own-networks">Your own networks</a></li>
+    <li><a href="#protocol-and-counters">Protocol and counters</a></li>
+    <li><a href="#data-quality">Data quality</a></li>
+    <li><a href="#rollups">Rollup tables</a>
+      <ol>
+        <li><a href="#rollup-columns">Rollup columns</a></li>
+        <li><a href="#rollup-measures">Rollup measures</a></li>
+      </ol>
+    </li>
+    <li><a href="#querying">Querying</a></li>
+    <li><a href="#example-row">Example row</a></li>
+    <li><a href="#access">Access in the Docker stack</a></li>
+    <li><a href="#changing-the-schema">Changing the schema</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

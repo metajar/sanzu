@@ -1,0 +1,7 @@
+body.og { margin: 0; width: 1200px; height: 630px; background: #0b2540; color: #e8f3fa; overflow: hidden; }
+.og-frame { position: absolute; inset: 28px; border: 2px solid rgba(143, 184, 208, 0.55); padding: 64px 72px;
+  background: repeating-linear-gradient(90deg, rgba(143, 184, 208, 0.35) 0 1px, transparent 1px 40px) left bottom / 100% 10px no-repeat; }
+.og-logo { width: 520px; height: auto; display: block; }
+.og-title { font-family: var(--font-draw); font-weight: 700; font-size: 60px; line-height: 1.05; margin: 48px 0 18px; color: #ffffff; max-width: 980px; }
+.og-sub { font-family: var(--font-read); font-size: 28px; color: #a9c9dc; margin: 0; }
+.og-url { position: absolute; right: 72px; bottom: 40px; font-family: var(--font-draw); font-weight: 600; font-size: 26px; color: #8ef0de; margin: 0; }

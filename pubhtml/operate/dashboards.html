@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboards tour · Sanzu</title>
+<meta name="description" content="The five Sanzu dashboards: what each panel answers, how the Count setting avoids double counting, how a table is picked and what the filters do.">
+<meta name="sanzu:source" content="grafana/dashboards/README.md grafana/dashboards/traffic-overview.json grafana/dashboards/top-talkers.json grafana/dashboards/exporters-interfaces.json grafana/dashboards/raw-flows.json grafana/dashboards/pipeline-health.json">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/operate/dashboards.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Dashboards tour · Sanzu">
+<meta property="og:description" content="The five Sanzu dashboards: what each panel answers, how the Count setting avoids double counting, how a table is picked and what the filters do.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/operate/dashboards.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html" aria-current="page">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Dashboards tour</h1>
+    <p class="lead">Four dashboards show your traffic and one shows the pipeline's health. This is what each panel answers and what the settings above them do.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>4 of 7</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/traffic-overview.json">grafana/<wbr>dashboards/<wbr>traffic-overview.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/top-talkers.json">grafana/<wbr>dashboards/<wbr>top-talkers.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/exporters-interfaces.json">grafana/<wbr>dashboards/<wbr>exporters-interfaces.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/raw-flows.json">grafana/<wbr>dashboards/<wbr>raw-flows.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p><em>Grafana</em> is the web application that draws the charts. All five dashboards are loaded from files in the repository into the folder <strong>Sanzu</strong>. Changes made in the browser cannot be saved: edit the JSON under <code>grafana/dashboards/</code> instead. In Grafana's list, two of them carry a prefix: <em>Sanzu / Top talkers</em> and <em>Sanzu / Exporters and interfaces</em>.</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Dashboard</th><th>Question it answers</th><th>Data from</th><th>Opens on</th></tr></thead>
+  <tbody>
+    <tr><td><a href="#traffic-overview">Traffic overview</a></td><td>How much traffic, of what kind?</td><td>ClickHouse</td><td>last 1 h</td></tr>
+    <tr><td><a href="#top-talkers">Top talkers</a></td><td>Where does it come from or go?</td><td>ClickHouse</td><td>last 1 h</td></tr>
+    <tr><td><a href="#exporters-and-interfaces">Exporters and interfaces</a></td><td>Which router and port, and how full?</td><td>ClickHouse</td><td>last 1 h</td></tr>
+    <tr><td><a href="#raw-flow-search">Raw flow search</a></td><td>Who talked to whom?</td><td>ClickHouse</td><td>last 15 min</td></tr>
+    <tr><td><a href="#pipeline-health">Pipeline health</a></td><td>Is Sanzu itself working?</td><td>Prometheus</td><td>last 1 h</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="data-sources-and-access">Data sources and access</h2>
+<p>Two data sources are provisioned: <code>clickhouse</code> (the flow database) and <code>prometheus</code> (health metrics). Grafana reads ClickHouse as the user <code>grafana</code>, which can only <code>SELECT</code> from the <code>sanzu</code> database, with caps on time and memory per query that cannot be raised. See <a href="security.html">Security model</a>.</p>
+
+<h2 id="settings-shared-by-the-traffic-dashboards">Settings shared by the traffic dashboards</h2>
+<h3 id="which-table-is-read">Which table is read</h3>
+<p>Raw flows are one row per record. <em>Rollups</em> are summaries by minute, 5 minutes or hour, without addresses and ports, kept longer. The first three dashboards pick one for you from the time range you select:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Range length</th><th>Range starts no longer ago than</th><th>Table</th><th>Kept</th></tr></thead>
+  <tbody>
+    <tr><td>up to 1 hour</td><td>15 days</td><td><code>flows</code></td><td>15 days</td></tr>
+    <tr><td>up to 24 hours</td><td>7 days</td><td><code>flows_1m</code></td><td>7 days</td></tr>
+    <tr><td>up to 31 days</td><td>90 days</td><td><code>flows_5m</code></td><td>90 days</td></tr>
+    <tr><td colspan="2">anything else</td><td><code>flows_1h</code></td><td>365 days</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The first matching row wins. So a one-hour window from 10 days ago still reads raw <code>flows</code>.</p>
+
+<h3 id="count-counting-each-packet-once">Count: counting each packet once</h3>
+<p>A packet that crosses two routers is reported twice. Traffic overview and Top talkers have a setting called <strong>Count</strong> that decides which records are added up. It relies on each interface being marked <code>external</code> (faces another network) or <code>internal</code> in your inventory, and on sampling on input only.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Count</th><th>Includes records where</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Entering at the edge</strong> (default)</td><td>the input interface is external</td><td>Each packet entering your network, once. Traffic that starts on internal ports is not included.</td></tr>
+    <tr><td><strong>Leaving at the edge</strong></td><td>the output interface is external</td><td>Each packet leaving your network, once.</td></tr>
+    <tr><td><strong>Crossing the edge</strong></td><td>either interface is external</td><td>Traffic passing through two edge routers is counted twice.</td></tr>
+    <tr><td><strong>Every record</strong></td><td>anything</td><td>No filter. Double-counts, and includes interfaces with no boundary.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3 id="other-settings">Other settings</h3>
+<ul>
+  <li><strong>Exporter</strong> limits the panels to chosen routers. Default: all. (Raw flow search has its own text box instead.)</li>
+  <li><strong>Flow export interval (s)</strong>: 60 (default), 30, 120 or 300. Set it to your routers' active timeout. A long flow is reported once per timeout, so narrower time steps would draw false spikes.</li>
+</ul>
+<p>Bytes and packets are multiplied by each record's sampling rate at query time. A rate of 0 (unknown) counts as 1. Flow record counts are never scaled.</p>
+
+<h2 id="traffic-overview">Traffic overview</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Panel</th><th>Answers</th></tr></thead>
+  <tbody>
+    <tr><td>Total traffic, Average bit rate, Total packets</td><td>Volume in the selected range, scaled.</td></tr>
+    <tr><td>Flow records</td><td>How many records arrived (not scaled).</td></tr>
+    <tr><td>Exporters</td><td>How many distinct routers reported. Ignores Count.</td></tr>
+    <tr><td>Traffic with unknown sampling rate</td><td>Share of reported bytes with rate 0. Ignores Count. 0 when every sampling rate is known; the Docker demo's NetFlow generator keeps it above 0.</td></tr>
+    <tr><td>Traffic not counted: unknown boundary</td><td>Share Count cannot place because the interface has no boundary. Left out of the other panels.</td></tr>
+    <tr><td>Traffic (bits/s) and Packets/s by IP version</td><td>IPv4 against IPv6 over time.</td></tr>
+    <tr><td>Flows/s by flow type</td><td>Which export formats are arriving.</td></tr>
+    <tr><td>Traffic (bits/s) and Average bit rate by protocol</td><td>TCP, UDP and the rest.</td></tr>
+    <tr><td>Average bit rate and Traffic (bits/s) by exporter</td><td>Which router carries what.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="top-talkers">Top talkers</h2>
+<p>Two more settings: <strong>Direction</strong> (<code>src</code> or <code>dst</code>) chooses whether to group by where traffic comes from or goes to, and <strong>Top N</strong> (10, 20 or 50) sets how many entries the ranked lists show. The time-series panels show the top 10. With Count at its default, <code>src</code> shows who sends to you and <code>dst</code> which of your destinations receive it.</p>
+<p>An <em>autonomous system</em> (AS) is a network on the internet with its own number, such as a provider. An <em>own prefix</em> is one of your address ranges from <code>prefixes.csv</code>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Group</th><th>Panels</th></tr></thead>
+  <tbody>
+    <tr><td>Overview</td><td>Traffic by AS over time; top AS, top country and top own prefix by average bits/s.</td></tr>
+    <tr><td>Countries</td><td>Traffic by country over time; a table of top countries.</td></tr>
+    <tr><td>Autonomous systems</td><td>A table of top AS; packets by AS over time.</td></tr>
+    <tr><td>Own prefixes</td><td>Traffic by prefix over time; top prefix site, role and tenant; a table by all three.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Empty values and AS 0 show as <code>(unknown)</code>. Countries and AS numbers are only as true as your GeoIP database; the default one is synthetic test data (<a href="enrichment-data.html">Refresh enrichment data</a>).</p>
+
+<h2 id="exporters-and-interfaces">Exporters and interfaces</h2>
+<p>This dashboard has no Count setting: it shows each router's records as reported. Its extra <strong>Interface</strong> filter matches the input or output interface index, depending on the panel.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Panel</th><th>Answers</th></tr></thead>
+  <tbody>
+    <tr><td>Traffic, Packets and Flows per exporter</td><td>Load from each router over time.</td></tr>
+    <tr><td>Exporters (table)</td><td>Address, name, site, role, flow types, sampling rates, unknown sampling share, bits/s, packets/s, flows/s.</td></tr>
+    <tr><td>Inbound and Outbound traffic per interface</td><td>Bits/s by port.</td></tr>
+    <tr><td>Inbound and Outbound utilisation</td><td>Percentage of the interface speed. Only interfaces with a known speed.</td></tr>
+    <tr><td>Interfaces (table)</td><td>Index, name, description, boundary, speed, bits/s and utilisation in and out.</td></tr>
+    <tr><td>Traffic by boundary (in / out), Boundary in → out</td><td>How traffic splits between external and internal.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="raw-flow-search">Raw flow search</h2>
+<p>A table of individual flows, newest first, at most 1000 rows. It reads <code>sanzu.flows</code> only, because addresses and ports exist nowhere else, so it covers the last <strong>15 days</strong>. Older ranges return nothing.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Box</th><th>Accepts</th></tr></thead>
+  <tbody>
+    <tr><td>Src address / CIDR, Dst address / CIDR</td><td>An address (<code>192.0.2.7</code>, <code>2001:db8::1</code>) or a range (<code>10.0.0.0/8</code>, <code>2001:db8::/32</code>). Anything else shows a ClickHouse error.</td></tr>
+    <tr><td>Port</td><td>Matches source or destination port.</td></tr>
+    <tr><td>Protocol</td><td>A number (<code>6</code>) or <code>tcp</code>, <code>udp</code>, <code>icmp</code>, <code>icmpv6</code>, <code>gre</code>, <code>esp</code>.</td></tr>
+    <tr><td>Exporter</td><td>An address or part of a name.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>An empty box matches everything. Rows show time, exporter, interface indexes, both addresses and ports, protocol, bytes and packets (scaled and as reported), sampling rate, AS numbers, TCP flags and flow type.</p>
+
+<h2 id="pipeline-health">Pipeline health</h2>
+<p>This one reads Prometheus and refreshes every 30 seconds. The alert behind a panel is described in <a href="monitoring.html">Monitoring and alerts</a>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Panel</th><th>Healthy looks like</th></tr></thead>
+  <tbody>
+    <tr><td>Flows/s per tier</td><td>The lines overlap. A gap shows where flows queue or are lost.</td></tr>
+    <tr><td>Collector in, ClickHouse inserted</td><td>About the same number.</td></tr>
+    <tr><td>Kafka brokers, Targets down</td><td>The expected broker count (1 in Docker, 3 by default on Kubernetes); 0 down.</td></tr>
+    <tr><td>Consumer lag; Lag per partition</td><td>Small and not growing; no partition far above the rest.</td></tr>
+    <tr><td>Collector drops and decode errors</td><td>0. Kernel and network loss are not shown here.</td></tr>
+    <tr><td>DLQ rate and Connect output errors</td><td>0.</td></tr>
+    <tr><td>Insert latency; Insert query time</td><td>Steady. A rise points at ClickHouse.</td></tr>
+    <tr><td>Failed inserts and replication delay</td><td>No failures; delay near 0.</td></tr>
+    <tr><td>Enrichment misses/s and miss ratio</td><td>Low for the data you maintain.</td></tr>
+    <tr><td>Enrichment data age</td><td>Under 35 days for GeoIP, 90 for the others.</td></tr>
+  </tbody>
+</table>
+</div>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../operate/monitoring.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Monitoring and alerts</span></a>
+  <a class="pager-next" href="../operate/enrichment-data.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Refresh enrichment data</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/dashboards.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/dashboards.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#data-sources-and-access">Data sources and access</a></li>
+    <li><a href="#settings-shared-by-the-traffic-dashboards">Settings shared by the traffic dashboards</a>
+      <ol>
+        <li><a href="#which-table-is-read">Which table is read</a></li>
+        <li><a href="#count-counting-each-packet-once">Count: counting each packet once</a></li>
+        <li><a href="#other-settings">Other settings</a></li>
+      </ol>
+    </li>
+    <li><a href="#traffic-overview">Traffic overview</a></li>
+    <li><a href="#top-talkers">Top talkers</a></li>
+    <li><a href="#exporters-and-interfaces">Exporters and interfaces</a></li>
+    <li><a href="#raw-flow-search">Raw flow search</a></li>
+    <li><a href="#pipeline-health">Pipeline health</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

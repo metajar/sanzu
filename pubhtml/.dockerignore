@@ -1,0 +1,7 @@
+.impeccable
+tools
+README.md
+PRODUCT.md
+DESIGN.md
+*.swp
+.DS_Store

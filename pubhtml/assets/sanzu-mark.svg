@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Sanzu logo">
+  <title>Sanzu</title>
+  <defs>
+    <linearGradient id="sz-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b2540"/>
+      <stop offset="1" stop-color="#145a7a"/>
+    </linearGradient>
+    <clipPath id="sz-clip"><rect width="128" height="128" rx="28"/></clipPath>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#sz-bg)"/>
+    <g clip-path="url(#sz-clip)" fill="none" stroke-linecap="round" stroke-width="8">
+      <path d="M-8 42 C 18 28, 40 56, 64 42 S 110 28, 136 42" stroke="#8ef0de"/>
+      <path d="M-8 66 C 18 52, 40 80, 64 66 S 110 52, 136 66" stroke="#4cc3e6"/>
+      <path d="M-8 90 C 18 76, 40 104, 64 90 S 110 76, 136 90" stroke="#3a86e0"/>
+    </g>
+    <g fill="#ffffff">
+      <circle cx="30" cy="40.5" r="4.2" opacity="0.95"/>
+      <circle cx="88" cy="60.5" r="4.2" opacity="0.95"/>
+      <circle cx="52" cy="95" r="4.2" opacity="0.95"/>
+    </g>
+</svg>

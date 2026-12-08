@@ -1,0 +1,1026 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-08T15:37:33+00:00",
+  "title": "Design System: Sanzu documentation",
+  "extensions": {
+    "colorMeta": {
+      "navy-ink": {
+        "role": "primary",
+        "displayName": "Drawing Ink Navy",
+        "canonical": "oklch(26.0% 0.060 251.9)",
+        "tonalRamp": [
+          "#040c16",
+          "#182636",
+          "#30445a",
+          "#4a6380",
+          "#6a85a3",
+          "#91a8c2",
+          "#b9cbe1",
+          "#e2f0ff"
+        ],
+        "theme": "light"
+      },
+      "stream-1": {
+        "role": "secondary",
+        "displayName": "Mint Stream",
+        "canonical": "oklch(58.2% 0.106 176.4)",
+        "tonalRamp": [
+          "#00110b",
+          "#002f24",
+          "#004f41",
+          "#007360",
+          "#2f9581",
+          "#6ab6a3",
+          "#9cd8c8",
+          "#cefaed"
+        ],
+        "theme": "light"
+      },
+      "stream-2": {
+        "role": "secondary",
+        "displayName": "Cyan Stream",
+        "canonical": "oklch(56.3% 0.107 230.2)",
+        "tonalRamp": [
+          "#000e1b",
+          "#002a3e",
+          "#004965",
+          "#006b8e",
+          "#378db2",
+          "#6cafcf",
+          "#9ed2ec",
+          "#cef5ff"
+        ],
+        "theme": "light"
+      },
+      "stream-3": {
+        "role": "secondary",
+        "displayName": "River Blue Stream",
+        "canonical": "oklch(52.3% 0.144 257.6)",
+        "tonalRamp": [
+          "#000926",
+          "#04234f",
+          "#16407b",
+          "#2b60ab",
+          "#4c82d1",
+          "#78a7ea",
+          "#a5cbff",
+          "#d3f1ff"
+        ],
+        "theme": "light"
+      },
+      "sheet": {
+        "role": "neutral",
+        "displayName": "Whiteprint Sheet",
+        "canonical": "oklch(99.1% 0.002 247.8)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#252525",
+          "#414243",
+          "#606162",
+          "#818283",
+          "#a4a5a6",
+          "#c8c9ca",
+          "#eeeeef"
+        ],
+        "theme": "light"
+      },
+      "rail": {
+        "role": "neutral",
+        "displayName": "Rail Wash",
+        "canonical": "oklch(96.4% 0.007 233.6)",
+        "tonalRamp": [
+          "#0a0b0c",
+          "#232527",
+          "#3f4244",
+          "#5e6264",
+          "#7f8385",
+          "#a2a6a8",
+          "#c7cacb",
+          "#eceff0"
+        ],
+        "theme": "light"
+      },
+      "inset": {
+        "role": "neutral",
+        "displayName": "Title-Block Inset",
+        "canonical": "oklch(97.1% 0.006 239.8)",
+        "tonalRamp": [
+          "#0a0b0c",
+          "#232527",
+          "#404244",
+          "#5f6264",
+          "#7f8385",
+          "#a3a5a7",
+          "#c7c9cb",
+          "#edeff0"
+        ],
+        "theme": "light"
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Slate Reading Ink",
+        "canonical": "oklch(27.8% 0.033 247.4)",
+        "tonalRamp": [
+          "#060c11",
+          "#1d262e",
+          "#37434f",
+          "#546372",
+          "#748494",
+          "#99a7b4",
+          "#bfcbd6",
+          "#e7f0f8"
+        ],
+        "theme": "light"
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "Pencil Slate",
+        "canonical": "oklch(47.5% 0.038 243.0)",
+        "tonalRamp": [
+          "#050c12",
+          "#1b262f",
+          "#354450",
+          "#506474",
+          "#718596",
+          "#96a8b6",
+          "#bdcbd7",
+          "#e5f0f9"
+        ],
+        "theme": "light"
+      },
+      "rule": {
+        "role": "neutral",
+        "displayName": "Hairline Blue-Grey",
+        "canonical": "oklch(85.8% 0.021 233.9)",
+        "tonalRamp": [
+          "#080c0f",
+          "#1f262a",
+          "#3a4449",
+          "#57636a",
+          "#78848c",
+          "#9ca7ae",
+          "#c2cbd0",
+          "#e9f0f4"
+        ],
+        "theme": "light"
+      },
+      "hair": {
+        "role": "neutral",
+        "displayName": "Faint Grid",
+        "canonical": "oklch(92.9% 0.011 234.8)",
+        "tonalRamp": [
+          "#090c0d",
+          "#222628",
+          "#3e4346",
+          "#5c6266",
+          "#7d8388",
+          "#a0a6aa",
+          "#c5cacd",
+          "#ebeff1"
+        ],
+        "theme": "light"
+      },
+      "ghost": {
+        "role": "neutral",
+        "displayName": "Ghost Line",
+        "canonical": "oklch(75.6% 0.029 236.3)",
+        "tonalRamp": [
+          "#060c10",
+          "#1d272d",
+          "#37444c",
+          "#53646f",
+          "#748591",
+          "#98a8b1",
+          "#bfcbd3",
+          "#e7f0f6"
+        ],
+        "theme": "light"
+      },
+      "link": {
+        "role": "neutral",
+        "displayName": "Harbour Teal Link",
+        "canonical": "oklch(47.5% 0.091 229.5)",
+        "tonalRamp": [
+          "#000e19",
+          "#002a3b",
+          "#0b4860",
+          "#216a87",
+          "#478cab",
+          "#76aec8",
+          "#a4d1e7",
+          "#d3f5ff"
+        ],
+        "theme": "light"
+      },
+      "focus": {
+        "role": "neutral",
+        "displayName": "Survey Cyan",
+        "canonical": "oklch(61.3% 0.119 233.5)",
+        "tonalRamp": [
+          "#000d1e",
+          "#002942",
+          "#00496a",
+          "#006a95",
+          "#2d8db9",
+          "#67afd5",
+          "#9ad2f1",
+          "#ccf6ff"
+        ],
+        "theme": "light"
+      },
+      "mast-text": {
+        "role": "neutral",
+        "displayName": "Lamp White",
+        "canonical": "oklch(95.8% 0.015 235.4)",
+        "tonalRamp": [
+          "#090c0e",
+          "#212629",
+          "#3c4347",
+          "#5a6368",
+          "#7b848a",
+          "#9ea6ab",
+          "#c4cace",
+          "#eaeff2"
+        ],
+        "theme": "both"
+      },
+      "mast-muted": {
+        "role": "neutral",
+        "displayName": "Faded Blueprint",
+        "canonical": "oklch(81.9% 0.044 234.1)",
+        "tonalRamp": [
+          "#040d12",
+          "#182730",
+          "#304551",
+          "#4b6575",
+          "#6b8797",
+          "#91a9b7",
+          "#b9ccd8",
+          "#e2f1fa"
+        ],
+        "theme": "both"
+      },
+      "note-bg": {
+        "role": "tertiary",
+        "displayName": "Survey Note Ground",
+        "canonical": "oklch(96.1% 0.012 223.5)",
+        "tonalRamp": [
+          "#090c0d",
+          "#212628",
+          "#3d4346",
+          "#5b6366",
+          "#7c8487",
+          "#9fa6a9",
+          "#c4cacd",
+          "#ebeff1"
+        ],
+        "theme": "light"
+      },
+      "note-rule": {
+        "role": "tertiary",
+        "displayName": "Survey Note Rule",
+        "canonical": "oklch(78.8% 0.063 224.4)",
+        "tonalRamp": [
+          "#000e14",
+          "#0d2933",
+          "#234755",
+          "#3a687a",
+          "#5b8a9c",
+          "#85acbc",
+          "#afcfdc",
+          "#dbf3fd"
+        ],
+        "theme": "light"
+      },
+      "note-ink": {
+        "role": "tertiary",
+        "displayName": "Survey Note Ink",
+        "canonical": "oklch(39.4% 0.074 229.8)",
+        "tonalRamp": [
+          "#000d16",
+          "#082937",
+          "#1d485a",
+          "#336881",
+          "#558aa3",
+          "#80acc2",
+          "#accfe1",
+          "#d9f3ff"
+        ],
+        "theme": "light"
+      },
+      "warn-bg": {
+        "role": "tertiary",
+        "displayName": "Amber Caution Ground",
+        "canonical": "oklch(97.0% 0.024 83.4)",
+        "tonalRamp": [
+          "#0d0b06",
+          "#29251d",
+          "#474137",
+          "#676053",
+          "#898173",
+          "#aba498",
+          "#cec8bf",
+          "#f2eee6"
+        ],
+        "theme": "light"
+      },
+      "warn-rule": {
+        "role": "tertiary",
+        "displayName": "Amber Caution Rule",
+        "canonical": "oklch(75.1% 0.130 79.8)",
+        "tonalRamp": [
+          "#170700",
+          "#391f00",
+          "#5d3a00",
+          "#845700",
+          "#a87916",
+          "#c69e59",
+          "#e5c48e",
+          "#ffebc3"
+        ],
+        "theme": "light"
+      },
+      "warn-ink": {
+        "role": "tertiary",
+        "displayName": "Amber Caution Ink",
+        "canonical": "oklch(43.2% 0.092 73.5)",
+        "tonalRamp": [
+          "#150800",
+          "#352000",
+          "#583b10",
+          "#7e5924",
+          "#a17a46",
+          "#c09f74",
+          "#e0c4a1",
+          "#ffebd0"
+        ],
+        "theme": "light"
+      },
+      "ok-ink": {
+        "role": "tertiary",
+        "displayName": "Measured Green",
+        "canonical": "oklch(47.3% 0.085 176.2)",
+        "tonalRamp": [
+          "#00100b",
+          "#002d24",
+          "#0c4d41",
+          "#237060",
+          "#499281",
+          "#78b3a4",
+          "#a6d5c8",
+          "#d4f8ed"
+        ],
+        "theme": "light"
+      },
+      "blueprint-masthead": {
+        "role": "primary",
+        "displayName": "Night Drafting Navy",
+        "canonical": "oklch(19.7% 0.043 252.4)",
+        "tonalRamp": [
+          "#060c13",
+          "#1c2632",
+          "#364353",
+          "#516377",
+          "#72849a",
+          "#97a7ba",
+          "#bdcbda",
+          "#e6f0fc"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-ground": {
+        "role": "neutral",
+        "displayName": "Blueprint Ground",
+        "canonical": "oklch(23.5% 0.050 251.7)",
+        "tonalRamp": [
+          "#050c15",
+          "#1a2634",
+          "#334456",
+          "#4e637b",
+          "#6e859e",
+          "#94a7bd",
+          "#bbcbdd",
+          "#e4f0fe"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-rail": {
+        "role": "neutral",
+        "displayName": "Blueprint Rail Wash",
+        "canonical": "oklch(28.4% 0.066 251.3)",
+        "tonalRamp": [
+          "#030c17",
+          "#162638",
+          "#2e445c",
+          "#476483",
+          "#6885a6",
+          "#8ea8c4",
+          "#b7cce3",
+          "#e0f0ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-inset": {
+        "role": "neutral",
+        "displayName": "Blueprint Inset",
+        "canonical": "oklch(28.0% 0.061 251.6)",
+        "tonalRamp": [
+          "#040c17",
+          "#172637",
+          "#2f445a",
+          "#496481",
+          "#6a85a4",
+          "#90a8c2",
+          "#b8cbe1",
+          "#e1f0ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-text": {
+        "role": "neutral",
+        "displayName": "Blueprint Reading Ink",
+        "canonical": "oklch(91.4% 0.019 235.7)",
+        "tonalRamp": [
+          "#080c0e",
+          "#20262a",
+          "#3b4349",
+          "#58636a",
+          "#79848c",
+          "#9da7ad",
+          "#c2cad0",
+          "#e9f0f4"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-ink": {
+        "role": "primary",
+        "displayName": "Blueprint Line White",
+        "canonical": "oklch(97.2% 0.009 232.4)",
+        "tonalRamp": [
+          "#090b0d",
+          "#222627",
+          "#3e4345",
+          "#5d6265",
+          "#7e8387",
+          "#a1a6a9",
+          "#c6cacc",
+          "#eceff1"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-muted": {
+        "role": "neutral",
+        "displayName": "Blueprint Pencil",
+        "canonical": "oklch(75.3% 0.037 237.7)",
+        "tonalRamp": [
+          "#050c11",
+          "#1b272f",
+          "#34444f",
+          "#4f6473",
+          "#708695",
+          "#95a8b5",
+          "#bcccd6",
+          "#e5f0f9"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-rule": {
+        "role": "neutral",
+        "displayName": "Blueprint Hairline",
+        "canonical": "oklch(40.2% 0.063 248.2)",
+        "tonalRamp": [
+          "#030c17",
+          "#152737",
+          "#2d445b",
+          "#466481",
+          "#6786a4",
+          "#8ea8c3",
+          "#b6cce2",
+          "#e0f1ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-hair": {
+        "role": "neutral",
+        "displayName": "Blueprint Faint Grid",
+        "canonical": "oklch(32.3% 0.062 251.8)",
+        "tonalRamp": [
+          "#040c17",
+          "#172637",
+          "#2f445b",
+          "#496481",
+          "#6a85a4",
+          "#90a8c2",
+          "#b8cbe2",
+          "#e1f0ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-ghost": {
+        "role": "neutral",
+        "displayName": "Blueprint Ghost Line",
+        "canonical": "oklch(50.2% 0.055 247.2)",
+        "tonalRamp": [
+          "#040c15",
+          "#172735",
+          "#2f4457",
+          "#4a647d",
+          "#6a86a0",
+          "#90a8bf",
+          "#b8ccde",
+          "#e2f1ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-link": {
+        "role": "neutral",
+        "displayName": "Blueprint Link",
+        "canonical": "oklch(83.0% 0.090 217.5)",
+        "tonalRamp": [
+          "#000f16",
+          "#002b37",
+          "#004a5a",
+          "#126c80",
+          "#3e8ea3",
+          "#71b0c2",
+          "#a1d3e1",
+          "#d1f6ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-link-hover": {
+        "role": "neutral",
+        "displayName": "Blueprint Link Hover",
+        "canonical": "oklch(93.8% 0.046 217.0)",
+        "tonalRamp": [
+          "#020d11",
+          "#14292e",
+          "#2c474e",
+          "#456771",
+          "#658993",
+          "#8dabb4",
+          "#b6ced5",
+          "#e0f2f8"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-focus": {
+        "role": "neutral",
+        "displayName": "Blueprint Survey Cyan",
+        "canonical": "oklch(82.4% 0.102 216.4)",
+        "tonalRamp": [
+          "#000f18",
+          "#002c38",
+          "#004c5d",
+          "#006e83",
+          "#2d90a7",
+          "#68b2c5",
+          "#9bd4e3",
+          "#ccf7ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-stream-1": {
+        "role": "secondary",
+        "displayName": "Logo Mint Stream",
+        "canonical": "oklch(89.0% 0.097 180.9)",
+        "tonalRamp": [
+          "#00110c",
+          "#002e27",
+          "#004e44",
+          "#007164",
+          "#389485",
+          "#6eb5a7",
+          "#9fd6cb",
+          "#d0f9f0"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-stream-2": {
+        "role": "secondary",
+        "displayName": "Logo Cyan Stream",
+        "canonical": "oklch(76.4% 0.116 220.9)",
+        "tonalRamp": [
+          "#000f1a",
+          "#002c3d",
+          "#004b63",
+          "#006e8b",
+          "#1790af",
+          "#60b2cc",
+          "#95d4ea",
+          "#c9f7ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-stream-3": {
+        "role": "secondary",
+        "displayName": "Lifted River Blue Stream",
+        "canonical": "oklch(72.1% 0.119 254.2)",
+        "tonalRamp": [
+          "#000a21",
+          "#072547",
+          "#1b4371",
+          "#31629e",
+          "#5285c3",
+          "#7da8dd",
+          "#a9ccf8",
+          "#d6f1ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-note-bg": {
+        "role": "tertiary",
+        "displayName": "Blueprint Note Ground",
+        "canonical": "oklch(29.6% 0.062 246.8)",
+        "tonalRamp": [
+          "#030c16",
+          "#152737",
+          "#2d445a",
+          "#466480",
+          "#6686a3",
+          "#8da8c2",
+          "#b6cce1",
+          "#e0f1ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-note-rule": {
+        "role": "tertiary",
+        "displayName": "Blueprint Note Rule",
+        "canonical": "oklch(51.6% 0.085 235.8)",
+        "tonalRamp": [
+          "#000d19",
+          "#04293b",
+          "#194760",
+          "#2e6888",
+          "#518aab",
+          "#7dacc9",
+          "#a9cfe7",
+          "#d7f3ff"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-note-ink": {
+        "role": "tertiary",
+        "displayName": "Blueprint Note Ink",
+        "canonical": "oklch(90.2% 0.046 223.2)",
+        "tonalRamp": [
+          "#030d12",
+          "#15282f",
+          "#2d4650",
+          "#476773",
+          "#678895",
+          "#8eaab5",
+          "#b7ced7",
+          "#e0f2f9"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-warn-bg": {
+        "role": "tertiary",
+        "displayName": "Blueprint Caution Ground",
+        "canonical": "oklch(28.0% 0.044 84.4)",
+        "tonalRamp": [
+          "#0f0a03",
+          "#2b2416",
+          "#4a412d",
+          "#6c6047",
+          "#8e8167",
+          "#afa48e",
+          "#d1c8b6",
+          "#f5eee0"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-warn-rule": {
+        "role": "tertiary",
+        "displayName": "Blueprint Caution Rule",
+        "canonical": "oklch(54.8% 0.100 80.8)",
+        "tonalRamp": [
+          "#150800",
+          "#342100",
+          "#573d02",
+          "#7c5b16",
+          "#9f7c3c",
+          "#bea06d",
+          "#dec69c",
+          "#ffeccd"
+        ],
+        "theme": "dark"
+      },
+      "blueprint-warn-ink": {
+        "role": "tertiary",
+        "displayName": "Blueprint Caution Ink",
+        "canonical": "oklch(88.4% 0.095 85.9)",
+        "tonalRamp": [
+          "#130900",
+          "#312200",
+          "#533f08",
+          "#775d1c",
+          "#9a7e40",
+          "#b9a270",
+          "#dac79e",
+          "#fcedce"
+        ],
+        "theme": "dark"
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "The page title inside the title block, one per page."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "h2, with a 1px rule above it; 1.5rem under 640px."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "h3."
+      },
+      "title-small": {
+        "displayName": "Title small",
+        "purpose": "h4 and numbered-step titles."
+      },
+      "lead": {
+        "displayName": "Lead",
+        "purpose": "The one or two sentences under the page title, max 40rem."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Prose, held to 70ch; 1rem under 640px."
+      },
+      "body-table": {
+        "displayName": "Table body",
+        "purpose": "Stream-table cells, tabular numerals."
+      },
+      "nav": {
+        "displayName": "Nav",
+        "purpose": "Sheet-index rail items; current sheet at weight 650 navy."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Title-block cell labels, badges, pager direction word."
+      },
+      "label-value": {
+        "displayName": "Label value",
+        "purpose": "Title-block cell values in navy."
+      },
+      "button": {
+        "displayName": "Button",
+        "purpose": "Copy button and small instruments."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Code blocks; inline code at 0.875em; file names in title-block and code captions at 0.8125rem."
+      }
+    },
+    "shadows": [
+      {
+        "name": "floating-layer",
+        "value": "0 10px 28px -8px rgba(0, 0, 0, 0.22), 0 2px 6px rgba(0, 0, 0, 0.08)",
+        "purpose": "Search results panel and the open phone drawer only (light)."
+      },
+      {
+        "name": "floating-layer-dark",
+        "value": "0 12px 32px -8px rgba(0, 0, 0, 0.6), 0 2px 6px rgba(0, 0, 0, 0.35)",
+        "purpose": "The same layers in the blueprint (dark) theme."
+      },
+      {
+        "name": "drawer-scrim",
+        "value": "rgba(6, 22, 40, 0.45)",
+        "purpose": "Navy scrim behind the open phone drawer."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-drawing",
+        "value": "cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "The one easing: flow pulse and drawer slide."
+      },
+      {
+        "name": "flow-pulse",
+        "value": "6s cubic-bezier(0.16, 1, 0.3, 1) 0.6s 2 both",
+        "purpose": "A 10px cyan dash travelling the home plant diagram's process line twice; removed under prefers-reduced-motion."
+      },
+      {
+        "name": "drawer-slide",
+        "value": "220ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "purpose": "Sheet-index drawer on phones (transform, with visibility delayed on close)."
+      },
+      {
+        "name": "copy-feedback",
+        "value": "1800ms",
+        "purpose": "How long Copied / Select and copy stays on the copy button before reverting."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "contents-fold",
+        "value": "1279px",
+        "purpose": "Max-width: contents column folds into the inline On this sheet box; rail 256px."
+      },
+      {
+        "name": "rail-drawer",
+        "value": "959px",
+        "purpose": "Max-width: rail becomes a drawer (JS) or moves below the page (no JS); masthead 56px; 44px targets."
+      },
+      {
+        "name": "diagram-tall",
+        "value": "680px",
+        "purpose": "Max-width: wide diagrams swap for tall versions."
+      },
+      {
+        "name": "phone",
+        "value": "640px",
+        "purpose": "Max-width: title block stacks, sheet cells run three across, pager stacks, logo becomes the mark, body 1rem."
+      }
+    ],
+    "rules": {
+      "framesAndHairlines": {
+        "frame": "1.5px solid ink",
+        "hairline": "1px solid rule",
+        "rowDivider": "1px solid hair"
+      },
+      "mastheadTickScale": "repeating-linear-gradient(90deg, var(--mast-rule) 0 1px, transparent 1px 24px), 5px tall along the masthead's lower edge: a deliberate drawing-scale device.",
+      "ghostTreatment": "rule-colour strokes, muted labels (AA); no opacity",
+      "railNodeOpacity": {
+        "line": 0.35,
+        "travelledLine": 0.6,
+        "passedNode": 0.55
+      }
+    }
+  },
+  "components": [
+    {
+      "name": "Masthead",
+      "kind": "nav",
+      "refersTo": "masthead",
+      "description": "Solid navy band with the logo, a ruled revision tag, search, GitHub link and theme toggle; a drawing-border tick scale runs along its lower edge.",
+      "html": "<header class=\"ds-mast\"><span class=\"ds-mast-brand\">sanzu</span><span class=\"ds-mast-rev\">rev 0.1.0</span><span class=\"ds-mast-search\"><input class=\"ds-mast-input\" type=\"search\" placeholder=\"Search docs\" aria-label=\"Search the documentation\"><kbd class=\"ds-mast-key\">/</kbd></span><a class=\"ds-mast-link\" href=\"#\">GitHub</a><button class=\"ds-mast-btn\" type=\"button\" aria-label=\"Switch colour theme\"><svg viewBox=\"0 0 20 20\" width=\"18\" height=\"18\" aria-hidden=\"true\"><circle cx=\"10\" cy=\"10\" r=\"7\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"/><path d=\"M10 3a7 7 0 0 1 0 14z\" fill=\"currentColor\"/></svg></button></header>",
+      "css": ".ds-mast { position: relative; display: flex; align-items: center; gap: 14px; height: 60px; padding: 0 20px; background: var(--mast-bg, #0b2540); color: var(--mast-text, #e8f3fa); border-bottom: 1px solid var(--mast-rule, rgba(143,184,208,0.42)); font-family: \"Public Sans\", system-ui, sans-serif; } .ds-mast::after { content: \"\"; position: absolute; left: 0; right: 0; bottom: 0; height: 5px; background: repeating-linear-gradient(90deg, var(--mast-rule, rgba(143,184,208,0.42)) 0 1px, transparent 1px 24px); pointer-events: none; } .ds-mast-brand { font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 700; font-size: 1.25rem; } .ds-mast-rev { font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 500; font-size: 0.875rem; color: var(--mast-muted, #a9c9dc); border: 1px solid var(--mast-rule, rgba(143,184,208,0.42)); padding: 0 7px; border-radius: 3px; line-height: 1.6; } .ds-mast-search { position: relative; margin-left: auto; width: 260px; } .ds-mast-input { width: 100%; height: 38px; padding: 0 30px 0 12px; font: inherit; font-size: 0.95rem; color: inherit; background: rgba(255,255,255,0.06); border: 1px solid var(--mast-rule, rgba(143,184,208,0.42)); border-radius: 3px; } .ds-mast-input::placeholder { color: var(--mast-muted, #a9c9dc); } .ds-mast-input:focus-visible { outline: 2px solid var(--focus, #1f8fc0); outline-offset: 1px; background: rgba(255,255,255,0.1); } .ds-mast-key { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-family: ui-monospace, \"SFMono-Regular\", Menlo, Consolas, monospace; font-size: 0.75rem; color: var(--mast-muted, #a9c9dc); border: 1px solid var(--mast-rule, rgba(143,184,208,0.42)); border-radius: 2px; padding: 0 5px; } .ds-mast-link { color: inherit; text-decoration: none; font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 600; padding: 6px 8px; border-radius: 3px; } .ds-mast-link:hover { background: rgba(255,255,255,0.08); color: #fff; } .ds-mast-btn { display: inline-grid; place-items: center; width: 38px; height: 38px; padding: 0; background: transparent; color: inherit; border: 1px solid var(--mast-rule, rgba(143,184,208,0.42)); border-radius: 3px; cursor: pointer; } .ds-mast-btn:hover { background: rgba(255,255,255,0.08); } .ds-mast-link:focus-visible, .ds-mast-btn:focus-visible { outline: 2px solid var(--focus, #1f8fc0); outline-offset: 2px; }"
+    },
+    {
+      "name": "Title block",
+      "kind": "custom",
+      "refersTo": "titleblock",
+      "description": "The page head on every sheet: a 1.5px ink frame with the title and lead, and generated sheet cells (Section, Sheet n of m, Revision, Source).",
+      "html": "<header class=\"ds-tb\"><div class=\"ds-tb-main\"><h1 class=\"ds-tb-h1\">What flow telemetry is</h1><p class=\"ds-tb-lead\">A router can report who is talking to whom through it, and how much, without sending you the packets themselves.</p></div><dl class=\"ds-tb-sheet\"><div class=\"ds-tb-cell ds-tb-wide\"><dt>Section</dt><dd>Learn</dd></div><div class=\"ds-tb-cell\"><dt>Sheet</dt><dd>1 of 5</dd></div><div class=\"ds-tb-cell\"><dt>Revision</dt><dd>0.1.0</dd></div><div class=\"ds-tb-cell ds-tb-wide\"><dt>Source</dt><dd><a href=\"#\">docs/rollups.md</a></dd></div></dl></header>",
+      "css": ".ds-tb { display: grid; grid-template-columns: minmax(0,1fr) minmax(12rem,15rem); border: 1.5px solid var(--ink, #0b2540); background: var(--bg, #fbfcfd); } .ds-tb-main { padding: 22px 24px 20px; } .ds-tb-h1 { font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 700; font-size: 2.5rem; line-height: 1.05; letter-spacing: -0.01em; color: var(--ink, #0b2540); margin: 0 0 12px; } .ds-tb-lead { margin: 0; font-family: \"Public Sans\", system-ui, sans-serif; font-size: 1.125rem; line-height: 1.55; color: var(--text, #1b2a38); } .ds-tb-sheet { margin: 0; display: grid; grid-template-columns: 1fr 1fr; border-left: 1.5px solid var(--ink, #0b2540); background: var(--bg-inset, #f2f6f9); align-content: start; } .ds-tb-cell { padding: 8px 12px 9px; border-bottom: 1px solid var(--rule, #c4d3dc); } .ds-tb-cell:last-child { border-bottom: 0; } .ds-tb-wide { grid-column: 1 / -1; } .ds-tb-cell:not(.ds-tb-wide) + .ds-tb-cell:not(.ds-tb-wide) { border-left: 1px solid var(--rule, #c4d3dc); } .ds-tb-sheet dt { font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; line-height: 1.2; color: var(--muted, #4a5f70); } .ds-tb-sheet dd { margin: 2px 0 0; font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 600; font-size: 1.0625rem; line-height: 1.3; color: var(--ink, #0b2540); } .ds-tb-sheet dd a { font-family: ui-monospace, \"SFMono-Regular\", Menlo, Consolas, monospace; font-weight: 500; font-size: 0.8125rem; color: var(--link, #0a6585); text-underline-offset: 0.2em; } .ds-tb-sheet dd a:hover { color: var(--link-hover, #0b2540); text-decoration-thickness: 2px; } .ds-tb-sheet dd a:focus-visible { outline: 2px solid var(--focus, #1f8fc0); outline-offset: 2px; }"
+    },
+    {
+      "name": "Sheet-index rail",
+      "kind": "nav",
+      "refersTo": "rail-item",
+      "description": "The sidebar drawn as a process line: solid diamond nodes and a solid line up to the current sheet, a larger node at the current sheet, hollow nodes after it.",
+      "html": "<nav class=\"ds-rail\" aria-label=\"Documentation\"><p class=\"ds-rail-h\">Learn</p><ol class=\"ds-rail-list\"><li class=\"ds-done\"><a href=\"#\">What flow telemetry is</a></li><li class=\"ds-done\"><a href=\"#\">Why a pipeline</a></li><li class=\"ds-cur\"><a href=\"#\" aria-current=\"page\">The components</a></li><li><a href=\"#\">The life of one flow</a></li><li><a href=\"#\">Glossary</a></li></ol></nav>",
+      "css": ".ds-rail { background: var(--bg-rail, #eff4f7); padding: 20px 18px 20px 22px; width: 240px; font-family: \"Public Sans\", system-ui, sans-serif; } .ds-rail-h { margin: 0 0 6px; font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 700; font-size: 1.0625rem; color: var(--ink, #0b2540); } .ds-rail-list { list-style: none; margin: 0; padding: 0 0 0 4px; position: relative; } .ds-rail-list::before { content: \"\"; position: absolute; left: 7.25px; top: 10px; bottom: 10px; width: 1.5px; background: var(--ink, #0b2540); opacity: 0.35; } .ds-rail-list a { position: relative; display: block; padding: 4px 6px 4px 24px; color: var(--muted, #4a5f70); text-decoration: none; font-size: 0.9375rem; line-height: 1.4; border-radius: 2px; } .ds-rail-list a::before { content: \"\"; position: absolute; z-index: 1; left: 0.5px; top: 0.72em; width: 7px; height: 7px; transform: rotate(45deg); background: var(--bg-rail, #eff4f7); border: 1px solid var(--ghost, #9fb3c0); } .ds-rail-list a:hover { color: var(--ink, #0b2540); background: color-mix(in srgb, var(--rule, #c4d3dc) 30%, transparent); } .ds-rail-list a:hover::before { border-color: var(--ink, #0b2540); } .ds-rail-list a:focus-visible { outline: 2px solid var(--focus, #1f8fc0); outline-offset: 2px; } .ds-done a::before { background: var(--ink, #0b2540); border-color: var(--ink, #0b2540); opacity: 0.55; } .ds-done a::after, .ds-cur a::after { content: \"\"; position: absolute; left: 3.25px; top: 0; bottom: 0; width: 1.5px; background: var(--ink, #0b2540); opacity: 0.6; } .ds-rail-list li:first-child a::after { top: 10px; } .ds-cur a::after { bottom: auto; height: 0.9em; } .ds-cur a { color: var(--ink, #0b2540); font-weight: 650; } .ds-cur a::before { background: var(--ink, #0b2540); border-color: var(--ink, #0b2540); width: 9px; height: 9px; left: -0.5px; top: 0.66em; }"
+    },
+    {
+      "name": "Stream tag",
+      "kind": "chip",
+      "refersTo": "stream-tag",
+      "description": "A numbered diamond referring to a stream on the plant diagram (1 to 5 and E), used inline in headings and table cells.",
+      "html": "<p class=\"ds-stream-p\"><span class=\"ds-stream\">1</span> The router exports it, then <span class=\"ds-stream\">2</span> goflow2 publishes it, failures go to <span class=\"ds-stream\">E</span>.</p>",
+      "css": ".ds-stream-p { font-family: \"Public Sans\", system-ui, sans-serif; font-size: 1.0625rem; line-height: 1.65; color: var(--text, #1b2a38); } .ds-stream { display: inline-grid; place-items: center; position: relative; isolation: isolate; width: 1.6em; height: 1.6em; margin: 0 0.15em; font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 700; font-size: 0.85em; line-height: 1; color: var(--ink, #0b2540); vertical-align: -0.35em; } .ds-stream::before { content: \"\"; position: absolute; inset: 0.24em; transform: rotate(45deg); border: 1.5px solid var(--ink, #0b2540); background: var(--bg, #fbfcfd); z-index: -1; }"
+    },
+    {
+      "name": "Origin badges",
+      "kind": "chip",
+      "refersTo": "badge-measured",
+      "description": "Outlined badges marking a number's origin: measured (solid green) and extrapolated (dashed amber), so the difference survives without colour.",
+      "html": "<p class=\"ds-badge-p\">16,000 flows/s <span class=\"ds-badge ds-badge-measured\">measured</span> &nbsp; 50,000 flows/s <span class=\"ds-badge ds-badge-extrapolated\">extrapolated</span></p>",
+      "css": ".ds-badge-p { font-family: \"Public Sans\", system-ui, sans-serif; color: var(--text, #1b2a38); } .ds-badge { display: inline-block; font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; line-height: 1.5; padding: 0 7px; border-radius: 2px; border: 1px solid currentColor; vertical-align: 0.08em; white-space: nowrap; } .ds-badge-measured { color: var(--ok-ink, #0b6b5a); } .ds-badge-extrapolated { color: var(--warn-ink, #6e4700); border-style: dashed; }"
+    },
+    {
+      "name": "Copy button on a code figure",
+      "kind": "button",
+      "refersTo": "button-copy",
+      "description": "Code block on the inset ground with a mono file-name strip and the small ruled Copy button; hover goes to navy, success reads Copied in green.",
+      "html": "<figure class=\"ds-code\"><figcaption class=\"ds-code-cap\">deploy/compose.yaml</figcaption><div class=\"ds-code-wrap\"><pre class=\"ds-pre\"><code>make up      # start the stack\nmake smoke   # check that demo flows arrive</code></pre><button class=\"ds-copy\" type=\"button\">Copy</button></div></figure>",
+      "css": ".ds-code { margin: 0; } .ds-code-cap { font-family: ui-monospace, \"SFMono-Regular\", Menlo, Consolas, monospace; font-size: 0.8125rem; color: var(--muted, #4a5f70); background: var(--bg-rail, #eff4f7); border: 1px solid var(--rule, #c4d3dc); border-bottom: 0; padding: 5px 12px; border-radius: 3px 3px 0 0; } .ds-code-wrap { position: relative; } .ds-pre { margin: 0; padding: 14px 76px 14px 16px; overflow-x: auto; background: var(--bg-inset, #f2f6f9); border: 1px solid var(--rule, #c4d3dc); border-radius: 0 0 3px 3px; font-family: ui-monospace, \"SFMono-Regular\", Menlo, Consolas, monospace; font-size: 0.9rem; line-height: 1.55; color: var(--text, #1b2a38); } .ds-copy { position: absolute; top: 8px; right: 8px; font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 600; font-size: 0.875rem; line-height: 1; padding: 6px 10px; color: var(--muted, #4a5f70); background: var(--bg, #fbfcfd); border: 1px solid var(--rule, #c4d3dc); border-radius: 3px; cursor: pointer; } .ds-copy:hover { color: var(--ink, #0b2540); border-color: var(--ink, #0b2540); } .ds-copy:focus-visible { outline: 2px solid var(--focus, #1f8fc0); outline-offset: 2px; } .ds-copy:active { color: var(--ok-ink, #0b6b5a); border-color: currentColor; }"
+    },
+    {
+      "name": "Callouts",
+      "kind": "card",
+      "refersTo": "callout-warning",
+      "description": "Full 1px border plus tint with a Barlow title: note in survey blue, warning in amber.",
+      "html": "<div class=\"ds-callout\"><p class=\"ds-callout-title\">Note</p><p class=\"ds-callout-p\">Kubernetes runs the same tiers with more replicas.</p></div><div class=\"ds-callout ds-callout-warning\"><p class=\"ds-callout-title\">Not yet tested with real devices</p><p class=\"ds-callout-p\">No real exporter has been tested against the repo yet.</p></div>",
+      "css": ".ds-callout { border: 1px solid var(--note-rule, #8ec3d8); background: var(--note-bg, #eaf4f8); color: var(--text, #1b2a38); border-radius: 3px; padding: 12px 16px 2px; margin: 0 0 1.25rem; font-family: \"Public Sans\", system-ui, sans-serif; } .ds-callout-title { font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 700; font-size: 1rem; color: var(--note-ink, #0a4d66); margin: 0 0 4px; } .ds-callout-p { margin: 0 0 0.8rem; line-height: 1.65; } .ds-callout-warning { border-color: var(--warn-rule, #d9a441); background: var(--warn-bg, #fdf4e3); } .ds-callout-warning .ds-callout-title { color: var(--warn-ink, #6e4700); }"
+    },
+    {
+      "name": "Stream table",
+      "kind": "custom",
+      "refersTo": "table-head",
+      "description": "Ruled table in a 1px frame: rail-wash head with Barlow labels over a 1.5px navy underline, hairline rows, 8px by 12px cells, tabular numerals.",
+      "html": "<div class=\"ds-tw\"><table class=\"ds-t\"><thead><tr><th>Protocol</th><th>What it sends</th><th class=\"ds-num\">UDP port</th></tr></thead><tbody><tr><td>NetFlow v9</td><td>Flow records described by templates.</td><td class=\"ds-num\">2055</td></tr><tr><td>sFlow</td><td>Samples of individual packets.</td><td class=\"ds-num\">6343</td></tr></tbody></table></div>",
+      "css": ".ds-tw { overflow-x: auto; border: 1px solid var(--rule, #c4d3dc); border-radius: 3px; } .ds-t { width: 100%; border-collapse: collapse; font-family: \"Public Sans\", system-ui, sans-serif; font-size: 0.9375rem; line-height: 1.45; font-variant-numeric: tabular-nums; color: var(--text, #1b2a38); } .ds-t th, .ds-t td { text-align: left; vertical-align: top; padding: 8px 12px; border-bottom: 1px solid var(--hair, #e1e9ee); } .ds-t thead th { font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 700; color: var(--ink, #0b2540); background: var(--bg-rail, #eff4f7); border-bottom: 1.5px solid var(--ink, #0b2540); white-space: nowrap; } .ds-t tbody tr:last-child td { border-bottom: 0; } .ds-t .ds-num { text-align: right; white-space: nowrap; } .ds-t tbody tr:hover td { background: var(--bg-inset, #f2f6f9); }"
+    },
+    {
+      "name": "Pager and billing block",
+      "kind": "nav",
+      "refersTo": "pager",
+      "description": "A 1.5px ink-framed two-cell pager with the ruled billing block locked beneath it at the foot of every sheet.",
+      "html": "<nav class=\"ds-pager\" aria-label=\"Previous and next sheet\"><a class=\"ds-pg\" href=\"#\"><span class=\"ds-pg-dir\">Previous</span><span class=\"ds-pg-title\">Sanzu at a glance</span></a><a class=\"ds-pg ds-pg-next\" href=\"#\"><span class=\"ds-pg-dir\">Next</span><span class=\"ds-pg-title\">Why a pipeline</span></a></nav><p class=\"ds-billing\"><a href=\"#\">Edit this page on GitHub</a><span class=\"ds-sep\" aria-hidden=\"true\"></span><a href=\"#\">View page source</a><span class=\"ds-sep\" aria-hidden=\"true\"></span><span>Documents Sanzu 0.1.0</span></p>",
+      "css": ".ds-pager { display: grid; grid-template-columns: 1fr 1fr; border: 1.5px solid var(--ink, #0b2540); } .ds-pg { display: block; padding: 12px 16px; text-decoration: none; color: var(--ink, #0b2540); } .ds-pg:hover { background: var(--bg-inset, #f2f6f9); } .ds-pg:focus-visible { outline: 2px solid var(--focus, #1f8fc0); outline-offset: 2px; } .ds-pg-next { text-align: right; border-left: 1px solid var(--rule, #c4d3dc); } .ds-pg-dir { display: block; font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 600; font-size: 0.8125rem; color: var(--muted, #4a5f70); } .ds-pg-title { display: block; font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 700; font-size: 1.125rem; } .ds-billing { margin: 0; padding: 9px 16px; border: 1.5px solid var(--ink, #0b2540); border-top: 0; font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 500; font-size: 0.9375rem; color: var(--muted, #4a5f70); display: flex; flex-wrap: wrap; align-items: center; } .ds-billing a { color: var(--link, #0a6585); } .ds-billing a:hover { color: var(--link-hover, #0b2540); text-decoration-thickness: 2px; } .ds-sep { display: inline-block; width: 1px; height: 0.95em; background: var(--rule, #c4d3dc); margin: 0 12px; }"
+    },
+    {
+      "name": "Ghosted plant strip",
+      "kind": "custom",
+      "refersTo": "stream-tag",
+      "description": "A strip of the whole plant with the current hop at full ink and the rest ghosted to 35%, joined by 3px stream lines and diamond tags.",
+      "html": "<svg class=\"ds-strip\" viewBox=\"0 0 360 64\" role=\"img\" aria-label=\"Exporters to goflow2, current hop; Kafka ghosted\"><path class=\"ds-s1\" d=\"M110 32 H134\"/><rect class=\"ds-tag\" x=\"114\" y=\"24\" width=\"16\" height=\"16\" transform=\"rotate(45 122 32)\"/><text class=\"ds-tagt\" x=\"122\" y=\"33\">1</text><g class=\"ds-ghost\"><path class=\"ds-s2\" d=\"M234 32 H258\"/><rect class=\"ds-tag\" x=\"238\" y=\"24\" width=\"16\" height=\"16\" transform=\"rotate(45 246 32)\"/><text class=\"ds-tagt\" x=\"246\" y=\"33\">2</text></g><rect class=\"ds-box\" x=\"10\" y=\"10\" width=\"100\" height=\"44\" rx=\"3\"/><text class=\"ds-name\" x=\"60\" y=\"33\">Exporters</text><rect class=\"ds-box\" x=\"134\" y=\"10\" width=\"100\" height=\"44\" rx=\"3\"/><text class=\"ds-name\" x=\"184\" y=\"33\">goflow2</text><g class=\"ds-ghost\"><rect class=\"ds-store\" x=\"258\" y=\"10\" width=\"100\" height=\"44\" rx=\"14\"/><text class=\"ds-name\" x=\"308\" y=\"33\">Kafka</text></g></svg>",
+      "css": ".ds-strip { display: block; width: 100%; max-width: 480px; background: var(--bg, #fbfcfd); border: 1px solid var(--rule, #c4d3dc); border-radius: 3px; padding: 8px 10px; } .ds-box { fill: var(--bg, #fbfcfd); stroke: var(--ink, #0b2540); stroke-width: 1.5; } .ds-store { fill: var(--bg-inset, #f2f6f9); stroke: var(--ink, #0b2540); stroke-width: 1.5; } .ds-s1 { fill: none; stroke: var(--s1, #0d8f79); stroke-width: 3; } .ds-s2 { fill: none; stroke: var(--s2, #1580a8); stroke-width: 3; } .ds-tag { fill: var(--bg, #fbfcfd); stroke: var(--ink, #0b2540); stroke-width: 1.5; } .ds-tagt { font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 700; font-size: 13px; fill: var(--ink, #0b2540); text-anchor: middle; dominant-baseline: central; } .ds-name { font-family: \"Barlow Semi Condensed\", \"Arial Narrow\", \"Roboto Condensed\", system-ui, sans-serif; font-weight: 700; font-size: 15px; fill: var(--ink, #0b2540); text-anchor: middle; dominant-baseline: central; } .ds-ghost .ds-box, .ds-ghost .ds-store, .ds-ghost .ds-tag { stroke: var(--rule, #c4d3dc); } .ds-ghost .ds-s1, .ds-ghost .ds-s2 { stroke: var(--rule, #c4d3dc); } .ds-ghost text { fill: var(--muted, #4a5f70); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Process Flow Sheet",
+    "overview": "**Creative North Star: \"The Process Flow Sheet\"**\n\nEvery page is one sheet of a single engineering drawing set for a flow-treatment works. A flow enters at the intake and crosses the plant stage by stage; the site draws that plant and then explains it sheet by sheet. In light the set is a whiteprint (a cool white sheet, navy ink, hairline rules); in dark it is a blueprint (a navy ground, pale line ink). The same drawing, two printings: nothing about structure, weight or position changes between themes, only the ink and the ground.\n\nThe drawing set supplies all of the furniture. Each page opens with a ruled title block that states its section, its sheet number, its revision and the literal source file it documents. The left rail is the sheet index drawn as a process line, with a filled node at the current sheet. Tables are ruled stream tables, streams carry numbered diamond tags, and every page closes on a ruled billing block. Density is that of a reference manual: a 44rem reading column (64rem for wide sheets), generous line height for prose, tight cells for data. This is the opposite of a generic dark dev-docs template with a gradient hero and a card grid, and the build rejects that template outright.\n\nColour is spent sparingly and literally. Navy is the one ink, committed across the masthead band, the headings, the title-block frames and the rail line. The logo's three river colours are stream colours and appear only on process lines in drawings. Amber means risk or extrapolation, nothing else.",
+    "keyCharacteristics": [
+      "One ink (navy) committed across masthead, rail, headings and frames; whiteprint and blueprint are two printings of the same drawing.",
+      "Drawing lettering (Barlow Semi Condensed) for everything drawn or labelled; Public Sans for everything read.",
+      "Ruled frames at 1.5px ink with square corners for the sheet furniture (title block, pager, billing block).",
+      "Line form carries state: solid versus hollow nodes, solid versus dashed borders, bright versus ghosted units.",
+      "Flat; depth comes from rules and tonal layers, never from shadow on the sheet.",
+      "One authored motion: a pulse travelling the process line on the plant diagram."
+    ],
+    "rules": [
+      {
+        "name": "The Stream Colour Rule",
+        "body": "Mint, cyan and river blue are stream colours. They appear only as process lines, their arrowheads and the flow pulse inside drawings. Never as text, fills, buttons, backgrounds or chrome.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Ink Rule",
+        "body": "Navy is the only brand hue in the chrome. It is committed whole (a solid masthead band, solid frames, solid headings), never tinted into gradients or spread as a wash.",
+        "section": "colors"
+      },
+      {
+        "name": "The Amber Means Risk Rule",
+        "body": "Amber marks warnings, extrapolated numbers and the dead-letter path. It never decorates.",
+        "section": "colors"
+      },
+      {
+        "name": "The Lettering and Reading Rule",
+        "body": "Anything drawn or labelled (titles, headings, title-block cells, rail and contents headings, table heads, buttons, badges, tags, pager, billing block, SVG titles) is set in Barlow Semi Condensed. Anything read as prose (body, lead, rail items, captions, diagram annotations) is Public Sans. Never cross them.",
+        "section": "typography"
+      },
+      {
+        "name": "The Sentence Case Rule",
+        "body": "Labels are short, sentence case and unspaced (letter-spacing 0). No all-caps tracking.",
+        "section": "typography"
+      },
+      {
+        "name": "The Literal Name Rule",
+        "body": "Where a label names a thing, it names it literally: the source file path, the topic, the port, the column, set in mono.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Sheet Rule",
+        "body": "Nothing drawn on the sheet casts a shadow. A surface that needs to stand out gets a rule or a tonal layer; only overlays that float above the page get the floating-layer shadow.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Square Frame Rule",
+        "body": "The title block, pager and billing block have square corners and a 1.5px ink frame. Rounding them turns a drawing into a card.",
+        "section": "shapes"
+      },
+      {
+        "name": "The Diamond Rule",
+        "body": "Diamonds mean streams and stations on the process line. They are not decoration, bullets or icons for anything else.",
+        "section": "shapes"
+      },
+      {
+        "name": "The Ghosted Plant Rule",
+        "body": "When a drawing explains one stage, that stage is drawn at full ink and the rest of the plant stays visible in the pale rule colour with muted labels that still pass AA; never opacity. The reader always sees where they are in the whole.",
+        "section": "components"
+      },
+      {
+        "name": "The Line Form Rule",
+        "body": "State is carried by the form of the line or node (solid, hollow, dashed, thickened), with colour as a second signal, never the only one.",
+        "section": "components"
+      }
+    ],
+    "dos": [
+      "Do open every page with the ruled title block and let the generator fill its sheet cells (Section, Sheet n of m, Revision, Source).",
+      "Do keep navy (#0b2540) committed whole across masthead, headings and frames in light, and invert only ink and ground in dark.",
+      "Do set anything drawn or labelled in Barlow Semi Condensed and anything read in Public Sans.",
+      "Do use a numbered diamond stream tag whenever prose or a table refers to a stream on the plant diagram.",
+      "Do mark every measured or extrapolated number with its badge; the extrapolated badge is dashed amber.",
+      "Do frame the title block, pager and billing block in 1.5px ink with square corners; give tables, code and callouts 1px rules and 3px corners.",
+      "Do ghost the rest of the plant at 35% opacity when a drawing explains one stage.",
+      "Do keep the drawing-border tick scale (1px ticks every 24px) along the masthead's lower edge.",
+      "Do use the logo assets exactly as supplied: full logo in the masthead, the mark alone under 640px and in the footer."
+    ],
+    "donts": [
+      "Don't use the stream colours (mint, cyan, river blue) for text, fills, buttons or chrome; they belong to process lines only.",
+      "Don't build a gradient hero, a card grid or a generic dark dev-docs template.",
+      "Don't put a shadow on anything that sits on the sheet; only the search results and the phone drawer float.",
+      "Don't round the title block, pager or billing block, or fill a badge.",
+      "Don't use amber for anything except risk, extrapolation and the dead-letter path.",
+      "Don't add motion beyond the flow pulse and the drawer slide (220ms, cubic-bezier(0.16, 1, 0.3, 1)), and remove both under reduced motion.",
+      "Don't use diamonds as bullets or decoration; they mean streams and stations.",
+      "Don't recolour, redraw or restyle the logo or mark."
+    ]
+  }
+}
