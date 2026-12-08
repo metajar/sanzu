@@ -5,4 +5,22 @@ Columns that enrichers add to `sanzu.flows` and `sanzu.flows_local`, after the c
 
 | Enricher | Column | Type | Description |
 |---|---|---|---|
-| | (none yet) | | |
+| `customer` | `src_customer_id` | `LowCardinality(String)` | Customer ID and name of the source and destination address, by longest prefix (id) |
+| `customer` | `src_customer_name` | `LowCardinality(String)` | Customer ID and name of the source and destination address, by longest prefix (name) |
+| `customer` | `dst_customer_id` | `LowCardinality(String)` | Customer ID and name of the source and destination address, by longest prefix (id) |
+| `customer` | `dst_customer_name` | `LowCardinality(String)` | Customer ID and name of the source and destination address, by longest prefix (name) |
+| `netbox_device` | `exporter_nb_name` | `LowCardinality(String)` | NetBox device attributes by exporter address (name) |
+| `netbox_device` | `exporter_nb_site` | `LowCardinality(String)` | NetBox device attributes by exporter address (site) |
+| `netbox_device` | `exporter_nb_role` | `LowCardinality(String)` | NetBox device attributes by exporter address (role) |
+| `netbox_device` | `exporter_nb_tenant` | `LowCardinality(String)` | NetBox device attributes by exporter address (tenant) |
+| `netbox_device` | `exporter_nb_platform` | `LowCardinality(String)` | NetBox device attributes by exporter address (platform) |
+| `netbox_interface` | `in_if_nb_name` | `LowCardinality(String)` | NetBox interface attributes by exporter address and ifIndex or interface name (name) |
+| `netbox_interface` | `in_if_nb_description` | `String` | NetBox interface attributes by exporter address and ifIndex or interface name (description) |
+| `netbox_interface` | `in_if_nb_speed` | `UInt64` | NetBox interface attributes by exporter address and ifIndex or interface name (speed) |
+| `netbox_interface` | `in_if_nb_type` | `LowCardinality(String)` | NetBox interface attributes by exporter address and ifIndex or interface name (type) |
+| `netbox_interface` | `in_if_nb_tags` | `Array(LowCardinality(String))` | NetBox interface attributes by exporter address and ifIndex or interface name (tags) |
+| `netbox_interface` | `out_if_nb_name` | `LowCardinality(String)` | NetBox interface attributes by exporter address and ifIndex or interface name (name) |
+| `netbox_interface` | `out_if_nb_description` | `String` | NetBox interface attributes by exporter address and ifIndex or interface name (description) |
+| `netbox_interface` | `out_if_nb_speed` | `UInt64` | NetBox interface attributes by exporter address and ifIndex or interface name (speed) |
+| `netbox_interface` | `out_if_nb_type` | `LowCardinality(String)` | NetBox interface attributes by exporter address and ifIndex or interface name (type) |
+| `netbox_interface` | `out_if_nb_tags` | `Array(LowCardinality(String))` | NetBox interface attributes by exporter address and ifIndex or interface name (tags) |
