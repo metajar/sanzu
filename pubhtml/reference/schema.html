@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Schema columns · Sanzu</title>
 <meta name="description" content="All 43 columns of sanzu.flows with type, meaning and who fills them, the rollup tables, an example row and the database users.">
-<meta name="sanzu:source" content="docs/schema.md docs/rollups.md clickhouse/migrations/0001_flows.sql clickhouse/migrations/0100_flows_1m.sql">
+<meta name="sanzu:source" content="docs/schema.md docs/rollups.md clickhouse/migrations/0001_flows.sql clickhouse/migrations/0100_flows_1m.sql clickhouse/migrate.sh">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/reference/schema.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0001_flows.sql">clickhouse/<wbr>migrations/<wbr>0001_flows.sql</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0100_flows_1m.sql">clickhouse/<wbr>migrations/<wbr>0100_flows_1m.sql</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0001_flows.sql">clickhouse/<wbr>migrations/<wbr>0001_flows.sql</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0100_flows_1m.sql">clickhouse/<wbr>migrations/<wbr>0100_flows_1m.sql</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrate.sh">clickhouse/<wbr>migrate.sh</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -142,18 +142,19 @@
 <p>One row of <code>sanzu.flows</code> is one flow record: a router's summary of some traffic between two endpoints (see <a href="../learn/glossary.html">the glossary</a>). The table has 43 columns. They are the contract between <a href="../learn/components.html">Redpanda Connect</a>, which writes the rows, and the Grafana dashboards, which read them. The definition is in <a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0001_flows.sql"><code>clickhouse/migrations/0001_flows.sql</code></a>.</p>
 
 <h2 id="tables">Tables</h2>
-<p>ClickHouse is the database. The cluster <code>sanzu</code> has 1 shard and the replicas <code>clickhouse-01</code> and <code>clickhouse-02</code>, coordinated by ClickHouse Keeper. A <em>local</em> table holds the data on one replica; a <em>distributed</em> table is the front door to all of them.</p>
+<p>ClickHouse is the database. In the Docker stack the cluster <code>sanzu</code> has 1 shard and the replicas <code>clickhouse-01</code> and <code>clickhouse-02</code>, coordinated by ClickHouse Keeper. A <em>local</em> table holds the data on one replica; a <em>distributed</em> table is the front door to all of them.</p>
 
 <div class="table-wrap">
 <table>
   <thead><tr><th>Table</th><th>Engine</th><th>Notes</th></tr></thead>
   <tbody>
     <tr><td><code>sanzu.flows_local</code></td><td><code>ReplicatedMergeTree</code></td><td>One per replica. Partitioned by <code>toYYYYMMDD(time_received)</code>, ordered by <code>(toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)</code>, rows kept 15 days (<code>ttl_only_drop_parts = 1</code>).</td></tr>
-    <tr><td><code>sanzu.flows</code></td><td><code>Distributed(sanzu, sanzu, flows_local, rand())</code></td><td>Connect inserts here. Queries read here.</td></tr>
+    <tr><td><code>sanzu.flows</code></td><td><code>Distributed('{cluster}', sanzu, flows_local, rand())</code></td><td>Connect inserts here. Queries read here.</td></tr>
     <tr><td><code>sanzu.schema_migrations</code></td><td><code>ReplicatedMergeTree</code></td><td><code>version String, applied_at DateTime</code>, written by <code>clickhouse/migrate.sh</code>.</td></tr>
   </tbody>
 </table>
 </div>
+<p><code>'{cluster}'</code> is the <a href="../learn/glossary.html#cluster-macro">cluster macro</a>, which ClickHouse replaces with the server's cluster name: <code>sanzu</code> in Docker, the value of <code>clickhouse.cluster</code> on Kubernetes. All schema statements use <code>IF NOT EXISTS</code> and <code>ON CLUSTER '{cluster}'</code>. Tables created by 0.1.0 are unchanged, because applied migrations are not run again.</p>
 
 <h2 id="reading-the-columns">Reading the columns</h2>
 <ul>
@@ -357,7 +358,7 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
 <div class="callout callout-warning"><p class="callout-title">Demo credentials</p><p>These logins are for local testing. Do not expose the Docker stack on an untrusted network. Kubernetes uses TLS and generated passwords: <a href="../operate/security.html">Security model</a>.</p></div>
 
 <h2 id="changing-the-schema">Changing the schema</h2>
-<p><code>clickhouse/migrate.sh</code> applies the numbered files in <code>clickhouse/migrations/</code> in order, records each in <code>sanzu.schema_migrations</code> and never re-runs a recorded file. Changes are additive. See <a href="../contributing/index.html">Source, tests and CI</a>.</p>
+<p><code>clickhouse/migrate.sh</code> applies the numbered files in <code>clickhouse/migrations/</code> in order, records each in <code>sanzu.schema_migrations</code> and never re-runs a recorded file. It stops if the server's <code>cluster</code> macro differs from its <code>CLUSTER</code> setting (default <code>sanzu</code>). Changes are additive. See <a href="../contributing/index.html">Source, tests and CI</a>.</p>
 
 </article>
 <!-- site:pagefoot -->

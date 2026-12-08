@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Security model · Sanzu</title>
 <meta name="description" content="What protects flow data in Sanzu: Docker's local-only demo defaults, TLS, logins, database users and pod rules on Kubernetes, and what is still open.">
-<meta name="sanzu:source" content="README.md deploy/helm/README.md docs/schema.md clickhouse/config/server/users.d/sanzu-users.xml docs/prd-netflow-pipeline.md">
+<meta name="sanzu:source" content="README.md deploy/helm/README.md docs/schema.md clickhouse/config/server/users.d/sanzu-users.xml docs/prd-netflow-pipeline.md deploy/docker/demo.yaml deploy/docker/collector.yaml generator/README.md deploy/helm/sanzu/templates/kafka/users.yaml deploy/helm/sanzu/templates/connect/dlq-replay.yaml docs/dlq-replay.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/operate/security.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>8 of 8</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/config/server/users.d/sanzu-users.xml">clickhouse/<wbr>config/<wbr>server/<wbr>users.d/<wbr>sanzu-users.xml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/config/server/users.d/sanzu-users.xml">clickhouse/<wbr>config/<wbr>server/<wbr>users.d/<wbr>sanzu-users.xml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/demo.yaml">deploy/<wbr>docker/<wbr>demo.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/collector.yaml">deploy/<wbr>docker/<wbr>collector.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/kafka/users.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>kafka/<wbr>users.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/connect/dlq-replay.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>connect/<wbr>dlq-replay.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -157,6 +157,10 @@
 </ul>
 <p><code>make test-security</code> checks the bindings, the query-log expiry and the limits of the read-only users on a running stack.</p>
 
+<h3 id="demo-and-metrics-containers">The demo sender and the metrics container</h3>
+<p><code>flowgen</code>, which sends the demo's sFlow, NetFlow v9 and IPFIX, runs as root. goflow2 takes a NetFlow v9 or IPFIX exporter's address from the packet's UDP source. To send from the sample inventory addresses, <code>flowgen</code> builds the packet headers itself on a raw socket, which needs the Linux capability <code>NET_RAW</code>. Docker gives capabilities only to root. Every other capability is dropped, the filesystem is read-only, <code>no-new-privileges</code> is set and no port is published.</p>
+<p><code>goflow2-netstat</code> is a <a href="../learn/glossary.html#node-exporter">node-exporter</a> that shares goflow2's network namespace to read its UDP counters. It runs as an unprivileged user with all capabilities dropped and a read-only filesystem, and publishes no host port.</p>
+
 <h2 id="clickhouse-users">ClickHouse users</h2>
 <p>Each job has its own database user. <em>SELECT</em> means read and <em>INSERT</em> means write.</p>
 <div class="table-wrap">
@@ -165,7 +169,7 @@
   <tbody>
     <tr><td><code>default</code> (Docker)</td><td>Migrations</td><td>Everything, including managing users</td><td></td><td>none</td></tr>
     <tr><td><code>sanzu_admin</code> (Kubernetes)</td><td>Migrations, backups</td><td>Everything (<code>GRANT ALL</code>)</td><td></td><td>not in Docker</td></tr>
-    <tr><td><code>sanzu_ingest</code></td><td>Connect</td><td>INSERT and SELECT on <code>sanzu.*</code></td><td>Touch other databases</td><td>none</td></tr>
+    <tr><td><code>sanzu_ingest</code></td><td>Connect; the DLQ replay Job on Kubernetes</td><td>INSERT and SELECT on <code>sanzu.*</code></td><td>Touch other databases</td><td>none</td></tr>
     <tr><td><code>grafana</code></td><td>Dashboards</td><td>SELECT on <code>sanzu.*</code>; change query settings within limits</td><td>Write; raise its time or memory cap</td><td><code>grafana</code></td></tr>
     <tr><td><code>sanzu_metrics</code></td><td>Prometheus</td><td>SELECT on <code>system.parts</code>, list <code>sanzu</code> tables, read a few columns of <code>flows_1m</code> and <code>flows_1h</code></td><td>Read raw flows, query logs or other rollup columns</td><td><code>sanzu_metrics</code></td></tr>
   </tbody>
@@ -181,10 +185,11 @@
   <thead><tr><th>Kafka user</th><th>May</th></tr></thead>
   <tbody>
     <tr><td><code>&lt;release&gt;-goflow2</code></td><td>Write <code>flows-raw</code></td></tr>
-    <tr><td><code>&lt;release&gt;-connect</code></td><td>Read <code>flows-raw</code> as group <code>sanzu-connect</code>; write <code>flows-dlq</code></td></tr>
+    <tr><td><code>&lt;release&gt;-connect</code></td><td>Read and write <code>flows-raw</code>; read and write <code>flows-dlq</code>; read as group <code>sanzu-connect</code> and as any group whose name starts with <code>dlqReplay.group</code> (<code>sanzu-dlq-replay</code>)</td></tr>
   </tbody>
 </table>
 </div>
+<p>Topic and group names are the defaults here; the rules follow the <a href="helm-install.html#names">names you configure</a>. Since 0.1.1 Connect's user can also write the raw topic, read the DLQ topic and read the replay groups. Those rights exist for the <a href="dlq-replay.html">DLQ replay</a> Job, which runs as this user, and are granted whether or not you run it. Upgrade the release before you first run the Job.</p>
 
 <h3 id="clickhouse">ClickHouse</h3>
 <ul>
@@ -213,7 +218,8 @@
 <p>Generated passwords are created once and kept on upgrade. Backup credentials sit in a ClickHouse named collection, so they appear in no query or log.</p>
 
 <h3 id="pod-security">Pod security</h3>
-<p>Every pod the chart renders meets the Kubernetes Pod Security Standard <code>restricted</code>, so it installs into a namespace that enforces it: non-root, seccomp <code>RuntimeDefault</code>, no privilege escalation and all capabilities dropped. Sanzu's own pods mount no Kubernetes API token. goflow2, Connect, Grafana and the database client Jobs have a read-only root filesystem; ClickHouse and Keeper need a writable one.</p>
+<p>Every pod the chart renders meets the Kubernetes Pod Security Standard <code>restricted</code>, so it installs into a namespace that enforces it: non-root, seccomp <code>RuntimeDefault</code>, no privilege escalation and all capabilities dropped. Sanzu's own pods mount no Kubernetes API token. goflow2, its <code>udp-metrics</code> sidecar, Connect, Grafana and the database client Jobs have a read-only root filesystem; ClickHouse and Keeper need a writable one.</p>
+<p>The <code>udp-metrics</code> sidecar is a node-exporter in the goflow2 pod that reads that pod's UDP counters on port 9100. It gets no extra privileges: no <code>hostNetwork</code>, no <code>hostPath</code> and no capability. The DLQ replay Job runs under the same restrictions as Connect.</p>
 
 <h2 id="the-flow-ports">The flow ports</h2>
 <p>Exporters send UDP with no login, and Sanzu identifies them by address. The chart's NetworkPolicy covers ClickHouse and Keeper, not the collectors. Limit who can reach UDP 2055 and 6343 with your own network controls.</p>
@@ -252,7 +258,11 @@
   <p class="toc-heading" id="toc-heading">On this sheet</p>
   <ol>
     <li><a href="#what-is-sensitive">What is sensitive</a></li>
-    <li><a href="#docker-local-testing-only">Docker: local testing only</a></li>
+    <li><a href="#docker-local-testing-only">Docker: local testing only</a>
+      <ol>
+        <li><a href="#demo-and-metrics-containers">The demo sender and the metrics container</a></li>
+      </ol>
+    </li>
     <li><a href="#clickhouse-users">ClickHouse users</a></li>
     <li><a href="#kubernetes">Kubernetes</a>
       <ol>
