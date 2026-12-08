@@ -3,10 +3,11 @@
 
 Does not start or stop anything: run `make up` (or `make smoke`) first; `make test-monitoring`
 runs this, then tests/monitoring_dashboard.py --live.
-  1. every expected scrape target (goflow2, kafka, connect, both ClickHouse replicas' server
+  1. every expected scrape target (goflow2, its UDP counter sidecar, kafka, connect, both ClickHouse replicas' server
      metrics, table-row and per-exporter queries, prometheus) is present and `up`;
   2. one named series per tier has data: goflow2 received flows, Kafka lag of the Connect
-     consumer group, Connect input and output counts, ClickHouse inserted rows (both replicas),
+     consumer group, Connect input and output counts,
+     goflow2's kernel UDP counters and the UDP loss recording rules, ClickHouse inserted rows (both replicas),
      per-exporter last-flow age;
   3. the recording and alert rules are loaded without errors;
   4. Grafana's Prometheus datasource (uid prometheus) is healthy and the Pipeline health
@@ -48,6 +49,7 @@ WAIT = int(os.environ.get("WAIT", "120"))
 TARGETS = {
     "prometheus": {"localhost:9090"},
     "goflow2": {"goflow2:8080"},
+    "goflow2-udp": {"goflow2:9100"},
     "kafka": {"kafka-exporter:9308"},
     "connect": {"connect:4195"},
     "clickhouse": {"clickhouse-01:9363", "clickhouse-02:9363"},
@@ -59,6 +61,12 @@ TARGETS = {
 SERIES = [
     ("goflow2 received flows",
      'goflow2_flow_process_nf_flowset_total{job="goflow2", type="DataFlowSet"}', 1, False),
+    ("goflow2 kernel UDP datagrams read",
+     'node_netstat_Udp_InDatagrams{job="goflow2-udp"}', 1, False),
+    ("goflow2 kernel UDP receive-buffer drops (0 unless overloaded)",
+     'node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}', 1, True),
+    ("UDP drop rate recording rule", "sanzu:collector_udp_rcvbuf_drops:rate1m", 1, True),
+    ("UDP loss ratio recording rule", "sanzu:collector_udp_loss:ratio_rate5m", 1, True),
     ("Kafka lag for the Connect group",
      'kafka_consumergroup_lag{job="kafka", consumergroup="sanzu-connect", topic="flows-raw"}', 24, True),
     ("Kafka flows-raw offsets",
@@ -73,8 +81,8 @@ SERIES = [
      'ClickHouseProfileEvents_InsertedRows{job="clickhouse"}', 2, False),
     ("ClickHouse sanzu.flows_local rows",
      'sanzu_clickhouse_table_rows{job="clickhouse-tables", table="flows_local"}', 2, False),
-    # one per exporter (2 generator replicas + 2 demo sFlow agents); the age may be 0 right
-    # after a minute starts
+    # one per exporter: a minimum (2 generator replicas + the demo agents; 4 or more), so adding
+    # demo exporters keeps passing. The age may be 0 right after a minute starts
     ("Per-exporter last-flow age (flows_1m/flows_1h)",
      'sanzu_exporter_last_flow_age_seconds{job="clickhouse-exporters"}', 4, True),
     ("Per-exporter unknown sampling share (flows_1m)",
@@ -116,7 +124,7 @@ def check():
 
     groups = get(f"{PROM}/api/v1/rules")["data"]["groups"]
     names = {g["name"] for g in groups}
-    for want in ("sanzu-pipeline", "sanzu-flow-rates"):
+    for want in ("sanzu-pipeline", "sanzu-flow-rates", "sanzu-udp-loss"):
         if want not in names:
             errs.append(f"rule group {want} not loaded")
     for g in groups:

@@ -6,6 +6,11 @@ against the Strimzi "tls" listener (9093) with the KafkaUser <release>-goflow2.
 Known limit: goflow2 v2.2.7 hard-codes the producer to acks=1 (sarama WaitForLocal; there is
 no flag). A broker crash can lose the last few ms of in-flight records, as can UDP before the
 collector. Neither was ever acknowledged downstream.
+
+goflow2.udpMetrics: node-exporter sidecar in the pod's network namespace; its netstat counters
+therefore cover only this pod's sockets (UDP lost ahead of goflow2, PRD M4). No readiness probe
+on purpose: a broken metrics sidecar must not take the pod out of the UDP Service. It runs as the
+pod's user (podSecurity.goflow2); /proc/net is readable by anyone.
 */ -}}
 {{- $files := dict "ctx" $ "globs" (list "files/goflow2/mapping.yaml") "prefix" "files/goflow2/" }}
 {{- $v := .Values.goflow2 }}
@@ -107,6 +112,33 @@ spec:
             - name: kafka-ca
               mountPath: /etc/sanzu/kafka-ca
               readOnly: true
+        {{- if $v.udpMetrics.enabled }}
+        - name: udp-metrics
+          image: {{ include "sanzu.image" (dict "ctx" $ "key" "nodeExporter") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          args:
+            - --collector.disable-defaults
+            - --collector.netstat
+            - --collector.netstat.fields=^Udp6?_(InDatagrams|InErrors|RcvbufErrors|NoPorts)$
+            - --collector.udp_queues
+            - --web.disable-exporter-metrics
+            - --web.listen-address=:9100
+          ports:
+            - name: udp-metrics
+              containerPort: 9100
+              protocol: TCP
+          livenessProbe:
+            httpGet: {path: /, port: udp-metrics}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          {{- with $v.udpMetrics.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- include "sanzu.containerSecurity" (dict "readOnly" true) | nindent 12 }}
+        {{- end }}
       volumes:
         - name: tmp
           emptyDir:

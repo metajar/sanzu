@@ -1,0 +1,54 @@
+{
+  "base_url": "https://sanzu.henrynetworks.com",
+  "repo": "https://github.com/metajar/sanzu",
+  "branch": "main",
+  "documents_version": "0.1.0",
+  "sections": [
+    {"title": "Overview", "pages": [
+      ["index.html", "Sanzu at a glance"]
+    ]},
+    {"title": "Learn", "pages": [
+      ["learn/flow-telemetry.html", "What flow telemetry is"],
+      ["learn/why-a-pipeline.html", "Why a pipeline"],
+      ["learn/components.html", "The components"],
+      ["learn/life-of-a-flow.html", "The life of one flow"],
+      ["learn/glossary.html", "Glossary"]
+    ]},
+    {"title": "Architecture", "pages": [
+      ["architecture/index.html", "Overview and data contracts"],
+      ["architecture/delivery.html", "Delivery, retries and the DLQ"],
+      ["architecture/enrichment.html", "Enrichment design"],
+      ["architecture/storage.html", "Schema, rollups and retention"],
+      ["architecture/kubernetes.html", "High availability and backups"]
+    ]},
+    {"title": "Get started", "pages": [
+      ["start/quick-start.html", "Docker quick start"],
+      ["start/your-own-flows.html", "Send your own flows"],
+      ["start/onboarding-exporter.html", "Onboard an exporter"]
+    ]},
+    {"title": "Operate", "pages": [
+      ["operate/helm-install.html", "Install on Kubernetes"],
+      ["operate/sizing.html", "Sizing and scaling"],
+      ["operate/monitoring.html", "Monitoring and alerts"],
+      ["operate/dashboards.html", "Dashboards tour"],
+      ["operate/enrichment-data.html", "Refresh enrichment data"],
+      ["operate/troubleshooting.html", "Troubleshooting"],
+      ["operate/security.html", "Security model"]
+    ]},
+    {"title": "Reference", "pages": [
+      ["reference/schema.html", "Schema columns"],
+      ["reference/make-targets.html", "Make targets"],
+      ["reference/helm-values.html", "Helm values"],
+      ["reference/versions.html", "Pinned versions"],
+      ["reference/benchmarks.html", "Benchmarks"]
+    ]},
+    {"title": "Releases", "pages": [
+      ["releases/index.html", "Release notes"],
+      ["releases/known-limitations.html", "Known limitations"]
+    ]},
+    {"title": "Project", "pages": [
+      ["contributing/index.html", "Source, tests and CI"]
+    ]}
+  ],
+  "extra_pages": ["404.html"]
+}

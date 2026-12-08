@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Benchmarks · Sanzu</title>
+<meta name="description" content="Load test B and the enrichment micro-benchmark: method, knobs, measured results with their conditions, and the E8 decision.">
+<meta name="sanzu:source" content="docs/benchmarks/load-test-b.md loadtest/README.md docs/enrichment.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/reference/benchmarks.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Benchmarks · Sanzu">
+<meta property="og:description" content="Load test B and the enrichment micro-benchmark: method, knobs, measured results with their conditions, and the E8 decision.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/reference/benchmarks.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html" aria-current="page">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Benchmarks</h1>
+    <p class="lead">What was measured, on what, and what was decided: about 32,000 flows/s with input batching on and about 16,000 sustained as shipped, on one 16-vCPU host.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/README.md">loadtest/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p>Two benchmarks exist. <strong>Load test B</strong> measures the running pipeline: how many flow records per second get from Kafka through Redpanda Connect into ClickHouse. The <strong>enrichment micro-benchmark</strong> measures only the lookups Connect adds to each record, without a stack. The sources are <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md"><code>docs/benchmarks/load-test-b.md</code></a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md"><code>docs/enrichment.md</code></a>. All numbers were measured on 2026-12-05 on a single machine; your hardware and traffic mix will differ.</p>
+
+<h2 id="verdict">Load test B: verdict and decision</h2>
+<p>The requirement document (PRD) set a gate, called E8: the Connect pipeline had to sustain 50,000 flows/s, or a small custom consumer written in Go would replace it. <strong>The gate was not met on the 16-vCPU test host.</strong> <span class="badge badge-measured">measured</span></p>
+<p>After tuning, Connect sustained 32,000-33,000 flows/s into ClickHouse with all four enrichment processors on and input batching on. The limit was CPU, not a Connect ceiling: throughput per Connect core stayed flat with 1, 2 and 3 replicas, and the host was saturated.</p>
+<p><strong>Decision (owner, 2026-12-05): keep Connect and scale by replicas.</strong> The Go consumer will not be built. Capacity comes from more Connect replicas and cores. The raw topic <code>flows-raw</code> has 24 partitions (slices a replica can own), so at most 24 replicas do work.</p>
+<div class="callout callout-warning"><p class="callout-title">Size by the shipped configuration</p><p>Sanzu ships with input batching off, which costs about 33 % more CPU per flow: about 2,450 flows/s per Connect core (about 410 µs per flow) against about 3,000-3,500 (300-330 µs) with it on. The gate numbers had it on.</p></div>
+
+<h2 id="method">Method</h2>
+<p>The test skips the UDP collector. A loader container (Redpanda Connect 4.121.0) writes records in goflow2's binary format straight into the Kafka topic <code>flows-raw</code> at a fixed rate, keyed by exporter address, so one exporter always lands on one of the 24 partitions. Records come from a pre-encoded pool of 20,000 flows with the receive time set to now. The rest is the normal Docker stack plus <code>loadtest/compose.override.yaml</code>: demo traffic sources off, CPU limits per tier, Connect replicas in one consumer group, and benchmark enrichment data. (Runs A to B2 had one demo source still on; see <a href="#shipped-runs">the shipped-configuration runs</a>.)</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Test fleet</th><th>Value</th></tr></thead>
+  <tbody>
+    <tr><td>Exporters</td><td>240 known (70 % IPv4, 30 % IPv6) + 20 unknown; 90 % of flows from known ones, Zipf s = 1 (top exporter 14.8 %, top 10 43.5 % of flows)</td></tr>
+    <tr><td>Interfaces</td><td>8,277 (20-50 per exporter); 93 % of interface indexes known, 4 % zero, 3 % unknown</td></tr>
+    <tr><td>Own prefixes</td><td>50 (IPv4 and IPv6); 45 % own to public, 45 % public to own, 5 % own to own, 5 % private unmatched</td></tr>
+    <tr><td>GeoIP</td><td>The repo's synthetic database; the public addresses are in it</td></tr>
+    <tr><td>Miss ratios seen</td><td>exporter ~10.5 %, interface ~16 %, prefix ~5 %, geoip 0 % (all by design)</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>The report samples every 10 s: rows per second stored (after 20 % warm-up), consumer lag (records waiting in Kafka), produced against stored, time to queryable (now minus the newest stored <code>time_received</code>, 1 s resolution), drain time after the loader stops, CPU per tier, records per partition and enrichment miss ratios.</p>
+
+<h3 id="hardware">Hardware</h3>
+<p>One VM: 16 vCPUs (Intel Core i9-13900H host, hybrid P/E cores, 1 thread per vCPU), 30 GB RAM, QEMU virtual disk, Linux 7.0, Docker 29.10.1. Everything ran on this one host: Kafka, both ClickHouse replicas and Keeper, the Connect replicas, the loader, Prometheus and Grafana.</p>
+
+<h2 id="run-it">Run it yourself</h2>
+<pre><code>make bench-loadtest                                         # 50000 flows/s for 600 s
+make bench-loadtest LOADTEST_RATE=5000 LOADTEST_DURATION=60 # quick check (~3 min with stack start)
+make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=1</code></pre>
+<p>Run it with no other Sanzu stack on the machine. Each run starts from a fresh stack and deletes it with its volumes at the end unless <code>LOADTEST_KEEP=1</code>. It exits 1 when the sustained rate is below 98 % of the target or more than 0.1 % of flows are missing; the report is printed either way. Knobs, as make variables or environment (<a href="https://github.com/metajar/sanzu/blob/main/loadtest/README.md">loadtest/README.md</a>):</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Variable</th><th>Default</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>LOADTEST_RATE</code></td><td>50000</td><td>Target flows/s produced</td></tr>
+    <tr><td><code>LOADTEST_DURATION</code></td><td>600</td><td>Seconds of production</td></tr>
+    <tr><td><code>LOADTEST_CONNECT_REPLICAS</code></td><td>1</td><td>Connect containers in one consumer group</td></tr>
+    <tr><td><code>LOADTEST_CONNECT_CPUS</code></td><td>4</td><td>CPU limit per Connect container</td></tr>
+    <tr><td><code>LOADTEST_CONNECT_MEM</code></td><td>3G</td><td>Memory limit per Connect container</td></tr>
+    <tr><td><code>LOADTEST_CH_CPUS</code></td><td>3</td><td>CPU limit of each ClickHouse server</td></tr>
+    <tr><td><code>LOADTEST_KAFKA_CPUS</code></td><td>2</td><td>CPU limit of the Kafka broker</td></tr>
+    <tr><td><code>LOADTEST_LOADER_CPUS</code></td><td>1</td><td>CPU limit of the loader; also its threads (<code>LOADTEST_LOADER_THREADS</code> overrides)</td></tr>
+    <tr><td><code>LOADTEST_POOL</code></td><td>20000</td><td>Pre-encoded records the loader picks from</td></tr>
+    <tr><td><code>CONNECT_THREADS</code>, <code>CONNECT_BATCH_COUNT</code>, <code>CONNECT_MAX_IN_FLIGHT</code>, <code>CONNECT_CHECKPOINT_LIMIT</code>, <code>CONNECT_INPUT_BATCH_COUNT</code>, <code>CONNECT_INPUT_BATCH_PERIOD</code></td><td>empty (pipeline default)</td><td>Passed through to Connect</td></tr>
+    <tr><td><code>LOADTEST_KEEP</code></td><td>0</td><td>1 leaves the stack running</td></tr>
+    <tr><td><code>LOADTEST_SAMPLE_S</code>, <code>LOADTEST_DRAIN_MAX_S</code></td><td>10, 300</td><td>Sample period; longest wait for lag 0 after the loader stops</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>With more than one Connect replica, Prometheus scrapes one replica at a time, so Connect metrics are partial. The report's own numbers come from ClickHouse, Kafka offsets and <code>docker stats</code>.</p>
+
+<h2 id="gate-run">Results: gate run</h2>
+<p><span class="badge badge-measured">measured</span> 50,000 flows/s offered for 600 s, <strong>input batching on</strong>. The report directory of this run is not committed.</p>
+<pre><code>make bench-loadtest LOADTEST_RATE=50000 LOADTEST_DURATION=600 LOADTEST_CONNECT_REPLICAS=3 \
+  LOADTEST_CONNECT_CPUS=4.5 CONNECT_THREADS=5 CONNECT_BATCH_COUNT=50000 \
+  CONNECT_INPUT_BATCH_COUNT=2000 CONNECT_INPUT_BATCH_PERIOD=200ms \
+  LOADTEST_CH_CPUS=3 LOADTEST_KAFKA_CPUS=2 LOADTEST_LOADER_CPUS=1 LOADTEST_DRAIN_MAX_S=120</code></pre>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Measure</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>Produced</td><td>30,000,000 flows, 48,475 flows/s over the loader's run</td></tr>
+    <tr><td>Sustained into ClickHouse</td><td><strong>32,018 rows/s</strong> (steady window 140-630 s)</td></tr>
+    <tr><td>Consumer lag</td><td>Grew by about 17k flows/s, 9.87 M records at most when the loader stopped</td></tr>
+    <tr><td>Stored against produced</td><td>23,958,474 stored when the 120 s drain limit ran out. Produced minus stored was 6.04 M and the last lag sample 6.20 M, so the report's "loss 20 %" is backlog, not loss. The run did not drain, so it cannot show duplicates.</td></tr>
+    <tr><td>Drained repeat (180 s, same settings)</td><td>9,000,000 produced and 9,000,000 stored: no loss, no duplicates; 33,636 rows/s sustained, drained in 238 s; DLQ 0</td></tr>
+    <tr><td>Time to queryable</td><td>p50 9.2 s, p99 11.7 s, max 12.4 s while producing</td></tr>
+    <tr><td>Drain</td><td>Not reached within 120 s (a backlog of about 10 M at about 32k/s needs about 5 min)</td></tr>
+    <tr><td>Enrichment misses</td><td>exporter 11.1 %, interface 16.4 %, prefix 5.1 %, geoip 0 %</td></tr>
+  </tbody>
+</table>
+</div>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Tier</th><th>Limit</th><th>Cores used, average</th><th>Cores used, max</th></tr></thead>
+  <tbody>
+    <tr><td>Connect</td><td>3 replicas x 4.5 CPU, 3 GB each, 5 threads each</td><td>10.57</td><td>12.43</td></tr>
+    <tr><td>ClickHouse</td><td>2 replicas x 3 CPU, 2 GB each; Keeper 512 MB (no CPU limit)</td><td>3.54</td><td>4.77</td></tr>
+    <tr><td>Kafka</td><td>1 broker, 2 CPU, 1.5 GB</td><td>0.35</td><td>1.80</td></tr>
+    <tr><td>Loader</td><td>1 CPU, 512 MB</td><td>0.60</td><td>0.73</td></tr>
+    <tr><td>Other (Prometheus, Grafana, exporters)</td><td>as in the stack</td><td>0.08</td><td>0.29</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="shipped-runs">Results: shipped configuration</h2>
+<p><span class="badge badge-measured">measured</span> The configuration that ships in Docker and Helm: input batching off, ClickHouse batch 10,000, <code>threads: -1</code>, max in flight 4, checkpoint limit 20,000. Connect 2 replicas x 5 CPU and 3 GB, ClickHouse 2 x 3 CPU, Kafka 2 CPU, loader 1 CPU. Run C differs only in turning input batching on.</p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Run</th><th>Offered</th><th>Sustained into ClickHouse</th><th>Connect cores (avg / max)</th><th>Flows/s per Connect core</th><th>ClickHouse cores</th><th>Lag</th><th>Time to queryable p50 / p99</th></tr></thead>
+  <tbody>
+    <tr><td>A (shipped)</td><td>49,269 flows/s x 300 s</td><td><strong>19,569 rows/s</strong></td><td>8.01 / 8.50 of 10</td><td>2,443</td><td>1.99</td><td>grew ~30k/s, 9.0 M max</td><td>16.6 / 18.6 s (backlog)</td></tr>
+    <tr><td>B (shipped)</td><td>16,009 flows/s x 240 s</td><td><strong>15,994 rows/s</strong> (kept up)</td><td>6.58 / 7.68</td><td>2,431</td><td>2.21</td><td>bounded: avg 23k, max 72k</td><td>1.2 / 2.2 s</td></tr>
+    <tr><td>B2 (as B, 600 s drain)</td><td>16,027 flows/s x 240 s</td><td><strong>15,875 rows/s</strong> (kept up)</td><td>6.57 / 7.40</td><td>2,416</td><td>2.09</td><td>bounded: avg 11k, max 54k</td><td>1.7 / 2.7 s</td></tr>
+    <tr><td>C (input batching on)</td><td>49,066 flows/s x 240 s</td><td><strong>29,735 rows/s</strong></td><td>9.12 / 9.75 of 10</td><td>3,260</td><td>3.25</td><td>grew ~19k/s, 4.7 M max</td><td>10.1 / 14.1 s (backlog)</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>Committed text reports: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261205T154627Z-A-shipped-50k.txt">run A</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261205T155412Z-B-shipped-16k.txt">run B</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261205T162527Z-B2-shipped-16k.txt">run B2</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261205T160529Z-C-inputbatch-50k.txt">run C</a>. Runs A and C report FAIL because they offered 50,000 flows/s, more than the configuration can take.</p>
+
+<ul>
+  <li>In run A each replica used about 4.0 of its 5 CPUs and did not go higher: plan about 4 cores and 9,800 flows/s per replica.</li>
+  <li>DLQ (the dead-letter topic) stayed at 0.</li>
+  <li><strong>No loss, no duplicates (run B2).</strong> Runs A to B2 ran with the sFlow demo source on (about 16 flows/s), which kept lag from reaching 0. B2 counted directly: Kafka end offsets 3,854,032; ClickHouse 3,853,920 on <code>clickhouse-01</code> and 3,853,936 on <code>clickhouse-02</code> a moment later; consumer lag 80. Stored never exceeded produced. The overlay now switches that source off, and <code>tests/loadtest_static.sh</code> checks it.</li>
+</ul>
+
+<h3 id="cpu-profile">Where the CPU goes</h3>
+<p><span class="badge badge-measured">measured</span> One 30 s CPU profile of one Connect replica during run B (about 8,000 flows/s, 3.0 cores busy). Shares are cumulative and overlap in places.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Where</th><th>Share</th></tr></thead>
+  <tbody>
+    <tr><td>Processors: decode, normalize, 4 enrichments, with their allocations</td><td>59 % (mapping execution ~34 %, protobuf decode 2.3 %, MaxMind lookups 4.3 %)</td></tr>
+    <tr><td>Go garbage collector, background marking</td><td>19 % (plus ~10 % in allocation inside the rows above)</td></tr>
+    <tr><td>Prometheus latency summaries</td><td>~9 %</td></tr>
+    <tr><td>Row JSON encoding and batching for the insert</td><td>~5-6 %</td></tr>
+    <tr><td>Tracing spans</td><td>~2 %</td></tr>
+    <tr><td>Kafka consume</td><td>~1-2 %</td></tr>
+    <tr><td>HTTP insert to ClickHouse</td><td>under 0.5 %</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3 id="tuning">What tuning was tried</h3>
+<p><span class="badge badge-measured">measured</span> All at a 50,000 flows/s target with the same fleet.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Run</th><th>Connect</th><th>Other settings</th><th>Stored rows/s</th><th>Connect CPU</th><th>ClickHouse CPU</th><th>Note</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>1 x 8 CPU, 8 threads, 512M to 1G</td><td>baseline pipeline, old loader (4 CPU)</td><td>9,221</td><td>4.3</td><td>2.3</td><td>loader only reached 39k/s; Connect not CPU-bound</td></tr>
+    <tr><td>2</td><td>same</td><td>+ input batching 1000 / 50 ms</td><td>11,412</td><td>4.6</td><td>3.6</td><td>Connect at its 1 GB memory limit: garbage collector thrash</td></tr>
+    <tr><td>4</td><td>1 x 8 CPU, memory 3G</td><td>as run 2</td><td>~20,000</td><td>6.0</td><td>4.8</td><td>ClickHouse busy with asynchronous distributed inserts and many small parts</td></tr>
+    <tr><td>5</td><td>2 x 5 CPU, 5 threads, 3G</td><td>output batch 50,000, input batch 2000 / 200 ms, <code>distributed_foreground_insert=1</code>, cheap loader (1 CPU)</td><td>33,025</td><td>9.4</td><td>2.3</td><td>first run where Connect is the only bottleneck</td></tr>
+    <tr><td>gate</td><td>3 x 4.5 CPU, 5 threads, 3G</td><td>as run 5</td><td>32,018</td><td>10.6</td><td>3.5</td><td>10 min</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3 id="partition-skew">Partition skew</h3>
+<p><span class="badge badge-measured">measured</span> In the gate run the 24 partitions held between 141,110 and 5,095,353 records (mean 1.25 M, max/mean 4.08). All received data. The busiest carried 17 % of all flows, about 8,500 flows/s, because it held the top exporter. Records are keyed by exporter, so more partitions do not split one exporter.</p>
+
+<h2 id="sizing">Sizing from these runs</h2>
+<p>The inputs are measured: about 2,450 flows/s per Connect core, and ClickHouse about 0.11 cores per 1,000 flows/s for a 2-replica shard (gate run 0.11, run A 0.10, run B 0.14). The table plans Connect at 70 % CPU at the peak rate. The shipped configuration was measured up to 19,569 rows/s and kept up at 16,000 flows/s. Rows above 16,000 apply the per-core rate to rates it never ran at: a linear extrapolation, not a measurement.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Peak flows/s</th><th>Connect cores</th><th>Replicas x CPU request</th><th>ClickHouse cores (whole cluster)</th><th><code>flows-raw</code> partitions</th></tr></thead>
+  <tbody>
+    <tr><td>5,000</td><td>3</td><td>3 x 1 (chart default)</td><td>2 replicas x 1</td><td>24</td></tr>
+    <tr><td>10,000</td><td>6</td><td>3 x 2</td><td>2 x 1</td><td>24</td></tr>
+    <tr><td>20,000 <span class="badge badge-extrapolated">extrapolated</span></td><td>12</td><td>3 x 4</td><td>2 x 2</td><td>24</td></tr>
+    <tr><td>30,000 <span class="badge badge-extrapolated">extrapolated</span></td><td>18</td><td>5 x 4</td><td>2 x 3</td><td>24</td></tr>
+    <tr><td>50,000 <span class="badge badge-extrapolated">extrapolated</span></td><td>30</td><td>8 x 4</td><td>2 x 4</td><td>24</td></tr>
+    <tr><td>100,000 <span class="badge badge-extrapolated">extrapolated</span></td><td>60</td><td>15 x 4</td><td>2 shards x 2 x 4</td><td>24</td></tr>
+    <tr><td>200,000 <span class="badge badge-extrapolated">extrapolated</span></td><td>120</td><td>24 x 5 (partition cap)</td><td>2 shards x 2 x 8, or 4 shards</td><td>24 is the cap: go to 48 first</td></tr>
+    <tr><td>500,000 <span class="badge badge-extrapolated">extrapolated</span></td><td>295</td><td>74 x 4</td><td>~70 (e.g. 5 shards x 2 x 8)</td><td>&gt;= 96</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Not measured on Kubernetes. How to apply the table: <a href="../operate/sizing.html">Sizing and scaling</a>.</p>
+
+<h2 id="enrichment-benchmark">Enrichment micro-benchmark</h2>
+<p>Enrichment adds exporter, interface, own-network and GeoIP details to each flow (<a href="../architecture/enrichment.html">Enrichment design</a>). <code>make bench-enrichment</code> times it in <code>redpandadata/connect:4.121.0</code> without a stack. <span class="badge badge-measured">measured</span> on 2026-12-05 with <code>--cpus 4</code>, 4 pipeline threads, on a shared 16-core host; expect ±10-15 % between runs. The rows are pre-normalized (70 % IPv4, 30 % IPv6, 85 % known exporters), and a baseline run without the processors is subtracted.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Run</th><th>Throughput</th><th>CPU per flow</th></tr></thead>
+  <tbody>
+    <tr><td>All four processors</td><td>47-59 k flows/s before the performance pass; 50.5 k after it; 57-59 k with the data-file guard. On <code>--cpus 2</code>: about 34 k.</td><td>about 68 µs</td></tr>
+    <tr><td><code>enrich_exporter</code> alone</td><td>360-510 k flows/s</td><td>about 8-11 µs</td></tr>
+    <tr><td><code>enrich_interface</code> alone</td><td>240-260 k flows/s</td><td>about 16 µs</td></tr>
+    <tr><td><code>enrich_geoip</code> alone</td><td>80-200 k flows/s (most variable)</td><td>about 20-50 µs</td></tr>
+    <tr><td><code>enrich_prefix</code> alone</td><td>185-190 k flows/s</td><td>about 21 µs</td></tr>
+    <tr><td>Full pipeline (decode, normalize, enrich) on fixture records</td><td>19-25 k flows/s</td><td>about 160-210 µs</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>The bench threshold is soft: below 50,000 flows/s it warns and still exits 0, unless <code>ENRICH_BENCH_STRICT=1</code>. The per-flow cost in the running pipeline (about 410 µs) is about 2.5 times the stack-free figure of about 160 µs.</p>
+
+<h3 id="guard-cost">Cost of the data-file guard</h3>
+<p>A guard keeps a missing or corrupt data file from stopping the pipeline. <span class="badge badge-measured">measured</span> by interleaved A/B runs (1 M rows, <code>--cpus 4</code>).</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Guard</th><th>Through the guard</th><th>Without the guard</th><th>Cost</th></tr></thead>
+  <tbody>
+    <tr><td><code>try</code> + <code>catch</code> (earlier)</td><td>41.7-48.4 k flows/s</td><td>63.4-64.6 k</td><td>about 25 %, about 20 µs CPU per flow</td></tr>
+    <tr><td>one-case <code>switch</code> + <code>catch</code> (now)</td><td>59.3, 59.2, 56.9 k</td><td>64.0, 63.1, 62.7 k</td><td>about 8 %, about 5 µs CPU per flow for all four guards</td></tr>
+  </tbody>
+</table>
+</div>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../reference/versions.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Pinned versions</span></a>
+  <a class="pager-next" href="../releases/index.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Release notes</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/benchmarks.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/benchmarks.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#verdict">Load test B: verdict and decision</a></li>
+    <li><a href="#method">Method</a>
+      <ol>
+        <li><a href="#hardware">Hardware</a></li>
+      </ol>
+    </li>
+    <li><a href="#run-it">Run it yourself</a></li>
+    <li><a href="#gate-run">Results: gate run</a></li>
+    <li><a href="#shipped-runs">Results: shipped configuration</a>
+      <ol>
+        <li><a href="#cpu-profile">Where the CPU goes</a></li>
+        <li><a href="#tuning">What tuning was tried</a></li>
+        <li><a href="#partition-skew">Partition skew</a></li>
+      </ol>
+    </li>
+    <li><a href="#sizing">Sizing from these runs</a></li>
+    <li><a href="#enrichment-benchmark">Enrichment micro-benchmark</a>
+      <ol>
+        <li><a href="#guard-cost">Cost of the data-file guard</a></li>
+      </ol>
+    </li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

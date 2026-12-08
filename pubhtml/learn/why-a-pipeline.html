@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Why a pipeline · Sanzu</title>
+<meta name="description" content="The six jobs of a flow system, why Sanzu gives each its own tier, what that buys when something fails or grows, and what Sanzu does not try to do.">
+<meta name="sanzu:source" content="docs/prd-netflow-pipeline.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/learn/why-a-pipeline.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Why a pipeline · Sanzu">
+<meta property="og:description" content="The six jobs of a flow system, why Sanzu gives each its own tier, what that buys when something fails or grows, and what Sanzu does not try to do.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/learn/why-a-pipeline.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html" aria-current="page">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Why a pipeline</h1>
+    <p class="lead">Sanzu is not one program. It is a chain of stock programs, each with one job, so that each can fail, restart and grow without taking the others with it.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Learn</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Source</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<h2 id="what-the-system-has-to-do">What the system has to do</h2>
+<p>Sanzu was designed for network engineers who want two things from their flow records: capacity and peering analysis over a year, and forensics over full detail for the last 15 days. Getting there takes six jobs.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Job</th><th>Done by</th><th>Why it is hard</th></tr></thead>
+  <tbody>
+    <tr><td>Collect</td><td>goflow2</td><td>Records arrive over UDP, whether you are ready or not. Anything not received is lost.</td></tr>
+    <tr><td>Buffer</td><td>Kafka</td><td>Whatever comes after collection can be slow or down. The records have to wait somewhere.</td></tr>
+    <tr><td>Process and enrich</td><td>Redpanda Connect</td><td>A raw record says "interface 10, address 198.51.100.7". People ask about "the transit link" and "that provider".</td></tr>
+    <tr><td>Store</td><td>ClickHouse</td><td>Many rows per second, many distinct values, and queries that scan a lot of them.</td></tr>
+    <tr><td>Show</td><td>Grafana</td><td>A year-long chart and a one-address search need different data.</td></tr>
+    <tr><td>Watch</td><td>Prometheus</td><td>A pipeline that stops quietly leaves a hole in history that nothing can fill.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The repository itself holds no custom services in v1. It holds configuration, SQL, pipelines, dashboards and deployment manifests that join these programs.</p>
+
+<h2 id="why-the-jobs-are-separate-tiers">Why the jobs are separate tiers</h2>
+
+<h3 id="the-tiers-are-decoupled">The tiers are decoupled</h3>
+<p>The collector's only duty is to read a datagram, decode it and hand it to Kafka. It does not wait for the database. A ClickHouse restart, a slow insert or a bad pipeline change cannot make the collector stop reading from the network, which is the one place where waiting means losing data.</p>
+
+<h3 id="the-buffer-can-be-replayed">The buffer can be replayed</h3>
+<p>Kafka keeps raw records for 48 hours in the shipped configuration (the requirement is 24 to 48 hours), whether or not they have been processed. The processing tier remembers how far it got, and records that position only after ClickHouse has confirmed the insert. If it crashes, or the database is down for an hour, it continues from the last confirmed position. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
+
+<h3 id="each-tier-grows-by-adding-units">Each tier grows by adding units</h3>
+<p>Sanzu's definition of horizontal scale is concrete: each tier grows by adding replicas, partitions or shards, and none needs a redesign or a schema change to do it.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Tier</th><th>Unit you add</th><th>Condition</th></tr></thead>
+  <tbody>
+    <tr><td>Collection</td><td>goflow2 replicas</td><td>All packets from one exporter must keep reaching the same replica, because templates are per exporter.</td></tr>
+    <tr><td>Buffer</td><td>Kafka partitions</td><td><code>flows-raw</code> starts with 24. Records are keyed by exporter.</td></tr>
+    <tr><td>Processing</td><td>Connect replicas</td><td>One consumer group; useful up to the number of partitions.</td></tr>
+    <tr><td>Storage</td><td>ClickHouse shards</td><td>Tables are distributed from day one. Old data is not rebalanced; it ages out.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>This is a property of the design. It is not a claim about how far it has been measured: see <a href="../operate/sizing.html">Sizing and scaling</a>.</p>
+
+<h3 id="failures-stay-where-they-happen">Failures stay where they happen</h3>
+<ul>
+  <li>A record that cannot be decoded goes to a separate dead-letter topic and does not block the ones behind it.</li>
+  <li>A row that ClickHouse rejects is separated from its batch and sent to the same topic; the good rows are stored.</li>
+  <li>An enrichment that has no answer, or whose data file is broken, leaves its own fields empty and flags the flow. The flow is stored.</li>
+  <li>On Kubernetes, the collector, Kafka, Connect, ClickHouse and Keeper each run more than one pod, so losing one leaves the rest working; see <a href="../architecture/kubernetes.html">High availability and backups</a>.</li>
+</ul>
+
+<h2 id="the-targets-the-design-aims-for">The targets the design aims for</h2>
+<p>These are targets from the requirements document, not results.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Target</th><th>Value</th></tr></thead>
+  <tbody>
+    <tr><td>Throughput to validate for v1</td><td>50,000 flows/s sustained</td></tr>
+    <tr><td>Load-test ceiling of the design</td><td>500,000 flows/s</td></tr>
+    <tr><td>Latency</td><td>Queryable within 60 s of receipt</td></tr>
+    <tr><td>Loss, collector to ClickHouse</td><td>Under 0.1%</td></tr>
+    <tr><td>Delivery</td><td>At-least-once; rare duplicates accepted</td></tr>
+    <tr><td>Replay buffer</td><td>24 to 48 h of raw flows in Kafka</td></tr>
+  </tbody>
+</table>
+</div>
+<div class="callout callout-warning">
+<p class="callout-title">The 50,000 flows/s target was not met</p>
+<p>The load test of 2026-12-05 sustained about 32,000 flows/s <span class="badge badge-measured">measured</span> on one 16-vCPU host with input batching on, and the shipped configuration (batching off) kept up at 16,000 flows/s. The 500,000 flows/s test has not been run. Details: <a href="../reference/benchmarks.html">Benchmarks</a>.</p>
+</div>
+
+<h2 id="what-sanzu-does-not-do">What Sanzu does not do</h2>
+<p>These are deliberately outside v1:</p>
+<ul>
+  <li>Alerting on traffic, DDoS detection or any real-time detection. The alerts Sanzu does have are about the health of the pipeline and of the exporters feeding it.</li>
+  <li>Usage billing, or anything else that needs exact accounting.</li>
+  <li>Multi-tenancy, external distribution or offering it as a service.</li>
+  <li>A web console of its own: Grafana is the only interface.</li>
+  <li>BGP enrichment through BMP (AS path, communities), which is deferred to v2.</li>
+  <li>Hot and cold storage tiering to object storage, noted as a later option.</li>
+  <li>Regional collector deployments. The design allows them, but v1 is one central site.</li>
+</ul>
+<p>The stored data also leaves some things out in v1: VLAN, MAC addresses, MPLS labels, NAT translations and next hop.</p>
+
+<h2 id="next">Next</h2>
+<p>Six jobs, and a program for each. What those programs are and why each was chosen: <a href="components.html">The components</a>.</p>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../learn/flow-telemetry.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">What flow telemetry is</span></a>
+  <a class="pager-next" href="../learn/components.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">The components</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/learn/why-a-pipeline.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/learn/why-a-pipeline.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#what-the-system-has-to-do">What the system has to do</a></li>
+    <li><a href="#why-the-jobs-are-separate-tiers">Why the jobs are separate tiers</a>
+      <ol>
+        <li><a href="#the-tiers-are-decoupled">The tiers are decoupled</a></li>
+        <li><a href="#the-buffer-can-be-replayed">The buffer can be replayed</a></li>
+        <li><a href="#each-tier-grows-by-adding-units">Each tier grows by adding units</a></li>
+        <li><a href="#failures-stay-where-they-happen">Failures stay where they happen</a></li>
+      </ol>
+    </li>
+    <li><a href="#the-targets-the-design-aims-for">The targets the design aims for</a></li>
+    <li><a href="#what-sanzu-does-not-do">What Sanzu does not do</a></li>
+    <li><a href="#next">Next</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

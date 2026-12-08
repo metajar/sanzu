@@ -5,7 +5,7 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-release check dlq-replay test-dlq-replay
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -24,8 +24,9 @@ test: ## Unit-level checks that need no running stack
 	tests/security_docker.sh static
 	tests/enrichment_check.sh
 	@if [ -f tests/dashboards_static.py ]; then python3 tests/dashboards_static.py; fi
-	python3 generator/sflow_demo.py --selftest
+	python3 generator/flowgen.py --selftest
 	tests/loadtest_static.sh
+	tests/site_check.sh
 
 check: ## Every check that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check
@@ -64,6 +65,12 @@ dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-
 test-dlq-replay: up ## Start the stack, then check DLQ replay: dry run, exact row counts after the fix, no duplicates on re-runs
 	tests/dlq_replay.sh
 
+test-flowgen: up ## Start the stack, then check sFlow, NetFlow v9 and IPFIX flows arrive with exporter, sampling rate, interfaces and enrichment
+	python3 tests/flowgen_e2e.py
+
+test-udp-loss: up ## Start the stack, then flood goflow2 and check the kernel UDP drop metric rises (leaves it running)
+	tests/udp_loss.sh
+
 test-security: up ## Start the stack, then check ports bind to loopback, query-log TTL, ClickHouse read users (leaves it running)
 	tests/security_docker.sh live
 
@@ -91,3 +98,7 @@ ps: ## List the stack's containers
 
 logs: ## Follow logs (SERVICE=name to pick one)
 	$(COMPOSE) logs -f --tail=100 $(SERVICE)
+
+.PHONY: test-site
+test-site: ## Docs site check: links, anchors, metadata, search index, release notes (no stack)
+	tests/site_check.sh

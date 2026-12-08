@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Known limitations · Sanzu</title>
+<meta name="description" content="Everything Sanzu 0.1.0 does not do yet, grouped by area, with what each limit means for the person operating it.">
+<meta name="sanzu:source" content="CHANGELOG.md README.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/releases/known-limitations.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Known limitations · Sanzu">
+<meta property="og:description" content="Everything Sanzu 0.1.0 does not do yet, grouped by area, with what each limit means for the person operating it.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/releases/known-limitations.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html" aria-current="page">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Known limitations</h1>
+    <p class="lead">Read this before you rely on Sanzu: what version 0.1.0 does not do, and what that means for you.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Releases</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 2</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p>What Sanzu 0.1.0 does not do yet, or does only in part. The list merges the "Known limitations" of <a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md"><code>CHANGELOG.md</code></a> and the "Known limits" of <a href="https://github.com/metajar/sanzu/blob/main/README.md"><code>README.md</code></a>. The release is meant for an internal pilot below the measured capacity.</p>
+
+<h2 id="docker-stack">Docker stack</h2>
+<p>The Docker stack is for trying Sanzu and testing it. Production is the Kubernetes chart.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
+  <tbody>
+    <tr><td>The demo generator speaks NetFlow v5 only. It sends <code>sampling_rate</code> 0 and interface indexes 0, and the occasional record has 0 bytes or packets. An IPFIX generator was tried and dropped.</td><td>Its traffic shows no interface details and an unknown sampling rate. It makes <code>SanzuExporterUnknownSamplingRate</code> fire, correctly.</td><td><a href="../start/quick-start.html">Docker quick start</a></td></tr>
+    <tr><td>Credentials are plaintext defaults: ClickHouse <code>default</code> has no password, <code>grafana</code>/<code>grafana</code> is read-only, Grafana is <code>admin/admin</code>. Kafka and ClickHouse run without TLS.</td><td>Local testing only. Published ports bind to <code>127.0.0.1</code> by default; do not open them on a network you do not trust.</td><td><a href="../operate/security.html">Security model</a></td></tr>
+    <tr><td>One Kafka broker and one Keeper node, with no replication of Kafka data.</td><td>Losing the broker's volume loses the records buffered in Kafka.</td><td><a href="../architecture/kubernetes.html">High availability and backups</a></td></tr>
+    <tr><td>Grafana installs the ClickHouse plugin on first start.</td><td>The first start needs internet access.</td><td><a href="../start/quick-start.html">Docker quick start</a></td></tr>
+    <tr><td>No Alertmanager.</td><td>Alerts are visible only in Prometheus (<code>/alerts</code>); nothing is sent to you.</td><td><a href="../operate/monitoring.html">Monitoring and alerts</a></td></tr>
+    <tr><td>UDP loss ahead of goflow2 is not exported.</td><td>Datagrams dropped by the network or the kernel appear in no metric and cannot be recovered. You can read the kernel counters by hand.</td><td><a href="../operate/troubleshooting.html">Troubleshooting</a></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="enrichment-data">Enrichment data</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
+  <tbody>
+    <tr><td>The four processors are real, but they ship with sample data. The default GeoIP database is synthetic test data.</td><td>Countries, AS numbers and names are made up until you load your own inventory and a real GeoIP database. Values are stored with each flow, so wrong ones cannot be fixed later.</td><td><a href="../operate/enrichment-data.html">Refresh enrichment data</a></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="delivery-and-dlq">Delivery and DLQ</h2>
+<p>The dead-letter queue (DLQ) is the Kafka topic <code>flows-dlq</code>, where records that could not be stored are kept with the error.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
+  <tbody>
+    <tr><td>Input batching ships off. Turning it on is faster, but a rejected row then sends its whole input batch to the DLQ.</td><td>As shipped, a rejected row sends only itself, at about 33 % more CPU per flow. If you turn batching on, the good rows of that batch are stored and also sit in the DLQ.</td><td><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></td></tr>
+    <tr><td>There is no DLQ replay tool yet.</td><td>Records in <code>flows-dlq</code> are not put back for you. The topic keeps them for the retention set on it (168 hours in the chart). Replaying a whole input batch would duplicate its good rows.</td><td><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></td></tr>
+    <tr><td>Migrations run after install and upgrade, as a <code>post-install,post-upgrade</code> hook.</td><td>An upgrade that adds a column can send rows to the DLQ until the hook finishes. Releases should add a column in one version and start writing it in the next.</td><td><a href="../operate/helm-install.html">Install on Kubernetes</a></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="kubernetes">Kubernetes</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
+  <tbody>
+    <tr><td>goflow2 v2.2.7 produces to Kafka with <code>acks=1</code>, hard-coded.</td><td>If a broker crashes, the last few milliseconds of records it accepted but had not replicated can be lost. A graceful restart moves leadership first.</td><td><a href="../architecture/kubernetes.html">High availability and backups</a></td></tr>
+    <tr><td><code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> are not wired through everywhere.</td><td>Keep the default topic and cluster names.</td><td><a href="../reference/helm-values.html">Helm values</a></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="performance">Performance</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
+  <tbody>
+    <tr><td>The 50,000 flows/s gate was not met on one 16-vCPU host. <span class="badge badge-measured">measured</span></td><td>Higher rates need more Connect cores. Sizing above 16,000 flows/s is extrapolated: load test your own rate before relying on it.</td><td><a href="../operate/sizing.html">Sizing and scaling</a>, <a href="../reference/benchmarks.html">Benchmarks</a></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="project">Project</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Limitation</th><th>What it means for you</th><th>More</th></tr></thead>
+  <tbody>
+    <tr><td>No LICENSE file (owner decision pending).</td><td>Internal use only.</td><td><a href="../releases/index.html">Release notes</a></td></tr>
+    <tr><td>The Bento exit path is checked by lint and unit tests only.</td><td>Bento is a fork kept as a fallback runtime for the same pipeline. Do not assume that switching to it works in a running system without testing it.</td><td><a href="../contributing/index.html">Source, tests and CI</a></td></tr>
+    <tr><td>CI has not yet run on the Woodpecker agent.</td><td>A commit is not automatically tested until the repository is enabled and trusted there. Run the checks by hand.</td><td><a href="../contributing/index.html">Source, tests and CI</a></td></tr>
+  </tbody>
+</table>
+</div>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../releases/index.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Release notes</span></a>
+  <a class="pager-next" href="../contributing/index.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Source, tests and CI</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/releases/known-limitations.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/releases/known-limitations.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#docker-stack">Docker stack</a></li>
+    <li><a href="#enrichment-data">Enrichment data</a></li>
+    <li><a href="#delivery-and-dlq">Delivery and DLQ</a></li>
+    <li><a href="#kubernetes">Kubernetes</a></li>
+    <li><a href="#performance">Performance</a></li>
+    <li><a href="#project">Project</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

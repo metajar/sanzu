@@ -1,0 +1,339 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install on Kubernetes · Sanzu</title>
+<meta name="description" content="Install Sanzu with Helm: prerequisites and operators, choosing enrichment data, the values that matter most, upgrades and the monitoring hooks.">
+<meta name="sanzu:source" content="deploy/helm/README.md deploy/helm/sanzu/values.yaml deploy/helm/sanzu/Chart.yaml">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/operate/helm-install.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Install on Kubernetes · Sanzu">
+<meta property="og:description" content="Install Sanzu with Helm: prerequisites and operators, choosing enrichment data, the values that matter most, upgrades and the monitoring hooks.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/operate/helm-install.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html" aria-current="page">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Install on Kubernetes</h1>
+    <p class="lead">The Helm chart <code>sanzu</code> deploys the same pipeline as the Docker stack, with several copies of each pipeline part, encryption and logins.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 7</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/Chart.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>Chart.yaml</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p>Helm is the package installer for Kubernetes. An <em>operator</em> is a program in the cluster that runs a complex service for you: Strimzi runs <a href="../learn/glossary.html">Kafka</a>, and the Altinity operator runs <a href="../learn/glossary.html">ClickHouse</a>. The chart is in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/</a>, version 0.1.0.</p>
+
+<h2 id="what-gets-deployed">What gets deployed</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Part</th><th>Default shape</th><th>Job</th></tr></thead>
+  <tbody>
+    <tr><td>goflow2</td><td>3 pods behind a UDP LoadBalancer</td><td>Receives flows from routers (NetFlow/IPFIX 2055, sFlow 6343).</td></tr>
+    <tr><td>Kafka (Strimzi)</td><td>3 nodes (KRaft); <code>flows-raw</code> with 24 partitions, 3 copies</td><td>Buffers records between collector and storage.</td></tr>
+    <tr><td>Redpanda Connect</td><td>3 pods in one consumer group</td><td>Decodes, enriches and inserts.</td></tr>
+    <tr><td>ClickHouse (Altinity)</td><td>1 shard, 2 replicas; 3 Keeper nodes</td><td>Stores raw flows and summaries.</td></tr>
+    <tr><td>Grafana</td><td>1 deployment, read-only database user</td><td>Dashboards.</td></tr>
+    <tr><td>Jobs</td><td>Migrations hook Job; backup CronJob (off)</td><td>Creates tables; backs up the 5-minute and hourly summaries to S3.</td></tr>
+  </tbody>
+</table>
+</div>
+<p><a href="../architecture/kubernetes.html">High availability and backups</a> explains what survives which failure.</p>
+
+<h2 id="prerequisites">Prerequisites</h2>
+<ul>
+  <li>Kubernetes 1.32 or later (a Strimzi 1.3.1 requirement). The chart is tested with kind and Kubernetes 1.35.</li>
+  <li>The Strimzi operator 1.3.1 and the Altinity clickhouse-operator 0.27.4, installed once per cluster.</li>
+  <li>A LoadBalancer that can carry UDP for the collectors: MetalLB, or Cilium in BGP mode.</li>
+  <li>A checkout of the repository (the chart is installed from it).</li>
+  <li>Optional: prometheus-operator CRDs for <code>monitoring.*</code>, cert-manager for <code>clickhouse.tls.certManager</code>, metrics-server for Connect autoscaling.</li>
+</ul>
+
+<div class="callout callout-warning">
+  <p class="callout-title">What has not been tested on a real cluster</p>
+  <p>The repository's cluster test runs on a single kind node. Still to check on real multi-node hardware: the UDP LoadBalancer path with the exporter's source address preserved, pod spreading and drains, durability on real storage, throughput, cert-manager issuance, SSO and <code>connect.dataVolume</code>.</p>
+</div>
+
+<h2 id="install">Install</h2>
+<ol class="steps">
+  <li><span class="step-title">Install the two operators</span>
+    <pre><code>helm install strimzi https://github.com/strimzi/strimzi-kafka-operator/releases/download/1.3.1/strimzi-kafka-operator-helm-3-chart-1.3.1.tgz \
+  -n strimzi --create-namespace --set watchAnyNamespace=true
+helm install clickhouse-operator https://github.com/Altinity/clickhouse-operator/releases/download/release-0.27.4/altinity-clickhouse-operator-0.27.4.tgz \
+  -n kube-system</code></pre>
+    <p>If the Altinity operator runs in a namespace other than <code>kube-system</code>, set <code>clickhouse.networkPolicy.operatorNamespace</code> to match.</p></li>
+  <li><span class="step-title">Choose the enrichment data</span>
+    <p>You must pick one, or the chart refuses to render with “connect: no enrichment data”. See <a href="#enrichment-data">Enrichment data</a> below.</p></li>
+  <li><span class="step-title">Install the chart</span>
+    <pre><code>helm install sanzu deploy/helm/sanzu -n sanzu --create-namespace -f my-values.yaml --timeout 20m</code></pre>
+    <p>Keep <code>--timeout 20m</code> on the first install. A migrations Job waits until the operator has created every ClickHouse replica, which can take several minutes. For a throwaway demo, replace <code>-f my-values.yaml</code> with <code>--set connect.sampleData=true</code>.</p>
+    <p>The install notes list the Kafka and ClickHouse addresses, and print warnings if you use sample data or have not configured single sign-on.</p></li>
+  <li><span class="step-title">Watch it come up</span>
+    <pre><code>kubectl -n sanzu get kafka,kafkanodepool,kafkatopic,kafkauser,chi,chk,pods</code></pre></li>
+  <li><span class="step-title">Find the collector address</span>
+    <pre><code>kubectl -n sanzu get service sanzu-goflow2</code></pre>
+    <p>Point exporters at its external IP, UDP 2055 and 6343: <a href="../start/onboarding-exporter.html">Onboard an exporter</a>.</p></li>
+  <li><span class="step-title">Open Grafana</span>
+    <p>The Service is <code>ClusterIP</code> by default, so forward a port. The admin password is generated once, unless you set <code>grafana.adminSecret</code>.</p>
+    <pre><code>kubectl -n sanzu get secret sanzu-grafana-admin -o jsonpath='{.data.admin-password}' | base64 -d
+kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
+    <p>Log in as <code>admin</code> at <code>http://localhost:3000</code>. The names above assume the release is called <code>sanzu</code>.</p></li>
+</ol>
+
+<h2 id="enrichment-data">Enrichment data</h2>
+<p><em>Enrichment</em> adds names, sites, interface boundaries and countries to every flow before it is stored. The data in the repository is only a sample: a synthetic GeoIP database with made-up countries and AS numbers for real public addresses, and made-up exporter, interface and prefix names. Enriched values are stored in raw flows and in the hourly summary, kept 365 days, so wrong ones cannot be fixed later. The chart therefore makes you choose.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Value</th><th>Use</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>connect.dataVolume</code></td><td>Production</td><td>Any volume source (PVC, image volume, ConfigMap, Secret), mounted at <code>/connect/data</code>. It must hold <code>gen/</code>, built from your own CSV files, and a real GeoIP database. A missing file degrades that one lookup: flows are stored and flagged.</td></tr>
+    <tr><td><code>connect.sampleData: true</code></td><td>Demos and tests only</td><td>Packages the repository's sample data into the Connect ConfigMap and prints a warning. Ignored when <code>dataVolume</code> is set.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>For a ConfigMap or Secret, map each key to <code>gen/&lt;file&gt;</code> with <code>items</code>:</p>
+<figure class="code"><figcaption>my-values.yaml</figcaption><pre><code>connect:
+  dataVolume:
+    configMap:
+      name: sanzu-enrichment     # kubectl create configmap sanzu-enrichment --from-file=my-gen/
+      items:
+        - {key: exporters.blobl, path: gen/exporters.blobl}
+        - {key: exporters_meta.blobl, path: gen/exporters_meta.blobl}
+        # ... every file of gen/: interfaces*, prefixes*, geoip.mmdb, *.epoch
+  env:
+    - {name: GEOIP_DB_EPOCH, value: "1764892800"}   # printed by geoip_compile.py</code></pre></figure>
+<p>ConfigMaps and Secrets hold at most 1 MiB. For a large GeoIP database use a PVC or image volume and point <code>GEOIP_DB</code> (in <code>connect.env</code>) at it. How to build the files: <a href="enrichment-data.html">Refresh enrichment data</a>.</p>
+
+<h2 id="the-values-that-matter-most">The values that matter most</h2>
+<p>Defaults from <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">values.yaml</a>. The full list is in <a href="../reference/helm-values.html">Helm values</a>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Value</th><th>Default</th><th>Why you would change it</th></tr></thead>
+  <tbody>
+    <tr><td><code>connect.dataVolume</code>, <code>connect.sampleData</code></td><td><code>{}</code>, <code>false</code></td><td>One of them is required.</td></tr>
+    <tr><td><code>connect.replicas</code></td><td>3</td><td>Throughput. See <a href="sizing.html">Sizing and scaling</a>.</td></tr>
+    <tr><td><code>connect.resources</code></td><td>requests 1 CPU, 1Gi; limit 3Gi</td><td>Throughput. Keep the 3Gi limit.</td></tr>
+    <tr><td><code>connect.autoscaling.enabled</code></td><td><code>false</code></td><td>Add and remove Connect pods by CPU load.</td></tr>
+    <tr><td><code>kafka.topics.flowsRaw.partitions</code></td><td>24</td><td>The cap on busy Connect pods.</td></tr>
+    <tr><td><code>kafka.topics.flowsRaw.retentionHours</code></td><td>48</td><td>How long Connect may be down without losing data from Kafka.</td></tr>
+    <tr><td><code>kafka.storage.size</code></td><td>100Gi</td><td>Per Kafka node.</td></tr>
+    <tr><td><code>clickhouse.storage.size</code></td><td>500Gi</td><td>Per ClickHouse replica.</td></tr>
+    <tr><td><code>clickhouse.resources</code></td><td>requests 2 CPU, 8Gi; limit 8Gi</td><td>Per replica.</td></tr>
+    <tr><td><code>clickhouse.shardsCount</code></td><td>1</td><td>Spread data over more machines.</td></tr>
+    <tr><td><code>clickhouse.auth.existingSecret</code></td><td>empty (generated)</td><td>Bring your own database passwords.</td></tr>
+    <tr><td><code>clickhouse.tls.existingSecret</code></td><td>empty (self-signed)</td><td>Bring your own certificate.</td></tr>
+    <tr><td><code>goflow2.service.annotations</code>, <code>.loadBalancerIP</code></td><td>empty</td><td>Give the collectors a fixed address.</td></tr>
+    <tr><td><code>grafana.env</code>, <code>grafana.envFromSecrets</code></td><td>empty</td><td>Single sign-on.</td></tr>
+    <tr><td><code>grafana.prometheusUrl</code></td><td><code>http://prometheus-operated.monitoring.svc:9090</code></td><td>Where the Pipeline health dashboard reads.</td></tr>
+    <tr><td><code>backup.enabled</code></td><td><code>false</code></td><td>Daily S3 backup of the 5-minute and hourly summaries.</td></tr>
+    <tr><td><code>monitoring.serviceMonitors.enabled</code>, <code>monitoring.prometheusRules.enabled</code></td><td><code>false</code></td><td>Turn on scraping and alerts.</td></tr>
+  </tbody>
+</table>
+</div>
+<div class="callout callout-warning">
+  <p class="callout-title">Keep these defaults</p>
+  <p>In 0.1.0, <code>kafka.topics.*.name</code> and <code>clickhouse.cluster</code> are not passed through everywhere. Do not change them.</p>
+</div>
+
+<h2 id="one-source-of-truth">One source of truth</h2>
+<p>The chart contains no copies of repository files. <code>deploy/helm/sanzu/files/</code> holds only symlinks, so Docker and Kubernetes run the same pipeline, tables, dashboards and rules.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Symlink</th><th>Becomes</th></tr></thead>
+  <tbody>
+    <tr><td><code>files/clickhouse</code></td><td>The migrations ConfigMap for the hook Job</td></tr>
+    <tr><td><code>files/connect</code></td><td>The Connect ConfigMap at <code>/connect</code>: pipeline, processors, protobuf message definitions (sample data only with <code>sampleData</code>)</td></tr>
+    <tr><td><code>files/goflow2</code></td><td><code>mapping.yaml</code></td></tr>
+    <tr><td><code>files/grafana</code></td><td>Provisioning files and one ConfigMap per dashboard</td></tr>
+    <tr><td><code>files/prometheus</code></td><td>One PrometheusRule per rule file, and the two ClickHouse scrape queries (table row counts, per-exporter health)</td></tr>
+  </tbody>
+</table>
+</div>
+<p><code>helm package deploy/helm/sanzu</code> stores the linked contents, so a packaged chart is self-contained. Each pod template carries a checksum of its files: after a <code>helm upgrade</code>, a changed pipeline or packaged data restarts Connect.</p>
+
+<h2 id="upgrades">Upgrades</h2>
+<pre><code>helm upgrade sanzu deploy/helm/sanzu -n sanzu -f my-values.yaml --timeout 20m</code></pre>
+<p>Database changes ship as numbered <em>migration</em> files. A Job applies the new ones after each install or upgrade.</p>
+<div class="callout callout-warning">
+  <p class="callout-title">Migrations run after the new pods</p>
+  <p>The Job is a <code>post-install,post-upgrade</code> hook. A release that adds a column can therefore send rows to the dead-letter topic <code>flows-dlq</code> until the Job finishes. There is no replay tool for that topic yet.</p>
+</div>
+<p>Switching an existing release to autoscaling removes <code>spec.replicas</code> from the Connect Deployment, so the upgrade briefly drops Connect to 1 pod until the autoscaler restores its minimum. Do it at a quiet time.</p>
+
+<h2 id="monitoring-hooks">Monitoring hooks</h2>
+<p>The chart does not install Prometheus. With the prometheus-operator in your cluster:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Value</th><th>Adds</th></tr></thead>
+  <tbody>
+    <tr><td><code>monitoring.serviceMonitors.enabled</code></td><td>ServiceMonitors for goflow2 and Connect; PodMonitors for ClickHouse, Keeper, Kafka brokers and the Kafka Exporter</td></tr>
+    <tr><td><code>monitoring.prometheusRules.enabled</code></td><td>One PrometheusRule per file in <code>prometheus/rules/</code>, plus <code>monitoring.prometheusRules.extraGroups</code></td></tr>
+    <tr><td><code>monitoring.labels</code></td><td>Labels your Prometheus selects on, for example <code>release: kube-prometheus-stack</code></td></tr>
+  </tbody>
+</table>
+</div>
+<p>Turn on both. The exporter alerts need the monitors as well as the rules. What each alert means: <a href="monitoring.html">Monitoring and alerts</a>.</p>
+
+<h2 id="remaining-reading">Remaining reading</h2>
+<ul>
+  <li><a href="security.html">Security model</a>: users, passwords, TLS, network policy.</li>
+  <li><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>: backup and restore commands, and what <code>make helm-kind</code> proves.</li>
+</ul>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../start/onboarding-exporter.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Onboard an exporter</span></a>
+  <a class="pager-next" href="../operate/sizing.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Sizing and scaling</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/helm-install.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/helm-install.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#what-gets-deployed">What gets deployed</a></li>
+    <li><a href="#prerequisites">Prerequisites</a></li>
+    <li><a href="#install">Install</a></li>
+    <li><a href="#enrichment-data">Enrichment data</a></li>
+    <li><a href="#the-values-that-matter-most">The values that matter most</a></li>
+    <li><a href="#one-source-of-truth">One source of truth</a></li>
+    <li><a href="#upgrades">Upgrades</a></li>
+    <li><a href="#monitoring-hooks">Monitoring hooks</a></li>
+    <li><a href="#remaining-reading">Remaining reading</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

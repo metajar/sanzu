@@ -9,11 +9,15 @@ exporter_address,if_index,name,description,speed,boundary
 192.168.1.1,7,xe-0/0/2,core-1,10000000000,internal
 2001:db8::1,1,et-0/0/0,"uplink edge-1, 100G",100000000000,internal
 2001:db8::1,4294967295,lo0,loopback,0,
-# sample data; 192.0.2.1/2 are also the Docker demo sFlow agents (generator/README.md)
+# sample data; 192.0.2.1-4 are also the Docker demo exporters (generator/README.md)
 192.0.2.1,1,ge-0/0/0,peering-ix,1000000000,external
 192.0.2.1,2,ge-0/0/1,office-lan,1000000000,internal
 192.0.2.2,1,ge-0/0/0,transit-b,1000000000,external
 192.0.2.2,2,ge-0/0/1,branch-lan,1000000000,internal
+192.0.2.3,1,ge-0/0/0,transit-c,1000000000,external
+192.0.2.3,2,ge-0/0/1,warehouse-lan,1000000000,internal
+192.0.2.4,1,xe-0/0/0,transit-d,10000000000,external
+192.0.2.4,2,xe-0/0/1,campus-lan,10000000000,internal
 10.255.0.1,10,Port-channel10,core uplink,40000000000,internal
 10.255.0.1,20,Vlan20,users,1000000000,internal
 2001:db8:ffff::10,5,ethernet1/1,untrust,10000000000,external
