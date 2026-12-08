@@ -184,6 +184,24 @@ How to scale:
 
 Known limit: goflow2 v2.2.7 hard-codes its Kafka producer to acks=1, and it has no flag to change that. If a broker crashes (as opposed to a graceful restart, which moves leadership first), it can lose the last few milliseconds of records it had accepted but not yet replicated. Those records were never acknowledged downstream. UDP loss before the collector cannot be recovered either (PRD M4).
 
+## Replaying the dead-letter topic
+
+`flows-dlq` records can be inspected and re-sent with a one-off Job, rendered on its own with the release's
+name, namespace and values:
+
+```sh
+helm get values sanzu -n sanzu -o yaml > values.yaml
+helm template sanzu deploy/helm/sanzu -n sanzu -f values.yaml --set dlqReplay.enabled=true \
+  --show-only templates/connect/dlq-replay.yaml | kubectl apply -n sanzu -f -
+kubectl logs -n sanzu -f job/sanzu-dlq-replay
+kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay
+```
+
+It is a dry run unless `dlqReplay.dryRun=false`; filter with `dlqReplay.class`, `from`, `to`. Each record is
+replayed once per consumer group (`dlqReplay.group`): do not reset the group or use a new one for classes
+already replayed. Details and limits: [docs/dlq-replay.md](../../docs/dlq-replay.md). The Job has been
+checked by rendering only, not on a cluster.
+
 ## Backups (PRD S10)
 
 Off by default. `backup.enabled: true` adds a daily CronJob (`backup.schedule`) that runs

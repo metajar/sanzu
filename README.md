@@ -92,6 +92,7 @@ Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top ta
 make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live rows)
 make test-dashboards  # make up, then tests/dashboards.py (provisioning, table rule, every panel query)
 make test-insert-dlq  # make up, then tests/insert_dlq.sh (rows ClickHouse rejects -> flows-dlq, rest stored)
+make test-dlq-replay # make up, then tests/dlq_replay.sh (replay flows-dlq: exact counts, re-runs add nothing)
 ```
 
 ## Monitoring
