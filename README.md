@@ -1,4 +1,13 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sanzu-logo-dark.svg">
+    <img alt="Sanzu" src="docs/assets/sanzu-logo-light.svg" width="440">
+  </picture>
+</p>
+
 # Sanzu
+
+*Named for the Sanzu River (三途の川), the river of three crossings: every flow crosses it on its way from the network to the dashboards.*
 
 Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows and publishes them to **Kafka**. **Redpanda Connect** decodes, normalizes and enriches them and writes them to a replicated **ClickHouse** cluster, which **Grafana** queries. Requirements and design are in the PRD: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). This repo currently holds milestone 1: the full Docker stack with demo flow sources.
 
