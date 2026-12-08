@@ -39,6 +39,8 @@ services:
       CONNECT_INPUT_BATCH_PERIOD: ${CONNECT_INPUT_BATCH_PERIOD:-50ms}
       GEOIP_DB: ${GEOIP_DB:-}
       GEOIP_DB_EPOCH: ${GEOIP_DB_EPOCH:-}
+      # Enricher snapshots (volume below); empty = no snapshots.
+      SANZU_ENRICH_SNAPSHOT_DIR: ${SANZU_ENRICH_SNAPSHOT_DIR-/var/lib/sanzu-enrich}
     volumes:
       - ../../connect:/connect:ro
       # enricher snapshots: a restarted Connect starts from the last full list
