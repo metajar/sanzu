@@ -51,6 +51,9 @@ test-enrichers: ## Enricher checks without a stack: Go vet/test -race, licences,
 	tests/enrichers_degraded.sh
 	tests/enrichers_gate.sh
 
+test-enrichers-e2e: up ## Start the stack, then check the enrichers end to end with a NetBox test double: columns, flags, outage, snapshot, 0 DLQ
+	tests/enrichers_e2e.sh
+
 enrich-data: ## Compile connect/data sources into connect/data/gen (restart Connect after)
 	connect/data/build
 
