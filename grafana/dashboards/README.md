@@ -2,7 +2,7 @@
 
 Grafana loads every `*.json` in this directory, which is mounted at `/var/lib/grafana/dashboards`. The provider in `grafana/provisioning/dashboards/sanzu.yaml` (name `sanzu`) puts them in folder **Sanzu**. It sets `allowUiUpdates: false` and `disableDeletion: true` and rescans every 30 s. To change a dashboard, edit the JSON here. Edits made in the UI cannot be saved.
 
-`tests/dashboards_static.py` checks every dashboard here except `pipeline-health.json` (the monitoring dashboard) against the rules below. It runs offline with `python3 tests/dashboards_static.py [file ...]`, prints nothing on success, and exits 1 with one line per problem. Live checks: `make test-dashboards` (`tests/dashboards.py`: every query on every test range) and `make test-dashboards-boundary` (`tests/dashboards_boundary.py`: exact totals per Count option and 60 s buckets, on synthetic rows).
+`tests/dashboards_static.py` checks every dashboard here except `pipeline-health.json` and `operations.json` (the Prometheus dashboards, checked by `tests/monitoring_dashboard.py` and `tests/operations_dashboard.py`) against the rules below. It runs offline with `python3 tests/dashboards_static.py [file ...]`, prints nothing on success, and exits 1 with one line per problem. Live checks: `make test-dashboards` (`tests/dashboards.py`: every query on every test range) and `make test-dashboards-boundary` (`tests/dashboards_boundary.py`: exact totals per Count option and 60 s buckets, on synthetic rows).
 
 | File | uid | Default range | Reads |
 |---|---|---|---|
