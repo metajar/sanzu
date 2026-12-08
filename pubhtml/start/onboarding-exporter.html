@@ -141,7 +141,7 @@
 
 <div class="callout callout-warning">
   <p class="callout-title">Not tested against real hardware</p>
-  <p>No real exporter has been tested against this repository yet. The router commands below are the vendors' documented settings, not configurations tested here. Check each one against your platform and software release, and record what you used.</p>
+  <p>No real exporter has been tested against this repository yet. The Docker demo sends NetFlow v5 with sampling rate 0 and ifIndex 0. Its <code>flowgen</code> service sends sFlow, NetFlow v9 and IPFIX with real sampling rates and interface numbers (v9 and IPFIX carry the rate in a <code>samplingInterval</code> options record), but only one fixed template per format. The router commands below are the vendors' documented settings, not configurations tested here. Check each one against your platform and software release, and record what you used.</p>
 </div>
 
 <h2 id="the-rules">The rules</h2>

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Enrichment design · Sanzu</title>
 <meta name="description" content="Four independent processors add exporter, interface, GeoIP/ASN and own-prefix data to each flow: their contract, data files, metrics, cost and how to change them.">
-<meta name="sanzu:source" content="docs/enrichment.md connect/processors/exporter.yaml connect/data/README.md connect/data/geoip/README.md">
+<meta name="sanzu:source" content="docs/enrichment.md connect/processors/exporter.yaml connect/data/README.md connect/data/geoip/README.md connect/data/exporters.csv">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/architecture/enrichment.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Architecture</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/processors/exporter.yaml">connect/<wbr>processors/<wbr>exporter.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/README.md">connect/<wbr>data/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/geoip/README.md">connect/<wbr>data/<wbr>geoip/<wbr>README.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/processors/exporter.yaml">connect/<wbr>processors/<wbr>exporter.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/README.md">connect/<wbr>data/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/geoip/README.md">connect/<wbr>data/<wbr>geoip/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/exporters.csv">connect/<wbr>data/<wbr>exporters.csv</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -178,8 +178,11 @@
 <figure class="code"><figcaption>connect/data/exporters.csv</figcaption>
 <pre><code>address,name,site,role,sampling_rate
 192.0.2.1,edge-2,north,edge,1000
-192.0.2.2,edge-3,south,edge,</code></pre>
+192.0.2.2,edge-3,south,edge,
+192.0.2.3,edge-4,east,edge,
+192.0.2.4,edge-5,west,edge,</code></pre>
 </figure>
+<p>These four sample rows are also the Docker demo exporters. <code>edge-4</code> (NetFlow v9, 1:100) and <code>edge-5</code> (IPFIX, 1:2000) leave the column empty on purpose: their stored rate can only have come from the flows.</p>
 <ul>
   <li>It is a fallback, not an override: it is applied only to flows that report 0. A non-zero rate is never changed.</li>
   <li>It must be empty or a whole number from 1 to 4294967295; anything else stops the build.</li>
@@ -231,7 +234,7 @@ max by (processor) (sanzu_enrich_data_age_seconds)</code></pre>
   <li>If it has data, put the source in <code>connect/data/</code> and a builder in <code>connect/data/tools/build_&lt;name&gt;.py</code>.</li>
   <li>Add <code>- resource: enrich_&lt;name&gt;</code> to the <code>try:</code> list in <code>connect/pipeline.yaml</code>.</li>
   <li>Add its test and harness under <code>connect/tests/</code>, then run <code>make test</code>.</li>
-  <li>New columns need an additive migration numbered in the range 0200 to 0299, a default in the normalize step and an entry in <code>docs/schema.md</code>.</li>
+  <li>New columns need an additive migration numbered in the range 0200 to 0299, a default in the normalize step and an entry in <code>docs/schema.md</code>. The migration alters <code>flows_local</code> and <code>flows</code> with <code>ON CLUSTER '{cluster}'</code>, which uses ClickHouse's <a href="../learn/glossary.html#cluster-macro">cluster macro</a> instead of a fixed cluster name.</li>
 </ol>
 <h3 id="replace-one">Replace one</h3>
 <p>Keep the label and columns, swap the file body or the data, update the test.</p>

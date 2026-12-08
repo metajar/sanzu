@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pinned versions · Sanzu</title>
-<meta name="description" content="The exact versions of every image, plugin, operator and test tool Sanzu 0.1.0 uses, with the reason for each pin.">
-<meta name="sanzu:source" content="docs/versions.md">
+<meta name="description" content="The exact versions of every image, plugin, operator and test tool Sanzu 0.1.1 uses, with the reason for each pin.">
+<meta name="sanzu:source" content="docs/versions.md deploy/helm/sanzu/values.yaml deploy/docker/collector.yaml deploy/docker/demo.yaml">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/reference/versions.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sanzu">
 <meta property="og:title" content="Pinned versions · Sanzu">
-<meta property="og:description" content="The exact versions of every image, plugin, operator and test tool Sanzu 0.1.0 uses, with the reason for each pin.">
+<meta property="og:description" content="The exact versions of every image, plugin, operator and test tool Sanzu 0.1.1 uses, with the reason for each pin.">
 <meta property="og:url" content="https://sanzu.henrynetworks.com/reference/versions.html">
 <meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
 <meta property="og:image:width" content="1200">
@@ -127,14 +127,14 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>Pinned versions</h1>
-    <p class="lead">What Sanzu 0.1.0 runs on, down to the patch release, and why each version was chosen.</p>
+    <p class="lead">What Sanzu 0.1.1 runs on, down to the patch release, and why each version was chosen.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>4 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Source</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/versions.md">docs/<wbr>versions.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/versions.md">docs/<wbr>versions.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/collector.yaml">deploy/<wbr>docker/<wbr>collector.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/demo.yaml">deploy/<wbr>docker/<wbr>demo.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -155,7 +155,9 @@
     <tr><td>Kafka</td><td><code>apache/kafka:4.4.0</code></td><td><code>kafka.yaml</code> (<code>kafka</code>, <code>kafka-init</code>)</td><td>Official Apache image, KRaft single broker.</td></tr>
     <tr><td>goflow2</td><td><code>netsampler/goflow2:v2.2.7</code></td><td><code>collector.yaml</code> (<code>goflow2</code>)</td><td>Latest release (BSD-3-Clause). Do not use <code>latest</code>/<code>v2</code>, which are not release builds. See <code>goflow2/README.md</code>.</td></tr>
     <tr><td>goflow2 <code>flow.proto</code></td><td>v2.2.7, commit 74af41be</td><td><code>connect/proto/flow.proto</code></td><td>Vendored unchanged; must match the goflow2 image. See <code>connect/proto/README.md</code>.</td></tr>
-    <tr><td>Flow generator</td><td><code>networkstatic/nflow-generator@sha256:e8a187f9f68abc8bf45b26d2091a9dc3baa63feea5048d8608e1f42c2f6146fd</code></td><td><code>collector.yaml</code> (<code>generator</code>)</td><td>NetFlow v5, Apache-2.0. The only published tag is <code>latest</code> (2024-05-07), so it is pinned by digest. The IPFIX generator was dropped (see <code>generator/README.md</code>).</td></tr>
+    <tr><td>Flow generator</td><td><code>networkstatic/nflow-generator@sha256:e8a187f9f68abc8bf45b26d2091a9dc3baa63feea5048d8608e1f42c2f6146fd</code></td><td><code>collector.yaml</code> (<code>generator</code>)</td><td>NetFlow v5, Apache-2.0. The only published tag is <code>latest</code> (2024-05-07), so it is pinned by digest. The Java IPFIX generator was dropped (it leaked memory; see <code>generator/README.md</code>).</td></tr>
+    <tr><td>Demo exporters (<code>flowgen</code>)</td><td><code>python:3.13.18-alpine3.24</code> (same pin as the test image below)</td><td><code>demo.yaml</code> (<code>flowgen</code>)</td><td><code>generator/flowgen.py</code>, standard library only, no third-party encoder: sFlow v5, NetFlow v9 and IPFIX (hand-written; templates and sampling options re-sent every 10 s). Added in 0.1.1.</td></tr>
+    <tr><td><a href="../learn/glossary.html#node-exporter">node-exporter</a></td><td><code>prom/node-exporter:v1.13.1</code></td><td><code>collector.yaml</code> (<code>goflow2-netstat</code>), <code>deploy/helm/sanzu/values.yaml</code> <code>images.nodeExporter</code></td><td>Kernel UDP counters of goflow2's network namespace (added in 0.1.1). Latest release on 2026-12-08 (published 2026-11-19). Index digest <code>sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe</code>. Apache-2.0.</td></tr>
     <tr><td>Redpanda Connect</td><td><code>redpandadata/connect:4.121.0</code></td><td><code>connect.yaml</code> (<code>connect</code>), <code>tests/smoke_connect.sh</code>, <code>connect/tests/fixtures/gen.sh</code></td><td>ETL runtime. Only Apache-2.0 components are used.</td></tr>
     <tr><td>Grafana</td><td><code>grafana/grafana:13.3.2</code></td><td><code>grafana.yaml</code> (<code>grafana</code>)</td><td>Current Grafana release.</td></tr>
     <tr><td>Prometheus</td><td><code>prom/prometheus:v3.16.0</code></td><td><code>monitoring.yaml</code> (<code>prometheus</code>), <code>tests/monitoring_rules.sh</code> (<code>promtool</code>)</td><td>Latest stable release on 2026-12-05 (v3.17.0 was still a release candidate). Picked in the monitoring task.</td></tr>
@@ -166,7 +168,7 @@
 </div>
 
 <h2 id="kubernetes">Kubernetes</h2>
-<p>The Helm chart reuses the runtime images above (ClickHouse, Keeper, goflow2, Connect, Grafana and its plugin) through the <code>images:</code> block of its values. An <em>operator</em> is a program that runs inside the cluster and manages a database or message broker; a CRD is the object type it adds. Kubernetes adds:</p>
+<p>The Helm chart reuses the runtime images above (ClickHouse, Keeper, goflow2 and its node-exporter sidecar, Connect, Grafana and its plugin) through the <code>images:</code> block of its values. An <em>operator</em> is a program that runs inside the cluster and manages a database or message broker; a CRD is the object type it adds. Kubernetes adds:</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Component</th><th>Pin</th><th>Used in</th><th>Reason / source</th></tr></thead>
@@ -202,7 +204,7 @@
   <tbody>
     <tr><td>Bento</td><td><code>ghcr.io/warpstreamlabs/bento:1.23.0</code></td><td><code>tests/smoke_connect.sh</code></td><td>Proves the Connect config also lints and passes its unit tests under the MIT-licensed Bento fork (fallback runtime).</td></tr>
     <tr><td>kcat</td><td><code>edenhill/kcat:1.7.1</code></td><td><code>tests/smoke_collector.sh</code></td><td>Reads <code>flows-raw</code> with keys to check the collector's output.</td></tr>
-    <tr><td>Python</td><td><code>python:3.13.18-alpine3.24</code></td><td><code>tests/smoke_collector.sh</code>, <code>deploy/docker/demo.yaml</code> (<code>sflow-demo</code>)</td><td>Decodes FlowMessage records with the stdlib in the test; the Docker stack's sFlow demo source runs on it too, so it is not test-only. Exact patch tag (image built 2026-11-05, index digest <code>sha256:9ef1a599f863…</code>).</td></tr>
+    <tr><td>Python</td><td><code>python:3.13.18-alpine3.24</code></td><td><code>tests/smoke_collector.sh</code>, <code>tests/udp_loss.sh</code> (flood senders)</td><td>Decodes FlowMessage records with the stdlib. The Docker service <code>flowgen</code> runs on the same pin, so it is not test-only. Exact patch tag (image built 2026-11-05, index digest <code>sha256:9ef1a599f863…</code>).</td></tr>
     <tr><td>busybox</td><td><code>busybox</code> (not pulled)</td><td><code>tests/smoke_connect.sh</code></td><td>Stand-in service in a <code>docker compose config</code> check only; never pulled or run.</td></tr>
     <tr><td>SeaweedFS</td><td><code>chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9</code></td><td><code>tests/helm/kind/s3.yaml</code></td><td>In-cluster S3 for the backup check in <code>make helm-kind</code>. MinIO's images are no longer published on Docker Hub or quay.io.</td></tr>
   </tbody>

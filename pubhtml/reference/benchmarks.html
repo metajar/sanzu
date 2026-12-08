@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Benchmarks · Sanzu</title>
 <meta name="description" content="Load test B and the enrichment micro-benchmark: method, knobs, measured results with their conditions, and the E8 decision.">
-<meta name="sanzu:source" content="docs/benchmarks/load-test-b.md loadtest/README.md docs/enrichment.md">
+<meta name="sanzu:source" content="docs/benchmarks/load-test-b.md loadtest/README.md docs/enrichment.md loadtest/compose.override.yaml">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/reference/benchmarks.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/README.md">loadtest/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/README.md">loadtest/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/compose.override.yaml">loadtest/<wbr>compose.override.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -252,7 +252,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
 <ul>
   <li>In run A each replica used about 4.0 of its 5 CPUs and did not go higher: plan about 4 cores and 9,800 flows/s per replica.</li>
   <li>DLQ (the dead-letter topic) stayed at 0.</li>
-  <li><strong>No loss, no duplicates (run B2).</strong> Runs A to B2 ran with the sFlow demo source on (about 16 flows/s), which kept lag from reaching 0. B2 counted directly: Kafka end offsets 3,854,032; ClickHouse 3,853,920 on <code>clickhouse-01</code> and 3,853,936 on <code>clickhouse-02</code> a moment later; consumer lag 80. Stored never exceeded produced. The overlay now switches that source off, and <code>tests/loadtest_static.sh</code> checks it.</li>
+  <li><strong>No loss, no duplicates (run B2).</strong> Runs A to B2 ran with the sFlow demo source on (about 16 flows/s), which kept lag from reaching 0. B2 counted directly: Kafka end offsets 3,854,032; ClickHouse 3,853,920 on <code>clickhouse-01</code> and 3,853,936 on <code>clickhouse-02</code> a moment later; consumer lag 80. Stored never exceeded produced. The overlay now switches the demo sources off (<code>generator</code>, and <code>flowgen</code>, which replaced the sFlow source in 0.1.1), and <code>tests/loadtest_static.sh</code> checks it.</li>
 </ul>
 
 <h3 id="cpu-profile">Where the CPU goes</h3>
