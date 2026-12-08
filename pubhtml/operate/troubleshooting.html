@@ -231,7 +231,7 @@ make logs SERVICE=connect</code></pre>
 <h2 id="lag">Consumer lag keeps growing</h2>
 <p><em>Lag</em> is the number of records waiting in Kafka for Connect. <strong>Check</strong> Pipeline health: <em>Consumer lag</em>, <em>Lag per partition</em>, <em>DLQ rate and Connect output errors</em> and <em>Insert latency</em>.</p>
 <ul>
-  <li><strong>Connect busy at its CPU limit:</strong> add replicas or cores (<a href="sizing.html">Sizing and scaling</a>).</li>
+  <li><strong>Connect busy, using all the CPU it asked for:</strong> add replicas or cores (<a href="sizing.html">Sizing and scaling</a>).</li>
   <li><strong>Connect idle, output errors:</strong> ClickHouse is failing; see <a href="#rejects">below</a>. Connect retries and catches up when it recovers.</li>
   <li><strong>One partition far ahead:</strong> one exporter is very busy; it is handled by a single replica.</li>
 </ul>
@@ -241,7 +241,7 @@ make logs SERVICE=connect</code></pre>
 <p><code>flows-dlq</code> holds records Connect could not decode and rows ClickHouse rejected. <strong>Check</strong> how many (the last number on each line):</p>
 <pre><code>docker compose -f deploy/docker/compose.yaml exec -T kafka sh -c \
   'KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic flows-dlq'</code></pre>
-<p>Then read the error of the latest records, using the same tool image as the repository's test. <code>docker_default</code> is the network name when the Compose project is called <code>docker</code>, the default here.</p>
+<p>Then read the error of the latest records, using the same tool image as the repository's test. <code>docker_default</code> is the network name when the Compose project is called <code>docker</code>, the default here. If <code>./.env</code> sets <code>COMPOSE_PROJECT_NAME</code>, use <code>&lt;that name&gt;_default</code>.</p>
 <pre><code>docker run --rm --network docker_default edenhill/kcat:1.7.1 \
   -b kafka:9092 -t flows-dlq -C -e -q -o -5 -f '%h\n'</code></pre>
 <p>Each line holds the header <code>sanzu_error</code>. <strong>Fix</strong> the cause it names. A decode error (for example <code>unmarshalling protobuf message</code>) means the record in <code>flows-raw</code> is not a flow record Connect can read. A ClickHouse error means the database refused the row's content. There is no replay tool yet; the smoke test expects this topic to be empty.</p>
@@ -266,7 +266,7 @@ make logs SERVICE=connect</code></pre>
   <tbody>
     <tr><td><code>SanzuExporterUnknownSamplingRate</code>, two exporters</td><td>By design: the NetFlow generator sends rate 0 and is not in the inventory.</td><td>None.</td></tr>
     <tr><td><code>SanzuEnrichmentDataStale</code></td><td>The checked-in sample data is older than 35 days (GeoIP) or 90 days.</td><td><code>make enrich-data</code> and restart Connect, or ignore it in the demo.</td></tr>
-    <tr><td><code>SanzuExporterSilent</code></td><td>An exporter seen in the last 7 days stopped, for example a generator container recreated with a new address.</td><td>It clears 7 days after that exporter's last flow.</td></tr>
+    <tr><td><code>SanzuExporterSilent</code></td><td>An exporter seen in the last 7 days stopped. In the demo this can be a generator container that came back with a different address (Docker does not promise to keep it), or a test device you stopped.</td><td>Restart a device that should be sending. Otherwise it clears 7 days after that exporter's last flow.</td></tr>
   </tbody>
 </table>
 </div>

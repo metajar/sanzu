@@ -163,7 +163,7 @@
   <thead><tr><th>User</th><th>Used by</th><th>Can</th><th>Cannot</th><th>Docker password</th></tr></thead>
   <tbody>
     <tr><td><code>default</code> (Docker)</td><td>Migrations</td><td>Everything, including managing users</td><td></td><td>none</td></tr>
-    <tr><td><code>sanzu_admin</code> (Kubernetes)</td><td>Migrations, backups</td><td>Everything (<code>GRANT ALL</code>)</td><td></td><td>not used</td></tr>
+    <tr><td><code>sanzu_admin</code> (Kubernetes)</td><td>Migrations, backups</td><td>Everything (<code>GRANT ALL</code>)</td><td></td><td>not in Docker</td></tr>
     <tr><td><code>sanzu_ingest</code></td><td>Connect</td><td>INSERT and SELECT on <code>sanzu.*</code></td><td>Touch other databases</td><td>none</td></tr>
     <tr><td><code>grafana</code></td><td>Dashboards</td><td>SELECT on <code>sanzu.*</code>; change query settings within limits</td><td>Write; raise its time or memory cap</td><td><code>grafana</code></td></tr>
     <tr><td><code>sanzu_metrics</code></td><td>Prometheus</td><td>SELECT on <code>system.parts</code>, list <code>sanzu</code> tables, read a few columns of <code>flows_1m</code> and <code>flows_1h</code></td><td>Read raw flows, query logs or other rollup columns</td><td><code>sanzu_metrics</code></td></tr>
@@ -189,7 +189,7 @@
 <ul>
   <li>Clients use HTTPS on 8443 or native TLS on 9440.</li>
   <li>The certificate comes from <code>clickhouse.tls.existingSecret</code>, or a cert-manager certificate (<code>clickhouse.tls.certManager.issuerRef</code>), or else a self-signed CA that Helm generates once and keeps.</li>
-  <li>The plaintext ports 8123, 9000 and 9009 stay open only for the operator and the ClickHouse pods; a NetworkPolicy enforces that (<code>clickhouse.networkPolicy</code>, on by default). The TLS ports are open to any client with a password.</li>
+  <li>The plaintext ports 8123, 9000 and 9009 stay open only to the ClickHouse and Keeper pods and to pods in the operator's namespace (<code>kube-system</code> by default); a NetworkPolicy enforces that (<code>clickhouse.networkPolicy</code>, on by default). The TLS ports are open to any client with a password.</li>
   <li>The metrics port 9363 is open to any pod in the cluster unless you narrow <code>clickhouse.networkPolicy.metricsFrom</code>.</li>
   <li>Replica-to-replica copying is not encrypted unless you set <code>clickhouse.tls.interserver: true</code>.</li>
 </ul>

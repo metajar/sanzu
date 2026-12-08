@@ -148,7 +148,7 @@
 </ul>
 
 <h2 id="what-is-scraped">What is scraped</h2>
-<p>Every 15 seconds, except where noted. The Docker configuration is <a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/prometheus.yaml</a>; Prometheus also scrapes itself.</p>
+<p>In Docker, every 15 seconds, except where noted (the chart's monitors use <code>monitoring.serviceMonitors.interval</code>, default 30 seconds). The Docker configuration is <a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/prometheus.yaml</a>; Prometheus also scrapes itself.</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Job</th><th>Docker target</th><th>Key series</th></tr></thead>
@@ -214,7 +214,7 @@
 <h3 id="sanzucollectorreceivedrops">SanzuCollectorReceiveDrops</h3>
 <p><strong>Rule:</strong> <code>goflow2_flow_dropped_packets_total</code> increased in the last 5 minutes, held 1 minute.</p>
 <p><strong>It means:</strong> goflow2 received packets but dropped them before decoding because its internal queue was full. Those flows are lost.</p>
-<p><strong>Do:</strong> the repository documents no tuning setting for this. First checks: is goflow2 short of CPU, and is Kafka, where it writes, healthy? Also read the kernel counters, described <a href="#udp-loss">below</a>.</p>
+<p><strong>Do:</strong> the repository documents no fix or tuning setting for this. As general first checks, see whether goflow2 is short of CPU and whether Kafka, where it writes, is healthy. Kernel drops are a separate loss that this counter does not include; read them as described <a href="#udp-loss">below</a>.</p>
 
 <h3 id="sanzucollectordecodeerrors">SanzuCollectorDecodeErrors</h3>
 <p><strong>Rule:</strong> the 5-minute rate of <code>goflow2_flow_decoder_error_total</code> is above 0 for 10 minutes. The 10 minutes keep a short burst after a restart quiet.</p>
@@ -234,7 +234,7 @@
 <h3 id="sanzuenrichmentdatastale">SanzuEnrichmentDataStale</h3>
 <p><strong>Rule:</strong> <code>sanzu_enrich_data_age_seconds</code> is above 35 days for <code>geoip</code>, or above 90 days for <code>exporter</code>, <code>interface</code> or <code>prefix</code>, for 15 minutes.</p>
 <p><strong>It means:</strong> a monthly GeoIP refresh was missed, or the inventory has not been rebuilt for three months.</p>
-<p><strong>Do:</strong> GeoIP: fetch the current release, set <code>GEOIP_DB_EPOCH</code>, restart Connect. Inventory: check it is current, then run <code>make enrich-data</code>, commit and restart. Rebuilding an unchanged inventory also clears the alert. Steps: <a href="enrichment-data.html">Refresh enrichment data</a>.</p>
+<p><strong>Do:</strong> GeoIP: fetch and compile the current release, set <code>GEOIP_DB_EPOCH</code>, and recreate Connect (in Docker <code>make up</code>; a plain restart keeps the old setting). Inventory: check it is current, then run <code>make enrich-data</code>, commit and restart Connect. Rebuilding an unchanged inventory also clears the alert. Steps: <a href="enrichment-data.html">Refresh enrichment data</a>.</p>
 
 <h3 id="sanzuexportersilent">SanzuExporterSilent</h3>
 <p><strong>Rule:</strong> <code>sanzu_exporter_last_flow_age_seconds</code> is above 600 for 5 minutes, per exporter.</p>

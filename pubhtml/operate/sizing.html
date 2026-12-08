@@ -174,7 +174,7 @@
   </tbody>
 </table>
 </div>
-<p>“Measured” here means the rate is within what was run; the 5,000 and 10,000 rows were not separate test runs. The <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">Helm README</a> gives the same plan as ClickHouse cores per replica.</p>
+<p>“Measured” here means the rate is within what was run and the per-core figure behind it was measured; the 5,000 and 10,000 rows, and their replica layouts, were not separate test runs. The <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">Helm README</a> gives the same plan as ClickHouse cores per replica.</p>
 <ul>
   <li>Give each Connect replica about 4 cores at most (the measured layout used 4.0 each), a memory request of 1-2 Gi and a limit of 3 Gi. At 1 GB, memory cleanup (garbage collection) thrashed in the test.</li>
   <li>Keep at least 3 replicas for availability.</li>

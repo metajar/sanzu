@@ -126,7 +126,7 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>Install on Kubernetes</h1>
-    <p class="lead">The Helm chart <code>sanzu</code> deploys the same pipeline as the Docker stack, with several copies of each part, encryption and logins.</p>
+    <p class="lead">The Helm chart <code>sanzu</code> deploys the same pipeline as the Docker stack, with several copies of each pipeline part, encryption and logins.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
@@ -150,7 +150,7 @@
     <tr><td>Redpanda Connect</td><td>3 pods in one consumer group</td><td>Decodes, enriches and inserts.</td></tr>
     <tr><td>ClickHouse (Altinity)</td><td>1 shard, 2 replicas; 3 Keeper nodes</td><td>Stores raw flows and summaries.</td></tr>
     <tr><td>Grafana</td><td>1 deployment, read-only database user</td><td>Dashboards.</td></tr>
-    <tr><td>Jobs</td><td>Migrations hook Job; backup CronJob (off)</td><td>Creates tables; copies summaries to S3.</td></tr>
+    <tr><td>Jobs</td><td>Migrations hook Job; backup CronJob (off)</td><td>Creates tables; backs up the 5-minute and hourly summaries to S3.</td></tr>
   </tbody>
 </table>
 </div>
@@ -258,14 +258,14 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
   <thead><tr><th>Symlink</th><th>Becomes</th></tr></thead>
   <tbody>
     <tr><td><code>files/clickhouse</code></td><td>The migrations ConfigMap for the hook Job</td></tr>
-    <tr><td><code>files/connect</code></td><td>The Connect ConfigMap at <code>/connect</code>: pipeline, processors, schema files (sample data only with <code>sampleData</code>)</td></tr>
+    <tr><td><code>files/connect</code></td><td>The Connect ConfigMap at <code>/connect</code>: pipeline, processors, protobuf message definitions (sample data only with <code>sampleData</code>)</td></tr>
     <tr><td><code>files/goflow2</code></td><td><code>mapping.yaml</code></td></tr>
     <tr><td><code>files/grafana</code></td><td>Provisioning files and one ConfigMap per dashboard</td></tr>
-    <tr><td><code>files/prometheus</code></td><td>One PrometheusRule per rule file, and the table-count scrape query</td></tr>
+    <tr><td><code>files/prometheus</code></td><td>One PrometheusRule per rule file, and the two ClickHouse scrape queries (table row counts, per-exporter health)</td></tr>
   </tbody>
 </table>
 </div>
-<p><code>helm package deploy/helm/sanzu</code> stores the linked contents, so a packaged chart is self-contained. Each pod template carries a checksum of its files: changing the pipeline or its packaged data restarts Connect.</p>
+<p><code>helm package deploy/helm/sanzu</code> stores the linked contents, so a packaged chart is self-contained. Each pod template carries a checksum of its files: after a <code>helm upgrade</code>, a changed pipeline or packaged data restarts Connect.</p>
 
 <h2 id="upgrades">Upgrades</h2>
 <pre><code>helm upgrade sanzu deploy/helm/sanzu -n sanzu -f my-values.yaml --timeout 20m</code></pre>
@@ -282,7 +282,7 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 <table>
   <thead><tr><th>Value</th><th>Adds</th></tr></thead>
   <tbody>
-    <tr><td><code>monitoring.serviceMonitors.enabled</code></td><td>ServiceMonitors for goflow2 and Connect; PodMonitors for ClickHouse, Kafka brokers and the Kafka Exporter</td></tr>
+    <tr><td><code>monitoring.serviceMonitors.enabled</code></td><td>ServiceMonitors for goflow2 and Connect; PodMonitors for ClickHouse, Keeper, Kafka brokers and the Kafka Exporter</td></tr>
     <tr><td><code>monitoring.prometheusRules.enabled</code></td><td>One PrometheusRule per file in <code>prometheus/rules/</code>, plus <code>monitoring.prometheusRules.extraGroups</code></td></tr>
     <tr><td><code>monitoring.labels</code></td><td>Labels your Prometheus selects on, for example <code>release: kube-prometheus-stack</code></td></tr>
   </tbody>

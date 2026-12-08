@@ -206,12 +206,12 @@ python3 connect/data/tools/geoip_compile.py GeoLite2-Country.mmdb GeoLite2-ASN.m
 <h3 id="switch-connect-over">Switch Connect over</h3>
 <p>Put the two lines in <code>./.env</code> (or the shell environment), then run:</p>
 <pre><code>make up</code></pre>
-<p>Compose recreates the Connect container with the new variables. A plain <code>restart</code> keeps the old environment. When only the file at that path has changed, and not the variables, a restart is enough.</p>
+<p>Compose recreates the Connect container with the new variables. This is standard Docker Compose behaviour: a plain <code>restart</code> keeps the old environment. When only the file at that path has changed, and not the variables, a restart is enough.</p>
 <p>Test a lookup without the stack:</p>
 <pre><code>python3 connect/data/tools/mmdb.py lookup connect/data/geoip/dbip/geoip.mmdb 8.8.8.8</code></pre>
 
 <h3 id="refresh-every-month">Refresh every month</h3>
-<p>DB-IP publishes new files monthly; MaxMind updates GeoLite2 twice a week. Download and compile again, update <code>GEOIP_DB_EPOCH</code>, and recreate Connect. The epoch is how Sanzu knows the age, so a new file with an old epoch still looks stale. The repository does not schedule this for you.</p>
+<p>DB-IP publishes new files monthly; MaxMind updates GeoLite2 twice a week. Download and compile again, update <code>GEOIP_DB_EPOCH</code>, and recreate Connect (<code>make up</code> in Docker). The epoch is how Sanzu knows the age, so a new file with an old epoch still looks stale. The repository does not schedule this for you.</p>
 
 <h2 id="on-kubernetes">On Kubernetes</h2>
 <p>How new data reaches the pods depends on which value you chose at install time.</p>
@@ -224,7 +224,7 @@ python3 connect/data/tools/geoip_compile.py COUNTRY.mmdb ASN.mmdb my-gen/geoip.m
   <li><span class="step-title">Update the volume</span>
     <p>The volume must hold these files under <code>gen/</code>. A ConfigMap or Secret holds at most 1 MiB; use a PVC or image volume for a real GeoIP database.</p></li>
   <li><span class="step-title">Restart Connect</span>
-    <p>The chart cannot see changes inside your volume. Roll the Deployment (named for release <code>sanzu</code>):</p>
+    <p>Connect loads the data only at start, and the chart's checksum does not cover what is inside your volume. Restart the pods with the standard Kubernetes command (the Deployment name assumes release <code>sanzu</code>):</p>
     <pre><code>kubectl -n sanzu rollout restart deployment/sanzu-connect</code></pre>
     <p>If you changed <code>connect.env</code>, <code>helm upgrade</code> restarts the pods for you.</p></li>
 </ol>
