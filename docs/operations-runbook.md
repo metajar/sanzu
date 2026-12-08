@@ -13,7 +13,7 @@ dc logs --tail=100 connect
 dc exec clickhouse-01 clickhouse-client
 ```
 
-Dashboards: **Sanzu operations** (backlog, disks, brokers, ClickHouse) and **Pipeline health** (flows/s per tier). PromQL below can be pasted into Prometheus or Grafana Explore.
+Dashboards: **Sanzu operations** (backlog, disks, brokers, ClickHouse; the **Panels** lines below name its panels) and **Pipeline health** (flows/s per tier). PromQL below can be pasted into Prometheus or Grafana Explore.
 
 ## How to read lag
 
@@ -51,9 +51,10 @@ Limits:
 
 **Check.**
 - `sanzu:kafka_produce_rate:sum_rate5m` against `sanzu:kafka_consume_rate:sum_rate5m`: did input rise, or consumption fall?
-- Panels: produce vs consume rate, lag in messages and time, Connect CPU (`sanzu:connect_cpu_cores:rate5m`), ClickHouse parts and delayed inserts.
 - `sanzu:kafka_partition_skew:ratio_rate5m`: records are keyed by exporter, so one busy router fills one partition, and only one consumer can read it.
 - `dc logs connect` for insert errors and retries.
+
+**Panels.** *Keep-up ratio*, *Produced vs consumed (all partitions)*, *Lag growth and total lag*, *CPU cores used per replica*, *Delayed and rejected inserts*.
 
 **Act.**
 - Connect at its CPU limit: add replicas (Helm `connect.replicas` or autoscaling), up to the partition count (24), or give each more CPU. The Docker stack runs one Connect with a published host port, so `--scale connect=N` needs that port mapping removed first (and Prometheus scrapes only one of them).
@@ -70,7 +71,8 @@ Limits:
 **Check.**
 - `sanzu:kafka_lag_seconds:partition > 300`: one partition or all of them?
 - `sanzu:kafka_catchup_seconds:estimate`: `+Inf` means it is still growing or flat.
-- Panels: lag in time per partition, produce vs consume rate.
+
+**Panels.** *Oldest unconsumed record age*, *Lag age per partition*, *Catch-up ETA*.
 
 **Act.** If catching up, wait and watch the estimate fall. If not, treat as [SanzuKafkaConsumerFallingBehind](#sanzukafkaconsumerfallingbehind); if only some partitions, as [SanzuKafkaPartitionStalled](#sanzukafkapartitionstalled).
 
@@ -85,6 +87,8 @@ Limits:
 - Is consumption running at all (`sanzu:kafka_consume_rate:sum_rate5m`)? Which other Kafka or ClickHouse alerts fire?
 - Kafka disk space (`sanzu:kafka_disk_free:ratio`) before you consider raising retention.
 
+**Panels.** *Retention headroom (time left)*, *Retention used*, *Kafka disk free*.
+
 **Act.** Fix consumption (see [SanzuKafkaConsumerFallingBehind](#sanzukafkaconsumerfallingbehind) or [SanzuKafkaConsumerGroupEmpty](#sanzukafkaconsumergroupempty)). If you cannot be sure to finish in time, raise retention now (next section).
 
 ## SanzuKafkaRetentionHeadroomCritical
@@ -94,6 +98,8 @@ Limits:
 **Impact on accuracy.** Flows will be deleted unread unless consumption catches up or retention is raised. The headroom in the alert text is the estimate of the time left; a negative value means records are already past retention and survive only until their segment is removed.
 
 **Check.** As above, plus free disk on every broker: longer retention needs disk, and a full disk loses more than a short retention does.
+
+**Panels.** *Retention headroom (time left)*, *Retention used*, *Kafka disk free*.
 
 **Act.**
 1. Raise retention (example: 96 h):
@@ -118,6 +124,8 @@ Limits:
 - When did it start (`sanzu:kafka_lag_seconds_upper:max` before it), and for how long was consumption behind?
 - `dc logs connect` for "offset out of range" or reset messages.
 
+**Panels.** *Records deleted unread*, *Records deleted unread per partition*.
+
 **Act.** Restore consumption, raise retention if the backlog is still old, and record the time range as incomplete: routers do not resend flows. Rollups and bills built on that range are low.
 
 ## SanzuKafkaPartitionStalled
@@ -131,6 +139,8 @@ Limits:
 - `dc logs connect`: a record retried for ever, an insert that keeps failing, a stuck batch.
 - `sanzu:kafka_partitions_stalled:count`: all partitions stalled points at the output (ClickHouse), one partition at a member or a record.
 
+**Panels.** *Stalled partitions*, *Lag per partition (records)*, *Consume rate per partition*.
+
 **Act.** Fix the failing output if there is one. Otherwise restart Connect (`dc restart connect`; Kubernetes: delete the owning pod). Uncommitted records are read again, so expect duplicates, not loss.
 
 ## SanzuKafkaPartitionUnconsumed
@@ -140,6 +150,8 @@ Limits:
 **Impact on accuracy.** Not stored. Lost when they pass retention.
 
 **Check.** `--describe` for the partition's owner; `dc logs connect`. After adding partitions, check that Connect has picked them up.
+
+**Panels.** *Produce rate per partition*, *Consume rate per partition*.
 
 **Act.** Restart Connect so the group rebalances. A group without a committed offset starts from Connect's configured start offset: confirm that the older records of the partition were stored.
 
@@ -151,6 +163,8 @@ Limits:
 
 **Check.** `dc ps connect`, `dc logs connect` (crash loop, bad configuration, cannot reach Kafka). Kubernetes: Connect Deployment, pod events, the KafkaUser/ACL.
 
+**Panels.** *Members, Connect replicas and partitions*.
+
 **Act.** Start or fix Connect. Then watch `sanzu:kafka_catchup_seconds:estimate` and the headroom.
 
 ## SanzuKafkaRebalanceStorm
@@ -160,6 +174,8 @@ Limits:
 **Impact on accuracy.** Delayed. Re-reading uncommitted batches can create duplicate rows.
 
 **Check.** Restarting or OOM-killed Connect pods (`dc ps -a`, `kubectl get pods`), autoscaler going up and down, "rebalance" / "heartbeat" messages in the Connect log.
+
+**Panels.** *Rebalances (member count changes, 5 m)*, *Members, Connect replicas and partitions*.
 
 **Act.** Fix the restart cause (memory limit, probes). Widen the autoscaler's stabilisation window.
 
@@ -171,6 +187,8 @@ Limits:
 
 **Check.** `kafka_brokers`, broker pods and logs, `kafka-topics.sh --describe --under-replicated-partitions`, broker disk and network.
 
+**Panels.** *Under-replicated partitions*, *ISR shrinks and expands*, *Brokers*.
+
 **Act.** Bring the missing broker back; do not restart a second one while partitions are under-replicated.
 
 ## SanzuKafkaUnderMinIsr
@@ -180,6 +198,8 @@ Limits:
 **Impact on accuracy.** Writes with `acks=all` are refused for those partitions (for example Connect's DLQ writes). goflow2 v2.2.7 produces with `acks=1`, which Kafka still accepts: flows keep arriving but may exist on one broker only, and are lost if it fails.
 
 **Check.** As for under-replicated; `kafka-topics.sh --describe --under-min-isr-partitions`.
+
+**Panels.** *Under min-ISR partitions*, *Brokers*.
 
 **Act.** Restore brokers. Lowering `min.insync.replicas` does not add copies; it only hides the problem.
 
@@ -191,6 +211,8 @@ Limits:
 
 **Check.** Broker pods, broker and controller logs, disks. `kafka-topics.sh --describe --unavailable-partitions`.
 
+**Panels.** *Offline partitions*, *Brokers*.
+
 **Act.** Bring back a broker that holds a replica. Unclean leader election makes the partition writable again at the price of the records only the old leader had: decide that deliberately.
 
 ## SanzuKafkaDiskFillingUp
@@ -201,6 +223,8 @@ Limits:
 
 **Check.** `sanzu:kafka_disk_free:ratio`, `sanzu:kafka_disk_full_in_seconds:predict6h`, ingest rate. A new installation fills steadily until the retention time is first reached, so `filling` can fire in the first two days although the size would level off: compare the free space with (bytes per day × retention).
 
+**Panels.** *Kafka disk free*, *Kafka disk: predicted time until full*, *Log size per partition*.
+
 **Act.** Grow the volume (Kubernetes `kafka.storage.size`, with a storage class that allows expansion), or reduce retention. Reducing retention deletes unread records older than the new value: check the lag age first.
 
 ## SanzuConnectScaleCeiling
@@ -210,6 +234,8 @@ Limits:
 **Impact on accuracy.** As falling behind: delayed now, lost at retention.
 
 **Check.** `sanzu:connect_cpu_cores:rate5m` against the CPU limit; skew; ClickHouse insert health (a slow ClickHouse looks the same, and more replicas do not help it).
+
+**Panels.** *Members, Connect replicas and partitions*, *Connect autoscaler replicas*, *CPU cores used per replica*, *Partition skew (hottest / mean)*.
 
 **Act.**
 - Autoscaler at its maximum but below the partition count: raise `connect.autoscaling.maxReplicas`.
@@ -228,6 +254,8 @@ SELECT * FROM system.merges;
 ```
 Many small inserts (Connect batch size), merges blocked by disk space or CPU, or many partitions receiving late data.
 
+**Panels.** *Max active parts in one partition*, *Merges*.
+
 **Act.** Larger batches (`CONNECT_BATCH_COUNT`), fewer parallel inserts (`CONNECT_MAX_IN_FLIGHT`), more CPU or disk for ClickHouse.
 
 ## SanzuClickHouseInsertsDelayed
@@ -237,6 +265,8 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 **Impact on accuracy.** Delayed: Connect slows down and Kafka lag grows.
 
 **Check.** `rate(ClickHouseProfileEvents_DelayedInserts[5m])`, `ClickHouseAsyncMetrics_MaxPartCountForPartition`, and the queries under [SanzuClickHouseTooManyParts](#sanzuclickhousetoomanyparts).
+
+**Panels.** *Delayed and rejected inserts*, *Max active parts in one partition*.
 
 **Act.** As for too many parts: larger batches, fewer parallel inserts, more CPU or disk for ClickHouse.
 
@@ -248,6 +278,8 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Check.** `system.errors` (`TOO_MANY_PARTS`), `sanzu:dlq_flows:rate1m`, the part query above.
 
+**Panels.** *Delayed and rejected inserts*, *Output errors, rejections and DLQ*.
+
 **Act.** Reduce the insert load and let merges catch up; then replay the DLQ if anything went there.
 
 ## SanzuClickHouseReplicaReadonly
@@ -257,6 +289,8 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 **Impact on accuracy.** Inserts into those tables fail; records wait in Kafka.
 
 **Check.** `dc ps clickhouse-keeper`, Keeper logs; `SELECT database, table, is_readonly, last_queue_update_exception FROM system.replicas WHERE is_readonly`.
+
+**Panels.** *Read-only replicated tables*, *Keeper*.
 
 **Act.** Restore Keeper (quorum on Kubernetes). A replica that lost its metadata needs `SYSTEM RESTORE REPLICA <table>`.
 
@@ -268,6 +302,8 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Check.** `SELECT table, queue_size, absolute_delay, last_queue_update_exception FROM system.replicas ORDER BY absolute_delay DESC`; `system.replication_queue`; network and disk between replicas.
 
+**Panels.** *Replication queue and delay*.
+
 **Act.** Fix the cause shown in the queue. Until then, prefer the other replica for queries that must be complete.
 
 ## SanzuClickHouseDiskFillingUp
@@ -277,6 +313,8 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 **Impact on accuracy.** A full disk fails inserts and merges; records wait in Kafka and are lost if they pass retention.
 
 **Check.** `sanzu:clickhouse_disk_free:ratio`; `SELECT database, table, formatReadableSize(sum(bytes_on_disk)) FROM system.parts WHERE active GROUP BY ALL ORDER BY sum(bytes_on_disk) DESC`.
+
+**Panels.** *ClickHouse disk free*, *ClickHouse disk: predicted time until full*, *Table size on disk*.
 
 **Act.** Grow the volume, or shorten TTLs (this deletes history). Remember detached parts and large system logs.
 
@@ -288,6 +326,8 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Check.** In order: `sanzu:kafka_lag_seconds:max` (waiting in Kafka), `sanzu:dlq_flows:rate1m` (going to the DLQ), `dc logs connect`, the ClickHouse alerts, `sanzu:collector_kafka_shortfall:ratio_rate5m` (never reaching Kafka).
 
+**Panels.** *Data freshness (age of newest row)*, *Rows inserted*, *Output errors, rejections and DLQ*.
+
 **Act.** Follow the alert of the tier at fault.
 
 ## SanzuCollectorKafkaShortfall
@@ -297,5 +337,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 **Impact on accuracy.** **The missing flows are lost**: goflow2 has no durable buffer for records it failed to produce, and it exposes no metric for producer errors.
 
 **Check.** `dc logs goflow2` for Kafka producer errors; broker health and disks; message size limits. `sanzu:collector_loss:ratio_rate5m` covers loss before decoding, which is separate. Other producers writing to `flows-raw` (DLQ replay, load test) raise the append count and can hide a shortfall.
+
+**Panels.** *Decoded vs appended to Kafka*, *Shortfall into Kafka*.
 
 **Act.** Fix Kafka reachability or the broker problem; restart goflow2 if its producer is stuck.
