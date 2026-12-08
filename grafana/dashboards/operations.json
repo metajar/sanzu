@@ -277,6 +277,7 @@
               "type": "range",
               "options": {
                 "from": 1000000000000.0,
+                "to": 10000000000000.0,
                 "result": {
                   "text": "not catching up",
                   "color": "red",

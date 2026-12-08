@@ -335,7 +335,7 @@ def main(argv):
         if os.environ.get("VERBOSE"):
             for line in empty:
                 print(f"operations_dashboard: {line}")
-    for e in errs:
+    for e in dict.fromkeys(errs):  # one line per distinct problem
         print(f"operations_dashboard: FAIL: {e}")
     return 1 if errs else 0
 
