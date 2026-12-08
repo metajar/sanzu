@@ -151,7 +151,7 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $value }} hour(s) of flows_{{ $labels.rollup }} on {{ $labels.replica }} disagree with the raw flows"
-          description: "On ClickHouse replica {{ $labels.replica }}, flows, bytes or packets in flows_{{ $labels.rollup }}_local differ from flows_local for {{ $value }} closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica and re-derive them from raw (docs/rollups.md, Reconciliation). Do not re-insert from raw without first deleting the hour from the rollup: that counts it twice."
+          description: "On ClickHouse replica {{ $labels.replica }}, flows, bytes or packets in flows_{{ $labels.rollup }}_local differ from flows_local for {{ $value }} closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica and decide which side is wrong before repairing (docs/rollups.md, When SanzuRollupMismatch fires): if all three rollups agree and raw is higher, run the provenance audit first, because raw may hold a block twice and rebuilding from raw would copy it. Rebuild a rollup only by deleting the hour first; re-inserting without the delete counts it twice."
 
       - alert: SanzuRollupReconcileStale
         expr: max by (replica) (sanzu_rollup_check_age_seconds) > 3600
