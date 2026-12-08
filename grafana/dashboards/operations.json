@@ -2089,7 +2089,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Free share of each Kafka data volume (Docker: node-exporter on the volume; Kubernetes: kubelet volume stats). A full volume stops the broker. Normal: comfortably free and levelling off once retention is reached. Alert: SanzuKafkaDiskFillingUp.",
+      "description": "Free share of each Kafka data volume (Docker: node-exporter, which reports the whole filesystem holding the volume, usually shared with everything else Docker stores; Kubernetes: kubelet volume stats). A full volume stops the broker. Normal: comfortably free and levelling off once retention is reached. Alert: SanzuKafkaDiskFillingUp.",
       "gridPos": {
         "h": 8,
         "w": 12,
