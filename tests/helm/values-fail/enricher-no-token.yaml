@@ -1,0 +1,5 @@
+# A required secret must be referenced.
+# expect: enrichers.netbox_device.secretRef.token is required
+connect:
+  sampleData: true
+enrichers: {netbox_device: {enabled: true, config: {url: "https://n"}}}

@@ -284,7 +284,25 @@ connect:
 # Size connect.resources.limits.memory for the tables: deploy/helm/README.md#enrichers.
 # Egress: Connect must reach each source (NetBox: its HTTP(S) port). The chart ships no egress
 # NetworkPolicy; if your cluster denies egress by default, allow it for component=connect.
-enrichers: {}
+enrichers:
+  # NetBox device by exporter address: exporter_nb_*
+  netbox_device:
+    enabled: false
+    config: {}      # url: https://netbox.example.com
+    secretRef: {}   # token: {name: netbox-token, key: token}
+    settings: {}
+  # NetBox in/out interface: in_if_nb_*, out_if_nb_*
+  netbox_interface:
+    enabled: false
+    config: {}      # url, ifindex_field: snmp_index (empty: match by name), mode: list|lookup
+    secretRef: {}   # token: {name: netbox-token, key: token}
+    settings: {}
+  # Customer of the source and destination address: src_customer_*, dst_customer_*
+  customer:
+    enabled: false
+    config: {}      # source: CSV path or URL (default: sample data), own_ranges: [10.0.0.0/8]
+    secretRef: {}   # token (optional): the Authorization header of a URL source
+    settings: {}
 
 # ---------------------------------------------------------------- DLQ replay (docs/dlq-replay.md)
 # One-off Job that inspects or re-sends flows-dlq. Leave enabled false in the release and

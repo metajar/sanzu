@@ -27,7 +27,7 @@ def notes(case):
 
 def gen_keys(cm):
     keys = list(cm.get("data", {})) + list(cm.get("binaryData", {}))
-    return sorted(k[len("data__gen__"):] for k in keys if k.startswith("data__"))
+    return sorted(k[len("data__gen__"):] for k in keys if k.startswith("data__gen__"))
 
 
 for case in t.cases():

@@ -1,0 +1,5 @@
+# A required setting must be given.
+# expect: enrichers.netbox_interface.config.url is required
+connect:
+  sampleData: true
+enrichers: {netbox_interface: {enabled: true, secretRef: {token: {name: a, key: b}}}}
