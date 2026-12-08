@@ -40,9 +40,12 @@ type enricher[K comparable] struct {
 
 	cache *cache[K]
 	queue chan job[K]
-	br    breaker
-	lim   *limiter
-	allow allowance
+	// beforeFetch, set by tests only, runs between a caller's cache read and its
+	// fetchAsync: the gap in which another fetch of the key can finish.
+	beforeFetch func()
+	br          breaker
+	lim         *limiter
+	allow       allowance
 
 	// Oldest fetch time served from the lookup cache in the current and in the
 	// previous minute (data age of a lookup-only enricher).
@@ -331,7 +334,7 @@ func (e *enricher[K]) fromCache(row Row, b *boundBinding, k K, bt *batch[K]) {
 		e.flagUnavailable(row, rBreaker, &bt.st)
 		return
 	}
-	f := e.fetchAsync(k)
+	f := e.fetchAsync(k, c, bt.now)
 	if f == nil { // the queue is full
 		if fallback != nil {
 			e.serve(row, b, k, fallback, bt)
@@ -424,13 +427,26 @@ func (e *enricher[K]) settle(p *pending[K], late reason, bt *batch[K]) {
 // Fetching.
 
 // fetchAsync returns the in-progress fetch of k, starting one if needed; nil if
-// there is no room to queue it.
-func (e *enricher[K]) fetchAsync(k K) *flight {
+// there is no room to queue it. seen is the entry the caller read: a fetch may
+// have finished since, and then its outcome is returned as a completed flight.
+func (e *enricher[K]) fetchAsync(k K, seen *centry, now int64) *flight {
+	if e.beforeFetch != nil {
+		e.beforeFetch()
+	}
 	s := &e.cache.shards[e.cache.index(k)]
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if f := s.flights[k]; f != nil {
 		return f
+	}
+	if cur := s.m[k]; cur != nil {
+		if cur != seen {
+			return finished(cur, 0)
+		}
+		// It failed and kept the old value, holding the key for a while.
+		if now < cur.retryAt.Load() {
+			return finished(nil, rError)
+		}
 	}
 	f := &flight{done: make(chan struct{})}
 	select {
@@ -446,7 +462,8 @@ func (e *enricher[K]) refresh(k K, c *centry, now int64) {
 	if now < c.retryAt.Load() || e.br.blocked(now) || !c.refreshing.CompareAndSwap(false, true) {
 		return
 	}
-	if e.fetchAsync(k) == nil {
+	// If nothing is in progress, nothing else will clear the mark.
+	if f := e.fetchAsync(k, c, now); f == nil || f.isDone() {
 		c.refreshing.Store(false)
 	}
 }
