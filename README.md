@@ -72,7 +72,9 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 | `kafka` | apache/kafka 4.4.0 (KRaft) | `kafka:9092` | |
 | `kafka-init` | apache/kafka | n/a | One-shot: creates `flows-raw` (24 partitions, 48 h) and `flows-dlq`. |
 | `goflow2` | goflow2 v2.2.7 | `goflow2:2055/udp`, `:6343/udp`, `:8080/metrics` | Writes binary FlowMessage keyed by exporter. |
+| `goflow2-netstat` | node-exporter 1.13.1 | `goflow2:9100/metrics` (not published) | Kernel UDP counters of goflow2's network namespace (UDP loss ahead of goflow2). |
 | `generator` (x2) | nflow-generator | n/a | NetFlow v5 mock exporters, about 40 flows/s total. |
+| `flowgen` | python 3.13 (`generator/flowgen.py`) | n/a | Demo exporters edge-2 to edge-5: sFlow, NetFlow v9, IPFIX with sampling rates and inventory interfaces. |
 | `connect` | Redpanda Connect 4.121.0 | `connect:4195` (`/ready`, `/metrics`) | Consumer group `sanzu-connect`. |
 | `grafana` | Grafana 13.3.2 + ClickHouse plugin 4.25.0 | `grafana:3000` | Datasources uid `clickhouse` (read-only user `grafana`) and `prometheus`. |
 | `prometheus` | Prometheus 3.16.0 | `prometheus:9090` | Scrapes every tier; rules from `prometheus/rules/`. |
@@ -102,13 +104,14 @@ Prometheus (`deploy/docker/monitoring.yaml`, config `prometheus/prometheus.yaml`
 | Job | Targets | Key series |
 |---|---|---|
 | `goflow2` | `goflow2:8080` | `goflow2_flow_process_nf_flowset_total` (v5 records), `goflow2_flow_process_nf_flowset_records_total` (v9/IPFIX), `goflow2_flow_process_sf_samples_total` (sFlow), `goflow2_flow_dropped_packets_total`, `goflow2_flow_decoder_error_total` |
+| `goflow2-udp` | `goflow2:9100` (node-exporter in goflow2's network namespace) | `node_netstat_Udp{,6}_RcvbufErrors` (kernel receive-buffer drops), `..._InDatagrams`, `..._InErrors`, `..._NoPorts`, `node_udp_queues` |
 | `kafka` | `kafka-exporter:9308` | `kafka_brokers`, `kafka_topic_partition_current_offset`, `kafka_consumergroup_lag` (-1 = no committed offset yet) |
 | `connect` | `connect:4195` | `input_received`, `processor_received` (flows into the ClickHouse batch), `output_sent` / `output_error` per output label, `output_latency_ns`, `kafka_lag`, enrichment `sanzu_enrich_*{processor}` |
 | `clickhouse` | `clickhouse-0{1,2}:9363` | `ClickHouseProfileEvents_InsertedRows`, `..._InsertQuery`, `..._InsertQueryTimeMicroseconds`, `ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay` |
 | `clickhouse-tables` | `clickhouse-0{1,2}:8123` | `sanzu_clickhouse_table_rows{table}`: active rows per `sanzu` table, from a read-only SQL query in ClickHouse's Prometheus output format |
 | `clickhouse-exporters` (every 60 s) | `clickhouse-01:8123` (one target: the query reads the Distributed rollups) | `sanzu_exporter_last_flow_age_seconds{exporter, exporter_name}`, `sanzu_exporter_unknown_sampling_ratio{exporter, exporter_name}`: per-exporter last flow and unknown-sampling share, from a read-only SQL query on `flows_1m` / `flows_1h`, as `sanzu_metrics` |
 
-`prometheus/rules/sanzu-recording.yaml` turns these into one flows/s series per tier (`sanzu:collector_flows:rate1m`, `sanzu:kafka_in_flows:rate1m`, `sanzu:connect_in_flows:rate1m`, `sanzu:connect_out_flows:rate1m`, `sanzu:clickhouse_inserted_flows:rate1m`), plus `sanzu:dlq_flows:rate1m` and `sanzu:kafka_consumer_lag:sum`. Connect's `output_sent` counts archived batches, not flows, so Connect out reads the batch processor's input by its path in `connect/pipeline.yaml`; update the rule if the output layout changes.
+`prometheus/rules/sanzu-recording.yaml` turns these into one flows/s series per tier (`sanzu:collector_flows:rate1m`, `sanzu:kafka_in_flows:rate1m`, `sanzu:connect_in_flows:rate1m`, `sanzu:connect_out_flows:rate1m`, `sanzu:clickhouse_inserted_flows:rate1m`), plus `sanzu:dlq_flows:rate1m` and `sanzu:kafka_consumer_lag:sum`. UDP loss ahead of goflow2 is recorded as `sanzu:collector_udp_rcvbuf_drops:rate1m` and `sanzu:collector_udp_loss:ratio_rate5m`. Connect's `output_sent` counts archived batches, not flows, so Connect out reads the batch processor's input by its path in `connect/pipeline.yaml`; update the rule if the output layout changes.
 
 Alerts (`prometheus/rules/sanzu-alerts.yaml`; thresholds are starting points):
 
@@ -117,6 +120,7 @@ Alerts (`prometheus/rules/sanzu-alerts.yaml`; thresholds are starting points):
 | `SanzuTargetDown` | a scrape target is down for 2 m |
 | `SanzuKafkaConsumerLagHigh` | group `sanzu-connect` lags > 100000 records on `flows-raw` for 10 m |
 | `SanzuCollectorReceiveDrops` | goflow2 dropped any received packet in the last 5 m |
+| `SanzuCollectorUdpLoss` | the kernel drops > 0.1% of the datagrams arriving for goflow2 (full socket receive buffer) for 5 m |
 | `SanzuCollectorDecodeErrors` | goflow2 decode errors keep rising for 10 m |
 | `SanzuDLQRateNonZero` | Connect writes to `flows-dlq` (decode failures, or rows ClickHouse rejected as bad data) |
 | `SanzuConnectOutputErrors` | a Connect output reports errors for 5 m |
@@ -131,9 +135,10 @@ Grafana dashboard **Pipeline health** (`grafana/dashboards/pipeline-health.json`
 ```sh
 make test-monitoring        # stack must be running (make up): targets up, one series per tier, every panel has data
 make test-monitoring-rules  # no stack: promtool config check, rule unit tests (prometheus/tests/), dashboard static check
+make test-udp-loss          # make up, then flood goflow2 (fixed datagram count) and check the kernel drop metric rises
 ```
 
-**UDP loss ahead of the collector (PRD M4).** goflow2 reports only what reaches its process: `goflow2_flow_dropped_packets_total` counts packets it dropped from its own queue. Datagrams the kernel drops because goflow2's socket buffer is full, and packets lost on the network, are not exported by goflow2 or Docker, and Prometheus has nothing to scrape for them. To check the kernel side by hand, read the counters in goflow2's network namespace: `docker compose --env-file .env -f deploy/docker/compose.yaml exec goflow2 grep Udp: /proc/net/snmp` (`RcvbufErrors`, `InErrors`). Network loss can only be estimated from exporter-side counters or NetFlow v9/IPFIX sequence numbers, which goflow2 does not expose. Lost flows are not recoverable.
+**UDP loss ahead of the collector (PRD M4).** `goflow2_flow_dropped_packets_total` counts packets goflow2 dropped from its own queue. Datagrams the kernel drops because a goflow2 socket buffer is full are counted by `goflow2-netstat`, a node-exporter in goflow2's network namespace (on Kubernetes a sidecar in the goflow2 pod, `goflow2.udpMetrics`), and shown on the Pipeline health dashboard; `make test-udp-loss` floods the stack to check it. Loss on the network, on the host interface or in Docker's published-port path is still not counted. What to do when `SanzuCollectorUdpLoss` fires: [goflow2/README.md](goflow2/README.md#udp-loss).
 
 ## Load test B (benchmark gate)
 
@@ -181,5 +186,5 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 - Docker credentials are plaintext defaults, for local testing only (PRD X2): ClickHouse `default` has no password, `grafana`/`grafana` is read-only, and the Grafana login is admin/admin. Kafka and ClickHouse run without TLS.
 - Single Kafka broker and single Keeper node, with no replication of Kafka data.
 - Grafana installs the ClickHouse plugin on first start, so it needs internet access then.
-- No Alertmanager in Docker: alerts are visible in Prometheus only. UDP loss ahead of goflow2 is not exported (see Monitoring).
+- No Alertmanager in Docker: alerts are visible in Prometheus only. UDP loss is measured only at goflow2's sockets, not on the network or host (see Monitoring).
 - On Kubernetes, goflow2 v2.2.7 produces to Kafka with acks=1 (hard-coded), so a broker crash can drop a few ms of unacknowledged records (see deploy/helm/README.md).

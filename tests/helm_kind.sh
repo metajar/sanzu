@@ -24,7 +24,7 @@ ALTINITY_URL=https://github.com/Altinity/clickhouse-operator/releases/download/r
 ALTINITY_SHA=b06241f34f07ebc611090edc4be036a4d4d1c680f82f4df1c5496cc808cb7a13
 # Images in the host Docker cache are loaded into the node to save pulls (others are pulled).
 LOAD_IMAGES="clickhouse/clickhouse-server:26.8.55.16 clickhouse/clickhouse-keeper:26.8.55.16
- netsampler/goflow2:v2.2.7 redpandadata/connect:4.121.0 grafana/grafana:13.3.2
+ netsampler/goflow2:v2.2.7 prom/node-exporter:v1.13.1 redpandadata/connect:4.121.0 grafana/grafana:13.3.2
  quay.io/strimzi/operator:1.3.1 quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
  altinity/clickhouse-operator:0.27.4 altinity/metrics-exporter:0.27.4"
 

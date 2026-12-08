@@ -5,7 +5,7 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-release check
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -59,6 +59,9 @@ test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to
 
 test-flowgen: up ## Start the stack, then check sFlow, NetFlow v9 and IPFIX flows arrive with exporter, sampling rate, interfaces and enrichment
 	python3 tests/flowgen_e2e.py
+
+test-udp-loss: up ## Start the stack, then flood goflow2 and check the kernel UDP drop metric rises (leaves it running)
+	tests/udp_loss.sh
 
 test-security: up ## Start the stack, then check ports bind to loopback, query-log TTL, ClickHouse read users (leaves it running)
 	tests/security_docker.sh live

@@ -13,6 +13,7 @@ Every image and plugin the repo uses, pinned exactly. Update a version here and 
 | goflow2 `flow.proto` | v2.2.7, commit 74af41be | `connect/proto/flow.proto` | Vendored unchanged; must match the goflow2 image. See `connect/proto/README.md`. |
 | Flow generator | `networkstatic/nflow-generator@sha256:e8a187f9f68abc8bf45b26d2091a9dc3baa63feea5048d8608e1f42c2f6146fd` | `collector.yaml` (`generator`) | NetFlow v5, Apache-2.0. The only published tag is `latest` (2024-05-07), so it is pinned by digest. The Java IPFIX generator was dropped (it leaked memory; see `generator/README.md`). |
 | Demo exporters (`flowgen`) | `python:3.13.18-alpine3.24` (same pin as the test image below) | `demo.yaml` (`flowgen`) | `generator/flowgen.py`, standard library only, no third-party encoder: sFlow v5, NetFlow v9 and IPFIX (hand-written, templates and sampling options re-sent every 10 s). Added in 0.1.1. |
+| node-exporter | `prom/node-exporter:v1.13.1` | `collector.yaml` (`goflow2-netstat`), `deploy/helm/sanzu/values.yaml` `images.nodeExporter` | Kernel UDP counters of goflow2's network namespace (PRD M4, added in 0.1.1). Latest release on 2026-12-08 (published 2026-11-19). Index digest `sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe`. Apache-2.0. |
 | Redpanda Connect | `redpandadata/connect:4.121.0` | `connect.yaml` (`connect`), `tests/smoke_connect.sh`, `connect/tests/fixtures/gen.sh` | ETL runtime. Only Apache-2.0 components are used. |
 | Grafana | `grafana/grafana:13.3.2` | `grafana.yaml` (`grafana`) | Current Grafana release. |
 | Prometheus | `prom/prometheus:v3.16.0` | `monitoring.yaml` (`prometheus`), `tests/monitoring_rules.sh` (`promtool`) | Latest stable release on 2026-12-05 (v3.17.0 was still a release candidate). Picked in the monitoring task. |
@@ -21,7 +22,7 @@ Every image and plugin the repo uses, pinned exactly. Update a version here and 
 
 ## Kubernetes (`deploy/helm/`)
 
-The chart reuses the runtime images above (ClickHouse, Keeper, goflow2, Connect, Grafana and its plugin) from `deploy/helm/sanzu/values.yaml` `images:`. Kubernetes adds:
+The chart reuses the runtime images above (ClickHouse, Keeper, goflow2 and its node-exporter sidecar, Connect, Grafana and its plugin) from `deploy/helm/sanzu/values.yaml` `images:`. Kubernetes adds:
 
 | Component | Pin | Used in | Reason / source |
 |---|---|---|---|
@@ -50,6 +51,6 @@ Downloaded on demand, sha256-checked, into `$SANZU_TOOLS_DIR` (default `~/.cache
 |---|---|---|---|
 | Bento | `ghcr.io/warpstreamlabs/bento:1.23.0` | `tests/smoke_connect.sh` | Proves the Connect config also lints and passes its unit tests under the MIT-licensed Bento fork (fallback runtime). |
 | kcat | `edenhill/kcat:1.7.1` | `tests/smoke_collector.sh` | Reads `flows-raw` with keys to check the collector's output. |
-| Python | `python:3.13.18-alpine3.24` | `tests/smoke_collector.sh` | Decodes FlowMessage records with the stdlib. Exact patch tag (image built 2026-11-05, index digest `sha256:9ef1a599f863…`). |
+| Python | `python:3.13.18-alpine3.24` | `tests/smoke_collector.sh`, `tests/udp_loss.sh` (flood senders) | Decodes FlowMessage records with the stdlib. Exact patch tag (image built 2026-11-05, index digest `sha256:9ef1a599f863…`). |
 | busybox | `busybox` (not pulled) | `tests/smoke_connect.sh` | Stand-in service in a `docker compose config` check only; never pulled or run. |
 | SeaweedFS | `chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9` | `tests/helm/kind/s3.yaml` | In-cluster S3 for the backup check in `make helm-kind`. MinIO's images are no longer published on Docker Hub or quay.io. |
