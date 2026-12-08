@@ -89,9 +89,10 @@ for case, nreplicas in REPLICAS.items():
     for name, want in {
         "sanzu-goflow2": [("topic", "flows-raw", "literal", ("Describe", "Write"), "allow")],
         "sanzu-connect": sorted([
-            ("topic", "flows-raw", "literal", ("Describe", "Read"), "allow"),
+            ("topic", "flows-raw", "literal", ("Describe", "Read", "Write"), "allow"),
             ("group", "sanzu-connect", "literal", ("Read",), "allow"),
-            ("topic", "flows-dlq", "literal", ("Describe", "Write"), "allow"),
+            ("topic", "flows-dlq", "literal", ("Describe", "Read", "Write"), "allow"),
+            ("group", "sanzu-dlq-replay", "prefix", ("Read",), "allow"),
         ]),
     }.items():
         u = t.one(docs, "KafkaUser", name)

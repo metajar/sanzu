@@ -1,0 +1,10 @@
+# DLQ replay Job on, with every option set (tests/helm/assert_dlq_replay.py).
+dlqReplay:
+  enabled: true
+  dryRun: false
+  class: "insert:469"
+  from: 1796700000
+  to: "2026-12-09T00:00:00Z"
+  includeBatched: true
+connect:
+  sampleData: true

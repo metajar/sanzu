@@ -1,0 +1,127 @@
+{{- /*
+DLQ replay (dlqReplay.enabled): a one-off Job running connect/dlq/replay.sh in the Connect image,
+with Connect's Kafka user, ClickHouse user and CAs (templates/connect/deployment.yaml).
+Component "dlq-replay", not "connect": the Connect Service and PDB must not select it.
+*/ -}}
+{{- if .Values.dlqReplay.enabled }}
+{{- $r := .Values.dlqReplay }}
+{{- $files := dict "ctx" $ "globs" (list "files/connect/dlq/*") "prefix" "files/connect/" }}
+{{- $name := printf "%s-dlq-replay" (include "sanzu.fullname" .) }}
+{{- $args := list (printf "--group=%s" (required "dlqReplay.group is required" $r.group)) }}
+{{- if $r.dryRun }}{{ $args = append $args "--dry-run" }}{{ end }}
+{{- if $r.includeBatched }}{{ $args = append $args "--include-batched" }}{{ end }}
+{{- with $r.class }}{{ $args = append $args (printf "--class=%s" .) }}{{ end }}
+{{- range $flag := list "from" "to" }}
+{{- $v := index $r $flag }}
+{{- if $v }}
+{{- /* a number from a values file is a float: print unix seconds, not 1.7e+09 */}}
+{{- if kindIs "float64" $v }}{{ $v = int64 $v }}{{ end }}
+{{- $args = append $args (printf "--%s=%v" $flag $v) }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "dlq-replay") | nindent 4 }}
+{{- include "sanzu.filesConfigMapData" $files }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "dlq-replay") | nindent 4 }}
+spec:
+  # A failed replay is looked at, then run again; it resumes from its group's position.
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        {{- include "sanzu.labels" (dict "ctx" $ "component" "dlq-replay") | nindent 8 }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "connect") | nindent 8 }}
+      containers:
+        - name: dlq-replay
+          image: {{ include "sanzu.image" (dict "ctx" $ "key" "connect") }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: ["sh", "/connect/dlq/replay.sh"]
+          args:
+            {{- toYaml $args | nindent 12 }}
+          env:
+            - name: KAFKA_BROKERS
+              value: {{ include "sanzu.kafkaBootstrap" . | quote }}
+            - name: KAFKA_TLS_ENABLED
+              value: "true"
+            - name: KAFKA_SASL_MECHANISM
+              value: SCRAM-SHA-512
+            - name: KAFKA_SASL_USER
+              value: {{ include "sanzu.kafkaUserConnect" . | quote }}
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sanzu.kafkaUserConnect" . }}
+                  key: password
+            - name: KAFKA_TOPIC_RAW
+              value: {{ .Values.kafka.topics.flowsRaw.name | quote }}
+            - name: KAFKA_TOPIC_DLQ
+              value: {{ .Values.kafka.topics.flowsDlq.name | quote }}
+            - name: CLICKHOUSE_URL
+              value: {{ printf "https://%s:8443" (include "sanzu.clickhouseHost" .) | quote }}
+            - name: CLICKHOUSE_USER
+              value: sanzu_ingest
+            - name: CLICKHOUSE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sanzu.chSecretName" . }}
+                  key: ingest-password
+            - name: SSL_CERT_DIR
+              value: /etc/sanzu/ca
+          {{- with $r.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- include "sanzu.containerSecurity" (dict "readOnly" true) | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: connect
+              mountPath: /connect
+              readOnly: true
+            - name: ca
+              mountPath: /etc/sanzu/ca
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: connect
+          configMap:
+            name: {{ $name }}
+            items:
+              {{- include "sanzu.filesVolumeItems" $files | nindent 14 }}
+        - name: ca
+          projected:
+            sources:
+              - secret:
+                  name: {{ include "sanzu.kafkaCaSecret" . }}
+                  items:
+                    - key: ca.crt
+                      path: kafka-ca.crt
+              - secret:
+                  name: {{ include "sanzu.chTlsSecretName" . }}
+                  items:
+                    - key: ca.crt
+                      path: clickhouse-ca.crt
+{{- end }}
