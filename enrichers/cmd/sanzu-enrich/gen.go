@@ -303,9 +303,8 @@ func defaultYAML(in sdk.Info) []byte {
 		}
 		fmt.Fprintf(&b, "    %s: ${%s:}%s\n", c.Name, c.Env, required)
 	}
-	b.WriteString("  snapshot_dir: ${SANZU_ENRICH_SNAPSHOT_DIR:}\n")
 	d := in.Defaults
-	fmt.Fprintf(&b, "  # Settings (defaults shown):\n  # sync_interval: %s   # listed sources\n  # ttl: %s             # lookup-only sources\n  # negative_ttl: %s\n  # wait_budget: %s\n  # source_rps: %g\n  # max_bytes: %d\n",
+	fmt.Fprintf(&b, "  # Settings (defaults shown):\n  # sync_interval: %s   # listed sources\n  # ttl: %s             # lookup-only sources\n  # negative_ttl: %s\n  # wait_budget: %s\n  # source_rps: %g\n  # max_bytes: %d\n  # snapshot_dir:      # overrides SANZU_ENRICH_SNAPSHOT_DIR\n",
 		d.SyncInterval, d.TTL, d.NegativeTTL, d.WaitBudget, d.SourceRPS, d.MaxBytes)
 	return b.Bytes()
 }

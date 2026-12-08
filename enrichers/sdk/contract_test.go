@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -150,4 +152,46 @@ func TestZeroUintKeySkipped(t *testing.T) {
 			t.Errorf("%T(%v): got %v flags %v", v, v, r["t_got"], sdktest.Flags(r))
 		}
 	}
+}
+
+func TestSnapshotDirFromEnv(t *testing.T) {
+	register(t, lister{newFake("192.0.2.1")})
+	global, own := t.TempDir(), t.TempDir()
+	for _, c := range []struct{ name, yaml, env, want string }{
+		{"env is the default", "", global, global},
+		{"an empty YAML value keeps it", "  snapshot_dir: ${UNSET:}\n", global, global},
+		{"YAML overrides it", "  snapshot_dir: " + own + "\n", global, own},
+		{"neither", "", "", ""},
+		{"kept when another setting is invalid", "  ttl: -1s\n", global, global},
+	} {
+		env := func(k string) string {
+			if k == "SANZU_ENRICH_SNAPSHOT_DIR" {
+				return c.env
+			}
+			return ""
+		}
+		dir := writeDir(t, map[string]string{"t.yaml": "t:\n  enabled: true\n" + c.yaml})
+		tool, err := sdk.OpenTool("t", sdk.ToolOptions{Dir: dir, Env: env})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := tool.Settings().SnapshotDir; got != c.want {
+			t.Errorf("%s: snapshot dir %q, want %q", c.name, got, c.want)
+		}
+		tool.Close()
+	}
+
+	// The runtime reads it through RuntimeOptions.Env and writes there.
+	written := t.TempDir()
+	h := startFiles(t, map[string]string{"t.yaml": "t:\n  enabled: true\n"}, sdk.RuntimeOptions{Env: func(k string) string {
+		if k == "SANZU_ENRICH_SNAPSHOT_DIR" {
+			return written
+		}
+		return ""
+	}})
+	h.expect(h.one("192.0.2.1"), "site-192.0.2.1")
+	eventually(t, "a snapshot in the env directory", func() bool {
+		_, err := os.Stat(filepath.Join(written, "t.snap"))
+		return err == nil
+	})
 }

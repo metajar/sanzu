@@ -139,6 +139,8 @@ func parseFile(path string) (*yaml.Node, error) {
 }
 
 // loadConfig reads <dir>/*.yaml. A missing directory configures nothing.
+const snapshotDirEnv = "SANZU_ENRICH_SNAPSHOT_DIR"
+
 func loadConfig(dir string, env func(string) string) (map[string]*entryConfig, error) {
 	if env == nil {
 		env = os.Getenv
@@ -294,6 +296,11 @@ func loadEntry(name string, node *yaml.Node, env func(string) string) (*entryCon
 	}
 
 	e.settings = mergeSettings(DefaultSettings, def.defaults)
+	// The deployment's snapshot directory; a non-empty snapshot_dir overrides it.
+	snapshots := env(snapshotDirEnv)
+	if snapshots != "" {
+		e.settings.SnapshotDir = snapshots
+	}
 	for _, p := range settings {
 		if p.val.Kind != yaml.ScalarNode {
 			e.problems = append(e.problems, p.key+": must be a single value")
@@ -309,6 +316,7 @@ func loadEntry(name string, node *yaml.Node, env func(string) string) (*entryCon
 	if err := e.settings.validate(); err != nil {
 		e.problems = append(e.problems, err.Error())
 		e.settings = DefaultSettings
+		e.settings.SnapshotDir = snapshots
 	}
 
 	e.bindings, err = safeCall(func() ([]Binding, error) {

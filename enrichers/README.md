@@ -50,7 +50,6 @@ exporter_team:
     url: ${SANZU_ENRICH_EXPORTER_TEAM_URL:}
     # secrets come only from SANZU_ENRICH_<NAME>_<FIELD>
   ttl: 15m            # any setting below
-  snapshot_dir: ${SANZU_ENRICH_SNAPSHOT_DIR:}
 ```
 
 | Setting | Default | Applies to | Meaning |
@@ -68,7 +67,7 @@ exporter_team:
 | `breaker_failures` / `breaker_cooldown` | 5 / 30s | lookup | stop calling a failing source (cooldown doubles to 5m) |
 | `stale_after` | 2 × sync_interval, or ttl | | flag values older than this |
 | `max_bytes` | 256MiB | | table bound (a larger list is rejected) |
-| `snapshot_dir` | "" | listed | warm start after a restart |
+| `snapshot_dir` | `$SANZU_ENRICH_SNAPSHOT_DIR` | listed | warm start after a restart (neither set: no snapshot; an empty YAML value keeps the default) |
 
 Malformed YAML, unknown keys or enrichers, a secret in YAML and a dependency
 cycle stop the processor from starting. Everything else (missing token, bad
