@@ -1,0 +1,664 @@
+#!/usr/bin/env python3
+"""Insert fault-injection test (`make test-insert-faults`; needs the running Docker stack).
+
+Proves at-least-once delivery without silent loss from Kafka to raw flows and the three
+rollups while inserts fail, and measures duplicates. Method and results:
+docs/benchmarks/insert-faults.md.
+
+Each fault produces its own records into flows-raw: its own exporter addresses, one unique
+src_addr per record (the sequence number) and known bytes/packets, so the generator traffic
+that keeps running is never counted. Faults (FAULTS, default all):
+
+  retry-block   the same INSERT blocks sent again, concurrently, to both replicas, as
+                sanzu_ingest: every copy must be deduplicated, raw and rollups (no fault;
+                checks the pinned insert settings)
+  ch-kill       SIGKILL clickhouse-01, Connect's insert endpoint, part-way through a run
+  connect-kill  pause Kafka so offsets cannot be committed, let Connect insert what it has
+                fetched, SIGKILL Connect, unpause Kafka; the test checks that rows were
+                stored whose offsets were not committed
+  stall         `docker pause` clickhouse-01 for STALL_S, longer than Connect's 30 s timeout
+  keeper-stall  `docker pause` clickhouse-keeper for STALL_S: clickhouse-01 has the whole
+                request but cannot commit it before Connect gives up and sends it again
+
+FAILS when a produced record is missing from raw (either replica) or from a rollup, when a
+rollup differs from the raw rows of the same replica, when stored values differ from the
+produced ones, when something reached flows-dlq, when a fault did not take effect, or (for
+retry-block only) on any duplicate. Duplicates caused by faults are reported, not failed.
+
+Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40),
+ENV_FILE (./.env), REPORT_JSON (write the results there), SABOTAGE (proof that the checks
+can fail, applied before counting: lose-raw, alter-raw, lose-rollup, extra-rollup).
+"""
+import collections
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "loadtest"))
+import flowpb  # noqa: E402
+
+KCAT_IMAGE = os.environ.get("KCAT_IMAGE", "edenhill/kcat:1.7.1")
+RECORDS = int(os.environ.get("RECORDS", "150000"))
+ALL_FAULTS = ["retry-block", "ch-kill", "connect-kill", "stall", "keeper-stall"]
+FAULTS = os.environ.get("FAULTS", " ".join(ALL_FAULTS)).split()
+STALL_S = int(os.environ.get("STALL_S", "40"))
+SABOTAGE = os.environ.get("SABOTAGE", "")
+EXPORTERS = 12
+REPLICAS = ("clickhouse-01", "clickhouse-02")
+ROLLUPS = ("flows_1m", "flows_5m", "flows_1h")
+FAULT_AT = 0.15  # fault once this share of the run is stored
+SERVICES = ("clickhouse-keeper", "kafka", "clickhouse-01", "clickhouse-02", "connect")
+
+
+def env_file():
+    path = os.environ.get("ENV_FILE", os.path.join(ROOT, ".env"))
+    if not os.path.exists(path):
+        return None, {}
+    pairs = (l.strip().split("=", 1) for l in open(path) if "=" in l and not l.startswith("#"))
+    return path, dict(pairs)
+
+
+ENV_PATH, ENV = env_file()
+CH_URL = "http://localhost:%s/" % ENV.get("CLICKHOUSE_HTTP_PORT", "8123")
+CONNECT_URL = "http://localhost:%s" % ENV.get("CONNECT_HTTP_PORT", "4195")
+NETWORK = ENV.get("COMPOSE_PROJECT_NAME", "docker") + "_default"
+COMPOSE = ["docker", "compose"] + (["--env-file", ENV_PATH] if ENV_PATH else []) + [
+    "-f", os.path.join(ROOT, "deploy/docker/compose.yaml")]
+
+
+class Fail(Exception):
+    pass
+
+
+def log(msg):
+    print("insert_faults: %s" % msg, flush=True)
+
+
+def run(cmd, data=None, timeout=120):
+    p = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
+    if p.returncode:
+        raise Fail("%s: exit %d: %s" % (" ".join(cmd[:8]), p.returncode,
+                                         p.stderr.decode(errors="replace")[-600:]))
+    return p.stdout
+
+
+def ch(sql, data=None, user=None, timeout=120, params=""):
+    """Query clickhouse-01 over its published HTTP port."""
+    url = CH_URL + "?" + params
+    body = sql.encode()
+    if data is not None:
+        url += "&query=" + urllib.parse.quote(sql)
+        body = data
+    req = urllib.request.Request(url, data=body)
+    if user:
+        req.add_header("X-ClickHouse-User", user)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read().decode()
+    except urllib.error.HTTPError as e:
+        raise Fail("ClickHouse: %s" % e.read().decode(errors="replace")[:600])
+
+
+def rows(sql):
+    return [l.split("\t") for l in ch(sql + " FORMAT TSV").splitlines()]
+
+
+def on(replica, table):
+    return "remote('%s', sanzu.%s_local)" % (replica, table)
+
+
+def system_on(replica, *statements):
+    """Run SYSTEM statements on one replica (remote() cannot)."""
+    run(COMPOSE + ["exec", "-T", replica, "clickhouse-client", "--multiquery", "--query",
+                   "; ".join(statements)], timeout=180)
+
+
+def sync_replicas():
+    for r in REPLICAS:
+        system_on(r, *("SYSTEM SYNC REPLICA sanzu.%s_local" % t for t in ("flows",) + ROLLUPS))
+
+
+def container(service):
+    ids = run(COMPOSE + ["ps", "-a", "-q", service]).decode().split()
+    if not ids:
+        raise Fail("no container for service %s (is the stack up? make up)" % service)
+    return ids[0]
+
+
+def state(cid):
+    return run(["docker", "inspect", "-f",
+                "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}",
+                cid]).decode().split()
+
+
+def wait(what, check, timeout, every=1.0):
+    end = time.time() + timeout
+    last = None
+    while True:
+        try:
+            got = check()
+            if got:
+                return got
+        except (Fail, OSError, subprocess.TimeoutExpired) as e:
+            last = e
+        if time.time() > end:
+            raise Fail("%s (after %ds)%s" % (what, timeout, ": %s" % last if last else ""))
+        time.sleep(every)
+
+
+def wait_healthy(*services):
+    for s in services:
+        cid = container(s)
+        wait("%s not healthy" % s, lambda: state(cid) == ["running", "healthy"], 120)
+
+
+def restore():
+    """Leave the stack running and unpaused, whatever happened."""
+    for s in SERVICES:
+        try:
+            cid = container(s)
+            st = state(cid)[0]
+            if st == "paused":
+                run(["docker", "unpause", cid])
+            elif st != "running":
+                run(["docker", "start", cid])
+        except Exception as e:  # keep restoring the others
+            log("restore %s: %s" % (s, e))
+    try:
+        wait_healthy(*SERVICES)
+    except Fail as e:
+        log("restore: %s" % e)
+
+
+# ---------------------------------------------------------------- Kafka
+
+def kafka_tool(args):
+    return run(COMPOSE + ["exec", "-T", "kafka", "sh", "-c",
+                          "KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/%s" % args], timeout=60).decode()
+
+
+def end_offsets(topic):
+    out = kafka_tool("kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic %s" % topic)
+    return {int(l.split(":")[1]): int(l.split(":")[2]) for l in out.split() if l.count(":") == 2}
+
+
+def committed_offsets():
+    out = kafka_tool("kafka-consumer-groups.sh --bootstrap-server kafka:9092 "
+                     "--describe --group sanzu-connect")
+    got = {}
+    for l in out.splitlines():
+        f = l.split()
+        if len(f) > 4 and f[1] == "flows-raw" and f[3].isdigit():
+            got[int(f[2])] = int(f[3])
+    return got
+
+
+# ---------------------------------------------------------------- records
+
+class Dataset:
+    """The records of one fault: identity is (exporter, sequence number)."""
+
+    def __init__(self, nonce, fid, n):
+        self.n = n
+        # fd5a:<nonce>:<fault>:<kind 1=exporter 2=source>::<number>
+        base = bytes([0xFD, 0x5A]) + nonce.to_bytes(4, "big") + bytes([0, fid])
+        self.exp_base = base + bytes([0, 1, 0, 0])
+        self.src_base = base + bytes([0, 2, 0, 0])
+        self.exporters = [self.exp_base + (k + 1).to_bytes(4, "big") for k in range(EXPORTERS)]
+        self.exp_text = [ipv6_text(e) for e in self.exporters]
+        self.where = "exporter_address IN (%s)" % ",".join("toIPv6('%s')" % e for e in self.exp_text)
+        self.per_exporter = collections.defaultdict(lambda: [0, 0, 0])  # flows, bytes, packets
+        for i in range(n):
+            t = self.per_exporter[self.exp_text[i % EXPORTERS]]
+            t[0] += 1
+            t[1] += self.bytes_of(i)
+            t[2] += self.packets_of(i)
+        self.offset = {}  # sequence number -> (partition, offset), filled by produce()
+
+    @staticmethod
+    def bytes_of(i):
+        return 1000 + i % 1000
+
+    @staticmethod
+    def packets_of(i):
+        return 1 + i % 7
+
+    def src(self, i):
+        return self.src_base + i.to_bytes(4, "big")
+
+    def seq_of_hex(self, text):
+        return int(text[-8:], 16)
+
+    def produce(self):
+        """Produce to flows-raw (key = exporter address) and read back each record's offset."""
+        now = int(time.time())
+        t0 = (now - 5) * 1000
+        keys = [e.encode() for e in self.exp_text]
+        parts = []
+        for i in range(self.n):
+            msg = flowpb.encode({
+                "type": "IPFIX", "time_received_ns": now * 10**9,
+                "time_flow_start_ns": (now - 10) * 10**9, "time_flow_end_ns": now * 10**9,
+                "sampler_address": self.exporters[i % EXPORTERS], "sampling_rate": 1000,
+                "src_addr": self.src(i), "dst_addr": bytes.fromhex("20010db8000000000000000000000001"),
+                "etype": 34525, "proto": 6, "src_port": 443, "dst_port": 51000,
+                "bytes": self.bytes_of(i), "packets": self.packets_of(i)})
+            parts.append(keys[i % EXPORTERS] + b"|SZK|" + flowpb.record(msg))
+        run(["docker", "run", "--rm", "-i", "--network", NETWORK, KCAT_IMAGE, "-b", "kafka:9092",
+             "-t", "flows-raw", "-P", "-K", "|SZK|", "-D", "|SZR|",
+             "-X", "topic.partitioner=murmur2_random"], data=b"|SZR|".join(parts))
+        out = run(["docker", "run", "--rm", "--network", NETWORK, KCAT_IMAGE, "-b", "kafka:9092",
+                   "-t", "flows-raw", "-C", "-e", "-q", "-o", "s@%d" % t0, "-f", "%p %o %S\n%s"],
+                  timeout=180)
+        pos = 0
+        while pos < len(out):
+            nl = out.index(b"\n", pos)
+            p, o, size = (int(x) for x in out[pos:nl].split())
+            value = out[nl + 1:nl + 1 + size]
+            pos = nl + 1 + size
+            at = value.find(self.src_base)
+            if at >= 0:
+                self.offset[int.from_bytes(value[at + 12:at + 16], "big")] = (p, o)
+        if len(self.offset) != self.n:
+            raise Fail("read back %d of %d produced records from flows-raw" % (len(self.offset), self.n))
+        self.partitions = sorted({p for p, _ in self.offset.values()})
+        self.next_offset = {p: max(o for q, o in self.offset.values() if q == p) + 1
+                            for p in self.partitions}
+
+    def stored(self):
+        return int(ch("SELECT uniqExact(src_addr) FROM sanzu.flows_local WHERE %s" % self.where,
+                      timeout=10))
+
+    def stored_ids(self):
+        return {self.seq_of_hex(r[0]) for r in
+                rows("SELECT DISTINCT hex(src_addr) FROM sanzu.flows_local WHERE %s" % self.where)}
+
+
+def ipv6_text(b):
+    return ":".join("%x" % int.from_bytes(b[i:i + 2], "big") for i in range(0, 16, 2))
+
+
+# ---------------------------------------------------------------- observations
+
+def dedup_blocks():
+    out = {}
+    for r in REPLICAS:
+        v = rows("SELECT sum(value) FROM remote('%s', system.events) "
+                 "WHERE event = 'DuplicatedInsertedBlocks'" % r)
+        out[r] = int(v[0][0] or 0) if v else 0
+    return out
+
+
+def insert_errors():
+    """Failed batch INSERT attempts counted by Connect (resets when Connect restarts)."""
+    with urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=5) as r:
+        text = r.read().decode()
+    return int(sum(float(l.split()[-1]) for l in text.splitlines()
+                   if re.match(r'output_error\{label="clickhouse"', l)))
+
+
+def server_inserts(since):
+    """What clickhouse-01 logged for Connect's INSERTs started since `since` (server time):
+    failed ones, and ones it finished only after Connect's 30 s timeout."""
+    system_on("clickhouse-01", "SYSTEM FLUSH LOGS")
+    failed, late = rows(
+        "SELECT countIf(type != 'QueryFinish'), countIf(type = 'QueryFinish' AND query_duration_ms > 30000) "
+        "FROM system.query_log WHERE user = 'sanzu_ingest' AND query_kind = 'Insert' "
+        "AND type != 'QueryStart' AND query_start_time >= toDateTime(%d)" % since)[0]
+    return {"server_inserts_failed": int(failed), "server_inserts_finished_after_30s": int(late)}
+
+
+# ---------------------------------------------------------------- faults
+
+def start_backlog(ds):
+    """Produce with Connect stopped, so the fault hits a Connect that is inserting flat out."""
+    cid = container("connect")
+    run(["docker", "stop", cid])
+    ds.produce()
+    run(["docker", "start", cid])
+    wait_healthy("connect")
+
+
+def wait_part_stored(ds):
+    n = wait("Connect never stored %d%% of the run" % (FAULT_AT * 100),
+             lambda: (lambda s: s if s >= ds.n * FAULT_AT else 0)(ds.stored()), 90, every=0.1)
+    return n
+
+
+def fault_ch_kill(ds, info):
+    start_backlog(ds)
+    before = insert_errors()
+    info["stored_at_fault"] = wait_part_stored(ds)
+    cid = container("clickhouse-01")
+    run(["docker", "kill", cid])
+    time.sleep(8)
+    run(["docker", "start", cid])
+    wait_healthy("clickhouse-01")
+    # batches Connect gave up on after its own retries; it then retries them forever
+    errors = insert_errors() - before
+    info["evidence"] = lambda: {"connect_failed_batches": errors or insert_errors() - before}
+
+
+def pause_mid_stream(ds, info, service):
+    start_backlog(ds)
+    since = int(float(ch("SELECT toUnixTimestamp(now())"))) - 2
+    info["stored_at_fault"] = wait_part_stored(ds)
+    cid = container(service)
+    run(["docker", "pause", cid])
+    time.sleep(STALL_S)
+    run(["docker", "unpause", cid])
+    wait_healthy(service, "clickhouse-01")
+    info["evidence"] = lambda: server_inserts(since)
+
+
+def fault_stall(ds, info):
+    pause_mid_stream(ds, info, "clickhouse-01")
+
+
+def fault_keeper_stall(ds, info):
+    pause_mid_stream(ds, info, "clickhouse-keeper")
+
+
+def fault_connect_kill(ds, info):
+    start_backlog(ds)
+    info["stored_at_fault"] = wait_part_stored(ds)
+    kafka, connect = container("kafka"), container("connect")
+    run(["docker", "pause", kafka])
+    # let Connect insert what it has already fetched; nothing can be committed meanwhile
+    seen = [-1, time.time()]
+
+    def settled():
+        n = ds.stored()
+        if n != seen[0]:
+            seen[0], seen[1] = n, time.time()
+        return time.time() - seen[1] >= 3
+
+    wait("inserts did not stop with Kafka paused", settled, 40, every=0.3)
+    run(["docker", "kill", "--signal", "KILL", connect])
+    run(["docker", "unpause", kafka])
+    wait_healthy("kafka")
+    time.sleep(3)  # anything Connect had already sent to ClickHouse or Kafka lands
+    for r in REPLICAS:
+        system_on(r, "SYSTEM FLUSH ASYNC INSERT QUEUE")
+    committed = wait("cannot read committed offsets", committed_offsets, 60)
+    ends = end_offsets("flows-raw")
+    if state(connect)[0] == "running":
+        raise Fail("Connect restarted before the committed offsets were read")
+    stored = ds.stored_ids()
+    uncommitted = {i for i, (p, o) in ds.offset.items() if o >= committed.get(p, 0)}
+    info["uncommitted_ids"] = uncommitted
+    info["window"] = {
+        "stored_before_restart": len(stored),
+        "redelivered_records_all": sum(ends[p] - committed.get(p, 0) for p in ds.partitions),
+        "redelivered_records_ours": len(uncommitted),
+        "stored_but_uncommitted": len(stored & uncommitted),
+    }
+    info["stored_uncommitted_ids"] = stored & uncommitted
+    if not stored & uncommitted:
+        raise Fail("connect-kill missed its window: no stored record with an uncommitted offset "
+                   "(%s)" % info["window"])
+    run(["docker", "start", connect])
+    wait_healthy("connect")
+
+
+def drain(ds):
+    def done():
+        c = committed_offsets()
+        return all(c.get(p, 0) >= ds.next_offset[p] for p in ds.partitions)
+
+    wait("sanzu-connect did not commit past the produced records", done, 180, every=2)
+
+
+def settle():
+    for r in REPLICAS:
+        system_on(r, "SYSTEM FLUSH ASYNC INSERT QUEUE")
+    # a request Connect gave up on (timeout) may still be running on the server
+    wait("an old INSERT is still running", lambda: all(
+        int(rows("SELECT count() FROM remote('%s', system.processes) WHERE user = 'sanzu_ingest' "
+                 "AND elapsed > 5" % r)[0][0]) == 0 for r in REPLICAS), 90)
+    time.sleep(3)
+    sync_replicas()
+
+
+def fault_retry_block(ds, info):
+    """The same 4 blocks: sent together, sent together again, then once more to clickhouse-02."""
+    now = int(time.time())
+    size = ds.n // 4
+    blocks = []
+    for b in range(4):
+        lines = []
+        for i in range(b * size, (b + 1) * size):
+            lines.append(json.dumps({
+                "time_received": now, "exporter_address": ds.exp_text[i % EXPORTERS],
+                "src_addr": ipv6_text(ds.src(i)), "sampling_rate": 1000,
+                "bytes": ds.bytes_of(i), "packets": ds.packets_of(i)}))
+        blocks.append(("\n".join(lines) + "\n").encode())
+    sql = "INSERT INTO sanzu.flows FORMAT JSONEachRow"
+    before = dedup_blocks()
+    for attempt in range(2):
+        errors = []
+
+        def send(body):
+            try:
+                ch(sql, data=body, user="sanzu_ingest")
+            except Exception as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=send, args=(b,)) for b in blocks]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        if errors:
+            raise Fail("retry-block INSERT failed: %s" % errors[0])
+    for b in blocks:
+        run(COMPOSE + ["exec", "-T", "clickhouse-02", "sh", "-c",
+                       "cat >/tmp/retry-block && wget -q -O - --header 'X-ClickHouse-User: sanzu_ingest' "
+                       "--post-file=/tmp/retry-block 'http://localhost:8123/?query="
+                       "INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow' && rm /tmp/retry-block"],
+            data=b)
+    info["inserts_sent"] = 12
+    info["dedup_before"] = before
+
+
+# ---------------------------------------------------------------- measure
+
+def sabotage(ds):
+    exp = ds.exp_text[0]
+    if SABOTAGE == "lose-raw":
+        ch("DELETE FROM sanzu.flows_local WHERE %s AND cityHash64(src_addr) %% 1000 = 0 "
+           "SETTINGS lightweight_deletes_sync = 2" % ds.where)
+    elif SABOTAGE == "lose-rollup":
+        ch("DELETE FROM sanzu.flows_5m_local WHERE exporter_address = toIPv6('%s') "
+           "SETTINGS lightweight_deletes_sync = 2" % exp)
+    elif SABOTAGE == "extra-rollup":
+        ch("INSERT INTO sanzu.flows_1m_local (time_received, exporter_address, sampling_rate, "
+           "bytes, packets, flow_count) VALUES (toStartOfMinute(now()), toIPv6('%s'), 1000, 1, 1, 1)" % exp)
+    elif SABOTAGE == "alter-raw":
+        ch("ALTER TABLE sanzu.flows_local UPDATE bytes = bytes + 1 WHERE %s AND "
+           "cityHash64(src_addr) %% 1000 = 0 SETTINGS mutations_sync = 2" % ds.where)
+    elif SABOTAGE:
+        raise Fail("unknown SABOTAGE=%s" % SABOTAGE)
+    if SABOTAGE:
+        log("SABOTAGE=%s applied: this run must FAIL" % SABOTAGE)
+        sync_replicas()
+
+
+def measure(fault, ds):
+    result, problems = [], []
+    want = ds.per_exporter
+    for r in REPLICAS:
+        raw = {}
+        for e, count, uniq, b, p, ub, up in rows(
+                "SELECT toString(exporter_address), sum(c), count(), sum(sb), sum(sp), sum(ab), sum(ap) "
+                "FROM (SELECT exporter_address, src_addr, count() c, sum(bytes) sb, sum(packets) sp, "
+                "any(bytes) ab, any(packets) ap FROM %s WHERE %s GROUP BY 1, 2) GROUP BY 1"
+                % (on(r, "flows"), ds.where)):
+            raw[e] = [int(x) for x in (count, uniq, b, p, ub, up)]
+        raw = {ipv6_norm(e): v for e, v in raw.items()}
+        stored = sum(v[0] for v in raw.values())
+        uniq = sum(v[1] for v in raw.values())
+        row = dict(fault=fault, table="flows", replica=r, produced=ds.n, stored=stored,
+                   missing=ds.n - uniq, duplicates=stored - uniq)
+        result.append(row)
+        if row["missing"]:
+            problems.append("%s: %d records missing from flows_local on %s" % (fault, row["missing"], r))
+        elif any(raw[ipv6_norm(e)][4:6] != w[1:] for e, w in want.items()):
+            problems.append("%s: bytes/packets of the stored records differ from the produced ones on %s"
+                            % (fault, r))
+        for t in ROLLUPS:
+            got = {ipv6_norm(e): [int(f), int(b), int(p)] for e, f, b, p in rows(
+                "SELECT toString(exporter_address), sum(flow_count), sum(bytes), sum(packets) "
+                "FROM %s WHERE %s GROUP BY 1" % (on(r, t), ds.where))}
+            missing = dups = 0
+            short = differs = False
+            for e, w in want.items():
+                k = ipv6_norm(e)
+                g = got.get(k, [0, 0, 0])
+                missing += max(0, w[0] - g[0])
+                dups += max(0, g[0] - w[0])
+                short = short or any(g[j] < w[j] for j in range(3))
+                have = raw.get(k, [0] * 6)
+                differs = differs or g != [have[0], have[2], have[3]]
+            row = dict(fault=fault, table=t, replica=r, produced=ds.n,
+                       stored=sum(g[0] for g in got.values()), missing=missing, duplicates=dups,
+                       equals_raw=not differs)
+            result.append(row)
+            if short:
+                problems.append("%s: %s on %s is short of the produced flows/bytes/packets "
+                                "(%d flows missing)" % (fault, t, r, missing))
+            if differs:
+                problems.append("%s: %s on %s differs from flows_local on %s (rollup %d flows, raw %d)"
+                                % (fault, t, r, r, row["stored"], stored))
+    return result, problems
+
+
+def ipv6_norm(text):
+    return socket.inet_ntop(socket.AF_INET6, socket.inet_pton(socket.AF_INET6, text))
+
+
+def duplicated_ids(ds):
+    return {ds.seq_of_hex(r[0]) for r in rows(
+        "SELECT hex(src_addr) FROM sanzu.flows_local WHERE %s GROUP BY src_addr HAVING count() > 1"
+        % ds.where)}
+
+
+def table(result):
+    out = ["%-13s %-9s %-14s %9s %9s %8s %10s %s"
+           % ("fault", "table", "replica", "produced", "stored", "missing", "duplicates", "=raw")]
+    for r in result:
+        out.append("%-13s %-9s %-14s %9d %9d %8d %10d %s" % (
+            r["fault"], r["table"], r["replica"], r["produced"], r["stored"], r["missing"],
+            r["duplicates"], {True: "yes", False: "NO", None: "-"}[r.get("equals_raw")]))
+    return "\n".join(out)
+
+
+def main():
+    unknown = [f for f in FAULTS if f not in ALL_FAULTS]
+    if unknown:
+        raise Fail("unknown FAULTS %s (known: %s)" % (unknown, " ".join(ALL_FAULTS)))
+    wait_healthy(*SERVICES)
+    names = ("async_insert", "wait_for_async_insert", "deduplicate_insert",
+             "deduplicate_blocks_in_dependent_materialized_views", "distributed_foreground_insert")
+    settings = dict(zip(names, ch("SELECT %s FORMAT TSV" % ", ".join(
+        "toString(getSetting('%s'))" % n for n in names), user="sanzu_ingest").split()))
+    log("sanzu_ingest: " + " ".join("%s=%s" % kv for kv in settings.items()))
+    nonce = int(time.time())
+    dlq_before = sum(end_offsets("flows-dlq").values())
+    report = {"settings": settings, "records": RECORDS, "load_start": os.getloadavg(), "faults": {}}
+    result, problems = [], []
+    t_start = time.time()
+    for fid, fault in enumerate(ALL_FAULTS, 1):
+        if fault not in FAULTS:
+            continue
+        t0 = time.time()
+        ds = Dataset(nonce, fid, RECORDS if fault != "retry-block" else 20000)
+        info = {}
+        try:
+            if fault == "retry-block":
+                fault_retry_block(ds, info)
+            else:
+                info["dedup_before"] = dedup_blocks()
+                {"ch-kill": fault_ch_kill, "connect-kill": fault_connect_kill,
+                 "stall": fault_stall, "keeper-stall": fault_keeper_stall}[fault](ds, info)
+        except (Fail, OSError, subprocess.TimeoutExpired) as e:
+            # stop here, but still report what the earlier faults found
+            problems.append("%s: %s" % (fault, e))
+            break
+        if fault != "retry-block":
+            try:
+                drain(ds)
+            except Fail as e:  # still count: the table shows what is missing
+                problems.append("%s: %s" % (fault, e))
+        settle()
+        after = dedup_blocks()
+        # the counter restarts with the server
+        # parts ClickHouse dropped as duplicates: one deduplicated INSERT counts raw + 3 rollups
+        note = {"deduplicated_parts": {
+            r: after[r] - info["dedup_before"][r] if after[r] >= info["dedup_before"][r] else after[r]
+            for r in REPLICAS}}
+        if fault != "retry-block":
+            note["partitions"] = len(ds.partitions)
+            note["stored_at_fault"] = info["stored_at_fault"]
+        if "evidence" in info:
+            evidence = info["evidence"]()
+            note.update(evidence)
+            if not any(evidence.values()):
+                problems.append("%s: no INSERT failed or outlasted Connect's timeout, so the fault "
+                                "hit nothing" % fault)
+        sabotage(ds)
+        part, bad = measure(fault, ds)
+        dup = duplicated_ids(ds)
+        if "window" in info:
+            note.update(info["window"])
+            note["duplicated_ids"] = len(dup)
+            note["duplicated_ids_stored_but_uncommitted"] = len(dup & info["stored_uncommitted_ids"])
+            note["duplicated_ids_other"] = len(dup - info["stored_uncommitted_ids"])
+        if fault == "retry-block":
+            note["inserts_sent"] = info["inserts_sent"]
+            bad += ["retry-block: %d duplicates in %s on %s: a retried block was not deduplicated"
+                    % (r["duplicates"], r["table"], r["replica"]) for r in part if r["duplicates"]]
+        note["seconds"] = round(time.time() - t0)
+        log("%s: %s" % (fault, json.dumps(note)))
+        report["faults"][fault] = {"note": note, "rows": part}
+        result += part
+        problems += bad
+    grown = sum(end_offsets("flows-dlq").values()) - dlq_before
+    if grown:
+        problems.append("flows-dlq grew by %d during transient faults" % grown)
+    report.update(dlq_growth=grown, load_end=os.getloadavg(), seconds=round(time.time() - t_start),
+                  problems=problems)
+    print(table(result))
+    log("flows-dlq growth %d, %d s, load %.1f -> %.1f" % (
+        grown, report["seconds"], report["load_start"][0], report["load_end"][0]))
+    if os.environ.get("REPORT_JSON"):
+        with open(os.environ["REPORT_JSON"], "w") as f:
+            json.dump(report, f, indent=1)
+    if problems:
+        raise Fail("\n  " + "\n  ".join(problems))
+    log("OK: nothing missing, every rollup equals raw")
+
+
+def on_signal(*_):
+    raise Fail("interrupted")
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, on_signal)
+    try:
+        main()
+    except (Fail, OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as e:
+        print("insert_faults: FAIL: %s" % e, file=sys.stderr)
+        sys.exit(1)
+    finally:
+        restore()
