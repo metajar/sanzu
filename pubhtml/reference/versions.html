@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pinned versions · Sanzu</title>
+<meta name="description" content="The exact versions of every image, plugin, operator and test tool Sanzu 0.1.0 uses, with the reason for each pin.">
+<meta name="sanzu:source" content="docs/versions.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/reference/versions.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Pinned versions · Sanzu">
+<meta property="og:description" content="The exact versions of every image, plugin, operator and test tool Sanzu 0.1.0 uses, with the reason for each pin.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/reference/versions.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.0">rev 0.1.0</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <p class="nav-heading">Overview</p>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Learn</p>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Architecture</p>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Get started</p>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Operate</p>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Reference</p>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html" aria-current="page">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Releases</p>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <p class="nav-heading">Project</p>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Pinned versions</h1>
+    <p class="lead">What Sanzu 0.1.0 runs on, down to the patch release, and why each version was chosen.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>4 of 5</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Source</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/versions.md">docs/versions.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<p>Every image, plugin and tool the repository uses is pinned to an exact version, so that what you run is what was tested. The versions were picked on 2026-12-04 unless a row says otherwise. The source is <a href="https://github.com/metajar/sanzu/blob/main/docs/versions.md"><code>docs/versions.md</code></a>.</p>
+
+<h2 id="how-pins-change">How pins are updated</h2>
+<p>By hand: change the version in <code>docs/versions.md</code> and everywhere it is used, in the same change. Before a release, the checklist compares every image pin with <code>deploy/docker/*.yaml</code>, the chart's <code>images:</code> values and the tests (<a href="../contributing/index.html">Source, tests and CI</a>).</p>
+
+<h2 id="runtime-stack">Runtime stack</h2>
+<p>The Docker stack in <code>deploy/docker/</code>. File names in the "Used in" column are relative to that folder unless they carry a longer path. What each program does: <a href="../learn/components.html">The components</a>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Component</th><th>Pin</th><th>Used in</th><th>Reason / source</th></tr></thead>
+  <tbody>
+    <tr><td>ClickHouse server</td><td><code>clickhouse/clickhouse-server:26.8.55.16</code></td><td><code>clickhouse.yaml</code> (<code>clickhouse-01</code>, <code>clickhouse-02</code>, <code>clickhouse-migrate</code>, <code>clickhouse-ready</code>)</td><td>Latest patch of the 26.8 LTS line on 2026-12-04 (<code>version_describe</code> reports <code>v26.8.55.16-lts</code>).</td></tr>
+    <tr><td>ClickHouse Keeper</td><td><code>clickhouse/clickhouse-keeper:26.8.55.16</code></td><td><code>clickhouse.yaml</code> (<code>clickhouse-keeper</code>)</td><td>Same version as the server.</td></tr>
+    <tr><td>Kafka</td><td><code>apache/kafka:4.4.0</code></td><td><code>kafka.yaml</code> (<code>kafka</code>, <code>kafka-init</code>)</td><td>Official Apache image, KRaft single broker.</td></tr>
+    <tr><td>goflow2</td><td><code>netsampler/goflow2:v2.2.7</code></td><td><code>collector.yaml</code> (<code>goflow2</code>)</td><td>Latest release (BSD-3-Clause). Do not use <code>latest</code>/<code>v2</code>, which are not release builds. See <code>goflow2/README.md</code>.</td></tr>
+    <tr><td>goflow2 <code>flow.proto</code></td><td>v2.2.7, commit 74af41be</td><td><code>connect/proto/flow.proto</code></td><td>Vendored unchanged; must match the goflow2 image. See <code>connect/proto/README.md</code>.</td></tr>
+    <tr><td>Flow generator</td><td><code>networkstatic/nflow-generator@sha256:e8a187f9f68abc8bf45b26d2091a9dc3baa63feea5048d8608e1f42c2f6146fd</code></td><td><code>collector.yaml</code> (<code>generator</code>)</td><td>NetFlow v5, Apache-2.0. The only published tag is <code>latest</code> (2024-05-07), so it is pinned by digest. The IPFIX generator was dropped (see <code>generator/README.md</code>).</td></tr>
+    <tr><td>Redpanda Connect</td><td><code>redpandadata/connect:4.121.0</code></td><td><code>connect.yaml</code> (<code>connect</code>), <code>tests/smoke_connect.sh</code>, <code>connect/tests/fixtures/gen.sh</code></td><td>ETL runtime. Only Apache-2.0 components are used.</td></tr>
+    <tr><td>Grafana</td><td><code>grafana/grafana:13.3.2</code></td><td><code>grafana.yaml</code> (<code>grafana</code>)</td><td>Current Grafana release.</td></tr>
+    <tr><td>Prometheus</td><td><code>prom/prometheus:v3.16.0</code></td><td><code>monitoring.yaml</code> (<code>prometheus</code>), <code>tests/monitoring_rules.sh</code> (<code>promtool</code>)</td><td>Latest stable release on 2026-12-05 (v3.17.0 was still a release candidate). Picked in the monitoring task.</td></tr>
+    <tr><td>Kafka exporter</td><td><code>danielqsj/kafka-exporter:v1.11.0</code></td><td><code>monitoring.yaml</code> (<code>kafka-exporter</code>)</td><td>Kafka brokers expose only JMX; this gives broker, offset and consumer-group lag metrics. v1.12.0 was one week old on 2026-12-05, so the previous release is pinned. Runs with <code>--kafka.version=3.9.0</code> against Kafka 4.4 (checked live). Picked in the monitoring task.</td></tr>
+    <tr><td>ClickHouse datasource plugin</td><td><code>grafana-clickhouse-datasource@4.25.0</code></td><td><code>grafana.yaml</code> (<code>GF_PLUGINS_PREINSTALL_SYNC</code>)</td><td>Official ClickHouse plugin, installed when Grafana starts (needs network access on first start).</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="kubernetes">Kubernetes</h2>
+<p>The Helm chart reuses the runtime images above (ClickHouse, Keeper, goflow2, Connect, Grafana and its plugin) through the <code>images:</code> block of its values. An <em>operator</em> is a program that runs inside the cluster and manages a database or message broker; a CRD is the object type it adds. Kubernetes adds:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Component</th><th>Pin</th><th>Used in</th><th>Reason / source</th></tr></thead>
+  <tbody>
+    <tr><td>Strimzi operator + CRDs</td><td><code>1.3.1</code> (API <code>kafka.strimzi.io/v1</code>)</td><td>prerequisite; <code>tests/helm/schemas.sh</code>, <code>tests/helm_kind.sh</code></td><td>Latest release on 2026-12-05. Needs Kubernetes &gt;= 1.32.</td></tr>
+    <tr><td>Kafka on Kubernetes</td><td><code>4.3.2</code></td><td><code>values.yaml</code> <code>kafka.version</code></td><td>Newest Kafka that Strimzi 1.3.1 supports. <strong>Differs from Docker (apache/kafka 4.4.0) on purpose</strong>; the clients (goflow2's sarama at protocol 2.8.0, Connect's franz-go) work with both. Move to 4.4.x when Strimzi supports it.</td></tr>
+    <tr><td>Altinity clickhouse-operator + CRDs</td><td><code>0.27.4</code></td><td>prerequisite; <code>tests/helm/schemas.sh</code>, <code>tests/helm_kind.sh</code></td><td>Latest release on 2026-12-05. CHI + CHK (Keeper); passwords via <code>valueFrom.secretKeyRef</code>.</td></tr>
+    <tr><td>prometheus-operator CRDs</td><td><code>v0.95.2</code></td><td><code>tests/helm/schemas.sh</code> (schemas only), <code>tests/helm_kind.sh</code></td><td>ServiceMonitor, PodMonitor, PrometheusRule. Not needed unless <code>monitoring.*</code> is enabled.</td></tr>
+    <tr><td>cert-manager CRDs</td><td><code>v1.21.3</code></td><td><code>tests/helm/schemas.sh</code> (schemas only)</td><td><code>Certificate</code> when <code>clickhouse.tls.certManager.issuerRef</code> is set. Optional.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="test-tooling">Kubernetes test tooling</h2>
+<p><code>tests/helm/tools.sh</code> downloads these on demand, checks their sha256 and puts them in <code>$SANZU_TOOLS_DIR</code> (default <code>~/.cache/sanzu/tools</code>). Nothing is installed system-wide.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Tool</th><th>Pin</th><th>Use</th></tr></thead>
+  <tbody>
+    <tr><td>helm</td><td><code>v4.3.2</code></td><td>lint/template (<code>make test-helm</code>), install (<code>make helm-kind</code>). The chart is <code>apiVersion: v2</code> and also works with Helm 3.</td></tr>
+    <tr><td>kubeconform</td><td><code>v0.8.0</code></td><td>strict schema validation against Kubernetes 1.35.0 + the CRDs above</td></tr>
+    <tr><td>kubectl</td><td><code>v1.37.3</code></td><td><code>make helm-kind</code></td></tr>
+    <tr><td>kind</td><td><code>v0.33.0</code>, node <code>kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0</code></td><td><code>make helm-kind</code></td></tr>
+  </tbody>
+</table>
+</div>
+<p><code>make helm-kind</code> also reuses the generator and Connect images. Its test producer runs on <code>redpandadata/connect:4.121.0</code>, because the librdkafka bundled with kcat 1.7.1 fails SCRAM authentication against Kafka 4.3.</p>
+
+<h2 id="test-only-images">Test-only images</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Image</th><th>Pin</th><th>Used in</th><th>Reason</th></tr></thead>
+  <tbody>
+    <tr><td>Bento</td><td><code>ghcr.io/warpstreamlabs/bento:1.23.0</code></td><td><code>tests/smoke_connect.sh</code></td><td>Proves the Connect config also lints and passes its unit tests under the MIT-licensed Bento fork (fallback runtime).</td></tr>
+    <tr><td>kcat</td><td><code>edenhill/kcat:1.7.1</code></td><td><code>tests/smoke_collector.sh</code></td><td>Reads <code>flows-raw</code> with keys to check the collector's output.</td></tr>
+    <tr><td>Python</td><td><code>python:3.13.18-alpine3.24</code></td><td><code>tests/smoke_collector.sh</code></td><td>Decodes FlowMessage records with the stdlib. Exact patch tag (image built 2026-11-05, index digest <code>sha256:9ef1a599f863…</code>).</td></tr>
+    <tr><td>busybox</td><td><code>busybox</code> (not pulled)</td><td><code>tests/smoke_connect.sh</code></td><td>Stand-in service in a <code>docker compose config</code> check only; never pulled or run.</td></tr>
+    <tr><td>SeaweedFS</td><td><code>chrislusf/seaweedfs:4.55@sha256:7ca46aeae2f223b37e5d91593c17ab37738eec6df6ab69b48a0487f7643342b9</code></td><td><code>tests/helm/kind/s3.yaml</code></td><td>In-cluster S3 for the backup check in <code>make helm-kind</code>. MinIO's images are no longer published on Docker Hub or quay.io.</td></tr>
+  </tbody>
+</table>
+</div>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../reference/helm-values.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Helm values</span></a>
+  <a class="pager-next" href="../reference/benchmarks.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Benchmarks</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/versions.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/versions.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.0</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#how-pins-change">How pins are updated</a></li>
+    <li><a href="#runtime-stack">Runtime stack</a></li>
+    <li><a href="#kubernetes">Kubernetes</a></li>
+    <li><a href="#test-tooling">Kubernetes test tooling</a></li>
+    <li><a href="#test-only-images">Test-only images</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>
