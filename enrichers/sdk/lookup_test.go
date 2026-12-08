@@ -215,13 +215,13 @@ func TestSlowSourceWaitBudgetAndAllowance(t *testing.T) {
 			t.Fatalf("waited %s, want about the 500ms budget", d)
 		}
 	}
-	timed("192.0.2.3") // the last 250 ms
+	timed("192.0.2.3") // some is left: a full budget, overdrawing
 	r, d := timed("192.0.2.4")
 	h.expect(r, "", "t:unavailable")
 	if d > 400*time.Millisecond {
 		t.Fatalf("allowance spent but the flow still waited %s", d)
 	}
-	if h.metric("unavailable_total", "budget") != 2 || h.metric("unavailable_total", "allowance") != 2 {
+	if h.metric("unavailable_total", "budget") != 3 || h.metric("unavailable_total", "allowance") != 1 {
 		t.Errorf("budget %v allowance %v", h.metric("unavailable_total", "budget"), h.metric("unavailable_total", "allowance"))
 	}
 	// The fetches continue in the background and fill the table.

@@ -2,7 +2,7 @@ package sdk_test
 
 // "Not found" and "ambiguous" are answers too: they are refreshed ahead of
 // expiry and served while they are refetched, like found values. And the wait
-// allowance is charged for time spent waiting, not once per waiting batch.
+// allowance is charged for what batches actually waited, not reserved up front.
 
 import (
 	"errors"
@@ -111,8 +111,8 @@ func TestNegativeKeptWhenRefetchFails(t *testing.T) {
 	h.expect(h.one("192.0.2.9"), "", "t", "t:stale")
 }
 
-// Many batches waiting for one fetch overlap in time: that is one wait, not one
-// reservation of wait_budget each.
+// Batches waiting for one fetch must not shut each other out: nothing is
+// reserved before the wait.
 func TestConcurrentWaitsShareTheAllowance(t *testing.T) {
 	f := newFake("192.0.2.1")
 	gate := make(chan struct{})
@@ -135,8 +135,7 @@ func TestConcurrentWaitsShareTheAllowance(t *testing.T) {
 	}
 }
 
-// The overlap is still paid for once: a source that does not answer spends the
-// allowance, after which nothing waits.
+// A source that does not answer spends the allowance, after which nothing waits.
 func TestConcurrentWaitsStillSpendTheAllowance(t *testing.T) {
 	f := newFake()
 	gate := make(chan struct{})
@@ -151,5 +150,33 @@ func TestConcurrentWaitsStillSpendTheAllowance(t *testing.T) {
 	}
 	if d := time.Since(at); d > 2*time.Second { // five full budgets would be 2.5s
 		t.Errorf("waited %s after the allowance was spent", d)
+	}
+}
+
+// The allowance is thread time: four batches waiting side by side on a slow
+// source are charged four times the wall time.
+func TestAllowanceChargesEveryWaiter(t *testing.T) {
+	f := newFake()
+	gate := make(chan struct{})
+	defer close(gate)
+	f.gate = gate
+	register(t, looker{f})
+	const budget, allowance, waiters = 300 * time.Millisecond, time.Second, 4
+	h := start(t, "  wait_budget: 300ms\n  wait_allowance: 1s\n  source_rps: 100000\n")
+	at := time.Now()
+	flows(h, waiters, "192.0.2.1")
+	wall := time.Since(at)
+	if spent := allowance - sdk.AllowanceLeft(h.rt, "t"); spent < waiters*budget || spent > waiters*wall {
+		t.Errorf("charged %s for %d batches that waited %s each (wall %s)", spent, waiters, budget, wall)
+	}
+	h.one("192.0.2.2") // 4 x 300ms is more than the 1s allowance
+	if got := h.metric("unavailable_total", "allowance"); got != 1 {
+		t.Errorf("flows without a wait = %v, want 1", got)
+	}
+	// What was overdrawn is paid back by time, however long the enricher is idle.
+	h.clock.Advance(time.Hour)
+	h.one("192.0.2.3")
+	if got := h.metric("unavailable_total", "allowance"); got != 1 {
+		t.Errorf("flows without a wait an hour later = %v, want still 1", got)
 	}
 }

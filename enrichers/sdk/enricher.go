@@ -373,10 +373,11 @@ func (e *enricher[K]) serve(row Row, b *boundBinding, k K, c *centry, bt *batch[
 // await gives the batch's fetches one shared wait of at most wait_budget, if the
 // allowance has time left, then settles every waiting flow.
 func (e *enricher[K]) await(ctx context.Context, bt *batch[K]) {
-	budget := e.settings.WaitBudget
-	grant := e.allow.enter(e.clock(), budget)
-	if grant > 0 {
-		timer := time.NewTimer(grant)
+	late := rAllowance
+	if e.allow.open(e.clock()) {
+		late = rBudget
+		start := time.Now()
+		timer := time.NewTimer(e.settings.WaitBudget)
 	wait:
 		for i := range bt.pend {
 			select {
@@ -388,11 +389,7 @@ func (e *enricher[K]) await(ctx context.Context, bt *batch[K]) {
 			}
 		}
 		timer.Stop()
-		e.allow.leave()
-	}
-	late := rBudget
-	if grant < budget {
-		late = rAllowance
+		e.allow.charge(time.Since(start))
 	}
 	bt.now = e.now()
 	for i := range bt.pend {

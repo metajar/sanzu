@@ -1,6 +1,9 @@
 package sdk
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // Unregister removes a test's enricher from the process-wide registry.
 func Unregister(name string) {
@@ -39,3 +42,19 @@ func BeforeFetch(rt Runtime, name string, f func()) {
 
 // Observe publishes the gauges now.
 func Observe(rt Runtime) { rt.(*engineRuntime).observe() }
+
+func (e *enricher[K]) allowanceLeft() time.Duration {
+	e.allow.mu.Lock()
+	defer e.allow.mu.Unlock()
+	return e.allow.avail
+}
+
+// AllowanceLeft is what remains of the named enricher's wait allowance.
+func AllowanceLeft(rt Runtime, name string) time.Duration {
+	for _, e := range rt.(*engineRuntime).order {
+		if e.base().name == name {
+			return e.(interface{ allowanceLeft() time.Duration }).allowanceLeft()
+		}
+	}
+	return 0
+}

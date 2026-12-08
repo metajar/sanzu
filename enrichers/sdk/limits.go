@@ -126,46 +126,36 @@ func (l *limiter) wait(ctx context.Context, now func() time.Time) bool {
 	}
 }
 
-// allowance bounds the time per second during which flows of one enricher are
-// waiting on its source. Batches that wait at the same time share that time: many
-// of them behind one fetch cost what one costs.
+// allowance bounds the thread time spent waiting on one enricher's source: the
+// waits of all batches, summed, per second (design 5.3).
+//
+// A batch may wait if any time is left, and is charged what it actually waited,
+// afterwards. Nothing is reserved, so batches behind one fast fetch do not shut
+// each other out. The price is an overshoot of at most concurrent waiters x
+// wait_budget; it is carried as a debt and repaid by time, so the long-run bound
+// holds.
 type allowance struct {
 	mu        sync.Mutex
 	perSecond time.Duration
-	avail     time.Duration
-	last      time.Time // last refill, on the injected clock
-	waiting   int
-	mark      time.Time // real time up to which waiting has been charged
+	avail     time.Duration // negative: overdrawn
+	last      time.Time     // last refill
 }
 
-func (a *allowance) charge() {
-	t := time.Now()
-	if a.waiting > 0 {
-		a.avail -= t.Sub(a.mark)
-	}
-	a.mark = t
-}
-
-// enter returns how long a batch may wait, at most want. If it is more than
-// zero, leave must be called when the wait is over.
-func (a *allowance) enter(now time.Time, want time.Duration) time.Duration {
+// open reports whether a batch may wait now.
+func (a *allowance) open(now time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.charge()
 	if d := now.Sub(a.last); d > 0 {
-		a.avail = min(a.perSecond, a.avail+time.Duration(min(d, time.Second).Seconds()*float64(a.perSecond)))
+		refill := min(d, time.Hour).Seconds() * float64(a.perSecond)
+		a.avail = time.Duration(min(float64(a.perSecond), float64(a.avail)+refill))
 		a.last = now
 	}
-	grant := max(0, min(want, a.avail))
-	if grant > 0 {
-		a.waiting++
-	}
-	return grant
+	return a.avail > 0
 }
 
-func (a *allowance) leave() {
+// charge records a wait that is over.
+func (a *allowance) charge(waited time.Duration) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.charge()
-	a.waiting--
+	a.avail -= waited
 }
