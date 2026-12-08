@@ -2,7 +2,7 @@
 
 ClickHouse image: `clickhouse/clickhouse-server:26.8.55.16` and `clickhouse/clickhouse-keeper:26.8.55.16` (26.8 LTS), pinned in `deploy/docker/clickhouse.yaml`.
 
-This file publishes the column contract that the Connect pipeline writes and the dashboards read. The DDL is in `clickhouse/migrations/0001_flows.sql`.
+This file publishes the column contract that the Connect pipeline writes and the dashboards read. The DDL is in `clickhouse/migrations/0001_flows.sql` and, for the provenance columns, `0200_provenance.sql`.
 
 ## Tables
 
@@ -18,7 +18,7 @@ Cluster `sanzu`: 1 shard (`{shard}` = `01`), replicas `clickhouse-01` and `click
 
 ## Columns
 
-Omitted fields take their type's default: strings `''`, numbers `0`, arrays `[]`, IPv6 `::`. Times are unix seconds. IP addresses are IPv6 text; IPv4 is written as `::ffff:a.b.c.d`.
+Omitted fields take their type's default: strings `''`, numbers `0`, arrays `[]`, IPv6 `::` (the two provenance columns have their own defaults). Times are unix seconds. IP addresses are IPv6 text; IPv4 is written as `::ffff:a.b.c.d`.
 
 | Column | Type | Default | Filled by |
 |---|---|---|---|
@@ -65,6 +65,8 @@ Omitted fields take their type's default: strings `''`, numbers `0`, arrays `[]`
 | `bytes` | `UInt64` | 0 | normalize (as reported, unscaled; PRD S8) |
 | `packets` | `UInt64` | 0 | normalize (as reported, unscaled; PRD S8) |
 | `enrich_missing` | `Array(LowCardinality(String))` | `[]` | each processor appends its own name (`exporter`, `interface`, `geoip`, `prefix`) on a miss |
+| `kafka_partition` | `UInt16` | **65535** | normalize: partition of the `flows-raw` record ([Provenance](#provenance)) |
+| `kafka_offset` | `UInt64` | **18446744073709551615** | normalize: offset of the `flows-raw` record |
 
 How the `enrich_*` processors fill their columns and when they flag `enrich_missing` is described in [enrichment.md](enrichment.md).
 
@@ -77,18 +79,90 @@ One line of `INSERT INTO sanzu.flows FORMAT JSONEachRow`, as normalize writes it
 ```json
 {"time_received":1764892800,"time_flow_start":1764892790,"time_flow_end":1764892799,
  "sampling_rate":1000,"flow_type":"IPFIX",
- "exporter_address":"::ffff:192.0.2.1","exporter_name":"edge-1","exporter_site":"central","exporter_role":"edge",
- "in_if_index":10,"out_if_index":20,
+ "exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_site":"central","exporter_role":"edge",
+ "in_if_index":3,"out_if_index":7,
  "in_if_name":"xe-0/0/1","in_if_description":"transit-a","in_if_boundary":"external",
  "out_if_name":"xe-0/0/2","out_if_description":"core-1","out_if_boundary":"internal",
  "in_if_speed":10000000000,"out_if_speed":10000000000,
- "src_addr":"::ffff:198.51.100.7","dst_addr":"::ffff:10.1.2.3","src_port":443,"dst_port":51234,
+ "src_addr":"::ffff:198.51.100.7","dst_addr":"::ffff:10.20.2.3","src_port":443,"dst_port":51234,
  "src_as":64500,"dst_as":0,"src_country":"US","dst_country":"",
  "src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"",
  "dst_net_name":"office-lan","dst_net_site":"central","dst_net_role":"users","dst_net_tenant":"corp",
  "ip_version":4,"proto":6,"tcp_flags":24,"ip_tos":0,"forwarding_status":64,
- "bytes":1500,"packets":1,"enrich_missing":["prefix"]}
+ "bytes":1500,"packets":1,"enrich_missing":[],
+ "kafka_partition":7,"kafka_offset":1224}
 ```
+
+It is what the pipeline makes of `connect/tests/fixtures/flow_doc_example.json` with the sample data in `connect/data/` (checked by `connect/tests/pipeline_test.yaml`). The source is a public address outside our prefixes and the destination is private with no AS or country in the test GeoIP data; neither is a miss.
+
+## Provenance
+
+Every raw row names the `flows-raw` Kafka record it came from. goflow2 writes one record per flow, so `(kafka_partition, kafka_offset)` identifies a flow:
+
+- the same pair stored twice is the same flow stored twice (a redelivery after a retry, restart or rebalance);
+- an offset between a partition's first and last that no row has is a record that was not stored: dead-lettered to `flows-dlq`, or lost.
+
+The rollups do not have these columns. Duplicate rows are counted twice in the rollups too, since they fire on insert.
+
+**Rows without provenance** read as `kafka_partition = 65535`, `kafka_offset = 18446744073709551615`: rows stored before migration 0200, rows of a 0.1.x `flows-dlq` record replayed later, and rows inserted by hand without the columns. No real record has these values. Filter `kafka_partition != 65535` in any query on the pair.
+
+**What it does not see.** A duplicate made before Kafka (an exporter or goflow2 sending a flow twice) has two offsets. The pair is only unique within one `flows-raw` topic: deleting and recreating the topic (or losing Kafka's data) restarts offsets, and two Kafka clusters writing into one table share them. The audit warns when different flows share a pair.
+
+**Upgrading.** The migration runs before Connect writes the columns (Docker: Connect depends on `clickhouse-migrate`; Helm: the migration hook runs before the rollout). Both Connect INSERTs pin `input_format_skip_unknown_fields=1`, so a Connect that is newer than the schema stores its rows without the new columns instead of failing them. With `0`, ClickHouse answers `Code: 117`, which the pipeline treats as a data error, and good rows go to `flows-dlq` (both behaviours were checked on the Docker stack by dropping the columns under a running Connect). A running Connect only starts writing provenance once it restarts with the new `pipeline.yaml`; until all replicas have, their rows have none. **Docker:** `make up` applies the migration but does not restart a running Connect, whose container definition did not change: run `docker compose -f deploy/docker/compose.yaml restart connect` (with `--env-file .env` if you use one). On a first Helm install Connect may start while the migrations are still running, and rows written before 0200 is applied have no provenance.
+
+### Audit
+
+```sh
+clickhouse/audit/provenance.py --docker                    # last 24 h up to 5 minutes ago
+clickhouse/audit/provenance.py --docker --from 2026-12-07T00:00:00Z --to 2026-12-08T00:05:00Z
+```
+
+It reports, for the rows with `time_received` in the window:
+
+| Result | Meaning |
+|---|---|
+| `duplicate_rows`, `duplicate_pairs` | rows beyond the first of a pair, and the number of pairs. Exact: every copy has the same `time_received`, so a window edge cannot split one |
+| `missing` | per partition, offsets between the window's first and last that no row has (a row with an earlier or later `time_received` counts: see `--lookback`, default 7 days before the window) |
+| `dead_lettered` | missing offsets that a `flows-dlq` record names (header `sanzu_source`) |
+| `pending` | missing offsets Connect has not committed yet |
+| `unexplained` | the rest: investigate these |
+| `conflicting_pairs`, `reused_offsets` | different flows share a pair (see above): the other counts cannot be trusted |
+
+Exit status: 0 clean, 1 duplicates or unexplained offsets, 2 the audit could not run. `--json` gives the per-partition figures and examples.
+
+- `--docker` reads the committed offsets and `flows-dlq` of this directory's Docker stack. Elsewhere, set `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` and pass `--committed FILE` (lines `partition offset`, from `kafka-consumer-groups.sh --describe`) and `--dlq-headers FILE` (`kcat -C -e -q -f '%h\n'` of `flows-dlq`). Without them, dead-lettered records count as unexplained. A read-only user is enough.
+- **Window edges.** Offsets lost just before the window's first or after its last stored offset are not counted. Overlap consecutive windows by a few minutes. When the window reaches the newest stored row and committed offsets are known, it is extended to them, so acknowledged records that were never stored show.
+- **Dead-lettered records** can only be matched while they are in `flows-dlq` (its retention), and only those written since this release (older ones have no `sanzu_source`).
+- Rows older than the 15-day TTL are gone: audit well inside it. Run it on a settled window; a replica that lags can show offsets as missing that are on the other one.
+
+A `flows-dlq` replay keeps the invariant: [dlq-replay.md](dlq-replay.md#provenance-of-replayed-rows).
+
+**Dashboard.** *Pipeline health* has a row *Provenance*, collapsed so that it queries only when opened: duplicate rows over time (exact) and the number of offsets without a row (a quick count that does not separate dead-lettered or pending ones; its description lists what else it includes).
+
+**Cost** (measured 2026-12-08, Docker stack on a 16-core host that other stacks loaded, load average 15-20, ClickHouse limited to 3 CPUs; a synthetic 57.6 million rows in 24 partitions, one hour at 16,000 flows/s):
+
+| | Time | Peak query memory |
+|---|---|---|
+| duplicate panel | 4.4-5.2 s | 26 MB |
+| missing-offsets panel | 4.5-4.8 s | 16 MB |
+| audit, nothing wrong | 7.5 s | 13 MB |
+| audit, 1,000 duplicates and 500 gaps to list | 22 s | 513 MB |
+
+The Grafana user is limited to 1 GB and 120 s, so over the default 1 h range there is ample room. Longer ranges were not measured: if time grows linearly, 6 h at 16,000 flows/s takes about 30 s and the 120 s limit is reached at about a day (the panel then shows an error, not a partial figure). The missing-offsets panel reads from the start of the range to now, so a range in the past costs as much as the whole time since then.
+
+### Storage
+
+Measured 2026-12-08 on 1,200,000 rows of load-test traffic (`make bench-loadtest LOADTEST_RATE=8000 LOADTEST_DURATION=150`: 260 exporters, 24 partitions), one merged part, `system.parts_columns`; load average about 19:
+
+| `kafka_offset` codec | bytes/row |
+|---|---|
+| default (LZ4) | 4.10 |
+| `ZSTD(1)` | 2.36 |
+| `DoubleDelta, ZSTD(1)` | 2.10 |
+| `T64, ZSTD(1)` | 2.05 |
+| **`Delta(8), ZSTD(1)`** (used) | **1.80** |
+
+`kafka_partition` takes 0.010 bytes/row by default and 0.002 with `ZSTD(1)` (used). The two columns add about **1.8 bytes per row**. From the same run's per-column sizes, a raw row is 8.9 bytes of compressed column data without them and 10.7 with them, so they are about **17 %** of it. Real traffic and other partition counts will differ.
 
 ## Access
 
@@ -97,6 +171,7 @@ One line of `INSERT INTO sanzu.flows FORMAT JSONEachRow`, as normalize writes it
 | `default` | none | Everything (Docker only, PRD X2). Used by the migrator. |
 | `sanzu_ingest` | none | Connect. `GRANT INSERT, SELECT ON sanzu.*`, profile `sanzu_ingest` (`distributed_foreground_insert = 1`), the same user and profile as the Helm chart. |
 | `grafana` | `grafana` | `readonly = 2`, `GRANT SELECT ON sanzu.*`. |
+| `sanzu_metrics` | `sanzu_metrics` | Prometheus (`clickhouse-tables` and `clickhouse-exporters` scrapes). `readonly = 1`, 10 s query limit; `SELECT` on `system.parts`, `SHOW TABLES` on `sanzu.*`, and `SELECT` on a few columns of `flows_1m` / `flows_1h`. No access to raw flows. |
 
 Each replica serves Prometheus metrics on `:9363/metrics`.
 

@@ -237,7 +237,7 @@ def live(tmp):
            unexplained=0)
 
     # 4. duplicates: two rows inserted again ...
-    q(f"INSERT INTO sanzu.flows SETTINGS insert_deduplicate = 0, async_insert = 0, "
+    q(f"INSERT INTO sanzu.flows SETTINGS deduplicate_insert = 'disable', async_insert = 0, "
       f"distributed_foreground_insert = 1 SELECT * FROM sanzu.flows WHERE {mine} AND dst_port IN (42009, 42011)")
     res = audit(*window, "--docker", rc=1)
     totals(res, "after re-insert", duplicate_rows=2, duplicate_pairs=2, conflicting_pairs=0, unexplained=0)

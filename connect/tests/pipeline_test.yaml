@@ -159,3 +159,25 @@ tests:
       - - metadata_equals:
             sanzu_source: "flows-raw:7:1235"
             sanzu_stage: insert
+
+  - name: the example row of docs/schema.md (change both together)
+    target_processors: '../pipeline.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_doc_example.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+    output_batches:
+      - - json_equals: {
+            time_received: 1764892800, time_flow_start: 1764892790, time_flow_end: 1764892799,
+            sampling_rate: 1000, flow_type: IPFIX,
+            exporter_address: "::ffff:192.168.1.1", exporter_name: edge-1, exporter_site: central, exporter_role: edge,
+            in_if_index: 3, out_if_index: 7,
+            in_if_name: "xe-0/0/1", in_if_description: transit-a, in_if_boundary: external,
+            out_if_name: "xe-0/0/2", out_if_description: core-1, out_if_boundary: internal,
+            in_if_speed: 10000000000, out_if_speed: 10000000000,
+            src_addr: "::ffff:198.51.100.7", dst_addr: "::ffff:10.20.2.3", src_port: 443, dst_port: 51234,
+            src_as: 64500, dst_as: 0, src_country: US, dst_country: "",
+            src_net_name: "", src_net_site: "", src_net_role: "", src_net_tenant: "",
+            dst_net_name: office-lan, dst_net_site: central, dst_net_role: users, dst_net_tenant: corp,
+            ip_version: 4, proto: 6, tcp_flags: 24, ip_tos: 0, forwarding_status: 64,
+            bytes: 1500, packets: 1, enrich_missing: [],
+            kafka_partition: 7, kafka_offset: 1224 }
