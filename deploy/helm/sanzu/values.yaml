@@ -185,6 +185,16 @@ goflow2:
     netflowPort: 2055
     sflowPort: 6343
   flushFreq: 1s
+  # Bounds goflow2's in-memory decode queue per listener (goflow2/README.md, "Queue bound").
+  # goflow2's default is 1,000,000 queued packets x ~9 kB each, which OOM-kills the
+  # collector under a UDP flood; with the bound the excess is dropped and counted
+  # in goflow2_flow_dropped_packets_total (alert SanzuCollectorReceiveDrops).
+  # 1500: ~28 MB live in the worst case (both listeners full: 2 x 1500 x 9.3 kB);
+  # measured peak 137 MB = 47% of the Docker stack's 256M limit (49% of the 512Mi
+  # here) under the hardest flood, with no drops at 50,000 valid flows/s. Budget
+  # ~9.3 kB x N per listener when changing it; the queue is per -listen URL, shared
+  # by its sockets (`count`), so `count` does not change the memory bound.
+  queueSize: 1500
   resources:
     requests: {cpu: 500m, memory: 256Mi}
     limits: {memory: 512Mi}
@@ -341,7 +351,7 @@ monitoring:
     enabled: false
     interval: 30s
   prometheusRules:
-    # One PrometheusRule per prometheus/rules/*.yml in the repo, plus extraGroups.
+    # One PrometheusRule per prometheus/rules/*.yaml in the repo, plus extraGroups.
     enabled: false
     extraGroups: []
 

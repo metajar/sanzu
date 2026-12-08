@@ -93,6 +93,49 @@ tests:
               summary: "goflow2 goflow2:8080 dropped 21 packets in 5 minutes"
               description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Packets the kernel dropped before goflow2 read them are counted separately (alert SanzuCollectorUdpLoss)."
 
+  # A drop burst inside one scrape interval: goflow2 creates the labelled series on its first
+  # drop, so the series is born already at its final value and increase() sees no rise. The
+  # alert counts a series that did not exist 5 minutes ago by its whole value.
+  - name: drop burst within one scrape is seen
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="goflow2:8080", remote_ip="10.0.0.3", local_ip="::", local_port="6343"}'
+        values: '_x19 6x40'
+      - series: 'up{job="goflow2", instance="goflow2:8080"}'
+        values: '1x60'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts: []
+      - eval_time: 6m30s
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: goflow2:8080
+            exp_annotations:
+              summary: "goflow2 goflow2:8080 dropped 6 packets in 5 minutes"
+              description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Packets the kernel dropped before goflow2 read them are counted separately (alert SanzuCollectorUdpLoss)."
+      - eval_time: 11m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts: []
+
+  # After a Prometheus restart an old non-zero counter looks newly born: it must not fire.
+  - name: old drops after a Prometheus restart stay silent
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_dropped_packets_total{job="goflow2", instance="goflow2:8080", remote_ip="10.0.0.4", local_ip="::", local_port="2055"}'
+        values: '9x40'
+      - series: 'up{job="goflow2", instance="goflow2:8080"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: SanzuCollectorReceiveDrops
+        exp_alerts: []
+
   - name: flat drop counter stays silent
     interval: 15s
     input_series:
@@ -198,13 +241,13 @@ tests:
               processor: geoip
             exp_annotations:
               summary: "Enrichment data of processor geoip is 35d 0h 20m 0s old"
-              description: "The GeoIP database is more than 35 days old: a monthly refresh was missed. Fetch the current release (connect/data/geoip/fetch-dbip.sh), set GEOIP_DB_EPOCH and restart Connect."
+              description: "The GeoIP database is more than 35 days old: a monthly refresh was missed. Fetch the current release (connect/data/geoip/fetch-dbip.sh), set GEOIP_DB_EPOCH and recreate Connect: in Docker run make up (docker compose restart keeps the old environment); in Helm change connect.env with helm upgrade, and if only files in connect.dataVolume changed run kubectl rollout restart on the Connect deployment."
           - exp_labels:
               severity: warning
               processor: interface
             exp_annotations:
               summary: "Enrichment data of processor interface is 90d 0h 20m 0s old"
-              description: "The interface inventory has not been rebuilt in 90 days. Check it is current (new routers, interfaces, prefixes), then run make enrich-data, commit connect/data/gen and restart Connect; rebuilding an unchanged inventory also clears this."
+              description: "The interface inventory has not been rebuilt in 90 days. Check it is current (new routers, interfaces, prefixes), then run make enrich-data, commit connect/data/gen and restart Connect (Helm: helm upgrade rolls Connect for sampleData; with connect.dataVolume update the volume, then kubectl rollout restart); rebuilding an unchanged inventory also clears this."
 
   # SanzuEnrichmentDataStale: geoip at 30 days and every inventory at 8 and 89 days stay silent.
   - interval: 1m
@@ -332,3 +375,56 @@ tests:
       - eval_time: 12m
         alertname: SanzuCollectorUdpLoss
         exp_alerts: []
+
+  # SanzuRollupMismatch: fires per replica and rollup after 5 minutes; 0 is silent, and one
+  # scrape with a count (resolved before the hold is over) is silent.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_rollup_mismatch_hours{job="clickhouse-rollup-reconcile", instance="clickhouse-01:8123", rollup="1h", replica="clickhouse-01"}'
+        values: '0x4 2x20'
+      - series: 'sanzu_rollup_mismatch_hours{job="clickhouse-rollup-reconcile", instance="clickhouse-01:8123", rollup="1m", replica="clickhouse-01"}'
+        values: '0x24'
+      - series: 'sanzu_rollup_mismatch_hours{job="clickhouse-rollup-reconcile", instance="clickhouse-02:8123", rollup="1h", replica="clickhouse-02"}'
+        values: '0x24'
+      - series: 'sanzu_rollup_mismatch_hours{job="clickhouse-rollup-reconcile", instance="clickhouse-02:8123", rollup="5m", replica="clickhouse-02"}'
+        values: '0x9 1 1 1 0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuRollupMismatch
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: SanzuRollupMismatch
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SanzuRollupMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rollup: 1h
+              replica: clickhouse-01
+            exp_annotations:
+              summary: "2 hour(s) of flows_1h on clickhouse-01 disagree with the raw flows"
+              description: "On ClickHouse replica clickhouse-01, flows, bytes or packets in flows_1h_local differ from flows_local for 2 closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica and re-derive them from raw (docs/rollups.md, Reconciliation). Do not re-insert from raw without first deleting the hour from the rollup: that counts it twice."
+
+  # SanzuRollupReconcileStale: newest check older than an hour. clickhouse-01 is checked every
+  # 15 minutes (age saws up to 900 s: silent); clickhouse-02 stopped 50 minutes before the
+  # series starts.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_rollup_check_age_seconds{job="clickhouse-rollup-reconcile", instance="clickhouse-01:8123", replica="clickhouse-01"}'
+        values: '0+60x14 0+60x14 0+60x14'
+      - series: 'sanzu_rollup_check_age_seconds{job="clickhouse-rollup-reconcile", instance="clickhouse-02:8123", replica="clickhouse-02"}'
+        values: '3000+60x44'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuRollupReconcileStale
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: SanzuRollupReconcileStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              replica: clickhouse-02
+            exp_annotations:
+              summary: "No rollup reconciliation check on clickhouse-02 for 1h 30m 0s"
+              description: "sanzu.rollup_reconcile_mv should write a check every 15 minutes, and has not for over an hour on clickhouse-02, so a raw/rollup difference there would go unnoticed. On that replica look at status and exception in system.view_refreshes (view rollup_reconcile_mv); SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv runs a check now. A very large age means no check has ever been recorded."

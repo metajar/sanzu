@@ -100,7 +100,7 @@ def jobs_of(obj, key):
     return [dig(ep, "relabelings", 0, "replacement") for ep in dig(obj, "spec", key, default=[])]
 for kind, name, key, want in (("ServiceMonitor", "sanzu-goflow2", "endpoints", ["goflow2"]),
                               ("ServiceMonitor", "sanzu-connect", "endpoints", ["connect"]),
-                              ("PodMonitor", "sanzu-clickhouse", "podMetricsEndpoints", ["clickhouse", "clickhouse-tables", "clickhouse-exporters"]),
+                              ("PodMonitor", "sanzu-clickhouse", "podMetricsEndpoints", ["clickhouse", "clickhouse-tables", "clickhouse-exporters", "clickhouse-rollup-reconcile"]),
                               ("PodMonitor", "sanzu-goflow2-udp", "podMetricsEndpoints", ["goflow2-udp"]),
                               ("PodMonitor", "sanzu-kafka-exporter", "podMetricsEndpoints", ["kafka"])):
     t.eq(jobs_of(t.one(docs, kind, name), key), want, f"[ha] {name} job labels")
@@ -122,6 +122,16 @@ t.eq(dig(exporters, "basicAuth", "password", "key"), "metrics-password", "[ha] c
 t.eq(dig(exporters, "relabelings", 1, "regex"), "0;0", "[ha] clickhouse-exporters scrapes one pod (shard 0, replica 0)")
 t.eq(dig(docker_jobs, "clickhouse-exporters", "basic_auth", "username"), "sanzu_metrics",
      "Docker clickhouse-exporters as sanzu_metrics, not the passwordless default user")
+recon = dig(t.one(docs, "PodMonitor", "sanzu-clickhouse"), "spec", "podMetricsEndpoints", 3, default={})
+t.eq(recon.get("params"), dig(docker_jobs, "clickhouse-rollup-reconcile", "params"), "[ha] clickhouse-rollup-reconcile query = Docker's")
+t.ok("sanzu.rollup_reconcile" in str(recon.get("params")), "[ha] clickhouse-rollup-reconcile reads sanzu.rollup_reconcile")
+t.eq((recon.get("port"), recon.get("scheme")), ("https", "https"), "[ha] clickhouse-rollup-reconcile over HTTPS")
+t.eq((dig(recon, "basicAuth", "username", "name"), dig(recon, "basicAuth", "password", "key")),
+     ("sanzu-clickhouse-metrics-user", "metrics-password"), "[ha] clickhouse-rollup-reconcile as sanzu_metrics")
+t.eq([r.get("action") for r in recon.get("relabelings", [])], ["replace"],
+     "[ha] clickhouse-rollup-reconcile scrapes every replica (the result table is not replicated)")
+t.eq(sorted(str(tg) for sc in dig(docker_jobs, "clickhouse-rollup-reconcile", "static_configs", default=[]) for tg in sc["targets"]),
+     ["clickhouse-01:8123", "clickhouse-02:8123"], "Docker clickhouse-rollup-reconcile scrapes both replicas")
 # Every Docker job that queries ClickHouse over HTTP authenticates (no passwordless default user).
 for name, job in docker_jobs.items():
     if any(str(tg).endswith(":8123") for sc in job.get("static_configs", []) for tg in sc.get("targets", [])):

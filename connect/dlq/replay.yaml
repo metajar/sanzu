@@ -134,7 +134,7 @@ pipeline:
                       # is acked. The token is only a best-effort net for a repeat (a crash
                       # between the two): windowed, single-shard (docs/dlq-replay.md). Every
                       # setting it needs is pinned here, not left to server defaults.
-                      url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&distributed_foreground_insert=1&insert_deduplicate=1&deduplicate_blocks_in_dependent_materialized_views=1&insert_deduplication_token=${! ("sanzu-dlq:" + @sanzu_replay_of).escape_url_query() }${! @shard_param }'
+                      url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&input_format_skip_unknown_fields=1&distributed_foreground_insert=1&insert_deduplicate=1&deduplicate_blocks_in_dependent_materialized_views=1&insert_deduplication_token=${! ("sanzu-dlq:" + @sanzu_replay_of).escape_url_query() }${! @shard_param }'
                       verb: POST
                       headers:
                         Content-Type: application/x-ndjson
@@ -205,7 +205,7 @@ output:
                   topic: "${KAFKA_TOPIC_DLQ:flows-dlq}"
                   key: '${! @kafka_key }'
                   metadata:
-                    include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of)$" ]
+                    include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of|source)$" ]
                 processors:
                   # sanzu_stage / sanzu_input_batch pass through unchanged: a copy of a 0.1.0
                   # record (neither header) must stay legacy, or a later default run would

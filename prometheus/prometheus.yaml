@@ -1,5 +1,6 @@
 # Prometheus for the Docker stack (deploy/docker/monitoring.yaml). PRD 7.7 M1.
-# Every job is one tier (except clickhouse-exporters: per-exporter data from ClickHouse);
+# Every job is one tier (except clickhouse-exporters and clickhouse-rollup-reconcile: data about
+# the data, read from ClickHouse);
 # `up{job=...}` is checked by tests/monitoring.py and alerted on by SanzuTargetDown. Rules: prometheus/rules/*.yaml (also used as-is by the Helm chart).
 global:
   scrape_interval: 15s
@@ -61,6 +62,52 @@ scrape_configs:
           'Active rows per sanzu table on this replica' AS help, 'gauge' AS type
           FROM system.parts WHERE database = 'sanzu' AND active
           GROUP BY database, table ORDER BY table FORMAT Prometheus
+    static_configs:
+      - targets: ["clickhouse-01:8123", "clickhouse-02:8123"]
+
+  # Rollup reconciliation (sanzu.rollup_reconcile, migration 0201; docs/rollups.md), for
+  # SanzuRollupMismatch and SanzuRollupReconcileStale. Every replica checks its own tables and
+  # keeps its own result table, so every replica is scraped.
+  #   sanzu_rollup_mismatch_hours{rollup, replica}  closed hours of the last 6 days whose two
+  #     newest checks both found the same non-zero raw - rollup difference (flows, bytes,
+  #     packets). One check alone, or a difference still changing (an insert or replication in
+  #     progress), does not count. Always present, 0 when everything agrees.
+  #   sanzu_rollup_check_age_seconds{replica}  seconds since the newest check (a very large value
+  #     when there is none yet).
+  # Reads only the small result table, as sanzu_metrics (SELECT on sanzu.rollup_reconcile).
+  - job_name: clickhouse-rollup-reconcile
+    scrape_interval: 60s
+    scrape_timeout: 30s
+    metrics_path: /
+    basic_auth:
+      username: sanzu_metrics
+      password: sanzu_metrics
+    params:
+      query:
+        - >-
+          SELECT name, value, labels, help, type FROM (
+          SELECT 'sanzu_rollup_mismatch_hours' AS name, toFloat64(sum(mismatch)) AS value,
+          map('rollup', rollup, 'replica', hostName()) AS labels,
+          'Closed hours (last 6 days) whose two newest checks found the same raw-rollup difference' AS help,
+          'gauge' AS type
+          FROM (
+          SELECT arrayJoin(['1m', '5m', '1h']) AS rollup, 0 AS mismatch
+          UNION ALL
+          SELECT rollup, length(last2) = 2 AND last2[1].2 = last2[2].2 AND last2[1].2 != (0, 0, 0) AS mismatch
+          FROM (
+          SELECT hour, rollup, arraySlice(arrayReverseSort(groupArray((check_time,
+          (raw_flows - rollup_flows, raw_bytes - rollup_bytes, raw_packets - rollup_packets)))), 1, 2) AS last2
+          FROM sanzu.rollup_reconcile WHERE hour >= now() - INTERVAL 6 DAY GROUP BY hour, rollup
+          )
+          ) GROUP BY `rollup`
+          UNION ALL
+          SELECT 'sanzu_rollup_check_age_seconds' AS name,
+          toFloat64(toUnixTimestamp(now()) - toUnixTimestamp(max(check_time))) AS value,
+          map('replica', hostName()) AS labels,
+          'Seconds since the newest rollup reconciliation check on this replica' AS help,
+          'gauge' AS type
+          FROM sanzu.rollup_reconcile
+          ) ORDER BY name FORMAT Prometheus
     static_configs:
       - targets: ["clickhouse-01:8123", "clickhouse-02:8123"]
 

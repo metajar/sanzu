@@ -8,7 +8,7 @@ tags: they are not release builds.
 
 | Flag | Value | Why |
 |---|---|---|
-| `-listen` | `netflow://:2055,sflow://:6343` | NetFlow v5/v9 and IPFIX all arrive on `netflow://`; sFlow on 6343. |
+| `-listen` | `netflow://:2055?queue_size=1500,sflow://:6343?queue_size=1500` | NetFlow v5/v9 and IPFIX all arrive on `netflow://`; sFlow on 6343. `queue_size` bounds the per-listener decode queue ([Queue bound](#queue-bound)). |
 | `-addr` | `:8080` | Prometheus `/metrics` and `/__health` (used by the healthcheck). |
 | `-format` | `bin` | Binary protobuf `flowpb.FlowMessage` (`connect/proto/flow.proto`). |
 | `-mapping` | `/etc/goflow2/mapping.yaml` | Mounted from `goflow2/mapping.yaml`; sets the Kafka key. |
@@ -61,19 +61,12 @@ replies it gets), and restart at 0 when the namespace is recreated. Recording ru
 `sanzu:collector_udp_rcvbuf_drops:rate1m` and `sanzu:collector_udp_loss:ratio_rate5m`
 (drops / (read + drops)). Alert `SanzuCollectorUdpLoss` fires above 0.1% for 5 minutes. The
 Pipeline health dashboard shows both. `tests/udp_loss.sh` floods a running stack and checks that
-the counters rise.
+the counters rise, and that the queue bound holds under a flood that would OOM-kill an
+unbounded goflow2 ([Queue bound](#queue-bound)).
 
 **Not counted:** loss on the network, on the host's interface, or in Docker's published-port path
 (`docker-proxy` has its own socket in the host namespace, and its drops show only in the host's
 `nstat`).
-
-**Known limit: a hard flood can run goflow2 out of memory.** Packets goflow2 has read but not
-yet decoded wait in an in-memory queue of up to `queue_size` = 1,000,000 packets per listener
-(the default), each with a 9000-byte buffer, which is far more than the memory limit. A 3 s flood
-of about 600,000 packets/s OOM-killed it in Docker (256M). When the queue is bounded
-(`?queue_size=N` on `-listen`; budget about 9 kB x N per listener) the excess is dropped and
-counted in `goflow2_flow_dropped_packets_total` instead (`SanzuCollectorReceiveDrops`). The
-shipped config does not set it. A restart in Docker also restarts these counters at 0.
 
 **When it fires**
 
@@ -85,11 +78,66 @@ shipped config does not set it. A restart in Docker also restarts these counters
    (`sysctls:` fails for it). Then recreate goflow2, since the size applies when a socket opens:
    `docker compose --env-file .env -f deploy/docker/compose.yaml up -d --force-recreate goflow2`.
 3. With many exporters, open more sockets, each with its own buffer:
-   `-listen=netflow://:2055?count=8,sflow://:6343?count=4`. One exporter always lands on one
-   socket.
+   `-listen=netflow://:2055?queue_size=1500&count=8,sflow://:6343?queue_size=1500&count=4`.
+   One exporter always lands on one socket. A custom `-listen` replaces the shipped one (the
+   last `-listen` flag wins), so keep `queue_size` in it: the sockets share the listener's one
+   queue, whose bound does not grow with `count`.
 
 If goflow2 is restarted by Docker on its own (a crash), the sidecar is briefly left in the old,
 empty namespace; its healthcheck notices, ends it, and it restarts in the new one. If it does not
 come back, `SanzuTargetDown` fires for job `goflow2-udp`, and
 `up -d goflow2-netstat` (with `--force-recreate`) fixes it.
 
+## Queue bound
+
+**The decode queue is capped at 1500 packets per listener.** Packets goflow2 has read but not
+yet decoded wait in an in-memory queue; goflow2's default `queue_size` is 1,000,000 packets per
+`-listen` URL, each with a 9000-byte buffer, which is far more than the memory limit: a queue
+past ~28,000 packets (253 MB) already exceeds the 256M Docker limit, so a flood whose packets
+decode slower than they arrive OOM-kills an unbounded goflow2. The shipped `-listen` sets
+`?queue_size=1500` on both listeners; the Helm chart sets the same through the `goflow2.queueSize`
+value (default 1500).
+
+**Memory math.** The queue is per `-listen` URL - its sockets (`count`) share one queue, so
+`count` does not change the bound. Worst case (both listeners' queues full):
+2 x N x ~9.3 kB = 28 MB live heap for N = 1500. Measured 2026-12-08 (slot s20, host load 18-27,
+other agents run stacks on the host) under the hardest flood we could construct - 8900-byte
+datagrams that cost ~0.2-1 ms of CPU to decode each (NetFlow v9 full of tiny flow sets whose
+templates never arrive), sent at ~40 kpps to both listeners, which is far above what the two
+decode workers drain:
+
+| queue_size | peak memory | of the 256M limit | queue drops counted | restarts |
+|---|---|---|---|---|
+| none (1,000,000) | OOM-killed | - (kernel oom-kill at 253 MB anon, Docker restart) | - | +1 |
+| 1000 | 114 MB | 41 % | 90,745 | 0 |
+| 1500 (shipped) | 137 MB | 47 % | 112,030 | 0 |
+| 2000 | 173 MB | 63 % | 103,316 | 0 |
+
+Go's GC held roughly 3-4x the live heap at peak (observed; no `GOMEMLIMIT` is set - the bound
+alone keeps the peak under half the limit, so the extra GC CPU is not worth it). With no bound
+the same flood OOM-killed goflow2 within a second.
+
+**No queue drops at the tested rates.** With N = 1500 the collector decoded 23,600 flows/s and 49,200
+flows/s of valid flowgen traffic (sFlow + NetFlow v9 + IPFIX, 60 s each, same host and load)
+with `goflow2_flow_dropped_packets_total` unchanged (3 kernel `RcvbufErrors` at the 49k rate,
+none at 23.6k). A valid 25-record NetFlow v9 packet decodes in ~0.3 ms. How long 1500 slots last if decoding
+stalls depends on records per packet: at the pipeline's measured 16,000-19,500 flows/s end to
+end that is about 2 s with 25 records per packet, but only about 0.4 s with 5 (sFlow datagrams
+often carry a handful of samples). The no-drop result above is for flowgen's packets. A restart in
+Docker also restarts these counters at 0.
+
+**What drops look like.** When a queue is full the receive loop drops the packet and counts it
+in `goflow2_flow_dropped_packets_total` / `goflow2_flow_dropped_bytes_total` (labels
+`remote_ip`, `local_ip`, `local_port`); alert `SanzuCollectorReceiveDrops` fires on an increase
+over 5 minutes held for 1 minute. goflow2 creates a labelled counter series on its first drop, so
+a burst that starts and ends inside one 15 s scrape interval appears as a series born already at
+its final value, which `increase()` alone does not see (measured with `tests/udp_loss.sh`). The
+alert therefore also counts, with its whole value, a series that did not exist 5 minutes ago on
+a target Prometheus was already scraping then (not after a Prometheus restart, when every series
+looks new); promtool tests cover both cases. `tests/udp_loss.sh` still paces its flood over 30 s
+so it exercises the sustained case.
+
+**Changing it.** Edit `-listen` in `deploy/docker/collector.yaml` (or `goflow2.queueSize` in
+Helm) and budget ~9.3 kB x N per listener of live heap. A custom `-listen` in
+`goflow2.extraArgs` (Helm) replaces the shipped one entirely, so repeat `queue_size` in it -
+see the `count` example below.
