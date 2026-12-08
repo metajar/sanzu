@@ -15,7 +15,9 @@
 --   * up to 12 hours (least recently checked first) whose newest check differed, as long as they
 --     are less than 6 days old (flows_1m keeps 7), so a difference is not forgotten when its hour
 --     leaves the window and a repaired hour clears.
--- The filters are explicit time_received ranges so the primary keys prune; the UNION ALL with
+-- Each hour is filtered with its own time_received range, one OR term per slot of the list
+-- (3 recent as one range + 1 rotating + 12), so the primary keys prune: has()/IN over the list
+-- would read every row between the oldest and newest differing hour of flows_local. The UNION ALL with
 -- all-zero rows is a full outer join: an hour present on one side only shows up as a difference.
 
 CREATE TABLE IF NOT EXISTS sanzu.rollup_reconcile ON CLUSTER '{cluster}'
@@ -40,7 +42,8 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS sanzu.rollup_reconcile_mv ON CLUSTER '{cl
 REFRESH EVERY 15 MINUTE APPEND TO sanzu.rollup_reconcile
 AS WITH
     -- Evaluated once per refresh: [1..3] the recent closed hours (oldest first), [4] the rotating
-    -- older hour, [5..] hours still differing.
+    -- older hour, [5..16] hours still differing. An index past the end reads as 1970-01-01, an
+    -- empty range.
     (
         SELECT arrayConcat(
             [last_closed - INTERVAL 2 HOUR, last_closed - INTERVAL 1 HOUR, last_closed],
@@ -62,8 +65,7 @@ AS WITH
                 )
             ))
         FROM (SELECT toStartOfHour(now() - INTERVAL 10 MINUTE) - INTERVAL 1 HOUR AS last_closed)
-    ) AS hours,
-    arraySlice(hours, 5) AS open_diffs
+    ) AS hours
 SELECT
     now64(3) AS check_time,
     hostName() AS replica,
@@ -87,8 +89,18 @@ FROM
         FROM sanzu.flows_local
         WHERE (time_received >= hours[1] AND time_received < hours[3] + INTERVAL 1 HOUR)
            OR (time_received >= hours[4] AND time_received < hours[4] + INTERVAL 1 HOUR)
-           OR (time_received >= arrayMin(open_diffs) AND time_received < arrayMax(open_diffs) + INTERVAL 1 HOUR
-               AND has(open_diffs, toStartOfHour(time_received)))
+           OR (time_received >= hours[5] AND time_received < hours[5] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[6] AND time_received < hours[6] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[7] AND time_received < hours[7] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[8] AND time_received < hours[8] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[9] AND time_received < hours[9] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[10] AND time_received < hours[10] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[11] AND time_received < hours[11] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[12] AND time_received < hours[12] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[13] AND time_received < hours[13] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[14] AND time_received < hours[14] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[15] AND time_received < hours[15] + INTERVAL 1 HOUR)
+           OR (time_received >= hours[16] AND time_received < hours[16] + INTERVAL 1 HOUR)
         GROUP BY hour
     )
     UNION ALL
@@ -97,8 +109,18 @@ FROM
     FROM sanzu.flows_1m_local
     WHERE (time_received >= hours[1] AND time_received < hours[3] + INTERVAL 1 HOUR)
        OR (time_received >= hours[4] AND time_received < hours[4] + INTERVAL 1 HOUR)
-       OR (time_received >= arrayMin(open_diffs) AND time_received < arrayMax(open_diffs) + INTERVAL 1 HOUR
-           AND has(open_diffs, toStartOfHour(time_received)))
+       OR (time_received >= hours[5] AND time_received < hours[5] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[6] AND time_received < hours[6] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[7] AND time_received < hours[7] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[8] AND time_received < hours[8] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[9] AND time_received < hours[9] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[10] AND time_received < hours[10] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[11] AND time_received < hours[11] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[12] AND time_received < hours[12] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[13] AND time_received < hours[13] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[14] AND time_received < hours[14] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[15] AND time_received < hours[15] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[16] AND time_received < hours[16] + INTERVAL 1 HOUR)
     GROUP BY hour
     UNION ALL
     SELECT toStartOfHour(time_received) AS hour, '5m' AS rollup, 0 AS rf, 0 AS rb, 0 AS rp,
@@ -106,8 +128,18 @@ FROM
     FROM sanzu.flows_5m_local
     WHERE (time_received >= hours[1] AND time_received < hours[3] + INTERVAL 1 HOUR)
        OR (time_received >= hours[4] AND time_received < hours[4] + INTERVAL 1 HOUR)
-       OR (time_received >= arrayMin(open_diffs) AND time_received < arrayMax(open_diffs) + INTERVAL 1 HOUR
-           AND has(open_diffs, toStartOfHour(time_received)))
+       OR (time_received >= hours[5] AND time_received < hours[5] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[6] AND time_received < hours[6] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[7] AND time_received < hours[7] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[8] AND time_received < hours[8] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[9] AND time_received < hours[9] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[10] AND time_received < hours[10] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[11] AND time_received < hours[11] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[12] AND time_received < hours[12] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[13] AND time_received < hours[13] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[14] AND time_received < hours[14] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[15] AND time_received < hours[15] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[16] AND time_received < hours[16] + INTERVAL 1 HOUR)
     GROUP BY hour
     UNION ALL
     SELECT toStartOfHour(time_received) AS hour, '1h' AS rollup, 0 AS rf, 0 AS rb, 0 AS rp,
@@ -115,8 +147,18 @@ FROM
     FROM sanzu.flows_1h_local
     WHERE (time_received >= hours[1] AND time_received < hours[3] + INTERVAL 1 HOUR)
        OR (time_received >= hours[4] AND time_received < hours[4] + INTERVAL 1 HOUR)
-       OR (time_received >= arrayMin(open_diffs) AND time_received < arrayMax(open_diffs) + INTERVAL 1 HOUR
-           AND has(open_diffs, toStartOfHour(time_received)))
+       OR (time_received >= hours[5] AND time_received < hours[5] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[6] AND time_received < hours[6] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[7] AND time_received < hours[7] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[8] AND time_received < hours[8] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[9] AND time_received < hours[9] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[10] AND time_received < hours[10] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[11] AND time_received < hours[11] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[12] AND time_received < hours[12] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[13] AND time_received < hours[13] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[14] AND time_received < hours[14] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[15] AND time_received < hours[15] + INTERVAL 1 HOUR)
+       OR (time_received >= hours[16] AND time_received < hours[16] + INTERVAL 1 HOUR)
     GROUP BY hour
 )
 GROUP BY hour, rollup

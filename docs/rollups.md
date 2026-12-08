@@ -82,7 +82,7 @@ What it does not see:
 
 ### Reading the table
 
-Each replica has only its own rows, so read all of them with `clusterAllReplicas` (as an admin or the `grafana` user). `differs` is 1 when any of the three figures differs. The hours whose newest check differs:
+Each replica has only its own rows, so read all of them with `clusterAllReplicas`, as an admin (Docker: `default`; Kubernetes: `sanzu_admin`). The `grafana` user may read the table of the replica it is connected to, but not the other replicas (no `REMOTE` grant). `differs` is 1 when any of the three figures differs. The hours whose newest check differs:
 
 ```sql
 SELECT replica, hour, `rollup`,
@@ -114,7 +114,11 @@ Prometheus scrapes every replica (job `clickhouse-rollup-reconcile`; on Kubernet
 
 ### Cost
 
-@@COST@@
+Each run reads `time_received`, `bytes` and `packets` of the raw rows in the checked hours (the rollups are far smaller). Every hour has its own `time_received` range in the query, so only those hours are read. It runs with `max_threads = 2`.
+
+Measured on 2026-12-08 on the Docker stack (16-core host shared with other work, 1-minute load average 15-22), with one closed hour of synthetic raw rows at 16,000 flows/s (57.6 million rows, 6,000 dimension combinations per minute) and the other checked hours nearly empty: 5 forced refreshes on each of the 2 replicas took 2.0-3.5 s (`system.view_refreshes.last_success_duration_ms`), reading 58.1 million rows / 1.08 GiB uncompressed; the five on one replica used 1.9-2.8 CPU seconds and 7.6 MiB peak memory (`system.query_log`).
+
+Estimate, not measured: at a steady 16,000 flows/s all 4 regularly checked hours are full, so a run reads about 230 million rows and takes about 4 times as long (roughly 8-14 s on that host, on the order of 1% of one core per replica averaged over 15 minutes). While hours are differing, each run also reads up to 12 of them: up to 16 hours, about 4 times the steady figure.
 
 ### When SanzuRollupMismatch fires
 
