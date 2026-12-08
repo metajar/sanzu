@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/metajar/sanzu/enrichers/sdk"
+	"github.com/metajar/sanzu/enrichers/sdk/sdktest"
 )
 
 const header = "prefix,customer_id,customer_name\n"
@@ -143,4 +144,18 @@ func TestDemoFile(t *testing.T) {
 	if err != nil || len(got) < 5 {
 		t.Fatalf("%d prefixes, %v", len(got), err)
 	}
+}
+
+func TestConformance(t *testing.T) {
+	key := func(addr string) map[string]any { return map[string]any{"addr": addr} }
+	// 10.0.1.200 is in 10.0.1.0/24 and in the more specific 10.0.1.128/25.
+	sdktest.Conformance(t, "customer", sdktest.Fixtures{
+		Config: map[string]any{"source": "../../connect/data/customers.csv"},
+		Found: []sdktest.Case{
+			{Key: key("::ffff:10.0.1.200"), Want: map[string]any{"id": "C-1003", "name": "Globex Analytics"}},
+			{Key: key("::ffff:10.0.1.5"), Want: map[string]any{"id": "C-1002", "name": "Globex"}},
+			{Key: key("2001:0db8:0001:0000:0000:0000:0000:0010"), Want: map[string]any{"id": "C-1002"}},
+		},
+		NotFound: []map[string]any{key("::ffff:8.8.8.8"), key("2001:db8:2::1")},
+	})
 }

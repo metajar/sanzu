@@ -12,6 +12,7 @@ import (
 
 	"github.com/metajar/sanzu/enrichers/netbox/netboxtest"
 	"github.com/metajar/sanzu/enrichers/sdk"
+	"github.com/metajar/sanzu/enrichers/sdk/sdktest"
 )
 
 const testToken = "0123456789abcdef"
@@ -246,4 +247,42 @@ func TestIncompleteListing(t *testing.T) {
 	if err := devices(t, base).List(context.Background(), func(DeviceKey, DeviceOut) {}); err == nil {
 		t.Error("truncated listing accepted")
 	}
+}
+
+// failing is the double, except that looking up the address 203.0.113.50 answers
+// HTTP 500 and 203.0.113.51 never answers in time.
+func failing(t testing.TB, nb *netboxtest.Server) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("address") {
+		case "203.0.113.50":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case "203.0.113.51":
+			<-r.Context().Done()
+		default:
+			nb.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestDeviceConformance(t *testing.T) {
+	nb := netboxtest.New(netboxtest.Options{Demo: true})
+	for _, name := range []string{"twin-a", "twin-b"} {
+		nb.AddDevice(netboxtest.Device{Name: name, IP4: "203.0.113.1/32"})
+	}
+	key := func(address string) map[string]any { return map[string]any{"device": address} }
+	sdktest.Conformance(t, "netbox_device", sdktest.Fixtures{
+		Config: map[string]any{"url": failing(t, nb)},
+		Env:    map[string]string{"SANZU_ENRICH_NETBOX_DEVICE_TOKEN": testToken},
+		Found: []sdktest.Case{
+			{Key: key("::ffff:192.0.2.1"), Want: map[string]any{"name": "edge-2", "site": "north", "role": "edge", "tenant": "sanzu-demo", "platform": "junos"}},
+			{Key: key("2001:0db8:0000:0000:0000:0000:0000:0001"), Want: map[string]any{"name": "core-1"}},
+		},
+		NotFound:    []map[string]any{key("203.0.113.9"), key("2001:db8::dead")},
+		Ambiguous:   []map[string]any{key("203.0.113.1")},
+		Unavailable: []map[string]any{key("203.0.113.50"), key("203.0.113.51")},
+		Timeout:     time.Second,
+	})
 }

@@ -1,0 +1,14 @@
+# netbox_interface: NetBox interface attributes of the in and out interface
+# (in_if_nb_*, out_if_nb_*). Contract: enrichers/netbox/interface.go.
+# Secret: SANZU_ENRICH_NETBOX_INTERFACE_TOKEN (environment only).
+netbox_interface:
+  enabled: ${SANZU_ENRICH_NETBOX_INTERFACE_ENABLED:false}
+  config:
+    url: ${SANZU_ENRICH_NETBOX_URL:}   # NetBox base URL, shared with netbox_device
+    # NetBox interface custom field holding the SNMP ifIndex, e.g. snmp_index.
+    # Empty: match by in_if_name / out_if_name from the interface processor.
+    ifindex_field: ${SANZU_ENRICH_NETBOX_INTERFACE_IFINDEX_FIELD:}
+    mode: ${SANZU_ENRICH_NETBOX_INTERFACE_MODE:list}   # list | lookup
+  snapshot_dir: ${SANZU_ENRICH_SNAPSHOT_DIR:}
+  # sync_interval: 10m   # mode list
+  # ttl: 15m             # mode lookup

@@ -294,8 +294,21 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, endpoint string) {
 	limit = min(limit, 1000)
 	offset, _ := strconv.Atoi(q.Get("offset"))
 
+	// add is called for every match; only the objects of the requested page are
+	// rendered, so that listing 100,000 of them stays cheap.
 	s.mu.Lock()
-	var matches []func() map[string]any // rendered only for the page served
+	truncate, visible := s.truncate, s.visible
+	count := 0
+	results := []map[string]any{}
+	add := func(render func() map[string]any) {
+		if visible >= 0 && count >= visible {
+			return
+		}
+		if count >= offset && count < offset+limit && (truncate < 0 || count < truncate) {
+			results = append(results, render())
+		}
+		count++
+	}
 	switch endpoint {
 	case "devices":
 		for _, d := range s.devices {
@@ -307,7 +320,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, endpoint string) {
 				ip6ID = strconv.FormatInt(d.ID*2+1, 10)
 			}
 			if wants(q["id"], strconv.FormatInt(d.ID, 10)) && wants(q["primary_ip4_id"], ip4ID) && wants(q["primary_ip6_id"], ip6ID) {
-				matches = append(matches, func() map[string]any { return deviceJSON(d) })
+				add(func() map[string]any { return deviceJSON(d) })
 			}
 		}
 	case "ip-addresses":
@@ -317,27 +330,21 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, endpoint string) {
 			for n, cidr := range []string{d.IP4, d.IP6} {
 				if cidr != "" && matchesAddress(q["address"], cidr) {
 					id := d.ID*2 + int64(n)
-					matches = append(matches, func() map[string]any { return map[string]any{"id": id, "address": cidr} })
+					add(func() map[string]any { return map[string]any{"id": id, "address": cidr} })
 				}
 			}
 		}
 	case "interfaces":
 		for _, i := range s.interfaces {
 			if wants(q["device_id"], strconv.FormatInt(i.DeviceID, 10)) && wants(q["name"], i.Name) && s.matchesIfIndex(q, i) {
-				matches = append(matches, func() map[string]any { return interfaceJSON(i) })
+				add(func() map[string]any { return interfaceJSON(i) })
 			}
 		}
 	}
-	truncate, visible := s.truncate, s.visible
 	s.mu.Unlock()
 
-	if visible >= 0 && visible < len(matches) {
-		matches = matches[:visible]
-	}
-	count := len(matches)
-	page := matches[min(offset, count):min(offset+limit, count)]
 	var next any
-	if offset+limit < count {
+	if offset+limit < count && (truncate < 0 || offset+limit < truncate) {
 		u := *r.URL
 		u.Scheme, u.Host = "http", r.Host
 		nq := u.Query()
@@ -346,21 +353,11 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, endpoint string) {
 		u.RawQuery = nq.Encode()
 		next = u.String()
 	}
-	if truncate >= 0 {
-		page = page[:min(len(page), max(truncate-offset, 0))]
-		if offset+limit >= truncate {
-			next = nil
-		}
-	}
-
-	results := make([]map[string]any, 0, len(page))
-	for _, render := range page {
-		o := render()
-		if fields := q.Get("fields"); fields != "" {
-			keep := strings.Split(fields, ",")
+	if fields := q.Get("fields"); fields != "" {
+		keep := strings.Split(fields, ",")
+		for _, o := range results {
 			maps.DeleteFunc(o, func(k string, _ any) bool { return !slices.Contains(keep, k) })
 		}
-		results = append(results, o)
 	}
 	writeJSON(w, map[string]any{"count": count, "next": next, "previous": nil, "results": results})
 }

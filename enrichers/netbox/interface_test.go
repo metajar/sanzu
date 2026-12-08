@@ -1,13 +1,16 @@
 package netbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/metajar/sanzu/enrichers/netbox/netboxtest"
 	"github.com/metajar/sanzu/enrichers/sdk"
+	"github.com/metajar/sanzu/enrichers/sdk/sdktest"
 )
 
 func interfaces(t testing.TB, url, ifIndexField string) *interfaceList {
@@ -192,5 +195,40 @@ func TestInterfaceModeAndBindings(t *testing.T) {
 		byIndex[0].Key["interface"] != "in_if_index" || byIndex[1].Key["interface"] != "out_if_index" ||
 		byName[0].Prefix != byIndex[0].Prefix || byName[1].Prefix != byIndex[1].Prefix {
 		t.Errorf("bindings: %+v / %+v", byName, byIndex)
+	}
+}
+
+// Conformance in every combination of mode and key kind.
+func TestInterfaceConformance(t *testing.T) {
+	nb := netboxtest.New(netboxtest.Options{Demo: true})
+	d := nb.AddDevice(netboxtest.Device{IP4: "203.0.113.1/32"})
+	for range 2 {
+		nb.AddInterface(netboxtest.Interface{DeviceID: d, Name: "GigabitEthernet0/1", IfIndex: 4})
+	}
+	url := failing(t, nb)
+	for _, mode := range []string{"list", "lookup"} {
+		for _, by := range []struct{ field, known, unknown, twice string }{
+			{"", "ge-0/0/0", "ge-9/9/9", "Gi0/1"},
+			{netboxtest.IfIndexField, "1", "99", "4"},
+		} {
+			t.Run(mode+" by "+cmp.Or(by.field, "name"), func(t *testing.T) {
+				key := func(device, iface string) map[string]any {
+					return map[string]any{"device": device, "interface": iface}
+				}
+				sdktest.Conformance(t, "netbox_interface", sdktest.Fixtures{
+					Config: map[string]any{"url": url, "mode": mode, "ifindex_field": by.field},
+					Env:    map[string]string{"SANZU_ENRICH_NETBOX_INTERFACE_TOKEN": testToken},
+					Found: []sdktest.Case{{
+						Key: key("::ffff:192.0.2.1", by.known),
+						Want: map[string]any{"name": "ge-0/0/0", "description": "peering-ix",
+							"speed": uint64(1_000_000_000), "type": "1000base-t", "tags": []string{"external"}},
+					}},
+					NotFound:    []map[string]any{key("192.0.2.1", by.unknown), key("203.0.113.9", by.known)},
+					Ambiguous:   []map[string]any{key("203.0.113.1", by.twice)},
+					Unavailable: []map[string]any{key("203.0.113.50", by.known), key("203.0.113.51", by.known)},
+					Timeout:     time.Second,
+				})
+			})
+		}
 	}
 }

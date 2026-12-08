@@ -1,0 +1,9 @@
+# netbox_device: NetBox device attributes by exporter address (exporter_nb_*).
+# Contract: enrichers/netbox/device.go. Disabled until enabled here by env.
+# Secret: SANZU_ENRICH_NETBOX_DEVICE_TOKEN (environment only).
+netbox_device:
+  enabled: ${SANZU_ENRICH_NETBOX_DEVICE_ENABLED:false}
+  config:
+    url: ${SANZU_ENRICH_NETBOX_URL:}   # NetBox base URL, shared with netbox_interface
+  snapshot_dir: ${SANZU_ENRICH_SNAPSHOT_DIR:}
+  # sync_interval: 10m   # a NetBox change reaches flows within this plus the list time
