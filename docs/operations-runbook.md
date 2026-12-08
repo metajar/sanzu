@@ -24,7 +24,7 @@ Data path: goflow2 → Kafka `flows-raw` → Connect (group `sanzu-connect`) →
 | How many records are waiting? | `sanzu:kafka_lag_messages:sum`, per partition `sanzu:kafka_lag_messages:partition` |
 | How old is the oldest unread record? | `sanzu:kafka_lag_seconds:max` (estimate), `sanzu:kafka_lag_seconds_upper:max` (conservative) |
 | Is it getting worse? | `sanzu:kafka_lag_growth:rate5m` (records/s, > 0 is worse), `sanzu:kafka_keepup:ratio_rate5m` (< 1 is worse) |
-| When will it be gone? | `sanzu:kafka_catchup_seconds:estimate` (`+Inf`: not catching up) |
+| When will it be gone? | `sanzu:kafka_catchup_seconds:estimate` (0: caught up, oldest unread record at most 60 s old; `+Inf`: older than that and not catching up) |
 | How long until data is lost? | `sanzu:kafka_retention_headroom_seconds`, `sanzu:kafka_retention_used:ratio` |
 
 **How the age is estimated.** kafka-exporter reports offsets, not record timestamps. Prometheus keeps the history of each partition's log end offset, and the record at the committed offset was appended when the end offset first passed it. The rules look back a fixed ladder of times (30 s, 1 m, 2 m, 5 m, ... 36 h, 42 h, 48 h, ... 168 h; `prometheus/tools/gen_lag_ladder.py`) and take the two samples on either side:
@@ -38,7 +38,8 @@ Limits:
 - **It needs the history.** After a new Prometheus, a lost Prometheus volume or a retention shorter than the backlog age, there is no upper bound for old records. The estimate then equals the lower bound, and the `:max` upper value and the retention alerts use the lower bound for that partition: they can then **understate** the age. The Docker stack keeps 7 days but also caps storage at 1 GB (`--storage.tsdb.retention.size`), which can shorten that.
 - Ages above 168 h read as 168 h. A retention longer than that is not covered.
 - Values are as of the last scrape (15 s). "Caught up" shows 0 even though a record may have arrived since.
-- Even when Connect keeps up, the age is not 0: offsets are committed periodically, so a few seconds to tens of seconds is normal, and `sanzu:kafka_catchup_seconds:estimate` jumps around because there is almost nothing to catch up.
+- Even when Connect keeps up, the age is not 0: rows are written in batches (up to 1 s) and offsets committed every 5 s, so a few seconds to tens of seconds is normal.
+- **Caught up** therefore means: oldest unread record at most 60 s old (`sanzu:kafka_lag_seconds:max <= 60`). The catch-up estimate is 0 then, even though some records are in flight and even if the backlog is slowly growing; [SanzuKafkaConsumerFallingBehind](#sanzukafkaconsumerfallingbehind) is what reports growth. Above 60 s it is backlog / (consume rate - produce rate), from 5-minute rates, so it lags a sudden change. In the first 2 minutes of a new Prometheus there is too little history to measure the age, so an old backlog can show as caught up.
 - A partition with no committed offset has no lag and no age at all ([SanzuKafkaPartitionUnconsumed](#sanzukafkapartitionunconsumed)).
 - `sanzu:kafka_topic_retention_seconds` is a constant in `prometheus/rules/sanzu-ops-retention.yaml`, not read from Kafka. If you change `retention.ms` on the running topic, change it too.
 - Kafka deletes whole segment files, so records are removed at or after their retention time, never exactly at it. Do not count on the extra time.
@@ -70,7 +71,7 @@ Limits:
 
 **Check.**
 - `sanzu:kafka_lag_seconds:partition > 300`: one partition or all of them?
-- `sanzu:kafka_catchup_seconds:estimate`: `+Inf` means it is still growing or flat.
+- `sanzu:kafka_catchup_seconds:estimate`: `+Inf` means the backlog is still growing or flat; 0 means the age is back to 60 s or less.
 
 **Panels.** *Oldest unconsumed record age*, *Lag age per partition*, *Catch-up ETA*.
 
