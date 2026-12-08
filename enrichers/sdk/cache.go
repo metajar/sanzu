@@ -35,6 +35,21 @@ type flight struct {
 	why  reason
 }
 
+func finished(res *centry, why reason) *flight {
+	f := &flight{done: make(chan struct{}), res: res, why: why}
+	close(f.done)
+	return f
+}
+
+func (f *flight) isDone() bool {
+	select {
+	case <-f.done:
+		return true
+	default:
+		return false
+	}
+}
+
 type shard[K comparable] struct {
 	mu      sync.RWMutex
 	m       map[K]*centry
