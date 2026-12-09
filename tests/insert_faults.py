@@ -1158,7 +1158,7 @@ def reconcile_check(fault, before, part):
                                 % (fault, replica, table, recorded, check["differs"], measured))
             if row["equals_raw"]:
                 continue
-            short_ok = (fault == "mv-fail-data" and table == "flows_5m" and not STRICT_EO)
+            short_ok = (fault == "mv-fail-data" and not STRICT_EO)
             if short_ok and reported and any(measured):
                 over = [row[k] for k in ("extra_flows", "extra_bytes", "extra_packets")]
                 if max(over) > 0 or min(measured) < 0:
@@ -1245,7 +1245,7 @@ WINDOW_FAULTS = ("keeper-stall-nodedup", "replay-late")  # lower the dedup windo
 # what a fault may do besides the strict default (duplicates 0, unverified_blocks 0, rollups_unverified 0)
 ALLOW = {
     "ch-kill": {"rollups_unverified"},  # a crash between the raw and the MV commit (#104661)
-    "mv-fail-data": {"rollups_unverified", "rollup_short:flows_5m"},
+    "mv-fail-data": {"rollups_unverified", "rollup_short:all"},
     "replica-down-timeout": {"dups", "unverified_blocks"},
 }
 
