@@ -10,6 +10,9 @@ global:
 rule_files:
   - /etc/prometheus/rules/*.yaml
 
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yaml
+
 scrape_configs:
   - job_name: prometheus
     static_configs:

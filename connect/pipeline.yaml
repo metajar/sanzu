@@ -312,7 +312,10 @@ output:
                           reject: '${! @fallback_error }'
 
 metrics:
-  prometheus: {}
+  prometheus:
+    # process_* (CPU, memory) and go_* of the Connect process itself, for the operations rules.
+    add_process_metrics: true
+    add_go_metrics: true
 
 logger:
   level: INFO

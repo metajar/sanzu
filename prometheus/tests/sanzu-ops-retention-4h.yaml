@@ -1,0 +1,8 @@
+# Test fixture for sanzu-ops-long_test.yaml: prometheus/rules/sanzu-ops-retention.yaml with 4 h.
+groups:
+  - name: sanzu-ops-retention
+    rules:
+      - record: sanzu:kafka_topic_retention_seconds
+        expr: vector(4 * 3600)
+        labels:
+          topic: flows-raw

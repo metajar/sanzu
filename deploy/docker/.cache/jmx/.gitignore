@@ -1,0 +1,3 @@
+# Downloaded jar cache (deploy/docker/kafka.yaml, kafka-jmx-agent). Kept by `make down`.
+*
+!.gitignore

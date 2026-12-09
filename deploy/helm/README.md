@@ -47,7 +47,7 @@ Use `--timeout 20m` on install and upgrade. Schema migrations run in a Helm hook
 
 ### Names
 
-`kafka.topics.flowsRaw.name`, `kafka.topics.flowsDlq.name`, `kafka.connectGroup` and `clickhouse.cluster` reach every reference: the collector's topic, Connect's topics and group, KafkaTopics and ACLs, the Kafka Exporter filters (`kafka.kafkaExporter.groupRegex` / `topicRegex`, derived from the names when empty), the alert rules and the Pipeline health dashboard, the migrations (`ON CLUSTER '{cluster}'`, `Distributed('{cluster}', ...)`) and the backup CronJob. Topic names use lower-case letters, digits, `-` and `.`; the cluster name uses lower-case letters, digits and `-` (at most 15, as it is part of the ClickHouse pod names); the chart refuses other names (`tests/helm/values-fail/`).
+`kafka.topics.flowsRaw.name`, `kafka.topics.flowsDlq.name`, `kafka.connectGroup` and `clickhouse.cluster` reach every reference: the collector's topic, Connect's topics and group, KafkaTopics and ACLs, the Kafka Exporter filters (`kafka.kafkaExporter.groupRegex` / `topicRegex`, derived from the names when empty), the alert rules and the dashboards, the migrations (`ON CLUSTER '{cluster}'`, `Distributed('{cluster}', ...)`) and the backup CronJob. Topic names use lower-case letters, digits, `-` and `.`; the cluster name uses lower-case letters, digits and `-` (at most 15, as it is part of the ClickHouse pod names); the chart refuses other names (`tests/helm/values-fail/`).
 
 Set them at install time. Do not rename them on a running release: a renamed topic is a new, empty topic (unconsumed records stay in the old one), a renamed consumer group has no committed offsets, and renaming the ClickHouse cluster of an existing install is not supported. A ClickHouse not managed by the chart or the Docker stack must define the `cluster` macro (equal to `clickhouse.cluster`), or `migrate.sh` stops.
 
@@ -67,7 +67,7 @@ The chart contains no copies of repo files. `deploy/helm/sanzu/files/` holds onl
 
 Helm follows symlinks when it loads a chart, and `helm package` stores their contents, so a packaged chart is self-contained. `.helmignore` leaves out what pods don't read: tests, data sources and builders, the Docker ClickHouse config. Pods see the same paths as the Docker bind mounts. A ConfigMap key cannot contain `/`, so `a/b.yaml` is stored as key `a__b.yaml` and the volume's `items` map it back. Every pod template has a checksum of its files, so changing the pipeline, a processor or its data rolls Connect. That restart is how enrichment data refreshes (see `docs/enrichment.md`). `make test-helm` fails if `files/` contains anything other than symlinks into the repo, and checks that each mounted file is byte-identical to the repo file.
 
-What lands with no chart change: new migrations, processor files and generated data under `connect/data/gen/`, new dashboards in `grafana/dashboards/`, and alert rule files in `prometheus/rules/*.yml` (Prometheus rule-file format; each becomes a PrometheusRule when `monitoring.prometheusRules.enabled`).
+What lands with no chart change: new migrations, processor files and generated data under `connect/data/gen/`, new dashboards in `grafana/dashboards/`, and alert rule files in `prometheus/rules/*.yaml` or `*.yml` (Prometheus rule-file format; each becomes a PrometheusRule when `monitoring.prometheusRules.enabled`).
 
 ## Enrichment data
 
@@ -226,7 +226,7 @@ How to scale:
   24 busy replicas. Raise `kafka.topics.flowsRaw.partitions` before going past that (Kafka cannot
   reduce partitions; adding them remaps exporters to partitions once, which the pipeline tolerates).
   Flows are keyed by exporter, so the busiest exporter must fit one replica (~9,800 flows/s at 4 cores).
-- **Signals**: lag that grows (`SanzuKafkaConsumerLagHigh`) while Connect runs at its CPU request means
+- **Signals**: lag that grows (`SanzuKafkaConsumerFallingBehind`, `SanzuKafkaLagTimeHigh`; `SanzuConnectScaleCeiling` when more replicas cannot help) while Connect runs at its CPU request means
   add replicas; lag that grows while Connect is idle points at ClickHouse or one hot partition.
 
 ## High availability (milestone 5)
@@ -288,10 +288,22 @@ Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
 ## Monitoring hooks
 
 - `monitoring.serviceMonitors.enabled`: ServiceMonitors for goflow2 and Connect, and PodMonitors for goflow2's UDP counters (9100, see below), ClickHouse (9363), Kafka brokers and the Kafka Exporter (consumer lag, M2).
-- `monitoring.prometheusRules.enabled`: one PrometheusRule per `prometheus/rules/*.yml`, plus `monitoring.prometheusRules.extraGroups`.
+- `monitoring.prometheusRules.enabled` (default `false`): one PrometheusRule per rule file in `prometheus/rules/`, plus `monitoring.prometheusRules.extraGroups`.
+- `monitoring.prometheusRules.ops.enabled` (default `true`, used only with the rules enabled): the operations rules, `prometheus/rules/sanzu-ops-*.yaml` (lag in records and time, retention headroom, capacity and their [alerts](../../docs/operations-runbook.md)).
+- `grafana.dashboards.operations.enabled` (default `true`): the [Sanzu operations](#operations-dashboard) dashboard's ConfigMap and its mount in the bundled Grafana.
 - `monitoring.labels`: labels your Prometheus selects on, e.g. `release: kube-prometheus-stack`.
 
-The rules in `prometheus/rules/*.yaml` are shared with Docker and work unchanged. Every monitor sets the Prometheus `job` label to the Docker job name from `prometheus/prometheus.yaml`: `goflow2`, `goflow2-udp`, `connect`, `kafka` (Kafka Exporter: `kafka_consumergroup_lag`, `kafka_topic_partition_current_offset`), `clickhouse`, `keeper`, `kafka-broker`. The `clickhouse-tables` job (`sanzu_clickhouse_table_rows`) is a second endpoint on the ClickHouse PodMonitor. It sends the same SQL, read from `prometheus/prometheus.yaml`, over HTTPS 8443 as `sanzu_metrics`. The `clickhouse-exporters` job (`sanzu_exporter_*`, for the exporter alerts) is a third endpoint with the same access, kept to one pod (shard 0, replica 0) because its query reads the Distributed rollups. Grafana's Prometheus datasource (uid `prometheus`, for the Pipeline health dashboard) points at `grafana.prometheusUrl`.
+The rules in `prometheus/rules/*.yaml` are shared with Docker. The chart changes only your topic and group names (see [Names](#names)) and the retention constant of the operations rules: `sanzu:kafka_topic_retention_seconds` is `48 * 3600` in `sanzu-ops-retention.yaml`, and the chart puts `kafka.topics.flowsRaw.retentionHours` in its place (rendering fails if that line is no longer there). If you change the topic's retention outside the chart, the lag alerts compare against the wrong number. Every monitor sets the Prometheus `job` label to the Docker job name from `prometheus/prometheus.yaml`: `goflow2`, `goflow2-udp`, `connect`, `kafka` (Kafka Exporter: `kafka_consumergroup_lag`, `kafka_topic_partition_current_offset`), `clickhouse`, `keeper`, `kafka-broker` (Strimzi's broker JMX, with `kafka.metrics.enabled`, default `true`). The PodMonitor `<release>-clickhouse-ops` adds job `clickhouse-ops` on every ClickHouse pod, unless both `monitoring.prometheusRules.ops.enabled` and `grafana.dashboards.operations.enabled` are `false` (only those rules and that dashboard read it): the `system.parts` query of `prometheus/scrape.d/ops.yaml` (newest row, most parts in a partition, table bytes), over HTTPS 8443 as `sanzu_metrics`. There is no `kafka-disk` job on Kubernetes; the disk rules read the kubelet's volume statistics. The `clickhouse-tables` job (`sanzu_clickhouse_table_rows`) is a second endpoint on the ClickHouse PodMonitor. It sends the same SQL, read from `prometheus/prometheus.yaml`, over HTTPS 8443 as `sanzu_metrics`. The `clickhouse-exporters` job (`sanzu_exporter_*`, for the exporter alerts) is a third endpoint with the same access, kept to one pod (shard 0, replica 0) because its query reads the Distributed rollups. Grafana's Prometheus datasource (uid `prometheus`, for the Pipeline health and Sanzu operations dashboards) points at `grafana.prometheusUrl`.
+
+### Operations dashboard
+
+**Sanzu operations** answers whether Connect is keeping up and whether flows are being lost ([top row and lag estimate](../../README.md#operations-dashboard-and-alerts)). On Kubernetes it needs:
+
+- the monitors (`monitoring.serviceMonitors.enabled`) and the operations rules (`monitoring.prometheusRules.enabled` and `.ops.enabled`, or your own copy of the rule files). Without the rules most of the top row is empty;
+- a Prometheus at `grafana.prometheusUrl` that selects those objects and **keeps at least 42 h of history for the default 48 h topic retention** (time and size retention; in general the smallest lag-ladder step above three quarters of `kafka.topics.flowsRaw.retentionHours`, and up to 224 h keeping the topic retention is always enough). With less, `SanzuKafkaRetentionHeadroomCritical` cannot fire, because an unread record's age cannot be bounded further back than the history held. `SanzuPrometheusHistoryTooShort` fires while the history is shorter, and with `reason="unknown"` when Prometheus does not scrape its own metrics (`prometheus_tsdb_lowest_timestamp_seconds`), so let it scrape itself (kube-prometheus-stack does by default). The [runbook](../../docs/operations-runbook.md#sanzuprometheushistorytooshort) covers rules evaluated by Thanos Ruler or Mimir;
+- from your cluster monitoring, not from this chart: kubelet volume statistics (`kubelet_volume_stats_*`) for the Kafka disk panels and `SanzuKafkaDiskFillingUp`; kube-state-metrics for *Connect autoscaler replicas* and the autoscaler branch of `SanzuConnectScaleCeiling` (which only matches an autoscaler whose name contains `sanzu` and ends in `-connect`); cAdvisor and kube-state-metrics for *CPU vs limit per pod*.
+
+The Kubernetes-only panels and the disk rules' Kubernetes branch have not been run against a real cluster; `make test-helm` checks only what the chart renders.
 
 ### UDP loss ahead of the collector (PRD M4)
 

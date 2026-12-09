@@ -38,7 +38,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DASH_DIR = os.path.join(ROOT, "grafana", "dashboards")
-SKIP = {"pipeline-health.json"}
+SKIP = {"pipeline-health.json", "operations.json"}  # Prometheus dashboards, checked separately
 REQUIRED_UIDS = {"sanzu-overview", "sanzu-top-talkers", "sanzu-exporters", "sanzu-raw-flows"}
 RAW_UID = "sanzu-raw-flows"
 FOLDER = "Sanzu"

@@ -7,7 +7,7 @@ COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 export SANZU_VERSION := $(shell cat VERSION)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers enrichers-gen up-enrichers test-enrichers-e2e
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers enrichers-gen up-enrichers test-enrichers-e2e lag-drill
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -72,6 +72,9 @@ bench-enrichment: ## Enrichment throughput in the Sanzu Connect image (warns bel
 bench-loadtest: ## Load test B: loader -> Kafka -> Connect -> ClickHouse, report in loadtest/results (LOADTEST_RATE, LOADTEST_DURATION, ...; see loadtest/README.md)
 	loadtest/run.sh
 
+lag-drill: ## Kafka lag drill: throttle, stop and recover Connect until Kafka deletes unread records; check the ops alerts (~1 h; replaces this checkout's stack, down -v like make down; not in the suite; docs/benchmarks/lag-drill.md)
+	tests/lag_drill.sh
+
 test-rollups: up ## Start the stack, then check the rollup tables (leaves it running)
 	tests/rollups.sh
 
@@ -103,6 +106,7 @@ test-dashboards-boundary: up ## Start the stack, then check the Count (boundary)
 test-monitoring: ## Check Prometheus targets, tier series and dashboard panels (needs a running stack; does not start it)
 	python3 tests/monitoring.py
 	python3 tests/monitoring_dashboard.py --live
+	python3 tests/operations_dashboard.py --live
 
 test-monitoring-rules: ## promtool config check + rule unit tests, dashboard static check (no stack needed)
 	tests/monitoring_rules.sh

@@ -1,0 +1,10 @@
+# Lag drill overlay, applied after deploy/docker/compose.yaml and loadtest/compose.override.yaml
+# (paths resolve against deploy/docker/).
+services:
+  prometheus:
+    volumes:
+      - ../../tests/lag_drill/retention.yaml:/etc/prometheus/rules/sanzu-ops-retention.yaml:ro
+  kafka:
+    environment:
+      # delete expired segments within seconds, not the default 5 minutes
+      KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: "15000"

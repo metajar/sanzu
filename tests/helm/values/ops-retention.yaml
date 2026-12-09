@@ -1,0 +1,10 @@
+# A non-default flows-raw retention must reach the operations retention rule (assert_ops.py).
+connect:
+  sampleData: true
+kafka:
+  topics:
+    flowsRaw:
+      retentionHours: 72
+monitoring:
+  prometheusRules:
+    enabled: true
