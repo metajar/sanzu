@@ -90,7 +90,8 @@ app.kubernetes.io/component: {{ .component }}
 {{- printf "clickhouse-%s.%s.svc" (include "sanzu.chiName" .) .Release.Namespace -}}
 {{- end -}}
 
-{{/* Secret with ClickHouse user passwords: admin-password, ingest-password, grafana-password. */}}
+{{/* Secret with ClickHouse user passwords: admin-password, ingest-password, grafana-password,
+     forensics-password, metrics-password. */}}
 {{- define "sanzu.chSecretName" -}}
 {{- default (printf "%s-clickhouse-users" (include "sanzu.fullname" .)) .Values.clickhouse.auth.existingSecret -}}
 {{- end -}}
