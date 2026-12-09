@@ -167,6 +167,10 @@ would). The family-specific rank transform runs in the pipeline, where the
 family of the picked template is known; it is a pure function of the uniform,
 so it is deterministic whichever thread runs it. Only the template pick stays
 time-seeded, as in pool mode (it cannot repeat a *sequence*, just a template).
+Because the picked template's family (v4 or v6) decides which rank law and
+population a uniform goes through, the per-run sequence of addresses is not
+reproducible; the populations, the expected distinct counts and the port and AS
+sequences are.
 
 **Expected distinct counts.** Since rank -> value is injective, the expected
 distinct count is the expected number of distinct ranks:
