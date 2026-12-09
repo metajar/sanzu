@@ -1,4 +1,11 @@
-# Sanzu ETL: Kafka flows-raw -> decode -> normalize -> enrich -> ClickHouse.
+# Sanzu ETL, at-least-once delivery: Kafka flows-raw -> decode -> normalize -> enrich -> ClickHouse.
+#
+# This is the delivery mode of 0.1.x: SANZU_DELIVERY=at-least-once (Docker), connect.delivery
+# (Helm). It needs only the stock image and is the rollback from connect/pipeline.yaml, the
+# exactly-once default (docs/delivery.md). A block ClickHouse stored but Connect did not commit
+# (a crash, a lost reply, every consumer-group rebalance) is read again and stored again.
+# Keep the `pipeline:` section identical to connect/pipeline.yaml (tests/smoke_connect.sh compares
+# them): the two files differ only in input and output.
 #
 # Run: redpanda-connect run -r "/connect/processors/*.yaml" /connect/pipeline.yaml
 # (Bento: SANZU_PROTOBUF_OPERATOR=to_json bento -r "/connect/processors/*.yaml" -c /connect/pipeline.yaml)

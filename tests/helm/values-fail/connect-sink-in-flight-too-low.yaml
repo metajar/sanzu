@@ -1,0 +1,9 @@
+# Blocks waiting for a predecessor must not be able to occupy every slot.
+# expect: connect.sink.maxInFlight (100) must be at least
+images:
+  connect: ghcr.io/example/sanzu-connect:test
+connect:
+  sampleData: true
+  delivery: exactly-once
+  sink:
+    maxInFlight: 100

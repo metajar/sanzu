@@ -1,5 +1,7 @@
 # Redpanda Connect ETL: Kafka flows-raw -> ClickHouse sanzu.flows (DLQ: flows-dlq).
-# Pipeline: connect/pipeline.yaml + processor resources connect/processors/*.yaml.
+# Pipeline: connect/pipeline.yaml (exactly-once) or connect/pipeline-at-least-once.yaml, picked by
+# SANZU_DELIVERY, + processor resources connect/processors/*.yaml. connect/pipeline-exactly-once.yaml is a
+# link to pipeline.yaml so that the file name follows the variable.
 #
 # Connect starts after kafka-init has created the topics and clickhouse-migrate
 # has applied the schema. Compose rejects depends_on on services that are not
@@ -10,16 +12,24 @@
 # or through deploy/docker/compose.yaml (include list).
 services:
   connect:
-    image: redpandadata/connect:4.121.0
+    # exactly-once needs the Sanzu build of Connect (SANZU_CONNECT_IMAGE); at-least-once runs on the
+    # stock image.
+    # TODO(U1b): default image -> the Sanzu build, SANZU_DELIVERY default -> exactly-once (two lines
+    # here, two in deploy/helm/sanzu/values.yaml), once the build contains sanzu_block / sanzu_clickhouse.
+    image: ${SANZU_CONNECT_IMAGE:-redpandadata/connect:4.121.0}
     # --chilled: a missing or corrupt enrichment data file (connect/data/gen/) is a
     # lint error; without it Connect would refuse to start and store nothing. With it,
     # only the affected processor degrades: it flags flows in enrich_missing and
     # counts sanzu_enrich_errors_total (docs/enrichment.md). Config errors are still
     # caught by `make test` (lint in Connect and Bento).
-    command: [ "run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml" ]
+    command: [ "run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-at-least-once}.yaml" ]
     environment:
       KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+      SANZU_DELIVERY: ${SANZU_DELIVERY:-at-least-once}
+      # at-least-once reads the one URL, exactly-once every replica (a comma list: it asks them all
+      # and fails over).
       CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse-01:8123}
+      CLICKHOUSE_URLS: ${CLICKHOUSE_URLS:-http://clickhouse-01:8123,http://clickhouse-02:8123}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-sanzu_ingest}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
       # ClickHouse output tuning (connect/pipeline.yaml; same defaults as the Helm chart).
@@ -28,9 +38,14 @@ services:
       CONNECT_INSERT_RETRIES: ${CONNECT_INSERT_RETRIES:-3}
       CONNECT_ROW_RETRIES: ${CONNECT_ROW_RETRIES:-1}
       CONNECT_THREADS: ${CONNECT_THREADS:--1}
-      CONNECT_CHECKPOINT_LIMIT: ${CONNECT_CHECKPOINT_LIMIT:-20000}
-      CONNECT_INPUT_BATCH_COUNT: ${CONNECT_INPUT_BATCH_COUNT:-1}
-      CONNECT_INPUT_BATCH_PERIOD: ${CONNECT_INPUT_BATCH_PERIOD:-50ms}
+      # Exactly-once knobs (connect/pipeline.yaml header). Left unset unless you set them, so that each
+      # pipeline file keeps its own default: exactly-once 10000 records / 5s per block and
+      # checkpoint_limit 60000; at-least-once input batching off (1 / 50ms) and checkpoint_limit 20000.
+      CONNECT_CHECKPOINT_LIMIT:
+      CONNECT_INPUT_BATCH_COUNT:
+      CONNECT_INPUT_BATCH_PERIOD:
+      CONNECT_SINK_MAX_ROWS:
+      CONNECT_SINK_MAX_IN_FLIGHT:
       GEOIP_DB: ${GEOIP_DB:-}
       GEOIP_DB_EPOCH: ${GEOIP_DB_EPOCH:-}
     volumes:

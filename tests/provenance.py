@@ -211,7 +211,7 @@ ERRORS = [
 
 
 def classification():
-    """Run the DATA-error expressions of pipeline.yaml and replay.yaml on ERRORS."""
+    """Run the DATA-error expressions of pipeline-at-least-once.yaml and replay.yaml on ERRORS."""
     def expression(name, marker):
         with open(os.path.join(ROOT, "connect", name)) as f:
             lines = f.read().splitlines()
@@ -224,7 +224,8 @@ def classification():
         raise Fail(f"connect/{name}: no end of the DATA-error check")
 
     checks = {
-        "pipeline.yaml": expression("pipeline.yaml", "- check: &data_error >-").replace(
+        # exactly-once classifies in the sink (enrichers/sink, its unit tests): this is the stock-image pipeline
+        "pipeline-at-least-once.yaml": expression("pipeline-at-least-once.yaml", "- check: &data_error >-").replace(
             '@fallback_error.or("")', "this.e"),
         os.path.join("dlq", "replay.yaml"): expression(os.path.join("dlq", "replay.yaml"), "- check: >-").replace(
             "errored() && ", "").replace("error()", "this.e"),
@@ -260,11 +261,11 @@ def newer_schema(tmp, run):
     exporter = run["exporter"].split(":")[-1]
     connect = os.path.join(tmp, "newer")
     shutil.copytree(os.path.join(ROOT, "connect"), connect)
-    path = os.path.join(connect, "pipeline.yaml")
+    path = os.path.join(connect, "pipeline-at-least-once.yaml")
     with open(path) as f:
         text, n = re.subn(r"^( +)root\.enrich_missing = \[\]$", r"\g<0>\n\1root.upgrade_probe = 1",
                           f.read(), flags=re.M)
-    eq(n, 1, "place to add the new field in pipeline.yaml")
+    eq(n, 1, "place to add the new field in pipeline-at-least-once.yaml")
     with open(path, "w") as f:
         f.write(text)
     sh(["chmod", "-R", "a+rX", tmp])
@@ -277,7 +278,7 @@ def newer_schema(tmp, run):
     produce(tmp, records, tag)
     sh(["docker", "run", "-d", "--name", f"{tag}-connect", "--network", NET, "-v", f"{connect}:/connect:ro",
         "-e", f"KAFKA_TOPIC_RAW={tag}", "-e", f"KAFKA_TOPIC_DLQ={tag}-dlq", "-e", f"KAFKA_CONSUMER_GROUP={tag}",
-        "redpandadata/connect:4.121.0", "run", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"])
+        "redpandadata/connect:4.121.0", "run", "-r", "/connect/processors/*.yaml", "/connect/pipeline-at-least-once.yaml"])
 
     def logs():
         r = subprocess.run(["docker", "logs", f"{tag}-connect"], capture_output=True, text=True, errors="replace")

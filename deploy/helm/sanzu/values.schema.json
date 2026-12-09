@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Sanzu chart values (the keys that are validated; every other key is left to the templates)",
+  "type": "object",
+  "properties": {
+    "connect": {
+      "type": "object",
+      "properties": {
+        "delivery": {
+          "description": "exactly-once needs the Sanzu build of Connect in images.connect",
+          "enum": ["exactly-once", "at-least-once"]
+        },
+        "blocks": {
+          "type": "object",
+          "properties": {
+            "count": {"type": "integer", "minimum": 1},
+            "period": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)$"}
+          }
+        },
+        "sink": {
+          "type": "object",
+          "properties": {
+            "maxRows": {"type": "integer", "minimum": 1},
+            "maxInFlight": {"type": "integer", "minimum": 0}
+          }
+        },
+        "pipeline": {
+          "type": "object",
+          "properties": {
+            "threads": {"type": "integer"},
+            "checkpointLimit": {"type": ["integer", "null"], "minimum": 1}
+          }
+        }
+      }
+    }
+  }
+}

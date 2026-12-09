@@ -1,0 +1,11 @@
+# Kafka keeps flows-raw longer than raw flows live (15 days): a replayed record would be stored again.
+# expect: must be below the raw flow retention of 360 h
+images:
+  connect: ghcr.io/example/sanzu-connect:test
+connect:
+  sampleData: true
+  delivery: exactly-once
+kafka:
+  topics:
+    flowsRaw:
+      retentionHours: 340

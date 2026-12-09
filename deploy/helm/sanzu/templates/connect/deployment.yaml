@@ -9,6 +9,8 @@ ClickHouse CA.
 {{- $files := include "sanzu.connect.files" $ | fromYaml }}
 {{- $_ := set $files "ctx" $ }}
 {{- $v := .Values.connect }}
+{{- $delivery := include "sanzu.connect.delivery" . }}
+{{- include "sanzu.connect.validate" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -51,7 +53,7 @@ spec:
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           # --chilled: a missing or corrupt enrichment data file degrades only that processor
           # (flows flagged in enrich_missing) instead of stopping Connect (docs/enrichment.md).
-          args: ["run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"]
+          args: ["run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/{{ include "sanzu.connect.pipelineFile" . }}"]
           env:
             - name: KAFKA_BROKERS
               value: {{ include "sanzu.kafkaBootstrap" . | quote }}
@@ -74,6 +76,9 @@ spec:
               value: {{ .Values.kafka.connectGroup | quote }}
             - name: CLICKHOUSE_URL
               value: {{ printf "https://%s:8443" (include "sanzu.clickhouseHost" .) | quote }}
+            # exactly-once: the sink's URL list (the one service; it spreads over the replicas)
+            - name: CLICKHOUSE_URLS
+              value: {{ printf "https://%s:8443" (include "sanzu.clickhouseHost" .) | quote }}
             - name: CLICKHOUSE_USER
               value: sanzu_ingest
             - name: CLICKHOUSE_PASSWORD
@@ -94,11 +99,23 @@ spec:
             - name: CONNECT_THREADS
               value: {{ $v.pipeline.threads | quote }}
             - name: CONNECT_CHECKPOINT_LIMIT
-              value: {{ $v.pipeline.checkpointLimit | quote }}
+              value: {{ include "sanzu.connect.checkpointLimit" . | quote }}
+            {{- if eq $delivery "exactly-once" }}
             - name: CONNECT_INPUT_BATCH_COUNT
-              value: {{ $v.pipeline.inputBatchCount | quote }}
+              value: {{ $v.blocks.count | quote }}
             - name: CONNECT_INPUT_BATCH_PERIOD
-              value: {{ $v.pipeline.inputBatchPeriod | quote }}
+              value: {{ $v.blocks.period | quote }}
+            - name: CONNECT_SINK_MAX_ROWS
+              value: {{ $v.sink.maxRows | quote }}
+            - name: CONNECT_SINK_MAX_IN_FLIGHT
+              value: {{ include "sanzu.connect.sinkMaxInFlight" . | quote }}
+            {{- else }}
+            # at-least-once: input batching off, as in 0.1.x (add CONNECT_INPUT_BATCH_* to connect.env to turn it on)
+            - name: CONNECT_INPUT_BATCH_COUNT
+              value: "1"
+            - name: CONNECT_INPUT_BATCH_PERIOD
+              value: 50ms
+            {{- end }}
             {{- with $v.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
