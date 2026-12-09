@@ -4,7 +4,12 @@ COMPOSE_FILE_PATH := deploy/docker/compose.yaml
 ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 # Tag of the Sanzu Connect image (deploy/docker/connect.yaml, `make connect-image`).
-export SANZU_VERSION := $(shell cat VERSION)
+# Precedence: the environment, then SANZU_VERSION in .env (setup-worktree writes <VERSION>-s<slot> so
+# parallel worktrees never overwrite each other's image tag), then the VERSION file (releases, CI).
+ifeq ($(origin SANZU_VERSION),undefined)
+SANZU_VERSION := $(or $(shell sed -n 's/^SANZU_VERSION=//p' .env 2>/dev/null),$(shell cat VERSION))
+endif
+export SANZU_VERSION
 
 .DEFAULT_GOAL := help
 .PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance test-exactly-once-schema audit-provenance lag-drill
@@ -89,7 +94,7 @@ test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to
 
 dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-run --class insert:469" (docs/dlq-replay.md)
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \
-		-e SANZU_DELIVERY -v "$(CURDIR)/connect:/connect:ro" --entrypoint sh sanzu-connect:$(SANZU_VERSION) /connect/dlq/replay.sh $(ARGS)
+		-e SANZU_DELIVERY -e CLICKHOUSE_URLS -e CLICKHOUSE_USER -e CLICKHOUSE_PASSWORD -v "$(CURDIR)/connect:/connect:ro" --entrypoint sh sanzu-connect:$(SANZU_VERSION) /connect/dlq/replay.sh $(ARGS)
 
 .PHONY: test-eo-faults test-eo-2shard
 test-insert-faults: up ## Start the stack, then the at-least-once control of the fault matrix: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)

@@ -76,9 +76,12 @@ type Config struct {
 	// lookups at least this far apart (10 s default; negative disables). A Keeper commit can precede
 	// the part going Active on its replica, and the other replicas may not have queued it yet.
 	Settle              time.Duration
-	PredecessorWatchdog time.Duration // 5 min
-	ReportInterval      time.Duration // gauge refresh (1 s); negative disables the reporter (tests with a virtual clock)
-	TopologyRefresh     time.Duration // 60 s; 0 disables
+	PredecessorWatchdog time.Duration // 5 min: how long a partition may wait for a block seq that never reached the sink
+	// OnFatal is called once, when the watchdog expires: the process should exit so that it is
+	// restarted (unacknowledged offsets are re-read and deduplicated). Nil: only Healthy() and the log.
+	OnFatal         func(reason string)
+	ReportInterval  time.Duration // gauge refresh (1 s); negative disables the reporter (tests with a virtual clock)
+	TopologyRefresh time.Duration // 60 s; 0 disables
 
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -167,6 +170,9 @@ type Metrics interface {
 	InsertSeconds(s float64)
 	LookupRowsRead(n int64)
 	Settles(n int)
+	// ForeignOffsets counts lookup hits that stayed invisible to the detail query although every
+	// replica answered and nothing was queued: another row holds the identity, or a part is gone.
+	ForeignOffsets(n int)
 	DetailLookups(n int)
 	InsertRows(n int)
 	Inserts(n int)
@@ -186,6 +192,7 @@ func (NopMetrics) LookupSeconds(float64)                   {}
 func (NopMetrics) InsertSeconds(float64)                   {}
 func (NopMetrics) LookupRowsRead(int64)                    {}
 func (NopMetrics) Settles(int)                             {}
+func (NopMetrics) ForeignOffsets(int)                      {}
 func (NopMetrics) DetailLookups(int)                       {}
 func (NopMetrics) InsertRows(int)                          {}
 func (NopMetrics) Inserts(int)                             {}
