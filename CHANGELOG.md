@@ -99,7 +99,10 @@ prevented (see Known limitations below).
   exact in expectation for any mix of sampling rates; the bytes interval is an upper bound using the
   largest packet size (hidden dashboard variable `max_packet_bytes`, default 1522; set 9216 for jumbo
   frames). Cells with fewer than 50 sampled packets show `too few samples`, unsampled cells show
-  `unsampled`. Not covered: rate-0 rows, flow sampling, exporter or UDP loss, top-N selection bias.
+  `unsampled`. Deterministic 1-in-N sampling is covered when the traffic is not periodic at the
+  sampler's period (simulated coverage 0.944-0.992). Not covered: traffic phase-locked to the
+  sampler, rate-0 rows, flow sampling, exporter or UDP loss, top-N selection bias. The bytes bar is
+  about 1.3 times the exact width on a typical mix and about 2.7 times on small-packet traffic.
   A seeded Monte Carlo with known truth (`tests/sampling_error.py --static`, in `make test`) measures
   packets coverage 0.940-0.957 and bytes coverage 0.941-1.000 over 25 scenarios;
   `make test-sampling-error` checks the panel SQL against the formula on `flows` and every rollup.
