@@ -22,7 +22,7 @@ type countMetrics struct {
 	inserted, already, dlq                     atomic.Int64
 	claimsLost, unverifiedBlocks, rollupsUnver atomic.Int64
 	errs                                       [3]atomic.Int64
-	detail, settles                            atomic.Int64
+	detail, settles, foreign                   atomic.Int64
 }
 
 func (m *countMetrics) Rows(r string, n int) {
@@ -45,6 +45,7 @@ func (m *countMetrics) LookupSeconds(float64)                   {}
 func (m *countMetrics) InsertSeconds(float64)                   {}
 func (m *countMetrics) LookupRowsRead(int64)                    {}
 func (m *countMetrics) Settles(n int)                           { m.settles.Add(int64(n)) }
+func (m *countMetrics) ForeignOffsets(n int)                    { m.foreign.Add(int64(n)) }
 func (m *countMetrics) DetailLookups(n int)                     { m.detail.Add(int64(n)) }
 func (m *countMetrics) InsertRows(int)                          {}
 func (m *countMetrics) Inserts(int)                             {}
@@ -166,6 +167,13 @@ func newHarness(sc scenario) *harness {
 		}
 		h.kparts = append(h.kparts, kp)
 	}
+	// Foreign identities (drawn separately: the scenarios of the fixed seeds stay as they were)
+	if fr := rand.New(rand.NewSource(sc.seed * 104729)); fr.Intn(3) == 0 {
+		h.fake.ghost = map[identity]bool{}
+		for i, n := 0, 1+fr.Intn(3); i < n; i++ {
+			h.fake.ghost[identity{int32(fr.Intn(sc.partitions)), int64(fr.Intn(sc.rows)), 0}] = true
+		}
+	}
 	pick := func() (int32, int64) { return int32(h.rng.Intn(sc.partitions)), int64(h.rng.Intn(sc.rows)) }
 	for i := 0; i < sc.badRows; i++ {
 		p, o := pick()
@@ -180,10 +188,16 @@ func newHarness(sc scenario) *harness {
 		h.decSet[identity{p, o, 0}] = true
 		h.kparts[p].rows[o].Err = fmt.Errorf("decode failure")
 	}
+	// With a foreign identity in play a long visibility timeout makes a wedge visible: the claim
+	// must go on after a settle, not wait for the timeout (checked in run).
+	visibility := 60 * time.Minute
+	if len(h.fake.ghost) > 0 {
+		visibility = 12 * time.Hour
+	}
 	for i := 0; i < sc.writers; i++ {
 		m := &countMetrics{}
 		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
-			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: 60 * time.Minute, MaxInFlight: 4,
+			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: visibility, MaxInFlight: 4,
 			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.clock.Sleep,
 			Metrics: m, Variant: sc.variant, ReportInterval: -1, Settle: 10 * time.Second}
 		if os.Getenv("SINK_DUMP") != "" {
@@ -326,6 +340,7 @@ func (h *harness) run(timeout time.Duration) []string {
 	for p := 0; p < h.sc.partitions; p++ {
 		h.assign(int32(p), h.randN(h.sc.writers))
 	}
+	virtualStart := h.clock.Now()
 	deadline := time.Now().Add(timeout)
 	for !h.allCommitted() {
 		if time.Now().After(deadline) {
@@ -357,8 +372,13 @@ func (h *harness) run(timeout time.Duration) []string {
 	for _, w := range h.writers {
 		w.sink.Close()
 	}
+	elapsed := h.clock.Now().Sub(virtualStart) // before settle(), which jumps the clock
 	h.fake.settle()
-	return h.check()
+	v := h.check()
+	if len(h.fake.ghost) > 0 && elapsed > 6*time.Hour {
+		v = append(v, fmt.Sprintf("WEDGED: a foreign identity held a claim for %v of virtual time", elapsed.Round(time.Minute)))
+	}
+	return v
 }
 
 // consumersIdleLocked is a heuristic: not tracked precisely; reassigning is always safe.

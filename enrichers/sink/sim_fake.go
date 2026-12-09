@@ -94,6 +94,7 @@ type fakeCH struct {
 	rollup []map[identity]int
 	mvFail map[bkey]int
 	down   map[string]time.Time
+	ghost  map[identity]bool // (p,o,0): another row (other time_received/exporter) holds this identity: lookups hit it, detail never lists it
 	bad    map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
 	onTick func()
 	ops    int
@@ -441,6 +442,13 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 						hits[row.o] = true
 					}
 				}
+			}
+		}
+	}
+	if len(answered) > 0 {
+		for o := range want {
+			if f.ghost[identity{q.Partition, o, 0}] {
+				hits[o] = true
 			}
 		}
 	}

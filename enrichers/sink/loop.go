@@ -118,7 +118,7 @@ func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut
 // confirm keeps only the hits that are committed parts with a matching
 // time_received (3.4): present on >= 2 replicas, older than ConfirmAge, or
 // listed in Keeper.
-func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[int64]bool) (confirmed map[int64]bool, vanished, complete bool, err error) {
+func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[int64]bool) (confirmed map[int64]bool, vanished int, complete bool, err error) {
 	// All of rem is asked, not only the hits: the detail answer is one snapshot, so that a
 	// part that committed between the lookup and now cannot be seen for some rows only
 	// (a claim would then start in the middle of it with another token).
@@ -144,7 +144,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 		return e
 	})
 	if err != nil {
-		return nil, false, false, err
+		return nil, 0, false, err
 	}
 	complete = true
 	ans := map[string]bool{}
@@ -184,7 +184,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 	// part), or its only holder went silent in between. Not knowing which, the caller waits.
 	for _, o := range hitOffs {
 		if !found[o] {
-			vanished = true
+			vanished++
 		}
 	}
 	return out, vanished, complete, nil
@@ -307,6 +307,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		pendClear   bool      // the replication queue was found empty just before the next lookup
 		unverified  bool      // gave up an identical retry: a rollup may be short if rows turn out stored
 		settleSince time.Time // no progress, queue empty and complete since then (zero: not settling)
+		vanishSince time.Time // a hit has been invisible with a complete view since (zero: none)
 		freshOK     bool      // an INSERT under a fresh :v token returned OK
 		waitSince   time.Time // the claim has been holding or settling since (zero: not waiting)
 		lastWarn    time.Time
@@ -339,7 +340,8 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			// replicas each holds its own uncommitted local part of the same token (design 2.2;
 			// property test seed 1894 loses rows when such hits are trusted).
 			if len(hits) > 0 && !s.cfg.Variant.NoConfirm {
-				var vanished, detailComplete bool
+				var vanished int
+				var detailComplete bool
 				nhits := len(hits)
 				if hits, vanished, detailComplete, err = s.confirm(ctx, ci, rem, hits); err != nil {
 					return nil, err
@@ -350,8 +352,43 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					lk.complete = false
 				}
 				s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(hits), "vanished", vanished)
-				if vanished {
-					warnWait("a stored row could not be found again (replica went silent or part dropped)")
+				if vanished == 0 {
+					vanishSince = time.Time{}
+				}
+				if vanished > 0 {
+					warnWait("a row the lookup reports could not be found again (replica went silent, part dropped, or another row has this identity)")
+					// With every replica answering and nothing queued for the day partition, a hit the
+					// detail query cannot find is gone (a dropped local part) or was never this row (a
+					// different row with the same identity: another time_received or exporter). Waiting
+					// the visibility timeout for it would wedge the partition; after a settle the
+					// claim goes on and the rows are stored under their own token.
+					silent := !lk.complete || !detailComplete
+					pend := false
+					if !silent {
+						var perr error
+						if pend, perr = s.fetchesPending(ctx, ci); perr != nil {
+							return nil, perr
+						}
+					}
+					if !silent && !pend && s.cfg.Settle > 0 && !s.cfg.Variant.NoSettle {
+						if vanishSince.IsZero() {
+							vanishSince = lk.at
+							m.Settles(1)
+						}
+						if wait := s.cfg.Settle - lk.at.Sub(vanishSince); wait > 0 {
+							if err := s.sleep(ctx, wait); err != nil {
+								return nil, err
+							}
+							continue
+						}
+						m.ForeignOffsets(vanished)
+						m.UnverifiedBlocks(1)
+						s.cfg.Log.Warn("a lookup hit stayed invisible with every replica answering and nothing queued: another row holds this identity (or its part is gone); the claim's own row is treated as not stored", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "offsets", vanished)
+						vanishSince = time.Time{}
+						vanished = 0
+					}
+				}
+				if vanished > 0 {
 					if holdSince.IsZero() {
 						holdSince = s.cfg.Now()
 					}

@@ -369,9 +369,9 @@ func (b *block) Close(context.Context) error { return nil }
 // ---- metrics and logging ----
 
 type metrics struct {
-	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles *service.MetricCounter
-	blocked                                                                                       *service.MetricGauge
-	lookupT, insertT, insertRows                                                                  *service.MetricTimer
+	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign *service.MetricCounter
+	blocked                                                                                                *service.MetricGauge
+	lookupT, insertT, insertRows                                                                           *service.MetricTimer
 }
 
 func newMetrics(m *service.Metrics) *metrics {
@@ -391,6 +391,7 @@ func newMetrics(m *service.Metrics) *metrics {
 		inserts:    m.NewCounter("sanzu_sink_inserts_total"),
 		detail:     m.NewCounter("sanzu_sink_detail_lookups_total"),
 		settles:    m.NewCounter("sanzu_sink_settles_total"),
+		foreign:    m.NewCounter("sanzu_sink_foreign_offsets_total"),
 	}
 }
 
@@ -411,6 +412,7 @@ func (m *metrics) LookupSeconds(s float64)        { m.lookupT.Timing(int64(s * 1
 func (m *metrics) InsertSeconds(s float64)        { m.insertT.Timing(int64(s * 1e9)) }
 func (m *metrics) DetailLookups(n int)            { m.detail.Incr(int64(n)) }
 func (m *metrics) Settles(n int)                  { m.settles.Incr(int64(n)) }
+func (m *metrics) ForeignOffsets(n int)           { m.foreign.Incr(int64(n)) }
 func (m *metrics) LookupRowsRead(n int64)         { m.lookupRows.Incr(n) }
 func (m *metrics) InsertRows(n int)               { m.insertRows.Timing(int64(n) * 1e9) }
 func (m *metrics) Inserts(n int)                  { m.inserts.Incr(int64(n)) }
@@ -432,6 +434,7 @@ func (t tee) LookupSeconds(s float64)        { t.a.LookupSeconds(s); t.b.LookupS
 func (t tee) InsertSeconds(s float64)        { t.a.InsertSeconds(s); t.b.InsertSeconds(s) }
 func (t tee) DetailLookups(n int)            { t.a.DetailLookups(n); t.b.DetailLookups(n) }
 func (t tee) Settles(n int)                  { t.a.Settles(n); t.b.Settles(n) }
+func (t tee) ForeignOffsets(n int)           { t.a.ForeignOffsets(n); t.b.ForeignOffsets(n) }
 func (t tee) LookupRowsRead(n int64)         { t.a.LookupRowsRead(n); t.b.LookupRowsRead(n) }
 func (t tee) InsertRows(n int)               { t.a.InsertRows(n); t.b.InsertRows(n) }
 func (t tee) Inserts(n int)                  { t.a.Inserts(n); t.b.Inserts(n) }
