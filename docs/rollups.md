@@ -47,7 +47,7 @@ The rollups have the same column names and types as `flows`, so dashboard SQL wo
 
 A `sampling_rate` of 0 means neither the flow nor the exporter inventory knew the rate. When goflow2 reports 0, `enrich_exporter` fills in the exporter's `sampling_rate` from `connect/data/exporters.csv` if it has one ([docs/enrichment.md](enrichment.md#exporter-sampling-rate)), so a 0 that reaches ClickHouse is a genuine unknown. Such flows carry `sampling` in `enrich_missing` in the raw `flows` table (the rollups do not keep `enrich_missing`). The Docker generator always sends 0 from exporters that are not in the inventory, so its flows are flagged.
 
-Rate 0 is still treated as 1 (unsampled). Every dashboard uses exactly:
+Rate 0 is still scaled as 1. Every dashboard uses exactly:
 
 ```sql
 sum(bytes   * if(sampling_rate = 0, 1, sampling_rate))
@@ -55,6 +55,128 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))
 ```
 
 If an exporter really samples but neither reports its rate nor has one in the inventory, its traffic is under-counted by that rate. The traffic overview dashboard shows the share of bytes with `sampling_rate = 0` ("Traffic with unknown sampling rate"), and the Prometheus alert `SanzuExporterUnknownSamplingRate` fires per exporter when that share is above 1% for 15 minutes. The share is over reported bytes, unscaled on both sides (`sumIf(bytes, sampling_rate = 0) / sum(bytes)`), so it is the share of the exporter's records' bytes that lost their rate: a 1:100 exporter with 1 record in 10 at rate 0 reads 10%. Dividing by scaled bytes would read about 0.1% and the alert would miss it. The fix is to make the exporter send its sampler option table, or to set its `sampling_rate` in `exporters.csv`. The inventory rate applies only to flows ingested after Connect restarts with it; stored rows are not rescaled.
+
+## Sampling error
+
+Scaled bytes and packets are estimates. A table cell or stat that says "1.2 Gbit/s" is that, plus or minus a sampling error, and the dashboards show it as **±% at 95 %** next to the value: columns `±% bytes (95%)` and `±% packets (95%)` in the Top talkers tables and in "Sampling error by exporter", stats next to Total traffic and Total packets, and a time series "Sampling error per bucket". Nothing is shown with more precision than the data has.
+
+### Model
+
+Random packet sampling: every packet is kept independently with probability 1/N (sFlow; Random Sampled NetFlow and IPFIX random n-out-of-N; deterministic 1-in-N is close when the traffic is not periodic). For a cell (any set of rows r, raw or rollup, any `GROUP BY`) with unscaled bytes `b_r`, unscaled packets `k_r` and rate `N_r` (0 counts as 1, as everywhere):
+
+- estimates: `P = Σ N_r·k_r`, `B = Σ N_r·b_r` (what the dashboards already show);
+- packets: each sampled packet stands for N packets, and the number of kept packets in a class is Binomial, so `Var(P) = Σ_packets N·(N−1)·(1/N) = Σ_packets (N−1)` over the packets of the population. The unbiased estimate from the sample is `V_P = Σ_r N_r·(N_r−1)·k_r`;
+- bytes: `Var(B) = (N−1)·Σ_population s_i²` (s_i is a packet's size), estimated by `N·(N−1)·Σ_sampled s_i²`. Per-packet sizes are not stored, only their sum `b`, so the bound `Σ_sampled s_i² ≤ S·Σ_sampled s_i = S·b` with S the largest packet size gives `V_B = Σ_r N_r·(N_r−1)·S·b_r`. This is an **upper bound**: the bytes ±% is "at most". For packets of equal size it is exact up to S / size; for a typical mix it overstates the interval by 1.2 to 1.3 times, for small packets such as DNS by 2.7 times (table below);
+- `±% = 100 · 1.96 · sqrt(V) / estimate`.
+
+Both sums are linear in the rows, so the formula is the same on `flows` and on every rollup and survives `GROUP BY`. All maths is float (`toFloat64`): `N²·k` overflows UInt64.
+
+`S` is the hidden dashboard variable `max_packet_bytes`, default **1522** (Ethernet frame with a VLAN tag; covers NetFlow L3 bytes ≤ 1500 and sFlow frame lengths). On a jumbo-frame network set it to 9216 in the dashboard JSON, or the bytes interval can be too narrow.
+
+### SQL
+
+With `N = if(sampling_rate = 0, 1, sampling_rate)`. `tests/dashboards_static.py` requires every `bytes` and `packets` to sit inside the exact scaling expression, so the variances are written with the scaled values: `N·(N−1)·k = (k·N)·(N−1)`.
+
+```sql
+-- estimates (unchanged) and variances
+sum(toFloat64(bytes   * N))                                  -- B
+sum(toFloat64(bytes   * N) * (toFloat64(N) - 1) * ${max_packet_bytes})   -- V_B
+sum(toFloat64(packets * N) * (toFloat64(N) - 1))             -- V_P
+-- sampled packets in the cell, rows with N > 1 only
+sumIf(toFloat64(packets * N) / toFloat64(N), sampling_rate > 1)          -- n
+-- display
+multiIf(count() = 0, '',
+        max(N) <= 1 AND min(sampling_rate) = 0, 'unknown rate',
+        max(N) <= 1, 'unsampled',
+        n < 50, 'too few samples',
+        concat('±', toString(round(p, 1 - toInt32(floor(log10(p))))), ' %',   -- p = 100 * 1.96 * sqrt(V) / estimate
+               if(min(sampling_rate) = 0, ' (excl. unknown rate)', '')))
+```
+
+The time series returns the rounded number, or NULL (a gap) where the text would be "unknown rate", "unsampled" or "too few samples"; a bucket that mixes rate-0 rows with sampled rows shows the number without the marker. The exact SQL is built in `tests/sampling_error.py` and checked against the dashboard JSON by `--static`.
+
+### Display rules
+
+- 2 significant digits, never more: `±0.42 %`, `±3.1 %`, `±27 %`.
+- All rows of the cell have `N ≤ 1` and at least one has `sampling_rate = 0`: **unknown rate**. The value may be under-counted by the real rate, so nothing about its precision is claimed.
+- All rows of the cell have `sampling_rate = 1`: **unsampled**. Never ±0.
+- A cell that mixes rate-0 rows with sampled rows shows the number with **(excl. unknown rate)** after it: the rate-0 rows add to the estimate but not to the variance, so the ±% describes the sampled part only.
+- Fewer than **n_min = 50** sampled packets (`n`, rows with `N > 1`) in the cell: **too few samples** instead of a number.
+- Rate-0 and rate-1 rows add to the estimates but not to the variance or to `n`.
+
+### Why n_min = 50
+
+The interval is a normal approximation around a count that is close to Poisson, so it is only as good as `n`. The simulation (below) draws cells with exactly known truth, 10 000 seeded runs per scenario, and measures how often the stated interval contains the truth:
+
+- the packets interval at expected `n` of 1.5·n_min and up covers 94 % to 96 % for n_min = 30 as well as for 50. The bytes interval for packets of mixed size is dominated by the large packets, which are fewer: with n_min = 30, bimodal 40/1500 cells with mixed rates 1:100 and 1:1000 and `n` = 45 covered only 93.3 % to 93.7 % of the time (20 000 runs). With n_min = 50 the same scenarios cover 94.5 % or more, and so does every other scenario in the table;
+- the candidates were 30, 50 and 100; 50 is the smallest where packets and bytes both stay at 94 % or more everywhere. 30 was the starting value; 100 hides more cells than it needs to.
+
+Where the guarantee stops: it holds for cells whose *expected* sampled count is at least n_min. A cell whose expected `n` is below n_min can still show a number when its draw was lucky, and then its interval is too narrow (simulation, 1:1000, packets): expected n = 40 shows in 7 % of runs and covers 79 %; at 35, 1 % of runs show a number and none of them covers. The risk is small in absolute terms (those cells are rarely shown) but it is not zero.
+
+### Where the number does not apply
+
+The ±% covers random packet sampling only. It does not cover:
+
+- rows with rate 0 (unknown rate): counted as 1 and not part of the variance. The cell says "unknown rate" when it has no sampled rows, or "(excl. unknown rate)" after the number when it has; the stat "Traffic with unknown sampling rate" gives their share;
+- flow sampling (whole flows kept or dropped): a different variance, larger for few big flows;
+- exporter or UDP loss (see `SanzuExporterUnknownSamplingRate` and the UDP loss test);
+- packets larger than `max_packet_bytes`;
+- top-N selection bias: the ranking is chosen from the estimates, so near-ties at the cut-off of a Top-N table may be ordered wrongly, and the entries that made it into the list are slightly biased up.
+
+The Top-N bar gauges have no ± (the plugin has no error bar or second value); look the entry up in the table below it. Time series do not show error bars either; the error per bucket is in "Sampling error per bucket".
+
+### Random and deterministic 1-in-N sampling
+
+The formula assumes random (Bernoulli) packet sampling. Many routers sample deterministically instead: keep every Nth packet. For a cell whose packets are randomly interleaved with the rest of the exporter's traffic, that has no more variance than Bernoulli sampling (the kept positions are fixed in number, so a cell's share of them varies a little less), and the same formula is conservative. `--static` models it: a fixed number of kept positions, each in the cell with probability equal to the cell's share of the stream, which is within 1/N of every-Nth-packet sampling with randomly interleaved traffic (cell share of the aggregate stream 1 % and 20 %, N = 100 and 1000, IMIX and bimodal 40/1500, expected n 100 and 1000, 3000 runs each): packets coverage 0.944 to 0.967, bytes coverage 0.952 to 0.992, and the test asserts at least 0.94 for both.
+
+It fails when the cell's traffic is synchronised with the sampler. In the adversarial case the cell sends exactly one packet every N packets of the aggregate stream (periodic probes, polling, a fixed packet train through a router): either the sampler's phase hits that residue and keeps every packet of the cell, so the estimate is N times the truth, or it does not and the cell is not seen at all. The same formula then covers the truth in 0 of 20 000 simulated runs. In practice the number is almost never shown: in 99 % of runs there are no samples ("too few samples"), and a wrong number appears only in the 1 in N runs where the phase hits (shown in 0.09 % to 1 % of runs for N = 1000 and 100). The ±% cannot detect this; it applies when traffic is not periodic at the sampler's period.
+
+### How useful is the bytes bar
+
+The bytes interval is an upper bound, because packet sizes are not stored. From the simulation (stated interval over the exact 95 % width):
+
+- packets of one size, or mostly two sizes (all 1500, bimodal 40/1500): 1.0 to 1.02 times, essentially exact;
+- a typical internet mix (IMIX): about 1.3 times the exact width, so the bar is useful and slightly cautious;
+- other mixed-size traffic (uniform 40-1500): about 1.24 times;
+- small-packet traffic (DNS-like, 60-300 bytes): about 2.7 times, so there the bytes bar is mostly a caution, not a measurement. The packets bar has no such slack.
+
+The T7 zipf load generator (`loadtest/gen_data.py`) cannot measure this: it draws per-flow byte and packet totals (`bytes`, `packets` per flow record), not per-packet sizes, so there is no packet-size distribution to sample from. The size-class simulation in `tests/sampling_error.py` is the measurement.
+
+### Simulation
+
+`python3 tests/sampling_error.py --static` (part of `make test`, under 30 s, stdlib only, seeded and deterministic) runs it. Populations are size classes (packets per size), Bernoulli sampling is done exactly as Binomial(count, 1/N) per class, the truth is `Σ count·size`. Scenarios: rates 1:10, 1:100, 1:1000, 1:4096 and a cell mixing 1:100 and 1:1000; size mixes all 1500, bimodal 40/1500, IMIX (7×40, 4×576, 1×1500), DNS-like 60–300 and uniform 40–1500; expected `n` of 75, 100, 150, 1000 and 100 000; 10 000 runs each. The table gives the range over the five `n` values; `stated / true` is the median of the stated bytes interval over the exact 95 % half-width, so 1.00 means exact and 2.7 means 2.7 times too wide.
+
+The test asserts packets coverage within 0.93 to 0.97 and bytes coverage at least 0.94 in every scenario. Bytes cover "at least 95 %" only up to the Monte Carlo and Poisson lattice wobble: where all packets have one size, the bytes interval is the packets interval (times 1.01), and coverage of a Poisson interval wobbles between 0.94 and 0.96 with the exact `n`.
+
+| rates | size mix | packets coverage | bytes coverage | stated / true bytes half-width |
+|---|---|---|---|---|
+| 1:10 | all 1500 | 0.947–0.955 | 0.947–0.958 | 1.01–1.01 |
+| 1:10 | bimodal 40/1500 | 0.945–0.952 | 0.949–0.954 | 1.02–1.02 |
+| 1:10 | IMIX | 0.945–0.951 | 0.985–0.990 | 1.31–1.32 |
+| 1:10 | DNS-like 60-300 | 0.940–0.952 | 1.000–1.000 | 2.68–2.69 |
+| 1:10 | uniform 40-1500 | 0.948–0.951 | 0.980–0.986 | 1.24–1.24 |
+| 1:100 | all 1500 | 0.941–0.954 | 0.941–0.957 | 1.01–1.01 |
+| 1:100 | bimodal 40/1500 | 0.940–0.951 | 0.946–0.954 | 1.02–1.02 |
+| 1:100 | IMIX | 0.946–0.953 | 0.984–0.991 | 1.31–1.32 |
+| 1:100 | DNS-like 60-300 | 0.947–0.952 | 1.000–1.000 | 2.68–2.69 |
+| 1:100 | uniform 40-1500 | 0.947–0.951 | 0.981–0.985 | 1.24–1.24 |
+| 1:1000 | all 1500 | 0.944–0.950 | 0.944–0.954 | 1.01–1.01 |
+| 1:1000 | bimodal 40/1500 | 0.944–0.951 | 0.947–0.955 | 1.02–1.02 |
+| 1:1000 | IMIX | 0.944–0.951 | 0.984–0.990 | 1.31–1.32 |
+| 1:1000 | DNS-like 60-300 | 0.941–0.954 | 1.000–1.000 | 2.68–2.69 |
+| 1:1000 | uniform 40-1500 | 0.943–0.951 | 0.981–0.986 | 1.24–1.24 |
+| 1:4096 | all 1500 | 0.947–0.957 | 0.949–0.957 | 1.01–1.01 |
+| 1:4096 | bimodal 40/1500 | 0.944–0.952 | 0.946–0.957 | 1.02–1.02 |
+| 1:4096 | IMIX | 0.944–0.954 | 0.985–0.991 | 1.31–1.32 |
+| 1:4096 | DNS-like 60-300 | 0.943–0.952 | 1.000–1.000 | 2.68–2.69 |
+| 1:4096 | uniform 40-1500 | 0.940–0.953 | 0.980–0.985 | 1.24–1.24 |
+| 1:100 + 1:1000 | all 1500 | 0.942–0.952 | 0.944–0.953 | 1.00–1.01 |
+| 1:100 + 1:1000 | bimodal 40/1500 | 0.943–0.949 | 0.944–0.954 | 1.02–1.02 |
+| 1:100 + 1:1000 | IMIX | 0.945–0.950 | 0.979–0.989 | 1.31–1.32 |
+| 1:100 + 1:1000 | DNS-like 60-300 | 0.943–0.951 | 1.000–1.000 | 2.67–2.69 |
+| 1:100 + 1:1000 | uniform 40-1500 | 0.945–0.954 | 0.975–0.986 | 1.24–1.24 |
+
+`python3 tests/sampling_error.py --live` (`make test-sampling-error`, needs the stack) inserts rows with `flow_type = 'TEST-SAMPLING-...'`, mixed rates including 0 and 1, and runs the new panels' SQL against `flows`, `flows_1m`, `flows_5m` and `flows_1h`. It compares each ±% with the Python formula and checks the "unknown rate" (rate 0 with rate 1), "unsampled" (rate 1 only), "(excl. unknown rate)" (rate 0 with sampled rows) and "too few samples" cases.
 
 ## Reconciliation: raw against the rollups
 
@@ -204,3 +326,5 @@ The MVs see new inserts only, so rows stored before they existed are not in the 
 2. Exact per-bucket `sum(bytes)`, `sum(packets)`, `sum(flow_count)` for synthetic rows (unique `flow_type = 'TEST-...'`, mixed sampling rates including 0, spread over one minute, two 5-minute buckets and two hours), read through each Distributed table and each replica's `_local` table.
 3. Generator rows reach `flows` and all three rollups within 90 s.
 4. Reconciliation, on both replicas: the stored data reconciles with no difference; then rows deleted from `flows_1m`, extra bytes in `flows_5m`, a row in `flows_1h` for an hour with no raw rows, drift in an hour outside the rotation, and drift in the hour 48 hours before the last closed one are each recorded; the deployed view's hour list, evaluated for every quarter hour of a simulated week, revisits every hour 48 to 49 hours after it ends; one check alone counts nothing, two make `sanzu_rollup_mismatch_hours` non-zero in Prometheus and `SanzuRollupMismatch` pending; the rebuild block above clears it; the same `INSERT` without the `DELETE` is caught as a double count. It needs `docker compose` (to reach the second replica) and takes a few minutes, mostly waiting for scrapes.
+
+`tests/sampling_error.py --static` (in `make test`) runs the sampling-error simulation and checks that the dashboard SQL contains the formula; `--live` (`make test-sampling-error`) checks the panels on synthetic rows against `flows` and every rollup. See [Sampling error](#sampling-error).

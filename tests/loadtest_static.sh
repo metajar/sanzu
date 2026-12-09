@@ -19,3 +19,4 @@ if bad:
 if "loader" not in svc:
     sys.exit("loadtest_static: no loader service")
 '
+python3 tests/loadtest_gen.py

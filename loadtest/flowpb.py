@@ -43,6 +43,17 @@ def varint(n):
             return bytes(out)
 
 
+def pvarint(n, width):
+    """Non-minimal (padded) varint of exactly `width` bytes; protobuf parsers
+    accept it, and the fixed width keeps a precomputed length prefix valid
+    (used by gen_data.py's zipf mode for the appended port/AS fields)."""
+    out = bytearray()
+    for i in range(width):
+        b = (n >> (7 * i)) & 0x7F
+        out.append(b | (0x80 if i < width - 1 else 0))
+    return bytes(out)
+
+
 def _scalar(typ, v):
     if typ in ENUMS:
         return ENUMS[typ][v] if isinstance(v, str) else int(v)
@@ -71,5 +82,7 @@ def encode(flow, first=()):
     return b"".join(_field(k, flow[k]) for k in order if k in flow)
 
 
-def record(msg):
-    return varint(len(msg)) + msg
+def record(msg, extra=0):
+    """goflow2 `-format bin` record: <varint length><msg>. `extra` pads the
+    length prefix for fields appended later at a fixed width (zipf mode)."""
+    return varint(len(msg) + extra) + msg
