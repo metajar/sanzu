@@ -35,7 +35,7 @@
 #   CONNECT_FETCH_MAX_BYTES     8MiB   largest fetch per partition from Kafka
 #   CONNECT_MAX_IN_FLIGHT_ROWS  -1     rows held by blocks waiting for their turn or for ClickHouse
 #                        (-1 = derived from the Go memory limit, 0 = unbounded)
-#   CONNECT_SINK_CLAIM_CONCURRENCY 1   blocks of a partition prepared in parallel (experimental)
+#   CONNECT_SINK_CLAIM_CONCURRENCY 1   claims of one block resolved in parallel (experimental)
 #   CONNECT_SINK_MAX_ROWS       50000  rows per INSERT
 #   CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT 10m  how long a block that may have reached ClickHouse is re-sent
 #                        identically before the sink looks it up under a new token
@@ -262,7 +262,7 @@ output:
             topic: '${KAFKA_TOPIC_RAW:flows-raw}'
             mode: claims
             max_rows: ${CONNECT_SINK_MAX_ROWS:50000}
-            # Blocks of a partition prepared in parallel (experimental).
+            # Claims of one block resolved in parallel (a block splits into claims at day changes and max_rows; experimental).
             claim_concurrency: ${CONNECT_SINK_CLAIM_CONCURRENCY:1}
             min_insert_interval: '${CONNECT_INPUT_BATCH_PERIOD:5s}'
             identical_retry_timeout: '${CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT:10m}'

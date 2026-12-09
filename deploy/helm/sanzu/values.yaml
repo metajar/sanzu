@@ -270,7 +270,7 @@ connect:
     # Rows held in memory by blocks waiting for their turn or for ClickHouse: -1 = derived (40 % of the Go
     # memory limit / 3 KB per held row), 0 = no bound, else the number of rows.
     maxInFlightRows: -1
-    # Blocks of a partition prepared in parallel (experimental; 1 = off).
+    # Claims of one block resolved in parallel (a block splits into claims at day changes and max_rows; experimental; 1 = off).
     claimConcurrency: 1
   # ClickHouse output of the at-least-once pipeline (connect/pipeline-at-least-once.yaml): rows per
   # INSERT, parallel INSERTs, retries of a batch INSERT before it is split into rows, retries of one row
@@ -312,7 +312,7 @@ connect:
   # Private CA certificates (PEM) to trust besides the public ones, e.g. for an internal NetBox:
   #   extraCaSecrets: [{name: netbox-ca, key: ca.crt}]
   extraCaSecrets: []
-  # Go's soft memory limit (GOMEMLIMIT). Empty: 90 % of resources.limits.memory (Mi or Gi).
+  # Go's soft memory limit (GOMEMLIMIT). Empty: 80 % of the memory limit (Mi or Gi) in exactly-once, 90 % in at-least-once.
   goMemLimit: ""
   # The enrichers' warm-start snapshots (/var/lib/sanzu-enrich). Default: an emptyDir, which
   # survives a container restart but not a new pod. For that, give a volume source, e.g.
