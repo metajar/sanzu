@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Benchmarks · Sanzu</title>
-<meta name="description" content="Load test B and the enrichment micro-benchmark: method, knobs, measured results with their conditions, and the E8 decision.">
+<meta name="description" content="Load test B and the enrichment micro-benchmark: method, knobs, measured results with their conditions, the E8 decision and the realistic-cardinality (zipf) generator.">
 <meta name="sanzu:source" content="docs/benchmarks/load-test-b.md docs/benchmarks/insert-faults.md loadtest/README.md docs/enrichment.md loadtest/compose.override.yaml goflow2/README.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/reference/benchmarks.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sanzu">
 <meta property="og:title" content="Benchmarks · Sanzu">
-<meta property="og:description" content="Load test B and the enrichment micro-benchmark: method, knobs, measured results with their conditions, and the E8 decision.">
+<meta property="og:description" content="Load test B and the enrichment micro-benchmark: method, knobs, measured results with their conditions, the E8 decision and the realistic-cardinality (zipf) generator.">
 <meta property="og:url" content="https://sanzu.henrynetworks.com/reference/benchmarks.html">
 <meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
 <meta property="og:image:width" content="1200">
@@ -82,6 +82,14 @@
       <li><a href="../start/quick-start.html">Docker quick start</a></li>
       <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
       <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Coming from Apache Druid</h2>
+    <ol class="nav-list">
+      <li><a href="../druid/index.html">Sanzu for Druid users</a></li>
+      <li><a href="../druid/migration.html">Move a Druid NetFlow setup</a></li>
+      <li><a href="../druid/gaps.html">What you lose and what is still missing</a></li>
     </ol>
   </div>
   <div class="nav-section">
@@ -166,12 +174,32 @@
 
 <p>The report samples every 10 s: rows per second stored (after 20 % warm-up), consumer lag (records waiting in Kafka), produced against stored, time to queryable (now minus the newest stored <code>time_received</code>, 1 s resolution), drain time after the loader stops, CPU per tier, records per partition and enrichment miss ratios.</p>
 
+<h3 id="realistic-cardinality">Realistic cardinality (zipf mode)</h3>
+<p>Pool mode replays 20,000 pre-encoded records, so at most 20,000 distinct addresses, ports and AS values ever appear: storage, rollup-ratio and sketch-error numbers from it say little about production. <code>LOADTEST_CARDINALITY=zipf</code> (the realistic-cardinality generator, research item T7) instead draws src/dst addresses, ports and AS pairs <em>per flow</em> from Zipf-like rank laws with configurable distinct counts and skew. With u uniform in [0,1), population N and skew s, the rank is <code>floor((1 + u*((N+1)^(1-s) - 1))^(1/(1-s)))</code> — <code>floor((N+1)^u)</code> for s = 1 — whose exact pmf is P(r=k) = F(k+1) − F(k) with F(x) = (x^(1-s) − 1)/((N+1)^(1-s) − 1): a discretised bounded Pareto, ≈ C·k^-s. Each population is a bijection of the rank into the class's address or port space (own addresses inside the own prefixes, public and private outside them), fully determined by the seed and never by draw order; the uniforms are drawn single-threaded in the loader's generate input, so pipeline threads never repeat a sequence. Because rank → value is injective, the expected distinct count is closed-form: E[distinct] = Σ<sub>k</sub> 1 − (1 − p<sub>k</sub>)<sup>M</sup> for M flows.</p>
+<p>Defaults: 100,000 src and dst addresses (split 70 % IPv4 / 30 % IPv6 by the template's family, skew 1.0), 20,000 src ports (skew 1.0), 500 dst ports (ranks 1-8 are the common ports) and 20,000 AS pairs in the 32-bit private range, non-zero so the GeoIP processor keeps them (N7). Every count and skew is a knob. After a zipf run, <code>loadtest/cardinality_check.py</code> queries <code>uniqExact</code> of each field over the run's rows and compares it with E[distinct] for the <em>stored</em> row count; the report fails the run if any field is off by more than ±3 %. One 5,000 flows/s × 180 s run with the defaults (900,000 stored rows, 0 DLQ): <span class="badge badge-measured">measured</span></p>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Field</th><th>uniqExact (stored)</th><th>E[distinct]</th></tr></thead>
+  <tbody>
+    <tr><td>src_addr</td><td>80,696</td><td>80,695.0</td></tr>
+    <tr><td>dst_addr</td><td>80,674</td><td>80,695.0</td></tr>
+    <tr><td>src_port</td><td>19,973</td><td>19,966.2</td></tr>
+    <tr><td>dst_port</td><td>500</td><td>500.0</td></tr>
+    <tr><td>(src_as, dst_as)</td><td>19,974</td><td>19,966.2</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>The per-flow rank and value math costs more loader CPU than a pool replay: measured with the output dropped and no Kafka, the zipf loader sustains ~19-20k flows/s on 1 CPU, ~32k on 2, ~65k on 3 and ~86k on 4 (pool mode: ~125k and ~190k), so a 50,000 flows/s zipf run needs <code>LOADTEST_LOADER_CPUS=3</code> or more. <code>tests/loadtest_gen.py</code> pins pool mode byte-for-byte (sha256 of its generated config) and runs the real generated mapping in the pinned Connect image to prove the Bloblang draw equals the Python reference. Parameters, spaces, error bounds and how rollup/storage studies use it: <a href="https://github.com/metajar/sanzu/blob/main/loadtest/README.md">loadtest/README.md</a>, "Realistic cardinality (zipf mode)".</p>
+
 <h3 id="hardware">Hardware</h3>
 <p>One VM: 16 vCPUs (Intel Core i9-13900H host, hybrid P/E cores, 1 thread per vCPU), 30 GB RAM, QEMU virtual disk, Linux 7.0, Docker 29.10.1. Everything ran on this one host: Kafka, both ClickHouse replicas and Keeper, the Connect replicas, the loader, Prometheus and Grafana.</p>
 
 <h2 id="run-it">Run it yourself</h2>
 <pre><code>make bench-loadtest                                         # 50000 flows/s for 600 s
 make bench-loadtest LOADTEST_RATE=5000 LOADTEST_DURATION=60 # quick check (~3 min with stack start)
+make bench-loadtest LOADTEST_CARDINALITY=zipf LOADTEST_RATE=5000 LOADTEST_DURATION=180
 make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=1</code></pre>
 <p>Run it with no other Sanzu stack on the machine. Each run starts from a fresh stack and deletes it with its volumes at the end unless <code>LOADTEST_KEEP=1</code>. It exits 1 when the sustained rate is below 98 % of the target or more than 0.1 % of flows are missing; the report is printed either way. Knobs, as make variables or environment (<a href="https://github.com/metajar/sanzu/blob/main/loadtest/README.md">loadtest/README.md</a>):</p>
 
@@ -179,6 +207,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
 <table>
   <thead><tr><th>Variable</th><th>Default</th><th>Effect</th></tr></thead>
   <tbody>
+    <tr><td><code>LOADTEST_CARDINALITY</code></td><td>pool</td><td><code>zipf</code>: per-flow Zipf-like draws of addresses, ports and AS pairs with configurable counts/skew (see <a href="#realistic-cardinality">realistic cardinality</a>)</td></tr>
     <tr><td><code>LOADTEST_RATE</code></td><td>50000</td><td>Target flows/s produced</td></tr>
     <tr><td><code>LOADTEST_DURATION</code></td><td>600</td><td>Seconds of production</td></tr>
     <tr><td><code>LOADTEST_CONNECT_REPLICAS</code></td><td>1</td><td>Connect containers in one consumer group</td></tr>
@@ -188,6 +217,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
     <tr><td><code>LOADTEST_KAFKA_CPUS</code></td><td>2</td><td>CPU limit of the Kafka broker</td></tr>
     <tr><td><code>LOADTEST_LOADER_CPUS</code></td><td>1</td><td>CPU limit of the loader; also its threads (<code>LOADTEST_LOADER_THREADS</code> overrides)</td></tr>
     <tr><td><code>LOADTEST_POOL</code></td><td>20000</td><td>Pre-encoded records the loader picks from</td></tr>
+    <tr><td><code>LOADTEST_SRC_ADDRS</code>, <code>LOADTEST_DST_ADDRS</code>, <code>LOADTEST_SRC_ADDR_SKEW</code>, <code>LOADTEST_DST_ADDR_SKEW</code>, <code>LOADTEST_SRC_PORTS</code>, <code>LOADTEST_DST_PORTS</code>, <code>LOADTEST_PORT_SKEW</code>, <code>LOADTEST_AS_PAIRS</code>, <code>LOADTEST_AS_SKEW</code></td><td>100000, 100000, 1.0, 1.0, 20000, 500, 1.0, 20000, 1.0</td><td>zipf mode: distinct counts and skews (see <a href="#realistic-cardinality">realistic cardinality</a>)</td></tr>
     <tr><td><code>CONNECT_THREADS</code>, <code>CONNECT_BATCH_COUNT</code>, <code>CONNECT_MAX_IN_FLIGHT</code>, <code>CONNECT_CHECKPOINT_LIMIT</code>, <code>CONNECT_INPUT_BATCH_COUNT</code>, <code>CONNECT_INPUT_BATCH_PERIOD</code></td><td>empty (pipeline default)</td><td>Passed through to Connect</td></tr>
     <tr><td><code>LOADTEST_KEEP</code></td><td>0</td><td>1 leaves the stack running</td></tr>
     <tr><td><code>LOADTEST_SAMPLE_S</code>, <code>LOADTEST_DRAIN_MAX_S</code></td><td>10, 300</td><td>Sample period; longest wait for lag 0 after the loader stops</td></tr>
@@ -397,6 +427,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
     <li><a href="#verdict">Load test B: verdict and decision</a></li>
     <li><a href="#method">Method</a>
       <ol>
+        <li><a href="#realistic-cardinality">Realistic cardinality (zipf mode)</a></li>
         <li><a href="#hardware">Hardware</a></li>
       </ol>
     </li>
