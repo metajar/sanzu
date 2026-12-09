@@ -1,0 +1,21 @@
+T14 other stack checks, Docker stack (ClickHouse 26.8.55.16), 20261209T230246Z. Each make target on a fresh stack, make down between.
+
+== make test-security (tests/security_docker.sh live): rc=0 (the script prints nothing when it passes)
+
+== make test-dashboards (tests/dashboards.py, each query on its own datasource): rc=0 (prints nothing when it passes)
+system.query_log on clickhouse-01 afterwards, initial queries of the two Grafana users:
+user  finished  failed  cache_hits  src_addr+LIMIT  max_execution_time
+grafana	777	0	152	0	64
+grafana_forensics	47	0	0	12	594
+
+== the two ClickHouse panels of sanzu-pipeline-health, each twice through Grafana /api/ds/query, then their query_log rows
+Duplicate rows by Kafka offset | error: None | rows: 1
+Duplicate rows by Kafka offset | error: None | rows: 1
+Kafka offsets without a stored row | error: None | rows: 1
+Kafka offsets without a stored row | error: None | rows: 1
+{'type': 'QueryFinish', 'use_query_cache': '0', 'hits': 0, 'misses': 0}
+{'type': 'QueryFinish', 'use_query_cache': '0', 'hits': 0, 'misses': 0}
+{'type': 'QueryFinish', 'use_query_cache': '0', 'hits': 0, 'misses': 0}
+{'type': 'QueryFinish', 'use_query_cache': '0', 'hits': 0, 'misses': 0}
+
+== python3 tests/monitoring_dashboard.py --live: rc=0

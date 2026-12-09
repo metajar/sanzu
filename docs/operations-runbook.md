@@ -385,8 +385,8 @@ stack.
 Dashboards query as `grafana`; raw-flow and ad-hoc searches as `grafana_forensics` (data source
 **ClickHouse (forensics)**). Pick that data source in Explore for anything heavy. The limits below are the
 Docker values; on Kubernetes they are `clickhouse.forensicsLimits` ([chart README](../deploy/helm/README.md#query-lanes);
-rendered and asserted by `make test-helm`; not installed on a cluster yet). Behaviour below is read from the ClickHouse and plugin
-sources, not yet observed on a stack ([query lanes](benchmarks/query-lanes.md)).
+rendered and asserted by `make test-helm`; not installed on a cluster yet). The cache age bound and the limits were checked on a
+Docker stack ([query lanes](benchmarks/query-lanes.md), "Observed results", which also lists what was not).
 
 - A dashboard answer may be up to 60 s old (query cache). To check against current data, run the query
   with the forensics data source, or add `SETTINGS use_query_cache = 0`.
