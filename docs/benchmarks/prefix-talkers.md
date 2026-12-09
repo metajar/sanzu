@@ -21,7 +21,7 @@ defaults would be **21.0 % of flows_local** per day; the threshold stated before
 | a year (365 d) of rollup | 12.96 TB = 5.10x the 15 days of raw (2.54 TB) |
 | break-even rollup bytes per row for 5 % | 2.84 B (the `bytes` column alone is 2.73 B/row, `packets` 2.64 B/row) |
 
-The reason is not the byte width of a row but their number: with 50,000 flows/s a prefix-pair key is still
+**Operating point: 50,000 flows/s, i.e. N = 180,000,000 flows per hourly bucket (extrapolated from the measured N = 3M).** Main driver: the number of rows, not their width. The reason is not the byte width of a row but their number: with 50,000 flows/s a prefix-pair key is still
 almost unique per flow. Of 3,000,000 flows, 2,516,650 distinct (exporter, boundaries, sampling rate, src /24|/48,
 dst /24|/48) keys exist; 78.4 % of keys were seen exactly once. A rollup that keeps 0.69 rows per raw row
 does not aggregate.
@@ -96,6 +96,11 @@ be lower; even at 6 B/row the ratio would be 10.6 %, twice the threshold.
 
 Raw outputs: `results/20261209T124236Z-T12-prefix-ratio.txt`, `...-T12-prefix-bytes.txt`,
 `...-T12-prefix-verdict.txt`.
+
+## Re-measuring
+
+`loadtest/study/prefix_rollup.py` reproduces every number (`prep`, `ratio`, `bytes --one-hour`, `verdict`, commands
+above) on any raw copy: `prep --source <table>` for another dataset, `verdict --rate <flows/s>` for another rate.
 
 ## Limits
 
