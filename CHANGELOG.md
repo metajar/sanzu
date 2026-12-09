@@ -103,6 +103,15 @@ prevented (see Known limitations below).
   A seeded Monte Carlo with known truth (`tests/sampling_error.py --static`, in `make test`) measures
   packets coverage 0.940-0.957 and bytes coverage 0.941-1.000 over 25 scenarios;
   `make test-sampling-error` checks the panel SQL against the formula on `flows` and every rollup.
+- **Realistic-cardinality load generator** ([loadtest/README.md](loadtest/README.md#realistic-cardinality-zipf-mode)):
+  `LOADTEST_CARDINALITY=zipf` draws src/dst addresses, ports and (src_as, dst_as) pairs per flow from
+  Zipf-like rank laws with configurable distinct counts and skews (`LOADTEST_SRC_ADDRS`,
+  `LOADTEST_AS_PAIRS`, ...), through the same loader → Kafka → Connect → ClickHouse path.
+  Populations are fixed by the seed; `loadtest/cardinality_check.py` (run by the report) compares
+  `uniqExact` per field with the expected distinct count for the stored rows (±3 %). Pool mode
+  (the default) is byte-identical to before. `tests/loadtest_gen.py` (in `make test`) checks the
+  sampler against its exact pmf, the value mappings, seed determinism, and that the loader's Bloblang
+  draws equal the Python reference.
 - **Docs site: "Coming from Apache Druid"** (`pubhtml/druid/`): a comparison with Druid and Imply,
   a step-by-step move of a Druid NetFlow setup, and what you lose or is still missing, from the
   signed-off study in `docs/research/druid-v2/`, refreshed for the work merged since 0.1.1.
