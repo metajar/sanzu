@@ -19,13 +19,17 @@ on a stack yet.
 
 - **Tiered raw retention** (migration `0213`, [docs/benchmarks/tiered-retention.md](docs/benchmarks/tiered-retention.md)):
   raw flows stay 3 days on the ClickHouse data disk, then move to a `cold` disk (storage policy
-  `sanzu_tiered`); deletion stays at 15 days. Docker is wired; the Helm chart does not have it yet.
+  `sanzu_tiered`); deletion stays at 15 days. Docker and the Helm chart are wired; on Helm,
+  `clickhouse.coldStorage.enabled` (default `false`: a directory of the data volume) chooses a second
+  volume. The chart is rendered and asserted by `make test-helm`; not installed on a cluster yet.
   `tests/retention_static.py` passes; `make test-tiered-retention` has **not run yet**, so the moves have
   not been observed.
 - **Query lanes** ([docs/benchmarks/query-lanes.md](docs/benchmarks/query-lanes.md)): a second ClickHouse
   user `grafana_forensics` (profile `forensics`) and Grafana data source **ClickHouse (forensics)** with
   their own time (600 s), memory (800 MB), thread (4) and concurrency (4) limits (Docker values), used by
-  Raw flow search. Dashboards run at a higher query priority. The Helm chart does not have it yet.
+  Raw flow search. Dashboards run at a higher query priority. Helm:
+  `clickhouse.forensicsLimits` (default 600 s, 2 GB, 4 threads, 4 queries), `clickhouse.queryCache`
+  (512 MiB per replica) and the Secret key `forensics-password`; rendered and asserted by `make test-helm`; not installed on a cluster yet.
 - **Dashboard query cache**: queries of the `grafana` user are cached in ClickHouse for 60 s, so a
   dashboard answer can be up to 60 s old. That bound is read from the ClickHouse 26.8 source;
   `make test-query-cache`, which checks it, has **not run yet**.
@@ -190,6 +194,17 @@ on a stack yet.
   `clickhouse-forensics` (Docker sets all of them; restart ClickHouse and Grafana, as `make up` does when
   the files changed). The `grafana` user's time and memory limits can no longer be lifted by setting
   them to 0.
+- **Upgrade, Helm** ([deploy/helm/README.md](deploy/helm/README.md#upgrading-an-existing-release); not
+  run on a cluster yet):
+  - Add the key `forensics-password` to the ClickHouse users Secret **first** (with
+    `clickhouse.auth.existingSecret`, to your own Secret).
+  - Then apply the new ClickHouseInstallation **before** `helm upgrade`: the migrations run in a
+    `pre-upgrade` hook against the deployed ClickHouse, and `0213` needs the storage policy there.
+  - Choose `clickhouse.coldStorage.enabled` **before parts reach the cold disk** (3 days after the
+    upgrade; rows older than that go there at once): switching later mounts an empty directory over the
+    old one and does not copy the files.
+  - `helm upgrade --reuse-values` fails to render, because it leaves out the new defaults; pass your
+    values file (or `--reset-then-reuse-values`).
 - goflow2: the collector's per-listener decode queue is bounded (`queue_size=1500`, Helm value
   `goflow2.queueSize` with the same default) instead of goflow2 v2.2.7's 1,000,000 queued
   packets x ~9 kB, which OOM-killed the 256M container under a decode-heavy UDP flood (measured:

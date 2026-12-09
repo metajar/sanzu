@@ -383,8 +383,9 @@ stack.
 ## Query lanes
 
 Dashboards query as `grafana`; raw-flow and ad-hoc searches as `grafana_forensics` (data source
-**ClickHouse (forensics)**). Pick that data source in Explore for anything heavy. Docker only so far; the
-Helm chart does not have the second lane yet. Behaviour below is read from the ClickHouse and plugin
+**ClickHouse (forensics)**). Pick that data source in Explore for anything heavy. The limits below are the
+Docker values; on Kubernetes they are `clickhouse.forensicsLimits` ([chart README](../deploy/helm/README.md#query-lanes);
+rendered and asserted by `make test-helm`; not installed on a cluster yet). Behaviour below is read from the ClickHouse and plugin
 sources, not yet observed on a stack ([query lanes](benchmarks/query-lanes.md)).
 
 - A dashboard answer may be up to 60 s old (query cache). To check against current data, run the query

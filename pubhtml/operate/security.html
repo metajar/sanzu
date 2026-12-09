@@ -180,12 +180,12 @@
     <tr><td><code>sanzu_admin</code> (Kubernetes)</td><td>Migrations, backups</td><td>Everything (<code>GRANT ALL</code>)</td><td></td><td>not in Docker</td></tr>
     <tr><td><code>sanzu_ingest</code></td><td>Connect; the DLQ replay Job on Kubernetes</td><td>INSERT and SELECT on <code>sanzu.*</code></td><td>Touch other databases</td><td>none</td></tr>
     <tr><td><code>grafana</code></td><td>Dashboards</td><td>SELECT on <code>sanzu.*</code>; change query settings within limits</td><td>Write; raise its time or memory cap</td><td><code>grafana</code></td></tr>
-    <tr><td><code>grafana_forensics</code> (unreleased, Docker only so far)</td><td>Raw flow search, ad-hoc queries</td><td>SELECT on <code>sanzu.*</code>; change query settings within limits</td><td>Write; raise its time, memory, thread or concurrency caps</td><td><code>grafana_forensics</code></td></tr>
+    <tr><td><code>grafana_forensics</code> (unreleased)</td><td>Raw flow search, ad-hoc queries</td><td>SELECT on <code>sanzu.*</code>; change query settings within limits</td><td>Write; raise its time, memory, thread or concurrency caps</td><td><code>grafana_forensics</code></td></tr>
     <tr><td><code>sanzu_metrics</code></td><td>Prometheus</td><td>SELECT on <code>system.parts</code>, list <code>sanzu</code> tables, read a few columns of <code>flows_1m</code> and <code>flows_1h</code></td><td>Read raw flows, query logs or other rollup columns</td><td><code>sanzu_metrics</code></td></tr>
   </tbody>
 </table>
 </div>
-<p>The <code>grafana</code> caps are 120 seconds per query, and 1,000,000,000 bytes of memory in Docker or <code>clickhouse.grafanaLimits.maxMemoryUsage</code> (default 4,000,000,000) on Kubernetes. They stop one dashboard from starving the inserts. Unreleased (in the next release), <code>grafana_forensics</code> is capped at 600 seconds, 800,000,000 bytes per query, 4 threads and 4 queries at once; there is no cap on its total memory. It is a second lane for heavy searches, not an access boundary: anyone who may query Grafana data sources can pick either. These limits are not yet tested on a running stack. <code>sanzu_metrics</code> is read-only with a 10 second cap. Its columns are time, exporter address and name, plus sampling rate and bytes on the 1-minute table.</p>
+<p>The <code>grafana</code> caps are 120 seconds per query, and 1,000,000,000 bytes of memory in Docker or <code>clickhouse.grafanaLimits.maxMemoryUsage</code> (default 4,000,000,000) on Kubernetes. They stop one dashboard from starving the inserts. Unreleased (in the next release), <code>grafana_forensics</code> is capped at 600 seconds, 800,000,000 bytes per query, 4 threads and 4 queries at once; there is no cap on its total memory. Those are the Docker values; on Kubernetes the chart's defaults are 600 seconds, 2,000,000,000 bytes, 4 threads and 4 queries (<code>clickhouse.forensicsLimits</code>), rendered and checked by <code>make test-helm</code> but not installed on a cluster. It is a second lane for heavy searches, not an access boundary: anyone who may query Grafana data sources can pick either. These limits are not yet tested on a running stack. <code>sanzu_metrics</code> is read-only with a 10 second cap. Its columns are time, exporter address and name, plus sampling rate and bytes on the 1-minute table.</p>
 
 <h2 id="kubernetes">Kubernetes</h2>
 <h3 id="kafka">Kafka</h3>
@@ -218,7 +218,7 @@
 <table>
   <thead><tr><th>Secret</th><th>Holds</th><th>Bring your own</th></tr></thead>
   <tbody>
-    <tr><td><code>&lt;release&gt;-clickhouse-users</code></td><td><code>admin-password</code>, <code>ingest-password</code>, <code>grafana-password</code>, <code>metrics-password</code></td><td><code>clickhouse.auth.existingSecret</code></td></tr>
+    <tr><td><code>&lt;release&gt;-clickhouse-users</code></td><td><code>admin-password</code>, <code>ingest-password</code>, <code>grafana-password</code>, <code>metrics-password</code>, <code>forensics-password</code> (unreleased)</td><td><code>clickhouse.auth.existingSecret</code></td></tr>
     <tr><td><code>&lt;release&gt;-grafana-admin</code></td><td><code>admin-user</code>, <code>admin-password</code></td><td><code>grafana.adminSecret</code></td></tr>
     <tr><td><code>&lt;release&gt;-goflow2</code>, <code>&lt;release&gt;-connect</code></td><td>Kafka passwords, written by Strimzi</td><td></td></tr>
     <tr><td>Backup credentials</td><td><code>access-key-id</code>, <code>secret-access-key</code></td><td><code>backup.credentialsSecret</code></td></tr>

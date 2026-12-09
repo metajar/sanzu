@@ -3,7 +3,8 @@
 Raw flows (`sanzu.flows_local`) keep **3 days on the data disk, then move to a `cold` disk, and are
 deleted after 15 days** (migration `0213_raw_tiered.sql`, storage policy `sanzu_tiered` in
 `clickhouse/config/server/config.d/storage.xml`). Total raw retention is unchanged (PRD S5/X3). Rollups
-and sketch tables stay on the data disk. Docker is wired; the Helm chart is not yet.
+and sketch tables stay on the data disk. Docker and the Helm chart are wired
+([chart README](../../deploy/helm/README.md#tiered-raw-storage): `clickhouse.coldStorage`, upgrade order; rendered and asserted by `make test-helm`; not installed on a cluster yet).
 
 **Status: nothing here has run on a ClickHouse server.** The behaviour described under
 [What the ALTERs do](#what-the-alters-do-from-source-reading) comes from reading the ClickHouse

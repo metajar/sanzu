@@ -19,6 +19,11 @@ boundary: a Grafana user who may query datasources can pick either.
 
 ## Limits (Docker values) and why
 
+The Helm chart has the same two lanes with its own sizes (`clickhouse.grafanaLimits`,
+`clickhouse.forensicsLimits`, `clickhouse.queryCache`, Secret key `forensics-password`; datasource
+`queryTimeout` = `forensicsLimits.maxExecutionTime` - 10; [chart README](../../deploy/helm/README.md#query-lanes)):
+rendered and asserted by `make test-helm`; not installed on a cluster yet.
+
 Dashboard profile `grafana`:
 
 | Setting | Value | Why | Constraint |
