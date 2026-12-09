@@ -746,8 +746,19 @@ def fault_keeper_unknown(ds, info):
     finally:
         for f in fps:
             eo_lib.failpoint(system_on, "clickhouse-01", f, on=False)
+    # the fault proves something only if the part of a 319 INSERT really committed (NewPart in
+    # part_log under the same query id, on the replica that answered 319)
+    system_on("clickhouse-01", "SYSTEM FLUSH LOGS")
+    committed = int(rows(
+        "SELECT count() FROM remote('clickhouse-01', system.query_log) q WHERE q.exception_code = 319 "
+        "AND q.event_time >= toDateTime(%d) AND q.query_kind = 'Insert' AND q.query_id IN "
+        "(SELECT query_id FROM remote('clickhouse-01', system.part_log) WHERE event_type = 'NewPart' "
+        "AND event_time >= toDateTime(%d))" % (since, since))[0][0])
+    info["window"] = {"code_319": got, "code_319_with_committed_part": committed}
+    if committed < 1:
+        raise Fail("keeper-unknown: no 319 INSERT has a committed part (NewPart in part_log): the fault "
+                   "proves nothing")
     info["evidence"] = lambda: {"inserts_with_code_319": exceptions_seen(319, since)}
-    info["window"] = {"code_319": got}
 
 
 def fault_mv_fail(ds, info, kind):
