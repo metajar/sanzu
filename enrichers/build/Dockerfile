@@ -18,6 +18,8 @@ FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a
 ENV GOTOOLCHAIN=local GOFLAGS=-buildvcs=false CGO_ENABLED=0
 WORKDIR /src
 COPY go.mod go.su[m] ./
+# The exactly-once core (replace => ../../sink in both build modules): stdlib only.
+COPY sink/go.mod sink/
 
 FROM deps AS connect-deps
 COPY build/connect/go.mod build/connect/go.sum build/connect/

@@ -16,6 +16,8 @@ import (
 	_ "github.com/warpstreamlabs/bento/public/components/pure/extended"
 
 	_ "github.com/metajar/sanzu/enrichers/build/bento/engine"
+	// sanzu_clickhouse output and sanzu_block input processor (exactly-once delivery).
+	_ "github.com/metajar/sanzu/enrichers/build/bento/sink"
 )
 
 // Set by the linker (enrichers/build/Dockerfile).

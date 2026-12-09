@@ -1,0 +1,415 @@
+// Package sinkout registers the `sanzu_clickhouse` output and the `sanzu_block`
+// input processor with Redpanda Connect. It only adapts engine types to the
+// engine-neutral core in enrichers/sink. enrichers/build/bento/sink is the same
+// file for Bento: keep the two in step (the diff is the import path and this
+// comment).
+package sinkout
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/warpstreamlabs/bento/public/service"
+
+	core "github.com/metajar/sanzu/enrichers/sink"
+)
+
+const (
+	// OutputName is the output component name used in connect/pipeline.yaml.
+	OutputName = "sanzu_clickhouse"
+	// BlockName is the input-level processor that stamps sanzu_seq.
+	BlockName = "sanzu_block"
+	// SeqMeta is the metadata key holding the per-partition block sequence.
+	SeqMeta = "sanzu_seq"
+
+	// Connect's own max_in_flight for the output: waiting successor blocks must
+	// never fill every slot (design 3.1); the core limits concurrent claims.
+	connectMaxInFlight = 1024
+)
+
+// Test hooks.
+var (
+	newBackend = func(cfg core.HTTPConfig) (core.Backend, error) { return core.NewHTTPBackend(cfg) }
+	tweakCore  func(*core.Config)
+	metricsTee core.Metrics
+)
+
+func outputSpec() *service.ConfigSpec {
+	return service.NewConfigSpec().
+		Summary("Exactly-once ClickHouse output of the Sanzu pipeline (docs/delivery.md).").
+		Description("Writes each partition's blocks in order as claims with insert_deduplication_token and looks stored rows up before inserting. Use it as the first tier of a `fallback`; failed messages (decode failures, rows ClickHouse rejects) are returned as a batch error. Requires the `sanzu_block` input processor.").
+		Field(service.NewStringListField("urls").Description("ClickHouse HTTP URLs; tried in order (an entry may hold a comma list).").Default([]any{"http://clickhouse-01:8123"})).
+		Field(service.NewStringField("user").Default("sanzu_ingest")).
+		Field(service.NewStringField("password").Secret().Default("")).
+		Field(service.NewTLSField("tls")).
+		Field(service.NewStringField("database").Default("sanzu")).
+		Field(service.NewStringField("table").Description("Distributed table INSERTs go to.").Default("flows")).
+		Field(service.NewStringField("local_table").Default("flows_local")).
+		Field(service.NewStringField("cluster").Description("Cluster name or macro.").Default("{cluster}")).
+		Field(service.NewStringField("topic").Description("The one input topic.").Default("flows-raw")).
+		Field(service.NewStringEnumField("mode", "claims", "rows").Description("claims: sequenced claims. rows: DLQ replay, no sequencing, token per row from token_meta.").Default("claims")).
+		Field(service.NewStringField("token_meta").Description("rows mode: metadata key holding the per-row token.").Default("")).
+		Field(service.NewIntField("max_rows").Default(50000)).
+		Field(service.NewDurationField("min_insert_interval").Description("Minimum time between INSERTs of one partition.").Default("5s")).
+		Field(service.NewDurationField("identical_retry_timeout").Default("10m")).
+		Field(service.NewDurationField("visibility_timeout").Default("60m")).
+		Field(service.NewDurationField("lookup_timeout").Default("10s")).
+		Field(service.NewDurationField("insert_timeout").Default("30s")).
+		Field(service.NewIntField("max_in_flight").Description("Concurrent ClickHouse requests across partitions.").Default(8)).
+		Field(service.NewObjectField("backoff",
+			service.NewDurationField("initial").Default("1s"),
+			service.NewDurationField("max").Default("10s"),
+		))
+}
+
+func blockSpec() *service.ConfigSpec {
+	return service.NewConfigSpec().
+		Summary("Stamps a gapless per-partition sequence number on each input batch (input processor of the exactly-once pipeline).").
+		Description("Adds metadata `" + SeqMeta + "`. Batches must hold one topic and partition (kafka_franz with batching does); messages without kafka_partition metadata pass unstamped.").
+		Field(service.NewStringField("topic").Description("Every message must come from this topic.").Default("flows-raw"))
+}
+
+func init() {
+	if err := service.RegisterBatchOutput(OutputName, outputSpec(), newOutput); err != nil {
+		panic(err)
+	}
+	if err := service.RegisterBatchProcessor(BlockName, blockSpec(), newBlock); err != nil {
+		panic(err)
+	}
+}
+
+// ---- output ----
+
+type output struct {
+	sink  *core.Sink
+	mode  string
+	topic string
+	tmeta string
+}
+
+func newOutput(conf *service.ParsedConfig, res *service.Resources) (service.BatchOutput, service.BatchPolicy, int, error) {
+	var none service.BatchPolicy
+	str := func(k string) string { v, _ := conf.FieldString(k); return v }
+	dur := func(path ...string) time.Duration { v, _ := conf.FieldDuration(path...); return v }
+	num := func(k string) int { v, _ := conf.FieldInt(k); return v }
+	urls, err := conf.FieldStringList("urls")
+	if err != nil {
+		return nil, none, 0, err
+	}
+	var flat []string
+	for _, u := range urls {
+		flat = append(flat, core.SplitURLs(u)...)
+	}
+	tlsConf, err := conf.FieldTLS("tls")
+	if err != nil {
+		return nil, none, 0, err
+	}
+	mode := str("mode")
+	hc := core.HTTPConfig{URLs: flat, User: str("user"), Password: str("password"), TLS: tlsConf,
+		Database: str("database"), Table: str("table"), LocalTable: str("local_table"), Cluster: str("cluster"),
+		LookupTimeout: dur("lookup_timeout"), InsertTimeout: dur("insert_timeout")}
+	be, err := newBackend(hc)
+	if err != nil {
+		return nil, none, 0, err
+	}
+	cfg := core.Config{
+		Topic: str("topic"), Mode: mode, MaxRows: num("max_rows"), MinInsertInterval: dur("min_insert_interval"),
+		IdenticalRetryTimeout: dur("identical_retry_timeout"), VisibilityTimeout: dur("visibility_timeout"),
+		MaxInFlight: num("max_in_flight"), BackoffInitial: dur("backoff", "initial"), BackoffMax: dur("backoff", "max"),
+		TopologyRefresh: time.Minute,
+		Log:             slog.New(&logHandler{l: res.Logger()}),
+		Metrics:         newMetrics(res.Metrics()),
+	}
+	if tweakCore != nil {
+		tweakCore(&cfg)
+	}
+	if metricsTee != nil {
+		cfg.Metrics = tee{cfg.Metrics, metricsTee}
+	}
+	return &output{sink: core.New(cfg, be), mode: mode, topic: cfg.Topic, tmeta: str("token_meta")}, none, connectMaxInFlight, nil
+}
+
+func (o *output) Connect(ctx context.Context) error { return o.sink.Start(ctx) }
+
+func (o *output) Close(context.Context) error { o.sink.Close(); return nil }
+
+// Healthy reports the readiness view of the sink (config errors, shard change, stuck predecessor).
+func (o *output) Healthy() error { return o.sink.Healthy() }
+
+type group struct {
+	partition int32
+	seq       uint64
+	idx       []int
+}
+
+func (o *output) WriteBatch(ctx context.Context, batch service.MessageBatch) error {
+	rows := make([]core.Row, len(batch))
+	groups := map[[2]uint64]*group{}
+	var order []*group
+	for i, msg := range batch {
+		r, seq, err := o.toRow(msg)
+		if err != nil {
+			return err
+		}
+		rows[i] = r
+		key := [2]uint64{uint64(uint32(r.Partition)), seq}
+		if o.mode == "rows" {
+			key = [2]uint64{}
+		}
+		g := groups[key]
+		if g == nil {
+			g = &group{partition: r.Partition, seq: seq}
+			groups[key] = g
+			order = append(order, g)
+		}
+		g.idx = append(g.idx, i)
+	}
+	type outcome struct {
+		g   *group
+		res core.Result
+		err error
+	}
+	outs := make([]outcome, len(order))
+	var wg sync.WaitGroup
+	for n, g := range order {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			blk := core.Block{Topic: o.topic, Partition: g.partition, Seq: g.seq, Rows: make([]core.Row, len(g.idx))}
+			for k, i := range g.idx {
+				blk.Rows[k] = rows[i]
+			}
+			if o.mode == "rows" {
+				blk.Seq = 0
+			}
+			res, err := o.sink.Write(ctx, blk)
+			outs[n] = outcome{g, res, err}
+		}()
+	}
+	wg.Wait()
+	var be *service.BatchError
+	for _, oc := range outs {
+		if oc.err != nil {
+			return oc.err // shutdown: nothing is acknowledged
+		}
+		for _, f := range oc.res.Failures {
+			if be == nil {
+				be = service.NewBatchError(batch, errors.New("some rows were not stored"))
+			}
+			be.Failed(oc.g.idx[f.Index], f.Err)
+		}
+	}
+	if be != nil {
+		return be
+	}
+	return nil
+}
+
+func (o *output) toRow(msg *service.Message) (core.Row, uint64, error) {
+	r := core.Row{Partition: core.NoProvenance}
+	if topic, ok := msg.MetaGet("kafka_topic"); ok && o.mode == "claims" && topic != o.topic {
+		return r, 0, fmt.Errorf("sanzu_clickhouse: message from topic %q, configured topic is %q", topic, o.topic)
+	}
+	if err := msg.GetError(); err != nil {
+		r.Err = err
+	}
+	body, err := msg.AsBytes()
+	if err != nil {
+		r.Err = err
+	}
+	r.Body = body
+	var seq uint64
+	if p, ok := msg.MetaGet("kafka_partition"); ok {
+		if n, err := strconv.ParseInt(p, 10, 32); err == nil {
+			r.Partition = int32(n)
+		}
+		if off, ok := msg.MetaGet("kafka_offset"); ok {
+			r.Offset, _ = strconv.ParseInt(off, 10, 64)
+		}
+		if s, ok := msg.MetaGet(SeqMeta); ok {
+			seq, _ = strconv.ParseUint(s, 10, 64)
+		}
+	}
+	if o.mode == "rows" && o.tmeta != "" {
+		r.Token, _ = msg.MetaGet(o.tmeta)
+	}
+	if r.Err == nil {
+		r.Time = timeReceived(body)
+	}
+	return r, seq, nil
+}
+
+var timeKey = []byte(`"time_received"`)
+
+// timeReceived reads the integer time_received (unix seconds) of a JSON row.
+func timeReceived(body []byte) int64 {
+	if i := bytes.Index(body, timeKey); i >= 0 {
+		rest := bytes.TrimLeft(body[i+len(timeKey):], " \t")
+		if len(rest) > 0 && rest[0] == ':' {
+			rest = bytes.TrimLeft(rest[1:], " \t")
+			j := 0
+			for j < len(rest) && (rest[j] >= '0' && rest[j] <= '9' || j == 0 && rest[j] == '-') {
+				j++
+			}
+			if n, err := strconv.ParseInt(string(rest[:j]), 10, 64); err == nil {
+				return n
+			}
+		}
+	}
+	var v struct {
+		T int64 `json:"time_received"`
+	}
+	_ = json.Unmarshal(body, &v)
+	return v.T
+}
+
+// ---- sanzu_block ----
+
+type block struct {
+	topic string
+	mu    sync.Mutex
+	seq   map[string]uint64
+	log   *service.Logger
+}
+
+func newBlock(conf *service.ParsedConfig, res *service.Resources) (service.BatchProcessor, error) {
+	topic, err := conf.FieldString("topic")
+	if err != nil {
+		return nil, err
+	}
+	return &block{topic: topic, seq: map[string]uint64{}, log: res.Logger()}, nil
+}
+
+func (b *block) ProcessBatch(ctx context.Context, batch service.MessageBatch) ([]service.MessageBatch, error) {
+	if len(batch) == 0 {
+		return []service.MessageBatch{batch}, nil
+	}
+	first, ok := batch[0].MetaGet("kafka_partition")
+	if !ok {
+		return []service.MessageBatch{batch}, nil // unit tests: no Kafka metadata
+	}
+	for _, msg := range batch {
+		p, okp := msg.MetaGet("kafka_partition")
+		t, _ := msg.MetaGet("kafka_topic")
+		if !okp || p != first || t != b.topic {
+			err := fmt.Errorf("sanzu_block: batch mixes partitions or topics (want topic %q partition %s, got %q/%q)", b.topic, first, t, p)
+			b.log.Errorf("%v", err)
+			for _, m := range batch {
+				m.SetError(err)
+			}
+			return []service.MessageBatch{batch}, nil
+		}
+	}
+	b.mu.Lock()
+	b.seq[first]++
+	n := strconv.FormatUint(b.seq[first], 10)
+	b.mu.Unlock()
+	for _, msg := range batch {
+		msg.MetaSet(SeqMeta, n)
+	}
+	return []service.MessageBatch{batch}, nil
+}
+
+func (b *block) Close(context.Context) error { return nil }
+
+// ---- metrics and logging ----
+
+type metrics struct {
+	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows *service.MetricCounter
+	blocked                                                                      *service.MetricGauge
+	lookupT, insertT, insertRows                                                 *service.MetricTimer
+}
+
+func newMetrics(m *service.Metrics) *metrics {
+	return &metrics{
+		rows:       m.NewCounter("sanzu_sink_rows_total", "result"),
+		blocked:    m.NewGauge("sanzu_sink_partition_blocked_seconds", "partition", "reason"),
+		claimsLost: m.NewCounter("sanzu_sink_claims_lost_total"),
+		unverified: m.NewCounter("sanzu_sink_unverified_blocks_total"),
+		rollupsUnv: m.NewCounter("sanzu_sink_rollups_unverified_total"),
+		errs:       m.NewCounter("sanzu_sink_errors_total", "class"),
+		skipped:    m.NewCounter("sanzu_sink_replicas_skipped_total", "replica"),
+		lookupT:    m.NewTimer("sanzu_sink_lookup_seconds"),
+		insertT:    m.NewTimer("sanzu_sink_insert_seconds"),
+		lookupRows: m.NewCounter("sanzu_sink_lookup_rows_read_total"),
+		// the engine's timer exports seconds from nanoseconds: rows are fed as rows*1e9
+		insertRows: m.NewTimer("sanzu_sink_insert_rows"),
+		inserts:    m.NewCounter("sanzu_sink_inserts_total"),
+	}
+}
+
+func (m *metrics) Rows(result string, n int) {
+	if n > 0 {
+		m.rows.Incr(int64(n), result)
+	}
+}
+func (m *metrics) PartitionBlocked(p int32, reason string, s float64) {
+	m.blocked.SetFloat64(s, strconv.Itoa(int(p)), reason)
+}
+func (m *metrics) ClaimsLost(n int)               { m.claimsLost.Incr(int64(n)) }
+func (m *metrics) UnverifiedBlocks(n int)         { m.unverified.Incr(int64(n)) }
+func (m *metrics) RollupsUnverified(n int)        { m.rollupsUnv.Incr(int64(n)) }
+func (m *metrics) Errors(c string, n int)         { m.errs.Incr(int64(n), c) }
+func (m *metrics) ReplicaSkipped(r string, n int) { m.skipped.Incr(int64(n), r) }
+func (m *metrics) LookupSeconds(s float64)        { m.lookupT.Timing(int64(s * 1e9)) }
+func (m *metrics) InsertSeconds(s float64)        { m.insertT.Timing(int64(s * 1e9)) }
+func (m *metrics) LookupRowsRead(n int64)         { m.lookupRows.Incr(n) }
+func (m *metrics) InsertRows(n int)               { m.insertRows.Timing(int64(n) * 1e9) }
+func (m *metrics) Inserts(n int)                  { m.inserts.Incr(int64(n)) }
+
+// tee feeds two Metrics (tests read counters next to the engine's).
+type tee struct{ a, b core.Metrics }
+
+func (t tee) Rows(r string, n int) { t.a.Rows(r, n); t.b.Rows(r, n) }
+func (t tee) PartitionBlocked(p int32, r string, s float64) {
+	t.a.PartitionBlocked(p, r, s)
+	t.b.PartitionBlocked(p, r, s)
+}
+func (t tee) ClaimsLost(n int)               { t.a.ClaimsLost(n); t.b.ClaimsLost(n) }
+func (t tee) UnverifiedBlocks(n int)         { t.a.UnverifiedBlocks(n); t.b.UnverifiedBlocks(n) }
+func (t tee) RollupsUnverified(n int)        { t.a.RollupsUnverified(n); t.b.RollupsUnverified(n) }
+func (t tee) Errors(c string, n int)         { t.a.Errors(c, n); t.b.Errors(c, n) }
+func (t tee) ReplicaSkipped(r string, n int) { t.a.ReplicaSkipped(r, n); t.b.ReplicaSkipped(r, n) }
+func (t tee) LookupSeconds(s float64)        { t.a.LookupSeconds(s); t.b.LookupSeconds(s) }
+func (t tee) InsertSeconds(s float64)        { t.a.InsertSeconds(s); t.b.InsertSeconds(s) }
+func (t tee) LookupRowsRead(n int64)         { t.a.LookupRowsRead(n); t.b.LookupRowsRead(n) }
+func (t tee) InsertRows(n int)               { t.a.InsertRows(n); t.b.InsertRows(n) }
+func (t tee) Inserts(n int)                  { t.a.Inserts(n); t.b.Inserts(n) }
+
+// logHandler writes the core's slog records to the engine's logger.
+type logHandler struct {
+	l     *service.Logger
+	attrs []slog.Attr
+}
+
+func (h *logHandler) Enabled(_ context.Context, lvl slog.Level) bool { return lvl >= slog.LevelInfo }
+func (h *logHandler) Handle(_ context.Context, r slog.Record) error {
+	var sb strings.Builder
+	sb.WriteString(r.Message)
+	add := func(a slog.Attr) { fmt.Fprintf(&sb, " %s=%v", a.Key, a.Value) }
+	for _, a := range h.attrs {
+		add(a)
+	}
+	r.Attrs(func(a slog.Attr) bool { add(a); return true })
+	switch {
+	case r.Level >= slog.LevelError:
+		h.l.Errorf("%s", sb.String())
+	case r.Level >= slog.LevelWarn:
+		h.l.Warnf("%s", sb.String())
+	default:
+		h.l.Infof("%s", sb.String())
+	}
+	return nil
+}
+func (h *logHandler) WithAttrs(a []slog.Attr) slog.Handler {
+	return &logHandler{l: h.l, attrs: append(append([]slog.Attr{}, h.attrs...), a...)}
+}
+func (h *logHandler) WithGroup(string) slog.Handler { return h }
