@@ -113,6 +113,12 @@ spec:
               value: {{ $v.sink.visibilityTimeout | quote }}
             - name: CONNECT_SINK_SETTLE
               value: {{ $v.sink.settle | quote }}
+            - name: CONNECT_FETCH_MAX_BYTES
+              value: {{ $v.blocks.fetchMaxBytes | quote }}
+            - name: CONNECT_MAX_IN_FLIGHT_ROWS
+              value: {{ $v.sink.maxInFlightRows | quote }}
+            - name: CONNECT_SINK_CLAIM_CONCURRENCY
+              value: {{ $v.sink.claimConcurrency | quote }}
             {{- else }}
             # at-least-once: input batching off, as in 0.1.x (add CONNECT_INPUT_BATCH_* to connect.env to turn it on)
             - name: CONNECT_INPUT_BATCH_COUNT
@@ -147,10 +153,8 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 6
-          {{- with $v.resources }}
           resources:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
+            {{- toYaml (merge (dict "limits" (dict "memory" (include "sanzu.connect.memoryLimit" $))) ($v.resources | default dict)) | nindent 12 }}
           securityContext:
             {{- include "sanzu.containerSecurity" (dict "readOnly" true) | nindent 12 }}
           volumeMounts:
