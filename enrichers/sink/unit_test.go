@@ -866,3 +866,84 @@ func TestPredecessorWaitLogIsRateLimited(t *testing.T) {
 		t.Fatalf("%d predecessor lines in 15 minutes, want 2-3", n)
 	}
 }
+
+// The predecessor watchdog: a seq that never reached the sink wedges its partition, which only a
+// restart can cure (unacknowledged offsets are re-read and deduplicated): OnFatal fires once after
+// the watchdog. A head block that is being written (however slowly) is not a gap.
+func TestPredecessorWatchdogFiresOnlyForAMissingSeq(t *testing.T) {
+	run := func(running bool, minutes int) (fatal int, unhealthy bool) {
+		clock := newVClock()
+		f := newFake(clock, 1, 1, faultCfg{rollups: 0})
+		var n int
+		s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: &countMetrics{}, ReportInterval: -1,
+			PredecessorWatchdog: 5 * time.Minute, OnFatal: func(string) { n++ }}, f)
+		if err := s.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		s.mu.Lock()
+		// block 2 is queued; block 1 is either being written by the pump (running) or was never received
+		s.parts[1] = &partState{next: 1, running: running, queue: map[uint64]*pending{2: {enq: clock.Now()}}}
+		s.mu.Unlock()
+		for i := 0; i < minutes*60; i++ {
+			clock.Add(time.Second)
+			s.report()
+		}
+		return n, s.Healthy() != nil
+	}
+	if n, bad := run(false, 20); n != 1 || !bad {
+		t.Errorf("missing seq: OnFatal called %d times, unhealthy %v; want once and unhealthy", n, bad)
+	}
+	if n, bad := run(false, 4); n != 0 || bad {
+		t.Errorf("missing seq for 4 minutes (watchdog 5): OnFatal %d, unhealthy %v; want neither yet", n, bad)
+	}
+	if n, bad := run(true, 20); n != 0 || bad {
+		t.Errorf("head block being written for 20 minutes: OnFatal %d, unhealthy %v; want neither (slow, not a gap)", n, bad)
+	}
+}
+
+// A Write for the seq the pump is writing right now (a re-send racing the first attempt) used to be
+// queued under that seq, never taken (the pump had moved on) and to hang for ever.
+func TestResendOfTheBlockBeingWrittenDoesNotHang(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
+	t0 := clock.Now().Unix()
+	release := make(chan struct{})
+	inserted := make(chan struct{}, 8)
+	be := &scriptBackend{Backend: f, t0: t0, visible: map[int64]bool{}, reps: f.reps[0]}
+	be.onInsert = func(n int, req InsertRequest, s *scriptBackend) {
+		if n == 1 {
+			inserted <- struct{}{}
+			<-release // the first attempt's INSERT is slow
+		}
+		for o := int64(0); o <= 3; o++ {
+			s.visible[o] = true
+		}
+	}
+	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: &countMetrics{}, ReportInterval: -1}, be)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, b := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := s.Write(context.Background(), testBlock(1, 1, 0, 3, t0)); a <- err }()
+	<-inserted
+	go func() { _, err := s.Write(context.Background(), testBlock(1, 1, 0, 3, t0)); b <- err }()
+	select {
+	case err := <-b:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the re-send of the block being written hangs")
+	}
+	close(release)
+	select {
+	case err := <-a:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first attempt did not finish")
+	}
+}
