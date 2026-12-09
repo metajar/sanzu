@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,7 +82,7 @@ func blockSpec() *service.ConfigSpec {
 		Summary("Stamps a gapless per-partition sequence number on each input batch (input processor of the exactly-once pipeline).").
 		Description("Adds metadata `" + SeqMeta + "`. Batches must hold one topic and partition (kafka_franz with batching does); messages without kafka_partition metadata pass unstamped.").
 		Field(service.NewStringField("topic").Description("Every message must come from this topic.").Default("flows-raw")).
-		Field(service.NewIntField("max_in_flight_rows").Description("Upper bound on the rows between this processor and the end of the output's write of their block (decoded, enriched, waiting for predecessors, the minimum insert interval and the INSERT). The processor waits (the input stops reading) while the bound is reached; a block bigger than the bound goes alone. 0 disables. Memory is about this number times the size of a decoded row (several KB).").Default(40000))
+		Field(service.NewIntField("max_in_flight_rows").Description("Upper bound on the rows between this processor and the end of the output's write of their block (decoded, enriched, waiting for predecessors, the minimum insert interval and the INSERT). The processor waits (the input stops reading) while the bound is reached; a block bigger than the bound goes alone. 0 disables. Memory is about this number times the size of a held row (about 3 KB once compacted to bytes). -1 (default): derived from the memory limit (GOMEMLIMIT, else 80% of the container limit): 40% of it divided by 3 KB per row; 100000 with no limit.").Default(-1))
 }
 
 func init() {
@@ -357,6 +358,10 @@ func newBlock(conf *service.ParsedConfig, res *service.Resources) (service.Batch
 	max, err := conf.FieldInt("max_in_flight_rows")
 	if err != nil {
 		return nil, err
+	}
+	if max < 0 {
+		max = autoBudgetRows(debug.SetMemoryLimit(-1))
+		res.Logger().Infof("sanzu_block: max_in_flight_rows derived from the memory limit: %d", max)
 	}
 	processBudget.setLimit(max)
 	return &block{topic: topic, seq: map[string]uint64{}, log: res.Logger(), wait: res.Metrics().NewTimer("sanzu_block_budget_wait_seconds")}, nil
