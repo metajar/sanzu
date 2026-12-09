@@ -1,0 +1,244 @@
+// Package sink is the Connect-free core of the exactly-once ClickHouse output:
+// per-partition sequencing of blocks, claim cutting, the lookup/insert loop,
+// bisect on data errors and the ClickHouse HTTP client. See
+// .orchestrator/plans/exactly-once-design.md section 3.
+package sink
+
+import (
+	"context"
+	"log/slog"
+	"time"
+)
+
+// NoProvenance is the kafka_partition value of rows that carry no provenance.
+const NoProvenance int32 = -1
+
+// Row is one message of a block.
+type Row struct {
+	Partition int32 // NoProvenance if the row has no kafka_partition
+	Offset    int64
+	Time      int64  // time_received, unix seconds
+	Body      []byte // one JSONEachRow line
+	Token     string // rows mode: per-row token (token_meta)
+	Err       error  // decode failure: never inserted, returned in Result
+}
+
+// HasProvenance reports whether the row can be claimed.
+func (r *Row) HasProvenance() bool { return r.Partition != NoProvenance }
+
+// Block is the output's unit: the messages of one input batch (one partition,
+// consecutive offsets), stamped with sanzu_seq by the input processor.
+type Block struct {
+	Topic     string
+	Partition int32
+	Seq       uint64 // 0: not sequenced (unit tests, retries of resolved blocks)
+	Rows      []Row
+}
+
+// RowFailure is a row that must go to the next fallback tier.
+type RowFailure struct {
+	Index  int // index into Block.Rows
+	Err    error
+	Decode bool // true: the message was already errored on input (never sent to ClickHouse)
+}
+
+// Result of Write: the failures; every other row is stored (inserted now or
+// already stored). Write only returns an error on shutdown.
+type Result struct{ Failures []RowFailure }
+
+// Variant holds test-only knobs that break one property each. Production code
+// never sets them.
+type Variant struct {
+	NoSequencing     bool // process blocks in arrival order
+	ClaimSpansDays   bool // do not cut claims at day boundaries
+	NoIdenticalRetry bool // after an INSERT error go back to the lookup instead of re-sending identically
+	VerifyLastOnly   bool // look up only the last row of a claim
+	NoConfirm        bool // trust every lookup hit
+}
+
+// Config of the sink core (the adapters fill it from the YAML).
+type Config struct {
+	Topic string
+	Mode  string // "claims" (default) | "rows"
+
+	MaxRows               int
+	MinInsertInterval     time.Duration
+	IdenticalRetryTimeout time.Duration
+	VisibilityTimeout     time.Duration
+	MaxInFlight           int
+	BackoffInitial        time.Duration
+	BackoffMax            time.Duration
+	MaxLookupAge          time.Duration // redo a lookup older than this before a new INSERT (30 s)
+	ConfirmAge            time.Duration // a part older than this counts as committed (10 min)
+	PredecessorWatchdog   time.Duration // 5 min
+	ReportInterval        time.Duration // gauge refresh (1 s); negative disables the reporter (tests with a virtual clock)
+	TopologyRefresh       time.Duration // 60 s; 0 disables
+
+	Now   func() time.Time
+	Sleep func(ctx context.Context, d time.Duration) error
+
+	Log     *slog.Logger
+	Metrics Metrics
+
+	Variant Variant
+}
+
+func (c *Config) defaults() {
+	if c.Mode == "" {
+		c.Mode = "claims"
+	}
+	if c.MaxRows <= 0 {
+		c.MaxRows = 50000
+	}
+	if c.MaxInFlight <= 0 {
+		c.MaxInFlight = 8
+	}
+	if c.BackoffInitial <= 0 {
+		c.BackoffInitial = time.Second
+	}
+	if c.BackoffMax <= 0 {
+		c.BackoffMax = 10 * time.Second
+	}
+	if c.IdenticalRetryTimeout <= 0 {
+		c.IdenticalRetryTimeout = 10 * time.Minute
+	}
+	if c.VisibilityTimeout <= 0 {
+		c.VisibilityTimeout = 60 * time.Minute
+	}
+	if c.MaxLookupAge <= 0 {
+		c.MaxLookupAge = 30 * time.Second
+	}
+	if c.ConfirmAge <= 0 {
+		c.ConfirmAge = 10 * time.Minute
+	}
+	if c.PredecessorWatchdog <= 0 {
+		c.PredecessorWatchdog = 5 * time.Minute
+	}
+	if c.ReportInterval == 0 {
+		c.ReportInterval = time.Second
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	if c.Sleep == nil {
+		c.Sleep = realSleep
+	}
+	if c.Log == nil {
+		c.Log = slog.New(slog.DiscardHandler)
+	}
+	if c.Metrics == nil {
+		c.Metrics = NopMetrics{}
+	}
+}
+
+func realSleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Metrics is implemented by the adapters (names in the plan: sanzu_sink_*).
+type Metrics interface {
+	Rows(result string, n int) // inserted | already_stored | dlq
+	PartitionBlocked(partition int32, reason string, seconds float64)
+	ClaimsLost(n int)
+	UnverifiedBlocks(n int)
+	RollupsUnverified(n int)
+	Errors(class string, n int)
+	ReplicaSkipped(replica string, n int)
+	LookupSeconds(s float64)
+	InsertSeconds(s float64)
+	LookupRowsRead(n int64)
+	InsertRows(n int)
+	Inserts(n int)
+}
+
+// NopMetrics discards everything.
+type NopMetrics struct{}
+
+func (NopMetrics) Rows(string, int)                        {}
+func (NopMetrics) PartitionBlocked(int32, string, float64) {}
+func (NopMetrics) ClaimsLost(int)                          {}
+func (NopMetrics) UnverifiedBlocks(int)                    {}
+func (NopMetrics) RollupsUnverified(int)                   {}
+func (NopMetrics) Errors(string, int)                      {}
+func (NopMetrics) ReplicaSkipped(string, int)              {}
+func (NopMetrics) LookupSeconds(float64)                   {}
+func (NopMetrics) InsertSeconds(float64)                   {}
+func (NopMetrics) LookupRowsRead(int64)                    {}
+func (NopMetrics) InsertRows(int)                          {}
+func (NopMetrics) Inserts(int)                             {}
+
+// Blocked reasons.
+const (
+	ReasonPredecessor = "predecessor"
+	ReasonVisibility  = "visibility"
+	ReasonTransient   = "transient"
+	ReasonConfig      = "config"
+)
+
+// Topology is what the start-up checks learned from the cluster.
+type Topology struct {
+	Shards   int
+	Replicas [][]string // per shard (0-based): the replica names Lookup reports in Answered
+	Timezone string     // server time zone (toYYYYMMDD uses it)
+}
+
+// InsertRequest is one INSERT: the claim's rows, identical on every retry.
+type InsertRequest struct {
+	Rows      []*Row
+	Token     string // "" = none (rows without provenance)
+	Shard     int    // 0-based; ShardID is sent only when Shards > 1
+	Partition int32
+	Day       int
+}
+
+// LookupQuery asks which of Offsets of (Partition, Day) are stored.
+type LookupQuery struct {
+	Partition int32
+	Day       int
+	Shard     int // the claim's shard (0-based); every shard is read
+	Offsets   []int64
+}
+
+// LookupResult: Hits is a subset of Offsets; Answered lists the replicas that
+// answered (compare with Topology.Replicas to find silent ones).
+type LookupResult struct {
+	Hits     []int64
+	Answered []string
+	RowsRead int64
+}
+
+// PartHit is one stored row's part, for hit confirmation.
+type PartHit struct {
+	Offset   int64
+	Time     int64
+	Part     string
+	Replica  string
+	Age      time.Duration // age of the part on that replica
+	InKeeper bool          // listed under <replica_path>/parts in Keeper
+}
+
+// Backend is the ClickHouse side. The HTTP implementation is NewHTTPBackend;
+// tests use a fake.
+type Backend interface {
+	// Check runs the start-up checks and returns the topology.
+	Check(ctx context.Context) (Topology, error)
+	Insert(ctx context.Context, req InsertRequest) error
+	Lookup(ctx context.Context, q LookupQuery) (LookupResult, error)
+	// Detail returns the part-level facts of the given offsets (rows only
+	// matching q.Day / q.Partition), for hit confirmation.
+	// It also returns the replicas that answered.
+	Detail(ctx context.Context, q LookupQuery) (parts []PartHit, answered []string, err error)
+	// FetchesPending: a live replica has GET_PART entries for the day partition in
+	// system.replication_queue.
+	FetchesPending(ctx context.Context, day int, shard int) (bool, error)
+}

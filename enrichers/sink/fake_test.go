@@ -1,0 +1,523 @@
+package sink
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// vclock is a shared virtual clock: Sleep advances it instead of waiting, so
+// timeouts of minutes elapse in microseconds and tests stay fast.
+type vclock struct{ ns atomic.Int64 }
+
+func newVClock() *vclock {
+	c := &vclock{}
+	c.ns.Store(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).UnixNano())
+	return c
+}
+func (c *vclock) Now() time.Time      { return time.Unix(0, c.ns.Load()).UTC() }
+func (c *vclock) Add(d time.Duration) { c.ns.Add(int64(d)) }
+func (c *vclock) Sleep(ctx context.Context, d time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.ns.Add(int64(d))
+	runtime.Gosched()
+	return ctx.Err()
+}
+
+type faultCfg struct {
+	pErrBefore float64 // INSERT fails before any effect
+	pLostReply float64 // INSERT applied, reply lost
+	pMVFail    float64 // a rollup push fails after the raw commit
+	pMVLong    float64 // ... and keeps failing for ~100 attempts
+	p319       float64 // Keeper outcome unknown: local part, error 319
+	pLookupErr float64
+	pDown      float64 // per op: a replica goes down
+	downMax    time.Duration
+	lagMax     time.Duration // replication lag to the other replicas
+	delayMax   time.Duration // time between an INSERT's pre-check and its commit (zombie lateness)
+	window     int           // dedup window in blocks (0 = 100000)
+	rollups    int
+}
+
+type fpart struct {
+	id        int
+	shard     int
+	day       int
+	token     string
+	rows      []frow
+	local     string
+	created   time.Time
+	visibleAt map[string]time.Time
+	inKeeper  bool
+	discardAt time.Time // zero: never
+}
+
+type frow struct {
+	p    int32
+	o    int64
+	t    int64
+	body string
+}
+
+type bkey struct {
+	shard int
+	day   int
+	token string
+}
+
+type keeperTable struct {
+	has   map[bkey]bool
+	order []bkey
+}
+
+type fakeCH struct {
+	mu    sync.Mutex
+	clock *vclock
+	rng   *rand.Rand
+	cfg   faultCfg
+	S     int
+	reps  [][]string
+
+	parts  []*fpart
+	nextID int
+	keeper []*keeperTable // 0 raw, 1.. rollups
+	rollup []map[identity]int
+	mvFail map[bkey]int
+	down   map[string]time.Time
+	bad    map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
+	onTick func()
+	ops    int
+
+	insertCalls, lookupCalls int
+	insertSizes              []int
+	dataErrCalls             int
+	trace                    map[identity][]string
+	evlog                    []string
+	logOn                    bool
+	sig                      map[bkey]string
+	mismatch                 int
+	extraInsert              func(req InsertRequest) error // test hook, may fail an INSERT before any effect
+}
+
+func newFake(clock *vclock, seed int64, S int, cfg faultCfg) *fakeCH {
+	f := &fakeCH{clock: clock, rng: rand.New(rand.NewSource(seed)), cfg: cfg, S: S,
+		mvFail: map[bkey]int{}, sig: map[bkey]string{}, down: map[string]time.Time{}, bad: map[identity]bool{}}
+	if cfg.window == 0 {
+		f.cfg.window = 100000
+	}
+	for s := 0; s < S; s++ {
+		f.reps = append(f.reps, []string{fmt.Sprintf("ch-%d-1", s+1), fmt.Sprintf("ch-%d-2", s+1)})
+	}
+	for i := 0; i <= cfg.rollups; i++ {
+		f.keeper = append(f.keeper, &keeperTable{has: map[bkey]bool{}})
+		if i > 0 {
+			f.rollup = append(f.rollup, map[identity]int{})
+		}
+	}
+	return f
+}
+
+func (f *fakeCH) markBad(p int32, o int64) { f.bad[identity{p, o, 0}] = true }
+
+func (f *fakeCH) allReplicas() []string {
+	var out []string
+	for _, r := range f.reps {
+		out = append(out, r...)
+	}
+	return out
+}
+
+// tick advances time a little, maybe takes a replica down, and runs the test hook.
+func (f *fakeCH) tick() {
+	f.clock.Add(time.Millisecond)
+	f.mu.Lock()
+	f.ops++
+	if f.cfg.pDown > 0 && f.rng.Float64() < f.cfg.pDown {
+		reps := f.allReplicas()
+		r := reps[f.rng.Intn(len(reps))]
+		now := f.clock.Now()
+		// at most one replica down per shard
+		busy := false
+		for _, s := range f.reps {
+			n := 0
+			for _, x := range s {
+				if t, ok := f.down[x]; ok && t.After(now) {
+					n++
+				}
+			}
+			for _, x := range s {
+				if x == r && n > 0 {
+					busy = true
+				}
+			}
+		}
+		if !busy {
+			f.down[r] = now.Add(time.Duration(1 + f.rng.Int63n(int64(f.cfg.downMax))))
+			if f.logOn {
+				f.evlog = append(f.evlog, fmt.Sprintf("%s DOWN %s until %s", now.Format("15:04:05.000"), r, f.down[r].Format("15:04:05.000")))
+			}
+		}
+	}
+	hook := f.onTick
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+func (f *fakeCH) isDown(r string) bool {
+	t, ok := f.down[r]
+	return ok && t.After(f.clock.Now())
+}
+
+func (f *fakeCH) sweep() {
+	now := f.clock.Now()
+	for _, p := range f.parts {
+		if !p.discardAt.IsZero() && !p.discardAt.After(now) {
+			p.visibleAt = nil
+		}
+	}
+}
+
+func (p *fpart) visibleOn(r string, now time.Time) bool {
+	if p.visibleAt == nil {
+		return false
+	}
+	t, ok := p.visibleAt[r]
+	return ok && !t.After(now)
+}
+
+func (f *fakeCH) Check(ctx context.Context) (Topology, error) {
+	return Topology{Shards: f.S, Replicas: f.reps, Timezone: "UTC"}, nil
+}
+
+var errConn = errors.New("connection reset by peer")
+
+func dataErr() error {
+	return NewCHError(400, 0, "Code: 117. DB::Exception: Cannot parse input: expected ',' (INCORRECT_DATA)")
+}
+
+func (f *fakeCH) pickReplica(shard int) (string, bool) {
+	var up []string
+	for _, r := range f.reps[shard] {
+		if !f.isDown(r) {
+			up = append(up, r)
+		}
+	}
+	if len(up) == 0 {
+		return "", false
+	}
+	return up[f.rng.Intn(len(up))], true
+}
+
+func (f *fakeCH) register(table int, k bkey) {
+	t := f.keeper[table]
+	t.has[k] = true
+	t.order = append(t.order, k)
+	for len(t.order) > f.cfg.window {
+		delete(t.has, t.order[0])
+		t.order = t.order[1:]
+	}
+}
+
+func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
+	f.tick()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	f.insertCalls++
+	f.insertSizes = append(f.insertSizes, len(req.Rows))
+	if f.extraInsert != nil {
+		if err := f.extraInsert(req); err != nil {
+			f.mu.Unlock()
+			return err
+		}
+	}
+	rep, ok := f.pickReplica(req.Shard)
+	if !ok {
+		f.mu.Unlock()
+		return errConn
+	}
+	r := f.rng
+	errBefore := r.Float64() < f.cfg.pErrBefore
+	lost := r.Float64() < f.cfg.pLostReply
+	unk := r.Float64() < f.cfg.p319
+	mvf := r.Float64() < f.cfg.pMVFail
+	mvLong := r.Float64() < f.cfg.pMVLong
+	mvIdx := 0
+	if f.cfg.rollups > 0 {
+		mvIdx = 1 + r.Intn(f.cfg.rollups)
+	}
+	committed319 := r.Intn(2) == 0
+	var delay time.Duration
+	if f.cfg.delayMax > 0 {
+		delay = time.Duration(r.Int63n(int64(f.cfg.delayMax)))
+	}
+	lag := time.Duration(0)
+	if f.cfg.lagMax > 0 {
+		lag = time.Duration(r.Int63n(int64(f.cfg.lagMax)))
+	}
+	bad := false
+	for _, row := range req.Rows {
+		if f.bad[identity{row.Partition, row.Offset, 0}] {
+			bad = true
+		}
+	}
+	f.mu.Unlock()
+	if delay > 0 {
+		f.clock.Add(delay)
+		runtime.Gosched()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if errBefore {
+		return errConn
+	}
+	if bad {
+		f.dataErrCalls++
+		return dataErr()
+	}
+	f.sweep()
+	if f.logOn {
+		defer func() {
+			lo, hi := int64(1<<62), int64(-1)
+			for _, r := range req.Rows {
+				if r.Offset < lo {
+					lo = r.Offset
+				}
+				if r.Offset > hi {
+					hi = r.Offset
+				}
+			}
+			f.evlog = append(f.evlog, fmt.Sprintf("%s INSERT p%d [%d..%d] n=%d tok=%s rep=%s unk=%v c319=%v lost=%v mvf=%v lag=%v", f.clock.Now().Format("15:04:05.000"), req.Partition, lo, hi, len(req.Rows), req.Token, rep, unk, committed319, lost, mvf, lag))
+		}()
+	}
+	// group rows by day (one part per (INSERT, day partition))
+	var days []int
+	byDay := map[int][]*Row{}
+	for _, row := range req.Rows {
+		d := Day(row.Time, time.UTC)
+		if _, ok := byDay[d]; !ok {
+			days = append(days, d)
+		}
+		byDay[d] = append(byDay[d], row)
+	}
+	now := f.clock.Now()
+	for _, d := range days {
+		k := bkey{req.Shard, d, req.Token}
+		rows := byDay[d]
+		if req.Token != "" {
+			sg := fmt.Sprint(len(rows), rows[0].Offset, rows[len(rows)-1].Offset)
+			if old, ok := f.sig[k]; ok && old != sg {
+				f.mismatch++ // same token, different content: a deduplicated loser (design hole, see report)
+			} else if !ok && !(unk && !committed319) {
+				f.sig[k] = sg
+			}
+		}
+		if req.Token == "" || !f.keeper[0].has[k] {
+			p := &fpart{id: f.nextID, shard: req.Shard, day: d, token: req.Token, local: rep, created: now,
+				visibleAt: map[string]time.Time{}}
+			f.nextID++
+			for _, row := range rows {
+				p.rows = append(p.rows, frow{row.Partition, row.Offset, row.Time, string(row.Body)})
+				if f.trace != nil {
+					id := identity{row.Partition, row.Offset, row.Time}
+					f.trace[id] = append(f.trace[id], fmt.Sprintf("rawpart%d tok=%s nrows=%d unk=%v c319=%v", p.id, req.Token, len(req.Rows), unk, committed319))
+				}
+			}
+			for _, rr := range f.reps[req.Shard] {
+				if rr == rep {
+					p.visibleAt[rr] = now
+				} else {
+					p.visibleAt[rr] = now.Add(lag)
+				}
+			}
+			if unk && !committed319 {
+				// Keeper outcome unknown and it did not commit: a local part that vanishes later
+				p.visibleAt = map[string]time.Time{rep: now}
+				p.discardAt = now.Add(time.Duration(1+f.rng.Intn(300)) * time.Second)
+				f.parts = append(f.parts, p)
+				continue
+			}
+			p.inKeeper = true
+			f.parts = append(f.parts, p)
+			if req.Token != "" {
+				f.register(0, k)
+			}
+		}
+		if unk && !committed319 {
+			continue
+		}
+		// materialized views push to the rollups, each deduplicated by the same token
+		for j := 1; j <= f.cfg.rollups; j++ {
+			if f.keeper[j].has[k] {
+				continue
+			}
+			if mvf && j == mvIdx {
+				if _, ok := f.mvFail[k]; !ok {
+					n := 1 + f.rng.Intn(3)
+					if mvLong {
+						n = 100
+					}
+					f.mvFail[k] = n
+				}
+			}
+			if n := f.mvFail[k]; n > 0 && j == mvIdx {
+				f.mvFail[k] = n - 1
+				return NewCHError(500, 0, "Code: 999. DB::Exception: Keeper hiccup in materialized view")
+			}
+			for _, row := range rows {
+				f.rollup[j-1][identity{row.Partition, row.Offset, row.Time}]++
+				if f.trace != nil {
+					id := identity{row.Partition, row.Offset, row.Time}
+					f.trace[id] = append(f.trace[id], fmt.Sprintf("rollup%d tok=%s nrows=%d first=%d", j, req.Token, len(req.Rows), req.Rows[0].Offset))
+				}
+			}
+			f.register(j, k)
+		}
+	}
+	if unk {
+		return NewCHError(500, 319, "Code: 319. DB::Exception: Unknown status, client must retry (UNKNOWN_STATUS_OF_INSERT)")
+	}
+	if lost {
+		return errors.New("read: timeout awaiting response headers")
+	}
+	return nil
+}
+
+func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lookupCalls++
+	if f.rng.Float64() < f.cfg.pLookupErr {
+		return LookupResult{}, errConn
+	}
+	f.sweep()
+	now := f.clock.Now()
+	want := map[int64]bool{}
+	for _, o := range q.Offsets {
+		want[o] = true
+	}
+	hits := map[int64]bool{}
+	var answered []string
+	for _, reps := range f.reps {
+		for _, r := range reps {
+			if f.isDown(r) {
+				continue
+			}
+			answered = append(answered, r)
+			for _, p := range f.parts {
+				if p.day != q.Day || !p.visibleOn(r, now) {
+					continue
+				}
+				for _, row := range p.rows {
+					if row.p == q.Partition && want[row.o] {
+						hits[row.o] = true
+					}
+				}
+			}
+		}
+	}
+	res := LookupResult{Answered: answered}
+	for o := range hits {
+		res.Hits = append(res.Hits, o)
+	}
+	if f.logOn {
+		f.evlog = append(f.evlog, fmt.Sprintf("%s LOOKUP p%d day%d offs=%v hits=%d answered=%v", f.clock.Now().Format("15:04:05.000"), q.Partition, q.Day, q.Offsets, len(res.Hits), answered))
+	}
+	res.RowsRead = int64(len(res.Hits))
+	return res, nil
+}
+
+func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sweep()
+	now := f.clock.Now()
+	want := map[int64]bool{}
+	for _, o := range q.Offsets {
+		want[o] = true
+	}
+	var out []PartHit
+	var answered []string
+	for _, reps := range f.reps {
+		for _, r := range reps {
+			if f.isDown(r) {
+				continue
+			}
+			answered = append(answered, r)
+			for _, p := range f.parts {
+				if p.day != q.Day || !p.visibleOn(r, now) {
+					continue
+				}
+				for _, row := range p.rows {
+					if row.p == q.Partition && want[row.o] {
+						out = append(out, PartHit{Offset: row.o, Time: row.t, Part: fmt.Sprintf("p%d", p.id), Replica: r,
+							Age: now.Sub(p.created), InKeeper: p.inKeeper})
+					}
+				}
+			}
+		}
+	}
+	return out, answered, nil
+}
+
+func (f *fakeCH) FetchesPending(ctx context.Context, day, shard int) (bool, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sweep()
+	now := f.clock.Now()
+	if f.logOn {
+		f.evlog = append(f.evlog, fmt.Sprintf("%s PENDING? day%d", now.Format("15:04:05.000"), day))
+	}
+	for _, p := range f.parts {
+		if p.day != day || p.shard != shard || !p.inKeeper || p.visibleAt == nil {
+			continue
+		}
+		for _, r := range f.reps[shard] {
+			if f.isDown(r) {
+				continue
+			}
+			if !p.visibleOn(r, now) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// settle heals everything: all replicas up, all lag over, all unknown outcomes resolved.
+func (f *fakeCH) settle() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clock.Add(24 * time.Hour)
+	f.down = map[string]time.Time{}
+	f.sweep()
+}
+
+// rawCount returns, per replica, how many times each identity is stored.
+func (f *fakeCH) rawCount(replica string) map[identity]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.clock.Now()
+	out := map[identity]int{}
+	for _, p := range f.parts {
+		if p.visibleOn(replica, now) {
+			for _, row := range p.rows {
+				out[identity{row.p, row.o, row.t}]++
+			}
+		}
+	}
+	return out
+}

@@ -1,0 +1,432 @@
+package sink
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Sink is the exactly-once writer. One Sink per output instance; blocks of one
+// partition are written strictly in sanzu_seq order, one claim at a time.
+type Sink struct {
+	cfg Config
+	be  Backend
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	sem    chan struct{}
+
+	topo atomic.Pointer[Topology]
+	loc  atomic.Pointer[time.Location]
+
+	mu      sync.Mutex
+	parts   map[int32]*partState
+	started bool
+
+	bmu      sync.Mutex
+	blocked  map[int32]blockedState
+	reported map[reportKey]bool
+
+	lastConfigErr atomic.Int64 // unix nanos of cfg.Now()
+	unhealthy     atomic.Pointer[string]
+	wg            sync.WaitGroup
+}
+
+type blockedState struct {
+	reason string
+	since  time.Time
+}
+
+type reportKey struct {
+	p      int32
+	reason string
+}
+
+type pending struct {
+	blk         Block
+	first, last int64
+	enq         time.Time
+	done        chan writeResult
+}
+
+type writeResult struct {
+	res Result
+	err error
+}
+
+type partState struct {
+	mu        sync.Mutex
+	next      uint64
+	queue     map[uint64]*pending
+	running   bool
+	lastStart time.Time
+}
+
+// New creates a Sink; call Start before Write.
+func New(cfg Config, be Backend) *Sink {
+	cfg.defaults()
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Sink{cfg: cfg, be: be, ctx: ctx, cancel: cancel,
+		sem:   make(chan struct{}, cfg.MaxInFlight),
+		parts: map[int32]*partState{}, blocked: map[int32]blockedState{}, reported: map[reportKey]bool{}}
+	s.loc.Store(time.UTC)
+	return s
+}
+
+// Start runs the start-up checks (Backend.Check) and starts the background
+// reporter. It may be called again after an error (Connect retries).
+func (s *Sink) Start(ctx context.Context) error {
+	topo, err := s.be.Check(ctx)
+	if err != nil {
+		return err
+	}
+	if topo.Shards < 1 {
+		topo.Shards = 1
+	}
+	if topo.Timezone != "" {
+		loc, err := time.LoadLocation(topo.Timezone)
+		if err != nil {
+			return fmt.Errorf("sink: server time zone %q: %w", topo.Timezone, err)
+		}
+		s.loc.Store(loc)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old := s.topo.Load(); old != nil && old.Shards != topo.Shards {
+		return fmt.Errorf("sink: shard count changed from %d to %d: restart required", old.Shards, topo.Shards)
+	}
+	s.topo.Store(&topo)
+	if !s.started && s.cfg.ReportInterval > 0 {
+		s.started = true
+		s.wg.Add(1)
+		go s.reporter()
+	}
+	return nil
+}
+
+// Close stops background work; Writes in flight return an error.
+func (s *Sink) Close() {
+	s.cancel()
+	s.wg.Wait()
+}
+
+// Healthy is the readiness view: a recent config error, a topology change or a
+// block waiting for its predecessor beyond the watchdog make it fail.
+func (s *Sink) Healthy() error {
+	if p := s.unhealthy.Load(); p != nil {
+		return errors.New(*p)
+	}
+	if t := s.lastConfigErr.Load(); t != 0 && s.cfg.Now().UnixNano()-t < int64(3*s.cfg.BackoffMax) {
+		return errors.New("sink: configuration error talking to ClickHouse (see log class=config)")
+	}
+	return nil
+}
+
+func (s *Sink) topology() Topology {
+	if t := s.topo.Load(); t != nil {
+		return *t
+	}
+	return Topology{Shards: 1}
+}
+
+func (s *Sink) sleep(ctx context.Context, d time.Duration) error { return s.cfg.Sleep(ctx, d) }
+
+func (s *Sink) part(p int32) *partState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ps := s.parts[p]
+	if ps == nil {
+		ps = &partState{next: 1, queue: map[uint64]*pending{}}
+		s.parts[p] = ps
+	}
+	return ps
+}
+
+func mergeCtx(a, b context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(a)
+	stop := context.AfterFunc(b, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
+func blockRange(rows []Row) (first, last int64) {
+	first, last = -2, -2
+	for i := range rows {
+		o := rows[i].Offset
+		if i == 0 || o < first {
+			first = o
+		}
+		if i == 0 || o > last {
+			last = o
+		}
+	}
+	return
+}
+
+// Write stores a block. It returns when every row is stored (inserted now or
+// found stored) or reported in Result.Failures; it errors only on shutdown.
+func (s *Sink) Write(ctx context.Context, blk Block) (Result, error) {
+	if s.ctx.Err() != nil {
+		return Result{}, s.ctx.Err()
+	}
+	if s.cfg.Mode == "rows" || blk.Seq == 0 || s.cfg.Variant.NoSequencing {
+		return s.processDirect(ctx, blk)
+	}
+	ps := s.part(blk.Partition)
+	first, last := blockRange(blk.Rows)
+	pd := &pending{blk: blk, first: first, last: last, enq: s.cfg.Now(), done: make(chan writeResult, 1)}
+	ps.mu.Lock()
+	if _, dup := ps.queue[blk.Seq]; blk.Seq < ps.next || dup {
+		// a re-send of an already resolved block (the retry wrapper): no sequencing
+		ps.mu.Unlock()
+		return s.processDirect(ctx, blk)
+	}
+	ps.queue[blk.Seq] = pd
+	if !ps.running && ps.queue[ps.next] != nil {
+		ps.running = true
+		go s.pump(blk.Partition, ps)
+	}
+	ps.mu.Unlock()
+	select {
+	case r := <-pd.done:
+		return r.res, r.err
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	}
+}
+
+func (s *Sink) processDirect(ctx context.Context, blk Block) (Result, error) {
+	ctx, cancel := mergeCtx(ctx, s.ctx)
+	defer cancel()
+	res, err := s.processGroup(ctx, []*pending{{blk: blk}})
+	if err != nil {
+		return Result{}, err
+	}
+	return res[0], nil
+}
+
+// pump processes one partition's queue in seq order until it is empty or the
+// next block has not arrived.
+func (s *Sink) pump(p int32, ps *partState) {
+	for {
+		ps.mu.Lock()
+		if ps.queue[ps.next] == nil {
+			ps.running = false
+			ps.mu.Unlock()
+			return
+		}
+		wait := ps.lastStart.Add(s.cfg.MinInsertInterval).Sub(s.cfg.Now())
+		ps.mu.Unlock()
+		if wait > 0 {
+			if err := s.sleep(s.ctx, wait); err != nil {
+				s.failQueue(ps, err)
+				return
+			}
+		}
+		ps.mu.Lock()
+		group := []*pending{ps.queue[ps.next]}
+		delete(ps.queue, ps.next)
+		rows := len(group[0].blk.Rows)
+		for {
+			prev := group[len(group)-1]
+			nx := ps.queue[ps.next+uint64(len(group))]
+			if nx == nil || len(nx.blk.Rows) == 0 || len(prev.blk.Rows) == 0 || nx.first != prev.last+1 || rows+len(nx.blk.Rows) > s.cfg.MaxRows {
+				break
+			}
+			delete(ps.queue, ps.next+uint64(len(group)))
+			group = append(group, nx)
+			rows += len(nx.blk.Rows)
+		}
+		ps.lastStart = s.cfg.Now()
+		ps.mu.Unlock()
+
+		res, err := s.processGroup(s.ctx, group)
+		if err != nil {
+			for _, g := range group {
+				g.done <- writeResult{err: err}
+			}
+			s.failQueue(ps, err)
+			return
+		}
+		ps.mu.Lock()
+		ps.next += uint64(len(group))
+		ps.mu.Unlock()
+		for i, g := range group {
+			g.done <- writeResult{res: res[i]}
+		}
+	}
+}
+
+func (s *Sink) failQueue(ps *partState, err error) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	for k, pd := range ps.queue {
+		pd.done <- writeResult{err: err}
+		delete(ps.queue, k)
+	}
+	ps.running = false
+}
+
+type identity struct {
+	p int32
+	o int64
+	t int64
+}
+
+// processGroup stores the rows of the (coalesced) blocks and returns one Result per block.
+func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, error) {
+	results := make([]Result, len(group))
+	var items []*item
+	seen := map[identity]bool{}
+	for bi, pd := range group {
+		for i := range pd.blk.Rows {
+			r := &pd.blk.Rows[i]
+			if r.Err != nil {
+				results[bi].Failures = append(results[bi].Failures, RowFailure{Index: i, Err: r.Err, Decode: true})
+				s.cfg.Metrics.Rows("dlq", 1)
+				continue
+			}
+			if r.HasProvenance() {
+				id := identity{r.Partition, r.Offset, r.Time}
+				if seen[id] {
+					continue // same-process re-delivery: one copy per INSERT
+				}
+				seen[id] = true
+			}
+			items = append(items, &item{row: r, blk: bi, idx: i})
+		}
+	}
+	loc := s.loc.Load()
+	topo := s.topology()
+	claims := plainClaims(items, s.cfg.MaxRows)
+	claims = append(claims, cutClaims(items, cutOpts{loc: loc, maxRows: s.cfg.MaxRows, shards: topo.Shards,
+		spanDays: s.cfg.Variant.ClaimSpansDays})...)
+	for _, c := range claims {
+		ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
+		fails, err := s.resolve(ctx, ci, c.items)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range fails {
+			results[f.it.blk].Failures = append(results[f.it.blk].Failures, RowFailure{Index: f.it.idx, Err: f.err})
+		}
+	}
+	for i := range results {
+		sort.Slice(results[i].Failures, func(a, b int) bool { return results[i].Failures[a].Index < results[i].Failures[b].Index })
+	}
+	return results, nil
+}
+
+// ---- blocked state and gauges ----
+
+func (s *Sink) setBlocked(p int32, reason string) {
+	s.bmu.Lock()
+	defer s.bmu.Unlock()
+	if cur, ok := s.blocked[p]; ok && cur.reason == reason {
+		return
+	}
+	s.blocked[p] = blockedState{reason: reason, since: s.cfg.Now()}
+}
+
+func (s *Sink) clearBlocked(p int32) {
+	s.bmu.Lock()
+	delete(s.blocked, p)
+	s.bmu.Unlock()
+}
+
+func (s *Sink) reporter() {
+	defer s.wg.Done()
+	var lastTopo time.Time
+	for {
+		if s.sleep(s.ctx, s.cfg.ReportInterval) != nil {
+			return
+		}
+		s.report()
+		if s.cfg.TopologyRefresh > 0 && s.cfg.Now().Sub(lastTopo) >= s.cfg.TopologyRefresh {
+			lastTopo = s.cfg.Now()
+			s.refreshTopology()
+		}
+	}
+}
+
+func (s *Sink) refreshTopology() {
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	defer cancel()
+	t, err := s.be.Check(ctx)
+	if err != nil {
+		return // transient; start-up checks are for Connect()
+	}
+	if old := s.topo.Load(); old != nil && t.Shards != old.Shards {
+		msg := fmt.Sprintf("sink: shard count changed from %d to %d: restart required", old.Shards, t.Shards)
+		s.unhealthy.Store(&msg)
+	}
+}
+
+func (s *Sink) report() {
+	now := s.cfg.Now()
+	cur := map[reportKey]float64{}
+	s.bmu.Lock()
+	for p, b := range s.blocked {
+		cur[reportKey{p, b.reason}] = now.Sub(b.since).Seconds()
+	}
+	s.bmu.Unlock()
+	s.mu.Lock()
+	for p, ps := range s.parts {
+		ps.mu.Lock()
+		if len(ps.queue) > 0 && ps.queue[ps.next] == nil {
+			var oldest time.Time
+			for _, pd := range ps.queue {
+				if oldest.IsZero() || pd.enq.Before(oldest) {
+					oldest = pd.enq
+				}
+			}
+			d := now.Sub(oldest)
+			cur[reportKey{p, ReasonPredecessor}] = d.Seconds()
+			if d > s.cfg.PredecessorWatchdog {
+				msg := fmt.Sprintf("sink: partition %d waits %s for block seq %d (a bug)", p, d.Round(time.Second), ps.next)
+				s.unhealthy.Store(&msg)
+				s.cfg.Log.Error("block waits for its predecessor", "partition", p, "seq", ps.next, "wait", d)
+			}
+		}
+		ps.mu.Unlock()
+	}
+	s.mu.Unlock()
+	for k, v := range cur {
+		s.cfg.Metrics.PartitionBlocked(k.p, k.reason, v)
+		s.reported[k] = true
+	}
+	for k := range s.reported {
+		if _, ok := cur[k]; !ok {
+			s.cfg.Metrics.PartitionBlocked(k.p, k.reason, 0)
+			delete(s.reported, k)
+		}
+	}
+}
+
+func (s *Sink) noteErr(p int32, what string, err error) {
+	cls := Classify(err)
+	s.cfg.Metrics.Errors(cls.String(), 1)
+	switch cls {
+	case ClassConfig:
+		s.lastConfigErr.Store(s.cfg.Now().UnixNano())
+		s.setBlocked(p, ReasonConfig)
+		s.cfg.Log.Error("clickhouse error", "class", "config", "op", what, "partition", p, "err", err)
+	case ClassData:
+		s.cfg.Log.Warn("clickhouse error", "class", "data", "op", what, "partition", p, "err", err)
+	default:
+		s.setBlocked(p, ReasonTransient)
+		s.cfg.Log.Warn("clickhouse error", "class", "transient", "op", what, "partition", p, "err", err)
+	}
+}
+
+func (s *Sink) slot(ctx context.Context) (func(), error) {
+	select {
+	case s.sem <- struct{}{}:
+		return func() { <-s.sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}

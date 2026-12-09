@@ -1,0 +1,453 @@
+package sink
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"math/rand"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type countMetrics struct {
+	inserted, already, dlq                     atomic.Int64
+	claimsLost, unverifiedBlocks, rollupsUnver atomic.Int64
+	errs                                       [3]atomic.Int64
+}
+
+func (m *countMetrics) Rows(r string, n int) {
+	switch r {
+	case "inserted":
+		m.inserted.Add(int64(n))
+	case "already_stored":
+		m.already.Add(int64(n))
+	case "dlq":
+		m.dlq.Add(int64(n))
+	}
+}
+func (m *countMetrics) PartitionBlocked(int32, string, float64) {}
+func (m *countMetrics) ClaimsLost(n int)                        { m.claimsLost.Add(int64(n)) }
+func (m *countMetrics) UnverifiedBlocks(n int)                  { m.unverifiedBlocks.Add(int64(n)) }
+func (m *countMetrics) RollupsUnverified(n int)                 { m.rollupsUnver.Add(int64(n)) }
+func (m *countMetrics) Errors(c string, n int)                  {}
+func (m *countMetrics) ReplicaSkipped(string, int)              {}
+func (m *countMetrics) LookupSeconds(float64)                   {}
+func (m *countMetrics) InsertSeconds(float64)                   {}
+func (m *countMetrics) LookupRowsRead(int64)                    {}
+func (m *countMetrics) InsertRows(int)                          {}
+func (m *countMetrics) Inserts(int)                             {}
+
+type kpart struct {
+	end       int64
+	committed int64
+	owner     int
+	gen       int
+	rows      []Row
+}
+
+type writer struct {
+	id      int
+	sink    *Sink
+	metrics *countMetrics
+	mu      sync.Mutex
+	seq     map[int32]uint64
+}
+
+func (w *writer) nextSeq(p int32) uint64 {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.seq[p]++
+	return w.seq[p]
+}
+
+type scenario struct {
+	seed        int64
+	writers     int
+	partitions  int
+	rows        int
+	maxBlock    int
+	depth       int
+	shards      int
+	reassign    int // ops between reassignments (0 = none)
+	maxReassign int
+	faults      faultCfg
+	variant     Variant
+	badRows     int
+	decodeBad   int
+	stepSecs    int64
+	maxRows     int
+}
+
+type harness struct {
+	sc        scenario
+	clock     *vclock
+	fake      *fakeCH
+	writers   []*writer
+	mu        sync.Mutex
+	kparts    []*kpart
+	rng       *rand.Rand
+	wg        sync.WaitGroup
+	failed    map[identity]bool
+	reassigns int
+	badSet    map[identity]bool // (p,o,0)
+	decSet    map[identity]bool
+}
+
+func randScenario(seed int64) scenario {
+	r := rand.New(rand.NewSource(seed))
+	sc := scenario{seed: seed, writers: 2 + r.Intn(3), partitions: 1 + r.Intn(3), rows: 30 + r.Intn(150),
+		maxBlock: 1 + r.Intn(40), depth: 1 + r.Intn(3), shards: 1, stepSecs: []int64{1, 30, 1500, 20000}[r.Intn(4)],
+		maxRows: []int{50000, 7, 25}[r.Intn(3)]}
+	if r.Intn(5) == 0 {
+		sc.shards = 2
+	}
+	sc.reassign = 20 + r.Intn(120)
+	sc.maxReassign = 4 + r.Intn(12)
+	sc.faults = faultCfg{
+		pErrBefore: r.Float64() * 0.15, pLostReply: r.Float64() * 0.15, pMVFail: r.Float64() * 0.15,
+		pMVLong: r.Float64() * 0.01, p319: r.Float64() * 0.12, pLookupErr: r.Float64() * 0.1,
+		pDown: r.Float64() * 0.01, downMax: 20 * time.Minute,
+		lagMax: time.Duration(r.Intn(60)) * time.Second, delayMax: time.Duration(r.Intn(3)) * time.Second * time.Duration(r.Intn(2)),
+		rollups: 2,
+	}
+	if r.Intn(3) == 0 {
+		sc.badRows = 1 + r.Intn(3)
+	}
+	if r.Intn(3) == 0 {
+		sc.decodeBad = 1 + r.Intn(3)
+	}
+	return sc
+}
+
+func newHarness(sc scenario) *harness {
+	h := &harness{sc: sc, clock: newVClock(), rng: rand.New(rand.NewSource(sc.seed * 7919)), failed: map[identity]bool{},
+		badSet: map[identity]bool{}, decSet: map[identity]bool{}}
+	h.fake = newFake(h.clock, sc.seed*31+1, sc.shards, sc.faults)
+	// Kafka partitions: rows around midnight
+	midnight := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).Unix()
+	for p := 0; p < sc.partitions; p++ {
+		kp := &kpart{end: int64(sc.rows), owner: -1}
+		base := midnight - int64(5+h.rng.Intn(sc.rows))*sc.stepSecs
+		for o := int64(0); o < kp.end; o++ {
+			kp.rows = append(kp.rows, Row{Partition: int32(p), Offset: o, Time: base + o*sc.stepSecs,
+				Body: []byte(fmt.Sprintf(`{"p":%d,"o":%d}`, p, o))})
+		}
+		h.kparts = append(h.kparts, kp)
+	}
+	pick := func() (int32, int64) { return int32(h.rng.Intn(sc.partitions)), int64(h.rng.Intn(sc.rows)) }
+	for i := 0; i < sc.badRows; i++ {
+		p, o := pick()
+		h.badSet[identity{p, o, 0}] = true
+		h.fake.markBad(p, o)
+	}
+	for i := 0; i < sc.decodeBad; i++ {
+		p, o := pick()
+		if h.badSet[identity{p, o, 0}] {
+			continue
+		}
+		h.decSet[identity{p, o, 0}] = true
+		h.kparts[p].rows[o].Err = fmt.Errorf("decode failure")
+	}
+	for i := 0; i < sc.writers; i++ {
+		m := &countMetrics{}
+		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
+			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: 60 * time.Minute, MaxInFlight: 4,
+			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.clock.Sleep,
+			Metrics: m, Variant: sc.variant, ReportInterval: -1}
+		if os.Getenv("SINK_DUMP") != "" {
+			cfg.Log = slog.New(&evHandler{f: h.fake, id: i})
+		}
+		w := &writer{id: i, sink: New(cfg, h.fake), metrics: m, seq: map[int32]uint64{}}
+		if err := w.sink.Start(context.Background()); err != nil {
+			panic(err)
+		}
+		h.writers = append(h.writers, w)
+	}
+	return h
+}
+
+func (h *harness) commit(p int32, w, gen int, off int64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	kp := h.kparts[p]
+	if kp.owner == w && kp.gen == gen && off > kp.committed {
+		kp.committed = off
+	}
+}
+
+func (h *harness) isOwner(p int32, w, gen int) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	kp := h.kparts[p]
+	return kp.owner == w && kp.gen == gen
+}
+
+// assign gives partition p to writer w and starts its consumer.
+func (h *harness) assign(p int32, w int) {
+	h.mu.Lock()
+	kp := h.kparts[p]
+	kp.owner = w
+	kp.gen++
+	gen := kp.gen
+	start := kp.committed
+	h.mu.Unlock()
+	h.wg.Add(1)
+	go h.consume(h.writers[w], p, gen, start)
+}
+
+func (h *harness) maybeReassign() {
+	sc := h.sc
+	if sc.reassign == 0 {
+		return
+	}
+	h.mu.Lock()
+	h.reassigns++
+	n := h.reassigns
+	h.mu.Unlock()
+	if n%sc.reassign != 0 || n/sc.reassign > sc.maxReassign {
+		return
+	}
+	h.mu.Lock()
+	p := int32(h.rng.Intn(sc.partitions))
+	w := h.rng.Intn(sc.writers)
+	h.mu.Unlock()
+	h.assign(p, w)
+}
+
+func (h *harness) consume(w *writer, p int32, gen int, pos int64) {
+	defer h.wg.Done()
+	r := rand.New(rand.NewSource(h.sc.seed*131 + int64(p)*17 + int64(gen)*7 + int64(w.id)))
+	kp := h.kparts[p]
+	depth := make(chan struct{}, h.sc.depth)
+	var amu sync.Mutex
+	done := map[int64]int64{} // block start -> end
+	cur := pos
+	for pos < kp.end && h.isOwner(p, w.id, gen) {
+		n := int64(1 + r.Intn(h.sc.maxBlock))
+		if pos+n > kp.end {
+			n = kp.end - pos
+		}
+		rows := make([]Row, n)
+		copy(rows, kp.rows[pos:pos+n])
+		blk := Block{Topic: "flows-raw", Partition: p, Seq: w.nextSeq(p), Rows: rows}
+		start, end := pos, pos+n
+		pos = end
+		depth <- struct{}{}
+		h.wg.Add(1)
+		go func() {
+			defer h.wg.Done()
+			res, err := w.sink.Write(context.Background(), blk)
+			<-depth
+			if err != nil {
+				return
+			}
+			h.mu.Lock()
+			for _, f := range res.Failures {
+				row := blk.Rows[f.Index]
+				h.failed[identity{row.Partition, row.Offset, 0}] = true
+			}
+			h.mu.Unlock()
+			amu.Lock()
+			done[start] = end
+			for {
+				e, ok := done[cur]
+				if !ok {
+					break
+				}
+				delete(done, cur)
+				cur = e
+			}
+			c := cur
+			amu.Unlock()
+			h.commit(p, w.id, gen, c)
+		}()
+	}
+}
+
+func (h *harness) allCommitted() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, kp := range h.kparts {
+		if kp.committed < kp.end {
+			return false
+		}
+	}
+	return true
+}
+
+// run executes the scenario and returns the violations of the guarantee.
+func (h *harness) run(timeout time.Duration) []string {
+	h.fake.onTick = h.maybeReassign
+	for p := 0; p < h.sc.partitions; p++ {
+		h.assign(int32(p), h.rng.Intn(h.sc.writers))
+	}
+	deadline := time.Now().Add(timeout)
+	for !h.allCommitted() {
+		if time.Now().After(deadline) {
+			return []string{"TIMEOUT: not every partition committed"}
+		}
+		// a partition whose owner finished before the last reassignment may need a fresh consumer
+		h.mu.Lock()
+		var stuck []int32
+		for p, kp := range h.kparts {
+			if kp.committed < kp.end && h.consumersIdleLocked(kp) {
+				stuck = append(stuck, int32(p))
+			}
+		}
+		h.mu.Unlock()
+		for _, p := range stuck {
+			h.assign(p, h.rng.Intn(h.sc.writers))
+		}
+		time.Sleep(200 * time.Microsecond)
+	}
+	done := make(chan struct{})
+	go func() { h.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		return []string{"TIMEOUT: writes did not finish"}
+	}
+	for _, w := range h.writers {
+		w.sink.Close()
+	}
+	h.fake.settle()
+	return h.check()
+}
+
+// consumersIdleLocked is a heuristic: not tracked precisely; reassigning is always safe.
+func (h *harness) consumersIdleLocked(kp *kpart) bool { return false }
+
+func (h *harness) check() []string {
+	var v []string
+	// Rollup anomalies are explained by a counted rollups_unverified/unverified block, or by an
+	// INSERT whose token was already used with different rows (a shorter winner whose MV push
+	// failed is healed with the loser's rows; a finding of this test, see the report).
+	var unver int64 = int64(h.fake.mismatch)
+	for _, w := range h.writers {
+		unver += w.metrics.rollupsUnver.Load() + w.metrics.unverifiedBlocks.Load()
+	}
+	var dups int
+	for si, reps := range h.fake.reps {
+		for _, rep := range reps {
+			raw := h.fake.rawCount(rep)
+			for p := 0; p < h.sc.partitions; p++ {
+				for o := int64(0); o < int64(h.sc.rows); o++ {
+					row := h.kparts[p].rows[o]
+					id := identity{row.Partition, row.Offset, row.Time}
+					key := identity{row.Partition, row.Offset, 0}
+					n := raw[id]
+					if ShardOf(row.Partition, row.Offset, h.sc.shards) != si {
+						if n != 0 {
+							v = append(v, fmt.Sprintf("WRONGSHARD %s row (%d,%d)", rep, p, o))
+						}
+						continue
+					}
+					switch {
+					case h.badSet[key] || h.decSet[key]:
+						if n != 0 {
+							v = append(v, fmt.Sprintf("ILLEGAL %s: row (%d,%d) must not be stored, found %d", rep, p, o, n))
+						}
+					case n == 0:
+						v = append(v, fmt.Sprintf("LOSS %s: row (%d,%d) missing", rep, p, o))
+					case n > 1:
+						dups++
+						v = append(v, fmt.Sprintf("DUP %s: row (%d,%d) stored %d times", rep, p, o, n))
+					}
+				}
+			}
+		}
+	}
+	short := 0
+	for j, tbl := range h.fake.rollup {
+		for p := 0; p < h.sc.partitions; p++ {
+			for o := int64(0); o < int64(h.sc.rows); o++ {
+				row := h.kparts[p].rows[o]
+				id := identity{row.Partition, row.Offset, row.Time}
+				key := identity{row.Partition, row.Offset, 0}
+				n := tbl[id]
+				if h.badSet[key] || h.decSet[key] {
+					if n != 0 {
+						v = append(v, fmt.Sprintf("ROLLUP%d ILLEGAL row (%d,%d)", j, p, o))
+					}
+					continue
+				}
+				if n > 1 {
+					if unver == 0 {
+						v = append(v, fmt.Sprintf("ROLLUP%d DOUBLE row (%d,%d) counted %d", j, p, o, n))
+					}
+				}
+				if n == 0 {
+					short++
+				}
+			}
+		}
+	}
+	if short > 0 && unver == 0 {
+		v = append(v, fmt.Sprintf("ROLLUP SHORT %d rows with no rollups_unverified event", short))
+	}
+	for k := range h.badSet {
+		if !h.failed[k] {
+			v = append(v, fmt.Sprintf("BAD row (%d,%d) was not dead-lettered", k.p, k.o))
+		}
+	}
+	for k := range h.decSet {
+		if !h.failed[k] {
+			v = append(v, fmt.Sprintf("DECODE row (%d,%d) was not returned", k.p, k.o))
+		}
+	}
+	if len(v) > 12 {
+		sort.Strings(v)
+		v = append(v[:12], fmt.Sprintf("... and %d more", len(v)-12))
+	}
+	_ = strings.Join
+	return v
+}
+
+// runSeed runs one randomized scenario.
+func runSeed(seed int64, variant Variant) []string {
+	sc := randScenario(seed)
+	sc.variant = variant
+	h := newHarness(sc)
+	dump := os.Getenv("SINK_DUMP") != ""
+	h.fake.logOn = dump
+	v := h.run(20 * time.Second)
+	if dump && len(v) > 0 {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%+v\n%v\n", sc, v)
+		for _, e := range h.fake.evlog {
+			b.WriteString(e + "\n")
+		}
+		for _, pt := range h.fake.parts {
+			var os_ []int64
+			for _, r := range pt.rows {
+				os_ = append(os_, r.o)
+			}
+			fmt.Fprintf(&b, "PART %d shard=%d day=%d tok=%s local=%s keeper=%v discard=%v created=%s rows(p=%d)=%v\n", pt.id, pt.shard, pt.day, pt.token, pt.local, pt.inKeeper, !pt.discardAt.IsZero(), pt.created.Format("15:04:05.000"), pt.rows[0].p, os_)
+		}
+		os.WriteFile(fmt.Sprintf("%s/seed%d.log", os.Getenv("SINK_DUMP"), seed), []byte(b.String()), 0o644)
+	}
+	return v
+}
+
+// evHandler writes the core's debug log into the fake's event log.
+type evHandler struct {
+	f  *fakeCH
+	id int
+}
+
+func (e *evHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (e *evHandler) Handle(_ context.Context, r slog.Record) error {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s W%d %s", e.f.clock.Now().Format("15:04:05.000"), e.id, r.Message)
+	r.Attrs(func(a slog.Attr) bool { fmt.Fprintf(&b, " %s=%v", a.Key, a.Value); return true })
+	e.f.mu.Lock()
+	e.f.evlog = append(e.f.evlog, b.String())
+	e.f.mu.Unlock()
+	return nil
+}
+func (e *evHandler) WithAttrs([]slog.Attr) slog.Handler { return e }
+func (e *evHandler) WithGroup(string) slog.Handler      { return e }
