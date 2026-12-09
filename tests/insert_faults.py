@@ -75,8 +75,8 @@ import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# the Makefile exports this (tag of the Sanzu Connect image); compose recreates Connect with it
-os.environ.setdefault("SANZU_VERSION", open(os.path.join(ROOT, "VERSION")).read().strip())
+# Image tags are global on the Docker host and every worktree builds sanzu-connect:<VERSION>: another
+# worktree can re-tag it to a build without the sink. The matrix uses a private tag per stack.
 sys.path.insert(0, os.path.join(ROOT, "loadtest"))
 import flowpb  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -122,6 +122,7 @@ def env_file():
 
 
 ENV_PATH, ENV = env_file()
+os.environ.setdefault("SANZU_VERSION", "%s-eo" % ENV.get("COMPOSE_PROJECT_NAME", "docker"))
 CH_URL = "http://localhost:%s/" % ENV.get("CLICKHOUSE_HTTP_PORT", "8123")
 CONNECT_URL = "http://localhost:%s" % ENV.get("CONNECT_HTTP_PORT", "4195")
 NETWORK = ENV.get("COMPOSE_PROJECT_NAME", "docker") + "_default"
@@ -715,6 +716,7 @@ def start_backlog(ds, after_start=None):  # noqa: F811 (replaces the T2 version:
          180, every=2)
     # /ready is true before the group has assigned partitions (a previous member's session may
     # have to expire first): wait for the first fetched record
+    assert_sink_image()
     wait_group_stable(1)
     wait("Connect fetched nothing after its start", lambda: connect_metric("input_received", "flows_raw") > 0,
          300, every=2)
@@ -1879,6 +1881,26 @@ def table(result):
     return "\n".join(out)
 
 
+def ensure_image():
+    """Build the private Sanzu Connect image if this stack's tag is missing."""
+    tag = os.environ["SANZU_VERSION"]
+    have = subprocess.run(["docker", "image", "inspect", "sanzu-connect:%s" % tag], capture_output=True).returncode == 0
+    if not have:
+        log("building sanzu-connect:%s" % tag)
+        run(["make", "-C", ROOT, "connect-image", "SANZU_VERSION=%s" % tag], timeout=1800)
+
+
+def assert_sink_image(cid=None):
+    """The running Connect must list the sink components: a foreign image under the tag would run no sink."""
+    cid = cid or container("connect")
+    img = json.loads(run(["docker", "inspect", cid]))[0]["Config"]["Image"]
+    out = run(["docker", "exec", cid, "/redpanda-connect", "list", "outputs"]).decode()
+    out += run(["docker", "exec", cid, "/redpanda-connect", "list", "processors"]).decode()
+    if "sanzu_clickhouse" not in out or "sanzu_block" not in out:
+        raise Fail("Connect image %s has no sanzu_clickhouse / sanzu_block: not the Sanzu build" % img)
+    return img
+
+
 def group_state():
     """(state, members) of the consumer group, from kafka-consumer-groups."""
     out = kafka_tool("kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group sanzu-connect --state")
@@ -1910,8 +1932,10 @@ def ensure_mode():
     """Run Connect in MODE (recreate it if it runs the other one)."""
     # always recreate: applies the test memory override (compose.eo-test.yaml) and the mode
     log("recreating Connect with SANZU_DELIVERY=%s (memory limit %s)" % (MODE, os.environ.get("EO_TEST_CONNECT_MEMORY", "2g")))
+    ensure_image()
     eo_lib.set_mode(run, COMPOSE, MODE)
     wait_healthy("connect")
+    log("Connect image %s lists sanzu_clickhouse and sanzu_block" % assert_sink_image())
     wait("Connect's /ready is false", lambda: urllib.request.urlopen(CONNECT_URL + "/ready", timeout=5).status == 200, 180, every=2)
     log("Connect delivery mode: %s" % MODE)
 
