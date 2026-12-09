@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 # (sanzu-connect:u4-ab-<sha>); only SANZU_DELIVERY differs (alo = at-least-once, eo = exactly-once).
 [ -d .arms/eo ] || git worktree add --detach .arms/eo "${EO_REF:-am/lead-exactly-once}"
 git -C .arms/eo checkout -q -f --detach "$(git rev-parse "${EO_REF:-am/lead-exactly-once}")"
-cp .env .arms/eo/.env; cp loadtest/report.py loadtest/cardinality_check.py loadtest/ab.sh loadtest/ab_summary.py .arms/eo/loadtest/
+cp .env .arms/eo/.env; cp loadtest/report.py loadtest/cardinality_check.py loadtest/ab.sh loadtest/ab_summary.py loadtest/run.sh .arms/eo/loadtest/
 export AB_SHARED_IMAGE=1 AB_ENV_alo="SANZU_DELIVERY=at-least-once" AB_ENV_eo="SANZU_DELIVERY=exactly-once"
 export LOADTEST_RATE="${WIN_RATE:-50000}" LOADTEST_DURATION="${WIN_DURATION:-300}" LOADTEST_CONNECT_REPLICAS=2 LOADTEST_CONNECT_CPUS=5 LOADTEST_DRAIN_MAX_S="${WIN_DRAIN:-300}"
 export LOADTEST_CONNECT_MEM="${WIN_MEM:-1G}" CONNECT_MEMORY_LIMIT="${WIN_MEM:-1G}"

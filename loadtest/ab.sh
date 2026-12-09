@@ -62,7 +62,11 @@ while [ "$i" -le "$reps" ]; do
       fi
       # private image tag per arm (docker tags are global on this host): builds of other worktrees cannot replace it
       # AB_SHARED_IMAGE=1: both arms are the same commit and the same image (tag u4-ab-<sha>); only the environment differs
-      if [ "${AB_SHARED_IMAGE:-}" = 1 ]; then export SANZU_VERSION="u4-ab-$(git -C "$dir" rev-parse --short HEAD)"
+      if [ "${AB_SHARED_IMAGE:-}" = 1 ]; then
+        export SANZU_VERSION="u4-ab-$(git -C "$dir" rev-parse --short HEAD)"
+        # build once: the first run removes any stale tag and builds; every later run reuses that exact image (one image ID)
+        if [ -z "${ab_built:-}" ]; then docker rmi -f "sanzu-connect:$SANZU_VERSION" >/dev/null 2>&1; unset LOADTEST_BUILD_FLAG; ab_built=1
+        else export LOADTEST_BUILD_FLAG=""; fi
       else export SANZU_VERSION="u4-$tag-$(git -C "$dir" rev-parse --short HEAD)"; fi
       # per-arm environment: AB_ENV_<tag>="NAME=value NAME2=value2" (set for every arm, so nothing leaks between arms)
       armenv=$(eval "echo \"\${AB_ENV_$tag:-}\"")

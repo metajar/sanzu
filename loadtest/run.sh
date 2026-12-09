@@ -30,7 +30,8 @@ trap 'exit 130' INT TERM
 # fresh stack: the loader topic, consumer group and tables start empty
 $LOADTEST_COMPOSE --profile loadtest down -v --remove-orphans >/dev/null 2>&1 || true
 # --build: the sanzu-connect:<VERSION> tag is shared by every checkout on a host, so never reuse it
-$LOADTEST_COMPOSE up -d --wait --quiet-pull --build
+# LOADTEST_BUILD_FLAG="" (set by ab.sh for the second arm of a shared-image pair): use the image the first arm built
+$LOADTEST_COMPOSE up -d --wait --quiet-pull ${LOADTEST_BUILD_FLAG---build}
 rc=0
 python3 loadtest/report.py || rc=$?
 exit $rc
