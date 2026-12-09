@@ -106,20 +106,28 @@ def delta(after, before):
     return {k: v - before.get(k, 0.0) for k, v in after.items() if v != before.get(k, 0.0)}
 
 
-def clone_connect(run, source_cid, name, env=None):
-    """Start another Connect like `source_cid` (same image, environment, mounts, network, command),
-    without ports. `env` overrides variables. Returns the container id."""
+def clone_connect(run, source_cid, name, env=None, mounts=None, publish=True):
+    """Start another Connect like `source_cid` (same image, environment, mounts, network, command).
+    `env` overrides variables; `mounts` replaces the bind mounts ("host:container[:ro]" strings);
+    `publish` maps Connect's HTTP port to a free host port (see host_port). Returns the container id."""
     info = json.loads(run(["docker", "inspect", source_cid]))[0]
     cfg, host = info["Config"], info["HostConfig"]
-    envs = dict(e.split("=", 1) for e in cfg["Env"])
+    envs = dict(e.partition("=")[::2] for e in cfg["Env"])
     envs.update(env or {})
     cmd = ["docker", "run", "-d", "--name", name, "--network", list(info["NetworkSettings"]["Networks"])[0]]
+    if publish:
+        cmd += ["-p", "127.0.0.1::4195"]
     for e in envs.items():
         cmd += ["-e", "%s=%s" % e]
-    for b in host.get("Binds") or []:
+    for b in (mounts if mounts is not None else host.get("Binds") or []):
         cmd += ["-v", b]
-    cmd += [cfg["Image"]] + (cfg.get("Entrypoint") or [])[:0] + (cfg.get("Cmd") or [])
+    cmd += [cfg["Image"]] + (cfg.get("Cmd") or [])
     return run(cmd).decode().strip()
+
+
+def host_port(run, name, port="4195/tcp"):
+    out = run(["docker", "port", name, port]).decode().split()[0]
+    return int(out.rsplit(":", 1)[1])
 
 
 def remove_container(name):
@@ -136,3 +144,96 @@ def set_mode(run, compose, mode, env=None):
 
 def parse_codes(text):
     return [int(m) for m in re.findall(r"Code: (\d+)", text)]
+
+
+def parse_metrics(text):
+    out = {}
+    for line in text.splitlines():
+        if line.startswith("sanzu_sink_"):
+            key, _, val = line.rpartition(" ")
+            try:
+                out[key] = float(val)
+            except ValueError:
+                pass
+    return out
+
+
+class Meter:
+    """Sums Connect's sanzu_sink_* series over time, across restarts and several Connect processes.
+
+    A Connect that restarts or is killed starts its counters at 0 again, so a plain before/after
+    difference loses what the old process counted. The meter scrapes every second per source and adds
+    each increase (a decrease = a reset: the new value is all new). What a process counted in the last
+    second before a SIGKILL is lost, so every total is a lower bound. The data checks (missing,
+    duplicates, rollups) never depend on these counters; the counter assertions (unverified_blocks = 0,
+    rollups_unverified = 0) can only miss an event in that last second. Gauges
+    (partition_blocked_seconds) keep their maximum per label set."""
+
+    def __init__(self, interval=1.0):
+        import threading
+        self.sources = {}  # name -> callable returning /metrics text
+        self.last = {}  # (source, key) -> last value
+        self.total = {}  # key -> accumulated counter increase
+        self.gauge_max = {}  # key -> max seen
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._loop, args=(interval,), daemon=True)
+
+    def start(self):
+        self.thread.start()
+        return self
+
+    def add_source(self, name, fetch):
+        self.sources[name] = fetch
+
+    def drop_source(self, name):
+        self.sources.pop(name, None)
+
+    def _loop(self, interval):
+        while not self.stop.wait(interval):
+            self.scrape()
+
+    def scrape(self):
+        for name, fetch in list(self.sources.items()):
+            try:
+                got = parse_metrics(fetch())
+            except Exception:
+                continue
+            with self.lock:
+                for key, v in got.items():
+                    if key.startswith("sanzu_sink_partition_blocked_seconds"):
+                        self.gauge_max[key] = max(self.gauge_max.get(key, 0.0), v)
+                        continue
+                    if "_seconds" in key.partition("{")[0] and "_total" not in key:
+                        continue  # timers: not summed here
+                    prev = self.last.get((name, key))
+                    inc = v if prev is None or v < prev else v - prev
+                    self.last[name, key] = v
+                    if inc:
+                        self.total[key] = self.total.get(key, 0.0) + inc
+
+    def snapshot(self):
+        self.scrape()
+        with self.lock:
+            return dict(self.total), dict(self.gauge_max)
+
+    def close(self):
+        self.stop.set()
+
+
+def summarize(total, gauge_max):
+    """The counters the result table shows, from Meter totals (per fault: difference of two snapshots)."""
+    return {
+        "inserted": int(metric_sum(total, "sanzu_sink_rows_total", result="inserted")),
+        "already_stored": int(metric_sum(total, "sanzu_sink_rows_total", result="already_stored")),
+        "dlq": int(metric_sum(total, "sanzu_sink_rows_total", result="dlq")),
+        "claims_lost": int(metric_sum(total, "sanzu_sink_claims_lost_total")),
+        "unverified_blocks": int(metric_sum(total, "sanzu_sink_unverified_blocks_total")),
+        "rollups_unverified": int(metric_sum(total, "sanzu_sink_rollups_unverified_total")),
+        "detail_lookups": int(metric_sum(total, "sanzu_sink_detail_lookups_total")),
+        "inserts": int(metric_sum(total, "sanzu_sink_inserts_total")),
+        "blocked_visibility_max_s": int(max([v for k, v in gauge_max.items() if 'reason="visibility"' in k] or [0])),
+        "blocked_predecessor_max_s": int(max([v for k, v in gauge_max.items() if 'reason="predecessor"' in k] or [0])),
+        "errors": {k.split('class="')[1].rstrip('"}'): int(v) for k, v in total.items()
+                   if k.startswith("sanzu_sink_errors_total")},
+    }
