@@ -3,7 +3,8 @@
 ha: PodMonitor sanzu-clickhouse-ops runs the Docker job's system.parts query (read from
 prometheus/scrape.d/ops.yaml) on the ClickHouse pods over HTTPS as sanzu_metrics, with job
 clickhouse-ops; the broker and Keeper monitors use the Docker job names kafka-broker and keeper.
-default: no PodMonitor (serviceMonitors off).
+default: no PodMonitor (serviceMonitors off). ops-disabled (monitors on, ops rules and dashboard
+off): no clickhouse-ops PodMonitor; ops-rules-only and ops-dashboard-only: it stays.
 The Docker broker's JMX rules (deploy/docker/kafka-jmx.yaml) equal the chart's Strimzi rules, so
 both give the same kafka_* metric names. Keeper exports its metrics on both.
 """
@@ -55,6 +56,14 @@ for name, job in (("sanzu-kafka", "kafka-broker"), ("sanzu-keeper", "keeper")):
     got = dig(t.one(docs, "PodMonitor", name), "spec", "podMetricsEndpoints", 0, "relabelings", 0, "replacement")
     t.eq(got, job, f"[ha] {name} job label equals the Docker job")
 t.eq(t.all(t.load("default"), "PodMonitor", "sanzu-clickhouse-ops"), [], "[default] no PodMonitor")
+# Monitors on: the PodMonitor follows the ops toggles (rules OR dashboard), so with both off the
+# system.parts query does not run on the ClickHouse pods. Each toggle alone keeps it.
+t.eq(t.all(t.load("ops-disabled"), "PodMonitor", "sanzu-clickhouse-ops"), [],
+     "[ops-disabled] no clickhouse-ops PodMonitor with the ops rules and dashboard off")
+t.ok(t.all(t.load("ops-disabled"), "PodMonitor", "sanzu-clickhouse"),
+     "[ops-disabled] the other ClickHouse PodMonitor stays")
+for case in ("ops-rules-only", "ops-dashboard-only"):
+    t.eq(len(t.all(t.load(case), "PodMonitor", "sanzu-clickhouse-ops")), 1, f"[{case}] clickhouse-ops PodMonitor kept")
 
 # Same JMX rules on Docker and Kubernetes.
 cms = [c for c in t.all(docs, "ConfigMap")

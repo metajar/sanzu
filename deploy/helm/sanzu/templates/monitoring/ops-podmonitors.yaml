@@ -3,9 +3,12 @@ The operations scrape jobs Kubernetes does not already have. Strimzi's broker JM
 kafka-broker) and ClickHouse Keeper (job keeper) are in podmonitors.yaml; the Kafka disk comes
 from the kubelet volume stats of the cluster's own monitoring. That leaves "clickhouse-ops":
 the system.parts query of the Docker job, read from prometheus/scrape.d/ops.yaml so there is one
-copy, on every ClickHouse pod over HTTPS as sanzu_metrics.
+copy, on every ClickHouse pod over HTTPS as sanzu_metrics. Only its operations rules
+(freshness, parts per partition) and the operations dashboard read it, so it is rendered only
+while one of them is enabled: with both off the query is not run on the ClickHouse pods.
 */ -}}
-{{- if .Values.monitoring.serviceMonitors.enabled }}
+{{- $opsWanted := or .Values.monitoring.prometheusRules.ops.enabled .Values.grafana.dashboards.operations.enabled }}
+{{- if and .Values.monitoring.serviceMonitors.enabled $opsWanted }}
 {{- $cfg := .Files.Get "files/prometheus/scrape.d/ops.yaml" | fromYaml }}
 {{- $job := dict }}
 {{- range (default (list) $cfg.scrape_configs) }}

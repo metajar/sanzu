@@ -336,6 +336,8 @@ grafana:
     # "Sanzu operations" (grafana/dashboards/operations.json): its ConfigMap and its mount in the
     # bundled Grafana. It reads the sanzu:* recording rules, so Prometheus needs them loaded
     # (monitoring.prometheusRules.enabled and .ops.enabled, or your own copy of the rule files).
+    # With this and monitoring.prometheusRules.ops.enabled both false, the clickhouse-ops
+    # PodMonitor (system.parts query on every ClickHouse pod) is not rendered either.
     operations:
       enabled: true
 
@@ -351,7 +353,9 @@ monitoring:
     enabled: false
     # The operations rules (prometheus/rules/sanzu-ops-*.yaml): Kafka lag, lag time, retention
     # headroom, capacity and their alerts. Used only when enabled above. The retention they
-    # compare lag against follows kafka.topics.flowsRaw.retentionHours.
+    # compare lag against follows kafka.topics.flowsRaw.retentionHours. Also keeps the
+    # clickhouse-ops PodMonitor (with serviceMonitors.enabled), unless the operations dashboard
+    # is off too.
     ops:
       enabled: true
     extraGroups: []

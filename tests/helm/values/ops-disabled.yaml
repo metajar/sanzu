@@ -10,3 +10,6 @@ monitoring:
     enabled: true
     ops:
       enabled: false
+  # monitors on, so the clickhouse-ops PodMonitor is left out by the ops toggles alone (assert_ops_scrape.py)
+  serviceMonitors:
+    enabled: true
