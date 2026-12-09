@@ -522,7 +522,10 @@ def fault_connect_kill(ds, info):
 
     wait("inserts did not stop with Kafka paused", settled, 40, every=0.3)
     run(["docker", "kill", "--signal", "KILL", connect])
-    run(["docker", "unpause", kafka])
+    try:
+        run(["docker", "unpause", kafka])
+    except Exception as e:  # something else already unpaused it (the harness only pauses it above): say so, go on
+        log("connect-kill: kafka was not paused any more at the unpause (%s): %s" % (state(kafka), str(e)[-120:]))
     wait_healthy("kafka")
     time.sleep(3)  # anything Connect had already sent to ClickHouse or Kafka lands
     for r in REPLICAS:
