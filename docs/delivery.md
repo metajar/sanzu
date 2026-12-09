@@ -86,6 +86,12 @@ records, which are re-produced with new offsets and so stored again.
 3. **Look up, then insert.** Before inserting, the sink asks ClickHouse which of the claim's (partition, offset) pairs are already stored,
    through the `prov_bm` projection (a bitmap of stored offsets per day, partition and 1024-offset bucket; [schema](schema.md)). It sends
    only the rest, with `insert_deduplication_token = <topic>:<partition>:<first offset>:<first time_received>:s<shards>`.
+   Each claim is sent as **one INSERT parsed as one block**: the sink sets `input_format_parallel_parsing=0`, `max_insert_block_size=1048576`
+   and `max_insert_block_size_bytes=0` on every INSERT itself. The reason: on ClickHouse 26.8 an HTTP INSERT body larger than 10 MiB
+   (`min_chunk_bytes_for_parallel_parsing`) is parsed in chunks when `input_format_parallel_parsing=1` (the default) and each chunk gets its
+   own deduplication id, so two writers' INSERTs with the same token but different rows could both be stored (identical re-sends were not affected).
+   A settings profile or constraint that forbids changing these settings makes the INSERT fail with a config error; it does not silently
+   weaken the guarantee.
 4. **Retry identically.** After an error or an unknown outcome it sends the identical INSERT again (same rows, same token) until it is
    acknowledged, for at most `identicalRetryTimeout` (10 minutes, shorter than the deduplication window). A retry after a failed rollup push
    heals the rollups, because the raw part is recognised and the views push again.

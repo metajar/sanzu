@@ -39,6 +39,9 @@ at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/deliv
     `sanzu_ingest` (users.xml, chi.yaml); without them the heal counts (`no_log`) and never blocks ingestion. Connect refuses to
     start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice
     `identical_retry_timeout`.
+  - Every sink INSERT is parsed as one block (`input_format_parallel_parsing=0`, `max_insert_block_size=1048576`,
+    `max_insert_block_size_bytes=0`, set per query): on ClickHouse 26.8 an HTTP INSERT body over 10 MiB is parsed in chunks
+    with a per-chunk deduplication id, which would let two writers' same-token INSERTs with different rows both be stored.
   - `connect/pipeline.yaml` is exactly-once; the 0.1.x pipeline is `connect/pipeline-at-least-once.yaml`. Both need the
     Sanzu Connect image.
   - New Helm values `connect.delivery`, `connect.blocks.{count,period,fetchMaxBytes}`,
