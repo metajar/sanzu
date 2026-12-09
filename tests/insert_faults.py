@@ -1928,7 +1928,7 @@ def main(definitions):
     if problems:
         raise Fail("\n  " + "\n  ".join(problems))
     diverged = sorted({d["table"] for f in report["faults"].values()
-                       for d in f["note"]["reconcile"].get("divergence", ())})
+                       for d in f["note"].get("reconcile", {}).get("divergence", ())})
     log("OK (%s, %d shard(s)): no acknowledged ID missing, " % (MODE, SHARDS) + (
         "every rollup equals raw" if not diverged else
         "rollups equal raw except %s after ch-kill, reported by the reconciliation" % ", ".join(diverged)))
