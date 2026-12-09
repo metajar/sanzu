@@ -392,5 +392,7 @@ sources, not yet observed on a stack ([query lanes](benchmarks/query-lanes.md)).
   with the forensics data source, or add `SETTINGS use_query_cache = 0`.
 - `TOO_MANY_SIMULTANEOUS_QUERIES` for `grafana_forensics`: four searches are already running (the limit
   covers all Grafana users). Wait, or find them in `system.processes` and `KILL QUERY`.
-- Raising the forensics time limit: change `max_execution_time` and its constraint in the profile, and the
-  data source's `queryTimeout`, which must stay at least 5 s lower or every query is refused.
+- Raising the forensics time limit: on Docker, change `max_execution_time` and its constraint in the
+  profile, and the data source's `queryTimeout`, which must stay at least 5 s lower or every query is
+  refused. On Helm, change only `clickhouse.forensicsLimits.maxExecutionTime`: the chart sets
+  `queryTimeout` to that value minus 10.
