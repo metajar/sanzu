@@ -1367,6 +1367,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
         if not stop:
             settle()
         info["claim_waiting"] = claim_waiting_warnings(log_since)
+        info["connect_peak_mib"] = connect_peak_mib()
     finally:
         after_fault(fault, meter)
     if stop:
@@ -1434,6 +1435,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
         bad += ["%s: %s on %s differs from raw" % (fault, r["table"], r["replica"])
                 for r in part if r.get("equals_raw") is False]
     note["seconds"] = round(time.time() - t0)
+    note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
     note["claim_waiting_warnings"] = info.get("claim_waiting", {}).get("count")
     if info.get("claim_waiting", {}).get("sample"):
         note["claim_waiting_sample"] = info["claim_waiting"]["sample"]
@@ -1445,6 +1447,15 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     result += part
     problems += bad
     return reconciled
+
+
+def connect_peak_mib():
+    """Peak memory of the stack's Connect container since it was (re)created (cgroup memory.peak)."""
+    try:
+        full = run(["docker", "inspect", "-f", "{{.Id}}", container("connect")]).decode().strip()
+        return round(int(open("/sys/fs/cgroup/system.slice/docker-%s.scope/memory.peak" % full).read()) / 2**20)
+    except Exception:
+        return None
 
 
 def claim_waiting_warnings(since):
