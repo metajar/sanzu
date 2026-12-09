@@ -2,6 +2,8 @@
 
 Date: 2026-12-05. Harness: `make bench-loadtest` ([loadtest/README.md](../../loadtest/README.md)).
 
+> **Scope.** Every figure on this page is for the at-least-once pipeline (0.1.x, now `connect/pipeline-at-least-once.yaml`). The unreleased exactly-once pipeline has not been measured on a quiet host yet; method and open items: [exactly-once.md](exactly-once.md).
+
 ## Verdict and decision
 
 **Measured: NO-GO on this machine.** After tuning, Connect sustained **32,000-33,000 flows/s** into
