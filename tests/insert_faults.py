@@ -1251,15 +1251,16 @@ def provenance_check():
 
 
 def sink_table(report):
-    head = "%-13s %-24s %8s %8s %8s %6s %6s %6s %6s %8s %7s %7s %s"
+    head = "%-13s %-24s %8s %8s %8s %6s %6s %6s %6s %8s %7s %7s %6s %s"
     out = [head % ("mode", "fault", "inserted", "stored", "dlq", "lost", "unver", "rollU", "detail",
-                   "inserts", "settles", "visWait", "errors")]
+                   "inserts", "settles", "visWait", "waits", "errors")]
     for f, v in report["faults"].items():
         sk = v["note"].get("sink")
         if sk:
             out.append(head % (MODE, f, sk["inserted"], sk["already_stored"], sk["dlq"], sk["claims_lost"],
                                sk["unverified_blocks"], sk["rollups_unverified"], sk["detail_lookups"],
-                               sk["inserts"], sk["settles"], sk["blocked_visibility_max_s"], sk["errors"] or "-"))
+                               sk["inserts"], sk["settles"], sk["blocked_visibility_max_s"],
+                               v["note"].get("claim_waiting_warnings", "-"), sk["errors"] or "-"))
     return "\n".join(out)
 
 
@@ -1322,6 +1323,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     info = {}
     sink_before = meter.snapshot()[0]
     dlq_before = sum(end_offsets("flows-dlq").values())
+    log_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     stop = False
     try:
         try:
@@ -1362,6 +1364,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
                 problems.append("%s: %s" % (fault, e))
         if not stop:
             settle()
+        info["claim_waiting"] = claim_waiting_warnings(log_since)
     finally:
         after_fault(fault, meter)
     if stop:
@@ -1429,6 +1432,9 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
         bad += ["%s: %s on %s differs from raw" % (fault, r["table"], r["replica"])
                 for r in part if r.get("equals_raw") is False]
     note["seconds"] = round(time.time() - t0)
+    note["claim_waiting_warnings"] = info.get("claim_waiting", {}).get("count")
+    if info.get("claim_waiting", {}).get("sample"):
+        note["claim_waiting_sample"] = info["claim_waiting"]["sample"]
     if MODE == "exactly-once":
         note["sink"] = sink_delta(meter, sink_before)
         bad += judge_exactly_once(fault, ds, part, note, info)
@@ -1437,6 +1443,23 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     result += part
     problems += bad
     return reconciled
+
+
+def claim_waiting_warnings(since):
+    """WARN lines 'claim is waiting' (a hold of more than 30 s) in every Connect's log since `since`, and
+    the first lines, so a hold can be shown to the lead."""
+    names = [container("connect")] + [c for c in CLONES]
+    count, sample = 0, []
+    for n in names:
+        try:
+            out = subprocess.run(["docker", "logs", "--since", since, n], capture_output=True, text=True,
+                                 timeout=60)
+            lines = [l for l in (out.stdout + out.stderr).splitlines() if "claim is waiting" in l]
+        except Exception:
+            continue
+        count += len(lines)
+        sample += lines[:3]
+    return {"count": count, "sample": sample[:3]}
 
 
 def after_fault(fault, meter):
