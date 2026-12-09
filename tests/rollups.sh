@@ -275,8 +275,26 @@ SanzuRollupMismatch pending/firing: '$_gota' want '$_alerts'"
     done
 }
 # The rebuild SQL exactly as documented, for rollup $1 and the hour starting at unix time $2.
-REBUILD=$(awk '/<!-- rebuild-sql/{f=1; next} f && /^```sql/{g=1; next} g && /^```/{exit} g' "$ROOT/docs/rollups.md")
-[ -n "$REBUILD" ] || fail "no rebuild-sql block in docs/rollups.md"
+ROLLUPS_DOC="${ROLLUPS_DOC:-$ROOT/docs/rollups.md}"   # override only to show the check failing on a doctored copy
+REBUILD=$(awk '/<!-- rebuild-sql/{f=1; next} f && /^```sql/{g=1; next} g && /^```/{exit} g' "$ROLLUPS_DOC")
+[ -n "$REBUILD" ] || fail "no rebuild-sql block in $ROLLUPS_DOC"
+# The documented INSERT has no column list, so its SELECT must produce exactly the columns of each
+# rollup, in order. DESCRIBE the SELECT and compare with system.columns, so the doc cannot drift
+# from the schema (a migration or `sanzu-enrich gen` that adds a rollup column fails this until the
+# block is updated). Names and order are compared, types are not.
+for _r in 1m 5m 1h; do
+    _sel=$(printf '%s\n' "$REBUILD" | sed "s/flows_1m_local/flows_${_r}_local/g" | sed -n '/^INSERT INTO/,/;/p' | sed '1d; s/;[[:space:]]*$//')
+    [ -n "$_sel" ] || fail "no INSERT ... SELECT in the rebuild block of $ROLLUPS_DOC"
+    _from=$(q "SELECT toDateTime(0)")
+    _doc=$(printf 'DESCRIBE TABLE (\n%s\n) FORMAT TSV\n' "$_sel" | compose exec -T clickhouse-01 clickhouse-client \
+        --param_from="$_from" --param_to="$_from" 2>&1) || fail "cannot DESCRIBE the rebuild SELECT for flows_${_r}_local: $_doc"
+    _doc=$(printf '%s\n' "$_doc" | cut -f1 | tr '\n' ' ')
+    _tab=$(q "SELECT arrayStringConcat(groupArray(name), ' ') FROM (SELECT name FROM system.columns WHERE database = 'sanzu' AND table = 'flows_${_r}_local' ORDER BY position)")
+    _tab="$_tab "
+    [ "$_doc" = "$_tab" ] || fail "rebuild SQL in $ROLLUPS_DOC selects different columns than flows_${_r}_local.
+  block : $_doc
+  table : $_tab"
+done
 rebuild() { # rebuild ROLLUP HOUR_UNIX [insert-only]
     case $1 in 1m) _fn=toStartOfMinute ;; 5m) _fn=toStartOfFiveMinute ;; 1h) _fn=toStartOfHour ;; esac
     _sql=$(printf '%s\n' "$REBUILD" | sed "s/flows_1m_local/flows_$1_local/g; s/toStartOfMinute/$_fn/g")

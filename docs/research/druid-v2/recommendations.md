@@ -216,8 +216,10 @@ prove"):
 ### R7. Distinct-count sketch tables (T10)
 - **Change:** AggregatingMergeTree MVs with `uniqCombined64State(14)` of src and dst addresses per
   bucket, exporter, interface and boundary, kept for 1 year.
-- **Label:** "estimated; 0.92% RMSE, 2.42% max observed error over 40 trials of 720 merged hourly
-  states of 200,000 values". **Not "±1%"** (Codex challenge 9).
+- **Label (shipped):** "estimated; RMSE 1.0 %, max 2.9 % over 40 seeds". Measured against `uniqExact`
+  at precision 14 (`docs/benchmarks/distinct-sketch.md`): worst RMSE 0.963 % and worst maximum error
+  2.896 % over single sketches and merged states (cardinalities from 1,000), a thin margin against the
+  1.0 % rule. **Not "±1%"** (Codex challenge 9): 1.0 % is an RMSE, and the maximum is 2.9 %.
 - This replaces the Druid HLL and Theta metrics a migrant relies on.
 - **Effort:** M. **Accuracy:** a new approximate metric, labelled as such.
 

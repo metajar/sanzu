@@ -196,7 +196,7 @@ prevented (see Known limitations below).
   **Rows around the change may carry the empty value** for the new keys (before the migration and in the
   swap minute), and so may flows enriched while NetBox is unavailable; totals stay exact, no backfill. INSERT
   CPU for 50,000 rows: 2.64 s before, 2.78 s after (5 reps in sequence on a loaded host, inside the
-  spread; no cost claimed or ruled out). The rebuild block in docs/rollups.md does not select the new keys.
+  spread; no cost claimed or ruled out). The rebuild block in docs/rollups.md selects them, and `tests/rollups.sh` fails if its columns differ from a rollup's.
 
 ### Fixed
 

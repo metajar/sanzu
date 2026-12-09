@@ -41,7 +41,7 @@ Enricher outputs tagged `rollup` are key columns of `flows_1m`, `flows_5m` and `
 
 - **Rows around the change may carry the empty value** for these keys: rows rolled up before the migration, and the minute of the swap, have `''` there. Their bytes, packets and `flow_count` are in the row for `''`; totals stay exact. In a live run (1,500 flows/s for 1,500 s, migration applied under insert) produced and stored were both 2,250,000, and raw, `flows_1m`, `flows_5m` and `flows_1h` agreed per hour on flow count, bytes and packets. There is no backfill.
 - A flow enriched while NetBox is unavailable, or before its first sync, carries `''` and forms its own rollup row for as long as that lasts (reasoned, not measured).
-- The rebuild block below selects the columns of the original rollups only, so a rebuilt row carries `''` for these seven keys (reasoned from the statement, not run against a stack with 0303). Totals stay exact; the split by site, role, tenant, interface type and customer is lost for the rebuilt hours.
+- The [rebuild](#rebuild-a-rollup-from-raw) block selects these seven keys too, so a rebuilt hour keeps its split; `tests/rollups.sh` checks that the block's columns equal each rollup's.
 - Cost: in the bench fleet each of the seven adds +0.00 % to the rows of the 1m, 5m and 1h rollups, alone and together, on 3,000,000 flows. That holds because the bench customers line up with the `src_net_*` / `dst_net_*` prefixes; customers that share a prefix multiply its rows. Add a key only after `tests/enrichers_rollup_cardinality.sh` shows at most +5 % 1h rows on your data. INSERT CPU for 50,000 rows was about 2.7 CPU-seconds before and after (2.64 and 2.78 mean of 5 reps, in sequence on a loaded host); no cost is claimed or ruled out beyond that.
 - The migration is safe while Connect runs: targets get the columns and key first (`alter_sync = 2`), a check throws unless every replica has every new column (the views are then untouched), then `MODIFY QUERY` replaces each view. Removing a `rollup` tag later does not remove the key.
 
@@ -354,12 +354,17 @@ SELECT
     src_net_name, src_net_site, src_net_role, src_net_tenant,
     dst_net_name, dst_net_site, dst_net_role, dst_net_tenant,
     ip_version, proto, tcp_flags, ip_tos, forwarding_status,
-    sum(bytes) AS bytes, sum(packets) AS packets, count() AS flow_count
+    sum(bytes) AS bytes, sum(packets) AS packets, count() AS flow_count,
+    src_customer_id, dst_customer_id,
+    exporter_nb_site, exporter_nb_role, exporter_nb_tenant,
+    in_if_nb_type, out_if_nb_type
 FROM (SELECT * FROM sanzu.flows_local          -- filter in a subquery, so it applies to the
       WHERE time_received >= {from:DateTime}   -- raw time and not to the bucket alias
         AND time_received < {to:DateTime})
 GROUP BY ALL;
 ```
+
+The `INSERT` has no column list, so the `SELECT` must list **exactly the columns of the rollup, in the order of `system.columns`**: the original dimensions, the three measures, then the columns that migrations added later (the seven enricher keys of 0303 come last, after `flow_count`). `SELECT as_select FROM system.tables WHERE database = 'sanzu' AND name = 'flows_1m_mv'` shows the query of the current view, and a later `sanzu-enrich gen` rollup output adds columns to it and to this block. `tests/rollups.sh` fails if the block's columns differ from those of any `flows_R_local`.
 
 Keep `SET deduplicate_insert = 'disable'`. ClickHouse remembers the hashes of recent inserts into a Replicated table, also after their rows are deleted. On 26.8.55.16 (2026-12-08), an `INSERT ... SELECT` with a fixed row order, repeated after a `DELETE`, was silently skipped with the default settings and left the hour empty; `insert_deduplicate = 0` did not prevent it, because `deduplicate_insert` supersedes it. (The same statement without an explicit order was not skipped in that run; do not rely on that.)
 
