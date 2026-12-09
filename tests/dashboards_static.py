@@ -16,6 +16,8 @@ DASH_DIR = os.path.join(ROOT, "grafana", "dashboards")
 SKIP = {"pipeline-health.json", "operations.json"}  # Prometheus dashboards, checked separately
 
 DS = {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"}
+# Raw-flow search runs in the forensics query lane (docs/benchmarks/query-lanes.md).
+RAW_DS = {"type": "grafana-clickhouse-datasource", "uid": "clickhouse-forensics"}
 # Grafana's standard built-in annotation ("Annotations & Alerts") uses its own datasource.
 BUILTIN_ANNOTATION_DS = {"type": "grafana", "uid": "-- Grafana --"}
 UIDS = {
@@ -255,9 +257,10 @@ def check_dashboard(path, errs, seen_uids):
             errs.append(f"{rel}: built-in annotation datasource must be {json.dumps(BUILTIN_ANNOTATION_DS)}")
     custom_annotations = [a for a in (d.get("annotations") or {}).get("list") or [] if a.get("builtIn") != 1]
     rest = {k: v for k, v in d.items() if k != "annotations"}
+    want_ds = RAW_DS if raw else DS
     for p, v in [*walk_datasources(rest), *walk_datasources(custom_annotations, "$.annotations.list(custom)")]:
-        if v != DS:
-            errs.append(f"{rel}: {p} must be {json.dumps(DS)}, got {json.dumps(v)}")
+        if v != want_ds:
+            errs.append(f"{rel}: {p} must be {json.dumps(want_ds)}, got {json.dumps(v)}")
 
     variables = {}
     for v in (d.get("templating") or {}).get("list") or []:

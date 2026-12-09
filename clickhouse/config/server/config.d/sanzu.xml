@@ -1,4 +1,4 @@
-<!-- Sanzu server settings shared by every replica: cluster, Keeper, metrics. -->
+<!-- Sanzu server settings shared by every replica: cluster, Keeper, query cache, metrics. -->
 <clickhouse>
     <logger>
         <level>information</level>
@@ -58,6 +58,17 @@
         <ttl>event_date + INTERVAL 15 DAY DELETE</ttl>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     </query_views_log>
+
+    <!-- Memory for cached SELECT results (use_query_cache, the dashboard profile in users.d),
+         per replica. Sized for the 2 GB containers; ClickHouse's default is 1 GiB. Dashboard
+         results are aggregates of tens to thousands of rows; a result above either per-entry
+         limit is not cached, the query just runs again. -->
+    <query_cache>
+        <max_size_in_bytes>134217728</max_size_in_bytes>
+        <max_entries>1024</max_entries>
+        <max_entry_size_in_bytes>8388608</max_entry_size_in_bytes>
+        <max_entry_size_in_rows>1000000</max_entry_size_in_rows>
+    </query_cache>
 
     <prometheus>
         <endpoint>/metrics</endpoint>

@@ -1,5 +1,8 @@
 # ClickHouse datasource (grafana-clickhouse-datasource 4.25.0).
-# Read-only user `grafana` (readonly=2, SELECT on sanzu.*).
+# Two datasources, one per query lane (docs/benchmarks/query-lanes.md). Both users are
+# read-only (readonly=2, SELECT on sanzu.*); their ClickHouse profiles differ.
+#   clickhouse            user `grafana`: dashboards (query cache, short queries).
+#   clickhouse-forensics  user `grafana_forensics`: raw-flow search and ad-hoc queries.
 # One file for Docker and Kubernetes: environment-specific values are Grafana env
 # expansions ($VAR), set by deploy/docker/grafana.yaml (Docker-only credentials, PRD X2)
 # and by the Helm chart (deploy/helm/sanzu, TLS on 9440 with the ClickHouse CA).
@@ -22,4 +25,24 @@ datasources:
       defaultDatabase: sanzu
     secureJsonData:
       password: $SANZU_CLICKHOUSE_PASSWORD
+      tlsCACert: $SANZU_CLICKHOUSE_CA_CERT
+  - name: ClickHouse (forensics)
+    uid: clickhouse-forensics
+    type: grafana-clickhouse-datasource
+    isDefault: false
+    editable: false
+    jsonData:
+      host: $SANZU_CLICKHOUSE_HOST
+      port: $SANZU_CLICKHOUSE_PORT
+      protocol: native
+      secure: $SANZU_CLICKHOUSE_SECURE
+      tlsAuthWithCACert: $SANZU_CLICKHOUSE_SECURE
+      username: $SANZU_CLICKHOUSE_FORENSICS_USER
+      defaultDatabase: sanzu
+      # Seconds. The plugin's default (60) would cut a search long before the profile's 600 s.
+      # Its driver sends max_execution_time = queryTimeout + 5 (or 4), which must not exceed
+      # the profile's constraint (600) or every query is refused.
+      queryTimeout: 590
+    secureJsonData:
+      password: $SANZU_CLICKHOUSE_FORENSICS_PASSWORD
       tlsCACert: $SANZU_CLICKHOUSE_CA_CERT
