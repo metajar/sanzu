@@ -19,9 +19,6 @@ type failure struct {
 	err error
 }
 
-// maxTokenRetries bounds the :v<n> re-claims of one claim.
-const maxTokenRetries = 4
-
 type lookupOut struct {
 	hits     map[int64]bool
 	complete bool
@@ -310,6 +307,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		pendClear   bool      // the replication queue was found empty just before the next lookup
 		unverified  bool      // gave up an identical retry: a rollup may be short if rows turn out stored
 		settleSince time.Time // no progress, queue empty and complete since then (zero: not settling)
+		freshOK     bool      // an INSERT under a fresh :v token returned OK
 		waitSince   time.Time // the claim has been holding or settling since (zero: not waiting)
 		lastWarn    time.Time
 	)
@@ -470,10 +468,12 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						}
 						settleSince = time.Time{}
 					}
-					if v >= maxTokenRetries {
-						// Our own INSERTs returned OK several times and the rows are still not
-						// visible: the rows are not findable (their JSON identity differs from the
-						// one claimed), not lost. Inserting again would only add duplicates.
+					if freshOK {
+						// An INSERT under a fresh :v token returned OK and, after a settle, the rows are
+						// still entirely invisible. OK under a token nobody used proves the rows are in a
+						// committed part (a concurrent writer with the same :v<n> would at least show its
+						// first row), so it is the lookup that cannot find them (their JSON identity
+						// differs from the one claimed). Inserting again would only add duplicates.
 						m.UnverifiedBlocks(1)
 						s.cfg.Log.Error("claim not visible after repeated OK inserts: giving up re-inserting, rows treated as stored; check that the rows carry their own kafka_partition/kafka_offset",
 							"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "versions", v)
@@ -496,6 +496,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		switch out {
 		case sendOK:
 			ownOK = true
+			if v > 0 {
+				freshOK = true
+			}
 			for _, it := range rem {
 				sent[it.row.Offset] = true
 			}

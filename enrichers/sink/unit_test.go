@@ -597,8 +597,8 @@ func TestInvisibleRowsAreNotInsertedForever(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Write did not return: the claim loop re-inserts forever")
 	}
-	if be.inserts > maxTokenRetries+1 || m.unverifiedBlocks.Load() != 1 {
-		t.Fatalf("%d inserts (max %d), unverified blocks %d (want 1)", be.inserts, maxTokenRetries+1, m.unverifiedBlocks.Load())
+	if be.inserts != 2 || m.unverifiedBlocks.Load() != 1 {
+		t.Fatalf("%d inserts (max %d), unverified blocks %d (want 1)", be.inserts, 2, m.unverifiedBlocks.Load())
 	}
 }
 
