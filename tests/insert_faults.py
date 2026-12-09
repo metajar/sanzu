@@ -741,6 +741,7 @@ def fault_lost_reply(ds, info):
     t = toxi()
     recreate_connect(via_proxy(t))
     # a 50k backlog drains in seconds: cut the replies as soon as Connect starts fetching, not after 15% is stored
+    t.toxic("latency", "downstream", latency=3000)  # slows every reply so the cut below still has INSERTs in flight
     start_backlog(ds)
     since = server_time() - 2
     t.toxic("limit_data", "downstream", bytes=0)
