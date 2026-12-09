@@ -70,7 +70,7 @@ func rawOver(f *fakeCH) int {
 // stored) finds the 40 rows stored although it sent none of them. It heals their rollup with the
 // identical INSERT, recovered exactly from the part's INSERT (token, row count).
 func TestRestartAfterCancelledInsertHealsTheRollup(t *testing.T) {
-	for _, merged := range []bool{false} {
+	for _, merged := range []bool{false, true} { // true: the stored part is a merge result (rows found by _block_number)
 		clock := newVClock()
 		f := newFake(clock, 1, 1, faultCfg{rollups: 1})
 		f.mergedNames = merged
@@ -103,7 +103,7 @@ func TestRestartAfterCancelledInsertCountsWhatItCannotHeal(t *testing.T) {
 	cases := []tc{
 		{"no log", func(f *fakeCH, _ *vclock) { f.noQueryLog = true }, 0, HealNoLog},
 		{"claim starts before this block", nil, 10, HealNotInClaim},
-		{"original part merged away", func(f *fakeCH, _ *vclock) { f.mergedNames = true }, 0, HealMerged},
+		{"merged before migration 0205 (no _block_number)", func(f *fakeCH, _ *vclock) { f.mergedNames = true; f.preBlock = true }, 0, HealMerged},
 	}
 	for _, c := range cases {
 		clock := newVClock()
@@ -150,8 +150,15 @@ func TestRestartAfterTheTimeoutDoesNotHealOrCount(t *testing.T) {
 // part). The healer holds 10..99 and must re-send exactly the sender's rows: 15 gets its rollup once,
 // 14 is not fed to the rollup a second time.
 func TestHealReproducesAClaimThatSkippedStoredRows(t *testing.T) {
+	for _, merged := range []bool{false, true} {
+		t.Run(fmt.Sprintf("merged=%v", merged), func(t *testing.T) { healSkippedRows(t, merged) })
+	}
+}
+
+func healSkippedRows(t *testing.T, merged bool) {
 	clock := newVClock()
 	f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+	f.mergedNames = merged
 	s0, _ := newTestSink(t, f, clock, nil)
 	if _, err := s0.Write(context.Background(), testBlock(0, 0, 14, 14, t0)); err != nil { // row 14, whole and healthy
 		t.Fatal(err)

@@ -74,7 +74,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 	for attempt := 0; ; attempt++ {
 		denied, err := s.healQuery(ctx, ci, "part_log", func(ctx context.Context) error {
 			var e error
-			origins, complete, e = s.be.PartOrigins(ctx, ci.day, parts)
+			origins, complete, e = s.be.PartOrigins(ctx, ci.day, parts, myHostsOf(s.topology(), ci.shard))
 			return e
 		})
 		if err != nil {
@@ -104,13 +104,6 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		if len(myHosts) > 0 && o.Host != "" && !contains(myHosts, o.Host) {
 			continue // the same part name on another shard: not a part of this claim's shard
 		}
-		if o.Merged {
-			if now.Sub(o.At) <= s.cfg.IdenticalRetryTimeout && !done["m:"+o.Part] {
-				done["m:"+o.Part] = true
-				s.healCount(ci, HealMerged, "the stored part is a merge result: the INSERT's rows can no longer be identified", o)
-			}
-			continue
-		}
 		if o.Token == "" {
 			continue // counted above (incomplete)
 		}
@@ -120,6 +113,9 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		done[o.Token] = true
 		ct, ok := parseClaimToken(o.Token)
 		topo := s.topology()
+		if o.ViaMerge && (!ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards) {
+			continue // one of the many INSERTs inside a merge result, not this claim's
+		}
 		if !ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards {
 			s.healCount(ci, HealForeign, "token is not this sink's claim token", o)
 			continue
@@ -135,7 +131,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		var answered []string
 		denied, err := s.healQuery(ctx, ci, "part_rows", func(ctx context.Context) error {
 			var e error
-			prows, answered, e = s.be.PartRows(ctx, ci.day, ci.partition, o.Part, shardHosts)
+			prows, answered, e = s.be.PartRows(ctx, ci.day, ci.partition, o.Block, shardHosts)
 			return e
 		})
 		if err != nil {
@@ -145,8 +141,23 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			s.healCount(ci, HealNoLog, "the original part's rows are not readable for the sink's user", o)
 			continue
 		}
-		if len(prows) == 0 {
-			s.healCount(ci, HealMerged, "the original part is merged away: its rows can no longer be identified", o)
+		if o.ViaMerge {
+			// inside a merge result: only the INSERTs that hold rows of this resolve are its business
+			mine := false
+			for _, r := range prows {
+				for _, it := range rem {
+					if it.row.Offset == r.Offset && it.row.Time == r.Time {
+						mine = true
+					}
+				}
+			}
+			if !mine && int64(len(prows)) == o.Rows {
+				continue
+			}
+		}
+		if int64(len(prows)) != o.Rows && o.ViaMerge {
+			// the rows of that INSERT cannot be told apart in the merge result (merged before migration 0205)
+			s.healCount(ci, HealMerged, "the stored part is a merge result without _block_number: the INSERT's rows cannot be identified", o)
 			continue
 		}
 		if !s.allAnswered(ci, answered) || int64(len(prows)) != o.Rows {
@@ -206,6 +217,13 @@ func (s *Sink) healQuery(ctx context.Context, ci claimInfo, what string, f func(
 		return e
 	})
 	return denied, err
+}
+
+func myHostsOf(t Topology, shard int) []string {
+	if shard < len(t.Replicas) {
+		return t.Replicas[shard]
+	}
+	return nil
 }
 
 func contains(l []string, x string) bool {

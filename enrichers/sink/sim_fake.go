@@ -117,6 +117,7 @@ type fakeCH struct {
 	dropMV                   func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
 	noQueryLog               bool                          // part_log/query_log have no entry (PartOrigins incomplete)
 	originsErr               error                         // PartOrigins fails with this (a missing grant)
+	preBlock                 bool                          // PartRows answers nothing: parts merged before migration 0205
 	mergedNames              bool                          // Detail reports a hit's part under a merged name ("m<id>")
 }
 
@@ -591,7 +592,7 @@ func (f *fakeCH) rawCount(replica string) map[identity]int {
 }
 
 // PartOrigins: the fake knows every part's token, row count and creation time (part_log + query_log).
-func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string) ([]PartOrigin, bool, error) {
+func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts []string) ([]PartOrigin, bool, error) {
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -623,18 +624,18 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string) ([]Pa
 				continue
 			}
 			seen[p.id] = true
-			if f.mergedNames {
-				out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Host: p.local, Merged: true, At: p.created})
+			if len(hosts) > 0 && !contains(hosts, p.local) {
 				continue
 			}
-			out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Host: p.local, Rows: int64(len(p.rows)), Token: p.token, At: p.created})
+			out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Block: int64(p.seq), ViaMerge: f.mergedNames, Host: p.local, Rows: int64(len(p.rows)), Token: p.token, At: p.created})
 		}
 	}
 	return out, complete, nil
 }
 
-// PartRows: the original part's rows by its name; gone when its name was merged away (mergedNames).
-func (f *fakeCH) PartRows(ctx context.Context, day int, partition int32, part string, replicas []string) ([]RawRow, []string, error) {
+// PartRows: the rows of the INSERT with this block number (the fake's per-shard sequence); with
+// preBlock (merged before migration 0205) a merged part cannot say, and answers nothing.
+func (f *fakeCH) PartRows(ctx context.Context, day int, partition int32, block int64, replicas []string) ([]RawRow, []string, error) {
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -647,19 +648,13 @@ func (f *fakeCH) PartRows(ctx context.Context, day int, partition int32, part st
 			}
 		}
 	}
-	if f.mergedNames {
+	if f.preBlock {
 		return nil, answered, nil
-	}
-	id := -1
-	if len(part) > 1 {
-		if v, err := strconv.Atoi(part[1:]); err == nil {
-			id = v
-		}
 	}
 	now := f.clock.Now()
 	var out []RawRow
 	for _, p := range f.parts {
-		if p.seq != id || p.day != day || !contains(replicas, p.local) {
+		if int64(p.seq) != block || p.day != day || !contains(replicas, p.local) {
 			continue
 		}
 		on := false

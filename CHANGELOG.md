@@ -32,8 +32,8 @@ at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/deliv
     After a hard stop the next owner heals: for rows stored in a part younger than `identical_retry_timeout` that it did not
     send, it recovers the original token from `system.query_log` (via `system.part_log`) and re-sends the identical INSERT
     when it can prove the exact row set; otherwise it counts `sanzu_sink_rollups_unverified_total` and
-    `sanzu_sink_rollup_heals_total{result}` with a WARN. Merged parts are counted; healing them waits for migration 0205
-    (`enable_block_number_column`, pending). Needs `system.part_log` and `system.query_log` enabled and column grants for
+    `sanzu_sink_rollup_heals_total{result}` with a WARN. A merged part heals exactly too (migration 0205,
+    `enable_block_number_column`); only parts merged before 0205, or whose rows were deleted, are counted. Needs `system.part_log` and `system.query_log` enabled and column grants for
     `sanzu_ingest` (users.xml, chi.yaml); without them the heal counts (`no_log`) and never blocks ingestion. Connect refuses to
     start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice
     `identical_retry_timeout`.
@@ -45,7 +45,9 @@ at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/deliv
     limit at least `maxRows` + `blocks.count`, enough `max_in_flight`, `retentionHours` + 24 h below the 15-day raw TTL.
   - Migration 0203 raises `replicated_deduplication_window` to 100,000 on `flows_local` and the rollup tables and
     re-creates `sanzu.flows` with sharding key `kafka_partition + kafka_offset`; migration 0204 adds
-    `sanzu.provenance_check` (duplicate pairs per hour, refreshable view every 15 minutes, kept 30 days).
+    `sanzu.provenance_check` (duplicate pairs per hour, refreshable view every 15 minutes, kept 30 days); migration 0205
+    sets `enable_block_number_column = 1` on `flows_local` (`_block_number` persisted per row, +0.17 % compressed size) so the sink can
+    heal the rollups of a part an interrupted INSERT left short, even after the part was merged.
   - Metrics `sanzu_sink_*` and `sanzu_block_*`; alerts SanzuSinkPartitionBlocked, SanzuSinkUnverified,
     SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates, SanzuProvenanceCheckStale, each with a
     runbook entry; `SanzuRollupMismatch` has a new triage (audit first).
