@@ -18,7 +18,11 @@ type Sink struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	sem    chan struct{}
+	// drainCtx is cancelled by Drain: the sink is being shut down gracefully and stops holding blocks
+	// back for the minimum insert interval, so that what it has is written and acknowledged at once.
+	drainCtx context.Context
+	drain    context.CancelFunc
+	sem      chan struct{}
 
 	topo atomic.Pointer[Topology]
 	loc  atomic.Pointer[time.Location]
@@ -74,7 +78,8 @@ type partState struct {
 func New(cfg Config, be Backend) *Sink {
 	cfg.defaults()
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Sink{cfg: cfg, be: be, ctx: ctx, cancel: cancel,
+	drainCtx, drain := context.WithCancel(ctx)
+	s := &Sink{cfg: cfg, be: be, ctx: ctx, cancel: cancel, drainCtx: drainCtx, drain: drain,
 		sem:   make(chan struct{}, cfg.MaxInFlight),
 		parts: map[int32]*partState{}, blocked: map[int32]blockedState{}, reported: map[reportKey]bool{}}
 	s.loc.Store(time.UTC)
@@ -114,6 +119,11 @@ func (s *Sink) Start(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Drain tells the sink the process is shutting down: blocks are no longer held back for
+// MinInsertInterval (everything queued is written as soon as its predecessors are), so the engine's
+// graceful stop can acknowledge it. Writes keep their guarantees; nothing is abandoned.
+func (s *Sink) Drain() { s.drain() }
 
 // Close stops background work; Writes in flight return an error.
 func (s *Sink) Close() {
@@ -229,8 +239,8 @@ func (s *Sink) pump(p int32, ps *partState) {
 		}
 		wait := ps.lastStart.Add(s.cfg.MinInsertInterval).Sub(s.cfg.Now())
 		ps.mu.Unlock()
-		if wait > 0 {
-			if err := s.sleep(s.ctx, wait); err != nil {
+		if wait > 0 && s.drainCtx.Err() == nil {
+			if err := s.sleep(s.drainCtx, wait); err != nil && s.ctx.Err() != nil {
 				s.failQueue(ps, err)
 				return
 			}
@@ -318,12 +328,45 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 	claims := plainClaims(items, s.cfg.MaxRows, s.cfg.Mode == "rows")
 	claims = append(claims, cutClaims(items, cutOpts{loc: loc, maxRows: s.cfg.MaxRows, shards: topo.Shards, weights: topo.Weights,
 		spanDays: s.cfg.Variant.ClaimSpansDays})...)
-	for _, c := range claims {
-		ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
-		fails, err := s.resolve(ctx, ci, c.items)
-		if err != nil {
-			return nil, err
+	allFails := make([][]failure, len(claims))
+	errs := make([]error, len(claims))
+	if n := s.cfg.ClaimConcurrency; n <= 1 || len(claims) <= 1 {
+		for k, c := range claims {
+			ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
+			if allFails[k], errs[k] = s.resolve(ctx, ci, c.items); errs[k] != nil {
+				return nil, errs[k]
+			}
 		}
+	} else {
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		sem := make(chan struct{}, n)
+		var wg sync.WaitGroup
+		for k, c := range claims {
+			sem <- struct{}{}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
+				if allFails[k], errs[k] = s.resolve(cctx, ci, c.items); errs[k] != nil {
+					cancel() // the group fails as a whole: stop the others
+				}
+			}()
+		}
+		wg.Wait()
+		// the cause, not the cancellation it triggered in the siblings
+		var first error
+		for _, err := range errs {
+			if err != nil && (first == nil || errors.Is(first, context.Canceled) && !errors.Is(err, context.Canceled)) {
+				first = err
+			}
+		}
+		if first != nil {
+			return nil, first
+		}
+	}
+	for _, fails := range allFails {
 		for _, f := range fails {
 			results[f.it.blk].Failures = append(results[f.it.blk].Failures, RowFailure{Index: f.it.idx, Err: f.err})
 		}
