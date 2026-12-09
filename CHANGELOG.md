@@ -27,6 +27,16 @@ at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/deliv
   provenance audit shows raw is clean. Conditions and what is not
   covered: docs/delivery.md. The fault-test results for this mode go in docs/benchmarks/insert-faults.md; throughput
   and CPU against at-least-once in docs/benchmarks/exactly-once.md (not measured on a quiet host yet, so no figures here).
+  - A stop of Connect during an INSERT of unknown outcome no longer leaves the rollups short uncounted. A graceful stop keeps
+    the identical retry (`shutdown_timeout` 45 s; compose `stop_grace_period` and Helm `terminationGracePeriodSeconds` 60 s).
+    After a hard stop the next owner heals: for rows stored in a part younger than `identical_retry_timeout` that it did not
+    send, it recovers the original token from `system.query_log` (via `system.part_log`) and re-sends the identical INSERT
+    when it can prove the exact row set; otherwise it counts `sanzu_sink_rollups_unverified_total` and
+    `sanzu_sink_rollup_heals_total{result}` with a WARN. Merged parts are counted; healing them waits for migration 0205
+    (`enable_block_number_column`, pending). Needs `system.part_log` and `system.query_log` enabled and column grants for
+    `sanzu_ingest` (users.xml, chi.yaml); without them the heal counts (`no_log`) and never blocks ingestion. Connect refuses to
+    start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice
+    `identical_retry_timeout`.
   - `connect/pipeline.yaml` is exactly-once; the 0.1.x pipeline is `connect/pipeline-at-least-once.yaml`. Both need the
     Sanzu Connect image.
   - New Helm values `connect.delivery`, `connect.blocks.{count,period,fetchMaxBytes}`,
@@ -228,8 +238,10 @@ at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/deliv
   commit and the materialized-view pushes, or one view failing: one failing push aborts all three). In
   at-least-once mode this showed as raw above some rollups in 7 of 20 repeated `ch-kill` runs (3 of 40 in an earlier
   series; the rate is not stable). Reconciliation reports it (`SanzuRollupMismatch`, about 30 minutes after the hour
-  ends). In exactly-once mode an identical retry heals it where it completes; otherwise the sink counts it
-  (`sanzu_sink_rollups_unverified_total`) when it can. Triage: run the provenance audit first; 0 duplicate pairs and
+  ends). In exactly-once mode an identical retry heals it where it completes, and after a hard stop the next owner heals it
+  when it can prove the row set; otherwise the sink counts it (`sanzu_sink_rollups_unverified_total`) when it can. Rollups stay
+  short only if Connect is down for more than 10 minutes after a hard stop during an unknown INSERT, or the heal cannot prove
+  the row set (counted). Triage: run the provenance audit first; 0 duplicate pairs and
   nothing missing means raw is right, rebuild all three rollups from raw (docs/rollups.md). It can be one rollup, two
   or all three.
 - The provenance audit sees nothing before Kafka (UDP loss, goflow2's `acks=1` producer), nor at a

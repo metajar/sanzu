@@ -37,13 +37,15 @@ INSERTs still being retried, and the container's stop grace period is 60 s (comp
 If the process is killed anyway (SIGKILL, or the grace ends) the raw part may have committed while its rollup pushes died with the query. The next owner
 then finds the rows stored that it did not send. If the part is younger than `identical_retry_timeout` (10 min) it reads the creating INSERT back
 from ClickHouse (token from `system.query_log`, row count from `system.part_log`, following merges), reads the rows of that original part by its name (only
-possible while the part is not merged: a merged part's rows are no longer identifiable), requires them to be rows it holds, and re-sends the identical INSERT: raw drops it, healthy rollups drop it, the starved rollup receives it
+possible while the part is not merged: a merged part's rows are no longer identifiable; healing merged parts exactly needs migration 0205
+(`enable_block_number_column`), **pending**, until then they are counted), requires them to be rows it holds, and re-sends the identical INSERT: raw drops it, healthy rollups drop it, the starved rollup receives it
 (`sanzu_sink_rollup_heals_total{result="healed"}`). When it cannot recover the INSERT exactly (no log entry, a token that is not the sink's,
 the part already merged, rows that do not match) it only counts it (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_rollup_heals_total{result}` with the reason, and a WARN). It never sends a
 subset under the original token and never a fresh token for stored rows. Needs `system.part_log` and `system.query_log` enabled (ClickHouse
 defaults; the chart and compose keep them), their columns granted to `sanzu_ingest`, `deduplicate_blocks_in_dependent_materialized_views = 1` in its profile and
-`replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual:** Connect down for longer than 10 min after a
-stop during an unknown INSERT leaves the rollups short and uncounted; the rollup reconciliation reports it.
+`replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual, rollups short:** (i) Connect stays down for longer than 10 min after a hard stop during an unknown INSERT (uncounted: nobody is there to heal);
+(ii) the heal cannot prove the row set (counted, see the metrics). The rollup reconciliation reports both, and a rebuild from raw fixes them after the provenance audit shows raw is clean.
+Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion.
 
 The test evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md). At the time of writing that page holds the
 at-least-once baseline (where duplicates do occur); the exactly-once fault matrix is added there when its results are on the branch, and the
@@ -60,7 +62,10 @@ guarantee above is limited to what that matrix covers. Topology: one shard, two 
 3. A partition waits when a stored part is on a replica that does not answer. After `visibility_timeout` (60 minutes) it proceeds and may
    store that block twice; that is counted (`sanzu_sink_unverified_blocks_total`, critical). It never waits longer, so Kafka retention is not at risk.
 4. A partition that keeps failing transiently holds, with an alert, until the cause is fixed.
-5. Every materialized view on `flows_local` is part of the guarantee: new targets must be replicated tables with a
+5. The heal needs ClickHouse `system.part_log` and `system.query_log` enabled (the defaults), and `sanzu_ingest` must have its column-level grants on them
+   (`users.xml`, or `chi.yaml` in the chart). Connect refuses to start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 for `sanzu_ingest`
+   or the deduplication window in seconds is below twice `identical_retry_timeout`.
+6. Every materialized view on `flows_local` is part of the guarantee: new targets must be replicated tables with a
    `replicated_deduplication_window` of at least 100000, and a view must not fail on data raw accepts.
 
 ### Out of scope

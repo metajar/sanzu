@@ -128,6 +128,8 @@ Settings of exactly-once mode (ignored in at-least-once):
 | `connect.sink.claimConcurrency` | 1 | blocks of a partition prepared in parallel (experimental; 1 = off) |
 | `connect.pipeline.checkpointLimit` | unset = 20000 | un-acked records per partition (exactly-once: at least `sink.maxRows` + `blocks.count`) |
 
+The Connect pod's `terminationGracePeriodSeconds` is 60 s, above Connect's `shutdown_timeout` of 45 s, so a rolling update lets an INSERT of unknown outcome finish its identical retry; do not lower it. After a hard kill the next owner heals the rollups of such an INSERT (`sanzu_sink_rollup_heals_total`) when `system.part_log` and `system.query_log` are enabled and granted to `sanzu_ingest` (the chart's `chi.yaml` does both); otherwise it counts them. Start-up fails if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice `connect.sink.identicalRetryTimeout`. Healing merged parts needs migration 0205 (pending).
+
 `connect.pipeline.inputBatchCount` and `inputBatchPeriod` are **removed** (`connect.blocks.*` replaces them): setting either fails the render. The defaults above were set for the design and may change before release; read `values.yaml` for the current ones.
 
 The render fails when:
