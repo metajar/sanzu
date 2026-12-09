@@ -91,6 +91,9 @@
                 <query>GRANT REMOTE ON *.*</query>
                 <query>GRANT SELECT ON system.clusters</query>
                 <query>GRANT SELECT ON system.macros</query>
+                <query>GRANT SELECT ON system.merge_tree_settings</query>
+                <query>GRANT SELECT ON system.parts</query>
+                <query>GRANT SELECT ON system.replicas</query>
                 <query>GRANT SELECT ON system.replication_queue</query>
                 <query>GRANT SELECT ON system.zookeeper</query>
             </grants>

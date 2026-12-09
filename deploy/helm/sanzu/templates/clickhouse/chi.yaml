@@ -108,6 +108,9 @@ spec:
         - GRANT REMOTE ON *.*
         - GRANT SELECT ON system.clusters
         - GRANT SELECT ON system.macros
+        - GRANT SELECT ON system.merge_tree_settings
+        - GRANT SELECT ON system.parts
+        - GRANT SELECT ON system.replicas
         - GRANT SELECT ON system.replication_queue
         - GRANT SELECT ON system.zookeeper
       # Grafana.

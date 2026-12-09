@@ -8,7 +8,7 @@
 --    Without the projection (or on parts not yet materialized) the lookup still answers, slowly.
 -- 2. replicated_deduplication_window 100000 (default 10000 blocks) on flows_local and the rollup
 --    locals: at 4.8 INSERT/s the 3600 s time limit then binds, not the block count.
--- 3. sanzu.flows gets the sharding key cityHash64(kafka_partition, kafka_offset): a record always
+-- 3. sanzu.flows gets the sharding key kafka_partition + kafka_offset (plain integer arithmetic, so the sink reproduces the shard exactly; consecutive offsets balance): a record always
 --    goes to the same shard, so a retry or a second writer reaches the shard that holds its token
 --    (rand() would pick another). CREATE OR REPLACE swaps the table atomically; an INSERT that
 --    races the swap sees a short "table does not exist"-type error, which the pipelines retry
@@ -43,4 +43,4 @@ ALTER TABLE sanzu.flows_1h_local ON CLUSTER '{cluster}'
 
 CREATE OR REPLACE TABLE sanzu.flows ON CLUSTER '{cluster}'
 AS sanzu.flows_local
-ENGINE = Distributed('{cluster}', sanzu, flows_local, cityHash64(kafka_partition, kafka_offset));
+ENGINE = Distributed('{cluster}', sanzu, flows_local, kafka_partition + kafka_offset);

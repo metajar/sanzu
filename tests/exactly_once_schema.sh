@@ -67,8 +67,8 @@ for r in $REPLICAS; do
         [ "$w" = 100000 ] || fail "$r: $t replicated_deduplication_window is '$w', want 100000"
     done
     key=$(chx "$r" -q "SELECT create_table_query FROM system.tables WHERE database = 'sanzu' AND name = 'flows' FORMAT TSVRaw")
-    printf '%s' "$key" | grep -q "ENGINE = Distributed('{cluster}', 'sanzu', 'flows_local', cityHash64(kafka_partition, kafka_offset))" ||
-        fail "$r: sanzu.flows is not sharded by cityHash64(kafka_partition, kafka_offset): $key"
+    printf '%s' "$key" | grep -q "ENGINE = Distributed('{cluster}', 'sanzu', 'flows_local', kafka_partition + kafka_offset)" ||
+        fail "$r: sanzu.flows is not sharded by kafka_partition + kafka_offset: $key"
     same=$(chx "$r" -q "SELECT (SELECT groupArray((name, type)) FROM (SELECT name, type FROM system.columns WHERE database = 'sanzu' AND table = 'flows' ORDER BY position))
                              = (SELECT groupArray((name, type)) FROM (SELECT name, type FROM system.columns WHERE database = 'sanzu' AND table = 'flows_local' ORDER BY position))")
     [ "$same" = 1 ] || fail "$r: sanzu.flows and flows_local have different columns"
