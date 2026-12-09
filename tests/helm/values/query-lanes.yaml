@@ -1,0 +1,18 @@
+# Non-default limits for both query lanes and the query cache.
+connect:
+  sampleData: true
+clickhouse:
+  grafanaLimits:
+    maxExecutionTime: 90
+    maxMemoryUsage: 8000000000
+  forensicsLimits:
+    maxExecutionTime: 300
+    maxMemoryUsage: 6000000001
+    maxThreads: 8
+    maxConcurrentQueries: 2
+    priority: 20
+  queryCache:
+    maxSizeInBytes: 1073741824
+    maxEntries: 2048
+    maxEntrySizeInBytes: 16777216
+    maxEntrySizeInRows: 2000000

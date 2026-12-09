@@ -1,0 +1,6 @@
+# expect: priority
+connect:
+  sampleData: true
+clickhouse:
+  forensicsLimits:
+    priority: 1

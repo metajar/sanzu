@@ -1,0 +1,7 @@
+# expect: storageclass
+connect:
+  sampleData: true
+clickhouse:
+  coldStorage:
+    enabled: true
+    storageclass: cold-hdd

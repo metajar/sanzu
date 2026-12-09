@@ -69,6 +69,9 @@ for case in ("default", "ha", "grafana-persistence"):
     pw = dig(env, "SANZU_CLICKHOUSE_PASSWORD", "valueFrom", "secretKeyRef", default={})
     t.eq(pw.get("key"), "grafana-password", p + "CH password key")
     t.eq(pw.get("name"), "sanzu-clickhouse-users-ext" if case == "ha" else "sanzu-clickhouse-users", p + "CH password secret")
+    t.eq(val("SANZU_CLICKHOUSE_FORENSICS_USER"), "grafana_forensics", p + "CH forensics user")
+    fpw = dig(env, "SANZU_CLICKHOUSE_FORENSICS_PASSWORD", "valueFrom", "secretKeyRef", default={})
+    t.eq((fpw.get("name"), fpw.get("key")), (pw.get("name"), "forensics-password"), p + "CH forensics password")
     ca = dig(env, "SANZU_CLICKHOUSE_CA_CERT", "valueFrom", "secretKeyRef", default={})
     t.eq((ca.get("name"), ca.get("key")), ("sanzu-clickhouse-tls", "ca.crt"), p + "CH CA secret")
     admin = "corp-grafana-admin" if case == "ha" else "sanzu-grafana-admin"
@@ -123,6 +126,20 @@ for case in ("default", "ha", "grafana-persistence"):
         t.ok("valueFrom" in env.get("GF_SECURITY_ADMIN_PASSWORD", {}), p + "admin password stays Secret-sourced")
         t.eq(dig(svc, "spec", "type"), "LoadBalancer", p + "service type")
         t.eq(dig(svc, "spec", "ports", 0, "port"), 80, p + "service port")
+
+# The forensics datasource's queryTimeout follows forensicsLimits.maxExecutionTime - 10 (the plugin
+# sends queryTimeout + 5 as max_execution_time); nothing else of the file changes. The default case
+# above is byte-identical to the repo file.
+DS_KEY, DS = "datasources__clickhouse.yaml", lib.repo_file("grafana/provisioning/datasources/clickhouse.yaml").decode()
+t.eq(DS.count("queryTimeout: 590"), 1, "repo datasource file: queryTimeout 590 = default maxExecutionTime 600 - 10")
+for name in ("name: ClickHouse (forensics)", "uid: clickhouse-forensics",
+             "username: $SANZU_CLICKHOUSE_FORENSICS_USER", "password: $SANZU_CLICKHOUSE_FORENSICS_PASSWORD"):
+    t.ok(name in DS, f"repo datasource file: {name}")
+ql = t.load("query-lanes")
+t.eq(dig(t.one(ql, "ConfigMap", "sanzu-grafana-provisioning"), "data", DS_KEY),
+     DS.replace("queryTimeout: 590", "queryTimeout: 290"), "[query-lanes] queryTimeout = 300 - 10")
+checksum = lambda d: dig(t.one(d, "Deployment", DEPLOY), "spec", "template", "metadata", "annotations", "checksum/provisioning")
+t.ok(checksum(ql) != checksum(t.load("default")), "[query-lanes] a new queryTimeout restarts Grafana")
 
 # grafana.enabled=false: dashboard ConfigMaps still render, no Grafana workload
 docs = t.load("grafana-disabled")

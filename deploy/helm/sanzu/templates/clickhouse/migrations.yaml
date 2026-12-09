@@ -100,16 +100,22 @@ spec:
                   sleep 3
               done
               {{- end }}
+              # Migration 0213 needs the storage policy sanzu_tiered (config.d/sanzu-storage.xml).
+              policy="SELECT count() FROM system.storage_policies WHERE policy_name = 'sanzu_tiered' AND volume_name = 'cold'"
               for h in $hosts; do
-                  n=
-                  until n=$(q "$h" "$count") && [ "$n" = "$want" ]; do
+                  n= p= hinted=
+                  until n=$(q "$h" "$count") && [ "$n" = "$want" ] && p=$(q "$h" "$policy") && [ "$p" = 1 ]; do
+                      if [ "$p" = 0 ] && [ -z "$hinted" ]; then
+                          echo "wait-cluster: $h has no storage policy sanzu_tiered. Upgrading from a chart without it: apply the new ClickHouseInstallation first (deploy/helm/README.md, \"Tiered raw storage\")." >&2
+                          hinted=1
+                      fi
                       if [ "$(date +%s)" -ge "$deadline" ]; then
-                          echo "wait-cluster: $h lists ${n:-no} hosts in cluster $CLUSTER, want $want (timeout)" >&2
+                          echo "wait-cluster: $h lists ${n:-no} hosts in cluster $CLUSTER (want $want), sanzu_tiered: ${p:-not asked} (timeout)" >&2
                           exit 1
                       fi
                       sleep 3
                   done
-                  echo "wait-cluster: $h sees all $want hosts"
+                  echo "wait-cluster: $h sees all $want hosts and has sanzu_tiered"
               done
           env:
             {{- if not .Release.IsUpgrade }}
