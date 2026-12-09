@@ -2285,6 +2285,11 @@ def main(definitions):
             reconciled = run_one(fid, fault, nonce, meter, reconciled, result, problems, report)
             if reconciled is None:
                 break
+            if not KEEP and not SABOTAGE and DATASETS and len(FAULTS) > 1:
+                # one process runs many faults but a test hour has only 11 free 5-minute windows: delete this
+                # fault's rows (raw and rollups) now, so its windows are free again for the next fault
+                problems += ["%s: %s" % (fault, p) for p in delete_datasets()]
+                DATASETS.clear()
     finally:
         meter.close()
     report.update(load_end=os.getloadavg(), seconds=round(time.time() - t_start), problems=problems)
