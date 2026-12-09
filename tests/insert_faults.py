@@ -793,7 +793,8 @@ def fault_keeper_unknown(ds, info):
     info["window"] = {"unknown_status_inserts": got, "code_319": exceptions_seen(319, since),
                       "code_159": exceptions_seen(159, since), "code_319_with_committed_part": committed}
     info["committed_part_required"] = True
-    info["evidence"] = lambda: {"inserts_with_code_319": exceptions_seen(319, since)}
+    info["evidence"] = lambda: {"inserts_with_code_319": exceptions_seen(319, since),
+                                "inserts_with_code_159": exceptions_seen(159, since)}
 
 
 def fault_mv_fail(ds, info, kind):
