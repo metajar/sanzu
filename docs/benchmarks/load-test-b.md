@@ -137,7 +137,7 @@ Resources per tier (Docker limits) and what was used (`docker stats`, average / 
 | Produced | 30,000,000 flows, 48,475 flows/s over the loader's run (the loader kept up) |
 | Sustained into ClickHouse | **32,018 rows/s** (steady window 140-630 s) |
 | Consumer lag | grew steadily ~17k flows/s, max 9.87 M records at the loader stop |
-| Stored vs produced | 23,958,474 stored when the 120 s drain limit ran out; produced - stored = 6.04 M and the last lag sample was 6.20 M. Stored + lag ≈ produced: they differ only by rows already stored whose offsets were not yet committed. The report's "loss 20 %" is that backlog, not loss. The gate run did not drain, so it cannot show duplicates. The verifier's drained 180 s run with the same settings did: 9,000,000 produced and 9,000,000 stored exactly, so no loss and no duplicates (33,636 rows/s sustained, drained in 238 s). DLQ 0. |
+| Stored vs produced | 23,958,474 stored when the 120 s drain limit ran out; produced - stored = 6.04 M and the last lag sample was 6.20 M. Stored + lag ≈ produced: they differ only by rows already stored whose offsets were not yet committed. The report's "loss 20 %" is that backlog, not loss. The gate run did not drain, so it cannot show duplicates. The verifier's drained 180 s run with the same settings did: 9,000,000 produced and 9,000,000 stored exactly: as many rows as records, which a loss cancelled by a duplicate would also give, so not proof of zero of either (records were not compared by ID; [insert-faults.md](insert-faults.md) does that) (33,636 rows/s sustained, drained in 238 s). DLQ 0. |
 | Time to queryable | while producing, newest stored flow was p50 9.2 s, p99 11.7 s, max 12.4 s old; it grows once a backlog builds, since Kafka holds what Connect has not reached yet |
 | Drain | not reached within 120 s (backlog of ~10 M at ~32k/s needs ~5 min) |
 | Enrichment misses | exporter 11.1 %, interface 16.4 %, prefix 5.1 %, geoip 0 % (as designed) |
@@ -186,7 +186,7 @@ with the sFlow demo source on (~16 flows/s, < 0.1 % of the offered rate; see B2 
 - **B kept up** at 16k flows/s on 2 replicas (82 % of A's capacity): rows/s matched the offered rate,
   lag stayed under 72k records (a few seconds), newest flow queryable within ~2 s. DLQ 0 in both runs;
   enrichment miss ratios as designed (exporter 10-13 %, interface 15-18 %, prefix 5 %, geoip 0 %).
-- **No loss, no duplicates (run B2)**. In B the report never saw the drain finish: after the loader
+- **Counts consistent with no loss and no duplicates (run B2)**; a count comparison cannot rule out a loss cancelled by a duplicate, and records were not compared by ID (that is [insert-faults.md](insert-faults.md)). In B the report never saw the drain finish: after the loader
   stopped, lag fell to a few dozen records but the stored count kept rising ~16 rows/s for the whole
   drain window. The cause is the harness, not Connect: the sFlow demo source (`sflow-demo`, added to
   the stack after the gate run) was not scaled to 0 by `loadtest/compose.override.yaml`, so it kept
@@ -195,7 +195,7 @@ with the sFlow demo source on (~16 flows/s, < 0.1 % of the offered rate; see B2 
   `flows_local` 3,853,920 on clickhouse-01 and 3,853,936 on clickhouse-02 a moment later (replication
   queues empty), consumer lag 80 at that moment (counts appended to the committed B2 report),
   i.e. stored = produced minus the 80-96 records still in flight (5-6 s of the demo trickle), and
-  stored never exceeded produced (no duplicates). B2 itself: 16,027 flows/s offered,
+  stored never exceeded produced. B2 itself: 16,027 flows/s offered,
   15,875 rows/s sustained, lag avg 10.6k / max 54k, time to queryable p50 1.7 s / p99 2.7 s, Connect
   6.57 cores, ClickHouse 2.09. The overlay now scales `sflow-demo` to 0 too, and
   `tests/loadtest_static.sh` (in `make test`) fails if any flow source other than the loader runs
