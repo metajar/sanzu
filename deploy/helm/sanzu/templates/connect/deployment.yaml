@@ -43,6 +43,9 @@ spec:
           labelSelector:
             matchLabels:
               {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "connect") | nindent 14 }}
+      # above Connect's shutdown_timeout (45 s, connect/pipeline.yaml): a rolling update waits for
+      # in-flight INSERTs instead of cancelling them.
+      terminationGracePeriodSeconds: 60
       # Connect never calls the Kubernetes API.
       automountServiceAccountToken: false
       securityContext:

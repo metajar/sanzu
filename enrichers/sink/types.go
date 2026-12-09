@@ -81,7 +81,11 @@ type Config struct {
 	// Settle: before a winner's part is declared gone (new :v token), no progress must hold across
 	// lookups at least this far apart (10 s default; negative disables). A Keeper commit can precede
 	// the part going Active on its replica, and the other replicas may not have queued it yet.
-	Settle              time.Duration
+	Settle time.Duration
+	// CloseGrace: Close waits this long for the groups being written to finish before it cancels them
+	// (0: cancel at once). The process exits after Close, so the container's stop grace period must
+	// cover the engine's shutdown_timeout plus this.
+	CloseGrace          time.Duration
 	PredecessorWatchdog time.Duration // 5 min: how long a partition may wait for a block seq that never reached the sink
 	// OnFatal is called once, when the watchdog expires: the process should exit so that it is
 	// restarted (unacknowledged offsets are re-read and deduplicated). Nil: only Healthy() and the log.

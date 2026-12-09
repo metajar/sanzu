@@ -37,7 +37,8 @@ type Sink struct {
 
 	lastConfigErr atomic.Int64 // unix nanos of cfg.Now()
 	unhealthy     atomic.Pointer[string]
-	fatal         atomic.Bool // OnFatal has been called
+	fatal         atomic.Bool  // OnFatal has been called
+	active        atomic.Int32 // processGroup calls in progress (Close waits for them, up to CloseGrace)
 	wg            sync.WaitGroup
 }
 
@@ -126,7 +127,17 @@ func (s *Sink) Start(ctx context.Context) error {
 func (s *Sink) Drain() { s.drain() }
 
 // Close stops background work; Writes in flight return an error.
+//
+// With CloseGrace > 0 it first lets the groups being written finish (their INSERTs keep the identical
+// retry): cancelling a sent INSERT leaves an unknown outcome that the next owner can only count.
 func (s *Sink) Close() {
+	if g := s.cfg.CloseGrace; g > 0 {
+		s.drain()
+		deadline := time.Now().Add(g)
+		for s.active.Load() > 0 && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
 	s.cancel()
 	s.wg.Wait()
 }
@@ -302,6 +313,8 @@ type identity struct {
 
 // processGroup stores the rows of the (coalesced) blocks and returns one Result per block.
 func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, error) {
+	s.active.Add(1)
+	defer s.active.Add(-1)
 	results := make([]Result, len(group))
 	var items []*item
 	seen := map[identity]bool{}
