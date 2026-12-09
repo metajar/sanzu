@@ -1,5 +1,6 @@
 # Grafana with the ClickHouse datasource plugin preinstalled.
-# Datasource provisioned from grafana/provisioning (uid `clickhouse`, user grafana).
+# Datasources provisioned from grafana/provisioning: uid `clickhouse` (user grafana) and
+# `clickhouse-forensics` (user grafana_forensics).
 # Dashboards directory grafana/dashboards is mounted at /var/lib/grafana/dashboards
 # (a dashboard provider is added by a later task).
 # Run with clickhouse.yaml so clickhouse-01 resolves:
@@ -23,6 +24,8 @@ services:
       SANZU_CLICKHOUSE_SECURE: "false"
       SANZU_CLICKHOUSE_USER: grafana
       SANZU_CLICKHOUSE_PASSWORD: grafana
+      SANZU_CLICKHOUSE_FORENSICS_USER: grafana_forensics
+      SANZU_CLICKHOUSE_FORENSICS_PASSWORD: grafana_forensics
       SANZU_CLICKHOUSE_CA_CERT: ""
       # Expanded by grafana/provisioning/datasources/prometheus.yaml.
       SANZU_PROMETHEUS_URL: http://prometheus:9090
