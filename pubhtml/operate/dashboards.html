@@ -250,6 +250,7 @@
   <li>Numbers have two significant digits.</li>
   <li>The bytes error is an upper bound: Sanzu does not store packet sizes, so it assumes the worst case (packets up to 1522 bytes). The packets error has no such assumption; with small packets such as DNS the real bytes error is a good deal smaller than the one shown. On a network with jumbo frames, change <code>max_packet_bytes</code> in the dashboard JSON to 9216.</li>
 </ul>
+<p>The error assumes random sampling. Routers that keep every Nth packet behave the same way unless a cell's traffic is synchronised with the sampler (periodic probes, polling); then it can be missed completely, and the number cannot tell. The bytes error is close to exact for typical internet traffic (about 1.3 times too wide) and mostly a caution for traffic made of small packets such as DNS (about 2.7 times).</p>
 <p>The number covers random packet sampling only. It does not cover records with an unknown rate (see "Traffic with unknown sampling rate"), exporters that sample whole flows, packets lost on the way to the collector, and the order of near-equal entries at the end of a top list.</p>
 
 <h2 id="exporters-and-interfaces">Exporters and interfaces</h2>

@@ -193,6 +193,83 @@ def monte_carlo(errs, out=print):
 
 
 # --------------------------------------------------------------------------------------------
+# Deterministic 1-in-N sampling (keep every Nth packet of the aggregate stream, random phase).
+SYS_RUNS = 3000
+SYS_MIXES = ("IMIX", "bimodal 40/1500")
+
+
+def simulate_systematic(n_rate, share, mix, n_exp, runs, seed):
+    """The cell is a fraction `share` of the exporter's aggregate stream, randomly interleaved
+    with other traffic. The sampler keeps M = n_exp / share fixed positions out of A = M * N.
+    Each kept position belongs to the cell with probability `share` (independent positions: the
+    hypergeometric draw of a fixed-size cell has a slightly smaller variance, (A-M)/(A-1) ~ 1,
+    so this is the same within 1/N), so the kept cell packets of size class i are
+    Binomial(M, share * w_i). Truth: the cell holds share * A packets in the mix's proportions.
+    Returns (coverage packets, coverage bytes) over the runs shown (n >= N_MIN)."""
+    rnd = random.Random(seed)
+    m = round(n_exp / share)
+    wsum = sum(c for _, c in mix)
+    true_p = share * m * n_rate
+    true_b = true_p * sum(sz * c for sz, c in mix) / wsum
+    shown = cp = cb = 0
+    for _ in range(runs):
+        ep = eb = vp = vb = n = 0
+        for sz, c in mix:
+            k = rnd.binomialvariate(m, share * c / wsum)
+            ep += n_rate * k
+            eb += n_rate * k * sz
+            vp += n_rate * (n_rate - 1) * k
+            vb += n_rate * (n_rate - 1) * MAX_PACKET * k * sz
+            n += k
+        if n < N_MIN:
+            continue
+        shown += 1
+        cp += abs(ep - true_p) <= Z * math.sqrt(vp)
+        cb += abs(eb - true_b) <= Z * math.sqrt(vb)
+    return shown, cp / max(shown, 1), cb / max(shown, 1)
+
+
+def periodic_case(n_rate, cell_packets, runs, seed):
+    """Adversarial: the cell sends exactly one packet every N packets of the aggregate stream, so
+    all its packets sit on one residue class mod N; the sampler's phase is uniform. Either the
+    phase hits that residue (all `cell_packets` are kept: estimate N times the truth) or it does
+    not (none are kept: estimate 0). Returns (share of runs with a number shown, packets coverage
+    over all runs, estimate/truth when kept)."""
+    rnd = random.Random(seed)
+    shown = covered = 0
+    for _ in range(runs):
+        k = cell_packets if rnd.randrange(n_rate) == 0 else 0
+        if k >= N_MIN:
+            shown += 1
+        # the same formula, if it were shown
+        est, var = n_rate * k, n_rate * (n_rate - 1) * k
+        covered += abs(est - cell_packets) <= Z * math.sqrt(var)
+    return shown / runs, covered / runs, n_rate
+
+
+def systematic(errs, out=print):
+    out(f"Deterministic 1-in-N (every Nth packet, random phase, cell randomly interleaved), "
+        f"{SYS_RUNS} seeded runs, same formula")
+    out(f"{'N':>5} {'cell share':>10} {'size mix':<16} {'n':>6} {'shown':>6} {'cov packets':>11} {'cov bytes':>10}")
+    for n_rate in (100, 1000):
+        for share in (0.01, 0.2):
+            for mname in SYS_MIXES:
+                for n_exp in (100, 1000):
+                    shown, cp, cb = simulate_systematic(n_rate, share, MIXES[mname], n_exp, SYS_RUNS,
+                                                        f"sys|{n_rate}|{share}|{mname}|{n_exp}")
+                    out(f"{n_rate:>5} {share:>10.0%} {mname:<16} {n_exp:>6} {shown:>6} {cp:>11.3f} {cb:>10.3f}")
+                    if cp < 0.94 or cb < 0.94:
+                        errs.append(f"systematic sampling coverage {cp:.3f}/{cb:.3f} < 0.94 "
+                                    f"(N={n_rate}, share={share}, {mname}, n={n_exp})")
+    out("Adversarial periodic cell (one packet every N aggregate packets, phase-locked; not asserted):")
+    out(f"{'N':>5} {'cell packets':>12} {'number shown':>13} {'coverage':>9} {'estimate when kept / truth':>27}")
+    for n_rate in (100, 1000):
+        for cells in (200, 2000):
+            sh, cov, ratio = periodic_case(n_rate, cells, 20000, f"periodic|{n_rate}|{cells}")
+            out(f"{n_rate:>5} {cells:>12} {sh:>13.4f} {cov:>9.4f} {ratio:>27}")
+
+
+# --------------------------------------------------------------------------------------------
 # Dashboard JSON contains exactly the formula.
 def load(name):
     with open(os.path.join(DASH, name)) as f:
@@ -256,6 +333,7 @@ def static():
     errs = []
     t0 = time.time()
     monte_carlo(errs)
+    systematic(errs)
     check_dashboards(errs)
     print(f"static check took {time.time() - t0:.1f} s")
     for e in errs:

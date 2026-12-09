@@ -121,6 +121,23 @@ The ±% covers random packet sampling only. It does not cover:
 
 The Top-N bar gauges have no ± (the plugin has no error bar or second value); look the entry up in the table below it. Time series do not show error bars either; the error per bucket is in "Sampling error per bucket".
 
+### Random and deterministic 1-in-N sampling
+
+The formula assumes random (Bernoulli) packet sampling. Many routers sample deterministically instead: keep every Nth packet. For a cell whose packets are randomly interleaved with the rest of the exporter's traffic, that has no more variance than Bernoulli sampling (the kept positions are fixed in number, so a cell's share of them varies a little less), and the same formula is conservative. `--static` simulates it (every Nth packet, random phase, cell share of the aggregate stream 1 % and 20 %, N = 100 and 1000, IMIX and bimodal 40/1500, expected n 100 and 1000, 3000 runs each): packets coverage 0.944 to 0.967, bytes coverage 0.952 to 0.992, and the test asserts at least 0.94 for both.
+
+It fails when the cell's traffic is synchronised with the sampler. In the adversarial case the cell sends exactly one packet every N packets of the aggregate stream (periodic probes, polling, a fixed packet train through a router): either the sampler's phase hits that residue and keeps every packet of the cell, so the estimate is N times the truth, or it does not and the cell is not seen at all. The same formula then covers the truth in 0 of 20 000 simulated runs. In practice the number is almost never shown: in 99 % of runs there are no samples ("too few samples"), and a wrong number appears only in the 1 in N runs where the phase hits (shown in 0.09 % to 1 % of runs for N = 1000 and 100). The ±% cannot detect this; it applies when traffic is not periodic at the sampler's period.
+
+### How useful is the bytes bar
+
+The bytes interval is an upper bound, because packet sizes are not stored. From the simulation (stated interval over the exact 95 % width):
+
+- packets of one size, or mostly two sizes (all 1500, bimodal 40/1500): 1.0 to 1.02 times, essentially exact;
+- a typical internet mix (IMIX): about 1.3 times the exact width, so the bar is useful and slightly cautious;
+- other mixed-size traffic (uniform 40-1500): 1.0 to 1.3 times;
+- small-packet traffic (DNS-like, 60-300 bytes): about 2.7 times, so there the bytes bar is mostly a caution, not a measurement. The packets bar has no such slack.
+
+The T7 zipf load generator (`loadtest/gen_data.py`) cannot measure this: it draws per-flow byte and packet totals (`bytes`, `packets` per flow record), not per-packet sizes, so there is no packet-size distribution to sample from. The size-class simulation in `tests/sampling_error.py` is the measurement.
+
 ### Simulation
 
 `python3 tests/sampling_error.py --static` (part of `make test`, under 30 s, stdlib only, seeded and deterministic) runs it. Populations are size classes (packets per size), Bernoulli sampling is done exactly as Binomial(count, 1/N) per class, the truth is `Σ count·size`. Scenarios: rates 1:10, 1:100, 1:1000, 1:4096 and a cell mixing 1:100 and 1:1000; size mixes all 1500, bimodal 40/1500, IMIX (7×40, 4×576, 1×1500), DNS-like 60–300 and uniform 40–1500; expected `n` of 75, 100, 150, 1000 and 100 000; 10 000 runs each. The table gives the range over the five `n` values; `stated / true` is the median of the stated bytes interval over the exact 95 % half-width, so 1.00 means exact and 2.7 means 2.7 times too wide.
