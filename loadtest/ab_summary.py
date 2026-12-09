@@ -110,3 +110,17 @@ for t in (ta, tb):
         c = sink_split(r)
         ratio = 100 * (c["lookup"] + c["detail"]) / c["insert"] if c["insert"] else float("nan")
         print("%-18s %8.2f %8.2f %8.2f %8.2f   %.1f %%  (gate: <= 10 %%)" % ("%s rep%d" % (t, i), c["insert"], c["lookup"], c["detail"], c["other"], ratio))
+
+print("\n## fixed cost of lookup + Detail (absolute), per run: CPU-ms per claim (= per sink INSERT) and CPU-ms per second")
+for t in (ta, tb):
+    for i, (fn, r) in sorted(runs[t].items()):
+        c = sink_split(r)
+        w = g(r, "exact.window_s") or ((g(r, "steady_window_s") or [0, 0])[1] - (g(r, "steady_window_s") or [0, 0])[0])
+        ins_s = g(r, "exact.sink_per_s.inserts")
+        if not ins_s or not w:
+            continue
+        claims = ins_s * w
+        lk = c["lookup"] + c["detail"]
+        print("%-10s claims %7.0f (%.2f/s)  lookup %.1f + detail %.1f CPU-ms per claim = %.1f; %.1f CPU-ms per second over the window of %.1f s"
+              % ("%s rep%d" % (t, i), claims, ins_s, 1000 * c["lookup"] / claims, 1000 * c["detail"] / claims,
+                 1000 * lk / claims, 1000 * lk / w, w))
