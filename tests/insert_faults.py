@@ -28,6 +28,14 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
   keeper-stall-nodedup
                 the same, with replicated_deduplication_window=0 on flows_local and the
                 rollups while it runs: the resend as it would be after the window expired
+  retry-block-restart
+                the rollup migration (0303, ALTER ... MODIFY QUERY on the views) applied again,
+                then 4 blocks, each with its own insert_deduplication_token, sent as sanzu_ingest
+                through sanzu.flows on both replicas and re-sent 3 times through both after each
+                of: nothing, a restart of clickhouse-01 only (re-sent first through clickhouse-02),
+                a restart of clickhouse-02, the migration applied once more. Raw and rollups
+                must count every block once (an ALTER on a view changes its pushes' dedup token
+                until a restart unless the migration renames it; docs/benchmarks/enricher-rollups.md)
 
 Records are stamped in a closed hour, so the rollup reconciliation (sanzu.rollup_reconcile)
 checks them: it is refreshed after each fault. At the end the test's rows are deleted from raw
@@ -43,7 +51,8 @@ and bucket: rollups keep no IDs; the records span 4 minutes across a 5-minute bo
 difference than the tables show, when clickhouse/audit/provenance.py (run after each fault)
 reports missing or unexplained offsets or disagrees with the ID count, when something reached
 flows-dlq, when connect-kill-ch-down finds a committed offset whose record is not stored, when
-keeper-stall shows no late INSERT or no deduplicated resend, when a fault did not take effect, or (retry-block only) on any duplicate.
+keeper-stall shows no late INSERT or no deduplicated resend, when a fault did not take effect, or (retry-block and
+retry-block-restart only) on any duplicate.
 Duplicates caused by faults are reported, not failed.
 
 One difference between a rollup and raw does not fail: after ch-kill, when the rollup holds
@@ -52,7 +61,8 @@ replica and rollup: flows, bytes, packets). A rollup short of what was produced 
 materialized views are not crash-durable together (ClickHouse issue 104661). The test prints
 "ch-kill: rollup divergence (crash-durability), detected by reconciliation".
 
-Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40),
+Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40), MV_MIGRATION
+(the migration retry-block-restart applies again; default clickhouse/migrations/0303_enrich_rollups.sql),
 ENV_FILE (./.env), REPORT_JSON (write the results there), KEEP=1 (leave the test rows in),
 SABOTAGE (proof that the checks can fail, applied before counting: lose-raw, alter-raw,
 swap-raw (one ID lost, another stored twice: the totals still match), wrong-offset,
@@ -81,7 +91,8 @@ import flowpb  # noqa: E402
 KCAT_IMAGE = os.environ.get("KCAT_IMAGE", "edenhill/kcat:1.7.1")
 RECORDS = int(os.environ.get("RECORDS", "150000"))
 ALL_FAULTS = ["retry-block", "ch-kill", "connect-kill", "connect-kill-ch-down", "stall",
-              "keeper-stall", "keeper-stall-nodedup"]
+              "keeper-stall", "keeper-stall-nodedup", "retry-block-restart"]
+DIRECT = ("retry-block", "retry-block-restart")  # INSERTs sent by the test, not through Connect
 FAULTS = os.environ.get("FAULTS", " ".join(ALL_FAULTS)).split()
 STALL_S = int(os.environ.get("STALL_S", "40"))
 SABOTAGE = os.environ.get("SABOTAGE", "")
@@ -560,8 +571,8 @@ def settle():
     sync_replicas()
 
 
-def fault_retry_block(ds, info):
-    """The same 4 blocks: sent together, sent together again, then once more to clickhouse-02."""
+def retry_blocks(ds):
+    """The dataset as 4 JSONEachRow INSERT bodies."""
     size = ds.n // 4
     blocks = []
     for b in range(4):
@@ -572,6 +583,22 @@ def fault_retry_block(ds, info):
                 "src_addr": ipv6_text(ds.src(i)), "sampling_rate": 1000,
                 "bytes": ds.bytes_of(i), "packets": ds.packets_of(i)}))
         blocks.append(("\n".join(lines) + "\n").encode())
+    return blocks
+
+
+def send_on(replica, body, params=""):
+    """INSERT body into sanzu.flows as sanzu_ingest, through the given replica's own server."""
+    run(COMPOSE + ["exec", "-T", replica, "sh", "-c",
+                   "cat >/tmp/retry-block && wget -q -O - --header 'X-ClickHouse-User: sanzu_ingest' "
+                   "--post-file=/tmp/retry-block 'http://localhost:8123/?query="
+                   "INSERT%%20INTO%%20sanzu.flows%%20FORMAT%%20JSONEachRow%s' && rm /tmp/retry-block"
+                   % ("&" + params if params else "")],
+        data=body)
+
+
+def fault_retry_block(ds, info):
+    """The same 4 blocks: sent together, sent together again, then once more to clickhouse-02."""
+    blocks = retry_blocks(ds)
     sql = "INSERT INTO sanzu.flows FORMAT JSONEachRow"
     before = dedup_blocks()
     for attempt in range(2):
@@ -591,13 +618,67 @@ def fault_retry_block(ds, info):
         if errors:
             raise Fail("retry-block INSERT failed: %s" % errors[0])
     for b in blocks:
-        run(COMPOSE + ["exec", "-T", "clickhouse-02", "sh", "-c",
-                       "cat >/tmp/retry-block && wget -q -O - --header 'X-ClickHouse-User: sanzu_ingest' "
-                       "--post-file=/tmp/retry-block 'http://localhost:8123/?query="
-                       "INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow' && rm /tmp/retry-block"],
-            data=b)
+        send_on("clickhouse-02", b)
     info["inserts_sent"] = 12
     info["dedup_before"] = before
+
+
+MV_MIGRATION = os.environ.get(
+    "MV_MIGRATION", os.path.join(ROOT, "clickhouse", "migrations", "0303_enrich_rollups.sql"))
+RESENDS = 3
+
+
+def fault_retry_block_restart(ds, info):
+    """The rollup migration applied again (its ALTER ... MODIFY QUERY on the views), then the same
+    4 blocks, each with its own insert_deduplication_token, sent and re-sent RESENDS times through
+    each replica after each of: nothing, a restart of clickhouse-01 only (re-sent first through
+    clickhouse-02, which was not restarted), a restart of clickhouse-02, the migration applied
+    once more. An ALTER on a
+    view changes how the server names it in the deduplication token of the view's pushes until
+    the next restart (docs/benchmarks/enricher-rollups.md#mv-dedup-after-alter): without the
+    migration's rename, the re-sends after a restart are counted again in every rollup."""
+    blocks = retry_blocks(ds)
+    tokens = ["insert-faults-%s-%d" % (ds.exp_base.hex(), b) for b in range(len(blocks))]
+    sent = [0]
+
+    steps = {}
+
+    def resend(step, order, rounds=RESENDS):
+        for _ in range(rounds):
+            for replica in order:
+                for b, tok in zip(blocks, tokens):
+                    send_on(replica, b, "insert_deduplication_token=" + tok)
+                    sent[0] += 1
+        sync_replicas()
+        # flows in raw and flows_1m per replica after this step (want ds.n everywhere)
+        steps[step] = {r: [int(rows("SELECT count() FROM %s WHERE %s" % (on(r, "flows"), ds.where))[0][0]),
+                           int(rows("SELECT sum(flow_count) FROM %s WHERE %s"
+                                    % (on(r, "flows_1m"), ds.where))[0][0] or 0)]
+                       for r in REPLICAS}
+
+    def migrate():
+        with open(MV_MIGRATION, "rb") as f:
+            run(COMPOSE + ["exec", "-T", "clickhouse-01", "clickhouse-client", "--multiquery"],
+                data=f.read(), timeout=300)
+
+    migrate()  # the state the migration leaves the views in, whatever the stack had before
+    resend("sent", REPLICAS, 1)
+    resend("resent", REPLICAS)
+    # clickhouse-01 restarted, clickhouse-02 not: the re-sends fail over between the two states,
+    # first to the replica that was not restarted, then to the one that was (measured apart)
+    run(COMPOSE + ["restart", "clickhouse-01"], timeout=180)
+    wait_healthy("clickhouse-01")
+    resend("after-restart-01, via clickhouse-02", ("clickhouse-02",))
+    resend("after-restart-01, via clickhouse-01", ("clickhouse-01",))
+    run(COMPOSE + ["restart", "clickhouse-02"], timeout=180)
+    wait_healthy("clickhouse-02")
+    resend("after-restart-02", REPLICAS)
+    migrate()  # a re-send that spans the migration
+    resend("after-migration-again", REPLICAS)
+    info["window"] = {"raw_and_1m_flows_per_step": steps}
+    info["inserts_sent"] = sent[0]
+    # both replicas restarted: their counters count from the restart, so report those
+    info["dedup_before"] = {r: 0 for r in REPLICAS}
 
 
 # ---------------------------------------------------------------- deduplication window
@@ -958,15 +1039,16 @@ def main(definitions):
         if fault not in FAULTS:
             continue
         t0 = time.time()
-        ds = Dataset(nonce, fid, RECORDS if fault != "retry-block" else 20000)
+        ds = Dataset(nonce, fid, RECORDS if fault not in DIRECT else 20000)
         info = {}
         try:
             if fault == "keeper-stall-nodedup":
                 alter_window("MODIFY SETTING replicated_deduplication_window = 0")
                 if len(window_overrides()) != 2 * (1 + len(ROLLUPS)):
                     raise Fail("replicated_deduplication_window = 0 not applied everywhere")
-            if fault == "retry-block":
-                fault_retry_block(ds, info)
+            if fault in DIRECT:
+                {"retry-block": fault_retry_block,
+                 "retry-block-restart": fault_retry_block_restart}[fault](ds, info)
             else:
                 info["dedup_before"] = dedup_blocks()
                 {"ch-kill": fault_ch_kill, "connect-kill": fault_connect_kill,
@@ -977,7 +1059,7 @@ def main(definitions):
             # stop here, but still report what the earlier faults found
             problems.append("%s: %s" % (fault, e))
             break
-        if fault != "retry-block":
+        if fault not in DIRECT:
             try:
                 drain(ds)
             except Fail as e:  # still count: the table shows what is missing
@@ -991,7 +1073,7 @@ def main(definitions):
         note = {"deduplicated_parts": {
             r: after[r] - info["dedup_before"][r] if after[r] >= info["dedup_before"][r] else after[r]
             for r in REPLICAS}}
-        if fault != "retry-block":
+        if fault not in DIRECT:
             note["partitions"] = len(ds.partitions)
             note["stored_at_fault"] = info["stored_at_fault"]
         if "evidence" in info:
@@ -1006,11 +1088,11 @@ def main(definitions):
         duplicates = sum(g[0] - 1 for g in first.values())
         if "window" in info:
             note.update(info["window"])
-        if fault == "retry-block":
+        if fault in DIRECT:
             note["inserts_sent"] = info["inserts_sent"]
-            bad += ["retry-block: %d duplicates on %s: a re-sent block was not deduplicated"
-                    % (r["duplicates"], r["replica"]) for r in part if r.get("duplicates")]
-        else:  # retry-block inserts rows without provenance
+            bad += ["%s: %d duplicates on %s: a re-sent block was not deduplicated"
+                    % (fault, r["duplicates"], r["replica"]) for r in part if r.get("duplicates")]
+        else:  # the DIRECT faults insert rows without provenance
             note.update(attribute(ds, first, info))
             note["audit"], audit_bad = audit(fault, ds, duplicates)
             bad += audit_bad

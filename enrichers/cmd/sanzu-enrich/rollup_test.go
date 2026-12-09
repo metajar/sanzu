@@ -81,6 +81,24 @@ func TestRollupMigration(t *testing.T) {
 	if strings.Contains(s, "DROP") {
 		t.Error("the migration drops something")
 	}
+	// Each MODIFY QUERY is followed, before anything else, by the rename away and back
+	// in one statement (MV dedup tokens name the view as after a restart, U6).
+	stmts := strings.Split(s, ";\n")
+	modified := 0
+	for i, st := range stmts {
+		m := regexp.MustCompile(`ALTER TABLE sanzu\.(flows_\w+_mv) ON CLUSTER '\{cluster\}'\nMODIFY QUERY`).FindStringSubmatch(st)
+		if m == nil {
+			continue
+		}
+		modified++
+		want := "RENAME TABLE sanzu." + m[1] + " TO sanzu." + m[1] + "_0310, sanzu." + m[1] + "_0310 TO sanzu." + m[1] + "\n    ON CLUSTER '{cluster}'"
+		if i+1 >= len(stmts) || strings.TrimSpace(stmts[i+1]) != want {
+			t.Errorf("MODIFY QUERY of %s not followed by %q", m[1], want)
+		}
+	}
+	if modified != len(rollupTables) {
+		t.Errorf("%d MODIFY QUERY statements, want %d", modified, len(rollupTables))
+	}
 
 	// A later flag appends to the key and the full SELECT keeps the earlier columns.
 	have := []rollupColumn{{"a_site", "LowCardinality(String)"}, {"a_n", "UInt64"}}

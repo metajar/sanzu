@@ -136,13 +136,19 @@ func rollupMigration(number int, infos []sdk.Info, have []rollupColumn) ([]byte,
 	fmt.Fprintf(&b, "-- %04d: enricher outputs as rollup keys (written by `sanzu-enrich gen`). Additive only.\n", number)
 	b.WriteString(`-- Each flows_{1m,5m,1h}_local gets the columns appended to its sorting key; the Distributed
 -- tables get the columns; every replica is then checked to have them; only then is each MV
--- replaced in place (ALTER ... MODIFY QUERY, never dropped). Safe while Connect runs.
+-- replaced in place (ALTER ... MODIFY QUERY, never dropped), then renamed away and back in one
+-- statement so that its pushes are deduplicated as after a restart (the ALTER alone leaves
+-- re-sent blocks counted twice in the rollups once a replica restarts). STOP CONNECT while this
+-- runs (docs/enrichers.md#outputs-as-rollup-keys): an INSERT starting within a rename (~0.2 ms
+-- per view) skips that view, and one landing between MODIFY QUERY and the rename and re-sent
+-- later counts twice there (SanzuRollupMismatch, then a rebuild from raw).
 -- Rows around the change may carry the empty value for the new keys (rows the old MV wrote
 -- before the swap, rows already stored); totals stay exact, only the split by the new key is
 -- partial for them. alter_sync = 2 makes every ALTER wait for all replicas: a replica must not
 -- apply its MODIFY QUERY before it has the columns, or every INSERT on it fails its MV push.
--- Re-running is harmless: ADD COLUMN IF NOT EXISTS, and MODIFY ORDER BY / MODIFY QUERY to the
--- state already in place change nothing. See docs/rollups.md.
+-- Re-running is harmless: ADD COLUMN IF NOT EXISTS, and MODIFY ORDER BY / MODIFY QUERY / the
+-- rename to the state already in place change nothing. See docs/rollups.md and
+-- docs/benchmarks/enricher-rollups.md#mv-dedup-after-alter.
 
 SET alter_sync = 2;
 SET distributed_ddl_task_timeout = 900;
@@ -177,6 +183,13 @@ WHERE database = 'sanzu' AND table IN ('flows_1m_local', 'flows_5m_local', 'flow
 `, len(rollupTables), len(add), strings.Join(quoted, ", "))
 	for _, t := range rollupTables {
 		fmt.Fprintf(&b, "\nALTER TABLE sanzu.flows_%s_mv ON CLUSTER '{cluster}'\nMODIFY QUERY\n%s;\n", t.suffix, rollupSelect(t, keys))
+		// Any ALTER on a materialized view makes the server name it by UUID in the
+		// deduplication token of its pushes until the next restart, which names it by
+		// database.table again: a block re-sent across that difference (another replica,
+		// a restart) is counted twice in the rollup. Renaming the view away and back
+		// re-registers it by name right away, the form every restart, CREATE and ATTACH
+		// use. See docs/benchmarks/enricher-rollups.md#mv-dedup-after-alter.
+		fmt.Fprintf(&b, "\nRENAME TABLE sanzu.flows_%[1]s_mv TO sanzu.flows_%[1]s_mv_%04[2]d, sanzu.flows_%[1]s_mv_%04[2]d TO sanzu.flows_%[1]s_mv\n    ON CLUSTER '{cluster}';\n", t.suffix, number)
 	}
 	return b.Bytes(), nil
 }

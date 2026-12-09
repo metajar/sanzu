@@ -87,7 +87,8 @@ Stack: 2-replica Docker stack (`make bench-loadtest` with `LOADTEST_KEEP=1`, enr
   (the migration stops, MVs untouched), then `MODIFY QUERY` replaces each MV in place; nothing is dropped.
   A unit test (`TestRollupMigrationOrdersTargetsBeforeMVs`) fails if an MV statement precedes a target change
   or the check. The `sanzu_sink_rollups_unverified_total` check belongs to the exactly-once branch and is out
-  of scope on this one. A retry that straddles `MODIFY QUERY` is fine per lead-exactly-once.
+  of scope on this one. A retry that straddles the migration is deduplicated in the rollups only because the
+  migration renames each view after its `MODIFY QUERY` (see [MV dedup after ALTER](#mv-dedup-after-alter)).
 - MV SELECT never throws on data raw accepts: the new keys are plain column reads, no function or cast.
 
 ## INSERT cost
@@ -109,6 +110,72 @@ two states cannot coexist on one table), on a loaded host. The lead's quiet wind
 
 Raw: `results/20261209T123851Z-ENR-insert-cost.txt`.
 
+## MV dedup after ALTER
+
+Found by `test-insert-faults` (retry-block) after `test-insert-dlq` on a stack migrated with 0303 (wave-b U6):
+raw deduplicated the re-sent blocks (20,000 rows), `flows_1m/5m/1h` held 40,000 flows, on both replicas.
+
+**Root cause (ClickHouse 26.8.55.16, a ClickHouse bug).** With `deduplicate_blocks_in_dependent_materialized_views`
+the block ID of a view's push is a hash of the source block (or the `insert_deduplication_token`) plus the view's ID,
+and the view's ID is written as its UUID if the server's view-dependency graph holds the view with a UUID,
+otherwise as `database.table`. CREATE, ATTACH, RENAME and server start register views by name; any
+`ALTER TABLE <view> ...` (MODIFY QUERY, MODIFY COMMENT, ...) re-registers it with its UUID. So once 0303's
+`MODIFY QUERY` has run, a replica names the view by UUID until it restarts, and by name afterwards: the same
+block gets two different block IDs in the rollup target, one per state, and is stored twice there while raw
+(no view ID) deduplicates it. `test-insert-dlq` stops and starts clickhouse-01 (its transient-failure step):
+that restart, not the rejected rows or the DLQ, is the trigger; restarting both replicas hid it.
+
+It hits any re-send that crosses the two states: a Connect retry to the other replica, a retry to the same
+replica across its restart (the moment retries happen), the first rolling restart after the migration (the
+Helm upgrade that follows a pre-upgrade migration). ALTERs on the source or target tables (ADD CONSTRAINT,
+ADD COLUMN) do not change it, nor does DETACH/ATTACH of a view that was never ALTERed. Migrations up to 0212
+never ALTER an insert view (0202 recreates only the refreshable reconcile view), so stacks without 0303 are not
+affected. Minimal repro, single server, no Keeper, with the source references:
+`results/20261209T163000Z-ENR-mv-dedup-repro.sql`.
+
+**Fix.** The generated migration renames each view away and back in one statement right after its
+`MODIFY QUERY` (`RENAME TABLE sanzu.flows_1m_mv TO sanzu.flows_1m_mv_0303, sanzu.flows_1m_mv_0303 TO
+sanzu.flows_1m_mv ON CLUSTER`). That registers it by name again, the form every later restart, CREATE and
+ATTACH use, so the tokens are the same on every replica before the migration, after it and after any restart.
+No restart is needed and no view is dropped.
+
+Options rejected: a mandatory restart after 0303 leaves the cluster in both states for the whole rolling
+restart, and the in-flight INSERTs a restart causes to be retried are the ones that double. `CREATE OR REPLACE
+MATERIALIZED VIEW` on 26.8 creates the `_tmp_replace_` view, which starts pushing before the exchange (the
+target counts both while they coexist), and it drops the old view. `startup_scripts` that ALTER every view on
+each start (they run before the server listens) would keep the UUID form everywhere, but that couples the
+server config to this internal behaviour.
+
+**What remains while Connect runs.**
+- The rename removes the view from the dependency graph and adds it back around the metadata file rename,
+  outside one lock: an INSERT that starts in between skips the view. Measured on a scratch view under 8
+  concurrent inserters: 88 of 680 INSERTs lost from the target with renames back to back, 0 of 672 with
+  `MODIFY QUERY` back to back (`results/20261209T163000Z-ENR-mv-rename-gap.txt`): about 0.18 ms per rename.
+  At R INSERTs/s into a replica that is a chance of about 3 x 0.18 ms x R per migration (0.5 % at 10/s) that one
+  INSERT's rows miss one rollup; the reconciliation reports it.
+- An INSERT whose first attempt lands between a replica's `MODIFY QUERY` and its rename (milliseconds) and is
+  re-sent after it is counted twice in that rollup.
+Either makes the rollup differ from raw for that hour, so `SanzuRollupMismatch` fires once the hour is
+checked, and rebuilding the hour from raw repairs it. A double count is flagged like a shortfall: in the
+retry-block-restart run with the old 0303 (rollups 40,000 flows, raw 20,000 on both replicas) the reconciliation
+reported `"differing": 6`, one row per rollup and replica (`results/20261209T163000Z-ENR-mv-dedup-tests.txt`). **Connect is stopped while a rollup migration runs**
+(exactly-once condition 3: a step that cannot be ordered safely), which rules both out; the Docker and Helm
+steps are in [docs/enrichers.md](../enrichers.md#outputs-as-rollup-keys). Any later ALTER on an insert view
+(hand-written migrations included) needs the same rename and the same stop
+([docs/rollups.md](../rollups.md#alter-on-an-insert-view)); `tests/migrations_mv_alter.sh` (`make test`) fails a
+migration that ALTERs a non-refreshable view without the rename after it.
+
+**Test.** `FAULTS=retry-block-restart python3 tests/insert_faults.py` (in `make test-insert-faults`): 0303 applied
+again, then 4 blocks, each with its own `insert_deduplication_token`, sent as `sanzu_ingest` through `sanzu.flows`
+on both replicas and re-sent 3 times after each of: nothing; a restart of clickhouse-01 only (re-sent through
+clickhouse-02, which was not restarted, then through clickhouse-01); a restart of clickhouse-02; 0303 applied once
+more (104 INSERTs). With 0303 as it was (`MV_MIGRATION=<old file>`) every rollup is 20,000 flows until the re-sends
+reach the restarted clickhouse-01 while clickhouse-02 is not restarted, then 40,000 on both replicas (raw 20,000):
+FAIL. With the fixed 0303, 20,000 at every step, reconciliation clean: PASS. On a fresh stack with the fix: `make
+up`, `make -o up test-insert-dlq`, `FAULTS=retry-block` and the whole `make test-insert-faults` pass
+(`results/20261209T163000Z-ENR-mv-dedup-tests.txt`). `tests/migrations_mv_alter.sh` (`make test`) fails on the old
+0303 and on doctored copies.
+
 ## Limits
 
 - One replica pair, bench fleet; the 0 % rise is a property of its NetBox/customer data (caveat a).
@@ -127,8 +194,10 @@ Raw: `results/20261209T123851Z-ENR-insert-cost.txt`.
 > carry the empty value for these keys; totals stay exact. Names, descriptions and tags are raw-only. A flow
 > enriched while NetBox is unavailable carries '' and forms its own rollup row. Add a key only after
 > `tests/enrichers_rollup_cardinality.sh` shows at most +5 % 1h rows on real data.
-> The migration is safe while Connect runs (`alter_sync = 2`, replica check before the views change);
-> see docs/benchmarks/enricher-rollups.md.
+> The migration orders its steps for a live cluster (`alter_sync = 2`, replica check before the views change,
+> each view renamed away and back after its `MODIFY QUERY` so that re-sent blocks stay deduplicated in the
+> rollups after a restart); Connect is stopped while it runs. See
+> docs/benchmarks/enricher-rollups.md#mv-dedup-after-alter.
 
 Proposed for docs/schema.md: the seven columns above are also present in the three rollup tables
 (see schema-enrichers.md, column "Rollup").
