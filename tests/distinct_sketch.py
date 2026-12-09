@@ -16,7 +16,8 @@ Rows are removed afterwards. Quiet on success.
 
 Upgrade of the 90-day table (by hand, docs/benchmarks/tiered-retention.md): `--upgrade-seed` on a stack
 without 0214 stores sketch rows 45 and 5 days old; after the upgrade `--upgrade-verify` checks that the
-45-day-old rows are gone, the 5-day-old and all 1h rows are still there, and removes them.
+45-day-old rows are gone, the 5-day-old and all 1h rows are still there, removes them and checks that
+this DELETE, a later mutation of both tables, finishes.
 """
 import json
 import os
@@ -107,8 +108,17 @@ def upgrade(seed):
         time.sleep(2)
     if not seed:
         for t in tables:
-            ch(f"ALTER TABLE sanzu.{t} DELETE WHERE exporter_address = toIPv6('{UPGRADE_EXPORTER}') "
-               f"SETTINGS mutations_sync = 2")
+            ch(f"ALTER TABLE sanzu.{t} DELETE WHERE exporter_address = toIPv6('{UPGRADE_EXPORTER}')")
+        cluster = ch("SELECT getMacro('cluster')")
+        deadline = time.time() + 120
+        while True:
+            left = ch(f"SELECT hostName(), table, mutation_id, parts_to_do_names FROM clusterAllReplicas('{cluster}', "
+                      f"system.mutations) WHERE database = 'sanzu' AND table IN {tables} AND NOT is_done FORMAT TSV")
+            if not left:
+                break
+            if time.time() > deadline:
+                raise RuntimeError(f"mutations of the sketch tables still unfinished after 120 s:\n{left}")
+            time.sleep(2)
     print(f"distinct_sketch: upgrade {'seeded' if seed else 'ok'}: {got}")
 
 

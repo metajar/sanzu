@@ -177,19 +177,28 @@ def check_sketch_panel(p, t, where, errs):
 
 
 def check_sketch_ttl(errs):
-    """The last TTL the migrations give flows_distinct_5m_local is SKETCH_5M_DAYS, and reaches old parts."""
+    """The last TTL the migrations give flows_distinct_5m_local is SKETCH_5M_DAYS, reaches old parts, and
+    only recalculates them: otherwise ClickHouse 26.8 leaves every later mutation of the table unfinished."""
     last = None
+    recalculate = False
     for path in sorted(glob.glob(os.path.join(ROOT, "clickhouse", "migrations", "*.sql"))):
         with open(path) as f:
             text = re.sub(r"--[^\n]*", "", f.read())
         for s in (" ".join(x.split()) for x in text.split(";")):
-            if re.match(r"(ALTER TABLE|CREATE TABLE)( IF (NOT )?EXISTS)? sanzu\.flows_distinct_5m_local\b", s) \
-                    and re.search(r"\bTTL\b", s):
-                last = (os.path.basename(path), s)
+            if not re.match(r"(ALTER TABLE|CREATE TABLE)( IF (NOT )?EXISTS)? sanzu\.flows_distinct_5m_local\b", s):
+                continue
+            m = re.search(r"\bmaterialize_ttl_recalculate_only = (\d)", s)
+            if m:
+                recalculate = m.group(1) == "1"
+            if re.search(r"\bTTL\b", s):
+                last = (os.path.basename(path), s, recalculate)
     want = f"MODIFY TTL time_received + INTERVAL {SKETCH_5M_DAYS} DAY SETTINGS materialize_ttl_after_modify = 1"
     if not last or not last[1].endswith(want) or "ON CLUSTER '{cluster}'" not in last[1]:
         errs.append(f"clickhouse/migrations: the last TTL of flows_distinct_5m_local must be an ON CLUSTER "
                     f"'{want}', got {last}")
+    elif not last[2]:
+        errs.append(f"clickhouse/migrations: {last[0]} must set materialize_ttl_recalculate_only = 1 on "
+                    f"flows_distinct_5m_local before its MODIFY TTL")
 
 
 def check_sql(sql, where, raw, filter_vars, errs, sketch=False):

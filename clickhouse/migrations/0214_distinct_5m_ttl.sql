@@ -5,14 +5,18 @@
 --
 -- THIS DELETES DATA: 5-minute sketches older than 30 days are dropped soon after it runs.
 --
--- Unlike 0213, existing parts are materialized: otherwise they would keep their 90-day delete time. It
--- is cheap here because this table's only TTL deletes rows and it has ttl_only_drop_parts = 1 (0211):
--- the MATERIALIZE TTL mutation then only recalculates the delete time (it reads time_received and keeps
--- the sketch columns of large parts as they are) and replaces parts that are wholly expired with empty
--- ones. materialize_ttl_recalculate_only is left off: it would skip that immediate drop.
--- The setting is spelled out so that a profile that turns it off does not leave the old delete times.
--- The statement waits for the mutation on each replica. If it times out, the mutation goes on in the
--- background (system.mutations) and running the migration again is safe: an unchanged TTL starts none.
+-- Unlike 0213, existing parts are materialized: otherwise they would keep their 90-day delete time.
+-- materialize_ttl_recalculate_only = 1 FIRST, and it stays on: the MATERIALIZE TTL mutation then only
+-- recalculates the delete time, and ordinary TTL merges (ttl_only_drop_parts = 1, 0211) drop the expired
+-- parts. Do not remove it: without it ClickHouse 26.8.55.16 empties expired parts inside the mutation
+-- itself, and every later mutation of this table (ALTER ... DELETE) then never finishes (observed on a
+-- ReplicatedMergeTree: it waits for a part name that does not exist).
+-- materialize_ttl_after_modify is spelled out so that a profile that turns it off does not leave the old
+-- delete times. The ALTER waits for the mutation on each replica. If it times out, the mutation goes on in
+-- the background (system.mutations) and running the migration again is safe: an unchanged TTL starts none.
+
+ALTER TABLE sanzu.flows_distinct_5m_local ON CLUSTER '{cluster}'
+    MODIFY SETTING materialize_ttl_recalculate_only = 1;
 
 ALTER TABLE sanzu.flows_distinct_5m_local ON CLUSTER '{cluster}'
     MODIFY TTL time_received + INTERVAL 30 DAY
