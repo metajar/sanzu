@@ -791,7 +791,7 @@ def fault_keeper_unknown(ds, info):
             n = exceptions_seen(319, since) + exceptions_seen(159, since)
             if not n and time.time() - armed[0] > 25 and not int(rows(
                     "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
-                    "'INSERT INTO sanzu.flows%'")[0][0]):
+                    "'INSERT INTO sanzu.flows%' AND elapsed > 3")[0][0]):
                 # the 'once' failpoint may have been taken by another replicated commit (a periodic check, a
                 # rollup): arm it again until an INSERT of the sink hangs on it
                 for f in fps:
