@@ -1,5 +1,7 @@
 #!/bin/sh
 # Smoke test for the ClickHouse fragment. Quiet on success; non-zero with a reason on failure.
+# `smoke_clickhouse.sh settings` runs only the read-only check of sanzu_ingest's effective insert
+# settings, on every replica (`make smoke` runs it against the full stack).
 # Expects the stack to be up:
 #   docker compose --env-file .env -f deploy/docker/clickhouse.yaml up -d --wait
 # Env overrides: ENV_FILE (./.env), COMPOSE_FILE_PATH (deploy/docker/clickhouse.yaml).
@@ -30,6 +32,24 @@ urlenc() { python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv
 q() { chq default: "$1"; }
 
 q "SELECT 1" >/dev/null 2>&1 || fail "ClickHouse HTTP not answering on $URL"
+
+# 0. Connect's insert semantics are the repo's, not the server defaults (effective values of
+#    profile sanzu_ingest, clickhouse/config/server/users.d/sanzu-users.xml).
+settings="distributed_foreground_insert=true async_insert=false wait_for_async_insert=true
+deduplicate_insert=enable insert_deduplicate=true async_insert_deduplicate=true
+deduplicate_blocks_in_dependent_materialized_views=true input_format_skip_unknown_fields=false"
+for s in $settings; do
+    name=${s%=*}
+    got=$(chq sanzu_ingest: "SELECT toString(getSetting('$name'))") ||
+        fail "cannot read setting $name as sanzu_ingest: $got"
+    [ "$got" = "${s#*=}" ] || fail "sanzu_ingest effective $name = '$got', want '${s#*=}'"
+    # a value equal to the server default would pass above without being pinned
+    got=$(q "SELECT count() FROM clusterAllReplicas(sanzu, system.settings_profile_elements)
+             WHERE profile_name = 'sanzu_ingest' AND setting_name = '$name'") ||
+        fail "cannot read system.settings_profile_elements"
+    [ "$got" = 2 ] || fail "$name is not set in profile sanzu_ingest on both replicas (found on $got)"
+done
+[ "${1:-}" != settings ] || exit 0
 
 # 1. Tables exist on both replicas.
 got=$(q "SELECT hostName(), name FROM clusterAllReplicas(sanzu, system.tables)
@@ -82,6 +102,9 @@ after=$(q "SELECT groupArray(version) FROM (SELECT version FROM sanzu.schema_mig
 [ "$before" = "$after" ] || fail "schema_migrations changed on re-run: '$before' -> '$after'"
 [ "$after" != "[]" ] || fail "schema_migrations is empty"
 
-# Clean up the test row (best effort; the stack is disposable anyway).
-q "DELETE FROM sanzu.flows_local WHERE exporter_name = '$marker'" >/dev/null 2>&1 || true
+# Remove the test row from raw AND the rollups (best effort): deleting it from one side only
+# would be drift that the rollup reconciliation reports.
+for t in flows_local flows_1m_local flows_5m_local flows_1h_local; do
+    q "DELETE FROM sanzu.$t WHERE exporter_name = '$marker'" >/dev/null 2>&1 || true
+done
 exit 0

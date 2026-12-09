@@ -5,7 +5,7 @@ ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay test-insert-faults
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -16,7 +16,8 @@ up: ## Start the full stack and wait until it is healthy
 down: ## Stop the stack and delete its containers, networks and volumes
 	$(COMPOSE) down -v --remove-orphans
 
-smoke: up ## Start the stack, then check flows reach ClickHouse (leaves it running)
+smoke: up ## Start the stack, then check flows reach ClickHouse with the pinned insert settings (leaves it running)
+	tests/smoke_clickhouse.sh settings
 	tests/smoke.sh
 
 test: ## Unit-level checks that need no running stack
@@ -28,7 +29,7 @@ test: ## Unit-level checks that need no running stack
 	tests/loadtest_static.sh
 	tests/site_check.sh
 
-check: ## Every check that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
+check: ## Every test target that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check
 
 test-release: ## Release record is consistent: VERSION = chart version/appVersion, CHANGELOG entry, CI config
@@ -61,6 +62,9 @@ test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to
 dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-run --class insert:469" (docs/dlq-replay.md)
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \
 		-v "$(CURDIR)/connect:/connect:ro" --entrypoint sh redpandadata/connect:4.121.0 /connect/dlq/replay.sh $(ARGS)
+
+test-insert-faults: up ## Start the stack, then kill/stall ClickHouse, Connect and Keeper during inserts: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)
+	python3 tests/insert_faults.py
 
 test-dlq-replay: up ## Start the stack, then check DLQ replay: dry run, exact row counts after the fix, no duplicates on re-runs
 	tests/dlq_replay.sh
