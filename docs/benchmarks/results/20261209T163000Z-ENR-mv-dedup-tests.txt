@@ -1,0 +1,124 @@
+U6 MV dedup after ALTER: regression test and acceptance (2-replica Docker stack, ClickHouse 26.8.55.16, 2026-12-09)
+
+1. FAULTS=retry-block-restart python3 tests/insert_faults.py, per step: [raw flows, flows_1m flow_count] per replica
+   (want 20000 everywhere). Old 0303 = MV_MIGRATION=<0303 before the fix: MODIFY QUERY without the rename pair>.
+
+--- old 0303 (FAIL, exit 1)
+insert_faults: sanzu_ingest: async_insert=false wait_for_async_insert=true deduplicate_insert=enable deduplicate_blocks_in_dependent_materialized_views=true distributed_foreground_insert=true
+insert_faults: retry-block-restart: {"deduplicated_parts": {"clickhouse-01": 204, "clickhouse-02": 144}, "raw_and_1m_flows_per_step": {"sent": {"clickhouse-01": [20000, 20000], "clickhouse-02": [20000, 20000]}, "resent": {"clickhouse-01": [20000, 20000], "clickhouse-02": [20000, 20000]}, "after-restart-01, via clickhouse-02": {"clickhouse-01": [20000, 20000], "clickhouse-02": [20000, 20000]}, "after-restart-01, via clickhouse-01": {"clickhouse-01": [20000, 40000], "clickhouse-02": [20000, 40000]}, "after-restart-02": {"clickhouse-01": [20000, 40000], "clickhouse-02": [20000, 40000]}, "after-migration-again": {"clickhouse-01": [20000, 40000], "clickhouse-02": [20000, 40000]}}, "inserts_sent": 104, "reconcile": {"differing": 6}, "seconds": 77}
+fault                table     replica          acked    rows missing  dups  +flows    +bytes +packets =raw
+retry-block-restart  flows     clickhouse-01    20000   20000       0     0       0         0        0 -
+retry-block-restart  flows_1m  clickhouse-01    20000   40000       -     -   20000  29990000    79997 NO
+retry-block-restart  flows_5m  clickhouse-01    20000   40000       -     -   20000  29990000    79997 NO
+retry-block-restart  flows_1h  clickhouse-01    20000   40000       -     -   20000  29990000    79997 NO
+retry-block-restart  flows     clickhouse-02    20000   20000       0     0       0         0        0 -
+retry-block-restart  flows_1m  clickhouse-02    20000   40000       -     -   20000  29990000    79997 NO
+retry-block-restart  flows_5m  clickhouse-02    20000   40000       -     -   20000  29990000    79997 NO
+retry-block-restart  flows_1h  clickhouse-02    20000   40000       -     -   20000  29990000    79997 NO
+insert_faults: flows-dlq growth 0, 80 s, load 15.7 -> 16.6
+insert_faults: FAIL: 
+  retry-block-restart: flows_1m on clickhouse-01 differs from flows_local on clickhouse-01 (rollup 40000 flows, raw 20000)
+  retry-block-restart: flows_5m on clickhouse-01 differs from flows_local on clickhouse-01 (rollup 40000 flows, raw 20000)
+  retry-block-restart: flows_1h on clickhouse-01 differs from flows_local on clickhouse-01 (rollup 40000 flows, raw 20000)
+  retry-block-restart: flows_1m on clickhouse-02 differs from flows_local on clickhouse-02 (rollup 40000 flows, raw 20000)
+  retry-block-restart: flows_5m on clickhouse-02 differs from flows_local on clickhouse-02 (rollup 40000 flows, raw 20000)
+  retry-block-restart: flows_1h on clickhouse-02 differs from flows_local on clickhouse-02 (rollup 40000 flows, raw 20000)
+
+--- fixed 0303 (PASS, exit 0)
+insert_faults: sanzu_ingest: async_insert=false wait_for_async_insert=true deduplicate_insert=enable deduplicate_blocks_in_dependent_materialized_views=true distributed_foreground_insert=true
+insert_faults: retry-block-restart: {"deduplicated_parts": {"clickhouse-01": 216, "clickhouse-02": 144}, "raw_and_1m_flows_per_step": {"sent": {"clickhouse-01": [20000, 20000], "clickhouse-02": [20000, 20000]}, "resent": {"clickhouse-01": [20000, 20000], "clickhouse-02": [20000, 20000]}, "after-restart-01, via clickhouse-02": {"clickhouse-01": [20000, 20000], "clickhouse-02": [20000, 20000]}, "after-restart-01, via clickhouse-01": {"clickhouse-01": [20000, 20000], "clickhouse-02": [20000, 20000]}, "after-restart-02": {"clickhouse-01": [20000, 20000], "clickhouse-02": [20000, 20000]}, "after-migration-again": {"clickhouse-01": [20000, 20000], "clickhouse-02": [20000, 20000]}}, "inserts_sent": 104, "reconcile": {"differing": 0}, "seconds": 73}
+fault                table     replica          acked    rows missing  dups  +flows    +bytes +packets =raw
+retry-block-restart  flows     clickhouse-01    20000   20000       0     0       0         0        0 -
+retry-block-restart  flows_1m  clickhouse-01    20000   20000       -     -       0         0        0 yes
+retry-block-restart  flows_5m  clickhouse-01    20000   20000       -     -       0         0        0 yes
+retry-block-restart  flows_1h  clickhouse-01    20000   20000       -     -       0         0        0 yes
+retry-block-restart  flows     clickhouse-02    20000   20000       0     0       0         0        0 -
+retry-block-restart  flows_1m  clickhouse-02    20000   20000       -     -       0         0        0 yes
+retry-block-restart  flows_5m  clickhouse-02    20000   20000       -     -       0         0        0 yes
+retry-block-restart  flows_1h  clickhouse-02    20000   20000       -     -       0         0        0 yes
+insert_faults: flows-dlq growth 0, 74 s, load 16.8 -> 11.3
+insert_faults: OK: no acknowledged ID missing, every rollup equals raw
+
+2. Acceptance on a fresh stack with the fixed 0303 (make down; make up; ...)
+=== 17:33:36 down
+=== 17:33:50 up
+rc=0
+=== 17:34:20 0303-on-disk
+0303_enrich_rollups.sql	2026-12-09 17:34:14
+0302_enrich_netbox_interface.sql	2026-12-09 17:34:13
+=== 17:34:20 test-insert-dlq
+rc=0
+tests/insert_dlq.sh
+=== 17:35:35 retry-block
+rc=0
+insert_faults: retry-block: {"deduplicated_parts": {"clickhouse-01": 24, "clickhouse-02": 24}, "inserts_sent": 12, "reconcile": {"differing": 0}, "seconds": 8}
+fault                table     replica          acked    rows missing  dups  +flows    +bytes +packets =raw
+retry-block          flows     clickhouse-01    20000   20000       0     0       0         0        0 -
+retry-block          flows_1m  clickhouse-01    20000   20000       -     -       0         0        0 yes
+retry-block          flows_5m  clickhouse-01    20000   20000       -     -       0         0        0 yes
+retry-block          flows_1h  clickhouse-01    20000   20000       -     -       0         0        0 yes
+retry-block          flows     clickhouse-02    20000   20000       0     0       0         0        0 -
+retry-block          flows_1m  clickhouse-02    20000   20000       -     -       0         0        0 yes
+retry-block          flows_5m  clickhouse-02    20000   20000       -     -       0         0        0 yes
+retry-block          flows_1h  clickhouse-02    20000   20000       -     -       0         0        0 yes
+insert_faults: flows-dlq growth 0, 10 s, load 16.0 -> 16.3
+insert_faults: OK: no acknowledged ID missing, every rollup equals raw
+=== 17:35:54 test-insert-faults
+rc=0
+connect-kill         flows_1h  clickhouse-02   150000  202892       -     -   52892  79336539   211577 yes
+connect-kill-ch-down flows     clickhouse-01   150000  150002       0     2       2      3204       11 -
+connect-kill-ch-down flows_1m  clickhouse-01   150000  150002       -     -       2      3204       11 yes
+connect-kill-ch-down flows_5m  clickhouse-01   150000  150002       -     -       2      3204       11 yes
+connect-kill-ch-down flows_1h  clickhouse-01   150000  150002       -     -       2      3204       11 yes
+connect-kill-ch-down flows     clickhouse-02   150000  150002       0     2       2      3204       11 -
+connect-kill-ch-down flows_1m  clickhouse-02   150000  150002       -     -       2      3204       11 yes
+connect-kill-ch-down flows_5m  clickhouse-02   150000  150002       -     -       2      3204       11 yes
+connect-kill-ch-down flows_1h  clickhouse-02   150000  150002       -     -       2      3204       11 yes
+stall                flows     clickhouse-01   150000  150000       0     0       0         0        0 -
+stall                flows_1m  clickhouse-01   150000  150000       -     -       0         0        0 yes
+stall                flows_5m  clickhouse-01   150000  150000       -     -       0         0        0 yes
+stall                flows_1h  clickhouse-01   150000  150000       -     -       0         0        0 yes
+stall                flows     clickhouse-02   150000  150000       0     0       0         0        0 -
+stall                flows_1m  clickhouse-02   150000  150000       -     -       0         0        0 yes
+stall                flows_5m  clickhouse-02   150000  150000       -     -       0         0        0 yes
+stall                flows_1h  clickhouse-02   150000  150000       -     -       0         0        0 yes
+keeper-stall         flows     clickhouse-01   150000  150000       0     0       0         0        0 -
+keeper-stall         flows_1m  clickhouse-01   150000  150000       -     -       0         0        0 yes
+keeper-stall         flows_5m  clickhouse-01   150000  150000       -     -       0         0        0 yes
+keeper-stall         flows_1h  clickhouse-01   150000  150000       -     -       0         0        0 yes
+keeper-stall         flows     clickhouse-02   150000  150000       0     0       0         0        0 -
+keeper-stall         flows_1m  clickhouse-02   150000  150000       -     -       0         0        0 yes
+keeper-stall         flows_5m  clickhouse-02   150000  150000       -     -       0         0        0 yes
+keeper-stall         flows_1h  clickhouse-02   150000  150000       -     -       0         0        0 yes
+keeper-stall-nodedup flows     clickhouse-01   150000  173232       0 23232   23232  34837545    92927 -
+keeper-stall-nodedup flows_1m  clickhouse-01   150000  173232       -     -   23232  34837545    92927 yes
+keeper-stall-nodedup flows_5m  clickhouse-01   150000  173232       -     -   23232  34837545    92927 yes
+keeper-stall-nodedup flows_1h  clickhouse-01   150000  173232       -     -   23232  34837545    92927 yes
+keeper-stall-nodedup flows     clickhouse-02   150000  173232       0 23232   23232  34837545    92927 -
+keeper-stall-nodedup flows_1m  clickhouse-02   150000  173232       -     -   23232  34837545    92927 yes
+keeper-stall-nodedup flows_5m  clickhouse-02   150000  173232       -     -   23232  34837545    92927 yes
+keeper-stall-nodedup flows_1h  clickhouse-02   150000  173232       -     -   23232  34837545    92927 yes
+retry-block-restart  flows     clickhouse-01    20000   20000       0     0       0         0        0 -
+retry-block-restart  flows_1m  clickhouse-01    20000   20000       -     -       0         0        0 yes
+retry-block-restart  flows_5m  clickhouse-01    20000   20000       -     -       0         0        0 yes
+retry-block-restart  flows_1h  clickhouse-01    20000   20000       -     -       0         0        0 yes
+retry-block-restart  flows     clickhouse-02    20000   20000       0     0       0         0        0 -
+retry-block-restart  flows_1m  clickhouse-02    20000   20000       -     -       0         0        0 yes
+retry-block-restart  flows_5m  clickhouse-02    20000   20000       -     -       0         0        0 yes
+retry-block-restart  flows_1h  clickhouse-02    20000   20000       -     -       0         0        0 yes
+insert_faults: flows-dlq growth 0, 641 s, load 16.4 -> 19.9
+insert_faults: OK: no acknowledged ID missing, every rollup equals raw
+=== 17:46:59 done
+
+3. Static guard: tests/migrations_mv_alter.sh (make test)
+   on clickhouse/migrations: exit 0 (its self-test also fails doctored copies: an added MODIFY COMMENT on
+   flows_5m_mv, 0303 without flows_1m_mv's rename, 0303 renaming flows_1h_mv to another name; an ALTER on the
+   refreshable rollup_reconcile_mv passes)
+   on a copy with the old 0303:
+   migrations_mv_alter: an ALTER on an insert materialized view needs the rename pair right after it (docs/rollups.md#alter-on-an-insert-view):
+     0303_enrich_rollups.sql: ALTER TABLE flows_1m_mv is not followed by RENAME TABLE flows_1m_mv TO <tmp>, <tmp> TO flows_1m_mv
+     0303_enrich_rollups.sql: ALTER TABLE flows_5m_mv is not followed by RENAME TABLE flows_5m_mv TO <tmp>, <tmp> TO flows_5m_mv
+     0303_enrich_rollups.sql: ALTER TABLE flows_1h_mv is not followed by RENAME TABLE flows_1h_mv TO <tmp>, <tmp> TO flows_1h_mv
+
+4. Docker procedure: compose stop connect (17:53:15), make up: clickhouse-migrate ran 17:53:19-17:53:20,
+   Connect started 17:53:26, after the migrator completed.

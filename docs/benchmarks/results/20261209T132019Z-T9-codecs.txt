@@ -1,0 +1,19 @@
+### Codec variants on copies of flows_local (same rows, same ORDER BY, OPTIMIZE FINAL)
+
+combo = bytes CODEC(ZSTD(3)); dst_addr CODEC(ZSTD(3)); dst_as CODEC(ZSTD(1)); dst_country CODEC(ZSTD(1)); dst_net_name CODEC(ZSTD(1)); dst_net_role CODEC(ZSTD(1)); dst_net_site CODEC(ZSTD(1)); dst_net_tenant CODEC(ZSTD(1)); dst_port CODEC(ZSTD(1)); exporter_address CODEC(ZSTD(3)); exporter_name CODEC(ZSTD(1)); exporter_role CODEC(ZSTD(1)); exporter_site CODEC(ZSTD(1)); flow_type CODEC(ZSTD(1)); forwarding_status CODEC(ZSTD(1)); in_if_boundary CODEC(ZSTD(1)); in_if_description CODEC(ZSTD(1)); in_if_index CODEC(ZSTD(1)); in_if_name CODEC(ZSTD(1)); in_if_speed CODEC(ZSTD(1)); ip_tos CODEC(ZSTD(1)); ip_version CODEC(ZSTD(1)); out_if_boundary CODEC(ZSTD(1)); out_if_description CODEC(ZSTD(1)); out_if_index CODEC(ZSTD(1)); out_if_name CODEC(ZSTD(1)); out_if_speed CODEC(ZSTD(1)); packets CODEC(ZSTD(3)); proto CODEC(ZSTD(1)); sampling_rate CODEC(ZSTD(1)); src_addr CODEC(ZSTD(3)); src_as CODEC(ZSTD(1)); src_country CODEC(ZSTD(1)); src_net_name CODEC(ZSTD(1)); src_net_role CODEC(ZSTD(1)); src_net_site CODEC(ZSTD(1)); src_net_tenant CODEC(ZSTD(1)); src_port CODEC(ZSTD(1)); tcp_flags CODEC(ZSTD(1)); time_flow_end CODEC(Delta, ZSTD(1)); time_flow_start CODEC(Delta, ZSTD(1)); time_received CODEC(Delta, ZSTD(1))
+
+| variant | columns changed (bytes/row) | total compressed bytes | bytes / row | total vs base |
+|---|---|---|---|---|
+| base (as migrated) | - | 116,078,783 | 38.7 | 0.0 % |
+| times_delta_zstd | 3 cols: 2.4 -> 0.8 B/row | 111,022,193 | 37.0 | -4.4 % |
+| times_dd_zstd | 3 cols: 2.4 -> 0.8 B/row | 111,046,328 | 37.0 | -4.3 % |
+| counters_t64_zstd1 | 2 cols: 1.5 -> 1.1 B/row | 115,055,119 | 38.4 | -0.9 % |
+| counters_t64_zstd3 | 2 cols: 1.5 -> 1.0 B/row | 114,802,353 | 38.3 | -1.1 % |
+| counters_zstd3 | 2 cols: 1.5 -> 0.5 B/row | 113,291,475 | 37.8 | -2.4 % |
+| ipv6_zstd3 | 3 cols: 12.4 -> 8.0 B/row | 102,774,223 | 34.3 | -11.5 % |
+| ports_as_t64_zstd1 | 9 cols: 10.7 -> 10.8 B/row | 116,449,797 | 38.8 | +0.3 % |
+| ports_as_zstd1 | 9 cols: 10.7 -> 10.4 B/row | 115,164,827 | 38.4 | -0.8 % |
+| small_zstd1 | 5 cols: 0.3 -> 0.1 B/row | 115,535,277 | 38.5 | -0.5 % |
+| lc_zstd1 | 20 cols: 6.1 -> 3.2 B/row | 107,367,173 | 35.8 | -7.5 % |
+| combo (best per class) | 42 cols | 84,761,253 | 28.3 | -27.0 % |
+

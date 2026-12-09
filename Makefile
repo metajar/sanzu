@@ -12,7 +12,7 @@ endif
 export SANZU_VERSION
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-sampling-error test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance audit-provenance lag-drill
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-sampling-error test-distinct-sketch test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance audit-provenance lag-drill
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -40,6 +40,7 @@ test: ## Unit-level checks that need no running stack
 	tests/loadtest_static.sh
 	tests/site_check.sh
 	python3 tests/provenance.py --static
+	tests/migrations_mv_alter.sh
 
 check: ## Every test target that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check
@@ -97,7 +98,7 @@ dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \
 		-v "$(CURDIR)/connect:/connect:ro" --entrypoint sh redpandadata/connect:4.121.0 /connect/dlq/replay.sh $(ARGS)
 
-test-insert-faults: up ## Start the stack, then kill/stall ClickHouse, Connect and Keeper during inserts: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)
+test-insert-faults: up ## Start the stack, then kill/stall ClickHouse, Connect and Keeper during inserts: nothing missing, rollups = raw, duplicates reported (~11 min; docs/benchmarks/insert-faults.md)
 	python3 tests/insert_faults.py
 
 test-provenance: up ## Start the stack, then check every stored flow names its flows-raw record and the provenance audit finds injected duplicates and gaps (leaves it running)
@@ -126,6 +127,9 @@ test-dashboards-boundary: up ## Start the stack, then check the Count (boundary)
 
 test-sampling-error: up ## Start the stack, then check the sampling error (±% at 95 %) panels against the formula on synthetic rows
 	python3 tests/sampling_error.py --live
+
+test-distinct-sketch: up ## Start the stack, then check the distinct-address sketch tables (flows_distinct_5m/1h) against uniqExact on both replicas (docs/benchmarks/distinct-sketch.md)
+	python3 tests/distinct_sketch.py
 
 test-monitoring: ## Check Prometheus targets, tier series and dashboard panels (needs a running stack; does not start it)
 	python3 tests/monitoring.py

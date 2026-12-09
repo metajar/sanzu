@@ -116,6 +116,45 @@ prevented (see Known limitations below).
   (the default) is byte-identical to before. `tests/loadtest_gen.py` (in `make test`) checks the
   sampler against its exact pmf, the value mappings, seed determinism, and that the loader's Bloblang
   draws equal the Python reference.
+- **Distinct addresses beyond 15 days** ([docs/rollups.md](docs/rollups.md#distinct-addresses-beyond-15-days-sketch-tables),
+  [docs/benchmarks/distinct-sketch.md](docs/benchmarks/distinct-sketch.md)): `flows_distinct_5m` (90 days)
+  and `flows_distinct_1h` (365 days, migration `0211`) keep `uniqCombined64(14)` states of the source and
+  destination addresses per bucket, exporter, interface pair and boundary pair. Traffic overview shows
+  "Distinct source addresses", "Distinct destination addresses" and a per-bucket series, each labelled
+  `estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)` (measured against `uniqExact` over 40 seeds and the shared zipf dataset, which gives the 2.9 % max; cardinalities
+  1,000 to 1,000,000; exact below about 1,000 addresses per row). The margin is thin (worst RMSE
+  0.963 %; the measurement is deterministic, but other or more seeds could land above 1.0 % and pick precision 17). Limits: new rows only, no backfill; with sampling the value is
+  a lower bound of the hosts; a row costs up to 2 x 12.3 KB; the two views add about 48 ms CPU (+16 %,
+  spread +-30 %, loaded host) per 50,000 inserted rows; not covered by the reconciliation; Connect rows/s
+  with the views is not measured here. `make test-distinct-sketch`.
+- **Raw flows searched by address** ([docs/rollups.md](docs/rollups.md#searching-raw-flows-by-address),
+  [docs/benchmarks/addr-lookup.md](docs/benchmarks/addr-lookup.md)): bloom_filter skip indexes
+  `src_addr_bf` and `dst_addr_bf` on `flows_local` (`bloom_filter(0.01)`, granularity 4, migration `0212`;
+  1.39 B/row for the pair = 3.7 % of `flows_local`; INSERT CPU +0.8 % per 50,000 rows). On 102M rows over
+  15 days an exact rare address used 363 ms of CPU instead of 10,816 ms; the Raw flows dashboard now adds
+  an exact-address conjunct, results unchanged. **Equality only:** CIDR searches (x1.04) and busy hosts
+  (x0.97) are not helped and still scan the time range. The migration's `MATERIALIZE INDEX` runs as a
+  background mutation on every replica and is not waited for (watch `system.mutations`); until it
+  finishes, existing parts answer as before, only slower. Wall-clock p50/p95 under concurrency was not
+  measured.
+- **Rollup ratio and bytes per flow measured** ([docs/rollups.md](docs/rollups.md#sizing-rows-and-disk-per-flow),
+  [docs/benchmarks/rollup-ratio.md](docs/benchmarks/rollup-ratio.md),
+  [docs/benchmarks/storage.md](docs/benchmarks/storage.md); scripts `loadtest/study/dataset.sh`,
+  `rollup_ratio.py`, `bytes_per_flow.py`). On 3,000,000 zipf flows the rollups hold 0.93 to 0.97 rows per
+  raw row (0.998 at 60,000 flows per bucket); a raw flow costs 38.6 bytes and a rollup row 16.0 / 14.5 /
+  13.8 bytes (1m / 5m / 1h), so the three rollups together cost 43.3 bytes per raw flow. Worked sizing per
+  replica: 0.59 TB at 1,000 flows/s, 5.7 TB at 10,000, 27.8 TB at 50,000 (the larger rates include fitted
+  extrapolations). **These are upper bounds for the independent-dimension zipf generator, not forecasts:**
+  a synthetic correlated model gives 0.38 to 0.77 rows per raw row at 3,000,000 flows. Measure your own
+  ratio before sizing. **Per-column codecs are not adopted (no migration 0210):** four candidates save
+  15.1 to 27.0 % of `flows_local` but raise the dashboard query CPU by 10 to 36 % (limit 5 %) and INSERT
+  CPU by 3 to 16 % (limit 10 %); the IPv6-only `ZSTD(3)` saves 11.5 %. The sketch tables cost 10.4 to 12.2
+  bytes per raw flow covered where measured (300,000 to 3,000,000 flows per bucket); extrapolated per
+  replica, up to 9.6 GB/day for `flows_distinct_1h` and up to 45 GB/day for `flows_distinct_5m` at 50,000
+  flows/s (upper bounds, not forecasts).
+- **Prefix talkers rollup: evaluated, not kept** ([docs/benchmarks/prefix-talkers.md](docs/benchmarks/prefix-talkers.md)):
+  a 1-hour rollup by /24 (/48) prefix pair would be about 21 % of `flows_local`'s bytes per day at 50,000
+  flows/s (extrapolated; threshold 5 %). No table or panel was added.
 - **Docs site: "Coming from Apache Druid"** (`pubhtml/druid/`): a comparison with Druid and Imply,
   a step-by-step move of a Druid NetFlow setup, and what you lose or is still missing, from the
   signed-off study in `docs/research/druid-v2/`, refreshed for the work merged since 0.1.1.
@@ -161,6 +200,28 @@ prevented (see Known limitations below).
   in Docker and in the chart (`images.connect`, default `ghcr.io/metajar/sanzu-connect:<appVersion>`).
   **On upgrade:** if you override `images.connect` with the stock image the render now fails; publish
   or mirror the Sanzu image first.
+- **Enricher outputs as rollup keys** ([docs/rollups.md](docs/rollups.md#enricher-keys),
+  [docs/benchmarks/enricher-rollups.md](docs/benchmarks/enricher-rollups.md)): `flows_1m`, `flows_5m` and
+  `flows_1h` gain seven key columns (migration `0303`, generated by `sanzu-enrich gen` from the `rollup`
+  option of an `Out` field): `exporter_nb_site`, `exporter_nb_role`, `exporter_nb_tenant`,
+  `in_if_nb_type`, `out_if_nb_type`, `src_customer_id`, `dst_customer_id`. Names, descriptions and tags
+  stay raw-only. Each adds +0.00 % rollup rows on the 3,000,000-flow bench dataset (a property of its
+  NetBox and customer data; customers sharing a prefix multiply rows). The migration was applied under
+  insert (1,500 flows/s, 2,250,000 produced = stored; raw and all three rollups equal per hour).
+  **Rows around the change may carry the empty value** for the new keys (before the migration and in the
+  swap minute), and so may flows enriched while NetBox is unavailable; totals stay exact, no backfill. INSERT
+  CPU for 50,000 rows: 2.64 s before, 2.78 s after (5 reps in sequence on a loaded host, inside the
+  spread; no cost claimed or ruled out). The rebuild block in docs/rollups.md selects them, and `tests/rollups.sh` fails if its columns differ from a rollup's.
+  **On upgrade: stop Connect while the migrations run** (Docker: `stop connect`, `run --rm
+  clickhouse-migrate`, `start connect`; Helm: scale the Connect Deployment to 0 before `helm upgrade`, back
+  after; [steps](docs/enrichers.md#outputs-as-rollup-keys)). Kafka holds the flows meanwhile. Each view's
+  `MODIFY QUERY` is followed by renaming it away and back: on ClickHouse 26.8 any `ALTER` on a materialized
+  view changes the deduplication identity of its pushes (UUID instead of name) until the next restart, so
+  without the rename an identical re-sent INSERT was deduplicated in raw but counted twice in all three
+  rollups after one replica restarted ([root cause and repro](docs/benchmarks/enricher-rollups.md#mv-dedup-after-alter)).
+  `make test` refuses a migration that ALTERs an insert view without that rename
+  (`tests/migrations_mv_alter.sh`); `FAULTS=retry-block-restart` in `tests/insert_faults.py` re-sends one
+  token across the migration and a one-replica restart, through both replicas.
 
 ### Fixed
 

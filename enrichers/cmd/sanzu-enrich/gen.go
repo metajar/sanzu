@@ -437,6 +437,21 @@ func (g *generator) migrations(infos []sdk.Info) error {
 		}
 		next++
 	}
+	// Then the rollup keys: one file for every flagged output the rollup tables lack.
+	have2, err := migratedRollupColumns(g.root, files)
+	if err != nil {
+		return err
+	}
+	sql, err := rollupMigration(next, infos, have2)
+	if err != nil {
+		return err
+	}
+	if sql != nil {
+		if next > 399 {
+			return errRollupRange
+		}
+		return g.emit(fmt.Sprintf("clickhouse/migrations/%04d_enrich_rollups.sql", next), sql)
+	}
 	return nil
 }
 
@@ -460,16 +475,21 @@ func schemaDoc(infos []sdk.Info) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "<!-- %s -->\n# Enricher columns\n\n", header)
 	b.WriteString("Columns that enrichers add to `sanzu.flows` and `sanzu.flows_local`, after the core columns of [schema.md](schema.md). A column holds its type's default ('', 0, false, []) when the enricher is disabled, skipped the flow or could not resolve it; `enrich_missing` says which (`<name>`: not in the source, `<name>:unavailable`: could not tell, `<name>:stale`: old value).\n\n")
-	b.WriteString("| Enricher | Column | Type | Description |\n|---|---|---|---|\n")
+	b.WriteString("Columns marked **rollup** are also key columns of `flows_1m`, `flows_5m` and `flows_1h`.\n\n")
+	b.WriteString("| Enricher | Column | Type | Rollup | Description |\n|---|---|---|---|---|\n")
 	n := 0
 	for _, in := range infos {
 		for _, c := range in.Columns {
-			fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s |\n", in.Name, c.Name, c.CHType, strings.NewReplacer("|", "\\|", "\n", " ").Replace(c.Doc))
+			roll := ""
+			if c.Rollup {
+				roll = "yes"
+			}
+			fmt.Fprintf(&b, "| `%s` | `%s` | `%s` | %s | %s |\n", in.Name, c.Name, c.CHType, roll, strings.NewReplacer("|", "\\|", "\n", " ").Replace(c.Doc))
 			n++
 		}
 	}
 	if n == 0 {
-		b.WriteString("| | (none yet) | | |\n")
+		b.WriteString("| | (none yet) | | | |\n")
 	}
 	return b.Bytes()
 }
@@ -500,8 +520,9 @@ func envFile(infos []sdk.Info) []byte {
 }
 
 type manifestColumn struct {
-	Name string `json:"name"`
-	Type string `json:"type"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Rollup bool   `json:"rollup,omitempty"`
 }
 
 type manifestEnricher struct {
@@ -538,7 +559,7 @@ func manifestFile(infos []sdk.Info) ([]byte, error) {
 			e.Bindings = append(e.Bindings, manifestBind{b.Prefix, b.Key})
 		}
 		for _, c := range in.Columns {
-			e.Columns = append(e.Columns, manifestColumn{c.Name, c.CHType})
+			e.Columns = append(e.Columns, manifestColumn{c.Name, c.CHType, c.Rollup})
 		}
 		for _, c := range in.Config {
 			if c.Secret {

@@ -63,7 +63,7 @@ type InterfaceOut struct {
 	Name        string   `sanzu:"name"`
 	Description string   `sanzu:"description,highcard"`
 	Speed       uint64   `sanzu:"speed"` // bit/s
-	Type        string   `sanzu:"type"`
+	Type        string   `sanzu:"type,rollup"`
 	Tags        []string `sanzu:"tags"`
 }
 

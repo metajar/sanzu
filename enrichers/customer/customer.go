@@ -62,7 +62,7 @@ type Key struct {
 }
 
 type Out struct {
-	ID   string `sanzu:"id"`
+	ID   string `sanzu:"id,rollup"`
 	Name string `sanzu:"name"`
 }
 

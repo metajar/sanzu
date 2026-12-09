@@ -1,0 +1,22 @@
+  P  configuration                       mean card   RMSE %  max |err| %  n
+ 12  single sketch                             100    0.000        0.000  
+ 12  single sketch                            1000    1.192        2.400  
+ 12  single sketch                           10000    2.763        5.140  
+ 12  single sketch                          100000    1.591        3.781  
+ 12  single sketch                         1000000    2.159        5.210  
+ 12  day (288 x 5m)                          99673    1.606        3.639  
+ 12  month (720 x 1h)                       972617    2.110        5.128  
+ 14  single sketch                             100    0.000        0.000  
+ 14  single sketch                            1000    0.563        1.600  
+ 14  single sketch                           10000    0.575        1.330  
+ 14  single sketch                          100000    0.747        1.892  
+ 14  single sketch                         1000000    0.841        2.582  
+ 14  day (288 x 5m)                          99673    0.741        1.863  
+ 14  month (720 x 1h)                       972617    0.790        2.350  
+ 17  single sketch                             100    0.000        0.000  
+ 17  single sketch                            1000    0.000        0.000  
+ 17  single sketch                           10000    0.175        0.430  
+ 17  single sketch                          100000    0.235        0.555  
+ 17  single sketch                         1000000    0.276        0.755  
+ 17  day (288 x 5m)                          99673    0.233        0.524  
+ 17  month (720 x 1h)                       972617    0.263        0.757  

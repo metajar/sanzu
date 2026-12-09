@@ -1,0 +1,26 @@
+Output: \'clickhouse-01\', groupBitmapState(kafka_offset)
+
+Aggregating
+│  Keys: toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024)
+│  Aggregates: groupBitmapState(kafka_offset)
+│  Skip merging: 0
+└──Filter
+   │  Filter column: kafka_partition = 2 AND intDiv(kafka_offset, 1024) >= 209 AND intDiv(kafka_offset, 1024) <= 210 AND toYYYYMMDD(time_received) = 20261124
+   └──ReadFromMergeTree (prov_bm)
+         Read type: Default
+         Parts: 1 | Granules: 1
+         Output: kafka_partition, intDiv(kafka_offset, 1024), toYYYYMMDD(time_received), groupBitmapState(kafka_offset)
+         Indexes:
+           PrimaryKey
+             Keys:
+               toYYYYMMDD(time_received)
+               kafka_partition
+               intDiv(kafka_offset, 1024)
+             Condition: and((toYYYYMMDD(time_received) in [20261124, 20261124]), and((intDiv(kafka_offset, 1024) in (-Inf, 210]), and((intDiv(kafka_offset, 1024) in [209, +Inf)), (kafka_partition in [2, 2]))))
+             Parts: 1/1
+             Granules: 1/138
+             Search Algorithm: binary search
+           Ranges: 1
+
+--- same query, run: read_rows / CPU
+{'cpu_ms': 6.322, 'rows': 64, 'bytes': 20352, 'marks': 1, 'ms': 7}

@@ -65,6 +65,59 @@ A key that the flow simply does not carry (interface index 0, address `::`, or a
 Rows are not repaired later. ClickHouse mutations on the raw table are heavy and the rollup views
 never fire again, so `:unavailable` rows stay as they are.
 
+## Outputs as rollup keys
+
+By default an enricher column exists only in `sanzu.flows` (15 days). Tag an output `rollup` and
+`sanzu-enrich gen` also writes one migration (`03NN_enrich_rollups.sql`) that appends the column to the
+sorting key of `flows_{1m,5m,1h}_local`, adds it to the Distributed tables and replaces each
+rollup view with `ALTER ... MODIFY QUERY` (never a drop), then renames each view away and back so that
+re-sent INSERTs stay deduplicated in the rollups after a ClickHouse restart. Totals stay exact. Rows stored
+before the migration, and rows around it, may carry the empty value for the new key.
+
+**Stop Connect while a rollup migration runs** (the release carrying `0303_enrich_rollups.sql`, and any later
+`03NN_enrich_rollups.sql`). Kafka keeps the flows meanwhile; Connect resumes from its committed offsets.
+
+- Docker: `docker compose --env-file .env -f deploy/docker/compose.yaml stop connect`, then `make up`.
+  `make up` runs `clickhouse-migrate` and starts Connect only once it has completed (Connect depends on
+  it), so Connect is down for the whole migration. Running `make up` with Connect still up would migrate
+  under a running Connect. Without rebuilding anything: `stop connect`, `run --rm clickhouse-migrate`,
+  `start connect` (same `docker compose --env-file .env -f deploy/docker/compose.yaml` prefix).
+- Helm: the migrations are a pre-upgrade hook and the old Connect keeps writing while it runs, so scale it
+  down first and back up after:
+
+  ```sh
+  kubectl -n <ns> scale deployment/<fullname>-connect --replicas=0
+  kubectl -n <ns> wait --for=delete pod --timeout=180s \
+    -l app.kubernetes.io/instance=<release>,app.kubernetes.io/component=connect
+  helm upgrade <release> ...          # the pre-upgrade hook Job applies the migrations
+  kubectl -n <ns> scale deployment/<fullname>-connect --replicas=<connect.replicas>
+  ```
+
+  `<fullname>` is the release name unless `fullnameOverride` is set. With `connect.autoscaling.enabled`
+  the Deployment has no `replicas` and the HPA does not scale up from 0: scale to
+  `connect.autoscaling.minReplicas` in the last step.
+
+Migrating with Connect running anyway: an INSERT that starts within one of the renames (about 0.2 ms
+per view) skips that view and the rollup is short; an INSERT that lands between a view's `MODIFY QUERY` and
+its rename (milliseconds) and is re-sent later counts twice there. Either makes the rollup differ from raw
+for that hour: `SanzuRollupMismatch` fires once the hour is checked and
+[rebuilding the hour from raw](rollups.md#rebuild-a-rollup-from-raw) repairs it. A hand-written migration
+that ALTERs a rollup view needs the same rename and the same stop:
+[why](benchmarks/enricher-rollups.md#mv-dedup-after-alter).
+
+Every key column multiplies rollup rows by the number of distinct values it adds, so tag an output only if
+
+1. it is a function of keys the rollup already has (`exporter_address`, `in_if_index`,
+   `out_if_index`) or has a small fixed set of values (a customer id), and
+2. it raises 1-hour rollup rows per raw row by at most 5 % on a zipf run with enrichers
+   (`tests/enrichers_rollup_cardinality.sh`; [numbers](benchmarks/enricher-rollups.md)), and
+3. it is not free text, a list or something that is edited often: descriptions and tags are
+   refused (`highcard`, `[]string` and `float64` outputs cannot be `rollup`).
+
+Renaming a value at the source (a NetBox site, say) splits a rollup row from then on, because old rows
+keep the old value. Removing the tag later does not remove the key; that takes a hand-written migration.
+The shipped enrichers tag: see `docs/schema-enrichers.md` (the Rollup column).
+
 ## How fresh is a value?
 
 An enricher either **lists** its source (all three shipped ones) or **looks up** one key at a time.
@@ -281,6 +334,10 @@ double that answers: one object, none, two, 404, 403, 500 and a timeout.
 - Each output becomes a column named `<prefix><field>`. The scaffold sets the prefix to
   `<name>_` in `Bindings[].Prefix`; change it there, before the first `gen`, for another name
   (`exporter_` would give `exporter_team`).
+
+- Add `,rollup` to an output's tag (`Site string \`sanzu:"site,rollup"\``) to make its column a key
+  of `flows_1m`, `flows_5m` and `flows_1h` as well as a raw column; see
+  [Outputs as rollup keys](#outputs-as-rollup-keys).
 
 The scaffold assumes an HTTP/JSON API. For a table that is compiled in or read from a file, see
 [From a static table](#from-a-static-table) below.

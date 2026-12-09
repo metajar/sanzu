@@ -160,6 +160,7 @@
     <tr><td><code>sanzu.flows_local</code></td><td><code>ReplicatedMergeTree</code></td><td>One per replica. Partitioned by <code>toYYYYMMDD(time_received)</code>, ordered by <code>(toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)</code>, rows kept 15 days (<code>ttl_only_drop_parts = 1</code>).</td></tr>
     <tr><td><code>sanzu.flows</code></td><td><code>Distributed('{cluster}', sanzu, flows_local, rand())</code></td><td>Connect inserts here. Queries read here.</td></tr>
     <tr><td><code>sanzu.schema_migrations</code></td><td><code>ReplicatedMergeTree</code></td><td><code>version String, applied_at DateTime</code>, written by <code>clickhouse/migrate.sh</code>.</td></tr>
+    <tr><td><code>sanzu.flows_distinct_5m_local</code>, <code>flows_distinct_1h_local</code> (unreleased)</td><td><code>ReplicatedAggregatingMergeTree</code></td><td>Migration <code>0211</code>. Per time bucket, exporter, interface pair and boundary pair, <code>src_addrs</code> and <code>dst_addrs</code> as <code>AggregateFunction(uniqCombined64(14), IPv6)</code>. Kept 90 days (5m) and 365 days (1h); new rows only. The Distributed tables <code>flows_distinct_5m</code> and <code>flows_distinct_1h</code> are read with <code>uniqCombined64Merge(14)</code>: estimates, not counts, and not covered by the reconciliation.</td></tr>
     <tr><td><code>sanzu.rollup_reconcile</code></td><td>plain <code>MergeTree</code></td><td>One per replica (not replicated), rows kept 30 days. The refreshable view <code>sanzu.rollup_reconcile_mv</code> appends a raw-against-rollup check every 15 minutes: <a href="../operate/monitoring.html#rollup-reconciliation">Rollup reconciliation</a>.</td></tr>
   </tbody>
 </table>
@@ -299,6 +300,9 @@
 <p><strong>Repair.</strong> There is no tested procedure for removing duplicate raw rows. The copies are identical in every column, so <code>DELETE ... WHERE kafka_partition = p AND kafka_offset = o</code> removes <strong>all</strong> of them, not the extra ones. A redelivery duplicate was counted in the rollups too, so after raw is repaired those hours must also be rebuilt from raw; a block doubled in raw alone by a ClickHouse crash left the rollups right. Until a procedure exists, leave the rows and record the hours. Once raw rows have expired, rollups cannot be repaired from them. Measured cost of reading the figures, Docker stack, a synthetic 57.6 million rows in one hour: the duplicate panel 4.4-5.2 s and 26 MB, the missing-offsets panel 4.5-4.8 s and 16 MB, the audit 7.5 s when nothing is wrong <span class="badge badge-measured">measured</span>.</p>
 <p>On the Pipeline health dashboard, the collapsed <em>Provenance</em> row shows the same two figures without the split: <a href="../operate/dashboards.html#provenance-raw-flows-by-kafka-offset">Dashboards tour</a>.</p>
 
+<h2 id="skip-indexes">Skip indexes on raw flows</h2>
+<p><strong>Unreleased (in the next release).</strong> Migration <code>0212</code> adds <code>src_addr_bf</code> and <code>dst_addr_bf</code> to <code>flows_local</code>: <code>bloom_filter(0.01)</code>, granularity 4, on <code>src_addr</code> and <code>dst_addr</code>. They serve equality filters only, not CIDR ranges or busy hosts, and coexist with the projection <code>prov_bm</code> (0203): the sink's offset lookup still reads <code>prov_bm</code>. The migration materializes them for existing parts as a background mutation. Measurements and limits: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/addr-lookup.md">docs/benchmarks/addr-lookup.md</a>.</p>
+
 <h2 id="rollups">Rollup tables</h2>
 <p>A rollup is a pre-added copy of the data for long time ranges. Materialized views (queries ClickHouse runs on every insert) fill three of them from each insert into <code>flows_local</code>. Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md"><code>docs/rollups.md</code></a>.</p>
 
@@ -316,7 +320,7 @@
 <p>For each rollup <code>R</code> there are three objects: <code>sanzu.flows_R_local</code> (<code>ReplicatedSummingMergeTree</code>, one per replica, holds the data), <code>sanzu.flows_R</code> (distributed, queries read here) and <code>sanzu.flows_R_mv</code> (the materialized view). The views see new inserts only.</p>
 
 <h3 id="rollup-columns">Rollup columns</h3>
-<p>A rollup has 37 columns: the bucket start, 33 dimensions and 3 measures. Names and types are the same as in <code>flows</code>, so dashboard SQL works on any of the four tables (except where it needs a column the rollups drop).</p>
+<p>A rollup has 37 columns: the bucket start, 33 dimensions and 3 measures (plus the seven enricher keys below, from migration 0303). Names and types are the same as in <code>flows</code>, so dashboard SQL works on any of the four tables (except where it needs a column the rollups drop).</p>
 
 <div class="table-wrap">
 <table>
@@ -328,6 +332,9 @@
   </tbody>
 </table>
 </div>
+
+<h3 id="rollup-enricher-keys">Enricher keys</h3>
+<p><strong>Unreleased (in the next release).</strong> Seven more key columns, appended to the sorting key of all three rollups by migration <code>0303</code>: <code>exporter_nb_site</code>, <code>exporter_nb_role</code>, <code>exporter_nb_tenant</code>, <code>in_if_nb_type</code>, <code>out_if_nb_type</code>, <code>src_customer_id</code> and <code>dst_customer_id</code>. They are the columns marked "Rollup" in <code>docs/schema-enrichers.md</code>. Rows rolled up before the migration carry the empty value in them; totals stay exact.</p>
 
 <h3 id="rollup-measures">Rollup measures</h3>
 <div class="table-wrap">
@@ -417,9 +424,11 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
     <li><a href="#protocol-and-counters">Protocol and counters</a></li>
     <li><a href="#data-quality">Data quality</a></li>
     <li><a href="#provenance">Provenance</a></li>
+    <li><a href="#skip-indexes">Skip indexes on raw flows</a></li>
     <li><a href="#rollups">Rollup tables</a>
       <ol>
         <li><a href="#rollup-columns">Rollup columns</a></li>
+        <li><a href="#rollup-enricher-keys">Enricher keys</a></li>
         <li><a href="#rollup-measures">Rollup measures</a></li>
       </ol>
     </li>

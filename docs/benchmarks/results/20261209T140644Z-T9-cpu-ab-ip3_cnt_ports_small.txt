@@ -1,0 +1,20 @@
+### CPU A/B: A = flows_codec_base, B = flows_codec_ip3_cnt_ports_small (9 paired alternating reps; CPU = user + system microseconds)
+
+| rep | order | load1 before | load1 after | A query-set CPU ms | B query-set CPU ms | B/A | A INSERT CPU ms | B INSERT CPU ms | B/A |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | A,B | 24.53 | 26.22 | 3227 | 3207 | 0.994 | 5894 | 5197 | 0.882 |
+| 2 | B,A | 26.22 | 23.22 | 3490 | 4199 | 1.203 | 5427 | 5612 | 1.034 |
+| 3 | A,B | 23.22 | 21.48 | 3632 | 3510 | 0.966 | 5608 | 7182 | 1.281 |
+| 4 | B,A | 21.48 | 22.22 | 2542 | 2877 | 1.132 | 6026 | 5602 | 0.930 |
+| 5 | A,B | 22.22 | 24.98 | 4076 | 4170 | 1.023 | 7631 | 7551 | 0.990 |
+| 6 | B,A | 24.98 | 24.67 | 3370 | 4658 | 1.382 | 7136 | 7750 | 1.086 |
+| 7 | A,B | 24.67 | 32.73 | 3775 | 4169 | 1.104 | 6066 | 6073 | 1.001 |
+| 8 | B,A | 32.73 | 32.44 | 3009 | 3156 | 1.049 | 5457 | 6146 | 1.126 |
+| 9 | A,B | 32.44 | 29.54 | 2601 | 3239 | 1.245 | 4917 | 6964 | 1.416 |
+
+Each rep runs the 5-query set 3 times per side. Query-set CPU B/A: sum over reps 1.116, median of reps 1.104 (min 0.966, max 1.382). INSERT CPU B/A: sum 1.072, median 1.034 (min 0.882, max 1.416). read_rows A 17000576 / B 17000576, read_bytes (uncompressed) A 404431752 / B 404431752 per query-set run.
+
+Per query, CPU summed over all reps (B/A): raw_flows 2120 -> 2101 ms (0.99); top_as 6109 -> 6828 ms (1.12); top_country 4456 -> 4593 ms (1.03); top_prefix 5265 -> 6222 ms (1.18); top_as_series 11774 -> 13440 ms (1.14).
+
+Thresholds: query set <= 1.05, INSERT <= 1.10.
+
