@@ -57,6 +57,14 @@ want_cols=$(q "SELECT arrayStringConcat(groupArray(name || ':' || type), ' ') FR
                 ORDER BY position)")
 want_cols="$want_cols bytes:UInt64 packets:UInt64 flow_count:UInt64"
 [ "$(echo "$want_cols" | wc -w)" -eq 37 ] || fail "could not read flows_local columns: '$want_cols'"
+# Then the enricher outputs tagged `rollup` (generated migrations 03xx append them after the measures),
+# in manifest order, which is the order the generator adds them in.
+enr_cols=$(python3 -c '
+import json, sys
+m = json.load(open(sys.argv[1]))
+print(" ".join(c["name"] + ":" + c["type"] for e in m["enrichers"] for c in e["columns"] if c.get("rollup")))
+' "$ROOT/enrichers/manifest.json") || fail "could not read rollup columns from enrichers/manifest.json"
+[ -z "$enr_cols" ] || want_cols="$want_cols $enr_cols"
 
 for R in $ROLLUPS; do
     case $R in
