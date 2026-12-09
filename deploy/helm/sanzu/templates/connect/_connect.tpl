@@ -45,11 +45,21 @@ sanzu.connect.pipelineFile: the file under /connect that Connect runs.
 
 {{/*
 sanzu.connect.checkpointLimit: un-acked records per partition: connect.pipeline.checkpointLimit, else the
-pipeline's own default (60000 exactly-once, 20000 at-least-once).
+pipeline's own default (20000 in both modes).
 */}}
 {{- define "sanzu.connect.checkpointLimit" -}}
 {{- $p := .Values.connect.pipeline -}}
-{{- if eq (include "sanzu.connect.delivery" .) "exactly-once" -}}{{ int ($p.checkpointLimit | default 60000) }}{{- else -}}{{ int ($p.checkpointLimit | default 20000) }}{{- end -}}
+{{- if eq (include "sanzu.connect.delivery" .) "exactly-once" -}}{{ int ($p.checkpointLimit | default 20000) }}{{- else -}}{{ int ($p.checkpointLimit | default 20000) }}{{- end -}}
+{{- end -}}
+
+{{/*
+sanzu.connect.memoryLimit: the memory limit of a Connect pod: connect.resources.limits.memory, else the
+default of the delivery mode (1Gi exactly-once: rows are held serialized and the sink bounds them;
+3Gi at-least-once: in-flight flows are held as structured rows).
+*/}}
+{{- define "sanzu.connect.memoryLimit" -}}
+{{- $set := dig "limits" "memory" "" (.Values.connect.resources | default dict) -}}
+{{- if $set -}}{{ $set }}{{- else if eq (include "sanzu.connect.delivery" .) "exactly-once" -}}1Gi{{- else -}}3Gi{{- end -}}
 {{- end -}}
 
 {{/*
@@ -67,10 +77,9 @@ sanzu.connect.validate: refuses combinations that would run wrong. Included by t
 {{- $parts := int .Values.kafka.topics.flowsRaw.partitions -}}
 {{- $cp := int (include "sanzu.connect.checkpointLimit" .) -}}
 {{- $count := int $v.blocks.count -}}
-{{- $rows := int $v.sink.maxRows -}}
 {{- if lt $count 1 -}}{{- fail "connect.blocks.count must be at least 1" -}}{{- end -}}
-{{- if lt $cp (add $rows $count) -}}
-{{- fail (printf "connect.pipeline.checkpointLimit (%d) must be at least connect.sink.maxRows + connect.blocks.count (%d + %d): a full INSERT could not be held" $cp $rows $count) -}}
+{{- if lt $cp $count -}}
+{{- fail (printf "connect.pipeline.checkpointLimit (%d) must be at least connect.blocks.count (%d): a block could never be completed" $cp $count) -}}
 {{- end -}}
 {{- /* The exactly-once output holds up to 1024 blocks at once (fixed in the sanzu_clickhouse adapter). Each
        partition can have ceil(checkpointLimit / blocks.count) blocks being written plus one being cut. */ -}}

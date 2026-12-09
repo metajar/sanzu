@@ -135,7 +135,7 @@ Every Connect replica holds the whole table of each listed enricher. Add to the 
 
 **150 MiB per 100,000 entries** (all enrichers together; for NetBox, devices + interfaces)
 
-so `connect.resources.limits.memory` = 3Gi (the pipeline's own need at high rates) + 150 MiB x entries / 100,000, rounded up. 100k interfaces fit in the default 3Gi's headroom only at moderate rates: with 300k set 4Gi. `GOMEMLIMIT` follows at 90 % of the limit (`connect.goMemLimit` overrides). Raise the request too.
+so `connect.resources.limits.memory` = 3Gi at-least-once (the pipeline's own need at high rates; exactly-once holds rows serialized and bounds them: 1Gi) + 150 MiB x entries / 100,000, rounded up. 100k interfaces fit in the default 3Gi's headroom only at moderate rates: with 300k set 4Gi. `GOMEMLIMIT` follows at 90 % of the limit (`connect.goMemLimit` overrides). Raise the request too.
 
 Where it comes from, measured on the Docker stack with the NetBox test double (peak cgroup memory of the Connect container over several re-syncs, which hold the old and the new table and the pages being decoded; about 100 flows/s; no `GOMEMLIMIT`; load average 15-21 on 16 cores):
 
@@ -202,7 +202,7 @@ at the peak rate:
 The shipped configuration was measured on one 16-vCPU host up to 19,569 flows/s (Connect saturated)
 and kept up at 16,000 flows/s. Rows marked (extrapolated) apply the measured per-core rate to higher
 rates and are not measurements; check them with `make bench-loadtest` (or real traffic) before
-relying on them. Keep the Connect memory limit at 3Gi.
+relying on them. Keep the Connect memory limit at 3Gi for at-least-once (the default; exactly-once defaults to 1Gi, `connect.sink.maxInFlightRows` bounds the rows it holds).
 Turning on input batching (`connect.pipeline.inputBatchCount: 2000`, `inputBatchPeriod: 200ms`)
 cuts Connect cores by about a quarter (3,260 instead of 2,440 flows/s per core) but sends a rejected row's whole input batch to `flows-dlq`.
 

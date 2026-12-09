@@ -223,9 +223,11 @@ connect:
     # replica measured; keep >= 3 replicas. These defaults (3 x 1 CPU)
     # suit ~5,000 flows/s. Scale with `replicas` or `autoscaling` below; more than 24 replicas need
     # more flows-raw partitions (kafka.topics.flowsRaw.partitions). In-flight flows are held as
-    # structured rows, so 1Gi made Go's GC thrash at high rates: keep the 3Gi limit.
+    # structured rows, so 1Gi made Go's GC thrash at high rates: keep the 3Gi limit. Exactly-once holds
+    # rows serialized (about 2 KB each) and bounds them (sink.maxInFlightRows): 1Gi.
     requests: {cpu: "1", memory: 1Gi}
-    limits: {memory: 3Gi}
+    # limits.memory unset = 1Gi for exactly-once, 3Gi for at-least-once (set it to override either).
+    limits: {}
   # CPU-based HorizontalPodAutoscaler (templates/connect/hpa.yaml). When enabled it owns the
   # replica count (connect.replicas is then ignored). Utilisation is measured against
   # resources.requests.cpu, so set requests to the cores one replica should use at the target.
@@ -251,8 +253,10 @@ connect:
   # ClickHouse parts and Keeper load; a long one adds latency (up to period). Ignored in at-least-once.
   # (Replaces pipeline.inputBatchCount / inputBatchPeriod, which fail the render.)
   blocks:
-    count: 10000
+    count: 1000
     period: 5s
+    # Largest fetch per partition from Kafka (bounds the records read ahead of the output).
+    fetchMaxBytes: 8MiB
   sink:
     # Rows per INSERT (exactly-once).
     maxRows: 50000
@@ -263,6 +267,11 @@ connect:
     visibilityTimeout: 60m
     # Quiet time before a part counts as gone and the block is sent under a new token.
     settle: 10s
+    # Rows held in memory by blocks waiting for their turn or for ClickHouse: -1 = derived (40 % of the Go
+    # memory limit / 3 KB per held row), 0 = no bound, else the number of rows.
+    maxInFlightRows: -1
+    # Blocks of a partition prepared in parallel (experimental; 1 = off).
+    claimConcurrency: 1
   # ClickHouse output of the at-least-once pipeline (connect/pipeline-at-least-once.yaml): rows per
   # INSERT, parallel INSERTs, retries of a batch INSERT before it is split into rows, retries of one row
   # after a data error (a row that still fails goes to flows-dlq; transient failures are retried
@@ -274,11 +283,11 @@ connect:
     rowRetries: 1
   # Kafka input and processing (connect/pipeline*.yaml): processing threads per replica
   # (-1 = one per CPU) and un-acked flows per partition. checkpointLimit unset = the pipeline's own
-  # default: 60000 for exactly-once (at least sink.maxRows + blocks.count), 20000 for at-least-once.
+  # default: 20000 (exactly-once: at least sink.maxRows + blocks.count).
   # Load test B (docs/benchmarks/load-test-b.md) measured these for at-least-once.
   pipeline:
     threads: -1
-    # checkpointLimit: 60000
+    # checkpointLimit: 20000
   # Extra env, e.g. GEOIP_DB (a combined DB from connect/data/tools/geoip_compile.py) and
   # GEOIP_DB_EPOCH for a real GeoIP DB; see docs/enrichment.md.
   env: []

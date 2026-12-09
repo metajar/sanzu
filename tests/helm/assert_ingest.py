@@ -201,7 +201,9 @@ def check_connect(docs, case):
         # exactly-once: blocks, rows per INSERT and checkpoint limit (the case "exactly-once" sets its own
         # blocks and rows; the in-flight count is fixed inside the output, so there is no knob for it)
         own = case == "exactly-once"
-        plain.update({"CONNECT_CHECKPOINT_LIMIT": "60000", "CONNECT_INPUT_BATCH_COUNT": "5000" if own else "10000",
+        plain.update({"CONNECT_CHECKPOINT_LIMIT": "20000", "CONNECT_INPUT_BATCH_COUNT": "5000" if own else "1000",
+                      "CONNECT_FETCH_MAX_BYTES": "8MiB", "CONNECT_MAX_IN_FLIGHT_ROWS": "-1",
+                      "CONNECT_SINK_CLAIM_CONCURRENCY": "1",
                       "CONNECT_INPUT_BATCH_PERIOD": "2s" if own else "5s",
                       "CONNECT_SINK_MAX_ROWS": "40000" if own else "50000",
                       "CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT": "20m" if own else "10m",
@@ -213,10 +215,14 @@ def check_connect(docs, case):
         # at-least-once keeps 0.1.x: input batching off, 20000 un-acked flows per partition
         plain.update({"CONNECT_CHECKPOINT_LIMIT": "20000",
                       "CONNECT_INPUT_BATCH_COUNT": "1", "CONNECT_INPUT_BATCH_PERIOD": "50ms"})
-        for k in ("CONNECT_SINK_MAX_ROWS", "CONNECT_SINK_VISIBILITY_TIMEOUT", "CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT", "CONNECT_SINK_SETTLE", "CONNECT_SINK_MAX_IN_FLIGHT", "CLICKHOUSE_URLS"):
+        for k in ("CONNECT_FETCH_MAX_BYTES", "CONNECT_MAX_IN_FLIGHT_ROWS", "CONNECT_SINK_CLAIM_CONCURRENCY", "CONNECT_SINK_MAX_ROWS", "CONNECT_SINK_VISIBILITY_TIMEOUT", "CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT", "CONNECT_SINK_SETTLE", "CONNECT_SINK_MAX_IN_FLIGHT", "CLICKHOUSE_URLS"):
             t.ok(k not in env, f"{case}: connect env has no {k} in at-least-once mode")
     for k, want in plain.items():
         t.eq(dig(env, k, "value"), want, f"{case}: connect env {k}")
+    # memory limit follows the delivery mode (1Gi exactly-once, 3Gi at-least-once) unless set
+    mem = dig(c, "resources", "limits", "memory")
+    if case not in ("connect-autoscaling",):
+        t.eq(mem, "1Gi" if eo else "3Gi", f"{case}: connect memory limit")
     t.eq(dig(env, "KAFKA_SASL_PASSWORD", "valueFrom", "secretKeyRef"), {"name": f"{REL}-connect", "key": "password"},
          f"{case}: KAFKA_SASL_PASSWORD from KafkaUser secret")
     chsec = "sanzu-clickhouse-users-ext" if case == "ha" else f"{REL}-clickhouse-users"
