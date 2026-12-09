@@ -27,13 +27,13 @@ challenges.
 | R4 | Kafka provenance columns and audit | T4 | unreleased (am/lead-accuracy-guard @ 7762250, migration 0200) | M | Exact redelivery count within retention |
 | R5 | Deterministic sharding key before shard 2 | T5 (re-scoped) | open | S | Necessary, not sufficient, for dedup across shards |
 | R6 | Sampling uncertainty, packet counts only | T6 (re-scoped) | open | S | Makes estimate error visible where the model holds |
-| R7 | Distinct-count sketch tables | T10 | open | M | New metric; approximate, labelled with measured RMSE |
-| R8 | Address index on raw (benchmarked) | T11 | open | M | None; performance |
+| R7 | Distinct-count sketch tables | T10 | unreleased (migration 0211, `docs/benchmarks/distinct-sketch.md`; label `estimated; RMSE 1.0 %, max 2.9 % over 40 seeds`) | M | New metric; approximate, labelled with measured RMSE |
+| R8 | Address index on raw (benchmarked) | T11 | unreleased (bloom_filter, migration 0212, `docs/benchmarks/addr-lookup.md`; equality only, p50/p95 under concurrency not measured) | M | None; performance |
 | R9 | Tiered and longer raw retention | T9 + T13 | open | M | None; retention |
 | R10 | Query lanes and dashboard cache | T14 | open | S–M | Cache staleness bounded by TTL |
 | R11 | Realistic-cardinality generator, rollup ratio, bytes per flow | T7, T8 | open | M | None; it makes sizing claims sourceable |
 | R12 | "Current name" overlay | first study, table row 12 | open | S | Druid-style current labels next to the stamped ones |
-| R13 | Prefix talkers rollup | T12 | open | M | Exact sums at prefix level past 15 days |
+| R13 | Prefix talkers rollup | T12 | evaluated, not kept (about 21 % of raw bytes per day against a 5 % threshold, `docs/benchmarks/prefix-talkers.md`) | M | Exact sums at prefix level past 15 days |
 | D1 | Publish "Coming from Apache Druid" docs | new | open (these drafts) | S | Sets honest expectations |
 | D2 | Druid ↔ Sanzu parity harness | new | open | M | Makes migration acceptance testable |
 | D3 | History table for exported Druid aggregates | new | open | M | Prevents historical rows being counted as single flows |
