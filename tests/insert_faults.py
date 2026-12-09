@@ -472,7 +472,10 @@ def fault_ch_kill(ds, info):
     wait_healthy("clickhouse-01")
     # batches Connect gave up on after its own retries; it then retries them forever
     errors = insert_errors() - before
-    info["evidence"] = lambda: {"connect_failed_batches": errors or insert_errors() - before}
+    # the kill hit an INSERT when it left unfinished (tmp) parts, or when Connect counted a failed INSERT; the sink
+    # fails over to clickhouse-02, so in exactly-once the unfinished parts are the usual evidence
+    info["evidence"] = lambda: {"connect_failed_batches": errors or insert_errors() - before,
+                                "unfinished_insert_parts": info["window"]["unfinished_insert_parts"]}
 
 
 def pause_mid_stream(ds, info, service, after_start=None):
