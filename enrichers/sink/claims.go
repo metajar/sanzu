@@ -101,12 +101,19 @@ func splitShards(run []*item, p int32, day, shards int, weights []int) []*claim 
 	return out
 }
 
-// plainClaims groups rows without provenance into capped runs (no tokens).
-func plainClaims(items []*item, maxRows int) []*claim {
+// plainClaims groups rows without provenance into capped runs (no tokens), except rows with their
+// own token (rows mode), which get one claim each.
+func plainClaims(items []*item, maxRows int, rowTokens bool) []*claim {
 	var out []*claim
 	var cur []*item
 	for _, it := range items {
 		if it.row.HasProvenance() {
+			continue
+		}
+		if rowTokens && it.row.Token != "" {
+			// rows mode without provenance: the row's own token is all there is (no lookup), one
+			// INSERT per row so that its token covers exactly that row
+			out = append(out, &claim{plain: true, items: []*item{it}})
 			continue
 		}
 		cur = append(cur, it)

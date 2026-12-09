@@ -19,6 +19,9 @@ type failure struct {
 	err error
 }
 
+// maxTokenRetries bounds the :v<n> re-claims of one claim.
+const maxTokenRetries = 4
+
 type lookupOut struct {
 	hits     map[int64]bool
 	complete bool
@@ -192,6 +195,9 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 
 func (s *Sink) tokenFor(ci claimInfo, rem []*item, v int) string {
 	if ci.plain {
+		if s.cfg.Mode == "rows" && len(rem) == 1 {
+			return rem[0].row.Token // "" unless the row has its own token
+		}
 		return ""
 	}
 	f := rem[0].row
@@ -304,7 +310,23 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		pendClear   bool      // the replication queue was found empty just before the next lookup
 		unverified  bool      // gave up an identical retry: a rollup may be short if rows turn out stored
 		settleSince time.Time // no progress, queue empty and complete since then (zero: not settling)
+		waitSince   time.Time // the claim has been holding or settling since (zero: not waiting)
+		lastWarn    time.Time
 	)
+	// warnWait logs a claim that has been holding or settling for more than 30 s (counted from its
+	// first wait): once, then at most every 5 min.
+	warnWait := func(reason string) {
+		now := s.cfg.Now()
+		if waitSince.IsZero() {
+			waitSince = now
+		}
+		if now.Sub(waitSince) < 30*time.Second || !lastWarn.IsZero() && now.Sub(lastWarn) < 5*time.Minute {
+			return
+		}
+		lastWarn = now
+		s.cfg.Log.Warn("claim is waiting", "reason", reason, "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset,
+			"rows", len(rem), "token", s.tokenFor(ci, rem, v), "waiting", now.Sub(waitSince).Round(time.Second))
+	}
 	for len(rem) > 0 {
 		var lk lookupOut
 		if !ci.plain {
@@ -331,6 +353,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				}
 				s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(hits), "vanished", vanished)
 				if vanished {
+					warnWait("a stored row could not be found again (replica went silent or part dropped)")
 					if holdSince.IsZero() {
 						holdSince = s.cfg.Now()
 					}
@@ -402,6 +425,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				}
 				if pend || noProgress && !lk.complete {
 					settleSince = time.Time{}
+					warnWait("visibility: replicas missing or parts still being fetched")
 					if holdSince.IsZero() {
 						holdSince = s.cfg.Now()
 					}
@@ -437,6 +461,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						wait := s.cfg.Settle - lk.at.Sub(settleSince)
 						s.cfg.Log.Debug("settle", "p", ci.partition, "first", rem[0].row.Offset, "wait", wait)
 						if wait > 0 {
+							warnWait("settle: own INSERT acknowledged but the rows are not visible (token reused, or the row's identity differs from the one looked up)")
 							if err := s.sleep(ctx, wait); err != nil {
 								return nil, err
 							}
@@ -444,6 +469,16 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 							continue // lastSentN is kept: lookup and queue check again
 						}
 						settleSince = time.Time{}
+					}
+					if v >= maxTokenRetries {
+						// Our own INSERTs returned OK several times and the rows are still not
+						// visible: the rows are not findable (their JSON identity differs from the
+						// one claimed), not lost. Inserting again would only add duplicates.
+						m.UnverifiedBlocks(1)
+						s.cfg.Log.Error("claim not visible after repeated OK inserts: giving up re-inserting, rows treated as stored; check that the rows carry their own kafka_partition/kafka_offset",
+							"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "versions", v)
+						rem = nil
+						break
 					}
 					m.ClaimsLost(1)
 					v++
