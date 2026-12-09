@@ -409,7 +409,11 @@ def connect_metric(name, label):
 
 
 def insert_errors():
-    """Failed batch INSERT attempts counted by Connect."""
+    """Failed batch INSERT attempts counted by Connect (exactly-once: by the sink, sanzu_sink_errors_total)."""
+    if MODE == "exactly-once":
+        with urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=5) as r:
+            text = r.read().decode()
+        return int(sum(float(l.split()[-1]) for l in text.splitlines() if l.startswith("sanzu_sink_errors_total")))
     return connect_metric("output_error", "clickhouse")
 
 
