@@ -756,7 +756,9 @@ def fault_lost_reply(ds, info):
     time.sleep(LOST_REPLY_S)
     t.clear()
     wait_healthy("connect")
-    info["evidence"] = lambda: server_inserts(since)
+    # the replies were lost, the server finished fine: the proof is the resend that ClickHouse deduplicated
+    info["evidence"] = lambda: dict(server_inserts(since), deduplicated_resends=max(
+        0, dedup_blocks()["clickhouse-01"] - info["dedup_before"]["clickhouse-01"]))
 
 
 def fault_keeper_unknown(ds, info):
