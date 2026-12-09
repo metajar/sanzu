@@ -39,6 +39,10 @@ if os.environ.get("AB_ALLOW_BELOW_RATE") == "1":   # max-sustained test: a rate 
     ok = r["drain_s"] is not None and r["loss_pct"] <= 0.1 and r["duplicates"] is not None
 else:
     ok = r["result"] == "PASS" and r["drain_s"] is not None and r["duplicates"] is not None
+want = os.environ.get("SANZU_VERSION", "")
+for c in (r.get("connect_containers") or []):
+    if c["image_ref"].startswith("sanzu-connect:") and c["image_ref"] != "sanzu-connect:" + want:
+        ok = False   # ran another tag's image
 sys.exit(0 if ok else 1)
 PY
 }
@@ -55,7 +59,9 @@ while [ "$i" -le "$reps" ]; do
         echo "ab: host load stayed above $AB_MAX_LOAD for ${wait_s}s before rep $i arm $tag (rejected, attempt $k)"
         k=$((k+1)); [ "$k" -gt "$max_redo" ] && { echo "ab: giving up rep $i arm $tag"; break; }; continue
       fi
-      echo "ab: rep $i arm $tag ($dir) attempt $k host load $(load)"
+      # private image tag per arm (docker tags are global on this host): builds of other worktrees cannot replace it
+      export SANZU_VERSION="u4-$tag-$(git -C "$dir" rev-parse --short HEAD)"
+      echo "ab: rep $i arm $tag ($dir) attempt $k host load $(load) image tag sanzu-connect:$SANZU_VERSION"
       (cd "$dir" && sh loadtest/run.sh) || echo "ab: run exited non-zero (report still written)"
       latest=$(ls -1d "$dir"/loadtest/results/*/ 2>/dev/null | sort | tail -1)
       stamp=$(basename "$latest")

@@ -251,6 +251,10 @@ def main():
     dlq_start = sum(offsets("flows-dlq").values())
     t_start = time.time()
     load_start = host_load()
+    connect_containers = []
+    for cid in sh(COMPOSE + ["ps", "-q", "connect"], check=False).split():
+        ref, iid = sh(["docker", "inspect", "-f", "{{.Config.Image}} {{.Image}}", cid], check=False).split()[:2]
+        connect_containers.append({"container": cid[:12], "image_ref": ref, "image_id": iid})
     others = {}
     for n in sh(["docker", "ps", "--format", "{{.Names}}"], check=False).split():
         k = "-".join(n.split("-")[:2]) if n.startswith("sanzu-") else n.split("-")[0]
@@ -451,6 +455,7 @@ def main():
         "drain_s": r2(drain_s, 1),
         "cpu_cores": cpu,
         "host_load_1m": {"start": load_start, "end": load_end},
+        "connect_containers": connect_containers,
         "containers_up_at_start_by_stack": others,
         "other_stacks_up": sum(1 for k in others if k != PROJECT and k.startswith("sanzu-")),
         "exact": exact,
@@ -496,6 +501,7 @@ def main():
     L.append("drain             %s s after the loader stopped" % rep["drain_s"])
     L.append("cpu cores         " + "  ".join("%s avg %.2f max %.2f" % (t, cpu[t]["avg"], cpu[t]["max"])
                                               for t in TIERS))
+    L.append("connect image    " + "; ".join("%s %s" % (c["image_ref"], c["image_id"][:19]) for c in connect_containers))
     L.append("host load 1m    start %s, end %s; containers up at start: %s" % (
         load_start, load_end, ", ".join("%s x%d" % kv for kv in sorted(others.items()))))
     if exact:
