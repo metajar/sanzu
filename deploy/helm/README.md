@@ -256,7 +256,7 @@ With `goflow2.udpMetrics.enabled` (default `true`) each goflow2 pod runs a `udp-
 ### goflow2's decode queue bound
 
 `goflow2.queueSize` (default `1500`) bounds goflow2's in-memory queue of packets it has read but not yet decoded (one queue per `-listen` URL, shared by its sockets): goflow2's default of 1,000,000 packets x ~9 kB would OOM-kill a flooded collector pod. With the bound, the excess is dropped and counted in `goflow2_flow_dropped_packets_total` (alert `SanzuCollectorReceiveDrops`). The flag lands on both listeners of the shipped `-listen`; a custom `-listen` in `goflow2.extraArgs` replaces it, so repeat `queue_size` there. Sizing and measurements (worst case 2 x N x ~9.3 kB live; measured peak 137 MB with N = 1500
-under the hardest flood = 47 % of the Docker stack's 256M limit, 26 % of the 512Mi here; no
+under the hardest flood = 51 % of the Docker stack's 256M limit, 26 % of the 512Mi here; no
 drops at 49,000 valid flows/s): [goflow2/README.md, Queue bound](../../goflow2/README.md#queue-bound).
 
 - `node_netstat_Udp_RcvbufErrors` (`Udp6_` for IPv6 exporters): datagrams dropped because a goflow2 socket's receive buffer was full. These flows are lost and goflow2 never sees them.

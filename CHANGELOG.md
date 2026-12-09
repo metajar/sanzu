@@ -89,7 +89,7 @@ prevented (see Known limitations below).
   packets x ~9 kB, which OOM-killed the 256M container under a decode-heavy UDP flood (measured:
   kernel oom-kill at 253 MB anon). The excess is now dropped and counted in
   `goflow2_flow_dropped_packets_total` (alert `SanzuCollectorReceiveDrops`). Measured: peak
-  137 MB = 47 % of the limit with both listeners flooded, no queue drops at 23,600 and 49,200
+  137 MB = 51 % of the limit with both listeners flooded, no queue drops at 23,600 and 49,200
   valid flows/s; the queue is per `-listen` URL, so `count` sockets share one bound. Sizing and
   how to change it: goflow2/README.md, "Queue bound". `make test-udp-loss` now also proves the
   bound: a 30 s, 40 kpps decode-heavy flood that OOM-kills an unbounded goflow2 leaves goflow2

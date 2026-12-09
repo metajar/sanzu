@@ -109,12 +109,12 @@ decode workers drain:
 | queue_size | peak memory | of the 256M limit | queue drops counted | restarts |
 |---|---|---|---|---|
 | none (1,000,000) | OOM-killed | - (kernel oom-kill at 253 MB anon, Docker restart) | - | +1 |
-| 1000 | 114 MB | 41 % | 90,745 | 0 |
-| 1500 (shipped) | 137 MB | 47 % | 112,030 | 0 |
-| 2000 | 173 MB | 63 % | 103,316 | 0 |
+| 1000 | 114 MB | 43 % | 90,745 | 0 |
+| 1500 (shipped) | 137 MB | 51 % | 112,030 | 0 |
+| 2000 | 173 MB | 64 % | 103,316 | 0 |
 
 Go's GC held roughly 3-4x the live heap at peak (observed; no `GOMEMLIMIT` is set - the bound
-alone keeps the peak under half the limit, so the extra GC CPU is not worth it). With no bound
+alone keeps the peak at about half the limit, so the extra GC CPU is not worth it). With no bound
 the same flood OOM-killed goflow2 within a second.
 
 **No queue drops at the tested rates.** With N = 1500 the collector decoded 23,600 flows/s and 49,200
