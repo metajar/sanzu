@@ -6,6 +6,7 @@
 # ($AB_SERIES, default AB). Arm order reverses every other rep (A B, B A, A B ...): back-to-back pairs, alternating.
 # A run is valid only if the report says PASS and the backlog drained; an invalid run is renamed *-INVALID-<k>
 # (kept) and redone, at most $AB_MAX_REDO (default 2) times per slot, so a starved run never enters a summary.
+# AB_ALLOW_BELOW_RATE=1: a run is valid when drained with loss <= 0.1 % even if the sustained rate is below the target.
 # Quiet-window mode (set AB_MAX_LOAD, e.g. 4): before each run (own stack is down then) wait, polling every 30 s, until the
 # host 1-minute load is <= AB_MAX_LOAD, at most AB_LOAD_WAIT_S (default 600) per attempt; a wait that times out counts as
 # a rejected attempt (same redo cap) and the run is then skipped if the cap is used up. AB_DEADLINE_S (default none) stops
@@ -33,7 +34,12 @@ valid() {  # $1 = report.json
   python3 - "$1" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))
-sys.exit(0 if r["result"] == "PASS" and r["drain_s"] is not None and r["duplicates"] is not None else 1)
+import os
+if os.environ.get("AB_ALLOW_BELOW_RATE") == "1":   # max-sustained test: a rate below the target is the result, not a failure
+    ok = r["drain_s"] is not None and r["loss_pct"] <= 0.1 and r["duplicates"] is not None
+else:
+    ok = r["result"] == "PASS" and r["drain_s"] is not None and r["duplicates"] is not None
+sys.exit(0 if ok else 1)
 PY
 }
 i=1
