@@ -201,6 +201,33 @@ with the sFlow demo source on (~16 flows/s, < 0.1 % of the offered rate; see B2 
   `tests/loadtest_static.sh` (in `make test`) fails if any flow source other than the loader runs
   under it.
 
+## Re-run after accuracy-guard (2026-12-09)
+
+Run B repeated on the branch that adds the provenance columns (written by Connect's `normalize`), the
+pinned `sanzu_ingest` insert settings (`async_insert=0`) and the ops-observability work, same knobs as
+run B (`LOADTEST_RATE=16000 LOADTEST_DURATION=240`, 2 Connect x 5 CPUs, ClickHouse 3 CPUs,
+`LOADTEST_DRAIN_MAX_S=300`). Reports: [run 1](results/20261209T025110Z-B-accuracy-guard-16k.txt),
+[run 2](results/20261209T025709Z-B-accuracy-guard-16k.txt).
+
+| | B2 (0.1.1, 2026-12-05) | Run 1 | Run 2 |
+|---|---|---|---|
+| Verdict | PASS | **FAIL** | PASS (by 12 rows/s) |
+| Sustained rows/s (gate 15,680) | 15,875 | 14,844 | 15,692 |
+| Consumer lag avg / max | 10.6k / 54k | 171k / 298k | 310k / 404k |
+| Time to queryable p50 / p99 | 1.7 s / 2.7 s | 1.8 s / 2.0 s | 3.7 s / 11.7 s |
+| Connect cores avg | 6.57 | 6.68 | 6.91 |
+| Host 1-minute load, start to end | n/a | 3.0 to 10.8 | 8.3 to 13.2 (another stack running) |
+| Stored vs produced after drain | not drained | 3,840,000 = 3,840,000 | 3,840,000 = 3,840,000 |
+
+At 16,000 flows/s Connect now keeps up only marginally: in both runs lag grew for the whole run, where
+B2 held it near 10k. With about the same Connect CPU it stored fewer rows per second in run 1, i.e.
+roughly 9 % more Connect CPU per row. **The cause is not attributed**: candidates are the two
+provenance fields per row (metadata reads in `normalize`, about 40 more bytes of JSON per row) and
+the insert settings; the second run shared the host with another stack. A paired run with and without
+the provenance fields on a quiet host is needed before changing the [sizing](#sizing) figures, which
+were measured on 0.1.1. Equal stored and produced counts are consistent with no loss and no
+duplicates, not proof of either (see above).
+
 ## CPU profile (shipped configuration)
 
 One 30 s pprof CPU profile of one Connect replica (`/debug/pprof/profile?seconds=30`, committed as
