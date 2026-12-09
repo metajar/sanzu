@@ -59,11 +59,12 @@ type writeResult struct {
 }
 
 type partState struct {
-	mu        sync.Mutex
-	next      uint64
-	queue     map[uint64]*pending
-	running   bool
-	lastStart time.Time
+	mu         sync.Mutex
+	next       uint64
+	queue      map[uint64]*pending
+	running    bool
+	lastStart  time.Time
+	predLogged time.Time // last 'waits for its predecessor' log line
 }
 
 // New creates a Sink; call Start before Write.
@@ -391,7 +392,11 @@ func (s *Sink) report() {
 			if d > s.cfg.PredecessorWatchdog {
 				msg := fmt.Sprintf("sink: partition %d waits %s for block seq %d (a bug)", p, d.Round(time.Second), ps.next)
 				s.unhealthy.Store(&msg)
-				s.cfg.Log.Error("block waits for its predecessor", "partition", p, "seq", ps.next, "wait", d)
+				// once, then every 5 minutes (the report runs every second)
+				if ps.predLogged.IsZero() || now.Sub(ps.predLogged) >= 5*time.Minute {
+					ps.predLogged = now
+					s.cfg.Log.Error("block waits for its predecessor", "partition", p, "seq", ps.next, "wait", d)
+				}
 			}
 		}
 		ps.mu.Unlock()

@@ -404,7 +404,7 @@ tests:
               replica: clickhouse-01
             exp_annotations:
               summary: "2 hour(s) of flows_1h on clickhouse-01 disagree with the raw flows"
-              description: "On ClickHouse replica clickhouse-01, flows, bytes or packets in flows_1h_local differ from flows_local for 2 closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica, then run the provenance audit for each hour before rebuilding anything (docs/rollups.md, When SanzuRollupMismatch fires): if it reports duplicate rows, raw holds a block twice and the rollups that differ from raw are the correct ones (one rollup may be doubled along with raw), so rebuilding from raw would copy the duplicates; leave the hour and record it. Only with no duplicates reported, rebuild the differing rollup, deleting the hour first; re-inserting without the delete counts it twice."
+              description: "On ClickHouse replica clickhouse-01, flows, bytes or packets in flows_1h_local differ from flows_local for 2 closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica. Then check raw first: SanzuProvenanceDuplicates, or the provenance audit for each hour. If raw has no duplicate (partition, offset) pairs, raw is authoritative: rebuild all three rollups from raw, deleting the hour first (docs/rollups.md); in exactly-once mode one failed rollup push can leave all three over by the same amount, agreeing with each other while raw is right. If raw holds duplicates (at-least-once delivery, or a bug), the rollups may be the correct side: leave the hour and record it. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
 
   # SanzuRollupReconcileStale: newest check older than an hour. clickhouse-01 is checked every
   # 15 minutes (age saws up to 900 s: silent); clickhouse-02 stopped 50 minutes before the
@@ -525,6 +525,38 @@ tests:
               description: "An INSERT stored rows in raw, but the sink could not repeat it identically until it was acknowledged, so a rollup (flows_1m, flows_5m, flows_1h) may be short of rows raw holds. SanzuRollupMismatch reports it within about 30 minutes; a rebuild from raw is then exact (docs/rollups.md)."
       - eval_time: 70m
         alertname: SanzuSinkUnverified
+        exp_alerts: []
+
+  # SanzuSinkForeignOffsets: a rise within 15 minutes, also for a series born in one scrape; a counter that
+  # was there all along and does not rise stays silent; it clears 15 minutes after the last rise.
+  - name: sink foreign offsets
+    interval: 1m
+    input_series:
+      # born at 3 at minute 20 (up since minute 0)
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="connect:4195", label="clickhouse"}'
+        values: '_x20 3x60'
+      - series: 'up{job="connect", instance="connect:4195"}'
+        values: '1x80'
+      # present all along, never rises
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="connect-b:4195", label="clickhouse"}'
+        values: '4x80'
+      - series: 'up{job="connect", instance="connect-b:4195"}'
+        values: '1x80'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: SanzuSinkForeignOffsets
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: SanzuSinkForeignOffsets
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: connect:4195
+            exp_annotations:
+              summary: "Connect connect:4195 found 3 Kafka offset(s) already used by another row in raw"
+              description: "For 3 block(s) in the last 15 minutes another row already held the flows-raw partition and offset in sanzu.flows, but the block's own rows were not there, so the sink treated them as not stored and inserted them. Likely causes: the flows-raw topic was recreated the same day (offsets restarted), or rows were inserted by hand with a kafka_partition and kafka_offset. The data is stored once; the provenance audit now reports those offsets as shared by different records (docs/schema.md, Audit; docs/operations-runbook.md#sanzusinkforeignoffsets)."
+      - eval_time: 60m
+        alertname: SanzuSinkForeignOffsets
         exp_alerts: []
 
   # SanzuSinkConfigError: immediate, also for a series born in one scrape; a series that was there

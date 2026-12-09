@@ -164,7 +164,9 @@ output:
         output:
           fallback:
             - broker:
-                pattern: fan_out_sequential
+                # _fail_fast: plain fan_out_sequential wraps every child in an endless retry, so a row the sink
+                # rejects (a data error) would be retried forever instead of falling through to tier 2 (flows-dlq)
+                pattern: fan_out_sequential_fail_fast
                 outputs:
                   - label: replay_insert
                     sanzu_clickhouse:

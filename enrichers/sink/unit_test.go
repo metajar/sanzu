@@ -712,6 +712,7 @@ type scriptBackend struct {
 	tokens   []string
 	onInsert func(n int, req InsertRequest, s *scriptBackend)
 	reps     []string
+	ghost    map[int64]bool // the lookup reports these offsets (another row's identity); detail never lists them
 }
 
 func (b *scriptBackend) Insert(ctx context.Context, req InsertRequest) error {
@@ -722,7 +723,7 @@ func (b *scriptBackend) Insert(ctx context.Context, req InsertRequest) error {
 func (b *scriptBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
 	res := LookupResult{Answered: b.reps}
 	for _, o := range q.Offsets {
-		if b.visible[o] {
+		if b.visible[o] || b.ghost[o] {
 			res.Hits = append(res.Hits, o)
 		}
 	}
@@ -790,5 +791,78 @@ func TestFreshOKDoesNotSurvivePartialProgress(t *testing.T) {
 	}
 	if m.unverifiedBlocks.Load() != 0 {
 		t.Errorf("unverified blocks %d: the claim gave up", m.unverifiedBlocks.Load())
+	}
+}
+
+// A row of another time_received/exporter with the same (partition, offset) is a lookup hit the detail
+// query never finds: with every replica answering and nothing queued it must not wedge the partition
+// for the visibility timeout (seen after a DLQ-replay fixture reused a stored identity).
+func TestForeignIdentityHitDoesNotWedgeTheClaim(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
+	t0 := clock.Now().Unix()
+	be := &scriptBackend{Backend: f, t0: t0, visible: map[int64]bool{}, reps: f.reps[0], ghost: map[int64]bool{2: true}}
+	be.onInsert = func(n int, req InsertRequest, s *scriptBackend) {
+		for o := int64(0); o <= 5; o++ {
+			s.visible[o] = true
+		}
+	}
+	m := &countMetrics{}
+	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: m, ReportInterval: -1,
+		VisibilityTimeout: 60 * time.Minute}, be)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	start := clock.Now()
+	done := make(chan error, 1)
+	go func() { _, err := s.Write(context.Background(), testBlock(1, 1, 0, 5, t0)); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Write did not return")
+	}
+	if waited := clock.Now().Sub(start); waited > 2*time.Minute {
+		t.Errorf("the claim waited %v for a hit that no row backs", waited)
+	}
+	if len(be.tokens) != 1 {
+		t.Errorf("%d INSERTs %v, want 1", len(be.tokens), be.tokens)
+	}
+	if m.foreign.Load() != 1 {
+		t.Errorf("foreign offsets counted %d, want 1", m.foreign.Load())
+	}
+}
+
+// 'block waits for its predecessor' is logged once, then at most every 5 minutes (the report runs
+// every second: 309 lines in 10 minutes before).
+func TestPredecessorWaitLogIsRateLimited(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
+	lc := &logCapture{}
+	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: &countMetrics{}, ReportInterval: -1,
+		Log: slog.New(lc)}, f)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.mu.Lock()
+	s.parts[1] = &partState{next: 1, queue: map[uint64]*pending{2: {enq: clock.Now()}}}
+	s.mu.Unlock()
+	for i := 0; i < 15*60; i++ { // 15 minutes, one report per second
+		clock.Add(time.Second)
+		s.report()
+	}
+	n := 0
+	for _, r := range lc.recs {
+		if strings.HasPrefix(r, "block waits for its predecessor") {
+			n++
+		}
+	}
+	// the watchdog is 5 minutes: lines at 5:01, 10:02 and 15:03 at the latest
+	if n < 2 || n > 3 {
+		t.Fatalf("%d predecessor lines in 15 minutes, want 2-3", n)
 	}
 }

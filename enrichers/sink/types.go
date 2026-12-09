@@ -167,6 +167,9 @@ type Metrics interface {
 	InsertSeconds(s float64)
 	LookupRowsRead(n int64)
 	Settles(n int)
+	// ForeignOffsets counts lookup hits that stayed invisible to the detail query although every
+	// replica answered and nothing was queued: another row holds the identity, or a part is gone.
+	ForeignOffsets(n int)
 	DetailLookups(n int)
 	InsertRows(n int)
 	Inserts(n int)
@@ -186,6 +189,7 @@ func (NopMetrics) LookupSeconds(float64)                   {}
 func (NopMetrics) InsertSeconds(float64)                   {}
 func (NopMetrics) LookupRowsRead(int64)                    {}
 func (NopMetrics) Settles(int)                             {}
+func (NopMetrics) ForeignOffsets(int)                      {}
 func (NopMetrics) DetailLookups(int)                       {}
 func (NopMetrics) InsertRows(int)                          {}
 func (NopMetrics) Inserts(int)                             {}

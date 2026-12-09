@@ -52,8 +52,7 @@ done
 
 # 0b. The exactly-once sink (sanzu_clickhouse) runs as sanzu_ingest and reads clusterAllReplicas and
 #     system tables (clusters, macros, replicas, parts, merge_tree_settings, replication_queue,
-#     zookeeper and, for clusterAllReplicas(.., system.one), SHOW COLUMNS on system.one need a grant;
-#     settings and tables do not) to find rows already stored. Code 497 "READ ON REMOTE" without the grants
+#     zookeeper need a grant; the sink only warns without merge_tree_settings; one, settings, tables need none) to find rows already stored. Code 497 "READ ON REMOTE" without the grants
 #     (clickhouse/config/server/users.d/sanzu-users.xml). Run it with each replica as the initiator.
 ingest_sql="SELECT count() FROM clusterAllReplicas('{cluster}', sanzu.flows_local) WHERE 0;
 SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster');
@@ -63,7 +62,6 @@ SELECT count() FROM system.parts;
 SELECT count() FROM system.merge_tree_settings;
 SELECT count() FROM system.settings;
 SELECT count() FROM system.tables;
-SELECT count() FROM clusterAllReplicas('{cluster}', system.one);
 SELECT count() FROM system.one;
 SELECT count() FROM system.replication_queue;
 SELECT count() FROM system.zookeeper WHERE path = '/'"
