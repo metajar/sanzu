@@ -41,9 +41,10 @@ files="/connect/pipeline-at-least-once.yaml /connect/pipeline.yaml$procs"
 run "$CONNECT_IMAGE" lint $files /connect/dlq/replay.yaml /connect/dlq/replay-at-least-once.yaml || fail "lint in $CONNECT_IMAGE"
 run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" lint $files || fail "lint in $BENTO_IMAGE"
 
-# 1b. exactly-once: same pipeline: section as at-least-once (they differ only in input and output)
+# 1b. exactly-once: same pipeline: section as at-least-once (they differ only in input and output, and the `compact` step)
 section() { awk '/^pipeline:/ {p = 1; print; next} p && /^[^ \t]/ {exit} p' "$1" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}'; }
-section connect/pipeline.yaml >"$tmp/eo.section"
+# (the one extra step of exactly-once is `compact`, which serializes the decoded row to bound memory)
+section connect/pipeline.yaml | sed '/# Serialize the decoded row/,/mapping: .root = content()./d' >"$tmp/eo.section"
 section connect/pipeline-at-least-once.yaml >"$tmp/al.section"
 [ -s "$tmp/eo.section" ] || fail "no pipeline: section in connect/pipeline.yaml"
 diff "$tmp/eo.section" "$tmp/al.section" >"$tmp/out" 2>&1 ||
