@@ -1,0 +1,10 @@
+# Test-only override for the exactly-once fault matrix (tests/insert_faults.py adds it to every compose call):
+# a bigger memory limit for Connect. At 512M (deploy/docker/connect.yaml) Connect is OOM-killed by the
+# kernel when it starts with a 100k-record backlog over 24 partitions in exactly-once mode (reported to
+# the lead; the limit under test is NOT this one). Remove this file when the limit/in-flight bounds are decided.
+services:
+  connect:
+    deploy:
+      resources:
+        limits:
+          memory: ${EO_TEST_CONNECT_MEMORY:-2g}

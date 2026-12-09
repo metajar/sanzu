@@ -127,7 +127,8 @@ CONNECT_URL = "http://localhost:%s" % ENV.get("CONNECT_HTTP_PORT", "4195")
 NETWORK = ENV.get("COMPOSE_PROJECT_NAME", "docker") + "_default"
 COMPOSE = ["docker", "compose"] + (["--env-file", ENV_PATH] if ENV_PATH else []) + [
     "-f", os.path.join(ROOT, "deploy/docker/compose.yaml")] + (
-    ["-f", os.path.join(ROOT, "deploy/docker/compose.2shard.yaml")] if SHARDS == 2 else [])
+    ["-f", os.path.join(ROOT, "deploy/docker/compose.2shard.yaml")] if SHARDS == 2 else []) + [
+    "-f", os.path.join(ROOT, "deploy/docker/compose.eo-test.yaml")]
 
 
 class Fail(Exception):
@@ -714,6 +715,7 @@ def start_backlog(ds, after_start=None):  # noqa: F811 (replaces the T2 version:
          180, every=2)
     # /ready is true before the group has assigned partitions (a previous member's session may
     # have to expire first): wait for the first fetched record
+    wait_group_stable(1)
     wait("Connect fetched nothing after its start", lambda: connect_metric("input_received", "flows_raw") > 0,
          300, every=2)
     if after_start:
@@ -1866,6 +1868,28 @@ def table(result):
     return "\n".join(out)
 
 
+def group_state():
+    """(state, members) of the consumer group, from kafka-consumer-groups."""
+    out = kafka_tool("kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group sanzu-connect --state")
+    lines = [l.split() for l in out.splitlines() if l.startswith("sanzu-connect")]
+    return (lines[0][-2], int(lines[0][-1])) if lines else ("Unknown", 0)
+
+
+def wait_group_stable(members=1, timeout=300):
+    """Precondition of every fault: the group is Stable with `members` members (a killed Connect leaves a
+    ghost member until its session expires). Prints the state."""
+    def ok():
+        st = group_state()
+        return st if st == ("Stable", members) else None
+
+    try:
+        st = wait("consumer group not Stable with %d member(s): %s" % (members, group_state()), ok, timeout, every=3)
+    except Fail:
+        log("consumer group state: %s" % (group_state(),))
+        raise
+    log("consumer group sanzu-connect: %s, %d member(s)" % st)
+
+
 def connect_mode():
     env = json.loads(run(["docker", "inspect", container("connect")]))[0]["Config"]["Env"]
     return dict(e.partition("=")[::2] for e in env).get("SANZU_DELIVERY", "at-least-once")
@@ -1873,9 +1897,9 @@ def connect_mode():
 
 def ensure_mode():
     """Run Connect in MODE (recreate it if it runs the other one)."""
-    if connect_mode() != MODE:
-        log("recreating Connect with SANZU_DELIVERY=%s" % MODE)
-        eo_lib.set_mode(run, COMPOSE, MODE)
+    # always recreate: applies the test memory override (compose.eo-test.yaml) and the mode
+    log("recreating Connect with SANZU_DELIVERY=%s (memory limit %s)" % (MODE, os.environ.get("EO_TEST_CONNECT_MEMORY", "2g")))
+    eo_lib.set_mode(run, COMPOSE, MODE)
     wait_healthy("connect")
     wait("Connect's /ready is false", lambda: urllib.request.urlopen(CONNECT_URL + "/ready", timeout=5).status == 200, 180, every=2)
     log("Connect delivery mode: %s" % MODE)
