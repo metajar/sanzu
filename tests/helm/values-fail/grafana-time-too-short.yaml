@@ -1,0 +1,7 @@
+# Grafana's plugin sends max_execution_time up to 65 s: a lower constraint would refuse dashboard queries.
+# expect: maxExecutionTime
+connect:
+  sampleData: true
+clickhouse:
+  grafanaLimits:
+    maxExecutionTime: 64

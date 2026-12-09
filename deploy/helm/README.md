@@ -155,9 +155,11 @@ Two ClickHouse users with the same grants, one Grafana datasource each (design, 
 | Lane | User, datasource | Limits | Chart default |
 |---|---|---|---|
 | Dashboards | `grafana`, **ClickHouse** (default) | `clickhouse.grafanaLimits`; priority 1; query cache, 60 s TTL | 120 s, 4 GB per query |
-| Forensics | `grafana_forensics`, **ClickHouse (forensics)** (Raw flows, Explore when picked) | `clickhouse.forensicsLimits`; spills at half its memory; no query cache | 600 s, 2 GB, 4 threads, 4 queries at once, priority 10 |
+| Forensics | `grafana_forensics`, **ClickHouse (forensics)** (Raw flows, Explore when picked) | `clickhouse.forensicsLimits`; spills at half its memory; no query cache | 600 s, 2 GB per query and 4 GB for all of them together, 4 threads, 4 queries at once, priority 10 |
 
 - A dashboard answer can be up to 60 s old.
+- `grafanaLimits.maxExecutionTime` must be at least 65 s: Grafana's plugin asks for up to that with each query, and ClickHouse refuses a query that asks for more than the limit (from source, not yet observed).
+- `forensicsLimits.maxMemoryUsageForUser` caps the memory of all running searches on a replica, so that they leave room for inserts. A search that would pass it fails, also one under its own limit. It must be at least `maxMemoryUsage` (the chart refuses less).
 - The server's cache memory is `clickhouse.queryCache.*` (512 MiB per replica by default).
 - The datasource's `queryTimeout` follows `forensicsLimits.maxExecutionTime` (minus 10 s); it is the one line of the provisioning files the chart changes.
 - The sizes are judgement for the default 8Gi pod, not measured. `make test-helm` checks what is rendered; neither the lanes nor the cache have run on a ClickHouse server yet.

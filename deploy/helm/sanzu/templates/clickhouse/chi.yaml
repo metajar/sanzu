@@ -17,6 +17,9 @@ leave ClickHouse's data on the container filesystem.
 */ -}}
 {{- $ch := .Values.clickhouse -}}
 {{- $fl := $ch.forensicsLimits -}}
+{{- if lt (int64 $fl.maxMemoryUsageForUser) (int64 $fl.maxMemoryUsage) -}}
+{{- fail (printf "clickhouse.forensicsLimits.maxMemoryUsageForUser (%d) must be at least maxMemoryUsage (%d): it is the total of all running forensics queries" (int64 $fl.maxMemoryUsageForUser) (int64 $fl.maxMemoryUsage)) -}}
+{{- end -}}
 {{- include "sanzu.clickhouse.validateCluster" . -}}
 {{- $chi := include "sanzu.chiName" . -}}
 {{- $users := include "sanzu.chSecretName" . -}}
@@ -105,6 +108,7 @@ spec:
       forensics/readonly: 2
       forensics/max_execution_time: {{ int64 $fl.maxExecutionTime }}
       forensics/max_memory_usage: {{ int64 $fl.maxMemoryUsage }}
+      forensics/max_memory_usage_for_user: {{ int64 $fl.maxMemoryUsageForUser }}
       forensics/max_bytes_before_external_group_by: {{ div (int64 $fl.maxMemoryUsage) 2 }}
       forensics/max_bytes_before_external_sort: {{ div (int64 $fl.maxMemoryUsage) 2 }}
       forensics/max_threads: {{ int64 $fl.maxThreads }}
@@ -115,6 +119,8 @@ spec:
       forensics/constraints/max_execution_time/max: {{ int64 $fl.maxExecutionTime }}
       forensics/constraints/max_memory_usage/min: 1
       forensics/constraints/max_memory_usage/max: {{ int64 $fl.maxMemoryUsage }}
+      forensics/constraints/max_memory_usage_for_user/min: 1
+      forensics/constraints/max_memory_usage_for_user/max: {{ int64 $fl.maxMemoryUsageForUser }}
       forensics/constraints/max_threads/min: 1
       forensics/constraints/max_threads/max: {{ int64 $fl.maxThreads }}
       forensics/constraints/priority/min: {{ int64 $fl.priority }}
