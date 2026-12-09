@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Insert fault-injection test (`make test-insert-faults`; needs the running Docker stack).
 
-Proves at-least-once delivery without silent loss from Kafka to raw flows and the three
-rollups while inserts fail, and measures duplicates. Method and results:
-docs/benchmarks/insert-faults.md.
+Checks that no record Kafka acknowledged is missing from raw flows under the faults listed
+below and that the three rollups agree with raw, and measures duplicates. It says nothing
+about other faults. Commit-after-ack ordering is what connect-kill-ch-down tests. Method and
+results: docs/benchmarks/insert-faults.md.
 
 Each fault produces its own records into flows-raw: its own exporter addresses, one unique
 src_addr per record (the sequence number) and known bytes/packets, so the generator traffic
@@ -18,6 +19,10 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
                 fetched, SIGKILL Connect, unpause Kafka; the test checks that rows were
                 stored whose offsets were not committed
   stall         `docker pause` clickhouse-01 for STALL_S, longer than Connect's 30 s timeout
+  connect-kill-ch-down
+                `docker pause` clickhouse-01, start Connect on the backlog, SIGKILL it while
+                its INSERTs are unanswered (Kafka up): catches an offset committed before
+                ClickHouse acknowledged
   keeper-stall  `docker pause` clickhouse-keeper for STALL_S: clickhouse-01 has the whole
                 request but cannot commit it before Connect gives up and sends it again
   keeper-stall-nodedup
@@ -32,16 +37,18 @@ and the rollups and the table settings are reset (also after a failure), and bot
   duplicates  sum over the IDs of (rows - 1)
 
 FAILS when an ID is missing from raw (either replica) or a row has an unknown ID, when a
-stored row's bytes, packets or kafka_partition/kafka_offset differ from its record's, when a
-rollup differs from the raw rows of the same replica (totals per exporter: rollups keep no
-IDs), when the rollup reconciliation does not see the fault's rows or records another
+stored row's bytes, packets, time_received or kafka_partition/kafka_offset differ from its
+record's, when a rollup differs from the raw rows of the same replica (totals per exporter
+and bucket: rollups keep no IDs; the records span 4 minutes across a 5-minute boundary), when the rollup reconciliation does not see the fault's rows or records another
 difference than the tables show, when clickhouse/audit/provenance.py (run after each fault)
-reports unexplained offsets or disagrees with the ID count, when something reached
-flows-dlq, when a fault did not take effect, or (retry-block only) on any duplicate.
+reports missing or unexplained offsets or disagrees with the ID count, when something reached
+flows-dlq, when connect-kill-ch-down finds a committed offset whose record is not stored, when
+keeper-stall shows no late INSERT or no deduplicated resend, when a fault did not take effect, or (retry-block only) on any duplicate.
 Duplicates caused by faults are reported, not failed.
 
-One difference between a rollup and raw does not fail: after ch-kill, when the reconciliation
-reports exactly it (per replica and rollup: flows, bytes, packets). An INSERT and its
+One difference between a rollup and raw does not fail: after ch-kill, when the rollup holds
+exactly what was produced, raw holds more, and the reconciliation reports exactly that (per
+replica and rollup: flows, bytes, packets). A rollup short of what was produced fails. An INSERT and its
 materialized views are not crash-durable together (ClickHouse issue 104661). The test prints
 "ch-kill: rollup divergence (crash-durability), detected by reconciliation".
 
@@ -49,8 +56,9 @@ Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40),
 ENV_FILE (./.env), REPORT_JSON (write the results there), KEEP=1 (leave the test rows in),
 SABOTAGE (proof that the checks can fail, applied before counting: lose-raw, alter-raw,
 swap-raw (one ID lost, another stored twice: the totals still match), wrong-offset,
-lose-rollup, extra-rollup). With any fault but ch-kill each of them must fail the run; with
-ch-kill, lose-rollup and extra-rollup are tolerated divergences if the reconciliation sees them.
+lose-rollup, extra-rollup, shift-rollup (a rollup row in the wrong minute), dup-raw (records
+twice in raw only, rollups right)). Each must fail the run, except dup-raw with ch-kill,
+which is the tolerated divergence.
 """
 import collections
 import json
@@ -72,8 +80,8 @@ import flowpb  # noqa: E402
 
 KCAT_IMAGE = os.environ.get("KCAT_IMAGE", "edenhill/kcat:1.7.1")
 RECORDS = int(os.environ.get("RECORDS", "150000"))
-ALL_FAULTS = ["retry-block", "ch-kill", "connect-kill", "stall", "keeper-stall",
-              "keeper-stall-nodedup"]
+ALL_FAULTS = ["retry-block", "ch-kill", "connect-kill", "connect-kill-ch-down", "stall",
+              "keeper-stall", "keeper-stall-nodedup"]
 FAULTS = os.environ.get("FAULTS", " ".join(ALL_FAULTS)).split()
 STALL_S = int(os.environ.get("STALL_S", "40"))
 SABOTAGE = os.environ.get("SABOTAGE", "")
@@ -85,6 +93,8 @@ REPLICAS = ("clickhouse-01", "clickhouse-02")
 ROLLUPS = ("flows_1m", "flows_5m", "flows_1h")
 AUDIT = os.path.join(ROOT, "clickhouse", "audit", "provenance.py")
 FAULT_AT = 0.15  # fault once this share of the run is stored
+BUCKET_SIZE = {"flows_1m": 60, "flows_5m": 300, "flows_1h": 3600}
+COMMIT_WAIT_S = 12  # more than two of Connect's 5 s commit periods, less than its 30 s timeout
 SERVICES = ("clickhouse-keeper", "kafka", "clickhouse-01", "clickhouse-02", "connect")
 
 
@@ -252,7 +262,8 @@ class Dataset:
             t[1] += self.bytes_of(i)
             t[2] += self.packets_of(i)
         self.offset = {}  # sequence number -> (partition, offset), filled by produce()
-        self.second = free_second(HOUR + 60 + nonce % 2900 + fid * 11)  # time_received of every record
+        self.boundary = free_boundary()  # records span 4 minutes around this 5-minute boundary
+        self.window = (self.boundary - 120, self.boundary + 120)  # holds every time_of()
         DATASETS.append(self)
 
     @staticmethod
@@ -262,6 +273,10 @@ class Dataset:
     @staticmethod
     def packets_of(i):
         return 1 + i % 7
+
+    def time_of(self, i):
+        """time_received of record i: one of 4 minutes, 2 on each side of the boundary."""
+        return self.boundary - 120 + 60 * (i // EXPORTERS % 4) + 7  # inside self.window
 
     def src(self, i):
         return self.src_base + i.to_bytes(4, "big")
@@ -276,9 +291,9 @@ class Dataset:
         parts = []
         for i in range(self.n):
             msg = flowpb.encode({
-                "type": "IPFIX", "time_received_ns": self.second * 10**9,
-                "time_flow_start_ns": (self.second - 10) * 10**9,
-                "time_flow_end_ns": self.second * 10**9,
+                "type": "IPFIX", "time_received_ns": self.time_of(i) * 10**9,
+                "time_flow_start_ns": (self.time_of(i) - 10) * 10**9,
+                "time_flow_end_ns": self.time_of(i) * 10**9,
                 "sampler_address": self.exporters[i % EXPORTERS], "sampling_rate": 1000,
                 "src_addr": self.src(i), "dst_addr": bytes.fromhex("20010db8000000000000000000000001"),
                 "etype": 34525, "proto": 6, "src_port": 443, "dst_port": 51000,
@@ -314,11 +329,16 @@ class Dataset:
                 rows("SELECT DISTINCT hex(src_addr) FROM sanzu.flows_local WHERE %s" % self.where)}
 
 
-def free_second(t):
-    """The first second from t that holds no raw row, so the audit window is one fault's."""
-    while int(ch("SELECT count() FROM sanzu.flows WHERE time_received = toDateTime(%d)" % t)):
-        t += 13
-    return t
+def free_boundary():
+    """A 5-minute boundary of HOUR whose window holds no row and no other dataset's records,
+    so the provenance audit over that window sees one fault."""
+    taken = {d.boundary for d in DATASETS}
+    for b in range(HOUR + 300, HOUR + 3600, 300):
+        if b not in taken and not int(ch(
+                "SELECT count() FROM sanzu.flows WHERE time_received >= toDateTime(%d) "
+                "AND time_received < toDateTime(%d)" % (b - 120, b + 120))):
+            return b
+    raise Fail("no free 5-minute window left in the test hour (rows from KEEP=1 runs?)")
 
 
 def ipv6_text(b):
@@ -336,12 +356,38 @@ def dedup_blocks():
     return out
 
 
-def insert_errors():
-    """Failed batch INSERT attempts counted by Connect (resets when Connect restarts)."""
+def connect_metric(name, label):
+    """A Connect counter summed over its paths (resets when Connect restarts)."""
     with urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=5) as r:
         text = r.read().decode()
     return int(sum(float(l.split()[-1]) for l in text.splitlines()
-                   if re.match(r'output_error\{label="clickhouse"', l)))
+                   if l.startswith('%s{label="%s"' % (name, label))))
+
+
+def insert_errors():
+    """Failed batch INSERT attempts counted by Connect."""
+    return connect_metric("output_error", "clickhouse")
+
+
+def insert_connections():
+    """Connect's established TCP connections to ClickHouse's HTTP port (8123 = 0x1FBB)."""
+    out = run(["docker", "exec", container("connect"), "cat", "/proc/net/tcp"]).decode()
+    return sum(1 for l in out.splitlines()[1:]
+               if l.split()[2].endswith(":1FBB") and l.split()[3] == "01")
+
+
+def table_uuids():
+    return [r[0] for r in rows("SELECT toString(uuid) FROM system.tables WHERE database = 'sanzu' "
+                               "AND name IN (%s)" % ",".join("'%s_local'" % t for t in ("flows",) + ROLLUPS))]
+
+
+def unfinished_parts(cid, uuids):
+    """tmp_insert_* directories of the flow tables in a stopped server's data: parts an
+    INSERT was still writing when the process died."""
+    listing = run(["sh", "-c", "docker cp %s:/var/lib/clickhouse/store - | tar -t" % cid],
+                  timeout=120).decode()
+    return len({m.group(0) for m in re.finditer(
+        r"(%s)/tmp_insert_[^/\n]+" % "|".join(uuids), listing)})
 
 
 def server_inserts(since):
@@ -375,10 +421,14 @@ def wait_part_stored(ds):
 def fault_ch_kill(ds, info):
     start_backlog(ds)
     before = insert_errors()
-    info["stored_at_fault"] = wait_part_stored(ds)
+    uuids = table_uuids()
     cid = container("clickhouse-01")
+    info["stored_at_fault"] = wait_part_stored(ds)
     run(["docker", "kill", cid])
-    time.sleep(8)
+    killed = time.time()
+    # proof, when present, that the kill landed in the middle of an INSERT
+    info["window"] = {"unfinished_insert_parts": unfinished_parts(cid, uuids)}
+    time.sleep(max(0, 8 - (time.time() - killed)))
     run(["docker", "start", cid])
     wait_healthy("clickhouse-01")
     # batches Connect gave up on after its own retries; it then retries them forever
@@ -448,6 +498,44 @@ def fault_connect_kill(ds, info):
     wait_healthy("connect")
 
 
+def fault_connect_kill_ch_down(ds, info):
+    """Kill Connect while ClickHouse has answered none of its INSERTs and Kafka is up."""
+    connect, server = container("connect"), container("clickhouse-01")
+    run(["docker", "stop", connect])
+    ds.produce()
+    run(["docker", "pause", server])
+    try:
+        run(["docker", "start", connect])
+        wait("Connect fetched nothing with ClickHouse paused",
+             lambda: connect_metric("input_received", "flows_raw") >= min(ds.n, 10000), 60, every=0.2)
+        time.sleep(COMMIT_WAIT_S)  # a commit that does not wait for the ack happens here
+        window = {"fetched_at_kill": connect_metric("input_received", "flows_raw"),
+                  "inserts_acked_at_kill": connect_metric("output_sent", "clickhouse"),
+                  "insert_connections_at_kill": insert_connections()}
+        run(["docker", "kill", "--signal", "KILL", connect])
+    finally:
+        run(["docker", "unpause", server])
+    wait_healthy("clickhouse-01")
+    time.sleep(3)  # requests the paused server had received are executed now
+    settle()
+    committed = wait("cannot read committed offsets", committed_offsets, 60)
+    if state(connect)[0] == "running":
+        raise Fail("Connect restarted before the committed offsets were read")
+    stored = ds.stored_ids()
+    done = {i for i, (p, o) in ds.offset.items() if o < committed.get(p, 0)}
+    window.update(stored_while_connect_dead=len(stored),
+                  not_stored_while_connect_dead=ds.n - len(stored),
+                  committed_but_not_stored=len(done - stored))
+    info["window"] = window
+    info["stored_at_fault"] = len(stored)
+    if (window["inserts_acked_at_kill"] or not window["insert_connections_at_kill"]
+            or window["fetched_at_kill"] <= len(stored)):
+        raise Fail("connect-kill-ch-down missed its window: it needs records fetched and not "
+                   "stored, an INSERT connection and no INSERT answered (%s)" % window)
+    run(["docker", "start", connect])
+    wait_healthy("connect")
+
+
 def drain(ds):
     def done():
         c = committed_offsets()
@@ -475,7 +563,7 @@ def fault_retry_block(ds, info):
         lines = []
         for i in range(b * size, (b + 1) * size):
             lines.append(json.dumps({
-                "time_received": ds.second, "exporter_address": ds.exp_text[i % EXPORTERS],
+                "time_received": ds.time_of(i), "exporter_address": ds.exp_text[i % EXPORTERS],
                 "src_addr": ipv6_text(ds.src(i)), "sampling_rate": 1000,
                 "bytes": ds.bytes_of(i), "packets": ds.packets_of(i)}))
         blocks.append(("\n".join(lines) + "\n").encode())
@@ -579,6 +667,10 @@ def reconcile_check(fault, before, part):
             row = by[replica, table]
             measured = [raw[k] - row[k] for k in ("extra_flows", "extra_bytes", "extra_packets")]
             check = after[replica][name]
+            grew = check["rollup"][0] - before[replica][name]["rollup"][0]
+            if grew != row["rows"]:
+                problems.append("%s: rollup_reconcile rollup_flows (%s) on %s grew by %d, %s holds %d"
+                                % (fault, name, replica, grew, table, row["rows"]))
             recorded = [a - b for a, b in zip(gap(check), gap(before[replica][name]))]
             reported = recorded == measured and check["differs"] == int(any(gap(check)))
             if not reported:
@@ -588,7 +680,17 @@ def reconcile_check(fault, before, part):
             if row["equals_raw"]:
                 continue
             if fault == "ch-kill" and reported and any(measured):
-                divergence.append({"replica": replica, "table": table, "raw_minus_rollup": measured})
+                # tolerated only when the rollup is right and raw holds the extra rows
+                over = [row[k] for k in ("extra_flows", "extra_bytes", "extra_packets")]
+                what = ("ROLLUP SHORT" if min(over) < 0 else
+                        "raw below rollup" if min(measured) < 0 else
+                        "rollup above what was produced" if any(over) else
+                        "rollup buckets differ, totals do not" if not any(measured) else None)
+                if what is None:
+                    divergence.append({"replica": replica, "table": table, "raw_minus_rollup": measured})
+                    continue
+                problems.append("ch-kill: %s: %s on %s: minus produced %s, raw minus rollup %s "
+                                "(flows, bytes, packets)" % (what, table, replica, over, measured))
             else:
                 problems.append("%s: %s on %s differs from flows_local on %s (rollup %d flows, raw %d)"
                                 % (fault, table, replica, replica, row["rows"], raw["rows"]))
@@ -662,10 +764,31 @@ def sabotage(ds):
     elif SABOTAGE == "lose-rollup":
         ch("DELETE FROM sanzu.flows_5m_local WHERE exporter_address = toIPv6('%s') "
            "SETTINGS lightweight_deletes_sync = 2" % exp)
+    elif SABOTAGE == "shift-rollup":  # a rollup row in the wrong minute: every total still matches
+        where = ("exporter_address = toIPv6('%s') AND time_received = toDateTime(%d)"
+                 % (exp, ds.boundary - 120))
+        ch("INSERT INTO sanzu.flows_1m_local SELECT * REPLACE (time_received - 60 AS time_received) "
+           "FROM sanzu.flows_1m_local WHERE %s SETTINGS deduplicate_insert_select = 'disable'" % where)
+        ch("DELETE FROM sanzu.flows_1m_local WHERE %s SETTINGS lightweight_deletes_sync = 2" % where)
+    elif SABOTAGE == "dup-raw":  # 5000 records twice in raw only: what a crashed server can leave
+        views = ["sanzu.%s_mv" % t for t in ROLLUPS]
+        connect = container("connect")
+        run(["docker", "stop", connect])  # nothing may be inserted while the views are detached
+        try:
+            for v in views:
+                ch("DETACH TABLE %s" % v)
+            ch("INSERT INTO sanzu.flows_local SELECT * FROM sanzu.flows_local WHERE %s AND "
+               "src_addr <= toIPv6('%s') SETTINGS deduplicate_insert_select = 'disable'"
+               % (ds.where, ipv6_text(ds.src(4999))))
+        finally:
+            for v in views:
+                ch("ATTACH TABLE %s" % v)
+            run(["docker", "start", connect])
+            wait_healthy("connect")
     elif SABOTAGE == "extra-rollup":
         ch("INSERT INTO sanzu.flows_1m_local (time_received, exporter_address, sampling_rate, "
            "bytes, packets, flow_count) VALUES (toStartOfMinute(toDateTime(%d)), toIPv6('%s'), 1000, 1, 1, 1)"
-           % (ds.second, exp))
+           % (ds.boundary, exp))
     elif SABOTAGE == "alter-raw":
         ch("ALTER TABLE sanzu.flows_local UPDATE bytes = bytes + 1 WHERE %s AND "
            "cityHash64(src_addr) %% 1000 = 0 SETTINGS mutations_sync = 2" % ds.where)
@@ -682,7 +805,8 @@ def stored_by_id(ds, replica):
     for r in rows(
             "SELECT hex(src_addr), count(), sum(bytes), sum(packets), min(bytes), max(bytes), "
             "min(packets), max(packets), min(kafka_partition), max(kafka_partition), "
-            "min(kafka_offset), max(kafka_offset) FROM %s WHERE %s GROUP BY src_addr"
+            "min(kafka_offset), max(kafka_offset), toUnixTimestamp(min(time_received)), "
+            "toUnixTimestamp(max(time_received)) FROM %s WHERE %s GROUP BY src_addr"
             % (on(replica, "flows"), ds.where)):
         got[ds.seq_of_hex(r[0])] = [int(x) for x in r[1:]]
     return got
@@ -704,15 +828,16 @@ def measure(fault, ds):
         duplicates = sum(g[0] - 1 for g in got.values())
         times = collections.Counter(g[0] for g in got.values() if g[0] > 1)
         wrong_values = wrong_offsets = 0
-        raw = collections.defaultdict(lambda: [0, 0, 0])  # exporter -> rows, bytes, packets
+        raw = collections.defaultdict(lambda: [0, 0, 0])  # (exporter, time) -> rows, bytes, packets
         for i, g in got.items():
-            c, sb, sp, bmin, bmax, pmin, pmax, kp0, kp1, ko0, ko1 = g
-            t = raw[ds.exp_text[i % EXPORTERS]]
+            c, sb, sp, bmin, bmax, pmin, pmax, kp0, kp1, ko0, ko1, t0, t1 = g
+            t = raw[ipv6_norm(ds.exp_text[i % EXPORTERS]), ds.time_of(i)]
             t[0] += c
             t[1] += sb
             t[2] += sp
-            wrong_values += (bmin, bmax, pmin, pmax) != (ds.bytes_of(i), ds.bytes_of(i),
-                                                         ds.packets_of(i), ds.packets_of(i))
+            wrong_values += (bmin, bmax, pmin, pmax, t0, t1) != (
+                ds.bytes_of(i), ds.bytes_of(i), ds.packets_of(i), ds.packets_of(i),
+                ds.time_of(i), ds.time_of(i))
             if i in ds.offset:
                 wrong_offsets += ((kp0, ko0), (kp1, ko1)) != (ds.offset[i], ds.offset[i])
         result.append(dict(fault=fault, table="flows", replica=r, acked=ds.n,
@@ -720,15 +845,21 @@ def measure(fault, ds):
                            duplicates=duplicates, times_stored=dict(times), **extra(raw)))
         for n, what in ((len(missing), "acknowledged IDs missing from"),
                         (len(unknown), "IDs never produced in"),
-                        (wrong_values, "IDs with other bytes/packets than their record in"),
+                        (wrong_values, "IDs with other bytes/packets/time_received than their record in"),
                         (wrong_offsets, "IDs whose kafka_partition/kafka_offset is not their record's in")):
             if n:
                 problems.append("%s: %d %s flows_local on %s" % (fault, n, what, r))
         for t in ROLLUPS:
-            have = {ipv6_norm(e): [int(f), int(b), int(p)] for e, f, b, p in rows(
-                "SELECT toString(exporter_address), sum(flow_count), sum(bytes), sum(packets) "
-                "FROM %s WHERE %s GROUP BY 1" % (on(r, t), ds.where))}
-            differs = have != {ipv6_norm(e): v for e, v in raw.items()}
+            have = {(ipv6_norm(e), int(at)): [int(f), int(b), int(p)] for e, at, f, b, p in rows(
+                "SELECT toString(exporter_address), toUnixTimestamp(time_received), sum(flow_count), "
+                "sum(bytes), sum(packets) FROM %s WHERE %s GROUP BY exporter_address, time_received"
+                % (on(r, t), ds.where))}
+            expected = collections.defaultdict(lambda: [0, 0, 0])  # raw in this rollup's buckets
+            for (e, at), v in raw.items():
+                x = expected[e, at - at % BUCKET_SIZE[t]]
+                for k in range(3):
+                    x[k] += v[k]
+            differs = have != dict(expected)
             total = sum(v[0] for v in have.values())
             result.append(dict(fault=fault, table=t, replica=r, acked=ds.n, rows=total,
                                equals_raw=not differs, **extra(have)))
@@ -750,9 +881,9 @@ def attribute(ds, stored, info):
 
 
 def audit(fault, ds, duplicates):
-    """clickhouse/audit/provenance.py over the second all the fault's records carry."""
-    p = subprocess.run([sys.executable, AUDIT, "--docker", "--json", "--from", str(ds.second),
-                        "--to", str(ds.second + 1)], capture_output=True, text=True, timeout=300,
+    """clickhouse/audit/provenance.py over the minutes that hold the fault's records."""
+    p = subprocess.run([sys.executable, AUDIT, "--docker", "--json", "--from", str(ds.window[0]),
+                        "--to", str(ds.window[1])], capture_output=True, text=True, timeout=300,
                        env=dict(os.environ, ENV_FILE=ENV_PATH or ""), cwd=ROOT)
     if p.returncode not in (0, 1):
         raise Fail("provenance audit exit %d: %s" % (p.returncode, p.stderr[-400:]))
@@ -763,14 +894,14 @@ def audit(fault, ds, duplicates):
     mine = [g for k, g in result["partitions"].items() if int(k) in ds.partitions]
     for key in ("missing", "unexplained", "pending", "dead_lettered"):
         t[key] = sum(g[key] for g in mine)
-    # the window also holds generator flows of that second
+    # the window may also hold other flows of those minutes
     others = int(ch("SELECT count() - uniqExact(kafka_partition, kafka_offset) FROM sanzu.flows "
-                    "WHERE time_received = toDateTime(%d) AND kafka_partition != 65535 AND NOT (%s)"
-                    % (ds.second, ds.where)))
+                    "WHERE time_received >= toDateTime(%d) AND time_received < toDateTime(%d) "
+                    "AND kafka_partition != 65535 AND NOT (%s)" % (ds.window + (ds.where,))))
     note = {k: t[k] for k in ("duplicate_rows", "missing", "unexplained", "pending", "dead_lettered")}
     note["duplicate_rows_other_traffic"] = others
     problems = []
-    if t["unexplained"] or t["conflicting_pairs"] or t["reused_offsets"]:
+    if t["missing"] or t["unexplained"] or t["conflicting_pairs"] or t["reused_offsets"]:
         problems.append("%s: provenance audit: %s" % (fault, t))
     if t["duplicate_rows"] != duplicates + others:
         problems.append("%s: provenance audit counts %d duplicate rows, the ID comparison %d (+%d of "
@@ -834,6 +965,7 @@ def main(definitions):
             else:
                 info["dedup_before"] = dedup_blocks()
                 {"ch-kill": fault_ch_kill, "connect-kill": fault_connect_kill,
+                 "connect-kill-ch-down": fault_connect_kill_ch_down,
                  "stall": fault_stall, "keeper-stall": fault_keeper_stall,
                  "keeper-stall-nodedup": fault_keeper_stall}[fault](ds, info)
         except (Fail, OSError, subprocess.TimeoutExpired) as e:
@@ -877,6 +1009,15 @@ def main(definitions):
             note.update(attribute(ds, first, info))
             note["audit"], audit_bad = audit(fault, ds, duplicates)
             bad += audit_bad
+        if fault == "connect-kill-ch-down" and info["window"]["committed_but_not_stored"]:
+            bad.append("%s: offsets were committed for %d records ClickHouse did not have: a commit "
+                       "before the ack" % (fault, info["window"]["committed_but_not_stored"]))
+        if fault == "keeper-stall" and not (note.get("server_inserts_finished_after_30s")
+                                            and note["deduplicated_parts"]["clickhouse-01"]):
+            bad.append("%s: no lost reply: needs an INSERT ClickHouse finished after Connect's 30 s "
+                       "timeout and its resend deduplicated (late %s, deduplicated parts %d)"
+                       % (fault, note.get("server_inserts_finished_after_30s"),
+                          note["deduplicated_parts"]["clickhouse-01"]))
         if fault == "keeper-stall-nodedup" and not duplicates:
             bad.append("%s: no duplicate: the replay without deduplication did not happen" % fault)
         reconciled, note["reconcile"], reconcile_bad = reconcile_check(fault, reconciled, part)
