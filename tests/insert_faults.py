@@ -1522,13 +1522,14 @@ def rollup_counts(ds):
     return out
 
 
-def rebuild_5m(hour):
-    """The rebuild-from-raw procedure of docs/rollups.md for flows_5m, one whole hour."""
+def rebuild_rollup(table, hour):
+    """The rebuild-from-raw procedure of docs/rollups.md for one rollup, one whole hour."""
+    bucket = {"flows_1m": "toStartOfMinute", "flows_5m": "toStartOfFiveMinute", "flows_1h": "toStartOfHour"}[table]
     system_on("clickhouse-01",
               "SET deduplicate_insert = 'disable'",
-              "ALTER TABLE sanzu.flows_5m_local DELETE WHERE time_received >= toDateTime(%d) AND "
-              "time_received < toDateTime(%d) SETTINGS mutations_sync = 2" % (hour, hour + 3600),
-              "INSERT INTO sanzu.flows_5m_local SELECT toStartOfFiveMinute(time_received) AS time_received, "
+              "ALTER TABLE sanzu.%s_local DELETE WHERE time_received >= toDateTime(%d) AND "
+              "time_received < toDateTime(%d) SETTINGS mutations_sync = 2" % (table, hour, hour + 3600),
+              "INSERT INTO sanzu.%s_local SELECT %s(time_received) AS time_received, "
               "sampling_rate, flow_type, exporter_address, exporter_name, exporter_site, exporter_role, "
               "in_if_index, out_if_index, in_if_name, in_if_description, in_if_boundary, out_if_name, "
               "out_if_description, out_if_boundary, in_if_speed, out_if_speed, src_as, dst_as, src_country, "
@@ -1536,7 +1537,7 @@ def rebuild_5m(hour):
               "dst_net_site, dst_net_role, dst_net_tenant, ip_version, proto, tcp_flags, ip_tos, "
               "forwarding_status, sum(bytes) AS bytes, sum(packets) AS packets, count() AS flow_count "
               "FROM (SELECT * FROM sanzu.flows_local WHERE time_received >= toDateTime(%d) AND "
-              "time_received < toDateTime(%d)) GROUP BY ALL" % (hour, hour + 3600))
+              "time_received < toDateTime(%d)) GROUP BY ALL" % (table, bucket, hour, hour + 3600))
     sync_replicas()
 
 
@@ -1591,17 +1592,19 @@ def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
     if steps["after_A"]["clickhouse-01"]["raw"] != split:
         bad.append("mv-race: the failed INSERT left %d raw rows, want %d (an aborted INSERT proves nothing)"
                    % (steps["after_A"]["clickhouse-01"]["raw"], split))
-    if final["raw"] != ds.n or final["flows_1m"] != ds.n or final["flows_1h"] != ds.n:
-        bad.append("mv-race: raw / flows_1m / flows_1h hold %s, want %d each" % (final, ds.n))
-    over = final["flows_5m"] - final["raw"]
-    note["flows_5m_over_by"] = over
-    if over != ds.n - split:
-        bad.append("mv-race: flows_5m is over raw by %d, expected the remainder (%d): the residual did "
-                   "not reproduce" % (over, ds.n - split))
+    # Measured on 26.8.55.16: the failing push (469 on flows_5m) aborts the other rollups' pushes of the
+    # same INSERT too, so after A raw holds the block and NO rollup does; B then fills every rollup.
+    over = {t: final[t] - final["raw"] for t in ROLLUPS}
+    note["rollup_over_raw_by"] = over
+    if final["raw"] != ds.n:
+        bad.append("mv-race: raw holds %d rows, want %d" % (final["raw"], ds.n))
+    if any(v < 0 for v in over.values()) or over["flows_5m"] != ds.n - split:
+        bad.append("mv-race: rollups over raw by %s, expected flows_5m by the remainder (%d): the residual "
+                   "did not reproduce" % (over, ds.n - split))
     part, found, _stored = measure("mv-race", ds)
     bad += [b for b in found if "flows_5m" not in b]
     # reconciliation: the natural path first (nothing forced), then forced
-    base = mismatch_hours("5m")
+    base = mismatch_hours("5m")  # (all three rollups are over: the natural path is watched on 5m)
     nat = None
     end = t_done + MVRACE_WAIT
     while time.time() < end:
@@ -1623,21 +1626,23 @@ def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
     t1 = time.time()
     after = reconcile()
     note["forced_reconcile_seconds"] = round(time.time() - t1, 1)
-    gaps = {r: gap(after[r]["5m"]) for r in REPLICAS}
-    note["rollup_reconcile_5m_raw_minus_rollup"] = gaps
-    if not all(after[r]["5m"]["differs"] and gaps[r][0] < 0 for r in REPLICAS):
+    gaps = {r: {k: gap(c) for k, c in after[r].items()} for r in REPLICAS}
+    note["rollup_reconcile_raw_minus_rollup"] = gaps
+    if not all(after[r]["5m"]["differs"] and gaps[r]["5m"][0] < 0 for r in REPLICAS):
         bad.append("mv-race: rollup_reconcile does not report flows_5m as over raw on every replica: %s" % gaps)
     if nat is None:
         note["natural_reconcile_note"] = ("no mismatch in Prometheus within %d s of the last INSERT; the scheduled "
                                           "refresh runs every 15 min" % MVRACE_WAIT)
     note["sink"] = sink_delta(meter, sink_before)
     # rebuild from raw
-    rebuild_5m(HOUR)
+    for t in ROLLUPS:
+        if any(after[r][t[len("flows_"):]]["differs"] for r in REPLICAS):
+            rebuild_rollup(t, HOUR)
     fixed = rollup_counts(ds)
     note["after_rebuild"] = fixed
     after2 = reconcile()
-    if any(fixed[r]["flows_5m"] != fixed[r]["raw"] for r in REPLICAS) or any(
-            after2[r]["5m"]["differs"] for r in REPLICAS):
+    if any(fixed[r][t] != fixed[r]["raw"] for r in REPLICAS for t in ROLLUPS) or any(
+            c["differs"] for r in REPLICAS for c in after2[r].values()):
         bad.append("mv-race: after the rebuild flows_5m still differs from raw: %s / %s" % (fixed, after2))
     note["seconds"] = round(time.time() - t0)
     log("mv-race: %s" % json.dumps(note, default=str))
