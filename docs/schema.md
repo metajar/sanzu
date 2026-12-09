@@ -2,19 +2,19 @@
 
 ClickHouse image: `clickhouse/clickhouse-server:26.8.55.16` and `clickhouse/clickhouse-keeper:26.8.55.16` (26.8 LTS), pinned in `deploy/docker/clickhouse.yaml`.
 
-This file publishes the column contract that the Connect pipeline writes and the dashboards read. The DDL is in `clickhouse/migrations/0001_flows.sql` and, for the provenance columns, `0200_provenance.sql`.
+This file publishes the column contract that the Connect pipeline writes and the dashboards read. The DDL is in `clickhouse/migrations/0001_flows.sql` and, for the provenance columns, `0200_provenance.sql`, and for what exactly-once delivery needs (the `prov_bm` projection, the deduplication window, the sharding key), `0203_exactly_once.sql` and `0204_provenance_check.sql` (**unreleased**, see [Exactly-once delivery: what it needs from the schema](#exactly-once-delivery-what-it-needs-from-the-schema)).
 
 ## Tables
 
 | Table | Engine | Notes |
 |---|---|---|
-| `sanzu.flows_local` | `ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')` | One per replica. `PARTITION BY toYYYYMMDD(time_received)`, `ORDER BY (toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)`, `TTL time_received + INTERVAL 15 DAY`, `ttl_only_drop_parts = 1`. |
-| `sanzu.flows` | `Distributed(sanzu, sanzu, flows_local, rand())` | Connect inserts here (PRD S3). Queries read here. |
+| `sanzu.flows_local` | `ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')` | One per replica. `PARTITION BY toYYYYMMDD(time_received)`, `ORDER BY (toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)`, `TTL time_received + INTERVAL 15 DAY`, `ttl_only_drop_parts = 1`. Since 0203 (unreleased): projection `prov_bm`, `replicated_deduplication_window = 100000`. |
+| `sanzu.flows` | `Distributed(sanzu, sanzu, flows_local, kafka_partition + kafka_offset)` (before 0203, unreleased: `rand()`) | Queries read here. Connect in at-least-once mode inserts here (PRD S3); in exactly-once mode (unreleased) the sink inserts into `flows_local` of the shard it computes from the same key. |
 | `sanzu.schema_migrations` | `ReplicatedMergeTree`, `version String, applied_at DateTime` | Written by `clickhouse/migrate.sh`. |
 
 The rollup tables `flows_1m`, `flows_5m` and `flows_1h` are described in [docs/rollups.md](rollups.md), and so is `sanzu.rollup_reconcile` (per replica, 30 days), where the refreshable view `sanzu.rollup_reconcile_mv` writes a raw-against-rollup check every 15 minutes ([Reconciliation](rollups.md#reconciliation-raw-against-the-rollups)).
 
-Cluster `sanzu`: 1 shard (`{shard}` = `01`), replicas `clickhouse-01` and `clickhouse-02`, coordinated by `clickhouse-keeper:9181`. All DDL uses `IF NOT EXISTS` and `ON CLUSTER '{cluster}'` (the `cluster` macro, `sanzu` in Docker, `clickhouse.cluster` in Helm); `Distributed` tables name `'{cluster}'` too.
+Cluster `sanzu`: 1 shard (`{shard}` = `01`), replicas `clickhouse-01` and `clickhouse-02`, coordinated by `clickhouse-keeper:9181`. `sanzu.provenance_check` (one per replica, 30 days, unreleased) holds the duplicate check of [Exactly-once delivery](#exactly-once-delivery-what-it-needs-from-the-schema). All DDL uses `IF NOT EXISTS` and `ON CLUSTER '{cluster}'` (the `cluster` macro, `sanzu` in Docker, `clickhouse.cluster` in Helm); `Distributed` tables name `'{cluster}'` too.
 
 ## Columns
 
@@ -101,10 +101,10 @@ It is what the pipeline makes of `connect/tests/fixtures/flow_doc_example.json` 
 
 Every raw row names the `flows-raw` Kafka record it came from. goflow2 writes one record per flow, so `(kafka_partition, kafka_offset)` identifies a flow:
 
-- the same pair stored twice is the same flow stored twice (a redelivery after a retry, restart or rebalance);
+- the same pair stored twice is the same flow stored twice (in at-least-once mode a redelivery after a retry, restart or rebalance; in exactly-once mode, **unreleased**, it should not happen: [delivery.md](delivery.md));
 - an offset between a partition's first and last that no row has is a record that was not stored: dead-lettered to `flows-dlq`, or lost.
 
-The rollups do not have these columns. Duplicate rows are counted twice in the rollups too, since they fire on insert.
+The rollups do not have these columns. In at-least-once mode duplicate rows are counted twice in the rollups too, since they fire on insert.
 
 **Rows without provenance** read as `kafka_partition = 65535`, `kafka_offset = 18446744073709551615`: rows stored before migration 0200, rows of a 0.1.x `flows-dlq` record replayed later, and rows inserted by hand without the columns. No real record has these values. Filter `kafka_partition != 65535` in any query on the pair.
 
@@ -117,7 +117,7 @@ The rollups do not have these columns. Duplicate rows are counted twice in the r
 
 It assumes offsets in `flows-raw` are consecutive, which holds for its producers (goflow2 and the DLQ replay, neither transactional) and its delete retention policy. A transactional producer or a compacted topic would leave offsets that never held a record; those would show as `unexplained`, never hide a loss. A decode-stage DLQ replay re-produces the record under a new offset; its original offset is explained by the `sanzu_source` header while the DLQ record is retained ([dlq-replay.md](dlq-replay.md#provenance-of-replayed-rows)).
 
-**Repair.** There is no tested procedure for removing duplicate raw rows yet. The copies are identical in every column, so `DELETE ... WHERE kafka_partition = p AND kafka_offset = o` removes **all** of them, not the extra ones. A redelivery duplicate was counted in the rollups too, so after raw is repaired those hours must also be rebuilt from raw ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)); a block doubled in raw alone by a ClickHouse crash left the rollups right ([benchmarks/insert-faults.md](benchmarks/insert-faults.md)). Until then, leave the rows and record the hours. Once raw rows have expired, rollups cannot be repaired from them.
+**Repair.** There is no tested procedure for removing duplicate raw rows. The copies are identical in every column, so a delete `WHERE kafka_partition = p AND kafka_offset = o` removes **all** of them, not the extra ones. A redelivery duplicate (at-least-once mode) was counted in the rollups too, so after raw is repaired those hours must also be rebuilt from raw ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)); a block doubled in raw alone by a ClickHouse crash left the rollups right ([benchmarks/insert-faults.md](benchmarks/insert-faults.md)). Until then, leave the rows and record the hours. Once raw rows have expired, rollups cannot be repaired from them. How to delete rows at all, on a table with the `prov_bm` projection: [Deleting raw rows](#deleting-raw-rows-gdpr-style).
 
 **Upgrading.** The migration runs before Connect writes the columns (Docker: Connect depends on `clickhouse-migrate`; Helm: the migration hook runs before the rollout). A running Connect only starts writing provenance once it restarts with the new `pipeline.yaml`; until all replicas have, their rows have none. **Docker:** `make up` applies the migration but does not restart a running Connect, whose container definition did not change: run `docker compose -f deploy/docker/compose.yaml restart connect` (with `--env-file .env` if you use one).
 
@@ -183,6 +183,38 @@ Measured 2026-12-08 on 1,200,000 rows of load-test traffic (`make bench-loadtest
 
 `kafka_partition` takes 0.010 bytes/row by default and 0.002 with `ZSTD(1)` (used). The two columns add about **1.8 bytes per row**. From the same run's per-column sizes, a raw row is 8.9 bytes of compressed column data without them and 10.7 with them, so they are about **17 %** of it. Real traffic and other partition counts will differ.
 
+## Exactly-once delivery: what it needs from the schema
+
+**Unreleased.** Migrations 0203 and 0204 belong to exactly-once delivery ([delivery.md](delivery.md)); they are applied by the same migrator as every other and are safe to run twice.
+
+| Piece | What it is | Why |
+|---|---|---|
+| Projection `prov_bm` on `flows_local` | An aggregate projection per (day, `kafka_partition`, `kafka_offset / 1024`) holding the bitmap of stored offsets, `index_granularity = 64`. Existing parts get it through a background `MATERIALIZE PROJECTION` mutation | Before every INSERT the sink asks which offsets of its block are already stored. Answering from the projection reads about 128 projection rows: 6-7 ms of ClickHouse CPU per lookup on 40 million rows, against 130 ms without it (measured while designing it, one replica). It adds about 0.007 bytes per row (40 million rows: 277 KiB). Without the projection, or on parts it has not been built for yet, the lookup still answers, only slower |
+| `replicated_deduplication_window = 100000` on `flows_local`, `flows_1m_local`, `flows_5m_local`, `flows_1h_local` | ClickHouse remembers the block ids of the last 100,000 inserts (default 10,000) | The sink inserts with a deduplication token. With the default window and about 5 INSERTs per second the window would hold less than an hour of tokens, which `replicated_deduplication_window_seconds` (3,600 s) already caps; the larger count means the time limit binds, not the block count. Keeper holds one znode per remembered block: the measured Keeper znode count and memory with this window are in [benchmarks/exactly-once.md](benchmarks/exactly-once.md) |
+| Sharding key of `sanzu.flows`: `kafka_partition + kafka_offset` | Replaces `rand()` | A record always goes to the same shard, so a retry or a second writer reaches the shard that already holds its token. With more than one shard the sink computes the shard itself and sends to `flows_local` there (`insert_shard_id`). The key is integer arithmetic so the sink reproduces it exactly. `CREATE OR REPLACE TABLE` swaps the Distributed table atomically; an INSERT that races the swap gets a short error that the pipelines treat as transient and retry |
+| `sanzu.provenance_check` and `provenance_check_mv` (0204) | Per replica, not replicated, 30 days. A refreshable view writes, every 15 minutes, `raw_rows` and `distinct_offsets` per closed hour: the last 3 closed hours and the hour 48 hours before the last closed one. `duplicate_rows` = `raw_rows - distinct_offsets` | The standing check of the guarantee. Prometheus scrapes it (job `clickhouse-provenance`): `SanzuProvenanceDuplicates` fires when any recent hour holds a row beyond the first of one pair, `SanzuProvenanceCheckStale` when no check has run for an hour ([operations-runbook.md](operations-runbook.md#sanzuprovenanceduplicates)). Rows without provenance (`kafka_partition = 65535`) are not counted. It does not list pairs: the [audit](#audit) does |
+
+`sanzu_ingest` has what the sink reads, beyond `INSERT, SELECT ON sanzu.*`: `REMOTE` (shown as `READ ON REMOTE`), and `SELECT` on `system.clusters`, `system.macros`, `system.merge_tree_settings`, `system.parts`, `system.replicas`, `system.replication_queue`, `system.zookeeper` and `sanzu.provenance_check` ([sanzu-users.xml](../clickhouse/config/server/users.d/sanzu-users.xml)). A missing grant is a `config` error of the sink (`SanzuSinkConfigError`). Another ClickHouse user pointed at by Connect needs the same.
+
+### Deleting raw rows (GDPR style)
+
+On a table with a projection, ClickHouse 26.8 refuses a lightweight `DELETE FROM sanzu.flows_local WHERE ...`: it fails with Code 344 (found while building exactly-once delivery; the `prov_bm` projection is why). Use a mutation, and wait for it:
+
+```sql
+-- on one replica of each shard (the mutation replicates), against the _local table
+ALTER TABLE sanzu.flows_local
+    DELETE WHERE src_addr = toIPv6('2001:db8::1') OR dst_addr = toIPv6('2001:db8::1')
+    SETTINGS mutations_sync = 2;
+```
+
+`mutations_sync = 2` returns when every replica has applied it. Check `system.mutations` (`is_done`, `latest_fail_reason`) when it does not return. A mutation rewrites every part that holds a matching row, projection included, so a wide range on a busy table is expensive: delete in a bounded `time_received` range when you can.
+
+The rollups do not hold addresses or ports ([rollups.md](rollups.md#columns)), so a deletion by address changes nothing there; the contribution of the deleted flows stays in the sums, as bytes, packets and flow counts of an aggregate. If that is not acceptable, rebuild the affected hours of each rollup from raw once raw is cleaned ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)). When the criterion is a dimension the rollups do have (exporter, interface, `src_net_tenant`, ...), delete from `flows_1m_local`, `flows_5m_local` and `flows_1h_local` the same way (`ALTER TABLE sanzu.flows_1m_local DELETE WHERE ... SETTINGS mutations_sync = 2`), against the `_local` tables.
+
+Not run in this release's tests: the deletion by address and by rollup dimension, and the audit's reaction to it. What was found and what the rollup rebuild already runs (`tests/rollups.sh`): lightweight `DELETE` on `flows_local` fails with Code 344, and `ALTER TABLE ... DELETE WHERE ... SETTINGS mutations_sync = 2` works on the local tables.
+
+Two limits. The deletion does not touch Kafka: while a record is still in `flows-raw` (48 hours) a consumer-group reset or a replay stores the row again, and so does a replay of `flows-dlq`. Delete again after the replay, or after the topic's retention has passed. And the offsets of deleted rows have no row any more, so the provenance audit will list them as missing for that window (expected, not tested): note the hours you cleaned.
+
 ## Access
 
 | User | Password | Rights |
@@ -196,6 +228,6 @@ Each replica serves Prometheus metrics on `:9363/metrics`.
 
 ## Migrations
 
-`clickhouse/migrate.sh` (service `clickhouse-migrate`) waits for Keeper and every replica in cluster `sanzu`, creates database `sanzu` and `sanzu.schema_migrations` ON CLUSTER, then applies `clickhouse/migrations/NNNN_*.sql` in numeric order. It skips files already recorded and stops with a non-zero exit at the first failure. Env vars: `CLICKHOUSE_HOST` (`clickhouse-01`), `CLICKHOUSE_PORT` (`9000`), `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `MIGRATIONS_DIR` (`/migrations`). Changes are additive (PRD S9).
+`clickhouse/migrate.sh` (service `clickhouse-migrate`) waits for Keeper and every replica in cluster `sanzu`, creates database `sanzu` and `sanzu.schema_migrations` ON CLUSTER, then applies `clickhouse/migrations/NNNN_*.sql` in numeric order. It skips files already recorded and stops with a non-zero exit at the first failure. Env vars: `CLICKHOUSE_HOST` (`clickhouse-01`), `CLICKHOUSE_PORT` (`9000`), `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `MIGRATIONS_DIR` (`/migrations`). Changes are additive (PRD S9), except that 0203 (unreleased) replaces `sanzu.flows` with a Distributed table that has a different sharding key.
 
 In Docker, the `clickhouse-ready` service starts only after `clickhouse-migrate` exits 0. It exists because `docker compose up --wait` counts any exited container as a failure, including one that exited 0, unless another service depends on it with `service_completed_successfully`. Other services can depend on `clickhouse-migrate` (`service_completed_successfully`) or on `clickhouse-ready`.

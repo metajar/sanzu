@@ -1,6 +1,6 @@
 # Operations runbook
 
-One section per alert in `prometheus/rules/sanzu-ops-alerts.yaml`. Thresholds are starting points for the Docker stack; tune them per site. The older alerts in `sanzu-alerts.yaml` (collector drops, DLQ, output errors, exporters) are described in the [README](../README.md#monitoring).
+One section per alert in `prometheus/rules/sanzu-ops-alerts.yaml`, then the alerts of **exactly-once delivery (unreleased)** and `SanzuRollupMismatch` from `prometheus/rules/sanzu-alerts.yaml` at the end ([delivery.md](delivery.md)). Thresholds are starting points for the Docker stack; tune them per site. The older alerts in `sanzu-alerts.yaml` (collector drops, DLQ, output errors, exporters) are described in the [README](../README.md#monitoring).
 
 Commands are for the Docker stack, run from the repo root. On Kubernetes use `kubectl -n <namespace> get pods` and `kubectl -n <namespace> logs <pod>`; the Kafka tools are in the broker pods under `/opt/kafka/bin` and need the cluster's TLS/SCRAM client settings ([deploy/helm/README.md](../deploy/helm/README.md)).
 
@@ -363,3 +363,92 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 **Panels.** *Decoded vs appended to Kafka*, *Shortfall into Kafka*.
 
 **Act.** Fix Kafka reachability or the broker problem; restart goflow2 if its producer is stuck.
+
+## SanzuSinkPartitionBlocked
+
+**Unreleased: exactly-once delivery mode only** (the `sanzu_sink_*` series come from the `sanzu_clickhouse` output).
+
+**Meaning.** The sink holds one partition of `flows-raw` back for more than 2 minutes (warning), or more than 15 minutes (critical). `sanzu_sink_partition_blocked_seconds{partition, reason}` says how long the current wait has lasted and why. The other partitions continue.
+
+| `reason` | What the sink waits for |
+|---|---|
+| `predecessor` | an earlier block of the same partition is not resolved yet (it is being retried or is held for one of the reasons below) |
+| `visibility` | a block that was stored is not visible on every ClickHouse replica yet, typically a replica that is down or far behind in replication. After `sink.visibilityTimeout` (60 min by default) the sink proceeds and may store that block twice: that is `SanzuSinkUnverified` |
+| `transient` | ClickHouse keeps failing the INSERT or a lookup (down, overloaded, too many parts, timeouts). The sink retries without limit |
+| `config` | a configuration error: see `SanzuSinkConfigError` |
+
+**Impact on accuracy.** None while it holds: nothing is stored twice and nothing is dropped. The partition's lag grows, and records Kafka deletes before they are read (48 h) are lost, so it is delayed now and lost at retention. This is the price of the guarantee: the sink waits rather than guess.
+
+**Check.** The `reason` label first. Connect's log names the cause (`dc logs connect`; the line carries the partition and the ClickHouse error). For `visibility`: `system.replicas` and `system.replication_queue` on each replica (is a replica down, readonly or far behind?), and `sanzu_sink_replicas_skipped_total{replica}` (a replica the sink could not ask). For `transient`: the ClickHouse alerts (`SanzuClickHouseInsertsRejected`, `SanzuClickHouseTooManyParts`, `SanzuClickHouseReplicaReadonly`).
+
+**Panels.** *Pipeline health*, row *Exactly-once delivery*: *Blocked partitions*; *Consumer lag per partition*.
+
+**Act.** Fix what the reason names; the sink resumes by itself and needs no restart. Do not restart Connect to clear a hold: a restart re-reads the block and the lookup finds what is stored, so it only repeats the wait. If a replica will stay down for longer than `sink.visibilityTimeout`, expect `SanzuSinkUnverified`, then run the provenance audit ([schema.md](schema.md#audit)).
+
+## SanzuSinkUnverified
+
+**Unreleased: exactly-once delivery mode only.** Critical. Two kinds, label `kind`.
+
+**Meaning, `kind="blocks"`.** In the last 30 minutes the sink inserted at least one block it could not prove was not stored already (`sanzu_sink_unverified_blocks_total`): it waited `visibilityTimeout` for a replica to show the block and then proceeded rather than hold the partition longer than Kafka keeps its data. **Raw may now hold those rows twice.**
+
+**Meaning, `kind="rollups"`.** An INSERT stored rows in raw but the sink could not repeat it identically until ClickHouse acknowledged it within `sink.identicalRetryTimeout` (10 min by default), so a rollup (`flows_1m`, `flows_5m`, `flows_1h`) may be short of rows that raw holds (`sanzu_sink_rollups_unverified_total`).
+
+**Impact on accuracy.** `blocks`: raw, and the rollups with it, may overstate the affected hours. `rollups`: raw is right and a rollup may understate. Neither is silent: this alert is the sink saying so.
+
+**Check.** `blocks`: run the provenance audit for the hours in question (`clickhouse/audit/provenance.py --docker --from ... --to ...`, [schema.md](schema.md#audit)); `SanzuProvenanceDuplicates` fires within about 15-20 minutes of the next check if raw holds duplicates. `rollups`: `SanzuRollupMismatch` reports it within about 30 minutes; see its entry below.
+
+**Panels.** *Exactly-once delivery* row; *Rollup reconciliation*.
+
+**Act.** `blocks`: if the audit lists duplicate pairs, note the hours; there is no tested procedure for removing duplicate raw rows ([schema.md](schema.md#audit), Repair). `rollups`: rebuild the rollups of those hours from raw ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)); raw is right.
+
+## SanzuSinkConfigError
+
+**Unreleased: exactly-once delivery mode only.** Critical, immediate.
+
+**Meaning.** The sink got a configuration-class error from ClickHouse: not enough privileges (497), a bad or missing table (170, 60), an unknown database (81), authentication (516), or a wrong user or password (192, 194). It keeps retrying and the Connect pod stays not ready; the partitions it touches show `reason="config"` in `SanzuSinkPartitionBlocked`.
+
+**Impact on accuracy.** None while it holds, as for a blocked partition: delayed now, lost at retention (48 h).
+
+**Check.** The Connect log line with `class=config` has ClickHouse's message. Compare `sanzu_ingest`'s grants with `clickhouse/config/server/users.d/sanzu-users.xml`: the sink needs `REMOTE` (shown as `READ ON REMOTE`) and `SELECT` on a few system tables, beyond `INSERT, SELECT ON sanzu.*` ([schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)). A missing migration (0203 projection, 0204) after an upgrade looks like a missing table or function.
+
+**Panels.** *Exactly-once delivery* row.
+
+**Act.** Fix the grant, run the migration, or correct the credentials in the Connect environment (`CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, the cluster name). The sink resumes by itself.
+
+## SanzuProvenanceDuplicates
+
+**Unreleased: needs migration 0204 and the `clickhouse-provenance` scrape.** Critical.
+
+**Meaning.** `flows_local` on a replica holds rows beyond the first for the same `flows-raw` record `(kafka_partition, kafka_offset)` in the closed hours of the last 3 days (`sanzu.provenance_check`, one check every 15 minutes, newest check per hour). In exactly-once mode that means the guarantee was broken; in at-least-once mode it is the expected cost of a redelivery.
+
+**Impact on accuracy.** Flows, bytes and packets of those hours are overstated in raw, and in the rollups too unless `SanzuRollupMismatch` says otherwise (a block doubled by a ClickHouse crash left the rollups right in the fault tests).
+
+**Check.** Which hours: `SELECT hour, raw_rows, distinct_offsets, duplicate_rows FROM sanzu.provenance_check WHERE duplicate_rows > 0 ORDER BY check_time DESC LIMIT 20` on the replica. Which pairs: the provenance audit ([schema.md](schema.md#audit)). Likely causes: Connect ran in at-least-once mode, or an older version beside a newer one, during a rolling update; a manual INSERT or a DLQ replay of decode records (those get new offsets and are stored again, so they are not duplicates by this check; a replay with `--include-legacy` or `--include-batched` can be); `SanzuSinkUnverified` fired earlier; a consumer group reset while the deduplication window had expired and raw rows had expired too.
+
+**Panels.** *Pipeline health*, row *Provenance* (collapsed).
+
+**Act.** Find the cause first; stop it if it continues (scale Connect to 0, fix the mode or version, scale up). There is no tested procedure for removing duplicate raw rows. Leave them, record the hours, and rebuild the rollups of those hours only once raw is right. The alert clears 3 days after the last bad hour.
+
+## SanzuProvenanceCheckStale
+
+**Unreleased: needs migration 0204 and the `clickhouse-provenance` scrape.** Warning.
+
+**Meaning.** No provenance check was recorded on a replica for more than an hour (it runs every 15 minutes), so a duplicate stored there would go unnoticed. A very large age means no check was ever recorded.
+
+**Impact on accuracy.** None directly: the guarantee is not being watched on that replica.
+
+**Check.** On that replica, `SELECT status, exception, last_success_time FROM system.view_refreshes WHERE view = 'provenance_check_mv'`.
+
+**Act.** Fix the exception (a failed refresh, a replica busy or stopped, the view dropped after a restore). `SYSTEM REFRESH VIEW sanzu.provenance_check_mv` runs a check now. After a new install the first check appears within 15 minutes.
+
+## SanzuRollupMismatch
+
+**Meaning.** Flows, bytes or packets in a rollup (`flows_1m`, `flows_5m`, `flows_1h`) differ from raw (`flows_local`) for closed hours on a replica (`sanzu.rollup_reconcile`, every 15 minutes). The full procedure, queries and rebuild: [rollups.md](rollups.md#when-sanzurollupmismatch-fires).
+
+**Impact on accuracy.** Dashboards that read the rollup are wrong for those hours.
+
+**Check, in this order.**
+1. Rule out the passing cases: a replica catching up (`system.replication_queue`), late data (consumer lag, a DLQ replay).
+2. Run the provenance audit for the hour ([schema.md](schema.md#audit)) or look at `SanzuProvenanceDuplicates`. **Exactly-once mode (unreleased):** if raw has 0 duplicate `(partition, offset)` pairs and no rows are missing against Kafka, **raw is authoritative**: rebuild all three rollups from raw. A rollup push that failed inside ClickHouse aborts all three pushes of that INSERT, and in a race with a second writer all three rollups can end up over raw by the same amount and agree with each other, so agreement of the rollups says nothing about raw. A rebuild from raw fixes it (fault matrix: [benchmarks/exactly-once.md](benchmarks/exactly-once.md)). **At-least-once mode:** keep the older reasoning: duplicate rows in raw mean the rollups that differ from raw may be the correct ones, do not rebuild; three rollups that agree with each other and differ from raw mean raw may be the wrong side.
+
+**Act.** [Rebuild](rollups.md#rebuild-a-rollup-from-raw) the hour (delete the rollup rows first), then `SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv` on every replica. In exactly-once mode `SanzuSinkUnverified` with `kind="rollups"` fires for the cases the sink can see; the reconciliation catches the ones it cannot.

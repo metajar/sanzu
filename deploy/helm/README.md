@@ -104,6 +104,37 @@ helm upgrade --install sanzu deploy/helm/sanzu --set images.connect=registry.exa
 
 The stock `redpandadata/connect` image is refused at render time: it does not know the `sanzu_enrichers` processor and would not start with this chart's `/connect` tree. The DLQ replay Job uses the same image.
 
+## Delivery mode and the Connect settings (unreleased)
+
+**Unreleased.** Both modes run on the Sanzu build of Connect (`images.connect`); the chart refuses the stock `redpandadata/connect` image in either, and the other exit path is the tested Bento adapter (`sanzu-bento`), not the stock image. `connect.delivery` picks the pipeline ([docs/delivery.md](../../docs/delivery.md)):
+
+| `connect.delivery` | Pipeline | Guarantee |
+|---|---|---|
+| `exactly-once` (default) | `connect/pipeline.yaml` | Raw holds each `flows-raw` record once across Connect restarts, rebalances and lost replies; rollups are exact except after an in-ClickHouse write failure (reconciled). |
+| `at-least-once` | `connect/pipeline-at-least-once.yaml` (the 0.1.x pipeline) | A block ClickHouse stored but Connect did not commit is stored again. The fallback and the rollback. |
+
+Settings of exactly-once mode (ignored in at-least-once):
+
+| Value | Default | Meaning |
+|---|---|---|
+| `connect.blocks.count` | 10000 | The Kafka input cuts each partition into blocks of consecutive records, after this many records... |
+| `connect.blocks.period` | 5s | ...or this time. INSERT/s is at most active partitions / period: a short period costs ClickHouse parts and Keeper load, a long one adds up to that much latency before a row is queryable |
+| `connect.sink.maxRows` | 50000 | rows per INSERT (one INSERT is rows of one day) |
+| `connect.sink.identicalRetryTimeout` | 10m | how long a block that may have reached ClickHouse is re-sent identically before the sink looks it up under a new token. Giving up is counted (`sanzu_sink_rollups_unverified_total`) |
+| `connect.sink.visibilityTimeout` | 60m | how long a block waits for a stored part that is not visible on every replica (one is down). After it the sink proceeds and may store the block twice, counted (`sanzu_sink_unverified_blocks_total`) |
+| `connect.sink.settle` | 10s | quiet time before a part counts as gone and the block is sent under a new token |
+| `connect.pipeline.checkpointLimit` | unset = 60000 | un-acked records per partition (20000 in at-least-once) |
+
+`connect.pipeline.inputBatchCount` and `inputBatchPeriod` are **removed** (`connect.blocks.*` replaces them): setting either fails the render. The defaults above were set for the design and may change before release; read `values.yaml` for the current ones.
+
+The render fails when:
+
+- `connect.pipeline.checkpointLimit` is below `connect.sink.maxRows + connect.blocks.count` (a full INSERT could not be held);
+- `kafka partitions x (ceil(checkpointLimit / blocks.count) + 1)` exceeds 1024, the number of blocks the output holds at once (24 partitions with the defaults: 24 x (6 + 1) = 168);
+- `kafka.topics.flowsRaw.retentionHours` + 24 h is not below the 15-day raw TTL (360 h): a record still in Kafka after its raw row has expired would be stored again.
+
+**Switching the mode, and every upgrade to a version with a different pipeline: scale Connect to 0 first, then `helm upgrade`, then scale up** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; NOTES.txt prints it). **Do not switch the mode with a rolling update:** old and new pods would write the same partitions and can store rows twice. The rollback is `connect.delivery=at-least-once` with the same scale-to-0 first. Migrations 0203 and 0204 run in the pre-upgrade hook before the rollout, as the others do; the chart's ClickHouse settings and the `sanzu_ingest` grants the sink needs are in the same release.
+
 ## Enrichers
 
 All off by default ([docs/enrichers.md](../../docs/enrichers.md)). One block per enricher of `enrichers/manifest.json`:
@@ -203,14 +234,13 @@ The shipped configuration was measured on one 16-vCPU host up to 19,569 flows/s 
 and kept up at 16,000 flows/s. Rows marked (extrapolated) apply the measured per-core rate to higher
 rates and are not measurements; check them with `make bench-loadtest` (or real traffic) before
 relying on them. Keep the Connect memory limit at 3Gi.
-Turning on input batching (`connect.pipeline.inputBatchCount: 2000`, `inputBatchPeriod: 200ms`)
-cuts Connect cores by about a quarter (3,260 instead of 2,440 flows/s per core) but sends a rejected row's whole input batch to `flows-dlq`.
+The figures above are for the at-least-once pipeline (0.1.x). Exactly-once sizing (unreleased) is measured in [docs/benchmarks/exactly-once.md](../../docs/benchmarks/exactly-once.md); until then plan it as at-least-once. In at-least-once mode, turning on input batching (`CONNECT_INPUT_BATCH_COUNT` in `connect.env`) cuts Connect cores by about a quarter (3,260 instead of 2,440 flows/s per core) but sends a rejected row's whole input batch to `flows-dlq`.
 
 How to scale:
 
 - **Fixed**: set `connect.replicas` and `connect.resources.requests.cpu` from the table; `helm upgrade`.
   Adding or removing a replica rebalances the consumer group: partitions pause for a few seconds and
-  uncommitted batches are re-read (duplicates, never loss).
+  uncommitted batches are re-read (at-least-once mode: duplicates, never loss; exactly-once mode, unreleased: re-read blocks are recognised and not stored again).
 - **Autoscaling on CPU**: `connect.autoscaling.enabled: true` renders a HorizontalPodAutoscaler
   (`autoscaling/v2`, needs metrics-server) on CPU utilisation of the requests, with `minReplicas`,
   `maxReplicas` and `targetCPUUtilizationPercentage` (default 70), and a slow scale-down (one pod per
@@ -253,7 +283,7 @@ kubectl logs -n sanzu -f job/sanzu-dlq-replay
 kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay
 ```
 
-It is a dry run unless `dlqReplay.dryRun=false`; filter with `dlqReplay.class`, `from`, `to`. Each record is
+It is a dry run unless `dlqReplay.dryRun=false`; filter with `dlqReplay.class`, `from`, `to`. In exactly-once mode (unreleased) the Job goes through the same sink as the pipeline: a second replay of insert records is a no-op while their rows are in raw, and decode records re-produced to `flows-raw` get new offsets (a second replay of those stores them twice). In at-least-once mode each record is
 replayed once per consumer group (`dlqReplay.group`), except the last ~1 s of a run that died hard and an
 INSERT that completed but whose reply timed out: those records are sent again (insert rows then rely on a
 best-effort dedup token, decode records are stored twice). Do not reset the group or use a new one for

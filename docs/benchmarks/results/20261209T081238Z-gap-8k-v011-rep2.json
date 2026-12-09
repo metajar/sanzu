@@ -1,0 +1,3954 @@
+{
+ "timestamp_utc": "20261209T081238Z",
+ "target_rate": 8000,
+ "target_duration_s": 300,
+ "knobs": {
+  "LOADTEST_CONNECT_REPLICAS": "2",
+  "LOADTEST_CONNECT_CPUS": "5",
+  "LOADTEST_CH_CPUS": "3",
+  "LOADTEST_KAFKA_CPUS": "2",
+  "LOADTEST_LOADER_CPUS": "1",
+  "CONNECT_THREADS": "default",
+  "CONNECT_BATCH_COUNT": "default",
+  "CONNECT_MAX_IN_FLIGHT": "default",
+  "CONNECT_CHECKPOINT_LIMIT": "default",
+  "CONNECT_INPUT_BATCH_COUNT": "default",
+  "CONNECT_INPUT_BATCH_PERIOD": "default",
+  "LOADTEST_CONNECT_MEM": "3G"
+ },
+ "fleet": {
+  "rate": 8000,
+  "duration": 300,
+  "flows_per_tick": 80,
+  "tick_ms": 10.0,
+  "ticks": 30000,
+  "loader_threads": 1,
+  "pool_records": 20000,
+  "known_exporters": 240,
+  "unknown_exporters": 20,
+  "known_exporter_share": 0.9,
+  "zipf_s": 1.0,
+  "interfaces": 8277,
+  "own_prefixes": 50,
+  "top1_exporter_share": 0.1485,
+  "top10_exporter_share": 0.435
+ },
+ "loader_exit_code": 0,
+ "produce_s": 313.2,
+ "loader_active_s": 309.3,
+ "produced": 2400000,
+ "loader_startup_s": 10.0,
+ "produced_rate": 8006.0,
+ "stored": 2400000,
+ "loss_pct": 0.0,
+ "duplicates": 0,
+ "sustained_rows_per_s": 7989.0,
+ "steady_window_s": [
+  80.0,
+  310.0
+ ],
+ "lag_max": 37503.0,
+ "lag_avg": 20201.0,
+ "time_to_queryable_s": {
+  "p50": 1.6,
+  "p99": 1.7,
+  "max": 1.7
+ },
+ "drain_s": 8.7,
+ "cpu_cores": {
+  "loader": {
+   "avg": 0.14,
+   "max": 0.22
+  },
+  "kafka": {
+   "avg": 0.43,
+   "max": 1.88
+  },
+  "connect": {
+   "avg": 3.95,
+   "max": 5.5
+  },
+  "clickhouse": {
+   "avg": 1.8,
+   "max": 3.35
+  },
+  "other": {
+   "avg": 0.09,
+   "max": 0.23
+  }
+ },
+ "host_load_1m": {
+  "start": 26.37,
+  "end": 19.87
+ },
+ "containers_up_at_start_by_stack": {
+  "sanzu-s40": 15,
+  "sanzu-s41": 12,
+  "wizardly_taussig": 1,
+  "sanzu-s35": 15,
+  "condescending_sanderson": 1,
+  "sanzu-s32": 3,
+  "nervous_pasteur": 1,
+  "salt": 1,
+  "woodpecker": 1
+ },
+ "other_stacks_up": 3,
+ "exact": {
+  "window_wall_s": 229.2,
+  "rows": 1837527,
+  "cpu_s_by_container": {
+   "clickhouse-ready-1": 0.0,
+   "connect-2": 498.05,
+   "connect-1": 386.95,
+   "goflow2-netstat-1": 2.75,
+   "kafka-exporter-1": 2.94,
+   "goflow2-1": 2.56,
+   "clickhouse-01-1": 231.81,
+   "clickhouse-02-1": 146.99,
+   "prometheus-1": 3.77,
+   "kafka-1": 91.38,
+   "clickhouse-keeper-1": 28.72,
+   "grafana-1": 6.97
+  },
+  "cpu_s_by_tier": {
+   "clickhouse": 378.8,
+   "connect": 885.0,
+   "goflow2": 5.31,
+   "kafka": 94.32,
+   "prometheus": 3.77,
+   "keeper": 28.72,
+   "grafana": 6.97
+  },
+  "connect_cpu_s_per_1M_rows": 481.63,
+  "clickhouse_cpu_s_per_1M_rows": 206.15,
+  "keeper_cpu_s_per_1M_rows": 15.63,
+  "connect_process_cpu_s": 0.0,
+  "connect_rss_bytes_end": 0.0,
+  "connect_gc_cycles": 0.0,
+  "connect_alloc_bytes_per_row": 0.0,
+  "sink": {
+   "inserts": 0.0,
+   "rows_inserted": 0.0,
+   "rows_already_stored": 0.0,
+   "rows_dlq": 0.0,
+   "detail_lookups": 0.0,
+   "lookup_rows_read": 0.0,
+   "claims_lost": 0.0,
+   "settles": 0.0,
+   "unverified_blocks": 0.0,
+   "rollups_unverified": 0.0,
+   "errors": 0.0
+  },
+  "sink_per_s": {
+   "inserts": 0.0,
+   "rows_inserted": 0.0,
+   "rows_already_stored": 0.0,
+   "rows_dlq": 0.0,
+   "detail_lookups": 0.0,
+   "lookup_rows_read": 0.0,
+   "claims_lost": 0.0,
+   "settles": 0.0,
+   "unverified_blocks": 0.0,
+   "rollups_unverified": 0.0,
+   "errors": 0.0
+  },
+  "query_log": {
+   "clickhouse-01": {
+    "by_user_kind": [
+     {
+      "user": "sanzu_ingest",
+      "query_kind": "AsyncInsertFlush",
+      "n": 474,
+      "cpu_s": 81.527,
+      "read_rows": 7248848,
+      "written_rows": 8014260,
+      "wall_s": 139.84
+     },
+     {
+      "user": "sanzu_ingest",
+      "query_kind": "Insert",
+      "n": 521,
+      "cpu_s": 4.562,
+      "read_rows": 1812212,
+      "written_rows": 1812212,
+      "wall_s": 178.91
+     },
+     {
+      "user": "default",
+      "query_kind": "Select",
+      "n": 119,
+      "cpu_s": 1.08,
+      "read_rows": 69764963,
+      "written_rows": 0,
+      "wall_s": 1.57
+     },
+     {
+      "user": "sanzu_metrics",
+      "query_kind": "Select",
+      "n": 20,
+      "cpu_s": 0.285,
+      "read_rows": 959631,
+      "written_rows": 0,
+      "wall_s": 0.4
+     }
+    ],
+    "sink_shapes": [
+     {
+      "user": "sanzu_ingest",
+      "query_kind": "AsyncInsertFlush",
+      "h": 17470246996854025960,
+      "n": 474,
+      "cpu_s": 81.527,
+      "sample": "INSERT INTO sanzu.flows (time_received, time_flow_start, time_flow_end, sampling_rate, flow_type, exporter_address, exporter_name, exporter_site, exporter_role,"
+     },
+     {
+      "user": "sanzu_ingest",
+      "query_kind": "Insert",
+      "h": 3312179390832804810,
+      "n": 521,
+      "cpu_s": 4.562,
+      "sample": "INSERT INTO sanzu.flows FORMAT JSONEachRow\n"
+     }
+    ],
+    "query_log_rows": 2268
+   },
+   "clickhouse-02": {
+    "by_user_kind": [
+     {
+      "user": "default",
+      "query_kind": "Select",
+      "n": 73,
+      "cpu_s": 0.08,
+      "read_rows": 73,
+      "written_rows": 0,
+      "wall_s": 0.13
+     },
+     {
+      "user": "sanzu_metrics",
+      "query_kind": "Select",
+      "n": 15,
+      "cpu_s": 0.048,
+      "read_rows": 343,
+      "written_rows": 0,
+      "wall_s": 0.09
+     }
+    ],
+    "sink_shapes": [],
+    "query_log_rows": 176
+   }
+  },
+  "query_log_rows_per_hour": {
+   "clickhouse-01": 35623,
+   "clickhouse-02": 2764
+  }
+ },
+ "partitions": {
+  "count": 24,
+  "non_empty": 24,
+  "min": 11348,
+  "max": 406772,
+  "mean": 100000,
+  "skew_max_over_mean": 4.068,
+  "per_partition": {
+   "0": 30357,
+   "1": 47721,
+   "2": 172601,
+   "3": 57646,
+   "4": 40408,
+   "5": 123577,
+   "6": 61169,
+   "7": 86678,
+   "8": 192381,
+   "9": 72625,
+   "10": 88889,
+   "11": 44449,
+   "12": 81807,
+   "13": 76707,
+   "14": 42879,
+   "15": 107152,
+   "16": 61640,
+   "17": 228663,
+   "18": 54215,
+   "19": 122292,
+   "20": 103775,
+   "21": 11348,
+   "22": 406772,
+   "23": 84249
+  }
+ },
+ "enrich_miss_ratio": {
+  "exporter": 0.0989,
+  "interface": 0.1521,
+  "prefix": 0.0499,
+  "geoip": 0.0
+ },
+ "dlq": 0,
+ "samples": [
+  {
+   "t": 10.0,
+   "phase": "produce",
+   "rows": 0,
+   "lag": null,
+   "cg": {
+    "loader-1": [
+     8.522702,
+     0.411163
+    ],
+    "clickhouse-ready-1": [
+     0.044901,
+     0.013614
+    ],
+    "connect-2": [
+     10.606713,
+     0.610035
+    ],
+    "connect-1": [
+     8.969866,
+     0.525844
+    ],
+    "goflow2-netstat-1": [
+     0.193522,
+     0.052171
+    ],
+    "kafka-exporter-1": [
+     0.226885,
+     0.054204
+    ],
+    "goflow2-1": [
+     0.244226,
+     0.053857
+    ],
+    "clickhouse-01-1": [
+     4.130114,
+     1.983917
+    ],
+    "clickhouse-02-1": [
+     3.377798,
+     2.374234
+    ],
+    "prometheus-1": [
+     0.793583,
+     0.21289
+    ],
+    "kafka-1": [
+     24.132707,
+     3.981005
+    ],
+    "clickhouse-keeper-1": [
+     1.247287,
+     1.026033
+    ],
+    "grafana-1": [
+     8.666243,
+     5.615884
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 16165.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 3.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 3.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 22199.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 3.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 3.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796803976.6790378,
+   "produced_prom": 0.0,
+   "ttq_s": null,
+   "cpu": {
+    "loader": 0.16,
+    "kafka": 0.77,
+    "connect": 3.9,
+    "clickhouse": 0.88,
+    "other": 0.42
+   }
+  },
+  {
+   "t": 20.0,
+   "phase": "produce",
+   "rows": 84098,
+   "lag": null,
+   "cg": {
+    "loader-1": [
+     9.849315,
+     0.561796
+    ],
+    "clickhouse-ready-1": [
+     0.044991,
+     0.013641
+    ],
+    "connect-2": [
+     32.229305,
+     1.298794
+    ],
+    "connect-1": [
+     25.974638,
+     1.106456
+    ],
+    "goflow2-netstat-1": [
+     0.314382,
+     0.07572
+    ],
+    "kafka-exporter-1": [
+     0.38388,
+     0.090536
+    ],
+    "goflow2-1": [
+     0.356765,
+     0.072441
+    ],
+    "clickhouse-01-1": [
+     12.451276,
+     4.144974
+    ],
+    "clickhouse-02-1": [
+     8.452352,
+     4.134888
+    ],
+    "prometheus-1": [
+     0.943388,
+     0.243309
+    ],
+    "kafka-1": [
+     32.738724,
+     5.300513
+    ],
+    "clickhouse-keeper-1": [
+     1.893217,
+     1.740411
+    ],
+    "grafana-1": [
+     11.052993,
+     7.19396
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 49610.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 14.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 14.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 67925.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 15.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 15.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796803986.3811138,
+   "produced_prom": 0.0,
+   "ttq_s": 0.6,
+   "cpu": {
+    "loader": 0.12,
+    "kafka": 0.56,
+    "connect": 4.08,
+    "clickhouse": 3.41,
+    "other": 0.21
+   }
+  },
+  {
+   "t": 30.0,
+   "phase": "produce",
+   "rows": 161973,
+   "lag": 17414.0,
+   "cg": {
+    "loader-1": [
+     11.072296,
+     0.696136
+    ],
+    "clickhouse-ready-1": [
+     0.045098,
+     0.013673
+    ],
+    "connect-2": [
+     53.075236,
+     1.931345
+    ],
+    "connect-1": [
+     41.684163,
+     1.692112
+    ],
+    "goflow2-netstat-1": [
+     0.387285,
+     0.093458
+    ],
+    "kafka-exporter-1": [
+     0.487237,
+     0.102838
+    ],
+    "goflow2-1": [
+     0.438823,
+     0.087327
+    ],
+    "clickhouse-01-1": [
+     19.96016,
+     6.007219
+    ],
+    "clickhouse-02-1": [
+     13.04285,
+     5.6815
+    ],
+    "prometheus-1": [
+     1.057725,
+     0.277078
+    ],
+    "kafka-1": [
+     37.168667,
+     6.429632
+    ],
+    "clickhouse-keeper-1": [
+     2.510173,
+     2.330104
+    ],
+    "grafana-1": [
+     11.223476,
+     7.292459
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 82912.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 26.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 26.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 113096.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 28.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 28.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796803996.3222597,
+   "produced_prom": 109106.0,
+   "ttq_s": 1.6,
+   "cpu": {
+    "loader": 0.16,
+    "kafka": 0.28,
+    "connect": 3.68,
+    "clickhouse": 0.95,
+    "other": 0.01
+   }
+  },
+  {
+   "t": 40.0,
+   "phase": "produce",
+   "rows": 242794,
+   "lag": 18739.0,
+   "cg": {
+    "loader-1": [
+     12.25271,
+     0.837838
+    ],
+    "clickhouse-ready-1": [
+     0.045195,
+     0.013703
+    ],
+    "connect-2": [
+     73.027318,
+     2.50352
+    ],
+    "connect-1": [
+     57.050523,
+     2.234944
+    ],
+    "goflow2-netstat-1": [
+     0.490513,
+     0.110727
+    ],
+    "kafka-exporter-1": [
+     0.618965,
+     0.124134
+    ],
+    "goflow2-1": [
+     0.544175,
+     0.103209
+    ],
+    "clickhouse-01-1": [
+     26.149727,
+     7.52811
+    ],
+    "clickhouse-02-1": [
+     16.583743,
+     6.895313
+    ],
+    "prometheus-1": [
+     1.204262,
+     0.303791
+    ],
+    "kafka-1": [
+     41.917021,
+     7.62102
+    ],
+    "clickhouse-keeper-1": [
+     3.045819,
+     2.90459
+    ],
+    "grafana-1": [
+     11.377008,
+     7.349716
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 116217.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 37.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 37.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 158934.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 38.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 38.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804006.1240497,
+   "produced_prom": 228579.0,
+   "ttq_s": 0.6,
+   "cpu": {
+    "loader": 0.15,
+    "kafka": 0.37,
+    "connect": 3.66,
+    "clickhouse": 0.95,
+    "other": 0.12
+   }
+  },
+  {
+   "t": 50.0,
+   "phase": "produce",
+   "rows": 320662,
+   "lag": 18739.0,
+   "cg": {
+    "loader-1": [
+     13.501646,
+     1.016223
+    ],
+    "clickhouse-ready-1": [
+     0.045313,
+     0.013738
+    ],
+    "connect-2": [
+     93.579153,
+     3.153242
+    ],
+    "connect-1": [
+     72.773045,
+     2.785079
+    ],
+    "goflow2-netstat-1": [
+     0.583327,
+     0.135413
+    ],
+    "kafka-exporter-1": [
+     0.722706,
+     0.150076
+    ],
+    "goflow2-1": [
+     0.656091,
+     0.113223
+    ],
+    "clickhouse-01-1": [
+     33.320558,
+     9.301134
+    ],
+    "clickhouse-02-1": [
+     20.834339,
+     8.297368
+    ],
+    "prometheus-1": [
+     1.3281,
+     0.340808
+    ],
+    "kafka-1": [
+     44.958309,
+     8.64742
+    ],
+    "clickhouse-keeper-1": [
+     3.602948,
+     3.534857
+    ],
+    "grafana-1": [
+     11.521962,
+     7.399456
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 150416.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 48.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 48.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 205467.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 49.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 49.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804016.421546,
+   "produced_prom": 228579.0,
+   "ttq_s": 1.6,
+   "cpu": {
+    "loader": 0.11,
+    "kafka": 0.88,
+    "connect": 3.68,
+    "clickhouse": 1.99,
+    "other": 0.14
+   }
+  },
+  {
+   "t": 60.0,
+   "phase": "produce",
+   "rows": 401780,
+   "lag": 19908.0,
+   "cg": {
+    "loader-1": [
+     14.758725,
+     1.181025
+    ],
+    "clickhouse-ready-1": [
+     0.045429,
+     0.013774
+    ],
+    "connect-2": [
+     115.673304,
+     3.876261
+    ],
+    "connect-1": [
+     89.749097,
+     3.48089
+    ],
+    "goflow2-netstat-1": [
+     0.680065,
+     0.154954
+    ],
+    "kafka-exporter-1": [
+     0.821104,
+     0.164485
+    ],
+    "goflow2-1": [
+     0.76272,
+     0.135115
+    ],
+    "clickhouse-01-1": [
+     41.342795,
+     11.32226
+    ],
+    "clickhouse-02-1": [
+     25.538804,
+     9.75873
+    ],
+    "prometheus-1": [
+     1.46089,
+     0.362176
+    ],
+    "kafka-1": [
+     47.936557,
+     9.419474
+    ],
+    "clickhouse-keeper-1": [
+     4.112072,
+     4.084896
+    ],
+    "grafana-1": [
+     11.747996,
+     7.52251
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 184880.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 60.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 60.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 252347.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 60.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 60.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804026.474557,
+   "produced_prom": 348371.0,
+   "ttq_s": 1.6,
+   "cpu": {
+    "loader": 0.15,
+    "kafka": 0.42,
+    "connect": 4.18,
+    "clickhouse": 2.41,
+    "other": 0.15
+   }
+  },
+  {
+   "t": 70.0,
+   "phase": "produce",
+   "rows": 483653,
+   "lag": 16912.0,
+   "cg": {
+    "loader-1": [
+     16.00328,
+     1.305039
+    ],
+    "clickhouse-ready-1": [
+     0.045559,
+     0.013813
+    ],
+    "connect-2": [
+     135.85383,
+     4.504468
+    ],
+    "connect-1": [
+     105.140004,
+     4.044509
+    ],
+    "goflow2-netstat-1": [
+     0.757264,
+     0.172511
+    ],
+    "kafka-exporter-1": [
+     0.933668,
+     0.190043
+    ],
+    "goflow2-1": [
+     0.895625,
+     0.156094
+    ],
+    "clickhouse-01-1": [
+     47.690655,
+     12.935379
+    ],
+    "clickhouse-02-1": [
+     29.464983,
+     11.012506
+    ],
+    "prometheus-1": [
+     1.572599,
+     0.393908
+    ],
+    "kafka-1": [
+     51.853576,
+     10.495021
+    ],
+    "clickhouse-keeper-1": [
+     4.604191,
+     4.602246
+    ],
+    "grafana-1": [
+     11.907496,
+     7.570867
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 218643.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 72.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 72.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 297449.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 71.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 71.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804036.534647,
+   "produced_prom": 468094.0,
+   "ttq_s": 1.6,
+   "cpu": {
+    "loader": 0.14,
+    "kafka": 0.15,
+    "connect": 3.71,
+    "clickhouse": 2.13,
+    "other": 0.1
+   }
+  },
+  {
+   "t": 80.0,
+   "phase": "produce",
+   "rows": 555678,
+   "lag": 16912.0,
+   "cg": {
+    "loader-1": [
+     17.449936,
+     1.468915
+    ],
+    "clickhouse-ready-1": [
+     0.045678,
+     0.013849
+    ],
+    "connect-2": [
+     157.900021,
+     5.323726
+    ],
+    "connect-1": [
+     122.985692,
+     4.675686
+    ],
+    "goflow2-netstat-1": [
+     0.882905,
+     0.190706
+    ],
+    "kafka-exporter-1": [
+     1.039522,
+     0.225278
+    ],
+    "goflow2-1": [
+     0.976284,
+     0.177405
+    ],
+    "clickhouse-01-1": [
+     55.856097,
+     15.08017
+    ],
+    "clickhouse-02-1": [
+     34.819512,
+     12.850974
+    ],
+    "prometheus-1": [
+     1.694698,
+     0.431547
+    ],
+    "kafka-1": [
+     55.821133,
+     11.433855
+    ],
+    "clickhouse-keeper-1": [
+     5.324178,
+     5.371241
+    ],
+    "grafana-1": [
+     12.05324,
+     7.625221
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 252876.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 84.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 84.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 344471.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 85.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 85.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804046.586656,
+   "produced_prom": 468094.0,
+   "ttq_s": 0.6,
+   "cpu": {
+    "loader": 0.15,
+    "kafka": 0.18,
+    "connect": 5.3,
+    "clickhouse": 1.89,
+    "other": 0.14
+   }
+  },
+  {
+   "t": 90.0,
+   "phase": "produce",
+   "rows": 639288,
+   "lag": 27875.0,
+   "cg": {
+    "loader-1": [
+     18.679467,
+     1.598739
+    ],
+    "clickhouse-ready-1": [
+     0.045806,
+     0.013888
+    ],
+    "connect-2": [
+     178.299158,
+     5.939194
+    ],
+    "connect-1": [
+     138.614021,
+     5.218373
+    ],
+    "goflow2-netstat-1": [
+     0.953653,
+     0.207082
+    ],
+    "kafka-exporter-1": [
+     1.107631,
+     0.235731
+    ],
+    "goflow2-1": [
+     1.061001,
+     0.191519
+    ],
+    "clickhouse-01-1": [
+     63.436213,
+     16.905093
+    ],
+    "clickhouse-02-1": [
+     38.963134,
+     14.074641
+    ],
+    "prometheus-1": [
+     1.788769,
+     0.456411
+    ],
+    "kafka-1": [
+     59.71325,
+     12.492626
+    ],
+    "clickhouse-keeper-1": [
+     5.896008,
+     5.941811
+    ],
+    "grafana-1": [
+     12.212506,
+     7.686367
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 286714.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 95.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 95.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 390145.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 95.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 95.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804056.6315992,
+   "produced_prom": 587832.0,
+   "ttq_s": 1.6,
+   "cpu": {
+    "loader": 0.14,
+    "kafka": 1.88,
+    "connect": 3.85,
+    "clickhouse": 0.94,
+    "other": 0.12
+   }
+  },
+  {
+   "t": 100.0,
+   "phase": "produce",
+   "rows": 720282,
+   "lag": 19071.0,
+   "cg": {
+    "loader-1": [
+     19.964741,
+     1.734073
+    ],
+    "clickhouse-ready-1": [
+     0.045906,
+     0.013918
+    ],
+    "connect-2": [
+     198.86751,
+     6.577297
+    ],
+    "connect-1": [
+     154.804855,
+     5.831287
+    ],
+    "goflow2-netstat-1": [
+     1.062335,
+     0.225563
+    ],
+    "kafka-exporter-1": [
+     1.209696,
+     0.259777
+    ],
+    "goflow2-1": [
+     1.142288,
+     0.207186
+    ],
+    "clickhouse-01-1": [
+     71.733108,
+     19.123818
+    ],
+    "clickhouse-02-1": [
+     44.323055,
+     15.969014
+    ],
+    "prometheus-1": [
+     1.916498,
+     0.491237
+    ],
+    "kafka-1": [
+     61.058924,
+     13.095115
+    ],
+    "clickhouse-keeper-1": [
+     6.462923,
+     6.55752
+    ],
+    "grafana-1": [
+     12.388973,
+     7.796483
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 319759.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 106.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 106.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 434907.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 106.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 106.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804066.2250385,
+   "produced_prom": 707320.0,
+   "ttq_s": 1.6,
+   "cpu": {
+    "loader": 0.14,
+    "kafka": 0.16,
+    "connect": 4.28,
+    "clickhouse": 1.22,
+    "other": 0.16
+   }
+  },
+  {
+   "t": 110.0,
+   "phase": "produce",
+   "rows": 802204,
+   "lag": 19071.0,
+   "cg": {
+    "loader-1": [
+     21.260256,
+     1.882134
+    ],
+    "clickhouse-ready-1": [
+     0.046018,
+     0.013952
+    ],
+    "connect-2": [
+     219.48223,
+     7.237002
+    ],
+    "connect-1": [
+     170.708866,
+     6.383462
+    ],
+    "goflow2-netstat-1": [
+     1.140847,
+     0.25054
+    ],
+    "kafka-exporter-1": [
+     1.352563,
+     0.290247
+    ],
+    "goflow2-1": [
+     1.27815,
+     0.235934
+    ],
+    "clickhouse-01-1": [
+     78.045757,
+     20.692047
+    ],
+    "clickhouse-02-1": [
+     48.565986,
+     17.214659
+    ],
+    "prometheus-1": [
+     2.065192,
+     0.515762
+    ],
+    "kafka-1": [
+     64.490759,
+     14.232486
+    ],
+    "clickhouse-keeper-1": [
+     6.933091,
+     7.07889
+    ],
+    "grafana-1": [
+     12.565922,
+     7.844646
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 353901.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 116.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 116.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 481004.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 118.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 118.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804076.3378649,
+   "produced_prom": 707320.0,
+   "ttq_s": 1.6,
+   "cpu": {
+    "loader": 0.13,
+    "kafka": 0.21,
+    "connect": 3.76,
+    "clickhouse": 0.73,
+    "other": 0.19
+   }
+  },
+  {
+   "t": 120.0,
+   "phase": "produce",
+   "rows": 881416,
+   "lag": 16343.0,
+   "cg": {
+    "loader-1": [
+     22.465617,
+     2.021047
+    ],
+    "clickhouse-ready-1": [
+     0.046126,
+     0.013985
+    ],
+    "connect-2": [
+     239.512354,
+     7.842842
+    ],
+    "connect-1": [
+     186.650888,
+     6.932049
+    ],
+    "goflow2-netstat-1": [
+     1.225364,
+     0.266421
+    ],
+    "kafka-exporter-1": [
+     1.428403,
+     0.30688
+    ],
+    "goflow2-1": [
+     1.364612,
+     0.257756
+    ],
+    "clickhouse-01-1": [
+     85.116179,
+     22.490894
+    ],
+    "clickhouse-02-1": [
+     52.714875,
+     18.495532
+    ],
+    "prometheus-1": [
+     2.185902,
+     0.547818
+    ],
+    "kafka-1": [
+     68.172055,
+     15.301453
+    ],
+    "clickhouse-keeper-1": [
+     7.502073,
+     7.677177
+    ],
+    "grafana-1": [
+     12.708364,
+     8.082115
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 387229.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 129.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 129.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 525704.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 130.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 130.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804086.0795822,
+   "produced_prom": 827044.0,
+   "ttq_s": 0.7,
+   "cpu": {
+    "loader": 0.14,
+    "kafka": 0.16,
+    "connect": 3.87,
+    "clickhouse": 1.78,
+    "other": 0.21
+   }
+  },
+  {
+   "t": 130.0,
+   "phase": "produce",
+   "rows": 955411,
+   "lag": 19077.0,
+   "cg": {
+    "loader-1": [
+     24.18749,
+     2.210885
+    ],
+    "clickhouse-ready-1": [
+     0.046276,
+     0.01403
+    ],
+    "connect-2": [
+     264.310981,
+     8.705666
+    ],
+    "connect-1": [
+     208.598541,
+     7.699938
+    ],
+    "goflow2-netstat-1": [
+     1.383348,
+     0.289593
+    ],
+    "kafka-exporter-1": [
+     1.571118,
+     0.333709
+    ],
+    "goflow2-1": [
+     1.450491,
+     0.274767
+    ],
+    "clickhouse-01-1": [
+     96.521292,
+     25.465534
+    ],
+    "clickhouse-02-1": [
+     59.127458,
+     20.610451
+    ],
+    "prometheus-1": [
+     2.370735,
+     0.587925
+    ],
+    "kafka-1": [
+     72.621509,
+     16.419567
+    ],
+    "clickhouse-keeper-1": [
+     8.445458,
+     8.626365
+    ],
+    "grafana-1": [
+     12.931877,
+     8.319433
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 429757.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 143.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 143.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 578613.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 146.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 146.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804098.7652915,
+   "produced_prom": 946609.0,
+   "ttq_s": 1.7,
+   "cpu": {
+    "loader": 0.15,
+    "kafka": 0.14,
+    "connect": 4.21,
+    "clickhouse": 2.44,
+    "other": 0.12
+   }
+  },
+  {
+   "t": 140.0,
+   "phase": "produce",
+   "rows": 1037884,
+   "lag": 19077.0,
+   "cg": {
+    "loader-1": [
+     25.176466,
+     2.336283
+    ],
+    "clickhouse-ready-1": [
+     0.046367,
+     0.014058
+    ],
+    "connect-2": [
+     284.280046,
+     9.280787
+    ],
+    "connect-1": [
+     221.843046,
+     8.110954
+    ],
+    "goflow2-netstat-1": [
+     1.520717,
+     0.316129
+    ],
+    "kafka-exporter-1": [
+     1.710444,
+     0.356201
+    ],
+    "goflow2-1": [
+     1.560931,
+     0.290675
+    ],
+    "clickhouse-01-1": [
+     103.610627,
+     27.294516
+    ],
+    "clickhouse-02-1": [
+     62.788965,
+     21.913678
+    ],
+    "prometheus-1": [
+     2.496452,
+     0.610767
+    ],
+    "kafka-1": [
+     73.276119,
+     16.86651
+    ],
+    "clickhouse-keeper-1": [
+     8.937479,
+     9.055157
+    ],
+    "grafana-1": [
+     13.187623,
+     9.011205
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 456043.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 151.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 151.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 619113.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 156.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 156.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804106.6136537,
+   "produced_prom": 946609.0,
+   "ttq_s": 1.7,
+   "cpu": {
+    "loader": 0.15,
+    "kafka": 0.16,
+    "connect": 4.19,
+    "clickhouse": 2.07,
+    "other": 0.23
+   }
+  },
+  {
+   "t": 150.0,
+   "phase": "produce",
+   "rows": 1119069,
+   "lag": 21262.0,
+   "cg": {
+    "loader-1": [
+     26.35212,
+     2.469384
+    ],
+    "clickhouse-ready-1": [
+     0.046468,
+     0.014089
+    ],
+    "connect-2": [
+     304.154091,
+     9.825185
+    ],
+    "connect-1": [
+     237.831776,
+     8.656318
+    ],
+    "goflow2-netstat-1": [
+     1.60067,
+     0.328452
+    ],
+    "kafka-exporter-1": [
+     1.810645,
+     0.374316
+    ],
+    "goflow2-1": [
+     1.637672,
+     0.306642
+    ],
+    "clickhouse-01-1": [
+     110.530381,
+     28.99933
+    ],
+    "clickhouse-02-1": [
+     67.219219,
+     23.355862
+    ],
+    "prometheus-1": [
+     2.593548,
+     0.636298
+    ],
+    "kafka-1": [
+     77.2713,
+     17.878543
+    ],
+    "clickhouse-keeper-1": [
+     9.613903,
+     9.697829
+    ],
+    "grafana-1": [
+     13.386257,
+     9.109647
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 488911.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 162.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 162.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 663641.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 166.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 166.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804116.217115,
+   "produced_prom": 1065558.0,
+   "ttq_s": 0.6,
+   "cpu": {
+    "loader": 0.11,
+    "kafka": 0.15,
+    "connect": 3.74,
+    "clickhouse": 1.13,
+    "other": 0.08
+   }
+  },
+  {
+   "t": 160.0,
+   "phase": "produce",
+   "rows": 1198634,
+   "lag": 19971.0,
+   "cg": {
+    "loader-1": [
+     27.673085,
+     2.617353
+    ],
+    "clickhouse-ready-1": [
+     0.046559,
+     0.014116
+    ],
+    "connect-2": [
+     325.819953,
+     10.598817
+    ],
+    "connect-1": [
+     254.781997,
+     9.237409
+    ],
+    "goflow2-netstat-1": [
+     1.694072,
+     0.345343
+    ],
+    "kafka-exporter-1": [
+     1.933978,
+     0.390825
+    ],
+    "goflow2-1": [
+     1.739753,
+     0.323234
+    ],
+    "clickhouse-01-1": [
+     119.784187,
+     31.197908
+    ],
+    "clickhouse-02-1": [
+     72.762552,
+     25.067656
+    ],
+    "prometheus-1": [
+     2.715943,
+     0.654196
+    ],
+    "kafka-1": [
+     80.848686,
+     18.947742
+    ],
+    "clickhouse-keeper-1": [
+     10.20953,
+     10.368844
+    ],
+    "grafana-1": [
+     13.540063,
+     9.153437
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 524225.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 174.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 174.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 710720.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 178.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 178.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804126.6721392,
+   "produced_prom": 1185200.0,
+   "ttq_s": 1.7,
+   "cpu": {
+    "loader": 0.15,
+    "kafka": 0.16,
+    "connect": 3.86,
+    "clickhouse": 2.2,
+    "other": 0.1
+   }
+  },
+  {
+   "t": 170.0,
+   "phase": "produce",
+   "rows": 1279042,
+   "lag": 19971.0,
+   "cg": {
+    "loader-1": [
+     28.949579,
+     2.760798
+    ],
+    "clickhouse-ready-1": [
+     0.046662,
+     0.014148
+    ],
+    "connect-2": [
+     347.585895,
+     11.383054
+    ],
+    "connect-1": [
+     271.104318,
+     9.850287
+    ],
+    "goflow2-netstat-1": [
+     1.786841,
+     0.36607
+    ],
+    "kafka-exporter-1": [
+     2.022208,
+     0.41642
+    ],
+    "goflow2-1": [
+     1.815644,
+     0.338492
+    ],
+    "clickhouse-01-1": [
+     127.954656,
+     33.179823
+    ],
+    "clickhouse-02-1": [
+     78.778158,
+     26.776708
+    ],
+    "prometheus-1": [
+     2.86627,
+     0.693102
+    ],
+    "kafka-1": [
+     84.680456,
+     20.054932
+    ],
+    "clickhouse-keeper-1": [
+     10.787415,
+     10.966382
+    ],
+    "grafana-1": [
+     13.733809,
+     9.204204
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 557862.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 189.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 189.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 755994.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 190.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 190.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804136.4509552,
+   "produced_prom": 1185200.0,
+   "ttq_s": 0.6,
+   "cpu": {
+    "loader": 0.16,
+    "kafka": 0.18,
+    "connect": 4.06,
+    "clickhouse": 2.11,
+    "other": 0.09
+   }
+  },
+  {
+   "t": 180.0,
+   "phase": "produce",
+   "rows": 1356616,
+   "lag": 20534.0,
+   "cg": {
+    "loader-1": [
+     30.449689,
+     2.913384
+    ],
+    "clickhouse-ready-1": [
+     0.046877,
+     0.014213
+    ],
+    "connect-2": [
+     368.436435,
+     12.115934
+    ],
+    "connect-1": [
+     288.291479,
+     10.454089
+    ],
+    "goflow2-netstat-1": [
+     1.903629,
+     0.384347
+    ],
+    "kafka-exporter-1": [
+     2.161953,
+     0.436595
+    ],
+    "goflow2-1": [
+     1.924172,
+     0.357184
+    ],
+    "clickhouse-01-1": [
+     139.408739,
+     36.159433
+    ],
+    "clickhouse-02-1": [
+     86.296644,
+     29.208852
+    ],
+    "prometheus-1": [
+     3.040853,
+     0.735325
+    ],
+    "kafka-1": [
+     86.912319,
+     20.952105
+    ],
+    "clickhouse-keeper-1": [
+     11.635744,
+     11.786308
+    ],
+    "grafana-1": [
+     13.944703,
+     9.270219
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 591124.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 202.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 202.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 796997.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 206.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 206.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804148.3892887,
+   "produced_prom": 1305079.0,
+   "ttq_s": 0.7,
+   "cpu": {
+    "loader": 0.22,
+    "kafka": 0.83,
+    "connect": 3.93,
+    "clickhouse": 2.96,
+    "other": 0.14
+   }
+  },
+  {
+   "t": 190.0,
+   "phase": "produce",
+   "rows": 1420412,
+   "lag": 37503.0,
+   "cg": {
+    "loader-1": [
+     31.872597,
+     3.070859
+    ],
+    "clickhouse-ready-1": [
+     0.046975,
+     0.014242
+    ],
+    "connect-2": [
+     390.208162,
+     12.906046
+    ],
+    "connect-1": [
+     305.565962,
+     11.112667
+    ],
+    "goflow2-netstat-1": [
+     1.976131,
+     0.395396
+    ],
+    "kafka-exporter-1": [
+     2.21201,
+     0.450906
+    ],
+    "goflow2-1": [
+     2.009893,
+     0.373351
+    ],
+    "clickhouse-01-1": [
+     148.187383,
+     38.269027
+    ],
+    "clickhouse-02-1": [
+     91.227056,
+     30.678006
+    ],
+    "prometheus-1": [
+     3.154449,
+     0.756374
+    ],
+    "kafka-1": [
+     89.866589,
+     21.454598
+    ],
+    "clickhouse-keeper-1": [
+     12.212746,
+     12.390077
+    ],
+    "grafana-1": [
+     14.127669,
+     9.31843
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 625466.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 213.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 213.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 847423.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 218.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 218.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804156.8031108,
+   "produced_prom": 1424004.0,
+   "ttq_s": 1.7,
+   "cpu": {
+    "loader": 0.16,
+    "kafka": 0.12,
+    "connect": 5.5,
+    "clickhouse": 1.14,
+    "other": 0.05
+   }
+  },
+  {
+   "t": 200.0,
+   "phase": "produce",
+   "rows": 1520260,
+   "lag": 37503.0,
+   "cg": {
+    "loader-1": [
+     33.221824,
+     3.230502
+    ],
+    "clickhouse-ready-1": [
+     0.047081,
+     0.014275
+    ],
+    "connect-2": [
+     414.521267,
+     13.630942
+    ],
+    "connect-1": [
+     322.414902,
+     11.726062
+    ],
+    "goflow2-netstat-1": [
+     2.064991,
+     0.419454
+    ],
+    "kafka-exporter-1": [
+     2.363784,
+     0.475926
+    ],
+    "goflow2-1": [
+     2.092572,
+     0.39337
+    ],
+    "clickhouse-01-1": [
+     158.161573,
+     40.537283
+    ],
+    "clickhouse-02-1": [
+     97.196847,
+     32.303778
+    ],
+    "prometheus-1": [
+     3.276923,
+     0.788119
+    ],
+    "kafka-1": [
+     94.217053,
+     22.500049
+    ],
+    "clickhouse-keeper-1": [
+     12.96329,
+     13.040228
+    ],
+    "grafana-1": [
+     14.276624,
+     9.371479
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 660346.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 223.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 223.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 894534.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 228.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 228.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804166.8421724,
+   "produced_prom": 1424004.0,
+   "ttq_s": 0.8,
+   "cpu": {
+    "loader": 0.15,
+    "kafka": 0.17,
+    "connect": 4.38,
+    "clickhouse": 1.98,
+    "other": 0.03
+   }
+  },
+  {
+   "t": 210.0,
+   "phase": "produce",
+   "rows": 1598781,
+   "lag": 21095.0,
+   "cg": {
+    "loader-1": [
+     34.402485,
+     3.366282
+    ],
+    "clickhouse-ready-1": [
+     0.047208,
+     0.014313
+    ],
+    "connect-2": [
+     434.247129,
+     14.221964
+    ],
+    "connect-1": [
+     337.198802,
+     12.248824
+    ],
+    "goflow2-netstat-1": [
+     2.168422,
+     0.441247
+    ],
+    "kafka-exporter-1": [
+     2.473377,
+     0.490123
+    ],
+    "goflow2-1": [
+     2.167022,
+     0.39674
+    ],
+    "clickhouse-01-1": [
+     164.329767,
+     42.104791
+    ],
+    "clickhouse-02-1": [
+     100.647102,
+     33.535373
+    ],
+    "prometheus-1": [
+     3.417973,
+     0.827695
+    ],
+    "kafka-1": [
+     97.030283,
+     23.460583
+    ],
+    "clickhouse-keeper-1": [
+     13.560113,
+     13.598037
+    ],
+    "grafana-1": [
+     14.420467,
+     9.434051
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 693210.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 234.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 234.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 939877.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 239.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 239.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804176.558993,
+   "produced_prom": 1543728.0,
+   "ttq_s": 0.7,
+   "cpu": {
+    "loader": 0.13,
+    "kafka": 1.44,
+    "connect": 3.74,
+    "clickhouse": 1.55,
+    "other": 0.01
+   }
+  },
+  {
+   "t": 220.0,
+   "phase": "produce",
+   "rows": 1677278,
+   "lag": 19659.0,
+   "cg": {
+    "loader-1": [
+     35.689292,
+     3.504418
+    ],
+    "clickhouse-ready-1": [
+     0.047315,
+     0.014346
+    ],
+    "connect-2": [
+     455.128321,
+     14.864763
+    ],
+    "connect-1": [
+     353.586815,
+     12.826461
+    ],
+    "goflow2-netstat-1": [
+     2.271509,
+     0.457765
+    ],
+    "kafka-exporter-1": [
+     2.576532,
+     0.50501
+    ],
+    "goflow2-1": [
+     2.259483,
+     0.409791
+    ],
+    "clickhouse-01-1": [
+     172.983849,
+     44.175462
+    ],
+    "clickhouse-02-1": [
+     106.780841,
+     35.491608
+    ],
+    "prometheus-1": [
+     3.550101,
+     0.858675
+    ],
+    "kafka-1": [
+     99.007772,
+     24.087994
+    ],
+    "clickhouse-keeper-1": [
+     14.332626,
+     14.268412
+    ],
+    "grafana-1": [
+     14.574534,
+     9.543927
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 725452.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 246.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 246.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 983669.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 249.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 249.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804186.0204475,
+   "produced_prom": 1663458.0,
+   "ttq_s": 1.7,
+   "cpu": {
+    "loader": 0.12,
+    "kafka": 0.15,
+    "connect": 3.95,
+    "clickhouse": 2.65,
+    "other": 0.05
+   }
+  },
+  {
+   "t": 230.0,
+   "phase": "produce",
+   "rows": 1758682,
+   "lag": 19659.0,
+   "cg": {
+    "loader-1": [
+     36.920001,
+     3.665278
+    ],
+    "clickhouse-ready-1": [
+     0.047458,
+     0.014389
+    ],
+    "connect-2": [
+     477.048814,
+     15.606078
+    ],
+    "connect-1": [
+     369.905596,
+     13.408572
+    ],
+    "goflow2-netstat-1": [
+     2.349679,
+     0.473918
+    ],
+    "kafka-exporter-1": [
+     2.717921,
+     0.532884
+    ],
+    "goflow2-1": [
+     2.36583,
+     0.42737
+    ],
+    "clickhouse-01-1": [
+     181.698364,
+     46.477768
+    ],
+    "clickhouse-02-1": [
+     111.673158,
+     37.104056
+    ],
+    "prometheus-1": [
+     3.706211,
+     0.895086
+    ],
+    "kafka-1": [
+     102.49468,
+     25.158024
+    ],
+    "clickhouse-keeper-1": [
+     14.933693,
+     14.877605
+    ],
+    "grafana-1": [
+     14.696099,
+     9.625655
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 760590.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 257.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 258.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 1031772.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 260.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 260.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804196.4373891,
+   "produced_prom": 1663458.0,
+   "ttq_s": 0.7,
+   "cpu": {
+    "loader": 0.16,
+    "kafka": 0.16,
+    "connect": 3.9,
+    "clickhouse": 1.57,
+    "other": 0.04
+   }
+  },
+  {
+   "t": 240.0,
+   "phase": "produce",
+   "rows": 1835804,
+   "lag": 16690.0,
+   "cg": {
+    "loader-1": [
+     38.205052,
+     3.814895
+    ],
+    "clickhouse-ready-1": [
+     0.047578,
+     0.014425
+    ],
+    "connect-2": [
+     497.532524,
+     16.189413
+    ],
+    "connect-1": [
+     385.841425,
+     13.975895
+    ],
+    "goflow2-netstat-1": [
+     2.479265,
+     0.505307
+    ],
+    "kafka-exporter-1": [
+     2.790722,
+     0.557052
+    ],
+    "goflow2-1": [
+     2.456664,
+     0.437099
+    ],
+    "clickhouse-01-1": [
+     188.263348,
+     48.10614
+    ],
+    "clickhouse-02-1": [
+     114.998186,
+     38.201144
+    ],
+    "prometheus-1": [
+     3.815518,
+     0.918696
+    ],
+    "kafka-1": [
+     105.792929,
+     26.264447
+    ],
+    "clickhouse-keeper-1": [
+     15.455819,
+     15.400972
+    ],
+    "grafana-1": [
+     14.883524,
+     9.793442
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 793617.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 267.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 267.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 1076783.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 271.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 271.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804206.2400537,
+   "produced_prom": 1783252.0,
+   "ttq_s": 1.6,
+   "cpu": {
+    "loader": 0.14,
+    "kafka": 0.17,
+    "connect": 4.01,
+    "clickhouse": 1.41,
+    "other": 0.05
+   }
+  },
+  {
+   "t": 250.0,
+   "phase": "produce",
+   "rows": 1917654,
+   "lag": 18221.0,
+   "cg": {
+    "loader-1": [
+     39.440377,
+     3.97099
+    ],
+    "clickhouse-ready-1": [
+     0.04771,
+     0.014465
+    ],
+    "connect-2": [
+     517.858825,
+     16.853455
+    ],
+    "connect-1": [
+     401.606025,
+     14.586713
+    ],
+    "goflow2-netstat-1": [
+     2.569621,
+     0.524591
+    ],
+    "kafka-exporter-1": [
+     2.899367,
+     0.582872
+    ],
+    "goflow2-1": [
+     2.537448,
+     0.457196
+    ],
+    "clickhouse-01-1": [
+     194.589067,
+     49.899575
+    ],
+    "clickhouse-02-1": [
+     118.665961,
+     39.544072
+    ],
+    "prometheus-1": [
+     3.931579,
+     0.947522
+    ],
+    "kafka-1": [
+     109.265688,
+     27.41898
+    ],
+    "clickhouse-keeper-1": [
+     15.978047,
+     15.949197
+    ],
+    "grafana-1": [
+     15.041598,
+     9.936505
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 827849.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 279.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 279.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 1122850.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 281.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 281.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804216.3039327,
+   "produced_prom": 1902982.0,
+   "ttq_s": 1.6,
+   "cpu": {
+    "loader": 0.15,
+    "kafka": 0.17,
+    "connect": 3.63,
+    "clickhouse": 0.81,
+    "other": 0.01
+   }
+  },
+  {
+   "t": 260.0,
+   "phase": "produce",
+   "rows": 1995161,
+   "lag": 18221.0,
+   "cg": {
+    "loader-1": [
+     40.774686,
+     4.126474
+    ],
+    "clickhouse-ready-1": [
+     0.047827,
+     0.014501
+    ],
+    "connect-2": [
+     541.158194,
+     17.60163
+    ],
+    "connect-1": [
+     419.229748,
+     15.259546
+    ],
+    "goflow2-netstat-1": [
+     2.688356,
+     0.549263
+    ],
+    "kafka-exporter-1": [
+     3.006811,
+     0.603906
+    ],
+    "goflow2-1": [
+     2.628078,
+     0.477611
+    ],
+    "clickhouse-01-1": [
+     204.341215,
+     52.442176
+    ],
+    "clickhouse-02-1": [
+     124.651407,
+     41.475697
+    ],
+    "prometheus-1": [
+     4.090258,
+     0.981157
+    ],
+    "kafka-1": [
+     112.730088,
+     28.481082
+    ],
+    "clickhouse-keeper-1": [
+     16.758881,
+     16.726006
+    ],
+    "grafana-1": [
+     15.343043,
+     10.256144
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 863525.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 290.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 290.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 1171875.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 295.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 295.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804226.8758528,
+   "produced_prom": 1902982.0,
+   "ttq_s": 0.7,
+   "cpu": {
+    "loader": 0.12,
+    "kafka": 1.58,
+    "connect": 4.32,
+    "clickhouse": 2.91,
+    "other": 0.04
+   }
+  },
+  {
+   "t": 270.0,
+   "phase": "produce",
+   "rows": 2078105,
+   "lag": 22095.0,
+   "cg": {
+    "loader-1": [
+     42.048812,
+     4.261333
+    ],
+    "clickhouse-ready-1": [
+     0.047939,
+     0.014535
+    ],
+    "connect-2": [
+     561.842239,
+     18.289463
+    ],
+    "connect-1": [
+     435.032248,
+     15.847135
+    ],
+    "goflow2-netstat-1": [
+     2.758976,
+     0.564349
+    ],
+    "kafka-exporter-1": [
+     3.096546,
+     0.616249
+    ],
+    "goflow2-1": [
+     2.727821,
+     0.491958
+    ],
+    "clickhouse-01-1": [
+     211.61442,
+     54.36515
+    ],
+    "clickhouse-02-1": [
+     128.590649,
+     42.771181
+    ],
+    "prometheus-1": [
+     4.191183,
+     1.005324
+    ],
+    "kafka-1": [
+     113.864539,
+     29.189426
+    ],
+    "clickhouse-keeper-1": [
+     17.399208,
+     17.321835
+    ],
+    "grafana-1": [
+     15.480268,
+     10.336156
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 896178.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 303.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 303.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 1216009.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 306.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 306.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804236.5613258,
+   "produced_prom": 2022860.0,
+   "ttq_s": 0.6,
+   "cpu": {
+    "loader": 0.12,
+    "kafka": 0.14,
+    "connect": 3.97,
+    "clickhouse": 1.75,
+    "other": 0.01
+   }
+  },
+  {
+   "t": 280.0,
+   "phase": "produce",
+   "rows": 2155358,
+   "lag": 19743.0,
+   "cg": {
+    "loader-1": [
+     43.377629,
+     4.419676
+    ],
+    "clickhouse-ready-1": [
+     0.047939,
+     0.014693
+    ],
+    "connect-2": [
+     582.342342,
+     18.917482
+    ],
+    "connect-1": [
+     452.301631,
+     16.524196
+    ],
+    "goflow2-netstat-1": [
+     2.862545,
+     0.583856
+    ],
+    "kafka-exporter-1": [
+     3.18261,
+     0.638872
+    ],
+    "goflow2-1": [
+     2.836975,
+     0.508217
+    ],
+    "clickhouse-01-1": [
+     219.929037,
+     56.39143
+    ],
+    "clickhouse-02-1": [
+     133.6188,
+     44.377549
+    ],
+    "prometheus-1": [
+     4.389244,
+     1.03408
+    ],
+    "kafka-1": [
+     117.736715,
+     30.27162
+    ],
+    "clickhouse-keeper-1": [
+     18.033033,
+     18.003546
+    ],
+    "grafana-1": [
+     15.615996,
+     10.380061
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 931192.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 316.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 316.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 1258681.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 317.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 317.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804247.595747,
+   "produced_prom": 2142291.0,
+   "ttq_s": 1.7,
+   "cpu": {
+    "loader": 0.18,
+    "kafka": 0.08,
+    "connect": 3.82,
+    "clickhouse": 2.12,
+    "other": 0.01
+   }
+  },
+  {
+   "t": 290.0,
+   "phase": "produce",
+   "rows": 2225793,
+   "lag": 19743.0,
+   "cg": {
+    "loader-1": [
+     44.730859,
+     4.586036
+    ],
+    "clickhouse-ready-1": [
+     0.047939,
+     0.014852
+    ],
+    "connect-2": [
+     603.966327,
+     19.648223
+    ],
+    "connect-1": [
+     469.904772,
+     17.106626
+    ],
+    "goflow2-netstat-1": [
+     2.973656,
+     0.604929
+    ],
+    "kafka-exporter-1": [
+     3.303701,
+     0.677858
+    ],
+    "goflow2-1": [
+     2.94597,
+     0.529524
+    ],
+    "clickhouse-01-1": [
+     228.515135,
+     58.739368
+    ],
+    "clickhouse-02-1": [
+     138.656744,
+     46.180426
+    ],
+    "prometheus-1": [
+     4.534424,
+     1.076406
+    ],
+    "kafka-1": [
+     121.59493,
+     31.209942
+    ],
+    "clickhouse-keeper-1": [
+     18.695582,
+     18.683289
+    ],
+    "grafana-1": [
+     15.770198,
+     10.441942
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 964301.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 326.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 326.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 1306495.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 327.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 327.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804257.0666368,
+   "produced_prom": 2142291.0,
+   "ttq_s": 1.7,
+   "cpu": {
+    "loader": 0.19,
+    "kafka": 0.14,
+    "connect": 4.39,
+    "clickhouse": 3.35,
+    "other": 0.1
+   }
+  },
+  {
+   "t": 300.0,
+   "phase": "produce",
+   "rows": 2316106,
+   "lag": 23247.0,
+   "cg": {
+    "loader-1": [
+     46.019104,
+     4.717019
+    ],
+    "clickhouse-ready-1": [
+     0.047939,
+     0.014984
+    ],
+    "connect-2": [
+     626.203354,
+     20.262901
+    ],
+    "connect-1": [
+     485.871177,
+     17.707898
+    ],
+    "goflow2-netstat-1": [
+     3.099151,
+     0.625729
+    ],
+    "kafka-exporter-1": [
+     3.398206,
+     0.70155
+    ],
+    "goflow2-1": [
+     3.071178,
+     0.552326
+    ],
+    "clickhouse-01-1": [
+     236.00586,
+     60.734839
+    ],
+    "clickhouse-02-1": [
+     143.161151,
+     47.684272
+    ],
+    "prometheus-1": [
+     4.64415,
+     1.106382
+    ],
+    "kafka-1": [
+     125.307118,
+     32.257783
+    ],
+    "clickhouse-keeper-1": [
+     19.272166,
+     19.303688
+    ],
+    "grafana-1": [
+     15.926802,
+     10.500498
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 998084.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 337.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 337.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 1353763.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 338.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 338.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804266.595066,
+   "produced_prom": 2261962.0,
+   "ttq_s": 0.7,
+   "cpu": {
+    "loader": 0.15,
+    "kafka": 1.87,
+    "connect": 4.07,
+    "clickhouse": 2.15,
+    "other": 0.01
+   }
+  },
+  {
+   "t": 310.0,
+   "phase": "produce",
+   "rows": 2393205,
+   "lag": 20981.0,
+   "cg": {
+    "clickhouse-ready-1": [
+     0.047939,
+     0.015126
+    ],
+    "connect-2": [
+     640.530224,
+     20.739275
+    ],
+    "connect-1": [
+     496.4669,
+     18.146206
+    ],
+    "goflow2-netstat-1": [
+     3.181741,
+     0.641007
+    ],
+    "kafka-exporter-1": [
+     3.480356,
+     0.723452
+    ],
+    "goflow2-1": [
+     3.144172,
+     0.569345
+    ],
+    "clickhouse-01-1": [
+     240.794827,
+     61.948996
+    ],
+    "clickhouse-02-1": [
+     145.914506,
+     48.748618
+    ],
+    "prometheus-1": [
+     4.760036,
+     1.139778
+    ],
+    "kafka-1": [
+     125.925247,
+     32.709167
+    ],
+    "clickhouse-keeper-1": [
+     19.685254,
+     19.72615
+    ],
+    "grafana-1": [
+     16.081338,
+     10.564112
+    ]
+   },
+   "cm": {
+    "e4c1349ff478": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 1018501.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 344.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 344.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    },
+    "f0f69f3f19c2": {
+     "input_received{label=\"flows_raw\",path=\"root.input\"}": 1381499.0,
+     "output_batch_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 346.0,
+     "output_batch_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_batch_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_batch_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 0.0,
+     "output_error{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_error{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_error{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"clickhouse\",path=\"root.output.switch.cases.1.output.retry.output.fallback.0\"}": 346.0,
+     "output_sent{label=\"clickhouse_row\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"dlq\",path=\"root.output.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_dlq\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output\"}": 0.0,
+     "output_sent{label=\"insert_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output\"}": 0.0,
+     "output_sent{label=\"row_retry\",path=\"root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output\"}": 0.0
+    }
+   },
+   "wall": 1796804275.7807987,
+   "produced_prom": 2381164.0,
+   "ttq_s": 1.6,
+   "cpu": {
+    "loader": 0.0,
+    "kafka": 0.02,
+    "connect": 0.02,
+    "clickhouse": 0.23,
+    "other": 0.06
+   }
+  },
+  {
+   "t": 321.9,
+   "phase": "drain",
+   "rows": 2400000,
+   "lag": 20981.0,
+   "cg": {
+    "clickhouse-ready-1": [
+     0.047939,
+     0.015331
+    ],
+    "connect-2": [
+     640.729416,
+     20.811882
+    ],
+    "connect-1": [
+     496.644295,
+     18.203207
+    ],
+    "goflow2-netstat-1": [
+     3.2548,
+     0.651373
+    ],
+    "kafka-exporter-1": [
+     3.586155,
+     0.75114
+    ],
+    "goflow2-1": [
+     3.207096,
+     0.582527
+    ],
+    "clickhouse-01-1": [
+     241.97012,
+     62.558117
+    ],
+    "clickhouse-02-1": [
+     146.859456,
+     49.459345
+    ],
+    "prometheus-1": [
+     4.885519,
+     1.173908
+    ],
+    "kafka-1": [
+     132.028228,
+     33.632285
+    ],
+    "clickhouse-keeper-1": [
+     19.990352,
+     19.931717
+    ],
+    "grafana-1": [
+     16.267475,
+     10.637868
+    ]
+   },
+   "cm": {},
+   "wall": 1796804287.4979446,
+   "produced_prom": 2381164.0,
+   "ttq_s": 12.6,
+   "cpu": {
+    "loader": 0.0,
+    "kafka": 0.01,
+    "connect": 0.01,
+    "clickhouse": 0.22,
+    "other": 0.03
+   }
+  },
+  {
+   "t": 329.9,
+   "phase": "drain",
+   "rows": 2400000,
+   "lag": 0.0,
+   "cg": {
+    "clickhouse-ready-1": [
+     0.047939,
+     0.01546
+    ],
+    "connect-2": [
+     640.836851,
+     20.847525
+    ],
+    "connect-1": [
+     496.758757,
+     18.240072
+    ],
+    "goflow2-netstat-1": [
+     3.335225,
+     0.668906
+    ],
+    "kafka-exporter-1": [
+     3.666465,
+     0.761772
+    ],
+    "goflow2-1": [
+     3.288087,
+     0.59591
+    ],
+    "clickhouse-01-1": [
+     242.910264,
+     62.955108
+    ],
+    "clickhouse-02-1": [
+     147.674142,
+     49.939444
+    ],
+    "prometheus-1": [
+     4.996743,
+     1.19849
+    ],
+    "kafka-1": [
+     134.32135,
+     34.015095
+    ],
+    "clickhouse-keeper-1": [
+     20.164083,
+     20.063436
+    ],
+    "grafana-1": [
+     16.394788,
+     10.680482
+    ]
+   },
+   "cm": {},
+   "wall": 1796804295.3279498,
+   "produced_prom": 2400000.0,
+   "ttq_s": 20.6,
+   "cpu": {
+    "loader": 0.0,
+    "kafka": 0.01,
+    "connect": 0.02,
+    "clickhouse": 0.38,
+    "other": 0.11
+   }
+  }
+ ],
+ "result": "PASS",
+ "failures": []
+}

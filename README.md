@@ -139,6 +139,11 @@ There are two sets of alerts, and thresholds in both are starting points. The [o
 | `SanzuExporterUnknownSamplingRate` | > 1% of an exporter's reported bytes (unscaled) in the last 15 min have `sampling_rate` 0 (not reported and not in `exporters.csv`), for 15 m. Fires in the Docker demo for the two NetFlow generator exporters: they send rate 0 and are not in the inventory. |
 | `SanzuRollupMismatch` | on a replica, a closed hour of `flows_1m`, `flows_5m` or `flows_1h` differs from the raw flows in flows, bytes or packets, the same in the two newest checks, for 5 m. Repair: [docs/rollups.md](docs/rollups.md#rebuild-a-rollup-from-raw) |
 | `SanzuRollupReconcileStale` | a replica has written no reconciliation check for over 1 h, for 5 m |
+| `SanzuSinkPartitionBlocked` | **unreleased, exactly-once mode.** The sink holds one `flows-raw` partition back for > 2 m (critical after 15 m); the `reason` label says why ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)) |
+| `SanzuSinkUnverified` | **unreleased, exactly-once mode.** The sink inserted a block it could not prove was not stored (`kind="blocks"`), or could not confirm the rollups of an INSERT (`kind="rollups"`), in the last 30 m |
+| `SanzuSinkConfigError` | **unreleased, exactly-once mode.** The ClickHouse sink got a configuration-class error (grant, table, credentials) |
+| `SanzuProvenanceDuplicates` | **unreleased.** A replica's raw table holds a row beyond the first for one `flows-raw` record in the closed hours of the last 3 days, for 5 m |
+| `SanzuProvenanceCheckStale` | **unreleased.** A replica has recorded no provenance duplicate check for over 1 h |
 
 The two exporter alerts read the `sanzu_exporter_*` gauges of the `clickhouse-exporters` job (`prometheus/prometheus.yaml`). Each scrape reads the last 75 minutes of `flows_1m` and 7 days of `flows_1h`, not the whole 7-day `flows_1m`. On Kubernetes the chart scrapes the same query from one ClickHouse pod (`deploy/helm/sanzu/templates/monitoring/podmonitors.yaml`). The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
 
@@ -203,7 +208,7 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 | `deploy/docker/` | `compose.yaml` (include list only) and one fragment per component |
 | `clickhouse/config/` | Server config (cluster, Keeper, metrics), per-replica macros, users, Keeper config |
 | `clickhouse/migrate.sh`, `clickhouse/migrations/` | Migration runner and numbered SQL migrations |
-| `connect/` | `pipeline.yaml`, enrichment processor resources `processors/`, vendored proto, config unit tests |
+| `connect/` | `pipeline.yaml` (exactly-once delivery, **unreleased**) and `pipeline-at-least-once.yaml` (the 0.1.x pipeline), `dlq/` (replay, one config per mode), enrichment processor resources `processors/`, vendored proto, config unit tests |
 | `connect/data/` | Enrichment data sources (CSV), builders and compiled `gen/` data ([docs/enrichment.md](docs/enrichment.md)) |
 | `goflow2/`, `generator/` | Collector mapping and notes; generator notes |
 | `grafana/` | Provisioning (datasources) and `dashboards/` |
