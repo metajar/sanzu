@@ -947,10 +947,11 @@ def reset_group(ds, to="start"):
                    "--topic flows-raw --reset-offsets --to-earliest --execute")
     else:
         first = {p: min(o for q, o in ds.offset.values() if q == p) for p in ds.partitions}
-        csv = "\\n".join("flows-raw,%d,%d" % (p, o) for p, o in first.items())
-        kafka_tool("sh -c 'printf \"%s\\n\" > /tmp/reset.csv && /opt/kafka/bin/kafka-consumer-groups.sh "
-                   "--bootstrap-server kafka:9092 --group sanzu-connect --reset-offsets --from-file /tmp/reset.csv "
-                   "--execute'" % csv)
+        csv = "\n".join("flows-raw,%d,%d" % (p, o) for p, o in first.items())
+        run(COMPOSE + ["exec", "-T", "kafka", "sh", "-c",
+                       "printf '%s\\n' > /tmp/reset.csv && KAFKA_HEAP_OPTS=-Xmx64m "
+                       "/opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group sanzu-connect "
+                       "--reset-offsets --from-file /tmp/reset.csv --execute" % csv], timeout=60)
     run(["docker", "start", container("connect")])
     wait_healthy("connect")
 
