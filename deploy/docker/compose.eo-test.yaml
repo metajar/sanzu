@@ -8,4 +8,4 @@ services:
         limits:
           memory: ${EO_TEST_CONNECT_MEMORY:-${CONNECT_MEMORY_LIMIT:-1G}}
     # EO_LOG_LEVEL=DEBUG makes the sink log every Write (partition, seq, rows, offsets); the pipeline's own level is INFO
-    command: [ "run", "--chilled", "--set", "logger.level=${EO_LOG_LEVEL:-INFO}", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-exactly-once}.yaml" ]
+    command: [ "run", "--chilled", "--set", "logger.level=${EO_LOG_LEVEL:-INFO}", "--set", "http.debug_endpoints=${EO_DEBUG_ENDPOINTS:-false}", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-exactly-once}.yaml" ]
