@@ -244,7 +244,8 @@
     <tr><td><code>clickhouse.grafanaLimits.maxExecutionTime</code></td><td><code>120</code></td><td>Seconds one query of the Grafana user may run. A Grafana editor cannot raise it. Keep it at 65 or more: by default the plugin asks for up to 65 with each query (from source, not yet observed).</td></tr>
     <tr><td><code>clickhouse.grafanaLimits.maxMemoryUsage</code></td><td><code>4000000000</code></td><td>Bytes of memory per Grafana query (the default server limit is 8Gi).</td></tr>
     <tr><td><code>clickhouse.forensicsLimits.maxExecutionTime</code></td><td><code>600</code></td><td>Unreleased. Seconds one forensics query may run, at least 20. The data source's <code>queryTimeout</code> is this minus 10.</td></tr>
-    <tr><td><code>clickhouse.forensicsLimits.maxMemoryUsage</code></td><td><code>2000000000</code></td><td>Unreleased. Bytes per forensics query; GROUP BY and ORDER BY spill to disk at half of it. No per-user total.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxMemoryUsage</code></td><td><code>2000000000</code></td><td>Unreleased. Bytes per forensics query; GROUP BY and ORDER BY spill to disk at half of it.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxMemoryUsageForUser</code></td><td><code>4000000000</code></td><td>Unreleased. Bytes for all running forensics queries together. The chart refuses to render if it is below <code>maxMemoryUsage</code>.</td></tr>
     <tr><td><code>clickhouse.forensicsLimits.maxThreads</code></td><td><code>4</code></td><td>Unreleased. Threads per forensics query.</td></tr>
     <tr><td><code>clickhouse.forensicsLimits.maxConcurrentQueries</code></td><td><code>4</code></td><td>Unreleased. Forensics queries at once, for all Grafana users together.</td></tr>
     <tr><td><code>clickhouse.forensicsLimits.priority</code></td><td><code>10</code></td><td>Unreleased. 2 or more; larger yields more. Dashboards are 1, the highest.</td></tr>
