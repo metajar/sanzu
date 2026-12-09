@@ -168,7 +168,7 @@
     <tr><th scope="row"><code>metricsSpec</code>: <code>longSum</code> of bytes and packets, <code>count</code></th><td>Raw: one row per flow. Rollups: <code>bytes</code>, <code>packets</code> and <code>flow_count</code>, which is <code>count()</code> of raw rows</td><td>Druid <code>SUM(count)</code> becomes <code>count()</code> on raw or <code>sum(flow_count)</code> on a rollup.</td></tr>
     <tr><th scope="row"><code>granularitySpec.rollup</code> and <code>queryGranularity</code></th><td>Materialized views into SummingMergeTree at 1m, 5m and 1h</td><td>Both are best-effort in storage. <strong>Always <code>sum()</code> the measures and <code>GROUP BY</code>.</strong></td></tr>
     <tr><th scope="row">HLL and Theta sketch metrics</th><td><strong>None shipped.</strong> Exact <code>uniqExact</code> on raw only (15 days).</td><td>Distinct counts beyond 15 days are not available. Sketch tables are an open item: see <a href="gaps.html">gaps</a>.</td></tr>
-    <tr><th scope="row">Lookups (query time)</th><td>Enrichment at processing time. Four built-in processors (exporter, interface, GeoIP, prefix) read CSV inventories and an <code>.mmdb</code> file loaded when Connect starts. <strong>Unreleased (in the next release):</strong> enrichers (<code>netbox_device</code>, <code>netbox_interface</code>, <code>customer</code>, or your own through a Go SDK or the <code>remote</code> HTTP protocol) pull from an outside source while Connect runs (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</td><td>Different semantics: see <a href="#clocks">the three clocks</a>.</td></tr>
+    <tr><th scope="row">Lookups (query time)</th><td>Enrichment at processing time. Four built-in processors (exporter, interface, GeoIP, prefix) read data compiled from CSV files, and a GeoIP <code>.mmdb</code> file, loaded when Connect starts. <strong>Unreleased (in the next release):</strong> enrichers (<code>netbox_device</code>, <code>netbox_interface</code>, <code>customer</code>, or your own through a Go SDK or the <code>remote</code> HTTP protocol) pull from an outside source while Connect runs (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</td><td>Different semantics: see <a href="#clocks">the three clocks</a>.</td></tr>
     <tr><th scope="row">Load and drop rules</th><td>Fixed per-table <a href="../learn/glossary.html#ttl">TTL</a>: raw 15 days, 1m 7 days, 5m 90 days, 1h 365 days, whole parts dropped</td><td>No tiers and no deep-storage queries. Change TTLs only by migration.</td></tr>
     <tr><th scope="row">Kill task</th><td>Part drop by TTL</td><td>Deletion runs in the background. The TTL is not an exact erasure deadline.</td></tr>
     <tr><th scope="row">Deep storage</th><td>None for live data. Optional S3 backup of the 5m and 1h tables only (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>)</td><td>Raw rows and the 1m table are not backed up.</td></tr>
@@ -269,7 +269,7 @@
 <h3 id="step-5">Step 5: retention rules to TTL</h3>
 <ul>
   <li>Compare your load and drop rules with Sanzu's fixed TTLs (see the concept map).</li>
-  <li>Longer raw retention, or a cold tier, is not shipped. Size disk from measured bytes per flow. Sanzu has not published a real-cardinality figure.</li>
+  <li>Longer raw retention, or a cold tier, is not shipped. Size disk from measured bytes per flow. Sanzu has not published a real-cardinality figure. A load generator with realistic cardinality is unreleased (in the next release); the rollup ratios and bytes per flow measured with it are not done yet.</li>
   <li>Plan where data older than Sanzu's TTLs lives: keep Druid read-only, or export it (step 7).</li>
 </ul>
 
@@ -285,7 +285,7 @@
   <li><span class="step-title">An aggregated datasource cannot give back dropped fields.</span>
     <p>If Druid discarded addresses, neither system can recover them.</p></li>
   <li><span class="step-title">Acceptance gate (proposed, not a shipped test).</span>
-    <p>Over closed UTC windows, per exporter and interface, reconcile: input observations; stored rows plus classified DLQ rejects; unscaled bytes and packets; scaled estimates and the unknown-rate share; IPv4 and IPv6 subnet membership; exact ranked talkers with a tie-break. Check gaps and duplicates separately by identity, because equal totals let them cancel. Exercise a restart, a DLQ replay, a late arrival, and a query that spans the 15-day raw boundary. Unreleased (in the next release): the provenance audit (<code>make audit-provenance</code>) counts duplicate rows and missing offsets for a time window and can serve this check on the Docker stack.</p></li>
+    <p>Over closed UTC windows, per exporter and interface, reconcile: input observations; stored rows plus classified DLQ rejects; unscaled bytes and packets; scaled estimates and the unknown-rate share; IPv4 and IPv6 subnet membership; exact ranked talkers with a tie-break. Check gaps and duplicates separately by identity, because equal totals let them cancel. Exercise a restart, a DLQ replay, a late arrival, and a query that spans the 15-day raw boundary. Unreleased (in the next release): the provenance audit (<code>make audit-provenance</code>) counts duplicate rows and missing offsets for a time window on the Docker stack. It covers the duplicate and gap part of this check, not the totals.</p></li>
   <li><span class="step-title">Keep Druid and its cold history until the gate passes.</span></li>
 </ol>
 
@@ -318,7 +318,7 @@
     <tr><td><code>COUNT(DISTINCT src_addr)</code> (approximate by default)</td><td><code>uniqExact(src_addr)</code> on <code>flows</code> (15 days only)</td></tr>
     <tr><td><code>GROUP BY x ORDER BY SUM(bytes) DESC LIMIT 10</code> (may run as approximate TopN)</td><td>The same SQL; exact. Add a tie-break column for stable ranks.</td></tr>
     <tr><td><code>LOOKUP(if_index, 'ifnames')</code></td><td>The stamped column, for example <code>in_if_name</code></td></tr>
-    <tr><td><code>IPV4_MATCH(src, '10.0.0.0/8')</code></td><td><code>isIPAddressInRange(toString(src_addr), '::ffff:10.0.0.0/104')</code>, or compare against the mapped range. <strong>Not tested in this study.</strong> IPv4 is stored v4-mapped, so verify the expression on your data.</td></tr>
+    <tr><td><code>IPV4_MATCH(src, '10.0.0.0/8')</code></td><td><code>isIPAddressInRange(toString(src_addr), '::ffff:10.0.0.0/104')</code>, or compare against the mapped range. <strong>Not tested.</strong> IPv4 is stored v4-mapped, so verify the expression on your data.</td></tr>
     <tr><td>Query from a rollup datasource</td><td>Choose the table by time range: 1m (7 days), 5m (90 days), 1h (365 days), as the dashboards do.</td></tr>
   </tbody>
 </table>

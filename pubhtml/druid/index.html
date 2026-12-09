@@ -161,7 +161,7 @@
 <h2 id="who-it-is-for">Who this section is for</h2>
 <p>A network or data engineer who sends flow records into Druid today (a collector, then Kafka, then a Druid Kafka supervisor) and knows Druid terms such as segments, supervisors, rollup spec, lookups and tiers, but not Sanzu. Sanzu terms are explained where they first appear, or in the <a href="../learn/glossary.html">glossary</a>.</p>
 <ul>
-  <li>This page: the comparison and the honest trade.</li>
+  <li>This page: the comparison and what you trade.</li>
   <li><a href="migration.html">Move a Druid NetFlow setup</a>: concept map, steps 0 to 7, the three clocks, the query translation crib.</li>
   <li><a href="gaps.html">What you lose and what is still missing</a>: each gap with its status.</li>
 </ul>
@@ -192,7 +192,7 @@
       <li>Kafka, Connect and goflow2 come on top. A Druid flow pipeline needs a collector and a stream too.</li>
     </ul>
   </li>
-  <li><strong>Exact defaults for counting.</strong> ClickHouse <code>COUNT(DISTINCT)</code> is <code>uniqExact</code> (https://clickhouse.com/docs/sql-reference/aggregate-functions/reference/count), and ranking uses an exact GROUP BY. Druid SQL defaults both <code>useApproximateCountDistinct</code> and <code>useApproximateTopN</code> to true (https://druid.apache.org/docs/latest/querying/sql-query-context/). Sampled traffic is still an estimate in both systems.</li>
+  <li><strong>Exact defaults for counting.</strong> ClickHouse <code>COUNT(DISTINCT)</code> is <code>uniqExact</code> (https://clickhouse.com/docs/sql-reference/aggregate-functions/reference/count), and ranking uses an exact GROUP BY. Druid SQL defaults both <code>useApproximateCountDistinct</code> and <code>useApproximateTopN</code> to true (https://druid.apache.org/docs/latest/querying/sql-query-context/). Sampled traffic is still an estimate in both systems. Unreleased (in the next release): Sanzu dashboards show the sampling error next to scaled values (see <a href="#guarantees">Guarantees and accuracy</a>).</li>
   <li><strong>Native IPv6 storage</strong> for raw flow addresses, with IPv4 mapped into IPv6 (<a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/schema.md</a>).</li>
 </ul>
 
@@ -266,7 +266,7 @@
     <tr><th scope="row">Accuracy defaults</th>
       <td>SQL <code>COUNT(DISTINCT)</code> is approximate by default. A single-column GROUP BY with ORDER BY and LIMIT &ldquo;may be executed using the TopN engine, which uses an approximate algorithm&rdquo; (https://druid.apache.org/docs/latest/querying/sql-translation/). Both can be turned off.</td>
       <td>Polaris: approximation options that &ldquo;depend on your selected engine&rdquo; (https://docs.imply.io/polaris/query/), and a cube-level setting (https://docs.imply.io/polaris/managing-data-cubes/).</td>
-      <td>Counting is exact unless you ask for an approximation; dashboards use <code>uniqExact</code> and exact GROUP BY. Bytes and packets are stored unscaled and the sampling rate is a rollup key, so aggregation does not distort query-time scaling. <strong>Scaled values are still sampling estimates.</strong> Rate 0 (unknown) is scaled as 1:1, which under-counts a sampling exporter. It is flagged in raw rows only; the unknown-rate share is on a dashboard and has an alert (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>).</td></tr>
+      <td>Counting is exact unless you ask for an approximation. The distinct count on the dashboards uses <code>uniqExact</code>, and ranking uses an exact GROUP BY. Bytes and packets are stored unscaled and the sampling rate is a rollup key, so aggregation does not distort query-time scaling. <strong>Scaled values are still sampling estimates.</strong> Unreleased (in the next release): the Top talkers tables and Traffic overview show <code>±%</code> at 95 % next to scaled values. The packets interval assumes random packet sampling. The bytes interval is an upper bound. A seeded simulation with known truth checked both (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>, &ldquo;Sampling error&rdquo;). Rate 0 (unknown) is scaled as 1:1, which under-counts a sampling exporter. It is flagged in raw rows only; the unknown-rate share is on a dashboard and has an alert (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>).</td></tr>
     <tr><th scope="row">Rollup</th>
       <td>Enabled by default. Streaming rollup is &ldquo;Always best-effort&rdquo;: one key can sit in several rows, and SUM over them is correct (https://druid.apache.org/docs/latest/ingestion/rollup/). Compaction tidies storage.</td>
       <td>Same.</td>
@@ -324,7 +324,7 @@
   <li><strong>0.1.1, Kubernetes.</strong> One hard-kill run on one kind node: 15,364 of 15,364 acknowledged markers stored and 0.67% duplicate rows (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>). It counted raw <code>flows</code> only. The marker producer used acks=all and wrote straight to Kafka, bypassing UDP and goflow2. It is not an end-to-end loss figure and not a production duplicate rate.</li>
   <li><strong>Unreleased (in the next release), Docker, one shard, <code>async_insert=0</code>.</strong> 2,354 to 52,051 duplicate rows per <code>connect-kill</code> fault in the two final runs, with 0 acknowledged IDs missing (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/benchmarks/insert-faults.md</a>). Each fault writes 150,000 records of its own and the test counts by unique ID, not by totals.</li>
   <li><strong>A ClickHouse crash mid-insert</strong> can double a block in raw but not in some rollups: 7 of 20 repeated <code>ch-kill</code> runs on the final test, 3 of 40 in an earlier series. The rate is not stable. Raw was above the rollups and no ID was missing. Reconciliation reports it about 30 minutes after the hour ends. Removing duplicate raw rows has no documented procedure yet. Why raw did not recognise the resend is not established.</li>
-  <li><strong>With <code>async_insert=1</code></strong>, the ClickHouse 26.x default that 0.1.1 ran on its main batch INSERT, a block sent again was also stored again when ClickHouse flushed it with other inserts. This settles a question the study left open: the ClickHouse guide says async inserts are deduplicated on retries in the same way as synchronous ones, and for this path the measurement on the unreleased branch says they were not (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/benchmarks/insert-faults.md</a>).</li>
+  <li><strong>With <code>async_insert=1</code></strong>, the ClickHouse 26.x default that 0.1.1 ran on its main batch INSERT, a block sent again was also stored again when ClickHouse flushed it with other inserts. This settles a question the study left open: the ClickHouse guide says async inserts are deduplicated on retries in the same way as synchronous ones, and for this path, when the insert was flushed with others, the measurement on the unreleased branch says they were not (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/benchmarks/insert-faults.md</a>).</li>
   <li><strong>Limits of these tests.</strong> One shard only; a real dedup-window expiry was emulated (<code>replicated_deduplication_window=0</code>), not waited for; the faults were not run on Kubernetes.</li>
 </ul>
 
@@ -374,7 +374,7 @@
 </ul>
 
 <h2 id="disagree">Where the study's authors still disagree</h2>
-<p>The second model could not reply after round 2 (usage limits). These are the points the author did not fully concede, each with both positions. Points that were conceded are already reflected above.</p>
+<p>The second model (Codex) could not answer the author's replies to its challenges (usage limits). These are the points the author did not fully concede, each with both positions. Points that were conceded are already reflected above.</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th scope="col">Topic</th><th scope="col">Position of the Druid-side reviewer</th><th scope="col">Position of the author</th><th scope="col">Status</th></tr></thead>
@@ -386,7 +386,7 @@
     <tr><th scope="row">Do retried batches dedupe on 0.1.1's async default?</th>
       <td>Deterministic routing alone does not make retries dedupe (https://clickhouse.com/docs/guides/developer/deduplicating-inserts-on-retries).</td>
       <td>Agrees, and says retries may not dedupe even on one shard with <code>async_insert=1</code>, against the ClickHouse guide's statement that async inserts are deduplicated on retries &ldquo;in the same way as synchronous inserts&rdquo;.</td>
-      <td><strong>Resolved by measurement, unreleased.</strong> The insert fault test found a resent block stored again under <code>async_insert=1</code> when flushed with other inserts. Limits: one shard, Docker.</td></tr>
+      <td><strong>Measured, unreleased.</strong> The insert fault test found a resent block stored again under <code>async_insert=1</code> when flushed with other inserts. Limits: one shard, Docker.</td></tr>
     <tr><th scope="row">&ldquo;Approximate by default&rdquo;</th>
       <td>It needs qualifying by engine, function and query shape. TopN is used only for eligible plans; its candidate width is max(1000, threshold) and can be raised; Dart is always exact (https://druid.apache.org/docs/latest/querying/topnquery/, https://druid.apache.org/docs/latest/querying/dart/).</td>
       <td>Agrees with the qualification. Holds that the default posture differs: both approximation flags default to true in Druid SQL, while ClickHouse <code>COUNT(DISTINCT)</code> is exact.</td>
