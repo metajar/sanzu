@@ -456,7 +456,7 @@
         "type": "prometheus",
         "uid": "prometheus"
       },
-      "description": "Oldest unconsumed record age (upper bound) as a share of flows-raw retention. At 100% records are deleted before Connect reads them: flows are lost. Normal: near 0%. Orange from 50%, red from 75%. Alert: SanzuKafkaRetentionHeadroomLow, SanzuKafkaRetentionHeadroomCritical.",
+      "description": "Oldest unconsumed record age (upper bound) as a share of flows-raw retention. At 100% records are deleted before Connect reads them: flows are lost. Normal: near 0%. Orange from 50%, red from 75%. Understated while Prometheus holds less history than the age (it needs 42 h for 48 h retention: SanzuPrometheusHistoryTooShort fires then). Alert: SanzuKafkaRetentionHeadroomLow, SanzuKafkaRetentionHeadroomCritical.",
       "gridPos": {
         "h": 4,
         "w": 6,

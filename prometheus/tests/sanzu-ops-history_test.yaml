@@ -1,0 +1,128 @@
+# The history guard of the retention alerts: sanzu:prometheus_history_needed_seconds (smallest
+# ladder step strictly above 3/4 of the retention), sanzu:prometheus_history_seconds and
+# SanzuPrometheusHistoryTooShort. No retention rule file is loaded: the retention is an input series.
+# prometheus_tsdb_lowest_timestamp_seconds is fed as t - H, so the history is a constant H.
+rule_files:
+  - ../rules/sanzu-ops-recording.yaml
+  - ../rules/sanzu-ops-alerts.yaml
+
+evaluation_interval: 1m
+group_eval_order:
+  - sanzu-ops-kafka
+  - sanzu-ops-kafka-lag
+
+tests:
+  - name: 'history needed: smallest ladder step strictly above 3/4 of the retention'
+    interval: 1m
+    input_series:
+      # 48 h: 3/4 is exactly the 36 h step, so the next one (42 h)
+      - series: 'sanzu:kafka_topic_retention_seconds{topic="r48h"}'
+        values: '172800x10'
+      # 1 s less: 3/4 is just under 36 h, so 36 h
+      - series: 'sanzu:kafka_topic_retention_seconds{topic="r48h-1s"}'
+        values: '172799x10'
+      # the lag drill's 1500 s: 1125 s -> 30 m
+      - series: 'sanzu:kafka_topic_retention_seconds{topic="r1500s"}'
+        values: '1500x10'
+      # 4 h: exactly the 3 h step -> 4 h
+      - series: 'sanzu:kafka_topic_retention_seconds{topic="r4h"}'
+        values: '14400x10'
+      # 3/4 beyond the last step (168 h): never enough
+      - series: 'sanzu:kafka_topic_retention_seconds{topic="r300h"}'
+        values: '1080000x10'
+    promql_expr_test:
+      - expr: sanzu:prometheus_history_needed_seconds
+        eval_time: 5m
+        exp_samples:
+          - labels: 'sanzu:prometheus_history_needed_seconds{topic="r48h"}'
+            value: 151200
+          - labels: 'sanzu:prometheus_history_needed_seconds{topic="r48h-1s"}'
+            value: 129600
+          - labels: 'sanzu:prometheus_history_needed_seconds{topic="r1500s"}'
+            value: 1800
+          - labels: 'sanzu:prometheus_history_needed_seconds{topic="r4h"}'
+            value: 14400
+          - labels: 'sanzu:prometheus_history_needed_seconds{topic="r300h"}'
+            value: .inf
+
+  - name: 'history held: youngest TSDB of the scraped Prometheus servers, empty TSDB clamped to 0'
+    interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_lowest_timestamp_seconds{job="prometheus", instance="a:9090"}'
+        values: '-3600+60x10'
+      - series: 'prometheus_tsdb_lowest_timestamp_seconds{job="prometheus", instance="b:9090"}'
+        values: '-600+60x10'
+    promql_expr_test:
+      - expr: sanzu:prometheus_history_seconds
+        eval_time: 5m
+        exp_samples:
+          - labels: 'sanzu:prometheus_history_seconds'
+            value: 600
+
+  - name: 'history held: empty TSDB (sentinel timestamp) reads 0'
+    interval: 1m
+    input_series:
+      - series: 'prometheus_tsdb_lowest_timestamp_seconds{job="prometheus", instance="a:9090"}'
+        values: '9223372036854776x10'
+    promql_expr_test:
+      - expr: sanzu:prometheus_history_seconds
+        eval_time: 5m
+        exp_samples:
+          - labels: 'sanzu:prometheus_history_seconds'
+            value: 0
+
+  - name: 'history too short: 60 s under the 42 h needed for 48 h retention fires after 10 m'
+    interval: 1m
+    input_series:
+      - series: 'sanzu:kafka_topic_retention_seconds{topic="flows-raw"}'
+        values: '172800x15'
+      - series: 'prometheus_tsdb_lowest_timestamp_seconds{job="prometheus", instance="prometheus:9090"}'
+        values: '-151140+60x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuPrometheusHistoryTooShort
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SanzuPrometheusHistoryTooShort
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              reason: short
+              topic: flows-raw
+            exp_annotations:
+              summary: 'Retention alerts for flows-raw are blind: Prometheus holds 1d 17h 59m 0s of history, they need 1d 18h 0m 0s'
+              description: 'SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical cannot see an unread record older than the history Prometheus holds, so they may stay silent while flows approach deletion. Normal for that long after a new Prometheus; otherwise raise the Prometheus retention time and size. Watch the lag age and FlowsDeletedUnread meanwhile.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuprometheushistorytooshort'
+
+  - name: 'history enough: exactly the 42 h needed stays quiet'
+    interval: 1m
+    input_series:
+      - series: 'sanzu:kafka_topic_retention_seconds{topic="flows-raw"}'
+        values: '172800x15'
+      - series: 'prometheus_tsdb_lowest_timestamp_seconds{job="prometheus", instance="prometheus:9090"}'
+        values: '-151200+60x15'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: SanzuPrometheusHistoryTooShort
+        exp_alerts: []
+
+  - name: 'history unknown: Prometheus not scraped, fires after 10 m'
+    interval: 1m
+    input_series:
+      - series: 'sanzu:kafka_topic_retention_seconds{topic="flows-raw"}'
+        values: '172800x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuPrometheusHistoryTooShort
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SanzuPrometheusHistoryTooShort
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              reason: unknown
+              topic: flows-raw
+            exp_annotations:
+              summary: 'Retention alerts for flows-raw may be blind: Prometheus history unknown (no prometheus_tsdb_lowest_timestamp_seconds)'
+              description: 'The history Prometheus holds cannot be read because it does not scrape its own metrics, so whether SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical can fire is unknown. They need 1d 18h 0m 0s. Let Prometheus scrape itself.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuprometheushistorytooshort'

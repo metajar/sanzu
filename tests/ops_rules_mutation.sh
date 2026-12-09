@@ -10,7 +10,8 @@
 #              not change the result (> 6.6 is > 6): those get the next integer up and down instead.
 #   for*2 /2   the hold time doubled and halved
 # and a few numbers inside recording rules the alerts read (stall window, disk history guard,
-# retention constant, interpolation, the 60 s caught-up age).
+# retention constant, interpolation, the 60 s caught-up age, the history the retention alerts need
+# and the history Prometheus holds).
 # Each case loads only the rules the alert (transitively) needs; the same pruned set must PASS
 # unmutated first, so a pruning mistake cannot pass for a caught mutant.
 # All promtool runs happen in ONE container, in parallel (JOBS, default: CPU count).
@@ -154,6 +155,11 @@ RECORD_MUTANTS = [
     ("sanzu:kafka_consume_rate:rate5m", ">= 0\n", ">= -1\n"),
     ("sanzu:kafka_catchup_seconds:estimate", "<= 60)", "<= 30)"),
     ("sanzu:kafka_catchup_seconds:estimate", "<= 60)", "<= 120)"),
+    ("sanzu:prometheus_history_needed_seconds", "* 0.75)", "* 0.5)"),
+    ("sanzu:prometheus_history_needed_seconds", " > sanzu:kafka_topic_retention_seconds", " >= sanzu:kafka_topic_retention_seconds"),
+    ("sanzu:prometheus_history_needed_seconds", "+ Inf)", "+ 604800)"),
+    ("sanzu:prometheus_history_seconds", "max(", "min("),
+    ("sanzu:prometheus_history_seconds", "clamp_min(time() - max(prometheus_tsdb_lowest_timestamp_seconds), 0)", "time() - max(prometheus_tsdb_lowest_timestamp_seconds)"),
 ]
 for rule, old, new in RECORD_MUTANTS:
     block = records[rule]

@@ -67,6 +67,20 @@ def zero_when_caught_up():
             f"max by (topic, partition) ({C})) * 0")
 
 
+def seconds(k):
+    return int(k[:-1]) * {"s": 1, "m": 60, "h": 3600}[k[-1]]
+
+
+def history_needed():
+    """Smallest ladder step strictly above 3/4 of the retention: the history Prometheus must hold
+    for the upper bound to reach a ratio above 0.75 (RetentionHeadroomCritical; Low needs less).
+    The `or` chain is in ascending order, so the first step that qualifies wins."""
+    R = "sanzu:kafka_topic_retention_seconds"
+    terms = [f"({R} * 0 + {seconds(k)} > {R} * 0.75)" for k in STEPS[1:]]
+    terms.append(f"({R} * 0 + Inf)")
+    return chain(terms, "").split("\n")
+
+
 def generate():
     older = list(reversed(STEPS))   # lower bound: the oldest sample that already held record C
     newer = STEPS[1:]               # upper bound: the youngest sample that did not hold it yet
@@ -106,6 +120,13 @@ def generate():
               "    / (sanzu:kafka_ladder_lower_offset:partition - sanzu:kafka_ladder_upper_offset:partition)",
               ")",
               "or sanzu:kafka_lag_seconds_lower:partition"]),
+        rule("sanzu:prometheus_history_needed_seconds",
+             ["History Prometheus must hold for the retention alerts to work: the smallest ladder step",
+              "above 3/4 of the retention (42 h for 48 h). With less, an old record has no upper bound,",
+              "its lower bound stops at the oldest step held, and HeadroomCritical cannot fire.",
+              "+Inf when 3/4 of the retention is beyond the last step (168 h): never enough.",
+              "Compared with sanzu:prometheus_history_seconds by SanzuPrometheusHistoryTooShort."],
+             history_needed()),
     ])
 
 

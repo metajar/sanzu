@@ -35,7 +35,7 @@ Data path: goflow2 → Kafka `flows-raw` → Connect (group `sanzu-connect`) →
 
 Limits:
 
-- **It needs the history**, back to the next ladder step above the age, not just to the age: a record 16 minutes old needs 30 minutes of history, one 25 h old needs 30 h. After a new Prometheus, a lost Prometheus volume, or with Prometheus keeping less than that, there is no upper bound for old records. The estimate then equals the lower bound, and the `:max` upper value and the retention alerts use the lower bound for that partition: they can then **understate** the age. The Docker stack keeps 7 days but also caps storage at 1 GB (`--storage.tsdb.retention.size`), which can shorten that.
+- **It needs the history.** **Minimum Prometheus history for the retention alerts: the smallest ladder step above three quarters of the topic retention, 42 h for the default 48 h (Prometheus retention time *and* size; for a retention of whole hours up to 224 h, keeping at least the topic retention is always enough).** [SanzuPrometheusHistoryTooShort](#sanzuprometheushistorytooshort) fires while Prometheus holds less (`sanzu:prometheus_history_seconds` vs `sanzu:prometheus_history_needed_seconds`). In general the age needs history, back to the next ladder step above the age, not just to the age: a record 16 minutes old needs 30 minutes of history, one 25 h old needs 30 h. After a new Prometheus, a lost Prometheus volume, or with Prometheus keeping less than that, there is no upper bound for old records. The estimate then equals the lower bound, and the `:max` upper value and the retention alerts use the lower bound for that partition: they can then **understate** the age. The Docker stack keeps 7 days but also caps storage at 1 GB (`--storage.tsdb.retention.size`), which can shorten that.
 - Ages above 168 h read as 168 h. A retention longer than that is not covered.
 - Values are as of the last scrape (15 s). "Caught up" shows 0 even though a record may have arrived since.
 - Even when Connect keeps up, the age is not 0: rows are written in batches (up to 1 s) and offsets committed every 5 s, so a few seconds to tens of seconds is normal.
@@ -111,6 +111,27 @@ Limits:
    `kafka-init` sets 48 h again on the next `make up`, so also change `retention.ms` in `deploy/docker/kafka.yaml`. On Kubernetes set `kafka.topics.flowsRaw.retentionHours` and upgrade the release (the topic operator would undo a manual change).
 2. Change the constant in `prometheus/rules/sanzu-ops-retention.yaml` to match (Helm does this from `retentionHours`).
 3. Fix consumption.
+
+## SanzuPrometheusHistoryTooShort
+
+**Meaning.** Prometheus holds less history than the two retention alerts need, for 10 minutes. The need is the smallest ladder step above three quarters of the topic retention (`sanzu:prometheus_history_needed_seconds`: 42 h for 48 h); the history held is how far back Prometheus's own storage reaches (`sanzu:prometheus_history_seconds`, from `prometheus_tsdb_lowest_timestamp_seconds`; with several Prometheus servers scraped, the youngest one counts). Label `reason="unknown"`: Prometheus does not scrape its own metrics, so the history cannot be read.
+
+**Impact on accuracy.** None by itself, but the guard is down: with too little history an old unread record has no upper age bound, its lower bound stops at the oldest step held, and [SanzuKafkaRetentionHeadroomCritical](#sanzukafkaretentionheadroomcritical) (and with much less, [Low](#sanzukafkaretentionheadroomlow)) cannot fire. Flows could approach deletion with no warning. [SanzuKafkaFlowsDeletedUnread](#sanzukafkaflowsdeletedunread) still reports a loss after it happens.
+
+**Check.** How much history Prometheus holds and why: a new Prometheus or a lost volume (expected; it clears once the history reaches the need), or retention cutting it. The Docker stack keeps 7 days but at most 1 GB (`--storage.tsdb.retention.time` and `--storage.tsdb.retention.size` in `deploy/docker/monitoring.yaml`); size can win first. On Kubernetes, retention is your Prometheus's setting, not this chart's. If the alert is evaluated somewhere other than the Prometheus that stores the data (Thanos Ruler, Mimir), the local storage is not what the rules read: silence it there.
+
+```promql
+sanzu:prometheus_history_seconds / 3600
+sanzu:prometheus_history_needed_seconds / 3600
+```
+
+**Panels.** *Firing Sanzu alerts*. While it fires, watch *Oldest unconsumed record age* yourself.
+
+**Act.**
+1. New Prometheus: nothing to fix; it resolves after the needed time. Watch the lag age meanwhile.
+2. Otherwise raise the Prometheus retention time and size so at least the topic retention is kept.
+3. `reason="unknown"`: add a scrape of Prometheus itself (the Docker stack has job `prometheus`; kube-prometheus-stack scrapes its Prometheus by default).
+4. A value of `+Inf` for the need: three quarters of the topic retention is beyond the last ladder step (168 h), so the retention alerts can never see that far; shorten the retention or extend `STEPS` in `prometheus/tools/gen_lag_ladder.py`.
 
 ## SanzuKafkaFlowsDeletedUnread
 

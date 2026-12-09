@@ -318,6 +318,71 @@ groups:
           )
           or sanzu:kafka_lag_seconds_lower:partition
 
+      # History Prometheus must hold for the retention alerts to work: the smallest ladder step
+      # above 3/4 of the retention (42 h for 48 h). With less, an old record has no upper bound,
+      # its lower bound stops at the oldest step held, and HeadroomCritical cannot fire.
+      # +Inf when 3/4 of the retention is beyond the last step (168 h): never enough.
+      # Compared with sanzu:prometheus_history_seconds by SanzuPrometheusHistoryTooShort.
+      - record: sanzu:prometheus_history_needed_seconds
+        expr: |
+          (sanzu:kafka_topic_retention_seconds * 0 + 30 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 60 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 120 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 300 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 900 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 1800 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 3600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 7200 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 10800 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 14400 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 21600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 28800 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 43200 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 57600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 72000 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 86400 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 108000 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 129600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 151200 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 172800 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 201600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 230400 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 259200 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 345600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 432000 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 518400 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 604800 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + Inf)
+
       # END GENERATED lag ladder
       - record: sanzu:kafka_produce_rate:sum_rate5m
         expr: sum by (topic) (sanzu:kafka_produce_rate:rate5m)
@@ -364,6 +429,13 @@ groups:
       # Retention minus that age: how long until the oldest unread record may be deleted.
       - record: sanzu:kafka_retention_headroom_seconds
         expr: sanzu:kafka_topic_retention_seconds - on (topic) group_right () sanzu:kafka_lag_seconds_upper:max
+
+      # How far back Prometheus's own storage reaches, in seconds: the oldest sample of its TSDB
+      # (moves forward when retention time or size deletes blocks). The youngest TSDB wins if several
+      # Prometheus servers are scraped (max of the lowest timestamps). An empty TSDB reports a huge
+      # sentinel timestamp: clamped to 0. Absent when no Prometheus is scraped.
+      - record: sanzu:prometheus_history_seconds
+        expr: clamp_min(time() - max(prometheus_tsdb_lowest_timestamp_seconds), 0)
 
       # Busiest partition / average partition, over all partitions. goflow2 keys records by
       # exporter, so few exporters mean a high value by construction.

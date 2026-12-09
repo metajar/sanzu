@@ -66,6 +66,35 @@ groups:
           description: 'Time left before the oldest unread record may be deleted: about {{ with printf "sanzu:kafka_retention_headroom_seconds{consumergroup=%q,topic=%q}" $labels.consumergroup $labels.topic | query }}{{ . | first | value | humanizeDuration }}{{ end }} (negative: already past retention). Raise the topic retention now, then fix consumption.'
           runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaretentionheadroomcritical
 
+      # The two headroom alerts above can only see as far back as Prometheus's own history: with
+      # less than sanzu:prometheus_history_needed_seconds (42 h for 48 h retention) an old backlog
+      # has no upper bound and HeadroomCritical cannot fire. This makes that blindness visible: on a
+      # new Prometheus (until the history is long enough) and when retention time or size cuts it.
+      # Rule 2: the history cannot be read (Prometheus does not scrape its own /metrics).
+      - alert: SanzuPrometheusHistoryTooShort
+        expr: |
+          sanzu:prometheus_history_needed_seconds > on () group_left () sanzu:prometheus_history_seconds
+        for: 10m
+        labels:
+          severity: warning
+          reason: short
+        annotations:
+          summary: 'Retention alerts for {{ $labels.topic }} are blind: Prometheus holds {{ with query "sanzu:prometheus_history_seconds" }}{{ . | first | value | humanizeDuration }}{{ end }} of history, they need {{ $value | humanizeDuration }}'
+          description: 'SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical cannot see an unread record older than the history Prometheus holds, so they may stay silent while flows approach deletion. Normal for that long after a new Prometheus; otherwise raise the Prometheus retention time and size. Watch the lag age and FlowsDeletedUnread meanwhile.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuprometheushistorytooshort
+
+      - alert: SanzuPrometheusHistoryTooShort
+        expr: |
+          sanzu:prometheus_history_needed_seconds unless on () sanzu:prometheus_history_seconds
+        for: 10m
+        labels:
+          severity: warning
+          reason: unknown
+        annotations:
+          summary: 'Retention alerts for {{ $labels.topic }} may be blind: Prometheus history unknown (no prometheus_tsdb_lowest_timestamp_seconds)'
+          description: 'The history Prometheus holds cannot be read because it does not scrape its own metrics, so whether SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical can fire is unknown. They need {{ $value | humanizeDuration }}. Let Prometheus scrape itself.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuprometheushistorytooshort
+
       # The log start offset passed the committed offset: records are gone and were never processed.
       # No hold, and max_over_time keeps it firing for 1 hour, because a running consumer moves its
       # offset forward within seconds and the evidence disappears. A scrape can still miss that
