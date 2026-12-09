@@ -13,7 +13,9 @@ series=${AB_SERIES:-AB}
 mkdir -p "$out"
 i=1
 while [ "$i" -le "$reps" ]; do
-  for arm in "$@"; do
+  # order alternates per rep (A B, B A, A B ...) so a drifting host load does not favour one arm
+  if [ $((i % 2)) -eq 1 ]; then arms="$*"; else arms=""; for a in "$@"; do arms="$a $arms"; done; fi
+  for arm in $arms; do
     tag=${arm%%=*}; dir=${arm#*=}
     echo "ab: rep $i arm $tag ($dir) host load $(cut -d' ' -f1 /proc/loadavg)"
     (cd "$dir" && sh loadtest/run.sh) || echo "ab: run exited non-zero (report still written)"

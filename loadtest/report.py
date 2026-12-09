@@ -251,6 +251,10 @@ def main():
     dlq_start = sum(offsets("flows-dlq").values())
     t_start = time.time()
     load_start = host_load()
+    others = {}
+    for n in sh(["docker", "ps", "--format", "{{.Names}}"], check=False).split():
+        k = "-".join(n.split("-")[:2]) if n.startswith("sanzu-") else n.split("-")[0]
+        others[k] = others.get(k, 0) + 1
     since = int(t_start) - 1  # rows of this run: time_received >= since (generator is off)
     where = "time_received >= toDateTime(%d)" % since
     base_rows = int(ch("SELECT count() FROM sanzu.flows WHERE " + where))
@@ -447,6 +451,8 @@ def main():
         "drain_s": r2(drain_s, 1),
         "cpu_cores": cpu,
         "host_load_1m": {"start": load_start, "end": load_end},
+        "containers_up_at_start_by_stack": others,
+        "other_stacks_up": sum(1 for k in others if k != PROJECT and k.startswith("sanzu-")),
         "exact": exact,
         "partitions": {"count": len(counts), "non_empty": sum(1 for c in counts if c > 0),
                        "min": min(counts) if counts else 0, "max": max(counts) if counts else 0,
@@ -490,7 +496,8 @@ def main():
     L.append("drain             %s s after the loader stopped" % rep["drain_s"])
     L.append("cpu cores         " + "  ".join("%s avg %.2f max %.2f" % (t, cpu[t]["avg"], cpu[t]["max"])
                                               for t in TIERS))
-    L.append("host load 1m    start %s, end %s" % (load_start, load_end))
+    L.append("host load 1m    start %s, end %s; containers up at start: %s" % (
+        load_start, load_end, ", ".join("%s x%d" % kv for kv in sorted(others.items()))))
     if exact:
         L.append("exact cpu        steady window %s s, %d rows: connect %s CPU-s/1M rows, clickhouse %s, keeper %s" % (
             exact["window_wall_s"], exact["rows"], exact["connect_cpu_s_per_1M_rows"],
