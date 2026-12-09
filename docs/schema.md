@@ -2,7 +2,7 @@
 
 ClickHouse image: `clickhouse/clickhouse-server:26.8.55.16` and `clickhouse/clickhouse-keeper:26.8.55.16` (26.8 LTS), pinned in `deploy/docker/clickhouse.yaml`.
 
-This file publishes the column contract that the Connect pipeline writes and the dashboards read. The DDL is in `clickhouse/migrations/0001_flows.sql` and, for the provenance columns, `0200_provenance.sql`, and for what exactly-once delivery needs (the `prov_bm` projection, the deduplication window, the sharding key), `0203_exactly_once.sql` and `0204_provenance_check.sql` (**unreleased**, see [Exactly-once delivery: what it needs from the schema](#exactly-once-delivery-what-it-needs-from-the-schema)).
+This file publishes the column contract that the Connect pipeline writes and the dashboards read. The DDL is in `clickhouse/migrations/0001_flows.sql` and, for the provenance columns, `0200_provenance.sql`, and for what exactly-once delivery needs (the `prov_bm` projection, the deduplication window, the sharding key), `0203_exactly_once.sql`, `0204_provenance_check.sql` and `0205_block_number.sql` (**unreleased**, see [Exactly-once delivery: what it needs from the schema](#exactly-once-delivery-what-it-needs-from-the-schema)).
 
 ## Tables
 
@@ -185,7 +185,7 @@ Measured 2026-12-08 on 1,200,000 rows of load-test traffic (`make bench-loadtest
 
 ## Exactly-once delivery: what it needs from the schema
 
-**Unreleased.** Migrations 0203 and 0204 belong to exactly-once delivery ([delivery.md](delivery.md)); they are applied by the same migrator as every other and are safe to run twice.
+**Unreleased.** Migrations 0203, 0204 and 0205 (persist `_block_number` per row on `flows_local`, +0.17 % of its compressed size, so that the sink can identify an INSERT's rows after a merge) belong to exactly-once delivery ([delivery.md](delivery.md)); they are applied by the same migrator as every other and are safe to run twice.
 
 | Piece | What it is | Why |
 |---|---|---|

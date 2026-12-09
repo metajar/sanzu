@@ -578,12 +578,14 @@ func (b *HTTPBackend) FetchesPending(ctx context.Context, day int, shard int) (b
 	return len(rows) == 1 && jint(rows[0], "c") > 0, nil
 }
 
+const maxHealLeaves = 2000 // INSERTs inside one merge result looked at; more: counted, not healed
+
 // PartOrigins traces parts back through merges to the parts INSERTs created (system.part_log:
 // MergeParts.merged_from, NewPart.rows) and reads each creating INSERT's insert_deduplication_token
 // from system.query_log (the row of the part's query_id; a secondary query forwarded by a Distributed
 // INSERT carries the settings too, else its initial query does). complete is false when a part has no
 // part_log history or a leaf has no token (logs disabled, expired, not flushed yet).
-func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string) ([]PartOrigin, bool, error) {
+func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, hosts []string) ([]PartOrigin, bool, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
 		return nil, false, err
@@ -593,46 +595,87 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string) 
 		part, qid, host string
 		rows            int64
 		at              time.Time
+		viaMerge        bool
+	}
+	hostFilter := ""
+	if len(hosts) > 0 {
+		var hl []string
+		for _, h := range hosts {
+			hl = append(hl, sqlStr(h))
+		}
+		hostFilter = " AND hostName() IN (" + strings.Join(hl, ",") + ")"
+	}
+	healAge := 10 * time.Minute
+	if b.cfg.MinDedupSeconds > 0 {
+		healAge = time.Duration(b.cfg.MinDedupSeconds) * time.Second / 2 // the sink's identical_retry_timeout
 	}
 	var leaves []leaf
-	var mergedAway []PartOrigin
 	complete := true
-	var in []string
-	for _, n := range names {
-		in = append(in, sqlStr(n))
+	// One query for the window a retry could be about: every part event of the day partition younger than
+	// that (plus a margin), on the claim's shard. The chain of merges is hundreds of levels deep under
+	// load, so it is followed here, not one query per level.
+	type ev struct {
+		typ, qid, host string
+		rows           int64
+		at             time.Time
+		from           []string
 	}
-	if len(in) == 0 {
-		return nil, true, nil
-	}
-	sort.Strings(in)
-	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, part_name, event_type, rows, query_id, at FROM clusterAllReplicas(%s, view(`+
-		`SELECT hostName() AS h, part_name, event_type, rows, query_id, toUnixTimestamp(event_time) AS at `+
-		`FROM system.part_log WHERE database = %s AND table = %s AND partition_id = %s AND part_name IN (%s) `+
-		`AND event_type IN ('NewPart', 'MergeParts')))`,
-		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), strings.Join(in, ",")), params, b.cfg.LookupTimeout+2*time.Second)
+	window := int(healAge/time.Second) + 120
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, part_name, event_type, rows, query_id, at, merged_from FROM clusterAllReplicas(%s, view(`+
+		`SELECT hostName() AS h, part_name, event_type, rows, query_id, toUnixTimestamp(event_time) AS at, merged_from `+
+		`FROM system.part_log WHERE database = %s AND table = %s AND partition_id = %s%s `+
+		`AND event_date >= today() - 1 AND event_time >= now() - %d AND event_type IN ('NewPart', 'MergeParts', 'MutatePart')))`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), hostFilter, window), params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return nil, false, err
 	}
-	known := map[string]bool{}
+	byName := map[string][]ev{}
 	for _, r := range rows {
-		name := jstr(r, "part_name")
-		known[name] = true
-		switch jstr(r, "event_type") {
-		case "NewPart":
-			leaves = append(leaves, leaf{host: jstr(r, "h"), part: name, qid: jstr(r, "query_id"), rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0)})
-		case "MergeParts":
-			// a merge result: the rows it holds came from many INSERTs and which of them are the
-			// caller's cannot be told any more
-			mergedAway = append(mergedAway, PartOrigin{Part: name, Host: jstr(r, "h"), Merged: true, At: time.Unix(jint(r, "at"), 0)})
-		}
+		e := ev{typ: jstr(r, "event_type"), qid: jstr(r, "query_id"), host: jstr(r, "h"), rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0)}
+		_ = json.Unmarshal(r["merged_from"], &e.from)
+		n := jstr(r, "part_name")
+		byName[n] = append(byName[n], e)
 	}
+	seen := map[string]bool{}
+	type fr struct {
+		name string
+		via  bool
+	}
+	frontier := make([]fr, 0, len(names))
 	for _, n := range names {
-		if !known[n] {
+		frontier = append(frontier, fr{n, false})
+	}
+	for len(frontier) > 0 {
+		f := frontier[0]
+		frontier = frontier[1:]
+		if seen[f.name] {
+			continue
+		}
+		seen[f.name] = true
+		evs := byName[f.name]
+		if len(evs) == 0 {
+			if !f.via {
+				complete = false // a requested part with no event in the window
+			}
+			continue // a source older than the window: nothing a retry could be about
+		}
+		for _, e := range evs {
+			switch e.typ {
+			case "NewPart":
+				leaves = append(leaves, leaf{host: e.host, part: f.name, qid: e.qid, rows: e.rows, at: e.at, viaMerge: f.via})
+			case "MergeParts", "MutatePart":
+				for _, s := range e.from {
+					frontier = append(frontier, fr{s, f.via || e.typ == "MergeParts"})
+				}
+			}
+		}
+		if len(leaves) > maxHealLeaves {
 			complete = false
+			break
 		}
 	}
 	if len(leaves) == 0 {
-		return mergedAway, complete, nil
+		return nil, complete, nil
 	}
 	var qids []string
 	seenQ := map[string]bool{}
@@ -680,7 +723,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string) 
 			}
 		}
 	}
-	out := append([]PartOrigin(nil), mergedAway...)
+	var out []PartOrigin
 	done := map[string]bool{}
 	for _, l := range leaves {
 		tok := tokOf[l.qid]
@@ -696,13 +739,27 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string) 
 			continue
 		}
 		done[k] = true
-		out = append(out, PartOrigin{Part: l.part, Host: l.host, Rows: l.rows, Token: tok, At: l.at})
+		out = append(out, PartOrigin{Part: l.part, Host: l.host, Block: blockOfPart(l.part), ViaMerge: l.viaMerge, Rows: l.rows, Token: tok, At: l.at})
 	}
 	return out, complete, nil
 }
 
-// PartRows returns the rows of the part named part (as the INSERT created it), over every replica.
-func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, part string, replicas []string) ([]RawRow, []string, error) {
+// blockOfPart is the block number of a level-0 part name <partition>_<min>_<max>_<level>.
+func blockOfPart(name string) int64 {
+	f := strings.Split(name, "_")
+	if len(f) < 4 {
+		return -1
+	}
+	n, err := strconv.ParseInt(f[len(f)-3], 10, 64)
+	if err != nil {
+		return -1
+	}
+	return n
+}
+
+// PartRows returns the rows of the INSERT whose block number is block: _block_number is persisted per
+// row (migration 0205), so it still identifies them after the part was merged.
+func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, block int64, replicas []string) ([]RawRow, []string, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -713,16 +770,15 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, pa
 		hl = append(hl, sqlStr(h))
 	}
 	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p `+
-		`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _part = %s AND toYYYYMMDD(time_received) = %d GROUP BY o, t, p`,
-		sqlStr(cluster), b.tbl(b.cfg.LocalTable), strings.Join(hl, ","), sqlStr(part), day), params, b.cfg.LookupTimeout+2*time.Second)
+		`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _partition_id = %s AND _block_number = %d GROUP BY o, t, p`,
+		sqlStr(cluster), b.tbl(b.cfg.LocalTable), strings.Join(hl, ","), sqlStr(strconv.Itoa(day)), block), params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return nil, nil, err
 	}
 	out := make([]RawRow, 0, len(rows))
 	for _, r := range rows {
 		if int32(jint(r, "p")) != partition {
-			// a part of one INSERT holds one kafka_partition: another one means it is not ours
-			return nil, nil, fmt.Errorf("sink: part %s holds rows of kafka partition %d, expected %d", part, jint(r, "p"), partition)
+			return nil, nil, fmt.Errorf("sink: block %d holds rows of kafka partition %d, expected %d", block, jint(r, "p"), partition)
 		}
 		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t")})
 	}
