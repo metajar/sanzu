@@ -34,7 +34,11 @@ def main():
     with open(reg, "w") as f:
         f.writelines(f"{n} {p}\n" for p, n in sorted(slots.items(), key=lambda x: x[1]))
     slot = slots[top]
-    lines = [f"COMPOSE_PROJECT_NAME=sanzu-s{slot}"] + [f"{k}={v + 100 * slot}" for k, v in PORTS.items()]
+    with open(os.path.join(top, "VERSION")) as vf:
+        version = vf.read().strip()
+    # Per-slot image tag: Docker tags are host-global, so worktrees must not share sanzu-connect:<VERSION>.
+    lines = ([f"COMPOSE_PROJECT_NAME=sanzu-s{slot}", f"SANZU_VERSION={version}-s{slot}"]
+             + [f"{k}={v + 100 * slot}" for k, v in PORTS.items()])
     with open(os.path.join(top, ".env"), "w") as f:
         f.write("\n".join(lines) + "\n")
     if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
