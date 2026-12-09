@@ -221,11 +221,14 @@ run B (`LOADTEST_RATE=16000 LOADTEST_DURATION=240`, 2 Connect x 5 CPUs, ClickHou
 
 At 16,000 flows/s Connect now keeps up only marginally: in both runs lag grew for the whole run, where
 B2 held it near 10k. With about the same Connect CPU it stored fewer rows per second in run 1, i.e.
-roughly 9 % more Connect CPU per row. **The cause is not attributed**: candidates are the two
-provenance fields per row (metadata reads in `normalize`, about 40 more bytes of JSON per row) and
-the insert settings; the second run shared the host with another stack. A paired run with and without
-the provenance fields on a quiet host is needed before changing the [sizing](#sizing) figures, which
-were measured on 0.1.1. Equal stored and produced counts are consistent with no loss and no
+roughly 9 % more Connect CPU per row. **The provenance fields account for about +1.7 % of it**:
+an independent micro-benchmark (pinned Connect 4.121.0 binary, the full `pipeline:` section with
+Kafka metadata set, 200k fixture records, 1 thread, 6 alternating pairs, user+sys CPU) measured
+57.25 s without and 58.20 s with them (paired differences -1.4 to +3.9 s, within noise). **The rest
+of the gap is not attributed**: the only other Connect hot-path change since 0.1.1 is the process
+and Go runtime metrics (`add_process_metrics`, `add_go_metrics`); host load during the runs (the
+second shared the host with another stack) is a plausible cause. A paired load-test A/B on a quiet
+host is needed before changing the [sizing](#sizing) figures, which were measured on 0.1.1. Equal stored and produced counts are consistent with no loss and no
 duplicates, not proof of either (see above).
 
 ## CPU profile (shipped configuration)

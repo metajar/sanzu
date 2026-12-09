@@ -162,8 +162,9 @@ prevented (see Known limitations below).
   nothing stored around it (docs/schema.md, Audit).
 - **Less Connect headroom at 16,000 flows/s**: load test B run B on this branch failed once (14,844
   rows/s) and passed once by 12 rows/s, with consumer lag far above 0.1.1's run B2; roughly 9 % more
-  Connect CPU per row, cause not attributed (docs/benchmarks/load-test-b.md, re-run after
-  accuracy-guard). The sizing figures are still 0.1.1's.
+  Connect CPU per row. The provenance fields measured +1.7 % in an isolated micro-benchmark; the
+  rest is not attributed, pending a paired A/B on a quiet host (docs/benchmarks/load-test-b.md,
+  re-run after accuracy-guard). The sizing figures are still 0.1.1's.
 - Tested on one shard only; a real dedup-window expiry was emulated
   (`replicated_deduplication_window=0`), not waited for; the faults were not run on Kubernetes.
 
