@@ -561,3 +561,12 @@ func (b *SimBackend) RejectRow(partition int32, offset int64) {
 	defer b.f.mu.Unlock()
 	b.f.bad[identity{partition, offset, 0}] = true
 }
+
+// Total returns how many rows are stored on the first replica, whatever their identity.
+func (b *SimBackend) Total() int {
+	n := 0
+	for _, c := range b.f.rawCount(b.f.reps[0][0]) {
+		n += c
+	}
+	return n
+}
