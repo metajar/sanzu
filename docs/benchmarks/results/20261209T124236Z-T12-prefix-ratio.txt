@@ -1,0 +1,26 @@
+Measured: rollup rows (uniqExact key) per N flows, mean over up to 5 disjoint random chunks
+     N flows chunks    rows (mean)   rows/raw row chunk spread
+        1000      5          999.4         0.9994       0.10 %
+       10000      5         9951.2         0.9951       0.10 %
+      100000      5        96738.0         0.9674       0.07 %
+      300000      5       281452.2         0.9382       0.06 %
+     1000000      3       893051.0         0.8931       0.01 %
+     3000000      1      2516650.0         0.8389       0.00 %
+iid check, two disjoint halves of 1500000 rows: 1311279 vs 1312012 groups (0.06 % apart)
+
+Model: power law groups(N) = exp(0.550) * N^0.9515 fitted on the last 3 measured points
+Residuals on those 3 points (measured/fitted - 1): -0.29 %, +0.61 %, -0.32 %
+Hold-out (predict each of the larger points from the 3 below it):
+  N=300000: measured 281452, predicted 289121 (+2.7 %, exponent 0.993)
+  N=1000000: measured 893051, predicted 924306 (+3.5 %, exponent 0.983)
+  N=3000000: measured 2516650, predicted 2584746 (+2.7 %, exponent 0.965)
+
+Extrapolated (power law, EXTRAPOLATED beyond N=3000000, capped at N rows):
+   flows/s    N = flows/h    rollup rows/h   rows/raw row
+      1000        3600000          3003023         0.8342  (extrap.)
+     10000       36000000         26859544         0.7461  (extrap.)
+     50000      180000000        124221429         0.6901  (extrap.)
+    200000      720000000        464601560         0.6453  (extrap.)
+
+All 3000000 rows: 46490 distinct src prefixes, 49798 distinct dst prefixes, 2516650 distinct keys; the power law keeps growing, the true curve saturates (see Limits).
+Good-Turing check at N=3000000: 2351589 keys seen exactly once = 78.4 % of the draws, so the next flow opens a new rollup row with probability about 0.78: the pair space is far from saturated.
