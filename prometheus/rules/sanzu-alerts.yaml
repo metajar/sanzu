@@ -214,6 +214,29 @@ groups:
           summary: "Connect {{ $labels.instance }} could not confirm the rollups of {{ $value }} insert(s)"
           description: "An INSERT stored rows in raw, but the sink could not repeat it identically until it was acknowledged, so a rollup (flows_1m, flows_5m, flows_1h) may be short of rows raw holds. SanzuRollupMismatch reports it within about 30 minutes; a rebuild from raw is then exact (docs/rollups.md)."
 
+      # Another row already holds a flows-raw (partition, offset) in raw: the lookup finds the identity but the
+      # claim's own row is not there (a topic recreated the same day, or manual inserts reusing provenance).
+      # The sink treats the block as not stored and inserts it; that is correct but worth a look. The counter
+      # has labels, so it is born at its first event: a series that did not exist 15 minutes ago counts with
+      # its whole value (if the target was scraped then), as in SanzuSinkConfigError.
+      - alert: SanzuSinkForeignOffsets
+        expr: |-
+          sum by (instance) (
+            (
+              (
+                (sanzu_sink_foreign_offsets_total{job="connect"} unless sanzu_sink_foreign_offsets_total{job="connect"} offset 15m)
+                and on (instance) (up{job="connect"} offset 15m)
+              ) + 0
+            )
+            or
+            increase(sanzu_sink_foreign_offsets_total{job="connect"}[15m])
+          ) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connect {{ $labels.instance }} found {{ $value }} Kafka offset(s) already used by another row in raw"
+          description: "For {{ $value }} block(s) in the last 15 minutes another row already held the flows-raw partition and offset in sanzu.flows, but the block's own rows were not there, so the sink treated them as not stored and inserted them. Likely causes: the flows-raw topic was recreated the same day (offsets restarted), or rows were inserted by hand with a kafka_partition and kafka_offset. The data is stored once; the provenance audit now reports those offsets as shared by different records (docs/schema.md, Audit; docs/operations-runbook.md#sanzusinkforeignoffsets)."
+
       # A configuration error (permissions, missing table or function, wrong cluster): the sink
       # keeps retrying and the pod stays not ready. Immediate: no hold.
       - alert: SanzuSinkConfigError

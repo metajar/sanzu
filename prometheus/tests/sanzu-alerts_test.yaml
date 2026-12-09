@@ -527,6 +527,38 @@ tests:
         alertname: SanzuSinkUnverified
         exp_alerts: []
 
+  # SanzuSinkForeignOffsets: a rise within 15 minutes, also for a series born in one scrape; a counter that
+  # was there all along and does not rise stays silent; it clears 15 minutes after the last rise.
+  - name: sink foreign offsets
+    interval: 1m
+    input_series:
+      # born at 3 at minute 20 (up since minute 0)
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="connect:4195", label="clickhouse"}'
+        values: '_x20 3x60'
+      - series: 'up{job="connect", instance="connect:4195"}'
+        values: '1x80'
+      # present all along, never rises
+      - series: 'sanzu_sink_foreign_offsets_total{job="connect", instance="connect-b:4195", label="clickhouse"}'
+        values: '4x80'
+      - series: 'up{job="connect", instance="connect-b:4195"}'
+        values: '1x80'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: SanzuSinkForeignOffsets
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: SanzuSinkForeignOffsets
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: connect:4195
+            exp_annotations:
+              summary: "Connect connect:4195 found 3 Kafka offset(s) already used by another row in raw"
+              description: "For 3 block(s) in the last 15 minutes another row already held the flows-raw partition and offset in sanzu.flows, but the block's own rows were not there, so the sink treated them as not stored and inserted them. Likely causes: the flows-raw topic was recreated the same day (offsets restarted), or rows were inserted by hand with a kafka_partition and kafka_offset. The data is stored once; the provenance audit now reports those offsets as shared by different records (docs/schema.md, Audit; docs/operations-runbook.md#sanzusinkforeignoffsets)."
+      - eval_time: 60m
+        alertname: SanzuSinkForeignOffsets
+        exp_alerts: []
+
   # SanzuSinkConfigError: immediate, also for a series born in one scrape; a series that was there
   # all along (and does not rise) and other error classes stay silent.
   - name: sink config error is immediate
