@@ -29,7 +29,8 @@
       "columns": [
         {
           "name": "src_customer_id",
-          "type": "LowCardinality(String)"
+          "type": "LowCardinality(String)",
+          "rollup": true
         },
         {
           "name": "src_customer_name",
@@ -37,7 +38,8 @@
         },
         {
           "name": "dst_customer_id",
-          "type": "LowCardinality(String)"
+          "type": "LowCardinality(String)",
+          "rollup": true
         },
         {
           "name": "dst_customer_name",
@@ -112,15 +114,18 @@
         },
         {
           "name": "exporter_nb_site",
-          "type": "LowCardinality(String)"
+          "type": "LowCardinality(String)",
+          "rollup": true
         },
         {
           "name": "exporter_nb_role",
-          "type": "LowCardinality(String)"
+          "type": "LowCardinality(String)",
+          "rollup": true
         },
         {
           "name": "exporter_nb_tenant",
-          "type": "LowCardinality(String)"
+          "type": "LowCardinality(String)",
+          "rollup": true
         },
         {
           "name": "exporter_nb_platform",
@@ -214,7 +219,8 @@
         },
         {
           "name": "in_if_nb_type",
-          "type": "LowCardinality(String)"
+          "type": "LowCardinality(String)",
+          "rollup": true
         },
         {
           "name": "in_if_nb_tags",
@@ -234,7 +240,8 @@
         },
         {
           "name": "out_if_nb_type",
-          "type": "LowCardinality(String)"
+          "type": "LowCardinality(String)",
+          "rollup": true
         },
         {
           "name": "out_if_nb_tags",

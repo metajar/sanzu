@@ -412,6 +412,61 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
 </table>
 </div>
 
+<h2 id="rollup-address-studies">Rollup and address studies (unreleased)</h2>
+<p>Four studies on the zipf dataset (3,000,000 flows, 260 exporters, one hour) and on a scratch ClickHouse stack on a shared host. Error and row counts are counts, not load sensitive; CPU figures come from a loaded host (load average 4-50) and carry the spreads stated below. Connect rows/s before and after the changes was not measured in these studies.</p>
+
+<h3 id="storage-and-rollup-ratio">Storage and rollup ratio (T8, T9)</h3>
+<p><span class="badge badge-measured">measured</span> on 3,000,000 zipf flows (enrichers on, one replica, after <code>OPTIMIZE ... FINAL</code>); the sizes of larger rates are <span class="badge badge-extrapolated">extrapolated</span>. <strong>Every rollup figure here is an upper bound for the independent-dimension zipf generator, not a forecast</strong>: the generator draws the AS pair, interfaces, countries and own prefix independently per flow. A synthetic correlated model (each interface sees at most K AS pairs; not measured traffic) gives 0.38 rows per raw row at K = 10 and 0.77 at K = 100, against 0.96 independent.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Table</th><th>Bytes per row</th><th>Rows per raw row (3,000,000 flows)</th></tr></thead>
+  <tbody>
+    <tr><td><code>flows_local</code></td><td>38.6 (compression ratio 6.5)</td><td>1</td></tr>
+    <tr><td><code>flows_1m</code></td><td>16.0</td><td>0.99 (2,975,579 rows)</td></tr>
+    <tr><td><code>flows_5m</code></td><td>14.5</td><td>0.98 (2,927,059 rows)</td></tr>
+    <tr><td><code>flows_1h</code></td><td>13.8</td><td>0.96 (2,872,493 rows)</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The three rollups together cost 43.3 bytes per raw flow, more than the raw table. Per replica, with these keys (an upper bound, not a forecast; the 10,000 and 50,000 flows/s rows include fitted extrapolations): 0.59 TB in total at 1,000 flows/s, 5.7 TB at 10,000 and 27.8 TB at 50,000, of which the 1h rollup kept a year is 0.42, 4.02 and 19.57 TB. Dropping the AS pair from the key would remove 60.4 % of the rows at 3,000,000 flows; enricher outputs add +0.00 %; a per-flow column such as a port adds about 4 %.</p>
+<p><strong>Per-column codecs: not adopted.</strong> Four candidates save 15.1 to 27.0 % of <code>flows_local</code>, but each raises the CPU of the dashboard queries by 10 to 36 % (limit 5 %) and of an INSERT by 3 to 16 % (limit 10 %); median of 9 paired reps on a loaded host. <code>ZSTD(3)</code> on the IPv6 columns alone saves 11.5 %. No migration 0210 exists. Background merge CPU and cold-cache wall-clock were not measured.</p>
+<p><strong>Sketch tables:</strong> 12.2 bytes per raw flow covered at 300,000 flows per bucket and 10.4 at 3,000,000 (measured); extrapolated per replica, up to 9.6 GB/day for <code>flows_distinct_1h</code> and up to 45 GB/day for <code>flows_distinct_5m</code> at 50,000 flows/s, with the same qualifier. Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/rollup-ratio.md">docs/benchmarks/rollup-ratio.md</a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/storage.md">docs/benchmarks/storage.md</a>.</p>
+
+<h3 id="distinct-sketch">Distinct-address sketch (T10)</h3>
+<p><span class="badge badge-measured">measured</span> Precision 14 was the smallest of 12, 14 and 17 whose RMSE is at most 1.0 % in every configuration with 1,000 or more distinct addresses (stated before measuring). Error against <code>uniqExact</code>, 40 seeds:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>P</th><th>Worst RMSE (cardinality at least 1,000)</th><th>Worst maximum error</th><th>Passes</th></tr></thead>
+  <tbody>
+    <tr><td>12</td><td>2.763 %</td><td>5.248 %</td><td>no</td></tr>
+    <tr><td><strong>14</strong></td><td><strong>0.963 %</strong></td><td><strong>2.896 %</strong></td><td><strong>yes, thin margin</strong></td></tr>
+    <tr><td>17</td><td>0.276 %</td><td>0.757 %</td><td>yes, larger</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The dashboard label is <code>estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)</code>. The 2.9 % maximum comes from the shared zipf dataset (the worst over the 40 seeds is 2.58 %). The measurement is deterministic (fixed seeds), but 40 seeds put about +-11 % of uncertainty on an RMSE, so other or more seeds could land above 1.0 %, which would pick precision 17. State per row: 12.3 KB at 100,000 addresses and more (P = 14), two states per row. The two materialized views add about 48 ms CPU (+16 %) per 50,000 inserted rows (9 paired reps, spread +-30 %, load average 28-30). The largest per-exporter-hour cardinality in the shared dataset is small (mean 4,300); larger ones come from synthetic and power-law sets generated in ClickHouse. Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/distinct-sketch.md">docs/benchmarks/distinct-sketch.md</a>.</p>
+
+<h3 id="address-lookup">Raw address lookup (T11)</h3>
+<p><span class="badge badge-measured">measured</span> 102,000,000 rows (the dataset scaled 34 times inside ClickHouse, 15 days, addresses spread over the whole retention), median of 5 paired reps, CPU = user + system time of the query. A <code>bloom_filter(0.01)</code> index with granularity 4 on <code>src_addr</code> and <code>dst_addr</code> was adopted under a rule stated before measuring (storage at most 15 %, INSERT CPU at most 10 %); an address projection failed both.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Predicate (src side)</th><th>No index</th><th>Bloom filter, granularity 4</th><th>Address projection</th></tr></thead>
+  <tbody>
+    <tr><td>Rare address (8-12 rows)</td><td>10,816 ms</td><td><strong>363 ms</strong></td><td>178 ms</td></tr>
+    <tr><td>Busy address (650,000 rows)</td><td>4,272 ms</td><td>4,139 ms (no help)</td><td>2,761 ms</td></tr>
+    <tr><td>IPv6 /64 range (2,040 rows)</td><td>4,569 ms</td><td>4,763 ms (no help)</td><td>2,457 ms</td></tr>
+    <tr><td>Rare address + exporter + protocol</td><td>9,591 ms</td><td><strong>372 ms</strong></td><td>173 ms</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Storage for the src + dst pair: 1.39 B/row = 3.7 % of <code>flows_local</code> (projections: 11.24 B/row = 30.1 %). INSERT CPU for 50,000 rows: +0.8 % for the bloom filters (15 reps of 10 inserts, load average 7.5-8.5), +21.8 % for the projections. <strong>Equality only:</strong> ranges and busy hosts are not helped. <strong>Wall-clock p50 and p95 under concurrency were not measured</strong> (no quiet window); every figure here is CPU time. The addresses are remapped copies of one 3M-row dataset, so every address repeats 4 times or more. Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/addr-lookup.md">docs/benchmarks/addr-lookup.md</a>.</p>
+
+<h3 id="enricher-rollup-keys">Enricher outputs as rollup keys (T-ENR)</h3>
+<p><span class="badge badge-measured">measured</span> Seven enricher outputs became rollup keys (migration 0303). Each adds +0.00 % rows to the 1m, 5m and 1h rollups on the 3,000,000-flow dataset (core key: 2,975,579 / 2,927,059 / 2,872,493 rows), alone and together; this depends on how the bench NetBox and customer data line up with the existing keys. Applied under insert (1,500 flows/s for 1,500 s, load average 25-47): 2,250,000 produced and stored, raw and all three rollups equal per hour, 0 duplicates and 0 missing in the provenance audit; rows around the swap carry the empty value for the new keys. INSERT CPU for 50,000 rows, before then after in sequence on a loaded host: 2.64 s then 2.78 s mean of 5 reps (+5 %, inside the spread), so no cost is claimed or ruled out. Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/enricher-rollups.md">docs/benchmarks/enricher-rollups.md</a>.</p>
+
+<h3 id="prefix-talkers">Prefix talkers rollup (T12): not kept</h3>
+<p><span class="badge badge-measured">measured</span> to 3,000,000 flows, <span class="badge badge-extrapolated">extrapolated</span> to 50,000 flows/s. A rollup by /24 (/48) prefix pair keeps 0.8389 rows per flow at 3,000,000 flows (2,516,650 keys, 78.4 % of them seen once) and an estimated 0.690 at 50,000 flows/s, 11.91 bytes per row: 20.96 % of <code>flows_local</code>'s bytes per day against the threshold of 5 % set beforehand. Not built. Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/prefix-talkers.md">docs/benchmarks/prefix-talkers.md</a>.</p>
+
 </article>
 <!-- site:pagefoot -->
 <nav class="pager" aria-label="Previous and next sheet">
@@ -447,6 +502,15 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
     <li><a href="#enrichment-benchmark">Enrichment micro-benchmark</a>
       <ol>
         <li><a href="#guard-cost">Cost of the data-file guard</a></li>
+      </ol>
+    </li>
+    <li><a href="#rollup-address-studies">Rollup and address studies (unreleased)</a>
+      <ol>
+        <li><a href="#storage-and-rollup-ratio">Storage and rollup ratio (T8, T9)</a></li>
+        <li><a href="#distinct-sketch">Distinct-address sketch (T10)</a></li>
+        <li><a href="#address-lookup">Raw address lookup (T11)</a></li>
+        <li><a href="#enricher-rollup-keys">Enricher outputs as rollup keys (T-ENR)</a></li>
+        <li><a href="#prefix-talkers">Prefix talkers rollup (T12): not kept</a></li>
       </ol>
     </li>
   </ol>

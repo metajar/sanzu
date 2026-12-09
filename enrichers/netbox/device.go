@@ -41,9 +41,9 @@ type DeviceKey struct {
 
 type DeviceOut struct {
 	Name     string `sanzu:"name"`
-	Site     string `sanzu:"site"`
-	Role     string `sanzu:"role"`
-	Tenant   string `sanzu:"tenant"`
+	Site     string `sanzu:"site,rollup"`
+	Role     string `sanzu:"role,rollup"`
+	Tenant   string `sanzu:"tenant,rollup"`
 	Platform string `sanzu:"platform"`
 }
 

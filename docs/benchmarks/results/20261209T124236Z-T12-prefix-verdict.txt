@@ -1,0 +1,4 @@
+flows/day at 50000/s: 4.320e+09; flows_local 39.22 B/row -> 169.4 GB/day
+rollup: 0.6901 rows per raw row x 11.91 B/row -> 35.51 GB/day = 20.96 % of flows_local per day (threshold 5 %)
+a year of rollup = 12959.9 GB = 5.10 x the 15 days of raw (2541.5 GB)
+DECISION: DO NOT KEEP

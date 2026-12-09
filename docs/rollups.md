@@ -37,6 +37,30 @@ The rollups have the same column names and types as `flows`, so dashboard SQL wo
 - Measures, all `UInt64`: `bytes` = `sum(bytes)`, `packets` = `sum(packets)`, `flow_count` = `count()` of raw flows. Unscaled.
 - Not in the rollups: `src_addr`, `dst_addr`, `src_port`, `dst_port` (PRD S5, X3: addresses and ports stay in `flows` only, 15 days), `time_flow_start`, `time_flow_end` (not the bucketing time), `enrich_missing` (a data-quality flag, kept in `flows`).
 
+### Enricher keys
+
+Enricher outputs tagged `rollup` are key columns of `flows_1m`, `flows_5m` and `flows_1h` as well: `exporter_nb_site`, `exporter_nb_role`, `exporter_nb_tenant`, `in_if_nb_type`, `out_if_nb_type`, `src_customer_id` and `dst_customer_id` (migration `0303_enrich_rollups.sql`; `sanzu-enrich gen` writes later ones, see [schema-enrichers.md](schema-enrichers.md), column "Rollup"). They are appended to the sorting key, after the dimensions above, and each rollup view is replaced in place with `MODIFY QUERY`. Names, descriptions, tags, speeds and the NetBox platform stay raw-only: a rollup key is a stable identifier or a small classification, never a label someone edits.
+
+- **Rows around the change may carry the empty value** for these keys: rows rolled up before the migration, and the minute of the swap, have `''` there. Their bytes, packets and `flow_count` are in the row for `''`; totals stay exact. In a live run (1,500 flows/s for 1,500 s, migration applied under insert) produced and stored were both 2,250,000, and raw, `flows_1m`, `flows_5m` and `flows_1h` agreed per hour on flow count, bytes and packets. There is no backfill.
+- A flow enriched while NetBox is unavailable, or before its first sync, carries `''` and forms its own rollup row for as long as that lasts (reasoned, not measured).
+- The [rebuild](#rebuild-a-rollup-from-raw) block selects these seven keys too, so a rebuilt hour keeps its split; `tests/rollups.sh` checks that the block's columns equal each rollup's.
+- Cost: in the bench fleet each of the seven adds +0.00 % to the rows of the 1m, 5m and 1h rollups, alone and together, on 3,000,000 flows. That holds because the bench customers line up with the `src_net_*` / `dst_net_*` prefixes; customers that share a prefix multiply its rows. Add a key only after `tests/enrichers_rollup_cardinality.sh` shows at most +5 % 1h rows on your data. INSERT CPU for 50,000 rows was about 2.7 CPU-seconds before and after (2.64 and 2.78 mean of 5 reps, in sequence on a loaded host); no cost is claimed or ruled out beyond that.
+- The migration orders its steps for a live cluster: targets get the columns and key first (`alter_sync = 2`), a check throws unless every replica has every new column (the views are then untouched), then `MODIFY QUERY` replaces each view and the view is renamed away and back (see [ALTER on an insert view](#alter-on-an-insert-view)). Stop Connect while it runs ([how](enrichers.md#outputs-as-rollup-keys)). Removing a `rollup` tag later does not remove the key.
+
+### ALTER on an insert view
+
+Never ALTER a materialized view that inserts into a rollup or another table (`MODIFY QUERY`, `MODIFY COMMENT`, `MODIFY SQL SECURITY`, `MODIFY DEFINER`, any `ALTER TABLE <view>`) without, right after it, renaming the view away and back in one statement, and with Connect stopped:
+
+```sql
+ALTER TABLE sanzu.flows_1m_mv ON CLUSTER '{cluster}' MODIFY QUERY ...;
+RENAME TABLE sanzu.flows_1m_mv TO sanzu.flows_1m_mv_NNNN, sanzu.flows_1m_mv_NNNN TO sanzu.flows_1m_mv
+    ON CLUSTER '{cluster}';
+```
+
+Why: the deduplication identity of a view's pushes includes the view, which ClickHouse 26.8 names by `database.table` after CREATE, ATTACH, RENAME or a server restart, but by UUID after any ALTER on it, until the next restart. A block re-sent across the two states (to another replica, or to the same one after a restart) is deduplicated in raw and stored again in the view's target. The rename puts the view back to the name form. The rename itself drops the view for about 0.2 ms, in which an INSERT skips it, hence Connect stopped. Refreshable views (`rollup_reconcile_mv`) do not push on INSERT and are exempt. `make test` runs `tests/migrations_mv_alter.sh`, which fails on a migration that ALTERs a non-refreshable view without the rename after it. Details and the minimal repro: [benchmarks/enricher-rollups.md](benchmarks/enricher-rollups.md#mv-dedup-after-alter).
+
+Measurements and the reasons for each choice: [benchmarks/enricher-rollups.md](benchmarks/enricher-rollups.md).
+
 ## Querying
 
 - Always `sum()` the measures and `GROUP BY` what you need. SummingMergeTree collapses rows with equal keys only when parts merge, and merges happen in the background, so one key can be in several unmerged rows.
@@ -180,6 +204,81 @@ The test asserts packets coverage within 0.93 to 0.97 and bytes coverage at leas
 
 `python3 tests/sampling_error.py --live` (`make test-sampling-error`, needs the stack) inserts rows with `flow_type = 'TEST-SAMPLING-...'`, mixed rates including 0 and 1, and runs the new panels' SQL against `flows`, `flows_1m`, `flows_5m` and `flows_1h`. It compares each ±% with the Python formula and checks the "unknown rate" (rate 0 with rate 1), "unsampled" (rate 1 only), "(excl. unknown rate)" (rate 0 with sampled rows) and "too few samples" cases.
 
+## Sizing: rows and disk per flow
+
+**Read this first: every rollup size below is an upper bound for the independent-dimension zipf generator, not a forecast.** `LOADTEST_CARDINALITY=zipf` draws the exporter, interfaces, AS pair, countries and own prefix independently per flow, which is close to the worst case for a rollup. Real traffic repeats keys far more (an interface pair sees a limited set of AS pairs, a prefix sits in one country). A synthetic bounded-correlation model (each interface sees at most K AS pairs; synthetic, not measured traffic) gives 0.38 rollup rows per raw row at K = 10 and 0.77 at K = 100 for the same 3,000,000 flows, against 0.96 independent. Measure your own ratio (`loadtest/study/rollup_ratio.py --source`, `bytes_per_flow.py --sizes`) before sizing.
+
+### How much the rollups shrink the data
+
+A rollup row exists per distinct combination of its key columns in each time bucket, so rows per raw row depend on how many flows fall into one bucket and on how many distinct values the key columns take together. With the generator, one bucket of 3,000,000 flows produces 0.93 to 0.97 rollup rows per raw row and 0.998 at 60,000 flows per bucket (counts, not timings; extrapolations beyond 3,000,000 are fitted upper bounds and marked as such in the study). With the shipped key, which carries the AS pair, both countries, the interface indexes and the own-prefix attributes, the rollups cut row counts by a few percent on high-cardinality traffic with uncorrelated dimensions. They still make long-range dashboards fast, because they drop the address and port columns and the 15-day limit, but plan their disk as a copy of the raw table per tier on such traffic, not as a small fraction of it.
+
+Rows removed at N = 3,000,000 when a column group is dropped from the key (run A): the AS pair -60.4 %, the interface indexes with their attributes -26.4 %, the two countries -6.2 %, the own-prefix attributes -3.3 %, the header fields (protocol, TCP flags, ToS, forwarding status, IP version) together -0.2 %. Dropping all geography (AS pair, countries, own prefix) would leave 0.006 rows per raw row. Adding a column multiplies the rows: a column that is a function of the current key costs +0.00 % (every NetBox and customer enricher output of the bench fleet, see [Enricher keys](#enricher-keys)); a per-flow column costs about +4 % at 3,000,000 flows per bucket (`src_port` +4.4 %, `dst_port` +4.3 %, `src_addr` +4.2 %, a source /24 or /48 +3.9 %) and more as buckets grow (`src_port` +11 % in an hour at 50,000 flows/s, extrapolated). With correlated keys the same columns cost far more (synthetic K = 10: +159 % for the same per-flow column at 3,000,000), so whether a port or address fits a rollup depends on how well the rest of the key already collapses. Method, tables and the checks of the model: [benchmarks/rollup-ratio.md](benchmarks/rollup-ratio.md).
+
+### Disk use per flow
+
+Measured on the same dataset (3,000,000 zipf flows, enrichers on; one replica, after `OPTIMIZE ... FINAL`): a raw flow costs 38.6 bytes in `flows_local` (compression ratio 6.5; 36.4 with the enrichers off), and a rollup row 16.0 (1m), 14.5 (5m) and 13.8 (1h) bytes. At these cardinalities the three rollups together cost 43.3 bytes per raw flow, more than the raw table: **an upper bound for the independent-dimension zipf generator, not a forecast**; with the correlated model's 0.38 to 0.77 rows per raw row they would be smaller. To size a deployment:
+
+```
+bytes per day on one replica = flows/s x 86400 x bytes per raw flow(table)
+raw: 38.6;  rollup tier: rows per raw row(tier, flows per bucket) x bytes per rollup row(tier)
+disk per replica = sum over tables of bytes per day x retention days   (raw 15, 1m 7, 5m 90, 1h 365)
+```
+
+Worked per replica with the generator's keys, **upper bound for the independent-dimension zipf generator, not a forecast** (rollup rows per raw row at 10,000 and 50,000 flows/s include the fitted extrapolation of the study):
+
+| flows/s | raw 15 d | 1m 7 d | 5m 90 d | 1h 365 d | total |
+|---|---|---|---|---|---|
+| 1,000 | 0.05 TB | 0.01 TB | 0.11 TB | 0.42 TB | 0.59 TB |
+| 10,000 | 0.50 TB | 0.10 TB | 1.08 TB | 4.02 TB | 5.7 TB |
+| 50,000 | 2.50 TB | 0.46 TB | 5.27 TB | 19.57 TB | 27.8 TB |
+
+On these keys the 1h rollup kept a year is the largest table, about 8x the raw table kept for 15 days; on real, correlated traffic expect less. Before compaction slack; marks and index files add about 1-2 % and are not counted.
+
+The default column codecs are kept (**no migration 0210**). The rule, fixed before measuring, was at least 15 % off the size of `flows_local` with at most +5 % dashboard query CPU and +10 % INSERT CPU. Four candidates reach 15 % (-15.1 % to -27.0 %), but each raises the CPU of the dashboard query set by 10 to 36 % (median of 9 paired reps on a loaded host, load average 11 to 21) and INSERT CPU by 3 to 16 %. The one change that costs no query CPU, `ZSTD(3)` on the three IPv6 columns, saves 11.5 % with INSERT CPU +9 %. Where disk is the constraint, start from those codecs and measure. Not measured: background merge CPU, cold-cache wall-clock. Details: [benchmarks/storage.md](benchmarks/storage.md).
+
+### Disk of the sketch tables
+
+The [sketch tables](#distinct-addresses-beyond-15-days-sketch-tables) have one row per (bucket, exporter, interface pair, boundary pair), so their row count follows the key population (16,341 rows per bucket for the 260 exporters of the dataset, saturated from 300,000 flows per bucket), not the flow rate. Measured bytes per raw flow covered: 12.2 at 300,000 flows per bucket, falling to 10.4 at 3,000,000. Extrapolated per replica: at 10,000 flows/s about 9.0 GB/day (5m, 0.81 TB kept 90 days) and up to 9.0 GB/day (1h, up to 3.3 TB kept 365 days); at 50,000 flows/s up to 45 GB/day for 5m (up to 4.0 TB) and up to 9.6 GB/day for 1h (up to 3.5 TB). Per day the bytes cap at 116 GB for 5m and 9.6 GB for 1h whatever the rate. These are upper bounds for the independent-dimension zipf generator and its 100,000-address population, not forecasts; more exporters or interfaces mean proportionally more rows.
+
+## Distinct addresses beyond 15 days: sketch tables
+
+The rollups carry no addresses, so "how many distinct source or destination addresses in the last 30 days" cannot come from them, and raw keeps 15 days. `sanzu.flows_distinct_5m` (90 days) and `sanzu.flows_distinct_1h` (365 days) answer it. They are `ReplicatedAggregatingMergeTree` tables (`_local` plus a Distributed table, like the rollups), filled by materialized views on `flows_local` from migration `0211_distinct_sketch.sql` on, with one `uniqCombined64(14)` state of `src_addr` and one of `dst_addr` per time bucket, exporter, interface pair and boundary pair. There is no backfill: states cannot be rebuilt from the rollups.
+
+`uniqCombined64Merge(14)` over any set of rows estimates the distinct addresses. Measured against `uniqExact` over 40 seeds and the shared zipf dataset, the RMSE is at most 1.0 % and the maximum error 2.9 % (from the zipf dataset; 2.58 % over the seeds; single sketches and merged states of 288 x 5 min and 720 x 1 h, cardinalities from 1,000 to 1,000,000; below about 1,000 addresses per row the count is exact). The Traffic overview panels ("Distinct source addresses", "Distinct destination addresses", "Distinct source / destination addresses per bucket") carry the label
+
+```
+estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)
+```
+
+in title, description and legend, and read `flows_distinct_5m` for ranges up to 90 days, else `flows_distinct_1h`. Precision 14 passed the pick rule by a thin margin (worst RMSE 0.963 %); 40 seeds put about +-11 % of relative uncertainty on an RMSE, so other or more seeds could land above 1.0 % (the measurement itself is deterministic), and the rule would then pick precision 17.
+
+- With sampling, the addresses are those of stored flow records, so the value is a lower bound of the number of hosts.
+- A row with large cardinalities costs about 2 x 12.3 KB at precision 14 (two states). Sketch bytes follow the number of (bucket, exporter, interface pair, boundary pair) keys, not the flow rate. Against the dataset's 260 exporters the key population was 16,341 rows per bucket (see [Disk of the sketch tables](#disk-of-the-sketch-tables)); a real fleet's was not measured.
+- The two views add about 48 ms CPU (+16 %) per 50,000 inserted rows on top of the rollups, with a rep-to-rep spread of +-30 % on a loaded host: read it as tens of milliseconds. Connect rows/s with and without them was not measured in this study.
+- The sketch tables are not counts and are **not covered by the reconciliation** below. Rebuilding or backfilling does not apply to them.
+
+`make test-distinct-sketch` checks them against `uniqExact` on both replicas. Method, tables of error and bytes: [benchmarks/distinct-sketch.md](benchmarks/distinct-sketch.md).
+
+## Searching raw flows by address
+
+`flows_local` has two bloom_filter skip indexes, `src_addr_bf` and `dst_addr_bf` (`bloom_filter(0.01)`, `GRANULARITY 4`, migration `0212_addr_index.sql`), about 0.7 bytes per row per index (1.39 B/row for the pair, 3.7 % of `flows_local` at 37.32 B/row). An exact address in the Raw flows dashboard reads about 1 % of the granules instead of all of them: on 102M rows over 15 days, a rare address took 363 ms of CPU instead of 10,816 ms (a rare address with an exporter and protocol: 372 ms instead of 9,591 ms). The dashboard adds an exact-address conjunct to its filter, so results do not change.
+
+**Equality only.** The index does not help CIDR ranges (x1.04 of the unindexed CPU for an IPv6 /64) or addresses that appear in nearly every granule (a busy host: x0.97). Those scan the selected time range, as before, so narrow it. The false-positive floor (about 1 % of the granules) scales with the table. An address projection would also serve CIDRs and busy hosts, but cost 30.1 % of `flows_local` and +21.8 % INSERT CPU against +0.8 % for the filters, and was not adopted.
+
+The migration adds the indexes and starts `MATERIALIZE INDEX` for existing parts, which runs as a **background mutation** on every replica and is not waited for; the migration returns at once. Watch it with
+
+```sql
+SELECT * FROM system.mutations WHERE database = 'sanzu' AND table = 'flows_local' AND NOT is_done
+```
+
+Until a part is materialized, lookups on it answer as before, correctly but slowly; new parts get the index on INSERT. On a 102M-row table the first build of the granularity-4 indexes took 7.1 s (`src_addr_bf`) and 6.5 s (`dst_addr_bf`) (one replica, load average 4-23); at 50,000 flows/s the table holds about 640 times more rows, so expect minutes to tens of minutes per index per replica (extrapolated, not measured). The indexes coexist with the exactly-once projection `prov_bm`; the sink's offset lookup still reads `prov_bm`.
+
+Wall-clock p50 and p95 under concurrency were **not measured** (no quiet window); the figures above are CPU time. Details and the method: [benchmarks/addr-lookup.md](benchmarks/addr-lookup.md).
+
+## Prefix talkers (evaluated, not kept)
+
+A 1-hour rollup by source /24 (/48 for IPv6) and destination prefix would not aggregate: at the zipf defaults it keeps 0.84 rows per flow at 3M flows per hour and an estimated 0.69 at 50,000 flows/s, 11.9 bytes per row, i.e. about 21 % of the raw table's bytes per day (the threshold set beforehand was 5 %) and, over a year of history, 5.1x the 15 days of raw. There is no `flows_prefix_1h` and no migration for it. Prefix-level questions beyond 15 days are not answerable from the rollups; use the AS and country columns of the 1h rollup, or export raw. See [benchmarks/prefix-talkers.md](benchmarks/prefix-talkers.md).
+
 ## Reconciliation: raw against the rollups
 
 An insert into `flows_local` and the three MV inserts it triggers are not one transaction: a crash between them can leave the raw rows stored and a rollup short, or the reverse (ClickHouse issue [104661](https://github.com/ClickHouse/ClickHouse/issues/104661), closed as not planned), and ClickHouse's [guide on insert retries](https://clickhouse.com/docs/guides/developer/deduplicating-inserts-on-retries) warns that the views can end up out of sync with the source table. Sanzu does not prevent this; it detects it.
@@ -307,12 +406,17 @@ SELECT
     src_net_name, src_net_site, src_net_role, src_net_tenant,
     dst_net_name, dst_net_site, dst_net_role, dst_net_tenant,
     ip_version, proto, tcp_flags, ip_tos, forwarding_status,
-    sum(bytes) AS bytes, sum(packets) AS packets, count() AS flow_count
+    sum(bytes) AS bytes, sum(packets) AS packets, count() AS flow_count,
+    src_customer_id, dst_customer_id,
+    exporter_nb_site, exporter_nb_role, exporter_nb_tenant,
+    in_if_nb_type, out_if_nb_type
 FROM (SELECT * FROM sanzu.flows_local          -- filter in a subquery, so it applies to the
       WHERE time_received >= {from:DateTime}   -- raw time and not to the bucket alias
         AND time_received < {to:DateTime})
 GROUP BY ALL;
 ```
+
+The `INSERT` has no column list, so the `SELECT` must list **exactly the columns of the rollup, in the order of `system.columns`**: the original dimensions, the three measures, then the columns that migrations added later (the seven enricher keys of 0303 come last, after `flow_count`). `SELECT as_select FROM system.tables WHERE database = 'sanzu' AND name = 'flows_1m_mv'` shows the query of the current view, and a later `sanzu-enrich gen` rollup output adds columns to it and to this block. `tests/rollups.sh` fails if the block's columns differ from those of any `flows_R_local`.
 
 Keep `SET deduplicate_insert = 'disable'`. ClickHouse remembers the hashes of recent inserts into a Replicated table, also after their rows are deleted. On 26.8.55.16 (2026-12-08), an `INSERT ... SELECT` with a fixed row order, repeated after a `DELETE`, was silently skipped with the default settings and left the hour empty; `insert_deduplicate = 0` did not prevent it, because `deduplicate_insert` supersedes it. (The same statement without an explicit order was not skipped in that run; do not rely on that.)
 

@@ -1,0 +1,105 @@
+# per rep: class, variant, rep, load1, cpu_ms, read_rows, read_bytes, selected_marks, duration_ms (summed over the class's queries)
+rare IP	none	0	4.1	12507.1	306196608	8574601176	37434	12715
+rare IP	bf_g1	0	4.8	376.9	3776964	106851144	440	404
+rare IP	bf_g4	0	4.8	395.4	3811723	107824396	444	422
+rare IP	proj	0	4.8	124.6	393216	8485576	35232	135
+busy IP (top zipf rank)	none	0	5.4	4522.5	102943808	2932105251	12478	4667
+busy IP (top zipf rank)	bf_g1	0	5.5	604.9	16541824	512849699	1908	611
+busy IP (top zipf rank)	bf_g4	0	5.5	656.8	17009141	525934575	1967	659
+busy IP (top zipf rank)	proj	0	5.5	710.3	15943808	496105251	12478	725
+IPv6 /64 CIDR	none	0	5.5	5018.5	109249920	3244401399	12478	5409
+IPv6 /64 CIDR	bf_g1	0	5.8	5560.6	109249920	3244401399	12478	6031
+IPv6 /64 CIDR	bf_g4	0	6.1	5031.6	109249920	3244401399	12478	5500
+IPv6 /64 CIDR	proj	0	6.2	2391.5	22011904	669156531	12478	3124
+rare IP + exporter + proto	none	0	6.2	1789.6	28676082	1287590026	3525	1879
+rare IP + exporter + proto	bf_g1	0	6.5	120.6	369286	13784206	35	138
+rare IP + exporter + proto	bf_g4	0	6.5	175.6	710404	29134516	76	202
+rare IP + exporter + proto	proj	0	6.5	1438.3	22401372	1005228076	3420	1483
+rare IP	proj	1	6.5	116.9	393216	8485576	35232	134
+rare IP	bf_g4	1	6.5	300.3	3811723	107824396	444	317
+rare IP	bf_g1	1	6.8	379.9	3776964	106851144	440	418
+rare IP	none	1	6.8	12070.4	306196608	8574601176	37434	12265
+busy IP (top zipf rank)	proj	1	7.6	581.3	15943808	496105251	12478	589
+busy IP (top zipf rank)	bf_g4	1	7.6	754.3	17009141	525934575	1967	776
+busy IP (top zipf rank)	bf_g1	1	7.3	703.4	16541824	512849699	1908	732
+busy IP (top zipf rank)	none	1	7.3	4310.0	102943808	2932105251	12478	4408
+IPv6 /64 CIDR	proj	1	7.3	1949.0	22011904	669156531	12478	2315
+IPv6 /64 CIDR	bf_g4	1	7.3	4874.7	109249920	3244401399	12478	5342
+IPv6 /64 CIDR	bf_g1	1	7.0	4674.2	109249920	3244401399	12478	5073
+IPv6 /64 CIDR	none	1	6.8	4284.3	109249920	3244401399	12478	4662
+rare IP + exporter + proto	proj	1	6.5	1433.1	22401372	1005228076	3420	1504
+rare IP + exporter + proto	bf_g4	1	6.9	149.5	710404	29134516	76	159
+rare IP + exporter + proto	bf_g1	1	6.9	106.5	369286	13784206	35	115
+rare IP + exporter + proto	none	1	6.9	1461.6	28676082	1287590026	3525	1475
+rare IP	none	2	6.9	10845.0	306196608	8574601176	37434	10994
+rare IP	bf_g1	2	7.0	372.0	3776964	106851144	440	395
+rare IP	bf_g4	2	7.0	481.4	3811723	107824396	444	542
+rare IP	proj	2	7.0	132.2	393216	8485576	35232	182
+busy IP (top zipf rank)	none	2	7.0	4989.3	102943808	2932105251	12478	5146
+busy IP (top zipf rank)	bf_g1	2	8.4	612.3	16541824	512849699	1908	618
+busy IP (top zipf rank)	bf_g4	2	8.4	515.0	17009141	525934575	1967	516
+busy IP (top zipf rank)	proj	2	8.4	488.4	15943808	496105251	12478	495
+IPv6 /64 CIDR	none	2	8.7	4045.1	109249920	3244401399	12478	4352
+IPv6 /64 CIDR	bf_g1	2	8.7	4201.3	109249920	3244401399	12478	4583
+IPv6 /64 CIDR	bf_g4	2	8.4	4620.0	109249920	3244401399	12478	5008
+IPv6 /64 CIDR	proj	2	8.5	1961.5	22011904	669156531	12478	2432
+rare IP + exporter + proto	none	2	8.7	1576.1	28676082	1287590026	3525	1640
+rare IP + exporter + proto	bf_g1	2	8.7	111.0	369286	13784206	35	118
+rare IP + exporter + proto	bf_g4	2	8.7	137.8	710404	29134516	76	147
+rare IP + exporter + proto	proj	2	8.9	1147.3	22401372	1005228076	3420	1149
+rare IP	proj	3	8.9	163.7	393216	8485576	35232	188
+rare IP	bf_g4	3	8.9	373.4	3811723	107824396	444	389
+rare IP	bf_g1	3	8.9	359.6	3776964	106851144	440	387
+rare IP	none	3	8.9	10943.5	306196608	8574601176	37434	11320
+busy IP (top zipf rank)	proj	3	8.9	485.4	15943808	496105251	12478	494
+busy IP (top zipf rank)	bf_g4	3	8.9	561.0	17009141	525934575	1967	578
+busy IP (top zipf rank)	bf_g1	3	8.9	680.2	16541824	512849699	1908	708
+busy IP (top zipf rank)	none	3	8.9	3815.5	102943808	2932105251	12478	3959
+IPv6 /64 CIDR	proj	3	8.9	1556.3	22011904	669156531	12478	1879
+IPv6 /64 CIDR	bf_g4	3	8.9	4568.2	109249920	3244401399	12478	4930
+IPv6 /64 CIDR	bf_g1	3	9.1	4249.6	109249920	3244401399	12478	4638
+IPv6 /64 CIDR	none	3	8.8	4507.5	109249920	3244401399	12478	4904
+rare IP + exporter + proto	proj	3	8.9	1175.4	22401372	1005228076	3420	1229
+rare IP + exporter + proto	bf_g4	3	9.0	129.1	710404	29134516	76	134
+rare IP + exporter + proto	bf_g1	3	9.0	111.9	369286	13784206	35	121
+rare IP + exporter + proto	none	3	9.0	1444.3	28676082	1287590026	3525	1500
+rare IP	none	4	9.0	10833.7	306196608	8574601176	37434	11146
+rare IP	bf_g1	4	8.7	327.9	3776964	106851144	440	364
+rare IP	bf_g4	4	8.7	312.5	3811723	107824396	444	335
+rare IP	proj	4	8.7	93.5	393216	8485576	35232	104
+busy IP (top zipf rank)	none	4	8.7	3776.0	102943808	2932105251	12478	3900
+busy IP (top zipf rank)	bf_g1	4	8.5	616.8	16541824	512849699	1908	649
+busy IP (top zipf rank)	bf_g4	4	8.5	578.3	17009141	525934575	1967	601
+busy IP (top zipf rank)	proj	4	8.5	529.9	15943808	496105251	12478	546
+IPv6 /64 CIDR	none	4	8.5	4245.8	109249920	3244401399	12478	4652
+IPv6 /64 CIDR	bf_g1	4	8.6	4426.8	109249920	3244401399	12478	4866
+IPv6 /64 CIDR	bf_g4	4	8.5	4466.3	109249920	3244401399	12478	4859
+IPv6 /64 CIDR	proj	4	8.3	1769.1	22011904	669156531	12478	2257
+rare IP + exporter + proto	none	4	8.2	1423.1	28676082	1287590026	3525	1472
+rare IP + exporter + proto	bf_g1	4	8.2	105.0	369286	13784206	35	114
+rare IP + exporter + proto	bf_g4	4	8.2	141.8	710404	29134516	76	146
+rare IP + exporter + proto	proj	4	8.2	1172.5	22401372	1005228076	3420	1176
+
+class                        variant     cpu ms  (min-max)      read_rows     read_bytes      marks  load per rep
+rare IP                      none       10943.5 10834-12507      306196608     8574601176      37434  4.1,6.8,6.9,8.9,9.0
+rare IP                      bf_g1        372.0    328-380        3776964      106851144        440  4.8,6.8,7.0,8.9,8.7
+rare IP                      bf_g4        373.4    300-481        3811723      107824396        444  4.8,6.5,7.0,8.9,8.7
+rare IP                      proj         124.6     93-164         393216        8485576      35232  4.8,6.5,7.0,8.9,8.7
+busy IP (top zipf rank)      none        4310.0  3776-4989      102943808     2932105251      12478  5.4,7.3,7.0,8.9,8.7
+busy IP (top zipf rank)      bf_g1        616.8    605-703       16541824      512849699       1908  5.5,7.3,8.4,8.9,8.5
+busy IP (top zipf rank)      bf_g4        578.3    515-754       17009141      525934575       1967  5.5,7.6,8.4,8.9,8.5
+busy IP (top zipf rank)      proj         529.9    485-710       15943808      496105251      12478  5.5,7.6,8.4,8.9,8.5
+IPv6 /64 CIDR                none        4284.3  4045-5019      109249920     3244401399      12478  5.5,6.8,8.7,8.8,8.5
+IPv6 /64 CIDR                bf_g1       4426.8  4201-5561      109249920     3244401399      12478  5.8,7.0,8.7,9.1,8.6
+IPv6 /64 CIDR                bf_g4       4620.0  4466-5032      109249920     3244401399      12478  6.1,7.3,8.4,8.9,8.5
+IPv6 /64 CIDR                proj        1949.0  1556-2392       22011904      669156531      12478  6.2,7.3,8.5,8.9,8.3
+rare IP + exporter + proto   none        1461.6  1423-1790       28676082     1287590026       3525  6.2,6.9,8.7,9.0,8.2
+rare IP + exporter + proto   bf_g1        111.0    105-121         369286       13784206         35  6.5,6.9,8.7,9.0,8.2
+rare IP + exporter + proto   bf_g4        141.8    129-176         710404       29134516         76  6.5,6.9,8.7,9.0,8.2
+rare IP + exporter + proto   proj        1175.4  1147-1438       22401372     1005228076       3420  6.5,6.5,8.9,8.9,8.2
+
+CPU per lookup, median of 5 paired reps, relative to variant none:
+  rare IP                      none 10943.5 ms (x1.000) | bf_g1 372.0 ms (x0.034) | bf_g4 373.4 ms (x0.034) | proj 124.6 ms (x0.011)
+  busy IP (top zipf rank)      none 4310.0 ms (x1.000) | bf_g1 616.8 ms (x0.143) | bf_g4 578.3 ms (x0.134) | proj 529.9 ms (x0.123)
+  IPv6 /64 CIDR                none 4284.3 ms (x1.000) | bf_g1 4426.8 ms (x1.033) | bf_g4 4620.0 ms (x1.078) | proj 1949.0 ms (x0.455)
+  rare IP + exporter + proto   none 1461.6 ms (x1.000) | bf_g1 111.0 ms (x0.076) | bf_g4 141.8 ms (x0.097) | proj 1175.4 ms (x0.804)

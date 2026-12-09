@@ -1,0 +1,56 @@
+RENAME away and back of a materialized view loses concurrent pushes (ClickHouse 26.8.55.16-lts)
+
+InterpreterRenameQuery (non-exchange) calls DatabaseCatalog::removeDependencies(from, ..., is_mv=true),
+which drops the view's view_dependencies edge under databases_mutex and releases it, then
+database->renameTable() (metadata file rename), then addDependencies(to, ...). An INSERT into the
+source whose InsertDependenciesBuilder runs getDependentViews() in between does not see the view, and
+its rows never reach the view's target. ALTER ... MODIFY QUERY replaces the edge under one lock hold
+(updateDependencies) and loses nothing.
+
+Method: scratch Atomic database on clickhouse-01 of the Docker stack (other traffic running), src
+MergeTree, mv TO dst SummingMergeTree (count()), 8 threads inserting one distinct row per INSERT over
+HTTP for 15 s while the main thread repeats the operation back to back. missing = count(src) - sum(dst.c).
+Script: below. Host load average 10-16 (other agents' stacks); counts, not timings, matter.
+
+mode=none   ops=1480  inserts=680 src=680 dst=680 missing=0
+mode=alter  ops=2119  inserts=672 src=672 dst=672 missing=0     (ALTER TABLE mv MODIFY QUERY, same query)
+mode=rename ops=10749 inserts=680 src=680 dst=592 missing=88    (RENAME TABLE mv TO mv_x, mv_x TO mv)
+
+So about 0.13 x 15 s / 10,749 = 0.18 ms per chained rename in which a new INSERT skips the view. The
+0303 migration runs one such rename per rollup view (3 per migration, on every replica): at R INSERTs/s
+into a replica, the chance that one INSERT's rows miss one rollup is about 3 x 0.18 ms x R per migration
+(0.5 % at R = 10/s); sanzu.rollup_reconcile reports it. Stopping Connect for the migration removes it.
+
+--- gap.py (python3 gap.py THREADS SECONDS none|alter|rename; ClickHouse HTTP on localhost:13223)
+import threading, time, urllib.request, sys
+URL = "http://localhost:13223/"
+def q(sql):
+    return urllib.request.urlopen(urllib.request.Request(URL, data=sql.encode())).read().decode()
+q("DROP DATABASE IF EXISTS u6_gap SYNC")
+q("CREATE DATABASE u6_gap ENGINE = Atomic")
+q("CREATE TABLE u6_gap.src (k UInt64) ENGINE = MergeTree ORDER BY k")
+q("CREATE TABLE u6_gap.dst (c UInt64) ENGINE = SummingMergeTree ORDER BY tuple()")
+q("CREATE MATERIALIZED VIEW u6_gap.mv TO u6_gap.dst AS SELECT count() AS c FROM u6_gap.src")
+stop = False; n = [0]; lock = threading.Lock()
+def ins(t):
+    i = 0
+    while not stop:
+        q("INSERT INTO u6_gap.src VALUES (%d)" % (t * 10**9 + i)); i += 1
+        with lock: n[0] += 1
+ths = [threading.Thread(target=ins, args=(t,)) for t in range(int(sys.argv[1]))]
+for t in ths: t.start()
+mode = sys.argv[3]
+r = 0; t0 = time.time()
+while time.time() - t0 < float(sys.argv[2]):
+    if mode == "rename":
+        q("RENAME TABLE u6_gap.mv TO u6_gap.mv_x, u6_gap.mv_x TO u6_gap.mv")
+    elif mode == "alter":
+        q("ALTER TABLE u6_gap.mv MODIFY QUERY SELECT count() AS c FROM u6_gap.src")
+    else:
+        time.sleep(0.01)
+    r += 1
+stop = True
+for t in ths: t.join()
+src = q("SELECT count() FROM u6_gap.src").strip(); dst = q("SELECT sum(c) FROM u6_gap.dst").strip()
+print("mode=%s ops=%d inserts=%d src=%s dst=%s missing=%d" % (mode, r, n[0], src, dst, int(src) - int(dst)))
+q("DROP DATABASE u6_gap SYNC")

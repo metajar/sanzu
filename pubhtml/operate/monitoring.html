@@ -389,7 +389,7 @@
 <pre><code>make test-monitoring-rules   # no stack: config check, rule unit and mutation tests, dashboard checks
 make test-monitoring         # running stack: targets up, one series per tier, health dashboard panels
 make test-udp-loss           # starts the stack, floods goflow2, checks the drop metrics rise
-make test-insert-faults      # starts the stack, kills ClickHouse and Connect mid-insert (~6 min)
+make test-insert-faults      # starts the stack, kills ClickHouse and Connect mid-insert (~11 min)
 make test-rollups            # starts the stack, rollups, reconciliation and rebuild</code></pre>
 <p><code>make test-udp-loss</code> now also floods goflow2 hard enough that an unbounded decode queue would be OOM-killed, and checks that the bound holds: goflow2 stays up, the queue drops are counted and the <code>SanzuCollectorReceiveDrops</code> expression is above zero in Prometheus. <code>make test-insert-faults</code> is the fault-injection benchmark: <a href="../reference/benchmarks.html#insert-faults">Insert fault injection</a>.</p>
 
