@@ -204,6 +204,7 @@ type Topology struct {
 	Weights  []int      // per shard: system.clusters shard_weight (nil: all 1)
 	Replicas [][]string // per shard (0-based): the replica names Lookup reports in Answered
 	Timezone string     // server time zone (toYYYYMMDD uses it)
+	Warnings []string   // start-up checks that could not run (missing optional grants)
 }
 
 // InsertRequest is one INSERT: the claim's rows, identical on every retry.

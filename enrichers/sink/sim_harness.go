@@ -525,3 +525,39 @@ func (h *harness) stop() {
 		w.sink.Close()
 	}
 }
+
+// SimBackend is a fault-free fake ClickHouse on a virtual clock, for tests of the adapters in
+// other modules (rows mode, error texts). Sleep advances the clock instead of waiting.
+type SimBackend struct {
+	Backend
+	f     *fakeCH
+	clock *vclock
+}
+
+// NewSimBackend returns a fake with one shard of two replicas and no faults.
+func NewSimBackend() *SimBackend {
+	c := newVClock()
+	f := newFake(c, 1, 1, faultCfg{rollups: 0})
+	return &SimBackend{Backend: f, f: f, clock: c}
+}
+
+func (b *SimBackend) Now() time.Time                                   { return b.clock.Now() }
+func (b *SimBackend) Sleep(ctx context.Context, d time.Duration) error { return b.clock.Sleep(ctx, d) }
+
+// Stored returns how many times the row (partition, offset) is stored on the first replica.
+func (b *SimBackend) Stored(partition int32, offset int64) int {
+	n := 0
+	for id, c := range b.f.rawCount(b.f.reps[0][0]) {
+		if id.p == partition && id.o == offset {
+			n += c
+		}
+	}
+	return n
+}
+
+// RejectRow makes every INSERT holding the row (partition, offset) fail with a data error.
+func (b *SimBackend) RejectRow(partition int32, offset int64) {
+	b.f.mu.Lock()
+	defer b.f.mu.Unlock()
+	b.f.bad[identity{partition, offset, 0}] = true
+}
