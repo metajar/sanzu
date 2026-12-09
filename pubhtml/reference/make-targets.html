@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Make targets · Sanzu</title>
 <meta name="description" content="Every make target in the Sanzu repository, what it does, what it needs, and whether make check and the CI suite run it.">
-<meta name="sanzu:source" content="Makefile ci/run.sh docs/dlq-replay.md tests/helm_kind.sh">
+<meta name="sanzu:source" content="Makefile ci/run.sh docs/dlq-replay.md tests/helm_kind.sh docs/benchmarks/insert-faults.md clickhouse/audit/provenance.py">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/reference/make-targets.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/ci/run.sh">ci/<wbr>run.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/tests/helm_kind.sh">tests/<wbr>helm_kind.sh</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/ci/run.sh">ci/<wbr>run.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/tests/helm_kind.sh">tests/<wbr>helm_kind.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/<wbr>benchmarks/<wbr>insert-faults.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/audit/provenance.py">clickhouse/<wbr>audit/<wbr>provenance.py</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -151,7 +151,7 @@
     <tr><td><code>help</code></td><td>Show the list of targets.</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
     <tr><td><code>up</code></td><td>Start the full stack and wait until it is healthy.</td><td>yes</td><td>starts it</td><td>no</td><td>through <code>smoke</code></td></tr>
     <tr><td><code>down</code></td><td>Stop the stack and delete its containers, networks and volumes.</td><td>yes</td><td>no</td><td>no</td><td>before and after</td></tr>
-    <tr><td><code>smoke</code></td><td>Start the stack, then check that flows reach ClickHouse (<code>tests/smoke.sh</code>); leaves it running.</td><td>yes</td><td>starts it</td><td>no</td><td>yes (first)</td></tr>
+    <tr><td><code>smoke</code></td><td>Start the stack, check that flows reach ClickHouse with the insert settings the <code>sanzu_ingest</code> profile pins (<code>tests/smoke_clickhouse.sh</code>, which also removes its marker row afterwards), then check flows end to end (<code>tests/smoke.sh</code>); leaves it running.</td><td>yes</td><td>starts it</td><td>no</td><td>yes (first)</td></tr>
     <tr><td><code>ps</code></td><td>List the stack's containers.</td><td>yes</td><td>lists it</td><td>no</td><td>no</td></tr>
     <tr><td><code>logs</code></td><td>Follow logs; <code>SERVICE=name</code> picks one service.</td><td>yes</td><td>reads it</td><td>no</td><td>no</td></tr>
     <tr><td><code>dlq-replay</code></td><td>Inspect or re-send <code>flows-dlq</code>, the dead-letter topic, on the running stack, for example <code>ARGS="--dry-run --class insert:469"</code>. Without <code>--dry-run</code> it writes. See <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</td><td>yes</td><td>must already run</td><td>no</td><td>no</td></tr>
@@ -167,8 +167,8 @@
 <table>
   <thead><tr><th>Target</th><th>What it does</th><th>Docker</th><th>Stack or cluster</th><th>In <code>make check</code></th><th>In <code>ci/run.sh suite</code></th></tr></thead>
   <tbody>
-    <tr><td><code>check</code></td><td>The stack-free checks CI runs on each push: runs <code>ci/run.sh check</code>. It leaves out <code>test-enrichment-degraded</code>, which also needs no stack.</td><td>yes</td><td>no</td><td>is the check</td><td>no</td></tr>
-    <tr><td><code>test</code></td><td>Connect lint and unit tests (also under Bento), Compose port and fragment checks, enrichment checks, dashboard static check, demo sender (<code>flowgen.py</code>) encoder self-test, load test overlay check, site check.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
+    <tr><td><code>check</code></td><td>The stack-free checks CI runs on each push: runs <code>ci/run.sh check</code> (<code>make test</code>, <code>test-enrichment-degraded</code>, <code>test-helm</code>, <code>test-monitoring-rules</code>, <code>test-release</code>).</td><td>yes</td><td>no</td><td>is the check</td><td>no</td></tr>
+    <tr><td><code>test</code></td><td>Connect lint and unit tests (also under Bento), Compose port and fragment checks, enrichment checks, dashboard static check, demo sender (<code>flowgen.py</code>) encoder self-test, load test overlay check, provenance static check, site check.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
     <tr><td><code>test-enrichment</code></td><td>Enrichment data in sync with its sources, data tool tests, each processor independent of the others.</td><td>yes</td><td>no</td><td>via <code>test</code></td><td>yes</td></tr>
     <tr><td><code>test-enrichment-degraded</code></td><td>A missing or corrupt data file per processor: flows are flagged, never errored or sent to the dead-letter topic.</td><td>yes</td><td>no</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-monitoring-rules</code></td><td>Prometheus config check and rule unit tests with <code>promtool</code>, plus a static check of the Pipeline health dashboard.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
@@ -185,11 +185,14 @@
   <thead><tr><th>Target</th><th>What it does</th><th>Docker</th><th>Stack or cluster</th><th>In <code>make check</code></th><th>In <code>ci/run.sh suite</code></th></tr></thead>
   <tbody>
     <tr><td><code>test-enrichment-e2e</code></td><td>Fixture flows are enriched end to end, nothing reaches <code>flows-dlq</code>, enrichment metrics exist.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
-    <tr><td><code>test-rollups</code></td><td>Rollup schema on both replicas, exact sums, live rows.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-rollups</code></td><td>Rollup schema on both replicas, exact sums, live rows; the reconciliation records a deliberate double count and a repaired hour, and catches a rebuild without the delete first.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-insert-dlq</code></td><td>Rows ClickHouse rejects go to <code>flows-dlq</code> and the rest are stored; while ClickHouse is down nothing goes there.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-insert-faults</code></td><td>Kills and stalls ClickHouse, Connect and Keeper during inserts, then compares acknowledged records with the stored ones and the rollups, and runs the provenance audit and reconciliation. About 6 minutes: <a href="benchmarks.html#insert-faults">Insert fault injection</a>.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-provenance</code></td><td>Every stored row names its <code>flows-raw</code> record; the audit finds injected duplicates and gaps; a row with an unknown column is held, not dead-lettered.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>audit-provenance</code></td><td>The provenance audit on the running stack, for example <code>ARGS="--from 2026-12-07T00:00:00Z --to 2026-12-08T00:00:00Z"</code>: duplicate rows and missing <code>flows-raw</code> offsets. See <a href="schema.html#provenance">Schema columns, Provenance</a>.</td><td>yes</td><td>must already run</td><td>no</td><td>no</td></tr>
     <tr><td><code>test-dlq-replay</code></td><td>DLQ replay: dry run, exact row counts after the fix, no duplicates on re-runs.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-flowgen</code></td><td>sFlow, NetFlow v9 and IPFIX flows arrive with exporter, sampling rate, interfaces and enrichment.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
-    <tr><td><code>test-udp-loss</code></td><td>Floods goflow2 and checks that the kernel UDP drop metric rises.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-udp-loss</code></td><td>Floods goflow2 and checks that the kernel UDP drop metric rises, and that a flood heavy enough to OOM-kill an unbounded collector leaves it running with the queue drops counted.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-security</code></td><td>Ports bind to loopback, query logs have a TTL, ClickHouse read users are limited.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-dashboards</code></td><td>Waits for rollup rows, then runs every dashboard query through Grafana.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-dashboards-boundary</code></td><td>Totals of the <code>Count</code> (boundary) filter and 60 s time bucketing on synthetic rows.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
@@ -214,7 +217,7 @@
 <div class="callout callout-warning"><p class="callout-title">bench-loadtest resets the stack</p><p>It starts from a fresh stack (<code>down -v</code> first) and removes it with its volumes at the end unless <code>LOADTEST_KEEP=1</code>. Run it only where no other Sanzu stack holds data you need.</p></div>
 
 <h2 id="what-check-and-suite-run">What check and suite run</h2>
-<p><code>make check</code> calls <code>ci/run.sh check</code>, which runs <code>make test</code>, <code>test-helm</code>, <code>test-monitoring-rules</code> and <code>test-release</code>. It needs Docker (for the pinned tool images), <code>python3</code> and <code>curl</code>.</p>
+<p><code>make check</code> calls <code>ci/run.sh check</code>, which runs <code>make test</code>, <code>test-enrichment-degraded</code>, <code>test-helm</code>, <code>test-monitoring-rules</code> and <code>test-release</code>. It needs Docker (for the pinned tool images), <code>python3</code> and <code>curl</code>.</p>
 <p><code>ci/run.sh suite</code> is the full run: <code>make down</code>, then <code>make smoke</code>, then every Makefile target whose name starts with <code>test</code> in sorted order, then <code>make down</code>. It needs Docker and Compose and brings the whole stack up on the host. The script's header estimates 5 to 10 minutes.</p>
 <pre><code>make check
 ci/run.sh suite</code></pre>

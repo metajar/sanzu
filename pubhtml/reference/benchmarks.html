@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Benchmarks · Sanzu</title>
 <meta name="description" content="Load test B and the enrichment micro-benchmark: method, knobs, measured results with their conditions, and the E8 decision.">
-<meta name="sanzu:source" content="docs/benchmarks/load-test-b.md loadtest/README.md docs/enrichment.md loadtest/compose.override.yaml">
+<meta name="sanzu:source" content="docs/benchmarks/load-test-b.md docs/benchmarks/insert-faults.md loadtest/README.md docs/enrichment.md loadtest/compose.override.yaml goflow2/README.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/reference/benchmarks.html">
 <meta property="og:type" content="website">
@@ -127,14 +127,14 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>Benchmarks</h1>
-    <p class="lead">What was measured, on what, and what was decided: about 32,000 flows/s with input batching on and about 16,000 sustained as shipped, on one 16-vCPU host.</p>
+    <p class="lead">What was measured, on what, and what was decided: about 32,000 flows/s with input batching on and about 16,000 sustained as shipped, on one 16-vCPU host; insert faults that lose nothing and duplicate measurably; a flooded collector that drops and counts instead of dying.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/README.md">loadtest/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/compose.override.yaml">loadtest/<wbr>compose.override.yaml</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/<wbr>benchmarks/<wbr>insert-faults.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/README.md">loadtest/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/compose.override.yaml">loadtest/<wbr>compose.override.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -309,6 +309,44 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
 </div>
 <p>Not measured on Kubernetes. How to apply the table: <a href="../operate/sizing.html">Sizing and scaling</a>.</p>
 
+<h2 id="insert-faults">Insert fault injection</h2>
+<p>What happens to delivery when ClickHouse, Connect or Keeper dies mid-insert. <span class="badge badge-measured">measured</span> on 2026-12-08 on the Docker stack (ClickHouse 26.8.55.16, 1 shard x 2 replicas, Connect 4.121.0, Kafka 4.4.0), with <code>make test-insert-faults</code>: each fault produces 150,000 records of its own, hits the pipeline while Connect works through the backlog, then waits for the group to commit, syncs both replicas and compares <strong>acknowledged records against stored rows as sets</strong> (a matching count can hide one lost and one doubled), the rollups against raw by totals per exporter, and runs the provenance audit and the rollup reconciliation. The full record, per-fault tables and method: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/benchmarks/insert-faults.md</a>.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Fault</th><th>What happens</th></tr></thead>
+  <tbody>
+    <tr><td><code>retry-block</code></td><td>Blocks inserted, then the same blocks sent again by hand (8 of 12 INSERTs are resends).</td></tr>
+    <tr><td><code>ch-kill</code></td><td>SIGKILL of the ClickHouse replica serving inserts, restart 8 s later.</td></tr>
+    <tr><td><code>connect-kill</code></td><td>Commits held back, Connect SIGKILLed after storing, then restarted.</td></tr>
+    <tr><td><code>stall</code></td><td>ClickHouse paused 40 s (Connect's HTTP timeout is 30 s).</td></tr>
+    <tr><td><code>keeper-stall</code></td><td>Keeper paused 40 s: the server has the request but cannot commit it before Connect gives up.</td></tr>
+    <tr><td><code>keeper-stall-nodedup</code></td><td><code>keeper-stall</code> with the deduplication window emulated to be empty.</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Key results, with the <code>sanzu_ingest</code> insert settings pinned (<code>async_insert=0</code>):</p>
+<ul>
+  <li><strong>No acknowledged record was ever missing</strong>, from raw or any rollup, under either setting. <code>flows-dlq</code> did not grow.</li>
+  <li><strong>The same block sent again unchanged is dropped</strong> (deduplication); a redelivery Connect re-batched after a kill is <strong>not</strong>, nor one with no hash kept, nor one after the window. Measured duplicates per fault: 0 for <code>retry-block</code> and <code>keeper-stall</code>; 11,640-80,250 for <code>connect-kill</code>; 17,126-21,156 for <code>keeper-stall-nodedup</code>.</li>
+  <li><strong>A ClickHouse SIGKILL can double a block in raw alone</strong> while one or two rollups stay right: 3 of 40 repeated <code>ch-kill</code> runs, raw above the rollups, 0 IDs missing, identical on both replicas. The reconciliation reports it and the audit counts the duplicates; why raw did not recognise the resend is not established.</li>
+  <li>With <code>async_insert=1</code> (the 26.x default Sanzu 0.1.1 ran), the same INSERT sent again was stored again whenever ClickHouse flushed it together with other inserts.</li>
+</ul>
+<p>Limits of this evidence: a handful of full runs per setting, on one shard only (a resend across shards splits into different blocks); the deduplication window's real expiry was emulated with <code>replicated_deduplication_window=0</code>, not waited for; the host was shared with other stacks (1-minute load 4 to 42 across runs); the faults ran on Docker only, not on Kubernetes.</p>
+
+<h2 id="collector-queue-bound">Collector queue bound</h2>
+<p>Memory of a flooded goflow2 with its decode queue bounded, <span class="badge badge-measured">measured</span> on 2026-12-08 on the Docker stack (256M memory limit): 8900-byte datagrams that cost about 0.2-1 ms of CPU each to decode (NetFlow v9 full of tiny flow sets whose templates never arrive), sent to both listeners faster than the two decode workers drain. Unbounded (goflow2's default of 1,000,000 queued packets) the same flood OOM-kills the container within a second.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>queue_size per listener</th><th class="num">Peak memory</th><th class="num">Of the 256M limit</th><th class="num">Queue drops</th><th class="num">Restarts</th></tr></thead>
+  <tbody>
+    <tr><td>1000</td><td class="num">114 MB</td><td class="num">41 %</td><td class="num">90,745</td><td class="num">0</td></tr>
+    <tr><td>1500 (shipped)</td><td class="num">137 MB</td><td class="num">47 %</td><td class="num">112,030</td><td class="num">0</td></tr>
+    <tr><td>2000</td><td class="num">173 MB</td><td class="num">63 %</td><td class="num">103,316</td><td class="num">0</td></tr>
+  </tbody>
+</table>
+</div>
+<p>With 1500, the collector also kept up with 23,600 and 49,200 valid flows/s for 60 s each with zero queue drops (the end-to-end pipeline saturates well below that: <a href="#verdict">Load test B</a>). Sizing and the memory math: <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>, "Queue bound".</p>
+
 <h2 id="enrichment-benchmark">Enrichment micro-benchmark</h2>
 <p>Enrichment adds exporter, interface, own-network and GeoIP details to each flow (<a href="../architecture/enrichment.html">Enrichment design</a>). <code>make bench-enrichment</code> times it in <code>redpandadata/connect:4.121.0</code> without a stack. <span class="badge badge-measured">measured</span> on 2026-12-05 with <code>--cpus 4</code>, 4 pipeline threads, on a shared 16-core host; expect ±10-15 % between runs. The rows are pre-normalized (70 % IPv4, 30 % IPv6, 85 % known exporters), and a baseline run without the processors is subtracted.</p>
 <div class="table-wrap">
@@ -368,6 +406,8 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
       </ol>
     </li>
     <li><a href="#sizing">Sizing from these runs</a></li>
+    <li><a href="#insert-faults">Insert fault injection</a></li>
+    <li><a href="#collector-queue-bound">Collector queue bound</a></li>
     <li><a href="#enrichment-benchmark">Enrichment micro-benchmark</a>
       <ol>
         <li><a href="#guard-cost">Cost of the data-file guard</a></li>

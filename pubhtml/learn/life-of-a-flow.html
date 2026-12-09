@@ -139,7 +139,7 @@
 <!-- /site:sheet -->
 </header>
 
-<p>The record we follow is the example in the schema documentation: a router named <code>edge-1</code> sees a packet from <code>198.51.100.7</code> port 443 to <code>10.1.2.3</code> port 51234. It came in on a transit link and left toward the core. The names and addresses are illustrative; they are not the sample inventory shipped in <code>connect/data/</code>.</p>
+<p>The record we follow is the example in the schema documentation: a router named <code>edge-1</code> sees a packet from <code>198.51.100.7</code> port 443 to <code>10.20.2.3</code> port 51234. It came in on a transit link and left toward the core. The names and addresses are the sample inventory shipped in <code>connect/data/</code>, and a unit test keeps the example row below in step with it.</p>
 
 <h2 id="1-the-router-exports-it"><span class="stream">1</span> The router exports it</h2>
 <figure class="diagram diagram-strip">
@@ -228,9 +228,9 @@
   <li><span class="step-title">Decode</span><p>Connect puts one byte (<code>0x0A</code>) in front of the record, which makes it a valid <code>sanzu.FlowEnvelope</code>, and decodes it with the stock <code>protobuf</code> processor. The original bytes are kept aside in case something fails.</p></li>
   <li><span class="step-title">Normalize</span><p>The fields are renamed to the columns of <code>sanzu.flows</code>. Nanosecond times become unix seconds. <code>sampler_address</code> becomes <code>exporter_address</code>, <code>in_if</code> becomes <code>in_if_index</code>. Addresses become IPv6 text, so IPv4 <code>198.51.100.7</code> is written <code>::ffff:198.51.100.7</code>. <code>ip_version</code> is derived from <code>etype</code>. Every enrichment column starts empty, and <code>enrich_missing</code> starts as an empty list.</p></li>
   <li><span class="step-title">enrich_exporter</span><p>Looks up the exporter address and fills <code>exporter_name</code> <code>edge-1</code>, <code>exporter_site</code> <code>central</code>, <code>exporter_role</code> <code>edge</code>. Had the rate been 0, it would take the rate from the inventory.</p></li>
-  <li><span class="step-title">enrich_interface</span><p>Looks up exporter plus interface index 10 and 20, and fills name, description, speed and boundary: <code>xe-0/0/1</code>, <code>transit-a</code>, <code>external</code> coming in; <code>xe-0/0/2</code>, <code>core-1</code>, <code>internal</code> going out.</p></li>
-  <li><span class="step-title">enrich_geoip</span><p>Looks up the public source address and fills <code>src_country</code> <code>US</code>. The router already sent source AS 64500, so that is kept. <code>10.1.2.3</code> is a private address, so it is not looked up.</p></li>
-  <li><span class="step-title">enrich_prefix</span><p>Matches addresses against your own prefixes. <code>10.1.2.3</code> falls in one, giving <code>dst_net_name</code> <code>office-lan</code>, site <code>central</code>, role <code>users</code>, tenant <code>corp</code>. The public source matches none, which means it is external.</p></li>
+  <li><span class="step-title">enrich_interface</span><p>Looks up exporter plus interface index 3 and 7, and fills name, description, speed and boundary: <code>xe-0/0/1</code>, <code>transit-a</code>, <code>external</code> coming in; <code>xe-0/0/2</code>, <code>core-1</code>, <code>internal</code> going out.</p></li>
+  <li><span class="step-title">enrich_geoip</span><p>Looks up the public source address and fills <code>src_country</code> <code>US</code>. The router already sent source AS 64500, so that is kept. <code>10.20.2.3</code> is a private address, so it is not looked up.</p></li>
+  <li><span class="step-title">enrich_prefix</span><p>Matches addresses against your own prefixes. <code>10.20.2.3</code> falls in one, giving <code>dst_net_name</code> <code>office-lan</code>, site <code>central</code>, role <code>users</code>, tenant <code>corp</code>. The public source matches none, which means it is external.</p></li>
 </ol>
 <p>All lookups are answered from data loaded into memory at start. No processor calls out over the network. See <a href="../architecture/enrichment.html">Enrichment design</a>.</p>
 
@@ -258,21 +258,22 @@
 <figure class="code"><figcaption>docs/schema.md, example row</figcaption>
 <pre><code>{"time_received":1764892800,"time_flow_start":1764892790,"time_flow_end":1764892799,
  "sampling_rate":1000,"flow_type":"IPFIX",
- "exporter_address":"::ffff:192.0.2.1","exporter_name":"edge-1","exporter_site":"central","exporter_role":"edge",
- "in_if_index":10,"out_if_index":20,
+ "exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_site":"central","exporter_role":"edge",
+ "in_if_index":3,"out_if_index":7,
  "in_if_name":"xe-0/0/1","in_if_description":"transit-a","in_if_boundary":"external",
  "out_if_name":"xe-0/0/2","out_if_description":"core-1","out_if_boundary":"internal",
  "in_if_speed":10000000000,"out_if_speed":10000000000,
- "src_addr":"::ffff:198.51.100.7","dst_addr":"::ffff:10.1.2.3","src_port":443,"dst_port":51234,
+ "src_addr":"::ffff:198.51.100.7","dst_addr":"::ffff:10.20.2.3","src_port":443,"dst_port":51234,
  "src_as":64500,"dst_as":0,"src_country":"US","dst_country":"",
  "src_net_name":"","src_net_site":"","src_net_role":"","src_net_tenant":"",
  "dst_net_name":"office-lan","dst_net_site":"central","dst_net_role":"users","dst_net_tenant":"corp",
  "ip_version":4,"proto":6,"tcp_flags":24,"ip_tos":0,"forwarding_status":64,
- "bytes":1500,"packets":1,"enrich_missing":["prefix"]}</code></pre>
+ "bytes":1500,"packets":1,"enrich_missing":[],
+ "kafka_partition":7,"kafka_offset":1224}</code></pre>
 </figure>
 <div class="callout callout-note">
-<p class="callout-title">About the flag in this example</p>
-<p>The example illustrates the format, including a non-empty <code>enrich_missing</code>. By the prefix processor's own rules, this particular pair of addresses (a matched private destination and a public source) would not be flagged. A flag appears when a lookup that should succeed finds nothing, for example a private address that is in none of your prefixes.</p>
+<p class="callout-title">About this example</p>
+<p>The example is what the pipeline makes of a fixture record with the sample data in <code>connect/data/</code>, and a unit test keeps it true. <code>enrich_missing</code> is empty here: the public source lies outside the sample prefixes by design (that is what <em>external</em> means, not a miss), and the private destination is not looked up at all. A flag appears when a lookup that should succeed finds nothing, for example a private address that is in none of your prefixes. The last two columns name the Kafka record this row came from: <a href="../reference/schema.html#provenance">Provenance</a>.</p>
 </div>
 <p>When ClickHouse confirms the batch, and only then, Connect lets the Kafka offset of those records be committed. The offset is the group's bookmark: everything before it is done.</p>
 
