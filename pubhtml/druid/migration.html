@@ -167,7 +167,7 @@
     <tr><th scope="row"><code>transformSpec</code>, filters</th><td>Bloblang in <code>connect/pipeline.yaml</code> and <code>connect/processors/*.yaml</code></td><td>Editing them is development work, not configuration.</td></tr>
     <tr><th scope="row"><code>metricsSpec</code>: <code>longSum</code> of bytes and packets, <code>count</code></th><td>Raw: one row per flow. Rollups: <code>bytes</code>, <code>packets</code> and <code>flow_count</code>, which is <code>count()</code> of raw rows</td><td>Druid <code>SUM(count)</code> becomes <code>count()</code> on raw or <code>sum(flow_count)</code> on a rollup.</td></tr>
     <tr><th scope="row"><code>granularitySpec.rollup</code> and <code>queryGranularity</code></th><td>Materialized views into SummingMergeTree at 1m, 5m and 1h</td><td>Both are best-effort in storage. <strong>Always <code>sum()</code> the measures and <code>GROUP BY</code>.</strong></td></tr>
-    <tr><th scope="row">HLL and Theta sketch metrics</th><td><strong>None shipped.</strong> Exact <code>uniqExact</code> on raw only (15 days).</td><td>Distinct counts beyond 15 days are not available. Sketch tables are an open item: see <a href="gaps.html">gaps</a>.</td></tr>
+    <tr><th scope="row">HLL and Theta sketch metrics</th><td>Exact <code>uniqExact</code> on raw (15 days). <strong>Unreleased (in the next release):</strong> sketch tables <code>flows_distinct_5m</code> (90 days) and <code>flows_distinct_1h</code> (365 days) hold <code>uniqCombined64(14)</code> states of the source and destination addresses, per bucket, exporter, interface pair and boundary pair.</td><td>The estimate is shown as <code>estimated; RMSE 1.0 %, max 2.9 % over 40 seeds</code> (measured against <code>uniqExact</code> with 40 seeds, a thin margin). New rows only: there is no backfill and no way to load Druid sketches, so a distinct count that reaches before the migration is not available. With sampling it counts the addresses of stored flow records. See <a href="gaps.html">gaps</a> (R7).</td></tr>
     <tr><th scope="row">Lookups (query time)</th><td>Enrichment at processing time. Four built-in processors (exporter, interface, GeoIP, prefix) read data compiled from CSV files, and a GeoIP <code>.mmdb</code> file, loaded when Connect starts. <strong>Unreleased (in the next release):</strong> enrichers (<code>netbox_device</code>, <code>netbox_interface</code>, <code>customer</code>, or your own through a Go SDK or the <code>remote</code> HTTP protocol) pull from an outside source while Connect runs (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</td><td>Different semantics: see <a href="#clocks">the three clocks</a>.</td></tr>
     <tr><th scope="row">Load and drop rules</th><td>Fixed per-table <a href="../learn/glossary.html#ttl">TTL</a>: raw 15 days, 1m 7 days, 5m 90 days, 1h 365 days, whole parts dropped</td><td>No tiers and no deep-storage queries. Change TTLs only by migration.</td></tr>
     <tr><th scope="row">Kill task</th><td>Part drop by TTL</td><td>Deletion runs in the background. The TTL is not an exact erasure deadline.</td></tr>
@@ -222,7 +222,7 @@
 
 <h3 id="step-3">Step 3: rollup spec to materialized views</h3>
 <ul>
-  <li>Sanzu's rollups have a fixed key: the time bucket plus 33 dimension columns. They hold no addresses or ports.
+  <li>Sanzu's rollups have a fixed key: the time bucket plus 33 dimension columns, and, unreleased (in the next release), seven enricher columns (<code>exporter_nb_site</code>, <code>exporter_nb_role</code>, <code>exporter_nb_tenant</code>, <code>in_if_nb_type</code>, <code>out_if_nb_type</code>, <code>src_customer_id</code>, <code>dst_customer_id</code>; rows around the change carry the empty value, no backfill). They hold no addresses or ports.
     <ul>
       <li>If your Druid rollup kept a dimension Sanzu lacks (for example /24 prefixes, ports, ASN pairs by prefix), you need a new materialized view and a migration.</li>
       <li>Migrations must be additive: they run before the new Connect, against the old ClickHouse.</li>
@@ -270,6 +270,8 @@
 <ul>
   <li>Compare your load and drop rules with Sanzu's fixed TTLs (see the concept map).</li>
   <li>Longer raw retention, or a cold tier, is not shipped. Size disk from measured bytes per flow. Sanzu has not published a real-cardinality figure. A load generator with realistic cardinality is unreleased (in the next release); the rollup ratios and bytes per flow measured with it are not done yet.</li>
+  <li>Address lookups: unreleased (in the next release), <code>bloom_filter</code> skip indexes make an exact address search in Raw flow search read about 1 % of the granules (363 ms of CPU instead of 10,816 ms on 102M rows). CIDR ranges and busy hosts still scan the time range, so a Druid bitmap filter on any string dimension has no equivalent (<a href="gaps.html">gaps</a>, R8).</li>
+  <li>A prefix talkers rollup (/24, /48) was evaluated and not kept: about 21 % of the raw table's bytes per day at 50,000 flows/s (extrapolated). If your Druid rollup kept prefixes, keep that data in Druid read-only or export it (<a href="gaps.html">gaps</a>, R13).</li>
   <li>Plan where data older than Sanzu's TTLs lives: keep Druid read-only, or export it (step 7).</li>
 </ul>
 
