@@ -150,7 +150,7 @@ The operations alerts are in `prometheus/rules/sanzu-ops-alerts.yaml`. Each carr
 | Area | Alerts (critical in **bold**) |
 |---|---|
 | Connect keeping up | `SanzuKafkaConsumerFallingBehind`, `SanzuKafkaLagTimeHigh` (oldest unread record over 5 m old), `SanzuKafkaPartitionStalled`, `SanzuKafkaPartitionUnconsumed`, **`SanzuKafkaConsumerGroupEmpty`**, `SanzuKafkaRebalanceStorm`, `SanzuConnectScaleCeiling` |
-| Distance to loss | `SanzuKafkaRetentionHeadroomLow` (over 50% of retention used), **`SanzuKafkaRetentionHeadroomCritical`** (over 75%), **`SanzuKafkaFlowsDeletedUnread`** |
+| Distance to loss | `SanzuKafkaRetentionHeadroomLow` (over 50% of retention used), **`SanzuKafkaRetentionHeadroomCritical`** (over 75%), **`SanzuKafkaFlowsDeletedUnread`**, `SanzuPrometheusHistoryTooShort` (Prometheus keeps less history than the two retention alerts need: 42 h for 48 h retention) |
 | Kafka | `SanzuKafkaUnderReplicated`, **`SanzuKafkaUnderMinIsr`**, **`SanzuKafkaOfflinePartitions`**, `SanzuKafkaDiskFillingUp` |
 | ClickHouse | `SanzuClickHouseTooManyParts`, `SanzuClickHouseInsertsDelayed`, **`SanzuClickHouseInsertsRejected`**, **`SanzuClickHouseReplicaReadonly`**, `SanzuClickHouseReplicationLag`, `SanzuClickHouseDiskFillingUp` |
 | End to end | `SanzuDataStale` (newest stored row over 5 m old while the collector decodes, or no rows at all), `SanzuCollectorKafkaShortfall` |
@@ -222,6 +222,6 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 - Docker credentials are plaintext defaults, for local testing only (PRD X2): ClickHouse `default` has no password, `grafana`/`grafana` is read-only, and the Grafana login is admin/admin. Kafka and ClickHouse run without TLS.
 - Single Kafka broker and single Keeper node, with no replication of Kafka data.
 - Grafana installs the ClickHouse plugin on first start, so it needs internet access then. The broker's JMX exporter jar is also downloaded on first start; without it the stack still starts ([Broker JMX exporter](#broker-jmx-exporter)).
-- Lag age and retention headroom are estimates from Prometheus' history, not record timestamps ([Operations dashboard and alerts](#operations-dashboard-and-alerts)). `SanzuKafkaFlowsDeletedUnread` can miss a loss, so a quiet alert is not proof that nothing was deleted unread.
+- Lag age and retention headroom are estimates from Prometheus' history, not record timestamps ([Operations dashboard and alerts](#operations-dashboard-and-alerts)). `SanzuKafkaFlowsDeletedUnread` can miss a loss, so a quiet alert is not proof that nothing was deleted unread. The retention alerts need Prometheus to keep at least 42 h of history for 48 h retention ([runbook](docs/operations-runbook.md#how-to-read-lag)); `SanzuPrometheusHistoryTooShort` fires while it keeps less, for example for 42 h after a new Prometheus.
 - No Alertmanager in Docker: alerts are visible in Prometheus only. UDP loss is measured only at goflow2's sockets, not on the network or host (see Monitoring).
 - On Kubernetes, goflow2 v2.2.7 produces to Kafka with acks=1 (hard-coded), so a broker crash can drop a few ms of unacknowledged records (see deploy/helm/README.md).
