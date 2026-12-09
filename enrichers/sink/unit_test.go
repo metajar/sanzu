@@ -866,3 +866,179 @@ func TestPredecessorWaitLogIsRateLimited(t *testing.T) {
 		t.Fatalf("%d predecessor lines in 15 minutes, want 2-3", n)
 	}
 }
+
+// The predecessor watchdog: a seq that never reached the sink wedges its partition, which only a
+// restart can cure (unacknowledged offsets are re-read and deduplicated): OnFatal fires once after
+// the watchdog. A head block that is being written (however slowly) is not a gap.
+func TestPredecessorWatchdogFiresOnlyForAMissingSeq(t *testing.T) {
+	run := func(running bool, minutes int) (fatal int, unhealthy bool) {
+		clock := newVClock()
+		f := newFake(clock, 1, 1, faultCfg{rollups: 0})
+		var n int
+		s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: &countMetrics{}, ReportInterval: -1,
+			PredecessorWatchdog: 5 * time.Minute, OnFatal: func(string) { n++ }}, f)
+		if err := s.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		s.mu.Lock()
+		// block 2 is queued; block 1 is either being written by the pump (running) or was never received
+		s.parts[1] = &partState{next: 1, running: running, queue: map[uint64]*pending{2: {enq: clock.Now()}}}
+		s.mu.Unlock()
+		for i := 0; i < minutes*60; i++ {
+			clock.Add(time.Second)
+			s.report()
+		}
+		return n, s.Healthy() != nil
+	}
+	if n, bad := run(false, 20); n != 1 || !bad {
+		t.Errorf("missing seq: OnFatal called %d times, unhealthy %v; want once and unhealthy", n, bad)
+	}
+	if n, bad := run(false, 4); n != 0 || bad {
+		t.Errorf("missing seq for 4 minutes (watchdog 5): OnFatal %d, unhealthy %v; want neither yet", n, bad)
+	}
+	if n, bad := run(true, 20); n != 0 || bad {
+		t.Errorf("head block being written for 20 minutes: OnFatal %d, unhealthy %v; want neither (slow, not a gap)", n, bad)
+	}
+}
+
+// A Write for the seq the pump is writing right now (a re-send racing the first attempt) used to be
+// queued under that seq, never taken (the pump had moved on) and to hang for ever.
+func TestResendOfTheBlockBeingWrittenDoesNotHang(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
+	t0 := clock.Now().Unix()
+	release := make(chan struct{})
+	inserted := make(chan struct{}, 8)
+	be := &scriptBackend{Backend: f, t0: t0, visible: map[int64]bool{}, reps: f.reps[0]}
+	be.onInsert = func(n int, req InsertRequest, s *scriptBackend) {
+		if n == 1 {
+			inserted <- struct{}{}
+			<-release // the first attempt's INSERT is slow
+		}
+		for o := int64(0); o <= 3; o++ {
+			s.visible[o] = true
+		}
+	}
+	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: &countMetrics{}, ReportInterval: -1}, be)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, b := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := s.Write(context.Background(), testBlock(1, 1, 0, 3, t0)); a <- err }()
+	<-inserted
+	go func() { _, err := s.Write(context.Background(), testBlock(1, 1, 0, 3, t0)); b <- err }()
+	select {
+	case err := <-b:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the re-send of the block being written hangs")
+	}
+	close(release)
+	select {
+	case err := <-a:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first attempt did not finish")
+	}
+}
+
+// Drain (graceful shutdown) ends the hold for MinInsertInterval: a queued block is written at once
+// instead of seconds later, so that the engine's graceful stop can acknowledge it in time.
+func TestDrainSkipsTheMinimumInsertInterval(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+	s, _ := newTestSink(t, f, clock, func(c *Config) {
+		c.MinInsertInterval = 3 * time.Second
+		c.Now = time.Now // real time: the hold is a real sleep that Drain must cut short
+		c.Sleep = func(ctx context.Context, d time.Duration) error {
+			select {
+			case <-time.After(d):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	})
+	if _, err := s.Write(context.Background(), testBlock(0, 1, 0, 9, t0)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() { _, err := s.Write(context.Background(), testBlock(0, 2, 20, 29, t0)); done <- err }()
+	time.Sleep(100 * time.Millisecond) // the pump is now holding block 2 for the interval
+	s.Drain()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("block 2 is still held back after Drain")
+	}
+	if el := time.Since(start); el > 1500*time.Millisecond {
+		t.Errorf("block 2 took %v after Drain", el)
+	}
+	if len(f.insertSizes) != 2 {
+		t.Errorf("INSERT sizes %v, want two", f.insertSizes)
+	}
+}
+
+type delayBackend struct {
+	Backend
+	d time.Duration
+}
+
+func (b *delayBackend) Insert(ctx context.Context, r InsertRequest) error {
+	time.Sleep(b.d)
+	return b.Backend.Insert(ctx, r)
+}
+func (b *delayBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
+	time.Sleep(b.d)
+	return b.Backend.Lookup(ctx, q)
+}
+func (b *delayBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
+	time.Sleep(b.d)
+	return b.Backend.Detail(ctx, q)
+}
+
+// A block whose rows change day at every record (collector clocks interleaved around midnight) is
+// cut into one claim per run; resolved one at a time at ClickHouse latency that is minutes for a
+// few thousand rows. They are independent, so they are resolved concurrently.
+func TestShortDayRunsAreResolvedConcurrently(t *testing.T) {
+	run := func(conc int) (time.Duration, int) {
+		clock := newVClock()
+		f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+		be := &delayBackend{Backend: f, d: 10 * time.Millisecond}
+		s := New(Config{Topic: "flows-raw", Now: time.Now, Sleep: func(ctx context.Context, d time.Duration) error { return nil },
+			Metrics: &countMetrics{}, ReportInterval: -1, ClaimConcurrency: conc}, be)
+		if err := s.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		blk := Block{Topic: "flows-raw", Partition: 0, Seq: 1}
+		for o := int64(0); o < 64; o++ {
+			ts := t0 + int64(o%2)*86400 // the day alternates on every record
+			blk.Rows = append(blk.Rows, Row{Partition: 0, Offset: o, Time: ts, Body: []byte(fmt.Sprintf(`{"o":%d}`, o))})
+		}
+		start := time.Now()
+		res, err := s.Write(context.Background(), blk)
+		if err != nil || len(res.Failures) != 0 {
+			t.Fatalf("conc %d: %v %v", conc, err, res.Failures)
+		}
+		return time.Since(start), len(f.insertSizes)
+	}
+	seq, nSeq := run(1)
+	par, nPar := run(8)
+	if nSeq != 64 || nPar != 64 {
+		t.Errorf("INSERTs: sequential %d, concurrent %d, want 64 claims each", nSeq, nPar)
+	}
+	if par*3 > seq {
+		t.Errorf("concurrent %v is not at least 3x faster than sequential %v", par, seq)
+	}
+}

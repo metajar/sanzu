@@ -18,7 +18,11 @@ type Sink struct {
 
 	ctx    context.Context
 	cancel context.CancelFunc
-	sem    chan struct{}
+	// drainCtx is cancelled by Drain: the sink is being shut down gracefully and stops holding blocks
+	// back for the minimum insert interval, so that what it has is written and acknowledged at once.
+	drainCtx context.Context
+	drain    context.CancelFunc
+	sem      chan struct{}
 
 	topo atomic.Pointer[Topology]
 	loc  atomic.Pointer[time.Location]
@@ -33,6 +37,7 @@ type Sink struct {
 
 	lastConfigErr atomic.Int64 // unix nanos of cfg.Now()
 	unhealthy     atomic.Pointer[string]
+	fatal         atomic.Bool // OnFatal has been called
 	wg            sync.WaitGroup
 }
 
@@ -65,13 +70,16 @@ type partState struct {
 	running    bool
 	lastStart  time.Time
 	predLogged time.Time // last 'waits for its predecessor' log line
+	taken      int       // blocks (seq next, next+1, ...) the pump has taken out of the queue and is writing
+	gapSince   time.Time // the head seq has been missing (and nothing was being written) since; zero: no gap
 }
 
 // New creates a Sink; call Start before Write.
 func New(cfg Config, be Backend) *Sink {
 	cfg.defaults()
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Sink{cfg: cfg, be: be, ctx: ctx, cancel: cancel,
+	drainCtx, drain := context.WithCancel(ctx)
+	s := &Sink{cfg: cfg, be: be, ctx: ctx, cancel: cancel, drainCtx: drainCtx, drain: drain,
 		sem:   make(chan struct{}, cfg.MaxInFlight),
 		parts: map[int32]*partState{}, blocked: map[int32]blockedState{}, reported: map[reportKey]bool{}}
 	s.loc.Store(time.UTC)
@@ -111,6 +119,11 @@ func (s *Sink) Start(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Drain tells the sink the process is shutting down: blocks are no longer held back for
+// MinInsertInterval (everything queued is written as soon as its predecessors are), so the engine's
+// graceful stop can acknowledge it. Writes keep their guarantees; nothing is abandoned.
+func (s *Sink) Drain() { s.drain() }
 
 // Close stops background work; Writes in flight return an error.
 func (s *Sink) Close() {
@@ -181,10 +194,12 @@ func (s *Sink) Write(ctx context.Context, blk Block) (Result, error) {
 	}
 	ps := s.part(blk.Partition)
 	first, last := blockRange(blk.Rows)
+	s.cfg.Log.Debug("write", "partition", blk.Partition, "seq", blk.Seq, "rows", len(blk.Rows), "first", first, "last", last)
 	pd := &pending{blk: blk, first: first, last: last, enq: s.cfg.Now(), done: make(chan writeResult, 1)}
 	ps.mu.Lock()
-	if _, dup := ps.queue[blk.Seq]; blk.Seq < ps.next || dup {
-		// a re-send of an already resolved block (the retry wrapper): no sequencing
+	if _, dup := ps.queue[blk.Seq]; blk.Seq < ps.next || dup || blk.Seq < ps.next+uint64(ps.taken) {
+		// a re-send of a resolved block, or of one the pump is writing right now (the retry wrapper):
+		// no sequencing (queued under its own seq it would never be taken: the pump has moved past)
 		ps.mu.Unlock()
 		return s.processDirect(ctx, blk)
 	}
@@ -224,8 +239,8 @@ func (s *Sink) pump(p int32, ps *partState) {
 		}
 		wait := ps.lastStart.Add(s.cfg.MinInsertInterval).Sub(s.cfg.Now())
 		ps.mu.Unlock()
-		if wait > 0 {
-			if err := s.sleep(s.ctx, wait); err != nil {
+		if wait > 0 && s.drainCtx.Err() == nil {
+			if err := s.sleep(s.drainCtx, wait); err != nil && s.ctx.Err() != nil {
 				s.failQueue(ps, err)
 				return
 			}
@@ -245,10 +260,14 @@ func (s *Sink) pump(p int32, ps *partState) {
 			rows += len(nx.blk.Rows)
 		}
 		ps.lastStart = s.cfg.Now()
+		ps.taken = len(group)
 		ps.mu.Unlock()
 
 		res, err := s.processGroup(s.ctx, group)
 		if err != nil {
+			ps.mu.Lock()
+			ps.taken = 0
+			ps.mu.Unlock()
 			for _, g := range group {
 				g.done <- writeResult{err: err}
 			}
@@ -257,6 +276,7 @@ func (s *Sink) pump(p int32, ps *partState) {
 		}
 		ps.mu.Lock()
 		ps.next += uint64(len(group))
+		ps.taken = 0
 		ps.mu.Unlock()
 		for i, g := range group {
 			g.done <- writeResult{res: res[i]}
@@ -308,12 +328,45 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 	claims := plainClaims(items, s.cfg.MaxRows, s.cfg.Mode == "rows")
 	claims = append(claims, cutClaims(items, cutOpts{loc: loc, maxRows: s.cfg.MaxRows, shards: topo.Shards, weights: topo.Weights,
 		spanDays: s.cfg.Variant.ClaimSpansDays})...)
-	for _, c := range claims {
-		ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
-		fails, err := s.resolve(ctx, ci, c.items)
-		if err != nil {
-			return nil, err
+	allFails := make([][]failure, len(claims))
+	errs := make([]error, len(claims))
+	if n := s.cfg.ClaimConcurrency; n <= 1 || len(claims) <= 1 {
+		for k, c := range claims {
+			ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
+			if allFails[k], errs[k] = s.resolve(ctx, ci, c.items); errs[k] != nil {
+				return nil, errs[k]
+			}
 		}
+	} else {
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		sem := make(chan struct{}, n)
+		var wg sync.WaitGroup
+		for k, c := range claims {
+			sem <- struct{}{}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-sem }()
+				ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
+				if allFails[k], errs[k] = s.resolve(cctx, ci, c.items); errs[k] != nil {
+					cancel() // the group fails as a whole: stop the others
+				}
+			}()
+		}
+		wg.Wait()
+		// the cause, not the cancellation it triggered in the siblings
+		var first error
+		for _, err := range errs {
+			if err != nil && (first == nil || errors.Is(first, context.Canceled) && !errors.Is(err, context.Canceled)) {
+				first = err
+			}
+		}
+		if first != nil {
+			return nil, first
+		}
+	}
+	for _, fails := range allFails {
 		for _, f := range fails {
 			results[f.it.blk].Failures = append(results[f.it.blk].Failures, RowFailure{Index: f.it.idx, Err: f.err})
 		}
@@ -380,22 +433,27 @@ func (s *Sink) report() {
 	s.mu.Lock()
 	for p, ps := range s.parts {
 		ps.mu.Lock()
-		if len(ps.queue) > 0 && ps.queue[ps.next] == nil {
-			var oldest time.Time
-			for _, pd := range ps.queue {
-				if oldest.IsZero() || pd.enq.Before(oldest) {
-					oldest = pd.enq
-				}
+		// A gap: blocks are queued, the one that is next has never arrived, and the partition's
+		// pump is idle. While the pump is writing the head block (a long retry, a visibility hold)
+		// the later blocks wait behind a block the sink HAS: that is slow, not a gap.
+		if gap := !ps.running && len(ps.queue) > 0 && ps.queue[ps.next] == nil; !gap {
+			ps.gapSince = time.Time{}
+		} else {
+			if ps.gapSince.IsZero() {
+				ps.gapSince = now
 			}
-			d := now.Sub(oldest)
+			d := now.Sub(ps.gapSince)
 			cur[reportKey{p, ReasonPredecessor}] = d.Seconds()
 			if d > s.cfg.PredecessorWatchdog {
-				msg := fmt.Sprintf("sink: partition %d waits %s for block seq %d (a bug)", p, d.Round(time.Second), ps.next)
+				msg := fmt.Sprintf("sink: partition %d waits %s for block seq %d, which never reached the sink (a bug)", p, d.Round(time.Second), ps.next)
 				s.unhealthy.Store(&msg)
 				// once, then every 5 minutes (the report runs every second)
 				if ps.predLogged.IsZero() || now.Sub(ps.predLogged) >= 5*time.Minute {
 					ps.predLogged = now
 					s.cfg.Log.Error("block waits for its predecessor", "partition", p, "seq", ps.next, "wait", d)
+				}
+				if s.cfg.OnFatal != nil && !s.fatal.Swap(true) {
+					defer s.cfg.OnFatal(msg) // after the locks are released
 				}
 			}
 		}

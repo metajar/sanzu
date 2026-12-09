@@ -148,7 +148,7 @@ resources.limits.memory when it is given in Mi or Gi; "" (no GOMEMLIMIT) otherwi
 {{- if $v.goMemLimit -}}
 {{- $v.goMemLimit -}}
 {{- else -}}
-{{- $limit := toString (dig "limits" "memory" "" ($v.resources | default dict)) -}}
+{{- $limit := include "sanzu.connect.memoryLimit" . -}}
 {{- if regexMatch `^[0-9]+Gi$` $limit -}}
 {{- printf "%dMiB" (div (mul (int64 (trimSuffix "Gi" $limit)) 1024 9) 10) -}}
 {{- else if regexMatch `^[0-9]+Mi$` $limit -}}

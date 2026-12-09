@@ -63,7 +63,13 @@ type Config struct {
 	Topic string
 	Mode  string // "claims" (default) | "rows"
 
-	MaxRows               int
+	MaxRows int
+	// ClaimConcurrency: claims of one group (a block cut at every day change: a midnight with
+	// interleaved collector clocks gives hundreds of short ones) are resolved this many at a time.
+	// EXPERIMENTAL above 1: the property harness resolves claims one at a time, so interleavings of
+	// the :v re-claim, settle and foreign-identity logic across claims of one day are not covered.
+	// Default 1 (one at a time).
+	ClaimConcurrency      int
 	MinInsertInterval     time.Duration
 	IdenticalRetryTimeout time.Duration
 	VisibilityTimeout     time.Duration
@@ -76,9 +82,12 @@ type Config struct {
 	// lookups at least this far apart (10 s default; negative disables). A Keeper commit can precede
 	// the part going Active on its replica, and the other replicas may not have queued it yet.
 	Settle              time.Duration
-	PredecessorWatchdog time.Duration // 5 min
-	ReportInterval      time.Duration // gauge refresh (1 s); negative disables the reporter (tests with a virtual clock)
-	TopologyRefresh     time.Duration // 60 s; 0 disables
+	PredecessorWatchdog time.Duration // 5 min: how long a partition may wait for a block seq that never reached the sink
+	// OnFatal is called once, when the watchdog expires: the process should exit so that it is
+	// restarted (unacknowledged offsets are re-read and deduplicated). Nil: only Healthy() and the log.
+	OnFatal         func(reason string)
+	ReportInterval  time.Duration // gauge refresh (1 s); negative disables the reporter (tests with a virtual clock)
+	TopologyRefresh time.Duration // 60 s; 0 disables
 
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -92,6 +101,9 @@ type Config struct {
 func (c *Config) defaults() {
 	if c.Mode == "" {
 		c.Mode = "claims"
+	}
+	if c.ClaimConcurrency <= 0 {
+		c.ClaimConcurrency = 1
 	}
 	if c.MaxRows <= 0 {
 		c.MaxRows = 50000

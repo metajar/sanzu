@@ -92,6 +92,33 @@ prevented (see Known limitations below).
     `make test-monitoring-rules`; a live check of every panel runs in `make test-monitoring`.
   - Helm render checks `tests/helm/assert_ops.py` and `assert_ops_scrape.py` (with values cases
     `ops-disabled`, `ops-retention`, `ops-rules-only`, `ops-dashboard-only`) run in `make test-helm`.
+- **Sampling error on dashboards** ([docs/rollups.md](docs/rollups.md#sampling-error)): Top talkers
+  tables show `±% bytes (95%)` and `±% packets (95%)` next to every scaled value; Traffic overview has
+  error stats next to Total traffic and Total packets, a "Sampling error by exporter" table and a
+  "Sampling error per bucket" time series. Model: random packet sampling. The packets interval is
+  exact in expectation for any mix of sampling rates; the bytes interval is an upper bound using the
+  largest packet size (hidden dashboard variable `max_packet_bytes`, default 1522; set 9216 for jumbo
+  frames). Cells with fewer than 50 sampled packets show `too few samples`. Cells whose rows have
+  no known rate show `unknown rate` (not `unsampled`, which needs rate 1), and the ±% of a cell that
+  also holds rate-0 rows carries `(excl. unknown rate)`. Deterministic 1-in-N sampling is covered
+  when the traffic is not periodic at the sampler's period (simulated coverage 0.944-0.992). Not covered: traffic phase-locked to the
+  sampler, rate-0 rows, flow sampling, exporter or UDP loss, top-N selection bias. The bytes bar is
+  about 1.3 times the exact width on a typical mix and about 2.7 times on small-packet traffic.
+  A seeded Monte Carlo with known truth (`tests/sampling_error.py --static`, in `make test`) measures
+  packets coverage 0.940-0.957 and bytes coverage 0.941-1.000 over 25 scenarios;
+  `make test-sampling-error` checks the panel SQL against the formula on `flows` and every rollup.
+- **Realistic-cardinality load generator** ([loadtest/README.md](loadtest/README.md#realistic-cardinality-zipf-mode)):
+  `LOADTEST_CARDINALITY=zipf` draws src/dst addresses, ports and (src_as, dst_as) pairs per flow from
+  Zipf-like rank laws with configurable distinct counts and skews (`LOADTEST_SRC_ADDRS`,
+  `LOADTEST_AS_PAIRS`, ...), through the same loader → Kafka → Connect → ClickHouse path.
+  Populations are fixed by the seed; `loadtest/cardinality_check.py` (run by the report) compares
+  `uniqExact` per field with the expected distinct count for the stored rows (±3 %). Pool mode
+  (the default) is byte-identical to before. `tests/loadtest_gen.py` (in `make test`) checks the
+  sampler against its exact pmf, the value mappings, seed determinism, and that the loader's Bloblang
+  draws equal the Python reference.
+- **Docs site: "Coming from Apache Druid"** (`pubhtml/druid/`): a comparison with Druid and Imply,
+  a step-by-step move of a Druid NetFlow setup, and what you lose or is still missing, from the
+  signed-off study in `docs/research/druid-v2/`, refreshed for the work merged since 0.1.1.
 
 ### Changed
 
