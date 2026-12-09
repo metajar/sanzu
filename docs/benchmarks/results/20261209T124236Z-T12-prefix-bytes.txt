@@ -1,0 +1,12 @@
+source src: 3000000 raw rows -> 2516650 rollup rows (0.8389 per raw row; one hour = True)
+rollup on disk: 29960812 bytes compressed, 11.91 B per rollup row, 9.987 B per raw row covered (uncompressed 86.0 B/row)
+   dst_prefix            9703039 B    3.86 B/row
+   bytes                 6874882 B    2.73 B/row
+   packets               6645285 B    2.64 B/row
+   src_prefix            5434571 B    2.16 B/row
+   flow_count             952944 B    0.38 B/row
+   exporter_address       174208 B    0.07 B/row
+   sampling_rate           91273 B    0.04 B/row
+   time_received           45329 B    0.02 B/row
+   out_if_boundary         22648 B    0.01 B/row
+   in_if_boundary          16633 B    0.01 B/row

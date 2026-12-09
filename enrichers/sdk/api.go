@@ -120,7 +120,11 @@ type MissFlagger[K comparable] interface {
 //	  bool     -> Bool
 //	  []string -> Array(LowCardinality(String))
 //	  Column name = Binding.Prefix + tag name. Default value: the zero value.
-//	  Option rollup is reserved (not implemented in v1).
+//	  Option rollup (string without highcard, uint64, int64, bool): the column
+//	  also becomes a KEY column of flows_1m/5m/1h. Only for values that are a
+//	  function of existing rollup keys (exporter_address, interface index) or have
+//	  a small fixed domain; never descriptions, tags or free text (every new
+//	  value splits rollup rows). See docs/enrichers.md.
 type Def[C any, K comparable, O any] struct {
 	// Name: lower_snake_case, unique. Used for the flag in enrich_missing, the
 	// metrics label processor="<Name>", the YAML file name and env var prefix.
@@ -283,6 +287,7 @@ func NewRuntime(opts RuntimeOptions) (Runtime, error) { return newRuntime(opts) 
 type Column struct {
 	Name     string // e.g. in_if_nb_description
 	CHType   string // e.g. LowCardinality(String)
+	Rollup   bool   // also a key column of flows_1m/5m/1h
 	Enricher string
 	Doc      string
 }

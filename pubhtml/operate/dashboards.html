@@ -212,6 +212,7 @@
     <tr><td>Total traffic, Average bit rate, Total packets</td><td>Volume in the selected range, scaled.</td></tr>
     <tr><td>Flow records</td><td>How many records arrived (not scaled).</td></tr>
     <tr><td>Exporters</td><td>How many distinct routers reported. Ignores Count.</td></tr>
+    <tr><td>Distinct source addresses, Distinct destination addresses, and their per-bucket series (unreleased)</td><td>How many distinct addresses were seen, from sketch tables that reach back 90 days (5 minutes) or 365 days (1 hour). Each is an estimate and says so: <code>estimated; RMSE 1.0 %, max 2.9 % over 40 seeds</code>. They cover only flows stored since the migration. With sampling the value is a lower bound of the number of hosts, because only the addresses of stored flow records are counted.</td></tr>
     <tr><td>Traffic with unknown sampling rate</td><td>Share of reported bytes with rate 0. Ignores Count. 0 when every sampling rate is known; the Docker demo's NetFlow v5 <code>generator</code> keeps it above 0.</td></tr>
     <tr><td>Traffic not counted: unknown boundary</td><td>Share Count cannot place because the interface has no boundary. Left out of the other panels.</td></tr>
     <tr><td>Traffic (bits/s) and Packets/s by IP version</td><td>IPv4 against IPv6 over time.</td></tr>
@@ -284,6 +285,7 @@
   </tbody>
 </table>
 </div>
+<p>Unreleased (in the next release): an exact address in Src or Dst address uses a skip index and reads about 1 % of the granules instead of all of them, so it is fast over the whole 15 days. A range (CIDR) is not helped and scans the whole time range, as before: narrow the time range for it. Right after an upgrade the index is built for existing data in the background, and until then older data answers slowly.</p>
 <p>An empty box matches everything. Rows show time, exporter, interface indexes, both addresses and ports, protocol, bytes and packets (scaled and as reported), sampling rate, AS numbers, TCP flags and flow type.</p>
 
 <h2 id="sanzu-operations">Sanzu operations</h2>

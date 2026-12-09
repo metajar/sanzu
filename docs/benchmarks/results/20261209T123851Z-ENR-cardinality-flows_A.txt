@@ -1,0 +1,24 @@
+raw rows: 3000000 (time_received < 2000000000)
+core key: 1m 2975579 rows (99.186 % of raw), 5m 2927059 rows (97.569 % of raw), 1h 2872493 rows (95.750 % of raw)
+column                        distinct    1m rows      +%    5m rows      +%    1h rows      +%  verdict (1h <= 5 %)
+src_customer_id                     13    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+dst_customer_id                     13    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+exporter_nb_site                    31    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+exporter_nb_role                     5    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+exporter_nb_tenant                   2    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+in_if_nb_type                        2    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+out_if_nb_type                       2    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+ALL listed together              15832    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+
+# other outputs (not tagged)
+raw rows: 3000000 (time_received < 2000000000)
+core key: 1m 2975579 rows (99.186 % of raw), 5m 2927059 rows (97.569 % of raw), 1h 2872493 rows (95.750 % of raw)
+column                        distinct    1m rows      +%    5m rows      +%    1h rows      +%  verdict (1h <= 5 %)
+exporter_nb_name                   241    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+exporter_nb_platform                 2    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+in_if_nb_speed                       4    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+in_if_nb_name                       51    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+src_customer_name                   13    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+in_if_nb_description               150    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+in_if_nb_tags                        3    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK
+ALL listed together              30904    2975579  +0.00%    2927059  +0.00%    2872493  +0.00%  OK

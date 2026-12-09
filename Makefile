@@ -12,7 +12,7 @@ endif
 export SANZU_VERSION
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-sampling-error test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance audit-provenance lag-drill
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-sampling-error test-distinct-sketch test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance audit-provenance lag-drill
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -126,6 +126,9 @@ test-dashboards-boundary: up ## Start the stack, then check the Count (boundary)
 
 test-sampling-error: up ## Start the stack, then check the sampling error (±% at 95 %) panels against the formula on synthetic rows
 	python3 tests/sampling_error.py --live
+
+test-distinct-sketch: up ## Start the stack, then check the distinct-address sketch tables (flows_distinct_5m/1h) against uniqExact on both replicas (docs/benchmarks/distinct-sketch.md)
+	python3 tests/distinct_sketch.py
 
 test-monitoring: ## Check Prometheus targets, tier series and dashboard panels (needs a running stack; does not start it)
 	python3 tests/monitoring.py

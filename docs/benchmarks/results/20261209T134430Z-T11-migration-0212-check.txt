@@ -1,0 +1,25 @@
+# 0212 on the scratch stack (prov_bm applied by hand first), flows_local = shared dataset 3M rows
+clickhouse-01	6	6	0
+clickhouse-02	6	6	0
+clickhouse-01	dst_addr_bf	bloom_filter	4
+clickhouse-01	src_addr_bf	bloom_filter	4
+clickhouse-02	dst_addr_bf	bloom_filter	4
+clickhouse-02	src_addr_bf	bloom_filter	4
+clickhouse-01	prov_bm
+clickhouse-02	prov_bm
+clickhouse-01	dst_addr_bf	1379532
+clickhouse-01	src_addr_bf	1379511
+clickhouse-02	dst_addr_bf	1379532
+clickhouse-02	src_addr_bf	1379511
+## sink offset lookup (enrichers/sink/ch_http.go Lookup shape), real flows_local
+20261209 22 0 509437
+   └──ReadFromMergeTree (prov_bm)
+         Parts: 4 | Granules: 4
+             Granules: 4/178
+## address lookup, real flows_local
+         Parts: 8 | Granules: 373
+             Granules: 379/379
+             Granules: 379/379
+             Granules: 379/379
+             Name: src_addr_bf
+             Granules: 373/379

@@ -148,7 +148,7 @@
 <!-- /site:sheet -->
 </header>
 
-<h2 id="four-tables">Four tables</h2>
+<h2 id="four-tables">Four tables, plus two unreleased</h2>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Table</th><th>One row is</th><th class="num">Kept</th><th>Partitioned by</th></tr></thead>
@@ -157,6 +157,7 @@
     <tr><td><code>sanzu.flows_1m</code></td><td>A 1-minute total</td><td class="num">7 days</td><td>day</td></tr>
     <tr><td><code>sanzu.flows_5m</code></td><td>A 5-minute total</td><td class="num">90 days</td><td>day</td></tr>
     <tr><td><code>sanzu.flows_1h</code></td><td>A 1-hour total</td><td class="num">365 days</td><td>month</td></tr>
+    <tr><td><code>sanzu.flows_distinct_5m</code>, <code>flows_distinct_1h</code> (unreleased)</td><td>A distinct-address estimate state per bucket</td><td class="num">90 / 365 days</td><td>day / month</td></tr>
   </tbody>
 </table>
 </div>
@@ -270,6 +271,8 @@ SETTINGS ttl_only_drop_parts = 1;</code></pre>
 </div>
 <p>So full addresses and ports exist only in <code>flows</code>, for 15 days. Count flows with <code>count()</code> on <code>flows</code> and <code>sum(flow_count)</code> on a rollup.</p>
 
+<p><strong>Enricher keys (unreleased, in the next release).</strong> Enricher outputs tagged <code>rollup</code> are key columns of all three rollups as well: <code>exporter_nb_site</code>, <code>exporter_nb_role</code>, <code>exporter_nb_tenant</code>, <code>in_if_nb_type</code>, <code>out_if_nb_type</code>, <code>src_customer_id</code> and <code>dst_customer_id</code> (migration <code>0303</code>, generated). Names, descriptions and tags stay raw-only. <strong>Rows around the change may carry the empty value</strong> for these keys (rows rolled up before the migration, the minute of the swap, and flows enriched while NetBox is unavailable); totals stay exact and there is no backfill. On the 3,000,000-flow bench dataset each key adds +0.00 % rollup rows, which depends on that data: customers that share a prefix multiply its rows. Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/enricher-rollups.md">docs/benchmarks/enricher-rollups.md</a>.</p>
+
 <h2 id="sampling-is-applied-at-query-time">Sampling is applied at query time</h2>
 <p><code>bytes</code> and <code>packets</code> are stored as the exporter reported them, with <code>sampling_rate</code> on each row. Because the rate is part of the rollup key, every rollup row has a single rate and scaling stays exact after aggregation. Every dashboard uses exactly:</p>
 <pre><code>sum(bytes   * if(sampling_rate = 0, 1, sampling_rate))
@@ -295,6 +298,27 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
 <p>A one-hour window that ended 10 days ago still reads <code>flows</code>. Raw flow search always reads <code>flows</code>, because only it has addresses and ports.</p>
 <p>Time buckets are never narrower than the table's resolution or the flow export interval (the <code>export_interval</code> variable, 60 s by default). An exporter reports a long flow once per active timeout; with narrower buckets a minute of bytes would be drawn as a spike.</p>
 
+<h2 id="distinct-addresses-beyond-15-days">Distinct addresses beyond 15 days</h2>
+<p><strong>Unreleased (in the next release).</strong> The rollups hold no addresses, so they cannot say how many distinct source or destination addresses there were last month, and raw keeps 15 days. Two more tables, <code>sanzu.flows_distinct_5m</code> (90 days) and <code>sanzu.flows_distinct_1h</code> (365 days, migration <code>0211</code>), keep one <code>uniqCombined64(14)</code> state of <code>src_addr</code> and of <code>dst_addr</code> per time bucket, exporter, interface pair and boundary pair. Merging the states with <code>uniqCombined64Merge(14)</code> estimates the distinct addresses of any range. They are not counts, so the <a href="../operate/monitoring.html#rollup-reconciliation">rollup reconciliation</a> does not cover them.</p>
+<ul>
+  <li><strong>Error, measured against <code>uniqExact</code> over 40 seeds:</strong> RMSE at most 1.0 %, maximum 2.9 % (single sketches and merged states of 288 x 5 min and 720 x 1 h, cardinalities from 1,000 to 1,000,000; below about 1,000 addresses per row the count is exact). Traffic overview shows every value with the label <code>estimated; RMSE 1.0 %, max 2.9 % over 40 seeds</code>. The margin is thin (worst RMSE 0.963 %) and 40 seeds are a coarse sample: a re-run could pick precision 17 instead of 14.</li>
+  <li><strong>New rows only:</strong> there is no backfill, because states cannot be rebuilt from the rollups. With sampling, the addresses are those of stored flow records, so the value is a lower bound of the number of hosts.</li>
+  <li><strong>Cost:</strong> a row with large cardinalities is about 2 x 12.3 KB. The two views add about 48 ms CPU (+16 %, with a spread of +-30 % on a loaded host) per 50,000 inserted rows. Connect throughput with them was not measured in this study.</li>
+</ul>
+<p>Details and the error tables: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/distinct-sketch.md">docs/benchmarks/distinct-sketch.md</a>.</p>
+
+<h2 id="searching-raw-flows-by-address">Searching raw flows by address</h2>
+<p><strong>Unreleased (in the next release).</strong> <code>flows_local</code> has two <code>bloom_filter(0.01)</code> skip indexes, <code>src_addr_bf</code> and <code>dst_addr_bf</code> (granularity 4, migration <code>0212</code>), 1.39 bytes per row for the pair (3.7 % of <code>flows_local</code>; INSERT CPU +0.8 % per 50,000 rows). An exact address in Raw flows reads about 1 % of the granules: on 102M rows over 15 days a rare address took 363 ms of CPU instead of 10,816 ms.</p>
+<ul>
+  <li><strong>Equality only.</strong> A CIDR range (x1.04 of the unindexed CPU for an IPv6 /64) or a host that appears in nearly every granule (x0.97) is not helped and still scans the selected time range, so narrow it.</li>
+  <li><strong>The migration builds the indexes in the background.</strong> <code>MATERIALIZE INDEX</code> runs as a mutation on every replica and the migration does not wait for it. Until a part is done it answers as before, correctly but slowly. Watch <code>system.mutations</code> for rows that are not done.</li>
+  <li>Wall-clock p50 and p95 under concurrency were not measured.</li>
+</ul>
+<p>Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/addr-lookup.md">docs/benchmarks/addr-lookup.md</a>.</p>
+
+<h2 id="prefix-talkers-not-kept">Prefix talkers: evaluated, not kept</h2>
+<p>A 1-hour rollup by source /24 (/48 for IPv6) and destination prefix would not aggregate. At the zipf defaults it keeps 0.84 rows per flow at 3M flows per hour and an estimated 0.69 at 50,000 flows/s, 11.9 bytes per row: about 21 % of the raw table's bytes per day, against a threshold of 5 % set beforehand, and 5.1x the 15 days of raw over a year. Nothing was added. For networks beyond 15 days, use the AS and country columns of the 1h rollup, or export raw. See <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/prefix-talkers.md">docs/benchmarks/prefix-talkers.md</a>.</p>
+
 <h2 id="counting-each-packet-once">Counting each packet once</h2>
 <p>A packet that crosses two of your routers is reported twice, and goflow2 records give no flow direction. Adding up every record therefore overstates traffic. Traffic overview and Top talkers have a variable, <strong>Count</strong>, that filters by the <code>boundary</code> your inventory gives each interface.</p>
 <div class="table-wrap">
@@ -311,7 +335,7 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
 <p>The default is right only if two rules hold on every exporter: sample ingress only, on every interface; and mark each interface <code>external</code> (it faces another network) or <code>internal</code> in <code>interfaces.csv</code>. Records on interfaces with no boundary are counted only under Every record; the stat "Traffic not counted: unknown boundary" shows their share. If traffic from your customers should count, mark customer ports <code>external</code>.</p>
 
 <h2 id="migrations">Migrations</h2>
-<p>The schema is numbered SQL files in <code>clickhouse/migrations/</code>: <code>0001_flows.sql</code>, then <code>0100</code> to <code>0102</code> for the rollups. <code>clickhouse/migrate.sh</code> waits for Keeper and every replica, applies new files in numeric order and records each in <code>sanzu.schema_migrations</code>. It never re-runs a recorded file and stops at the first failure. Docker runs it as a one-shot service; Kubernetes as a Job after a first install and before an upgrade.</p>
+<p>The schema is numbered SQL files in <code>clickhouse/migrations/</code>: <code>0001_flows.sql</code>, then <code>0100</code> to <code>0102</code> for the rollups. Later files add provenance (<code>0200</code>), reconciliation (<code>0201</code>, <code>0202</code>), enrichers (<code>0300</code> to <code>0302</code>) and, unreleased, the distinct-address tables (<code>0211</code>), the address indexes (<code>0212</code>) and the enricher rollup keys (<code>0303</code>). <code>clickhouse/migrate.sh</code> waits for Keeper and every replica, applies new files in numeric order and records each in <code>sanzu.schema_migrations</code>. It never re-runs a recorded file and stops at the first failure. Docker runs it as a one-shot service; Kubernetes as a Job after a first install and before an upgrade.</p>
 <ul>
   <li>Every statement uses <code>IF NOT EXISTS</code> and <code>ON CLUSTER '{cluster}'</code>. <code>Distributed</code> tables name <code>'{cluster}'</code> too.</li>
   <li>Changes are additive. A destructive change needs a written migration plan.</li>
@@ -335,7 +359,7 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
 <aside class="toc" aria-labelledby="toc-heading">
   <p class="toc-heading" id="toc-heading">On this sheet</p>
   <ol>
-    <li><a href="#four-tables">Four tables</a></li>
+    <li><a href="#four-tables">Four tables, plus two unreleased</a></li>
     <li><a href="#time-received-is-the-time-basis">Time received is the time basis</a></li>
     <li><a href="#keys-of-the-raw-table">Keys of the raw table</a></li>
     <li><a href="#local-tables-and-distributed-tables">Local tables and Distributed tables</a></li>
@@ -347,6 +371,9 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
       </ol>
     </li>
     <li><a href="#choosing-a-table-by-time-range">Choosing a table by time range</a></li>
+    <li><a href="#distinct-addresses-beyond-15-days">Distinct addresses beyond 15 days</a></li>
+    <li><a href="#searching-raw-flows-by-address">Searching raw flows by address</a></li>
+    <li><a href="#prefix-talkers-not-kept">Prefix talkers: evaluated, not kept</a></li>
     <li><a href="#counting-each-packet-once">Counting each packet once</a></li>
     <li><a href="#migrations">Migrations</a></li>
     <li><a href="#backups">Backups</a></li>

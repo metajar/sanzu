@@ -1,0 +1,14 @@
+MATERIALIZE index src_bf1                        8.1 s   15 parts mutated (7.32 GB of parts, data files hardlinked)
+MATERIALIZE index dst_bf1                        6.5 s   15 parts mutated (7.41 GB of parts, data files hardlinked)
+MATERIALIZE index src_bf4                        7.1 s   15 parts mutated (7.48 GB of parts, data files hardlinked)
+MATERIALIZE index dst_bf4                        6.5 s   15 parts mutated (7.55 GB of parts, data files hardlinked)
+MATERIALIZE projection src_proj                 22.5 s   15 parts mutated (8.13 GB of parts, data files hardlinked)
+MATERIALIZE projection dst_proj                 23.6 s   15 parts mutated (8.70 GB of parts, data files hardlinked)
+table sanzu_study.big2: 102000000 rows, 7.23 GB compressed, 70.93 B/row (uncompressed 25.57 GB)
+kind           name                  bytes      B/row % of table
+skip index     dst_bf1            86763220      0.851    1.20 %
+skip index     dst_bf4            70652224      0.693    0.98 %
+skip index     src_bf1            86793928      0.851    1.20 %
+skip index     src_bf4            70679574      0.693    0.98 %
+projection     dst_proj          573405472      5.622    7.93 %
+projection     src_proj          573356606      5.621    7.93 %

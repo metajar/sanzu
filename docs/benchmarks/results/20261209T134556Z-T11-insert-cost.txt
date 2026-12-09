@@ -1,0 +1,7 @@
+staged 50000 rows
+variant        cpu ms  duration ms  vs base CPU  (mean CPU ms per 50k INSERT, per rep; load per rep)
+base             83.2           85         0.0%  min-of-reps 73.1 (+0.0 %)  79,76,88,83,73,90,104,85,78,84,81,87,76,74,93; 7.9,7.6,7.6,7.5,7.5,8.3,8.3,8.1,8.1,8.2,8.2,8.1,8.1,7.8,7.8
+bf_g1            90.5           91         8.7%  min-of-reps 79.5 (+8.7 %)  104,80,81,90,88,99,110,85,91,85,90,81,107,107,90; 7.7,7.6,7.7,7.5,7.5,8.3,8.5,8.1,8.1,8.2,8.2,7.8,8.1,7.7,7.8
+bf_g4            83.9           84         0.8%  min-of-reps 75.5 (+3.3 %)  89,89,95,92,98,97,82,84,80,94,81,80,83,79,76; 7.7,7.6,7.7,7.5,8.2,8.3,8.5,8.5,8.2,8.2,7.8,7.8,8.1,7.7,7.8
+proj            101.3          104        21.8%  min-of-reps 89.6 (+22.5 %)  90,99,97,115,127,91,92,101,96,108,98,120,106,105,119; 7.7,7.7,7.7,7.7,8.2,8.2,8.5,8.5,8.2,8.2,7.8,7.8,7.7,7.7,7.7
+(each rep = mean of 10 INSERTs; each INSERT is 50000 rows from a Memory table into an empty MergeTree with prov_bm + the candidate; CPU = User+System time of the INSERT query; background merges are not included)
