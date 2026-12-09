@@ -6,6 +6,12 @@ then Kafka, then a Druid Kafka supervisor) and wants to move to Sanzu v0.1.1.
 **Conventions.** Repository citations are Sanzu **v0.1.1** (`32d325a`). Anything marked
 **unreleased (branch @ hash)** is not in a release yet. "Not verified" means no source was found.
 
+**Update 2026-12-09 (unreleased, wave-c):** R9 and R10 are now on the main line, not yet released and not yet run on a
+stack. Raw flows move to a `cold` disk after 3 days and are still deleted at 15 (migration 0213; longer raw
+retention is an operator option, `docs/benchmarks/tiered-retention.md`). Grafana has a forensics query lane and a 60 s
+dashboard query cache (`docs/benchmarks/query-lanes.md`). The 5-minute distinct-address sketches are kept 30 days
+(0214). The v0.1.1 rows below that say "No tiers" or "None configured" describe the release, not the main line.
+
 **Before you start, read "What you lose" (section 4).** A few Druid capabilities have no Sanzu
 equivalent yet, and one of them is about accuracy.
 
