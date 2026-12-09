@@ -1097,3 +1097,31 @@ func TestCloseWaitsForTheInsertBeingRetried(t *testing.T) {
 		t.Errorf("with a grace: err %v, INSERTs %d: want the identical retry to finish", err, n)
 	}
 }
+
+// A re-send processed directly (a retried block) keeps its INSERT's identical retry when the
+// caller's context is cancelled (the engine at shutdown): the caller stops waiting, the sink goes on.
+func TestDirectWriteKeepsItsRetryWhenTheCallerIsCancelled(t *testing.T) {
+	f := newFake(newVClock(), 1, 1, faultCfg{rollups: 1})
+	be := &slowFailBackend{Backend: f, d: 200 * time.Millisecond, sent: make(chan struct{})}
+	s := New(Config{Topic: "flows-raw", Now: time.Now, Sleep: func(ctx context.Context, d time.Duration) error { return ctx.Err() },
+		Metrics: &countMetrics{}, ReportInterval: -1, CloseGrace: 5 * time.Second}, be)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	blk := Block{Topic: "flows-raw", Partition: 0, Seq: 0} // Seq 0: processed directly
+	for o := int64(0); o < 10; o++ {
+		blk.Rows = append(blk.Rows, Row{Partition: 0, Offset: o, Time: t0, Body: []byte(fmt.Sprintf(`{"o":%d}`, o))})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := s.Write(ctx, blk); done <- err }()
+	<-be.sent
+	cancel() // the engine cancels the caller while the INSERT hangs
+	if err := <-done; err == nil {
+		t.Fatal("the caller should stop waiting with its context error")
+	}
+	s.Close() // waits for the claim's retry
+	if len(f.insertSizes) < 1 {
+		t.Errorf("the identical retry did not complete: INSERTs %d", len(f.insertSizes))
+	}
+}

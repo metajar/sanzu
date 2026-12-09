@@ -229,13 +229,29 @@ func (s *Sink) Write(ctx context.Context, blk Block) (Result, error) {
 }
 
 func (s *Sink) processDirect(ctx context.Context, blk Block) (Result, error) {
-	ctx, cancel := mergeCtx(ctx, s.ctx)
-	defer cancel()
-	res, err := s.processGroup(ctx, []*pending{{blk: blk}})
-	if err != nil {
-		return Result{}, err
+	// The work runs under the sink's context, not the caller's: an INSERT that was sent keeps its
+	// identical retry when the engine cancels the caller at a graceful stop (only Close, after its
+	// grace, cancels it). The caller just stops waiting.
+	type out struct {
+		res []Result
+		err error
 	}
-	return res[0], nil
+	done := make(chan out, 1)
+	s.active.Add(1) // counted from here: Close must not miss a goroutine that has not started yet
+	go func() {
+		defer s.active.Add(-1)
+		res, err := s.processGroup(s.ctx, []*pending{{blk: blk}})
+		done <- out{res, err}
+	}()
+	select {
+	case o := <-done:
+		if o.err != nil {
+			return Result{}, o.err
+		}
+		return o.res[0], nil
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	}
 }
 
 // pump processes one partition's queue in seq order until it is empty or the
