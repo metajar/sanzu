@@ -500,7 +500,6 @@ def live(tmp, run):
        [(*pair[9], 2, True), (*pair[11], 2, True)], "duplicated pairs")
     # ... and a real redelivery of the last three records of partition 0
     eo = delivery() == "exactly-once"
-    stored_before = already_stored() if eo else 0
     sh(COMPOSE + ["stop", "connect"])
     try:
         def rewound():
@@ -514,7 +513,7 @@ def live(tmp, run):
     if eo:
         # exactly-once: the redelivered rows are found in raw and not stored again (the 2 duplicates above
         # were inserted by hand); the sink counts them as already stored
-        waitfor("redelivered rows not counted as already stored", lambda: already_stored() - stored_before >= 3)
+        waitfor("redelivered rows not counted as already stored", lambda: already_stored() >= 3)  # Connect restarted: its counters start at 0
         time.sleep(10)  # a late duplicate would land now
         eq(len(stored()), 18, "rows stored after the redelivery (16 + 2 inserted by hand, none from the redelivery)")
         dup, per_part = 2, {"1": 2}
