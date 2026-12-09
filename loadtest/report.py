@@ -22,6 +22,8 @@ import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cardinality_check  # noqa: E402  (zipf runs: distinct counts vs E[distinct])
 
 
 def load_env():
@@ -271,6 +273,17 @@ def main():
         miss.setdefault(p, 0.0)
     loss = max(0, produced - rows) / produced if produced else 1.0
 
+    # zipf mode: the measured distinct counts must match E[distinct] (README
+    # "Realistic cardinality"); the run fails if any field is off by more than 3 %
+    card = None
+    if fleet.get("cardinality") == "zipf":
+        m_card, card_rows, card_ok = cardinality_check.check(fleet, since, ch)
+        card = {"stored_rows": m_card, "tolerance_pct": cardinality_check.TOL_PCT,
+                "pass": card_ok,
+                "fields": {k: {"observed": o, "expected": round(e, 1),
+                               "pct": round(p, 2), "ok": ok}
+                           for k, o, e, p, ok in card_rows}}
+
     rep = {
         "timestamp_utc": stamp,
         "target_rate": RATE, "target_duration_s": DURATION,
@@ -304,6 +317,7 @@ def main():
                        "per_partition": part},
         "enrich_miss_ratio": miss,
         "dlq": dlq,
+        "cardinality": card,
         "samples": samples,
     }
     fails = []
@@ -311,6 +325,11 @@ def main():
         fails.append("sustained %s rows/s < 0.98 x %d" % (r2(sustained, 0), RATE))
     if loss > 0.001:
         fails.append("loss %.4f%% > 0.1%%" % (100 * loss))
+    if card is not None and not card["pass"]:
+        for k, v in card["fields"].items():
+            if not v["ok"]:
+                fails.append("cardinality %s: %d uniqExact vs %.0f E[distinct] (%.1f%%, +-3%%)"
+                             % (k, v["observed"], v["expected"], v["pct"]))
     rep["result"] = "PASS" if not fails else "FAIL"
     rep["failures"] = fails
 
@@ -345,6 +364,11 @@ def main():
         pp["non_empty"], pp["count"], pp["min"], pp["max"], pp["mean"], pp["skew_max_over_mean"]))
     L.append("enrich miss ratio " + "  ".join("%s %.2f%%" % (k, 100 * (v or 0)) for k, v in sorted(miss.items())))
     L.append("dlq               %d records" % dlq)
+    if card is not None:
+        L.append("cardinality       " + "  ".join(
+            "%s %d uniqExact vs %.0f E[distinct] (%.1f%%, %s)"
+            % (k, v["observed"], v["expected"], v["pct"], "ok" if v["ok"] else "OFF")
+            for k, v in card["fields"].items()) + "  (%d stored rows, +-3%%)" % card["stored_rows"])
     L.append("timeline (t s, rows, lag, ttq s, cpu loader/kafka/connect/clickhouse):")
     for s in samples:
         L.append("  %6.0f %-7s %10d %8s %5s  %s" % (
