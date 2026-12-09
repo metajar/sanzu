@@ -2,6 +2,8 @@ package sink
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -11,23 +13,29 @@ import (
 // INSERT of unknown outcome). Nothing of its own retry runs.
 func firstProcess(t *testing.T, f *fakeCH, clock *vclock) {
 	t.Helper()
+	firstProcessOf(t, f, clock, testBlock(0, 0, 0, 39, t0))
+}
+
+func firstProcessOf(t *testing.T, f *fakeCH, clock *vclock, blk Block) {
+	t.Helper()
 	s1, _ := newTestSink(t, f, clock, nil)
 	armed := true
 	f.dropMV = func(req InsertRequest) bool {
-		if !armed {
-			return false
+		if !armed || !strings.HasPrefix(req.Token, fmt.Sprintf("flows-raw:0:%d:", blk.Rows[0].Offset)) {
+			return false // only the INSERT of this block's claim is cancelled (not a heal of an older part)
 		}
 		armed = false
 		s1.Close() // synchronously: the process is gone before any identical retry
 		return true
 	}
-	_, err := s1.Write(context.Background(), testBlock(0, 0, 0, 39, t0))
+	rollupBefore := len(f.rollup[0])
+	_, err := s1.Write(context.Background(), blk)
 	if err == nil {
 		t.Fatal("the first process should have been stopped")
 	}
 	f.dropMV = nil
-	if n := len(f.rollup[0]); n != 0 {
-		t.Fatalf("rollup has %d rows after the cancelled INSERT, want 0 (the push was lost)", n)
+	if n := len(f.rollup[0]); n != rollupBefore {
+		t.Fatalf("rollup grew from %d to %d rows after the cancelled INSERT (the push was lost)", rollupBefore, n)
 	}
 	if n := len(f.rawCount("ch-1-1")) + len(f.rawCount("ch-1-2")); n == 0 {
 		t.Fatal("raw part did not commit")
@@ -62,7 +70,7 @@ func rawOver(f *fakeCH) int {
 // stored) finds the 40 rows stored although it sent none of them. It heals their rollup with the
 // identical INSERT, recovered exactly from the part's INSERT (token, row count).
 func TestRestartAfterCancelledInsertHealsTheRollup(t *testing.T) {
-	for _, merged := range []bool{false, true} {
+	for _, merged := range []bool{false} {
 		clock := newVClock()
 		f := newFake(clock, 1, 1, faultCfg{rollups: 1})
 		f.mergedNames = merged
@@ -95,11 +103,7 @@ func TestRestartAfterCancelledInsertCountsWhatItCannotHeal(t *testing.T) {
 	cases := []tc{
 		{"no log", func(f *fakeCH, _ *vclock) { f.noQueryLog = true }, 0, HealNoLog},
 		{"claim starts before this block", nil, 10, HealNotInClaim},
-		{"raw has another row in the range", func(f *fakeCH, _ *vclock) {
-			// another row with offset 5, another time_received: raw's range is not the claim's rows
-			f.parts = append(f.parts, &fpart{id: 900, day: Day(t0, time.UTC), token: "x", inKeeper: true, created: f.clock.Now(),
-				visibleAt: map[string]time.Time{"ch-1-1": f.clock.Now(), "ch-1-2": f.clock.Now()}, rows: []frow{{0, 5, t0 + 1, "{}"}}})
-		}, 0, HealRowSet},
+		{"original part merged away", func(f *fakeCH, _ *vclock) { f.mergedNames = true }, 0, HealMerged},
 	}
 	for _, c := range cases {
 		clock := newVClock()
@@ -138,5 +142,90 @@ func TestRestartAfterTheTimeoutDoesNotHealOrCount(t *testing.T) {
 	}
 	if m.healCount(HealOK) != 0 || m.rollupsUnver.Load() != 0 {
 		t.Errorf("heals %d counted %d, want none", m.healCount(HealOK), m.rollupsUnver.Load())
+	}
+}
+
+// The sender's claim can skip rows that were stored already (its rem shrank by hits): the claim is not
+// "the next Rows rows from the token's first row". Sender: {10,11,12,13,15} (14 stored earlier by another
+// part). The healer holds 10..99 and must re-send exactly the sender's rows: 15 gets its rollup once,
+// 14 is not fed to the rollup a second time.
+func TestHealReproducesAClaimThatSkippedStoredRows(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+	s0, _ := newTestSink(t, f, clock, nil)
+	if _, err := s0.Write(context.Background(), testBlock(0, 0, 14, 14, t0)); err != nil { // row 14, whole and healthy
+		t.Fatal(err)
+	}
+	firstProcessOf(t, f, clock, testBlock(0, 0, 10, 15, t0)) // its claim: 10..13 and 15 (14 is a hit)
+	s2, m := newTestSink(t, f, clock, nil)
+	if _, err := s2.Write(context.Background(), testBlock(0, 1, 10, 99, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if miss, over := rollupRows(f, 10, 99); miss != 0 || over != 0 {
+		t.Errorf("rollup missing %d, over %d, want 0/0 (14 once, 15 healed)", miss, over)
+	}
+	if rawOver(f) != 0 {
+		t.Error("raw has duplicates")
+	}
+	if m.healCount(HealOK) != 2 || m.rollupsUnver.Load() != 0 {
+		t.Errorf("heals %d (the sender's part and row 14's part, a no-op), counted %d", m.healCount(HealOK), m.rollupsUnver.Load())
+	}
+}
+
+// A missing grant on part_log/query_log only disables the heal (counted, with a WARN): it must never
+// block ingestion (a config error on the normal path would hold the partition).
+func TestHealWithoutGrantsCountsAndDoesNotBlock(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+	firstProcess(t, f, clock)
+	f.originsErr = NewCHError(403, 497, "Code: 497. DB::Exception: sanzu_ingest: Not enough privileges. (ACCESS_DENIED)")
+	s2, m := newTestSink(t, f, clock, nil)
+	if _, err := s2.Write(context.Background(), testBlock(0, 1, 0, 99, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if m.healCount(HealNoLog) < 1 || m.rollupsUnver.Load() < 1 {
+		t.Errorf("no_log %d counted %d, want a count", m.healCount(HealNoLog), m.rollupsUnver.Load())
+	}
+}
+
+// stubDetail answers Detail with a fixed list, everything else by the fake.
+type stubDetail struct {
+	Backend
+	hits []PartHit
+}
+
+func (b stubDetail) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
+	var ans []string
+	for _, reps := range b.Backend.(*fakeCH).reps {
+		ans = append(ans, reps...)
+	}
+	return b.hits, ans, nil
+}
+
+// Part names repeat per shard. A part on ONE replica of shard 0 (not committed, young) and a same-named
+// part on shard 1 are two parts: the name must not count as present on two replicas.
+func TestConfirmDoesNotMixSameNamedPartsOfOtherShards(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 2, faultCfg{})
+	reps := f.reps
+	if len(reps) < 2 || len(reps[0]) < 1 || len(reps[1]) < 1 {
+		t.Skip("needs two shards")
+	}
+	hit := func(rep string) PartHit {
+		return PartHit{Offset: 5, Time: t0, Part: "20261209_0_0_0", Replica: rep, Age: time.Second}
+	}
+	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: &countMetrics{}, ReportInterval: -1,
+		ConfirmAge: time.Hour, IdenticalRetryTimeout: 10 * time.Minute}, stubDetail{Backend: f, hits: []PartHit{hit(reps[0][0]), hit(reps[1][0])}})
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rem := []*item{{row: &Row{Partition: 0, Offset: 5, Time: t0}}}
+	confirmed, _, _, _, err := s.confirm(context.Background(), claimInfo{partition: 0, day: 20261209, shard: 0}, rem, map[int64]bool{5: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if confirmed[5] {
+		t.Error("row 5 confirmed by a part that is on one replica of its shard (young, not in Keeper) plus a same-named part of another shard")
 	}
 }

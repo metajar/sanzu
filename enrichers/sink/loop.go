@@ -146,6 +146,22 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 	if err != nil {
 		return nil, 0, false, nil, err
 	}
+	// Part names repeat per shard (20261209_0_0_0 exists on every shard), so only the claim's own
+	// shard's replicas may count: a same-named part elsewhere is another part, and must neither make a
+	// part look present on two replicas nor stand in for a part that vanished.
+	var shardHosts []string
+	if topo := s.topology(); ci.shard < len(topo.Replicas) {
+		shardHosts = topo.Replicas[ci.shard]
+	}
+	if len(shardHosts) > 0 {
+		mine := parts[:0:0]
+		for _, ph := range parts {
+			if contains(shardHosts, ph.Replica) {
+				mine = append(mine, ph)
+			}
+		}
+		parts = mine
+	}
 	complete = true
 	ans := map[string]bool{}
 	for _, r := range answered {
@@ -179,7 +195,8 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 		}
 		if len(replicas[ph.Part]) >= 2 || ph.Age >= s.cfg.ConfirmAge || ph.InKeeper {
 			out[ph.Offset] = true
-			if !sent[ph.Offset] && ph.Age < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] {
+			if !sent[ph.Offset] && ph.Age < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] &&
+				(len(shardHosts) == 0 || contains(shardHosts, ph.Replica)) { // part names repeat across shards
 				youngSet[ph.Part] = true
 				young = append(young, ph.Part)
 			}

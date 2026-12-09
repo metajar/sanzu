@@ -590,63 +590,49 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string) 
 	}
 	params := b.lookupParams("")
 	type leaf struct {
-		part, qid string
-		rows      int64
-		at        time.Time
+		part, qid, host string
+		rows            int64
+		at              time.Time
 	}
 	var leaves []leaf
+	var mergedAway []PartOrigin
 	complete := true
-	seen := map[string]bool{}
-	frontier := append([]string(nil), names...)
-	for depth := 0; len(frontier) > 0; depth++ {
-		if depth > 16 {
+	var in []string
+	for _, n := range names {
+		in = append(in, sqlStr(n))
+	}
+	if len(in) == 0 {
+		return nil, true, nil
+	}
+	sort.Strings(in)
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, part_name, event_type, rows, query_id, at FROM clusterAllReplicas(%s, view(`+
+		`SELECT hostName() AS h, part_name, event_type, rows, query_id, toUnixTimestamp(event_time) AS at `+
+		`FROM system.part_log WHERE database = %s AND table = %s AND partition_id = %s AND part_name IN (%s) `+
+		`AND event_type IN ('NewPart', 'MergeParts')))`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), strings.Join(in, ",")), params, b.cfg.LookupTimeout+2*time.Second)
+	if err != nil {
+		return nil, false, err
+	}
+	known := map[string]bool{}
+	for _, r := range rows {
+		name := jstr(r, "part_name")
+		known[name] = true
+		switch jstr(r, "event_type") {
+		case "NewPart":
+			leaves = append(leaves, leaf{host: jstr(r, "h"), part: name, qid: jstr(r, "query_id"), rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0)})
+		case "MergeParts":
+			// a merge result: the rows it holds came from many INSERTs and which of them are the
+			// caller's cannot be told any more
+			mergedAway = append(mergedAway, PartOrigin{Part: name, Host: jstr(r, "h"), Merged: true, At: time.Unix(jint(r, "at"), 0)})
+		}
+	}
+	for _, n := range names {
+		if !known[n] {
 			complete = false
-			break
-		}
-		var in, plain []string
-		for _, n := range frontier {
-			if !seen[n] {
-				seen[n] = true
-				in = append(in, sqlStr(n))
-				plain = append(plain, n)
-			}
-		}
-		if len(in) == 0 {
-			break
-		}
-		sort.Strings(in)
-		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT part_name, event_type, rows, query_id, toUnixTimestamp(event_time) AS at, merged_from `+
-			`FROM clusterAllReplicas(%s, system.part_log) WHERE database = %s AND table = %s AND partition_id = %s AND part_name IN (%s) `+
-			`AND event_type IN ('NewPart', 'MergeParts', 'DownloadPart')`,
-			sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), strings.Join(in, ",")), params, b.cfg.LookupTimeout+2*time.Second)
-		if err != nil {
-			return nil, false, err
-		}
-		known := map[string]bool{}
-		frontier = nil
-		for _, r := range rows {
-			name := jstr(r, "part_name")
-			switch jstr(r, "event_type") {
-			case "NewPart":
-				known[name] = true
-				leaves = append(leaves, leaf{part: name, qid: jstr(r, "query_id"), rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0)})
-			case "MergeParts":
-				known[name] = true
-				var from []string
-				_ = json.Unmarshal(r["merged_from"], &from)
-				frontier = append(frontier, from...)
-			case "DownloadPart":
-				// the creating replica logs the NewPart; a part only downloaded has no history here
-			}
-		}
-		for _, n := range plain {
-			if !known[n] {
-				complete = false
-			}
 		}
 	}
 	if len(leaves) == 0 {
-		return nil, false, nil
+		return mergedAway, complete, nil
 	}
 	var qids []string
 	seenQ := map[string]bool{}
@@ -660,9 +646,10 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string) 
 	initOf := map[string]string{}
 	if len(qids) > 0 {
 		sort.Strings(qids)
-		qrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, initial_query_id, Settings['insert_deduplication_token'] AS tok `+
-			`FROM clusterAllReplicas(%s, system.query_log) WHERE event_date >= today() - 2 AND query_id IN (%s) `+
-			`AND type IN ('QueryStart', 'QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart')`,
+		qrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, initial_query_id, tok FROM clusterAllReplicas(%s, view(`+
+			`SELECT query_id, initial_query_id, Settings['insert_deduplication_token'] AS tok `+
+			`FROM system.query_log WHERE event_date >= today() - 2 AND query_id IN (%s) `+
+			`AND type IN ('QueryStart', 'QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart')))`,
 			sqlStr(cluster), strings.Join(qids, ",")), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return nil, false, err
@@ -679,8 +666,9 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string) 
 		}
 		if len(inits) > 0 {
 			sort.Strings(inits)
-			irows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, Settings['insert_deduplication_token'] AS tok `+
-				`FROM clusterAllReplicas(%s, system.query_log) WHERE event_date >= today() - 2 AND query_id IN (%s)`,
+			irows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, tok FROM clusterAllReplicas(%s, view(`+
+				`SELECT query_id, Settings['insert_deduplication_token'] AS tok `+
+				`FROM system.query_log WHERE event_date >= today() - 2 AND query_id IN (%s)))`,
 				sqlStr(cluster), strings.Join(inits, ",")), params, b.cfg.LookupTimeout+2*time.Second)
 			if err != nil {
 				return nil, false, err
@@ -692,7 +680,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string) 
 			}
 		}
 	}
-	var out []PartOrigin
+	out := append([]PartOrigin(nil), mergedAway...)
 	done := map[string]bool{}
 	for _, l := range leaves {
 		tok := tokOf[l.qid]
@@ -708,28 +696,34 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string) 
 			continue
 		}
 		done[k] = true
-		out = append(out, PartOrigin{Part: l.part, Rows: l.rows, Token: tok, At: l.at})
+		out = append(out, PartOrigin{Part: l.part, Host: l.host, Rows: l.rows, Token: tok, At: l.at})
 	}
 	return out, complete, nil
 }
 
-// RawRange returns the distinct (offset, time) rows stored for the range, over every replica.
-func (b *HTTPBackend) RawRange(ctx context.Context, q RangeQuery) ([]RawRow, []string, error) {
+// PartRows returns the rows of the part named part (as the INSERT created it), over every replica.
+func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, part string, replicas []string) ([]RawRow, []string, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	params := b.lookupParams("")
-	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t `+
-		`FROM clusterAllReplicas(%s, %s) PREWHERE kafka_offset BETWEEN %d AND %d `+
-		`WHERE toYYYYMMDD(time_received) = %d AND time_received >= toDateTime(%d) AND time_received <= toDateTime(%d) AND kafka_partition = %d `+
-		`GROUP BY o, t`,
-		sqlStr(cluster), b.tbl(b.cfg.LocalTable), q.Lo, q.Hi, q.Day, q.TimeLo, q.TimeHi, q.Partition), params, b.cfg.LookupTimeout+2*time.Second)
+	var hl []string
+	for _, h := range replicas {
+		hl = append(hl, sqlStr(h))
+	}
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p `+
+		`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _part = %s AND toYYYYMMDD(time_received) = %d GROUP BY o, t, p`,
+		sqlStr(cluster), b.tbl(b.cfg.LocalTable), strings.Join(hl, ","), sqlStr(part), day), params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return nil, nil, err
 	}
 	out := make([]RawRow, 0, len(rows))
 	for _, r := range rows {
+		if int32(jint(r, "p")) != partition {
+			// a part of one INSERT holds one kafka_partition: another one means it is not ours
+			return nil, nil, fmt.Errorf("sink: part %s holds rows of kafka partition %d, expected %d", part, jint(r, "p"), partition)
+		}
 		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t")})
 	}
 	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,

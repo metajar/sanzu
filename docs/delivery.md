@@ -36,10 +36,10 @@ about 30 minutes after the hour ends, and **a rebuild from raw fixes it, after t
 INSERTs still being retried, and the container's stop grace period is 60 s (compose `stop_grace_period`, Helm `terminationGracePeriodSeconds`).
 If the process is killed anyway (SIGKILL, or the grace ends) the raw part may have committed while its rollup pushes died with the query. The next owner
 then finds the rows stored that it did not send. If the part is younger than `identical_retry_timeout` (10 min) it reads the creating INSERT back
-from ClickHouse (token from `system.query_log`, row count from `system.part_log`, following merges), checks that raw holds exactly the claim's rows in
-that offset range, and re-sends the identical INSERT: raw drops it, healthy rollups drop it, the starved rollup receives it
+from ClickHouse (token from `system.query_log`, row count from `system.part_log`, following merges), reads the rows of that original part by its name (only
+possible while the part is not merged: a merged part's rows are no longer identifiable), requires them to be rows it holds, and re-sends the identical INSERT: raw drops it, healthy rollups drop it, the starved rollup receives it
 (`sanzu_sink_rollup_heals_total{result="healed"}`). When it cannot recover the INSERT exactly (no log entry, a token that is not the sink's,
-rows that do not match) it only counts it (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_rollup_heals_total{result}` with the reason, and a WARN). It never sends a
+the part already merged, rows that do not match) it only counts it (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_rollup_heals_total{result}` with the reason, and a WARN). It never sends a
 subset under the original token and never a fresh token for stored rows. Needs `system.part_log` and `system.query_log` enabled (ClickHouse
 defaults; the chart and compose keep them), their columns granted to `sanzu_ingest`, `deduplicate_blocks_in_dependent_materialized_views = 1` in its profile and
 `replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual:** Connect down for longer than 10 min after a
@@ -117,7 +117,7 @@ and CPU per row against at-least-once: [benchmarks/exactly-once.md](benchmarks/e
 | `sanzu_sink_rows_total{result}` | rows `inserted`, `already_stored` (duplicates prevented) or sent to the `dlq` |
 | `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `transient`, `config` |
 | `sanzu_sink_unverified_blocks_total`, `sanzu_sink_rollups_unverified_total` | the guarantee may have been broken for a block / a rollup could not be verified (critical) |
-| `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
+| `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total`, `sanzu_sink_settles_total` | races lost to another writer, offsets held by another identity, settle waits |
 | `sanzu_sink_errors_total{class}` | `config` errors alert at once |
 | `sanzu_sink_lookup_seconds`, `sanzu_sink_insert_seconds`, `sanzu_sink_insert_rows`, `sanzu_sink_detail_lookups_total` | lookup and INSERT cost |

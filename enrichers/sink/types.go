@@ -289,27 +289,21 @@ const (
 	HealOK         = "healed"
 	HealNoLog      = "no_log"          // part_log / query_log has no entry (disabled, TTL, not flushed)
 	HealForeign    = "foreign_token"   // the INSERT's token is not one of this sink's claim tokens
-	HealNotInClaim = "not_in_claim"    // the original claim's rows are not all rows of this resolve
-	HealRowSet     = "rowset_mismatch" // raw holds other rows in the claim's offset range, or misses some
+	HealNotInClaim = "not_in_claim"    // the original part's rows are not all rows of this resolve
+	HealMerged     = "merged"          // the original part is merged away: its rows are no longer identifiable
+	HealRowSet     = "rowset_mismatch" // the original part's rows are not what the token and row count say
 	HealFailed     = "insert_failed"   // the identical re-send failed (data error, or gave up)
 )
 
 // PartOrigin is how a stored part was created, read from system.part_log (rows, time) and
 // system.query_log (the insert_deduplication_token of the creating INSERT).
 type PartOrigin struct {
-	Part  string    // the original (level 0) part name
-	Rows  int64     // rows of the original part
-	Token string    // "" when query_log has no token for it
-	At    time.Time // creation time
-}
-
-// RangeQuery asks for the stored rows of (Partition, Day) with Lo <= kafka_offset <= Hi and
-// TimeLo <= time_received <= TimeHi (unix seconds).
-type RangeQuery struct {
-	Partition      int32
-	Day            int
-	Lo, Hi         int64
-	TimeLo, TimeHi int64
+	Part   string    // the original (level 0) part name
+	Host   string    // the replica that created it (part names repeat across shards)
+	Merged bool      // the part is a merge result (Token empty): the rows of its INSERTs cannot be told apart any more
+	Rows   int64     // rows of the original part
+	Token  string    // "" when query_log has no token for it
+	At     time.Time // creation time
 }
 
 // RawRow is a stored row's identity.
@@ -330,9 +324,10 @@ type Backend interface {
 	// the INSERTs created and returns their rows and tokens. complete is false when part_log has no
 	// entry for some name (not flushed yet, disabled, expired) or query_log has none for a leaf.
 	PartOrigins(ctx context.Context, day int, parts []string) (origins []PartOrigin, complete bool, err error)
-	// RawRange returns the distinct stored rows of a range (every replica asked) and the replicas
-	// that answered.
-	RawRange(ctx context.Context, q RangeQuery) (rows []RawRow, answered []string, err error)
+	// PartRows returns the rows of the part with exactly this name (an INSERT's original part, as
+	// long as it has not been merged) for (day, partition), over the given replicas (the claim's shard: part names repeat across shards), and the
+	// replicas that answered. Empty: no such part (merged away, or dropped).
+	PartRows(ctx context.Context, day int, partition int32, part string, replicas []string) (rows []RawRow, answered []string, err error)
 	// FetchesPending: a live replica has GET_PART entries for the day partition in
 	// system.replication_queue.
 	FetchesPending(ctx context.Context, day int, shard int) (bool, error)
