@@ -109,7 +109,6 @@ spec:
         - GRANT SELECT ON system.clusters
         - GRANT SELECT ON system.macros
         - GRANT SELECT ON system.merge_tree_settings
-        - GRANT SHOW COLUMNS ON system.one
         - GRANT SELECT ON system.parts
         - GRANT SELECT ON system.replicas
         - GRANT SELECT ON system.replication_queue
