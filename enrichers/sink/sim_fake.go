@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +55,7 @@ type fpart struct {
 	day         int
 	token       string
 	rows        []frow
+	mvDropped   bool // the INSERT that created it was cancelled after the raw commit (rollup pushes lost)
 	local       string
 	created     time.Time
 	visibleAt   map[string]time.Time
@@ -107,8 +109,12 @@ type fakeCH struct {
 	logOn                    bool
 	sig                      map[bkey]string
 	mismatch                 int
+	staleDropped             map[[2]int64]bool             // positions of a cancelled INSERT's part seen only after identical_retry_timeout: the documented residual
 	mvTouched                map[[2]int64]bool             // (partition, offset) of rows whose rollup push failed inside ClickHouse, or was retried under a token whose push failed
 	extraInsert              func(req InsertRequest) error // test hook, may fail an INSERT before any effect
+	dropMV                   func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
+	noQueryLog               bool                          // part_log/query_log have no entry (PartOrigins incomplete)
+	mergedNames              bool                          // Detail reports a hit's part under a merged name ("m<id>")
 }
 
 func newFake(clock *vclock, seed int64, S int, cfg faultCfg) *fakeCH {
@@ -366,6 +372,26 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 		if unk && !committed319 {
 			continue
 		}
+		if req.dropMV || f.dropMV != nil && f.dropMV(req) {
+			for _, pp := range f.parts {
+				if pp.token == req.Token && pp.day == d && pp.shard == req.Shard {
+					pp.mvDropped = true
+				}
+			}
+			// the query died after the raw commit: its rollup pushes are lost, nothing is registered.
+			// Later INSERTs under this token (a longer claim of the next owner) push their rows to the
+			// starved rollup: those positions are touched as well (as for a failed push).
+			if _, ok := f.mvFail[k]; !ok {
+				f.mvFail[k] = 0
+			}
+			for _, row := range rows {
+				if f.mvTouched == nil {
+					f.mvTouched = map[[2]int64]bool{}
+				}
+				f.mvTouched[[2]int64{int64(row.Partition), row.Offset}] = true
+			}
+			return context.Canceled
+		}
 		// materialized views push to the rollups, each deduplicated by the same token
 		for j := 1; j <= f.cfg.rollups; j++ {
 			if f.keeper[j].has[k] {
@@ -487,7 +513,17 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				}
 				for _, row := range p.rows {
 					if row.p == q.Partition && want[row.o] {
-						out = append(out, PartHit{Offset: row.o, Time: row.t, Part: fmt.Sprintf("p%d", p.id), Replica: r,
+						name := fmt.Sprintf("p%d", p.id)
+						if f.mergedNames {
+							name = fmt.Sprintf("m%d", p.id)
+						}
+						if p.mvDropped && now.Sub(p.created) >= 10*time.Minute {
+							if f.staleDropped == nil {
+								f.staleDropped = map[[2]int64]bool{}
+							}
+							f.staleDropped[[2]int64{int64(row.p), row.o}] = true
+						}
+						out = append(out, PartHit{Offset: row.o, Time: row.t, Part: name, Replica: r,
 							Age: now.Sub(p.created), InKeeper: p.inKeeper})
 					}
 				}
@@ -545,4 +581,70 @@ func (f *fakeCH) rawCount(replica string) map[identity]int {
 		}
 	}
 	return out
+}
+
+// PartOrigins: the fake knows every part's token, row count and creation time (part_log + query_log).
+func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string) ([]PartOrigin, bool, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []PartOrigin
+	complete := true
+	seen := map[int]bool{}
+	for _, n := range names {
+		id := -1
+		if len(n) > 1 {
+			if v, err := strconv.Atoi(n[1:]); err == nil {
+				id = v
+			}
+		}
+		var p *fpart
+		for _, q := range f.parts {
+			if q.id == id {
+				p = q
+			}
+		}
+		if p == nil || f.noQueryLog {
+			complete = false
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.id), Rows: int64(len(p.rows)), Token: p.token, At: p.created})
+	}
+	return out, complete, nil
+}
+
+func (f *fakeCH) RawRange(ctx context.Context, q RangeQuery) ([]RawRow, []string, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sweep()
+	now := f.clock.Now()
+	seen := map[RawRow]bool{}
+	var out []RawRow
+	var answered []string
+	for _, reps := range f.reps {
+		for _, r := range reps {
+			if f.isDown(r) {
+				continue
+			}
+			answered = append(answered, r)
+			for _, p := range f.parts {
+				if p.day != q.Day || !p.visibleOn(r, now) {
+					continue
+				}
+				for _, row := range p.rows {
+					rr := RawRow{row.o, row.t}
+					if row.p == q.Partition && row.o >= q.Lo && row.o <= q.Hi && !seen[rr] {
+						seen[rr] = true
+						out = append(out, rr)
+					}
+				}
+			}
+		}
+	}
+	return out, answered, nil
 }

@@ -5,7 +5,8 @@
   (sanzu_clickhouse) reads to find rows already stored: REMOTE (ClickHouse 26.8 shows it as
   "READ ON REMOTE"; clusterAllReplicas fails with Code 497 without it) and SELECT on
   system.clusters + system.macros (shard count: getMacro needs SELECT on system.macros), system.replication_queue (is a part still being fetched)
-  and system.zookeeper (is a part registered in Keeper). Same user name, profile and
+  and system.zookeeper (is a part registered in Keeper), plus columns of system.part_log and system.query_log
+  (the heal of rollups after an unknown INSERT: which INSERT made a stored part). Same user name, profile and
   grants as the Helm chart (deploy/helm/sanzu/templates/clickhouse/chi.yaml). Profile sanzu_ingest
   pins the insert semantics, identically in both, so that a server upgrade cannot change them
   (26.2 changed three of these defaults). Measured in docs/benchmarks/insert-faults.md.
@@ -96,6 +97,11 @@
                 <query>GRANT SELECT ON system.replicas</query>
                 <query>GRANT SELECT ON system.replication_queue</query>
                 <query>GRANT SELECT ON system.zookeeper</query>
+                <!-- the heal of rollups left short by an unknown INSERT (docs/delivery.md): the creating INSERT's
+                     token (query_log Settings) and the original part's rows (part_log). Columns only: no
+                     query text, which holds IP literals of flow searches. -->
+                <query>GRANT SELECT(database, table, partition_id, part_name, event_type, rows, query_id, event_time, merged_from) ON system.part_log</query>
+                <query>GRANT SELECT(query_id, initial_query_id, type, event_date, Settings) ON system.query_log</query>
             </grants>
         </sanzu_ingest>
         <grafana>

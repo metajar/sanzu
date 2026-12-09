@@ -65,6 +65,7 @@ func outputSpec() *service.ConfigSpec {
 		Field(service.NewStringEnumField("mode", "claims", "rows").Description("claims: sequenced claims. rows: DLQ replay, no sequencing, token per row from token_meta.").Default("claims")).
 		Field(service.NewStringField("token_meta").Description("rows mode: metadata key holding the per-row token.").Default("")).
 		Field(service.NewIntField("max_rows").Default(50000)).
+		Field(service.NewBoolField("heal_rollups").Description("Rows found stored that this process did not send, in a part younger than identical_retry_timeout, may be the raw half of an INSERT whose sender stopped before its rollup pushes finished. The sink then re-sends that INSERT identically (token read from system.query_log, row count from system.part_log, row set verified against raw) so that the rollups catch up; when it cannot recover the INSERT exactly it only counts it (sanzu_sink_rollup_heals_total{result}, sanzu_sink_rollups_unverified_total). Needs SELECT on system.part_log and system.query_log. false: never re-send, never count.").Default(true)).
 		Field(service.NewIntField("claim_concurrency").Description("Claims of one block (a block is cut at every day change, so a midnight with interleaved collector clocks gives many short ones) resolved at a time; 1 = one at a time. EXPERIMENTAL above 1: the property test (which covers the claim state machine) runs claims one at a time.").Default(1)).
 		Field(service.NewDurationField("min_insert_interval").Description("Minimum time between INSERTs of one partition.").Default("5s")).
 		Field(service.NewDurationField("identical_retry_timeout").Default("10m")).
@@ -127,9 +128,12 @@ func newOutput(conf *service.ParsedConfig, res *service.Resources) (service.Batc
 		return nil, none, 0, err
 	}
 	mode := str("mode")
+	heal, _ := conf.FieldBool("heal_rollups")
 	hc := core.HTTPConfig{URLs: flat, User: str("user"), Password: str("password"), TLS: tlsConf,
 		Database: str("database"), Table: str("table"), LocalTable: str("local_table"), Cluster: str("cluster"),
-		LookupTimeout: dur("lookup_timeout"), InsertTimeout: dur("insert_timeout")}
+		LookupTimeout: dur("lookup_timeout"), InsertTimeout: dur("insert_timeout"),
+		// a block must outlive the identical retry and the heal of a stored part (both within identical_retry_timeout)
+		MinDedupSeconds: int((2 * dur("identical_retry_timeout")).Seconds())}
 	be, err := newBackend(hc)
 	if err != nil {
 		return nil, none, 0, err
@@ -140,6 +144,7 @@ func newOutput(conf *service.ParsedConfig, res *service.Resources) (service.Batc
 		MaxInFlight: num("max_in_flight"), BackoffInitial: dur("backoff", "initial"), BackoffMax: dur("backoff", "max"),
 		Settle:              dur("settle"),
 		CloseGrace:          dur("shutdown_grace"),
+		NoHeal:              !heal,
 		PredecessorWatchdog: dur("predecessor_watchdog"),
 		OnFatal: func(reason string) {
 			res.Logger().Errorf("sanzu_clickhouse: %s: exiting so that the process is restarted", reason)
@@ -473,9 +478,9 @@ func setInFlightGauge() {
 // ---- metrics and logging ----
 
 type metrics struct {
-	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign *service.MetricCounter
-	blocked                                                                                                *service.MetricGauge
-	lookupT, insertT, insertRows                                                                           *service.MetricTimer
+	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals *service.MetricCounter
+	blocked                                                                                                       *service.MetricGauge
+	lookupT, insertT, insertRows                                                                                  *service.MetricTimer
 }
 
 func newMetrics(m *service.Metrics) *metrics {
@@ -496,6 +501,7 @@ func newMetrics(m *service.Metrics) *metrics {
 		detail:     m.NewCounter("sanzu_sink_detail_lookups_total"),
 		settles:    m.NewCounter("sanzu_sink_settles_total"),
 		foreign:    m.NewCounter("sanzu_sink_foreign_offsets_total"),
+		heals:      m.NewCounter("sanzu_sink_rollup_heals_total", "result"),
 	}
 }
 
@@ -510,6 +516,7 @@ func (m *metrics) PartitionBlocked(p int32, reason string, s float64) {
 func (m *metrics) ClaimsLost(n int)               { m.claimsLost.Incr(int64(n)) }
 func (m *metrics) UnverifiedBlocks(n int)         { m.unverified.Incr(int64(n)) }
 func (m *metrics) RollupsUnverified(n int)        { m.rollupsUnv.Incr(int64(n)) }
+func (m *metrics) RollupHeals(r string, n int)    { m.heals.Incr(int64(n), r) }
 func (m *metrics) Errors(c string, n int)         { m.errs.Incr(int64(n), c) }
 func (m *metrics) ReplicaSkipped(r string, n int) { m.skipped.Incr(int64(n), r) }
 func (m *metrics) LookupSeconds(s float64)        { m.lookupT.Timing(int64(s * 1e9)) }
@@ -542,6 +549,7 @@ func (t tee) ForeignOffsets(n int)           { t.a.ForeignOffsets(n); t.b.Foreig
 func (t tee) LookupRowsRead(n int64)         { t.a.LookupRowsRead(n); t.b.LookupRowsRead(n) }
 func (t tee) InsertRows(n int)               { t.a.InsertRows(n); t.b.InsertRows(n) }
 func (t tee) Inserts(n int)                  { t.a.Inserts(n); t.b.Inserts(n) }
+func (t tee) RollupHeals(r string, n int)    { t.a.RollupHeals(r, n); t.b.RollupHeals(r, n) }
 
 // logHandler writes the core's slog records to the engine's logger.
 type logHandler struct {

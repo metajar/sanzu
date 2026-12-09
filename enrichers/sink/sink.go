@@ -225,6 +225,9 @@ func (s *Sink) Write(ctx context.Context, blk Block) (Result, error) {
 		return r.res, r.err
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
+	case <-s.ctx.Done():
+		// closed: a block queued behind a missing predecessor would wait for ever
+		return Result{}, s.ctx.Err()
 	}
 }
 

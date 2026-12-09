@@ -118,7 +118,7 @@ func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut
 // confirm keeps only the hits that are committed parts with a matching
 // time_received (3.4): present on >= 2 replicas, older than ConfirmAge, or
 // listed in Keeper.
-func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[int64]bool) (confirmed map[int64]bool, vanished int, complete bool, err error) {
+func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[int64]bool, sent map[int64]bool) (confirmed map[int64]bool, vanished int, complete bool, young []string, err error) {
 	// All of rem is asked, not only the hits: the detail answer is one snapshot, so that a
 	// part that committed between the lookup and now cannot be seen for some rows only
 	// (a claim would then start in the middle of it with another token).
@@ -144,7 +144,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 		return e
 	})
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, false, nil, err
 	}
 	complete = true
 	ans := map[string]bool{}
@@ -170,6 +170,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 		wantTime[it.row.Offset] = it.row.Time
 	}
 	out := map[int64]bool{}
+	youngSet := map[string]bool{}
 	found := map[int64]bool{}
 	for _, ph := range parts {
 		found[ph.Offset] = true
@@ -178,6 +179,10 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 		}
 		if len(replicas[ph.Part]) >= 2 || ph.Age >= s.cfg.ConfirmAge || ph.InKeeper {
 			out[ph.Offset] = true
+			if !sent[ph.Offset] && ph.Age < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] {
+				youngSet[ph.Part] = true
+				young = append(young, ph.Part)
+			}
 		}
 	}
 	// A hit the detail query cannot find again: the part was dropped (an unknown-outcome local
@@ -187,7 +192,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 			vanished++
 		}
 	}
-	return out, vanished, complete, nil
+	return out, vanished, complete, young, nil
 }
 
 func (s *Sink) tokenFor(ci claimInfo, rem []*item, v int) string {
@@ -311,6 +316,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		freshOK     bool      // an INSERT under a fresh :v token returned OK
 		waitSince   time.Time // the claim has been holding or settling since (zero: not waiting)
 		lastWarn    time.Time
+		healDone    = map[string]bool{} // tokens whose heal was attempted in this resolve
 	)
 	// warnWait logs a claim that has been holding or settling for more than 30 s (counted from its
 	// first wait): once, then at most every 5 min.
@@ -343,8 +349,14 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				var vanished int
 				var detailComplete bool
 				nhits := len(hits)
-				if hits, vanished, detailComplete, err = s.confirm(ctx, ci, rem, hits); err != nil {
+				var young []string
+				if hits, vanished, detailComplete, young, err = s.confirm(ctx, ci, rem, hits, sent); err != nil {
 					return nil, err
+				}
+				if len(young) > 0 {
+					if err := s.healStored(ctx, ci, rem, young, healDone); err != nil {
+						return nil, err
+					}
 				}
 				if len(hits) < nhits && !detailComplete {
 					// "not stored" rests on a view without a silent replica: treat like an
@@ -565,7 +577,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			stored := lk.hits
 			if len(stored) > 0 && !s.cfg.Variant.NoConfirm {
 				var cerr error
-				if stored, _, _, cerr = s.confirm(ctx, ci, rem, stored); cerr != nil {
+				if stored, _, _, _, cerr = s.confirm(ctx, ci, rem, stored, nil); cerr != nil {
 					return nil, cerr
 				}
 			}
