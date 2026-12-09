@@ -26,12 +26,16 @@
 #   KAFKA_TOPIC_RAW      flows-raw      input topic (Helm: kafka.topics.flowsRaw.name); exactly one
 #   KAFKA_TOPIC_DLQ      flows-dlq      dead-letter topic (Helm: kafka.topics.flowsDlq.name)
 #   KAFKA_CONSUMER_GROUP sanzu-connect  consumer group (Helm: kafka.connectGroup)
-#   CONNECT_INPUT_BATCH_COUNT   10000  records of one partition per block (an INSERT is at most
+#   CONNECT_INPUT_BATCH_COUNT   1000   records of one partition per block (an INSERT is at most
 #                        CONNECT_SINK_MAX_ROWS rows of one day; blocks are cut by count or period)
 #   CONNECT_INPUT_BATCH_PERIOD  5s     longest a partition waits to fill a block; also the shortest
 #                        time between two INSERTs of one partition (INSERT/s <= partitions / period)
-#   CONNECT_CHECKPOINT_LIMIT    60000  un-acked records per partition; at least CONNECT_SINK_MAX_ROWS
-#                        + CONNECT_INPUT_BATCH_COUNT, or a full claim cannot be held
+#   CONNECT_CHECKPOINT_LIMIT    20000  un-acked records per partition (at least CONNECT_INPUT_BATCH_COUNT; an
+#                        INSERT is never larger than this)
+#   CONNECT_FETCH_MAX_BYTES     8MiB   largest fetch per partition from Kafka
+#   CONNECT_MAX_IN_FLIGHT_ROWS  -1     rows held by blocks waiting for their turn or for ClickHouse
+#                        (-1 = derived from the Go memory limit, 0 = unbounded)
+#   CONNECT_SINK_CLAIM_CONCURRENCY 1   claims of one block resolved in parallel (experimental)
 #   CONNECT_SINK_MAX_ROWS       50000  rows per INSERT
 #   CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT 10m  how long a block that may have reached ClickHouse is re-sent
 #                        identically before the sink looks it up under a new token
@@ -88,15 +92,19 @@ input:
         password: "${KAFKA_SASL_PASSWORD:}"
     topics: [ "${KAFKA_TOPIC_RAW:flows-raw}" ]
     consumer_group: "${KAFKA_CONSUMER_GROUP:sanzu-connect}"
-    checkpoint_limit: ${CONNECT_CHECKPOINT_LIMIT:60000}
+    checkpoint_limit: ${CONNECT_CHECKPOINT_LIMIT:20000}
+    fetch_max_bytes: ${CONNECT_FETCH_MAX_BYTES:8MiB}
     # One block = consecutive offsets of one partition (batching is per topic-partition).
     batching:
-      count: ${CONNECT_INPUT_BATCH_COUNT:10000}
+      count: ${CONNECT_INPUT_BATCH_COUNT:1000}
       period: ${CONNECT_INPUT_BATCH_PERIOD:5s}
   processors:
     # Numbers the blocks of each partition, in the order read (input processors run serially).
     - sanzu_block:
         topic: "${KAFKA_TOPIC_RAW:flows-raw}"
+        # Rows held in memory by blocks waiting for their turn or for ClickHouse (-1 = derived: 40% of
+        # GOMEMLIMIT / 3 KB per held row; 0 = off).
+        max_in_flight_rows: ${CONNECT_MAX_IN_FLIGHT_ROWS:-1}
 
 pipeline:
   # CONNECT_THREADS: processing threads per Connect replica (-1 = one per CPU).
@@ -217,6 +225,10 @@ pipeline:
         - check: errored()
           processors:
             - mapping: 'root = @sanzu_raw'
+    # Serialize the decoded row: a row held until its block is inserted costs about 2.0 KB serialized
+    # against 7.0 KB structured (enrichers/build/connect/sink/mem_test.go). The output reads the JSON.
+    - label: compact
+      mapping: 'root = content()'
 
 
 # Output. Everything goes through one `fallback`:
@@ -250,6 +262,8 @@ output:
             topic: '${KAFKA_TOPIC_RAW:flows-raw}'
             mode: claims
             max_rows: ${CONNECT_SINK_MAX_ROWS:50000}
+            # Claims of one block resolved in parallel (a block splits into claims at day changes and max_rows; experimental).
+            claim_concurrency: ${CONNECT_SINK_CLAIM_CONCURRENCY:1}
             min_insert_interval: '${CONNECT_INPUT_BATCH_PERIOD:5s}'
             identical_retry_timeout: '${CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT:10m}'
             visibility_timeout: '${CONNECT_SINK_VISIBILITY_TIMEOUT:60m}'

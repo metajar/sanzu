@@ -85,6 +85,14 @@
     </ol>
   </div>
   <div class="nav-section">
+    <h2 class="nav-heading">Coming from Apache Druid</h2>
+    <ol class="nav-list">
+      <li><a href="../druid/index.html">Sanzu for Druid users</a></li>
+      <li><a href="../druid/migration.html">Move a Druid NetFlow setup</a></li>
+      <li><a href="../druid/gaps.html">What you lose and what is still missing</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
     <h2 class="nav-heading">Operate</h2>
     <ol class="nav-list">
       <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
@@ -325,7 +333,7 @@
 <h3 id="sanzurollupmismatch">SanzuRollupMismatch</h3>
 <p><strong>Rule:</strong> <code>sanzu_rollup_mismatch_hours</code> (from the <code>clickhouse-rollup-reconcile</code> scrape) is above 0 for 5 minutes, per rollup and replica. The table behind it already requires two checks 15 minutes apart to agree on a difference, so <code>for</code> only rides out a missed scrape.</p>
 <p><strong>It means:</strong> for that many closed hours, flows, bytes or packets in a rollup differ from the raw flows on that replica, so dashboards reading that rollup are wrong for them. See <a href="#rollup-reconciliation">Rollup reconciliation</a> for what a check is and what it cannot see.</p>
-<p><strong>Do:</strong> follow the runbook in <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a> ("When SanzuRollupMismatch fires"): list the hours, rule out a replica catching up or late data still arriving, then decide which side is wrong. <strong>Run the provenance audit for the hour before rebuilding anything:</strong> if raw holds a block twice (possible after a ClickHouse crash mid-insert) and the rollups agree, rebuilding from raw would copy the duplicates into rollups that were right — and note that a rollup agreeing with raw does not prove raw right: in the measured cases one rollup was doubled along with raw and both were wrong. Rebuild only by deleting the hour first; re-inserting without the delete counts it twice.</p>
+<p><strong>Do:</strong> follow the runbook in <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a> ("When SanzuRollupMismatch fires"): list the hours, rule out a replica catching up or late data still arriving, then decide which side is wrong. <strong>Run the provenance audit for the hour before rebuilding anything.</strong> <em>Unreleased, exactly-once mode:</em> if raw has 0 duplicate <code>(partition, offset)</code> pairs and no rows are missing against Kafka, raw is authoritative: rebuild all three rollups from it (a failed rollup push aborts all three pushes of that insert, and after a race between two writers all three rollups can be over raw by the same amount and agree with each other). <em>Released 0.1.x and at-least-once mode:</em> if raw holds a block twice (possible after a ClickHouse crash mid-insert) and the rollups agree, rebuilding from raw would copy the duplicates into rollups that were right — and note that a rollup agreeing with raw does not prove raw right: in the measured cases one rollup was doubled along with raw and both were wrong. Rebuild only by deleting the hour first; re-inserting without the delete counts it twice.</p>
 
 <h3 id="sanzurollupreconcilestale">SanzuRollupReconcileStale</h3>
 <p><strong>Rule:</strong> <code>sanzu_rollup_check_age_seconds</code> is above 3600 for 5 minutes, per replica.</p>

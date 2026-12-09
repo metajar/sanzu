@@ -1,0 +1,373 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Move a Druid NetFlow setup · Sanzu</title>
+<meta name="description" content="Map Druid concepts to Sanzu, then move a NetFlow datasource in steps 0 to 7, with the three clocks of enrichment and a Druid SQL to ClickHouse SQL crib.">
+<meta name="sanzu:source" content="docs/research/druid-v2/migration-guide.md docs/rollups.md docs/enrichment.md docs/enrichers.md docs/dlq-replay.md deploy/helm/README.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/druid/migration.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Move a Druid NetFlow setup · Sanzu">
+<meta property="og:description" content="Map Druid concepts to Sanzu, then move a NetFlow datasource in steps 0 to 7, with the three clocks of enrichment and a Druid SQL to ClickHouse SQL crib.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/druid/migration.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Coming from Apache Druid</h2>
+    <ol class="nav-list">
+      <li><a href="../druid/index.html">Sanzu for Druid users</a></li>
+      <li><a href="../druid/migration.html" aria-current="page">Move a Druid NetFlow setup</a></li>
+      <li><a href="../druid/gaps.html">What you lose and what is still missing</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/enrichers.html">Enrichers</a></li>
+      <li><a href="../operate/dlq-replay.html">Replay the DLQ</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Move a Druid NetFlow setup</h1>
+    <p class="lead">For a team that sends flow records into Druid (a collector, then Kafka, then a Druid Kafka supervisor) and wants to move to Sanzu. A concept map, eight steps, the three clocks that decide what an attribute means, and a query crib.</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Coming from Apache Druid</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 3</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/research/druid-v2/migration-guide.md">docs/<wbr>research/<wbr>druid-v2/<wbr>migration-guide.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/<wbr>enrichers.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<div class="callout callout-warning">
+  <p class="callout-title">Read the gaps first</p>
+  <p>A few Druid capabilities have no Sanzu equivalent yet, and one of them is about accuracy: at-least-once delivery. Read <a href="gaps.html">What you lose and what is still missing</a> and <a href="index.html#double-counting">Double counting today</a> before step 1.</p>
+</div>
+<p>Statements describe Sanzu 0.1.1 unless they say <strong>unreleased (in the next release)</strong>: merged into the repository, not in a release. &ldquo;Not verified&rdquo; means the study found no source. Sanzu terms link to the <a href="../learn/glossary.html">glossary</a>.</p>
+
+<h2 id="concept-map">Concept map</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Druid concept</th><th scope="col">Sanzu or ClickHouse equivalent</th><th scope="col">Notes</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Datasource</th><td>Raw table <code>sanzu.flows</code> plus summary tables <code>sanzu.flows_1m</code>, <code>flows_5m</code>, <code>flows_1h</code> (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>)</td><td>One logical flow datasource becomes four tables: raw plus three <a href="../learn/glossary.html#rollup">rollups</a>.</td></tr>
+    <tr><th scope="row"><code>__time</code> and <code>timestampSpec</code></th><td><code>time_received</code>: receipt time at the collector, in whole seconds. Raw also keeps <code>time_flow_start</code> and <code>time_flow_end</code>.</td><td>Rollups bucket <strong>receipt</strong> time, not flow start. If your Druid <code>__time</code> was flow start, hourly totals near boundaries will differ. Sub-second precision is lost.</td></tr>
+    <tr><th scope="row">Segment, time chunk</th><td>MergeTree part inside a daily or monthly partition (<a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0001_flows.sql">0001_flows.sql</a>)</td><td>Merges happen automatically; there is no compaction task to schedule. Sanzu ships no Druid segment importer; a third-party one is not verified.</td></tr>
+    <tr><th scope="row">Secondary partitioning, shard spec</th><td>Sort key <code>(toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)</code>; shards via a Distributed table</td><td>There is no index on addresses, AS or ports. See <a href="gaps.html">gaps</a>.</td></tr>
+    <tr><th scope="row">Ingestion spec, supervisor</th><td>goflow2 (decode), then Kafka topic <code>flows-raw</code>, then Redpanda Connect with <code>connect/pipeline.yaml</code> (normalize, enrich, insert)</td><td>There is no spec to write. Sanzu's schema is fixed (<a href="../reference/schema.html">Schema columns</a>). Extra fields need a pipeline change and a migration.</td></tr>
+    <tr><th scope="row"><code>transformSpec</code>, filters</th><td>Bloblang in <code>connect/pipeline.yaml</code> and <code>connect/processors/*.yaml</code></td><td>Editing them is development work, not configuration.</td></tr>
+    <tr><th scope="row"><code>metricsSpec</code>: <code>longSum</code> of bytes and packets, <code>count</code></th><td>Raw: one row per flow. Rollups: <code>bytes</code>, <code>packets</code> and <code>flow_count</code>, which is <code>count()</code> of raw rows</td><td>Druid <code>SUM(count)</code> becomes <code>count()</code> on raw or <code>sum(flow_count)</code> on a rollup.</td></tr>
+    <tr><th scope="row"><code>granularitySpec.rollup</code> and <code>queryGranularity</code></th><td>Materialized views into SummingMergeTree at 1m, 5m and 1h</td><td>Both are best-effort in storage. <strong>Always <code>sum()</code> the measures and <code>GROUP BY</code>.</strong></td></tr>
+    <tr><th scope="row">HLL and Theta sketch metrics</th><td><strong>None shipped.</strong> Exact <code>uniqExact</code> on raw only (15 days).</td><td>Distinct counts beyond 15 days are not available. Sketch tables are an open item: see <a href="gaps.html">gaps</a>.</td></tr>
+    <tr><th scope="row">Lookups (query time)</th><td>Enrichment at processing time. Four built-in processors (exporter, interface, GeoIP, prefix) read data compiled from CSV files, and a GeoIP <code>.mmdb</code> file, loaded when Connect starts. <strong>Unreleased (in the next release):</strong> enrichers (<code>netbox_device</code>, <code>netbox_interface</code>, <code>customer</code>, or your own through a Go SDK or the <code>remote</code> HTTP protocol) pull from an outside source while Connect runs (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</td><td>Different semantics: see <a href="#clocks">the three clocks</a>.</td></tr>
+    <tr><th scope="row">Load and drop rules</th><td>Fixed per-table <a href="../learn/glossary.html#ttl">TTL</a>: raw 15 days, 1m 7 days, 5m 90 days, 1h 365 days, whole parts dropped</td><td>No tiers and no deep-storage queries. Change TTLs only by migration.</td></tr>
+    <tr><th scope="row">Kill task</th><td>Part drop by TTL</td><td>Deletion runs in the background. The TTL is not an exact erasure deadline.</td></tr>
+    <tr><th scope="row">Deep storage</th><td>None for live data. Optional S3 backup of the 5m and 1h tables only (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>)</td><td>Raw rows and the 1m table are not backed up.</td></tr>
+    <tr><th scope="row">Druid SQL</th><td>ClickHouse SQL</td><td>See <a href="#crib">the query crib</a>.</td></tr>
+    <tr><th scope="row">Native JSON queries, Pivot</th><td>Grafana dashboards, provisioned as JSON; UI edits cannot be saved (<a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/dashboards/README.md</a>)</td><td>Rebuild them by hand. Sanzu ships no Pivot importer; a third-party one is not verified.</td></tr>
+    <tr><th scope="row">Query laning, tiers, result cache</th><td>None configured in 0.1.1</td><td>ClickHouse has profiles, workloads and a query cache. Not shipped; see <a href="gaps.html">gaps</a>.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="steps">Step by step</h2>
+
+<h3 id="step-0">Step 0: write down your Druid contract</h3>
+<p>For each flow datasource, record:</p>
+<ul>
+  <li>the <code>__time</code> source and precision;</li>
+  <li>the dimension list, the metrics and whether a <code>count</code> metric exists;</li>
+  <li><code>queryGranularity</code> and <code>segmentGranularity</code>;</li>
+  <li>every sketch metric;</li>
+  <li>the lookups used, and whether reports expect current or historical names;</li>
+  <li>the retention rules per tier, and how far back raw-grain data is queried;</li>
+  <li>the queries and dashboards in use, with their SQL context flags (<code>useApproximateCountDistinct</code>, <code>useApproximateTopN</code>).</li>
+</ul>
+<p>Also list the queries that need <strong>source or destination addresses or ports older than 15 days</strong>. Sanzu cannot answer them.</p>
+
+<h3 id="step-1">Step 1: stand up Sanzu next to Druid</h3>
+<ul>
+  <li><strong>Evaluation:</strong> Docker Compose, for evaluation and not HA (<a href="../start/quick-start.html">Docker quick start</a>).</li>
+  <li><strong>Production:</strong> Helm (<a href="../operate/helm-install.html">Install on Kubernetes</a>).
+    <ol>
+      <li>Install the Strimzi and Altinity operators.</li>
+      <li>Provide a UDP-capable LoadBalancer.</li>
+      <li>Choose the enrichment data. The chart refuses to render without it, unless you pass <code>connect.sampleData=true</code> for a demo.</li>
+    </ol>
+  </li>
+  <li><strong>Sizing:</strong> see <a href="../operate/sizing.html">Sizing and scaling</a>. Load test B's figures were measured on one 16-vCPU host with UDP bypassed. Above 16,000 flows/s they are extrapolated (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/benchmarks/load-test-b.md</a>).</li>
+</ul>
+
+<h3 id="step-2">Step 2: point exporters at Sanzu</h3>
+<p>This replaces the Druid ingestion spec with goflow2 and Connect.</p>
+<ul>
+  <li><strong>Preferred: send the exporters' UDP to Sanzu's collectors.</strong>
+    <ul>
+      <li>Sanzu's pipeline expects goflow2's framed protobuf on <code>flows-raw</code>. It cannot consume the JSON your Druid supervisor reads.</li>
+      <li>Preserve the exporter source address through the load balancer: <code>externalTrafficPolicy: Local</code> and ClientIP affinity (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>).</li>
+    </ul>
+  </li>
+  <li><strong>For a parallel run,</strong> duplicate the UDP stream with a UDP fan-out or an exporter-side second destination, so Druid and Sanzu see the same packets. Kafka-level fan-out works only if both consume goflow2 protobuf. Not verified for your collector.</li>
+  <li><strong>Sampling.</strong> Check that every exporter reports its sampling rate, or put it in <code>connect/data/exporters.csv</code>. A rate of 0 means unknown: the flow is flagged <code>sampling</code> and scaled as 1:1 (<a href="../start/onboarding-exporter.html">Onboard an exporter</a>).</li>
+</ul>
+
+<h3 id="step-3">Step 3: rollup spec to materialized views</h3>
+<ul>
+  <li>Sanzu's rollups have a fixed key: the time bucket plus 33 dimension columns. They hold no addresses or ports.
+    <ul>
+      <li>If your Druid rollup kept a dimension Sanzu lacks (for example /24 prefixes, ports, ASN pairs by prefix), you need a new materialized view and a migration.</li>
+      <li>Migrations must be additive: they run before the new Connect, against the old ClickHouse.</li>
+    </ul>
+  </li>
+  <li>New materialized views see <strong>new inserts only</strong>. To fill history, follow the backfill procedure in <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>. It deletes the range before inserting, so it cannot double count. The raw table holds only 15 days, so a backfill recovers at most that much.
+    <ul><li>Never insert the same range twice: SummingMergeTree adds the copies.</li></ul>
+  </li>
+</ul>
+
+<h3 id="step-4">Step 4: lookups to enrichment</h3>
+<p>Map each Druid lookup to a Sanzu processor or enricher.</p>
+<ul>
+  <li>Built-in processors (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/enrichment.md</a>):
+    <ul>
+      <li><strong>exporter:</strong> name, site, role and sampling rate, keyed by exporter address;</li>
+      <li><strong>interface:</strong> name, description, speed and boundary;</li>
+      <li><strong>prefix:</strong> network name, site, role and tenant, by longest prefix match;</li>
+      <li><strong>geoip:</strong> country, plus AS when the flow reports 0.</li>
+    </ul>
+  </li>
+  <li>Unreleased (in the next release), off by default: enrichers for data that lives in another system (<a href="../operate/enrichers.html">Enrichers</a>).
+    <ul>
+      <li><code>netbox_device</code> looks up the exporter's address and writes <code>exporter_nb_*</code> columns.</li>
+      <li><code>netbox_interface</code> looks up the in and out interface and writes <code>in_if_nb_*</code> and <code>out_if_nb_*</code>.</li>
+      <li><code>customer</code> matches source and destination address by longest prefix against a CSV file or URL and writes <code>src_customer_*</code> and <code>dst_customer_*</code>.</li>
+      <li>Your own source: a Go SDK, or the <code>remote</code> HTTP protocol in any language. The answers are cached inside Connect.</li>
+      <li>Each flow is stored whatever happens. <code>enrich_missing</code> carries the flag <code>&lt;name&gt;</code> (the source has no such object), <code>&lt;name&gt;:unavailable</code> (could not be determined, a gap) or <code>&lt;name&gt;:stale</code> (the source is failing and the value is older than its limit).</li>
+    </ul>
+  </li>
+  <li>Workflow for the built-in processors:
+    <ol>
+      <li>Edit the CSV.</li>
+      <li>Run <code>make enrich-data</code>.</li>
+      <li>Commit <code>connect/data/gen/</code>.</li>
+      <li>Restart Connect.</li>
+    </ol>
+  </li>
+  <li><strong>The restart rebalances the consumer group, so uncommitted batches are re-read and can be stored twice.</strong> Refresh at a quiet time, and expect possible duplicates in 0.1.1 and in at-least-once mode (the unreleased exactly-once mode does not store a re-read batch twice in raw). The size of this window on a graceful restart is not measured. An enricher that syncs a list needs no restart to pick up a change at its source.</li>
+  <li>Enrichers do not repair stored rows. <code>:unavailable</code> rows stay as they are (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</li>
+  <li>On Kubernetes, supply a real data volume. The sample GeoIP database is synthetic.</li>
+</ul>
+
+<h3 id="step-5">Step 5: retention rules to TTL</h3>
+<ul>
+  <li>Compare your load and drop rules with Sanzu's fixed TTLs (see the concept map).</li>
+  <li>Longer raw retention, or a cold tier, is not shipped. Size disk from measured bytes per flow. Sanzu has not published a real-cardinality figure. A load generator with realistic cardinality is unreleased (in the next release); the rollup ratios and bytes per flow measured with it are not done yet.</li>
+  <li>Plan where data older than Sanzu's TTLs lives: keep Druid read-only, or export it (step 7).</li>
+</ul>
+
+<h3 id="step-6">Step 6: Druid SQL to ClickHouse SQL</h3>
+<p>Rewrite each query; <a href="#crib">the crib</a> has the common translations. For parity tests, run Druid with <code>useApproximateCountDistinct=false</code> and <code>useApproximateTopN=false</code>, and check EXPLAIN. Otherwise you are comparing an approximation with an exact answer.</p>
+
+<h3 id="step-7">Step 7: history and cutover</h3>
+<ol class="steps">
+  <li><span class="step-title">Do not load Druid's aggregated rows into <code>sanzu.flows</code>.</span>
+    <p>Each raw row counts as one flow in every rollup. A historical row that represents 500 flows would be counted as 1. Keep history at its own grain: leave Druid running read-only, or export query results (https://druid.apache.org/docs/latest/tutorials/tutorial-extern/) into a separate ClickHouse table that your queries union on purpose.</p></li>
+  <li><span class="step-title">Split backfill from live with an offset or ingestion watermark, not a wall-clock time.</span>
+    <p>Late records can cross a wall-clock handover.</p></li>
+  <li><span class="step-title">An aggregated datasource cannot give back dropped fields.</span>
+    <p>If Druid discarded addresses, neither system can recover them.</p></li>
+  <li><span class="step-title">Acceptance gate (proposed, not a shipped test).</span>
+    <p>Over closed UTC windows, per exporter and interface, reconcile: input observations; stored rows plus classified DLQ rejects; unscaled bytes and packets; scaled estimates and the unknown-rate share; IPv4 and IPv6 subnet membership; exact ranked talkers with a tie-break. Check gaps and duplicates separately by identity, because equal totals let them cancel. Exercise a restart, a DLQ replay, a late arrival, and a query that spans the 15-day raw boundary. Unreleased (in the next release): the provenance audit (<code>make audit-provenance</code>) counts duplicate rows and missing offsets for a time window on the Docker stack. It covers the duplicate and gap part of this check, not the totals.</p></li>
+  <li><span class="step-title">Keep Druid and its cold history until the gate passes.</span></li>
+</ol>
+
+<h2 id="clocks">Three clocks: what an attribute means</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Where the label comes from</th><th scope="col">When it was decided</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Druid query-time lookup</th><td><strong>Query time.</strong> &ldquo;Lookups do not have history. They always use the current data.&rdquo; (https://druid.apache.org/docs/latest/querying/lookups/) Old data shows today's names.</td></tr>
+    <tr><th scope="row">Sanzu enrichment</th><td><strong>Processing time.</strong> Set when Connect processes the record. Built-in processors use files loaded at Connect start. In steady state this is seconds after receipt: load test B measured newest-row age p50 and p99 of 1.2 and 2.2 s at 16,009 flows/s (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/benchmarks/load-test-b.md</a>). During a backlog, a replay or after a missed restart, it can be later or stale.</td></tr>
+    <tr><th scope="row">Sanzu enrichers (unreleased, in the next release)</th><td><strong>Processing time, with a freshness limit.</strong> A listed source is re-read every 10 minutes by default and the table in memory is replaced in one step. Flows get the values current when they are processed, not when they were captured, after consumer lag, an outage or a DLQ replay. A failing source leaves values in use and flags them <code>:stale</code> past their limit (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</td></tr>
+    <tr><th scope="row">Sanzu DLQ replay</th><td>Decode-stage records are re-processed <strong>at replay time</strong>, with today's files. Insert-stage records keep the attributes stamped the first time (<a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/dlq-replay.md</a>).</td></tr>
+  </tbody>
+</table>
+</div>
+<ul>
+  <li>Neither Druid nor Sanzu gives true event-time history.</li>
+  <li>To restate old data with new names, you must rebuild or correct the rows. Sanzu has no tool for it.</li>
+  <li>A &ldquo;current name&rdquo; overlay at query time (ClickHouse dictionaries) is not shipped: see <a href="gaps.html">gaps</a>.</li>
+</ul>
+
+<h2 id="crib">Query translation crib</h2>
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Druid SQL</th><th scope="col">ClickHouse SQL on Sanzu</th></tr></thead>
+  <tbody>
+    <tr><td><code>TIME_FLOOR(__time, 'PT5M')</code></td><td><code>toStartOfFiveMinute(time_received)</code></td></tr>
+    <tr><td><code>SUM("count")</code></td><td><code>count()</code> on <code>flows</code>; <code>sum(flow_count)</code> on a rollup</td></tr>
+    <tr><td><code>SUM(bytes)</code>, with sampling pre-scaled at ingest</td><td><code>sum(bytes * if(sampling_rate = 0, 1, sampling_rate))</code>. Sanzu stores unscaled values; check how your Druid spec scaled them.</td></tr>
+    <tr><td><code>COUNT(DISTINCT src_addr)</code> (approximate by default)</td><td><code>uniqExact(src_addr)</code> on <code>flows</code> (15 days only)</td></tr>
+    <tr><td><code>GROUP BY x ORDER BY SUM(bytes) DESC LIMIT 10</code> (may run as approximate TopN)</td><td>The same SQL; exact. Add a tie-break column for stable ranks.</td></tr>
+    <tr><td><code>LOOKUP(if_index, 'ifnames')</code></td><td>The stamped column, for example <code>in_if_name</code></td></tr>
+    <tr><td><code>IPV4_MATCH(src, '10.0.0.0/8')</code></td><td><code>isIPAddressInRange(toString(src_addr), '::ffff:10.0.0.0/104')</code>, or compare against the mapped range. <strong>Not tested.</strong> IPv4 is stored v4-mapped, so verify the expression on your data.</td></tr>
+    <tr><td>Query from a rollup datasource</td><td>Choose the table by time range: 1m (7 days), 5m (90 days), 1h (365 days), as the dashboards do.</td></tr>
+  </tbody>
+</table>
+</div>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../druid/index.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Sanzu for Druid users</span></a>
+  <a class="pager-next" href="../druid/gaps.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">What you lose and what is still missing</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/druid/migration.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/druid/migration.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#concept-map">Concept map</a></li>
+    <li><a href="#steps">Step by step</a>
+      <ol>
+        <li><a href="#step-0">Step 0: write down your Druid contract</a></li>
+        <li><a href="#step-1">Step 1: stand up Sanzu next to Druid</a></li>
+        <li><a href="#step-2">Step 2: point exporters at Sanzu</a></li>
+        <li><a href="#step-3">Step 3: rollup spec to materialized views</a></li>
+        <li><a href="#step-4">Step 4: lookups to enrichment</a></li>
+        <li><a href="#step-5">Step 5: retention rules to TTL</a></li>
+        <li><a href="#step-6">Step 6: Druid SQL to ClickHouse SQL</a></li>
+        <li><a href="#step-7">Step 7: history and cutover</a></li>
+      </ol>
+    </li>
+    <li><a href="#clocks">Three clocks: what an attribute means</a></li>
+    <li><a href="#crib">Query translation crib</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

@@ -26,6 +26,11 @@
       ["start/your-own-flows.html", "Send your own flows"],
       ["start/onboarding-exporter.html", "Onboard an exporter"]
     ]},
+    {"title": "Coming from Apache Druid", "pages": [
+      ["druid/index.html", "Sanzu for Druid users"],
+      ["druid/migration.html", "Move a Druid NetFlow setup"],
+      ["druid/gaps.html", "What you lose and what is still missing"]
+    ]},
     {"title": "Operate", "pages": [
       ["operate/helm-install.html", "Install on Kubernetes"],
       ["operate/sizing.html", "Sizing and scaling"],

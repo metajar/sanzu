@@ -405,3 +405,50 @@ func TestRowsModeRowWithoutCoordinatesTakesThePlainPath(t *testing.T) {
 		})
 	}
 }
+
+// Whatever happens to a batch in the output (stored, row failures, an error, a cancelled context,
+// a retry of the same batch), the rows it held in the in-flight budget come back: after every
+// batch has been through WriteBatch the budget is empty. A leak would starve the input for good.
+func TestBudgetIsEmptyAfterEveryOutcome(t *testing.T) {
+	sb := core.NewSimBackend()
+	o := rowsOutput(t, sb)
+	processBudget.setLimit(1000)
+	t.Cleanup(func() { processBudget.setLimit(0) })
+	mk := func(part int, seq string, n int, mod func(i int, m *service.Message)) service.MessageBatch {
+		var b service.MessageBatch
+		for i := 0; i < n; i++ {
+			m := rowMsg(sb.Now(), part, int64(1000*part+i), fmt.Sprintf("tok-%d-%s-%d", part, seq, i))
+			m.MetaSet(SeqMeta, seq)
+			if mod != nil {
+				mod(i, m)
+			}
+			b = append(b, m)
+		}
+		if err := processBudget.acquire(context.Background(), budgetKey(strconv.Itoa(part), seq), n, nil); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	ok := mk(1, "1", 10, nil)
+	bad := mk(2, "1", 10, func(i int, m *service.Message) {
+		if i%3 == 0 {
+			m.SetError(errors.New("decode failed"))
+		}
+	})
+	canc := mk(3, "1", 10, nil)
+	retried := mk(4, "1", 10, nil)
+	if err := writeBounded(t, o, ok); err != nil {
+		t.Fatal(err)
+	}
+	writeBounded(t, o, bad) // row failures: a BatchError
+	if err := o.WriteBatch(cancelled, canc); err == nil {
+		t.Log("cancelled write returned nil")
+	}
+	writeBounded(t, o, retried)
+	writeBounded(t, o, retried) // the retry wrapper sends the same batch again
+	if n := processBudget.inFlight(); n != 0 {
+		t.Fatalf("%d rows still held in the budget after every batch went through the output", n)
+	}
+}

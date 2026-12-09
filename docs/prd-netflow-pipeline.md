@@ -77,7 +77,7 @@ Internal network engineers, single tenant. Access is through Grafana behind exis
 | Design load-test ceiling | 500,000 flows/s |
 | Ingest latency | Queryable within 60 s of receipt |
 | Loss, collector to ClickHouse | Under 0.1% |
-| Delivery | At-least-once; rare duplicates accepted |
+| Delivery | At-least-once; rare duplicates accepted (0.1.x). Unreleased: exactly-once into raw by default, at-least-once as a mode: [delivery.md](delivery.md) |
 | Replay buffer | 24-48 h of raw flows in Kafka |
 
 "Infinite horizontal scale" is defined as: each tier grows by adding replicas, partitions or shards, and none requires a redesign or a schema change to do so.
@@ -258,7 +258,7 @@ No dates. Each milestone has an exit criterion.
 | Schema approach | Akvorado's ideas, DDL written from scratch | AGPL-3.0: reuse concepts, copy nothing |
 | Retention | 15 d raw, 7 d / 90 d / 1 y rollups | Akvorado's defaults; fast queries without storing detail forever |
 | Sharding | Random via distributed table | No rebalancing when shards are added |
-| Delivery | At-least-once | Exactly-once cost is not justified for sampled data |
+| Delivery | At-least-once (0.1.x); exactly-once into raw is unreleased and the default there, see [delivery.md](delivery.md) | The original decision: exactly-once cost was not justified for sampled data. Revisited because crash replays measurably double-counted |
 | Time basis | Time received | Exporter clocks and long flows are unreliable for bucketing |
 | AS source | Flow AS, then processor lookup | Routers often report zero |
 | ClickHouse hosting | Self-hosted, Altinity operator | Control and cost at scale |
@@ -274,7 +274,7 @@ No dates. Each milestone has an exit criterion.
 5. **Collector restarts.** A restarted goflow2 pod drops NetFlow v9 and IPFIX data until templates are re-sent. Short template refresh (C6) limits the gap.
 6. **Uneven rollups after adding shards.** `flows_1h` stays lopsided for up to a year after a shard is added. Expected to be harmless given its size; confirm at the 500,000 flows/s test.
 7. **Licensing.** Akvorado is AGPL-3.0. This project reuses its design ideas only and is internal. Any plan to distribute or offer it externally needs legal review first.
-8. **Duplicates.** At-least-once delivery means a crash can double-count a batch. Acceptable under the non-goals; would not be for billing.
+8. **Duplicates.** In 0.1.x (and the `at-least-once` mode) a crash can double-count a batch. Acceptable under the non-goals; would not be for billing. The unreleased exactly-once mode removes the duplicate in raw and keeps rollups exact except after an in-ClickHouse write failure ([delivery.md](delivery.md)).
 
 ## 14. Credits
 

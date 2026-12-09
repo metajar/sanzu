@@ -22,6 +22,8 @@ import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cardinality_check  # noqa: E402  (zipf runs: distinct counts vs E[distinct])
 
 
 def load_env():
@@ -119,6 +121,111 @@ def cpu_by_tier():
     return cores
 
 
+def host_load():
+    try:
+        return float(open("/proc/loadavg").read().split()[0])
+    except (OSError, ValueError):
+        return None
+
+
+def cgroup_cpu():
+    """{service-instance: cumulative CPU seconds (user, sys)} of this project's containers, read
+    from the host cgroup (exact, unlike docker stats samples). {} when the cgroup is not readable."""
+    out = {}
+    ids = sh(["docker", "ps", "-q", "--no-trunc", "--filter", "label=com.docker.compose.project=" + PROJECT],
+             check=False).split()
+    for cid in ids:
+        name = sh(["docker", "inspect", "-f", "{{.Name}}", cid], check=False).strip().lstrip("/")
+        for path in ("/sys/fs/cgroup/system.slice/docker-%s.scope/cpu.stat" % cid,
+                     "/sys/fs/cgroup/docker/%s/cpu.stat" % cid):
+            try:
+                st = dict(l.split() for l in open(path))
+                out[name[len(PROJECT) + 1:] if name.startswith(PROJECT + "-") else name] = [
+                    int(st["user_usec"]) / 1e6, int(st["system_usec"]) / 1e6]
+                break
+            except (OSError, KeyError, ValueError):
+                continue
+    return out
+
+
+def cgroup_mem_peak():
+    """{service-instance: memory.peak bytes} (peak since the container started; the stack is fresh per run)."""
+    out = {}
+    ids = sh(["docker", "ps", "-q", "--no-trunc", "--filter", "label=com.docker.compose.project=" + PROJECT],
+             check=False).split()
+    for cid in ids:
+        name = sh(["docker", "inspect", "-f", "{{.Name}}", cid], check=False).strip().lstrip("/")
+        for path in ("/sys/fs/cgroup/system.slice/docker-%s.scope/memory.peak" % cid,
+                     "/sys/fs/cgroup/docker/%s/memory.peak" % cid):
+            try:
+                out[name[len(PROJECT) + 1:] if name.startswith(PROJECT + "-") else name] = int(open(path).read())
+                break
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def connect_metrics():
+    """Scrape every Connect replica's /metrics: {replica: {sample name{labels}: value}} for the
+    sanzu_sink_*, process and Go runtime series (Prometheus only reaches one replica)."""
+    res = {}
+    for cid in sh(COMPOSE + ["ps", "-q", "connect"], check=False).split():
+        text = sh(["docker", "exec", cid, "wget", "-qO-", "http://127.0.0.1:4195/metrics"], check=False)
+        m = {}
+        for line in text.splitlines():
+            if line.startswith(("sanzu_sink_", "process_", "go_gc_duration_seconds_count",
+                                "go_gc_duration_seconds_sum", "go_goroutines", "go_memstats_heap_inuse",
+                                "go_memstats_alloc_bytes_total", "input_received", "output_sent",
+                                "output_batch_sent", "output_error")):
+                try:
+                    k, v = line.rsplit(" ", 1)
+                    m[k] = float(v)
+                except ValueError:
+                    pass
+        res[cid[:12]] = m
+    return res
+
+
+def sum_series(per_replica, prefix, label=None):
+    tot = 0.0
+    for m in per_replica.values():
+        for k, v in m.items():
+            if k == prefix or k.startswith(prefix + "{"):
+                if label is None or label in k:
+                    tot += v
+    return tot
+
+
+def query_log_split(t0, t1):
+    """CPU (user+sys of the queries) and counts from system.query_log of both replicas for
+    [t0, t1] (epoch s), by user and query kind, initial queries only (MV pushes are inside the
+    INSERT's own counters). The sink has no log_comment: it is the user sanzu_ingest."""
+    q = ("SELECT user, query_kind, count() AS n, "
+         "round(sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 3) AS cpu_s, "
+         "sum(read_rows) AS read_rows, sum(written_rows) AS written_rows, "
+         "round(sum(query_duration_ms) / 1000, 2) AS wall_s FROM system.query_log "
+         "WHERE type = 'QueryFinish' AND is_initial_query AND event_time >= toDateTime(%d) "
+         "AND event_time <= toDateTime(%d) GROUP BY user, query_kind ORDER BY cpu_s DESC FORMAT JSONEachRow"
+         % (t0, t1))
+    shapes = ("SELECT user, query_kind, normalized_query_hash AS h, count() AS n, "
+              "round(sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 3) AS cpu_s, "
+              "any(substring(query, 1, 160)) AS sample FROM system.query_log "
+              "WHERE type = 'QueryFinish' AND is_initial_query AND user = 'sanzu_ingest' "
+              "AND event_time >= toDateTime(%d) AND event_time <= toDateTime(%d) "
+              "GROUP BY user, query_kind, h ORDER BY cpu_s DESC LIMIT 12 FORMAT JSONEachRow" % (t0, t1))
+    out = {}
+    for rep in ("clickhouse-01", "clickhouse-02"):
+        sh(COMPOSE + ["exec", "-T", rep, "clickhouse-client", "-q", "SYSTEM FLUSH LOGS"], check=False)
+        def run(query):
+            txt = sh(COMPOSE + ["exec", "-T", rep, "clickhouse-client", "-q", query], check=False)
+            return [json.loads(l) for l in txt.splitlines() if l.strip()]
+        total = run("SELECT count() AS n FROM system.query_log WHERE event_time >= toDateTime(%d) "
+                    "AND event_time <= toDateTime(%d) FORMAT JSONEachRow" % (t0, t1))
+        out[rep] = {"by_user_kind": run(q), "sink_shapes": run(shapes),
+                    "query_log_rows": int(total[0]["n"]) if total else None}
+    return out
+
+
 def loader_running():
     cid = sh(COMPOSE + ["--profile", "loadtest", "ps", "-a", "-q", "loader"], check=False).strip()
     if not cid:
@@ -162,6 +269,15 @@ def main():
     start_off = offsets("flows-raw")
     dlq_start = sum(offsets("flows-dlq").values())
     t_start = time.time()
+    load_start = host_load()
+    connect_containers = []
+    for cid in sh(COMPOSE + ["ps", "-q", "connect"], check=False).split():
+        ref, iid = sh(["docker", "inspect", "-f", "{{.Config.Image}} {{.Image}}", cid], check=False).split()[:2]
+        connect_containers.append({"container": cid[:12], "image_ref": ref, "image_id": iid})
+    others = {}
+    for n in sh(["docker", "ps", "--format", "{{.Names}}"], check=False).split():
+        k = "-".join(n.split("-")[:2]) if n.startswith("sanzu-") else n.split("-")[0]
+        others[k] = others.get(k, 0) + 1
     since = int(t_start) - 1  # rows of this run: time_received >= since (generator is off)
     where = "time_received >= toDateTime(%d)" % since
     base_rows = int(ch("SELECT count() FROM sanzu.flows WHERE " + where))
@@ -197,8 +313,11 @@ def main():
         lag = prom('sum(kafka_consumergroup_lag{consumergroup="sanzu-connect",topic="flows-raw"})')
         prod = prom('sum(kafka_topic_partition_current_offset{topic="flows-raw"})')
         cores = cpu_by_tier()
+        cg = cgroup_cpu()
+        cm = connect_metrics() if phase == "produce" else {}
         running, code = loader_running()
-        s = {"t": round(t0 - t_start, 1), "phase": phase, "rows": rows, "lag": lag,
+        s = {"t": round(t0 - t_start, 1), "phase": phase, "rows": rows, "lag": lag, "cg": cg, "cm": cm,
+             "wall": time.time(),
              "produced_prom": None if prod is None else prod - produced_prom0,
              "ttq_s": r2(ttq, 1), "cpu": {k: round(v, 2) for k, v in cores.items()}}
         samples.append(s)
@@ -260,6 +379,63 @@ def main():
         vals = [s["cpu"][t] for s in samples if s["phase"] == "produce" and s["t"] >= warm] or \
                [s["cpu"][t] for s in samples]
         cpu[t] = {"avg": r2(statistics.mean(vals)), "max": r2(max(vals))}
+
+    # exact CPU and Connect metrics over the steady window (cgroup counters and /metrics deltas
+    # between the first and last steady sample); query_log split of the same window
+    exact = None
+    if len(steady) >= 2 and steady[0]["cg"] and steady[-1]["cg"]:
+        a, b = steady[0], steady[-1]
+        d_rows = b["rows"] - a["rows"]
+        d_wall = b["wall"] - a["wall"]
+        cpu_s = {}
+        for name, (u1, s1) in b["cg"].items():
+            if name in a["cg"]:
+                u0, s0 = a["cg"][name]
+                cpu_s[name] = r2((u1 - u0) + (s1 - s0), 2)
+        by = {}
+        for name, v in cpu_s.items():
+            key = "connect" if name.startswith("connect") else "keeper" if "keeper" in name else \
+                "clickhouse" if name.startswith("clickhouse") else name.split("-")[0]
+            by[key] = by.get(key, 0.0) + v
+        cm0, cm1 = a["cm"], b["cm"]
+        def dm(prefix, label=None):
+            return sum_series(cm1, prefix, label) - sum_series(cm0, prefix, label)
+        per_m = (lambda v: r2(1e6 * v / d_rows, 2)) if d_rows else (lambda v: None)
+        exact = {
+            "window_wall_s": r2(d_wall, 1), "rows": d_rows,
+            "cpu_s_by_container": cpu_s, "cpu_s_by_tier": {k: r2(v, 2) for k, v in by.items()},
+            "connect_cpu_s_per_1M_rows": per_m(by.get("connect", 0.0)),
+            "clickhouse_cpu_s_per_1M_rows": per_m(by.get("clickhouse", 0.0)),
+            "keeper_cpu_s_per_1M_rows": per_m(by.get("keeper", 0.0)),
+            "connect_process_cpu_s": r2(dm("process_cpu_seconds_total"), 2),
+            "connect_rss_bytes_end": sum_series(cm1, "process_resident_memory_bytes"),
+            "connect_gc_cycles": dm("go_gc_duration_seconds_count"),
+            "connect_alloc_bytes_per_row": r2(dm("go_memstats_alloc_bytes_total") / d_rows, 0) if d_rows else None,
+            "sink": {k: r2(dm(n, l), 1) for k, n, l in (
+                ("inserts", "sanzu_sink_inserts_total", None),
+                ("rows_inserted", "sanzu_sink_rows_total", 'result="inserted"'),
+                ("rows_already_stored", "sanzu_sink_rows_total", 'result="already_stored"'),
+                ("rows_dlq", "sanzu_sink_rows_total", 'result="dlq"'),
+                ("detail_lookups", "sanzu_sink_detail_lookups_total", None),
+                ("lookup_rows_read", "sanzu_sink_lookup_rows_read_total", None),
+                ("claims_lost", "sanzu_sink_claims_lost_total", None),
+                ("settles", "sanzu_sink_settles_total", None),
+                ("unverified_blocks", "sanzu_sink_unverified_blocks_total", None),
+                ("rollups_unverified", "sanzu_sink_rollups_unverified_total", None),
+                ("errors", "sanzu_sink_errors_total", None))},
+            "sink_per_s": {},
+        }
+        for k, v in exact["sink"].items():
+            exact["sink_per_s"][k] = r2(v / d_wall, 2)
+        try:
+            exact["query_log"] = query_log_split(int(a["wall"]), int(b["wall"]) + 1)
+            exact["query_log_rows_per_hour"] = {
+                r: (int(x["query_log_rows"] * 3600 / d_wall) if x.get("query_log_rows") else None)
+                for r, x in exact["query_log"].items()}
+        except Exception as e:  # the report must survive a failing query_log read
+            exact["query_log_error"] = str(e)
+    load_end = host_load()
+    mem_peak = cgroup_mem_peak()
     counts = list(part.values())
     mean = statistics.mean(counts) if counts else 0
     miss = {}
@@ -270,6 +446,17 @@ def main():
     for p in ("exporter", "interface", "geoip", "prefix"):
         miss.setdefault(p, 0.0)
     loss = max(0, produced - rows) / produced if produced else 1.0
+
+    # zipf mode: the measured distinct counts must match E[distinct] (README
+    # "Realistic cardinality"); the run fails if any field is off by more than 3 %
+    card = None
+    if fleet.get("cardinality") == "zipf":
+        m_card, card_rows, card_ok = cardinality_check.check(fleet, since, ch)
+        card = {"stored_rows": m_card, "tolerance_pct": cardinality_check.TOL_PCT,
+                "pass": card_ok,
+                "fields": {k: {"observed": o, "expected": round(e, 1),
+                               "pct": round(p, 2), "ok": ok}
+                           for k, o, e, p, ok in card_rows}}
 
     rep = {
         "timestamp_utc": stamp,
@@ -298,12 +485,20 @@ def main():
         "time_to_queryable_s": {"p50": pct(ttqs, 50), "p99": pct(ttqs, 99), "max": max(ttqs) if ttqs else None},
         "drain_s": r2(drain_s, 1),
         "cpu_cores": cpu,
+        "host_load_1m": {"start": load_start, "end": load_end},
+        "connect_containers": connect_containers,
+        "mem_peak_bytes": mem_peak,
+        "connect_mem_peak_bytes_max": max([v for k, v in mem_peak.items() if k.startswith("connect")] or [0]),
+        "containers_up_at_start_by_stack": others,
+        "other_stacks_up": sum(1 for k in others if k != PROJECT and k.startswith("sanzu-")),
+        "exact": exact,
         "partitions": {"count": len(counts), "non_empty": sum(1 for c in counts if c > 0),
                        "min": min(counts) if counts else 0, "max": max(counts) if counts else 0,
                        "mean": r2(mean, 1), "skew_max_over_mean": r2(max(counts) / mean if mean else None, 3),
                        "per_partition": part},
         "enrich_miss_ratio": miss,
         "dlq": dlq,
+        "cardinality": card,
         "samples": samples,
     }
     fails = []
@@ -311,6 +506,11 @@ def main():
         fails.append("sustained %s rows/s < 0.98 x %d" % (r2(sustained, 0), RATE))
     if loss > 0.001:
         fails.append("loss %.4f%% > 0.1%%" % (100 * loss))
+    if card is not None and not card["pass"]:
+        for k, v in card["fields"].items():
+            if not v["ok"]:
+                fails.append("cardinality %s: %d uniqExact vs %.0f E[distinct] (%.1f%%, +-3%%)"
+                             % (k, v["observed"], v["expected"], v["pct"]))
     rep["result"] = "PASS" if not fails else "FAIL"
     rep["failures"] = fails
 
@@ -340,11 +540,30 @@ def main():
     L.append("drain             %s s after the loader stopped" % rep["drain_s"])
     L.append("cpu cores         " + "  ".join("%s avg %.2f max %.2f" % (t, cpu[t]["avg"], cpu[t]["max"])
                                               for t in TIERS))
+    L.append("connect image    " + "; ".join("%s %s" % (c["image_ref"], c["image_id"][:19]) for c in connect_containers))
+    L.append("memory.peak     " + "  ".join("%s %.0f MiB" % (k, v / 1048576.0) for k, v in sorted(mem_peak.items())
+                                              if k.split("-")[0] in ("connect", "clickhouse", "kafka")))
+    L.append("host load 1m    start %s, end %s; containers up at start: %s" % (
+        load_start, load_end, ", ".join("%s x%d" % kv for kv in sorted(others.items()))))
+    if exact:
+        L.append("exact cpu        steady window %s s, %d rows: connect %s CPU-s/1M rows, clickhouse %s, keeper %s" % (
+            exact["window_wall_s"], exact["rows"], exact["connect_cpu_s_per_1M_rows"],
+            exact["clickhouse_cpu_s_per_1M_rows"], exact["keeper_cpu_s_per_1M_rows"]))
+        L.append("sink metrics/s  " + " ".join("%s=%s" % kv for kv in exact["sink_per_s"].items()))
+        for r, x in (exact.get("query_log") or {}).items():
+            L.append("query_log %s rows %s; " % (r, x["query_log_rows"]) + "; ".join(
+                "%s/%s n=%s cpu=%ss" % (u["user"], u["query_kind"], u["n"], u["cpu_s"])
+                for u in x["by_user_kind"][:6]))
     pp = rep["partitions"]
     L.append("partitions        %d/%d non-empty, min %d max %d mean %.1f, skew max/mean %s (K5)" % (
         pp["non_empty"], pp["count"], pp["min"], pp["max"], pp["mean"], pp["skew_max_over_mean"]))
     L.append("enrich miss ratio " + "  ".join("%s %.2f%%" % (k, 100 * (v or 0)) for k, v in sorted(miss.items())))
     L.append("dlq               %d records" % dlq)
+    if card is not None:
+        L.append("cardinality       " + "  ".join(
+            "%s %d uniqExact vs %.0f E[distinct] (%.1f%%, %s)"
+            % (k, v["observed"], v["expected"], v["pct"], "ok" if v["ok"] else "OFF")
+            for k, v in card["fields"].items()) + "  (%d stored rows, +-3%%)" % card["stored_rows"])
     L.append("timeline (t s, rows, lag, ttq s, cpu loader/kafka/connect/clickhouse):")
     for s in samples:
         L.append("  %6.0f %-7s %10d %8s %5s  %s" % (

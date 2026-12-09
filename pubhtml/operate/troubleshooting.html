@@ -85,6 +85,14 @@
     </ol>
   </div>
   <div class="nav-section">
+    <h2 class="nav-heading">Coming from Apache Druid</h2>
+    <ol class="nav-list">
+      <li><a href="../druid/index.html">Sanzu for Druid users</a></li>
+      <li><a href="../druid/migration.html">Move a Druid NetFlow setup</a></li>
+      <li><a href="../druid/gaps.html">What you lose and what is still missing</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
     <h2 class="nav-heading">Operate</h2>
     <ol class="nav-list">
       <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
@@ -239,7 +247,7 @@ make logs SERVICE=connect</code></pre>
   <li><strong>Too low:</strong> check <em>Traffic with unknown sampling rate</em>. Rate 0 is counted 1:1. Set the rate in <code>exporters.csv</code> or have the router send its sampler option table.</li>
   <li><strong>Doubled:</strong> sampling is probably on for both input and output, or Count is <em>Every record</em> or <em>Crossing the edge</em>. Sample on input only.</li>
   <li><strong>Spiky graphs:</strong> set <em>Flow export interval (s)</em> to your routers' active timeout.</li>
-  <li><strong>A little off after a crash or restart:</strong> delivery is at-least-once, so a batch can be stored twice.</li>
+  <li><strong>A little off after a crash or restart:</strong> in 0.1.1 and in at-least-once mode a batch can be stored twice. In the unreleased exactly-once mode raw is exact, so a difference is more likely a rollup that missed a push: run the provenance audit for the hour, and if it finds 0 duplicate pairs and no missing offsets, rebuild all three rollups from raw (<a href="monitoring.html#sanzurollupmismatch">SanzuRollupMismatch</a>).</li>
   <li><strong>Too high after a DLQ replay:</strong> records may have been sent twice (<a href="dlq-replay.html#duplicates">limits</a>).</li>
   <li><strong>Missing packets:</strong> see the next entry.</li>
 </ul>

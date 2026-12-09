@@ -85,6 +85,14 @@
     </ol>
   </div>
   <div class="nav-section">
+    <h2 class="nav-heading">Coming from Apache Druid</h2>
+    <ol class="nav-list">
+      <li><a href="../druid/index.html">Sanzu for Druid users</a></li>
+      <li><a href="../druid/migration.html">Move a Druid NetFlow setup</a></li>
+      <li><a href="../druid/gaps.html">What you lose and what is still missing</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
     <h2 class="nav-heading">Operate</h2>
     <ol class="nav-list">
       <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
@@ -160,6 +168,7 @@
 <p>“Shipped configuration” means input batching off, which is the default in Docker and Helm. Method, hardware and raw reports: <a href="../reference/benchmarks.html">Benchmarks</a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/benchmarks/load-test-b.md</a>.</p>
 
 <h2 id="sizing-table">Sizing table</h2>
+<p><strong>The figures on this page are for the at-least-once pipeline (0.1.x).</strong> The unreleased exactly-once mode has its own sizing (it adds a lookup per INSERT and runs in a 1&nbsp;GiB Connect memory limit); it has not been measured on a quiet host yet, so plan it as at-least-once until <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/exactly-once.md">docs/benchmarks/exactly-once.md</a> has numbers. The plan keeps working because Connect is CPU-bound in both modes.</p>
 <p>The table plans Connect at 70% CPU at the peak rate, which leaves room to catch up after an outage or a rebalance. ClickHouse is planned at 0.11 cores per 1,000 flows/s plus 30%. Rows up to 10,000 flows/s are inside the measured range. Rows above 16,000 flows/s apply the measured per-core rate in a straight line to rates the shipped configuration never ran at.</p>
 <div class="table-wrap">
 <table>
@@ -213,7 +222,7 @@
 <p>Scaling on consumer lag instead of CPU needs an external-metrics adapter (KEDA's Kafka scaler or prometheus-adapter). The chart does not ship one.</p>
 
 <h3 id="connect-input-batching">Connect: input batching</h3>
-<p>Setting <code>connect.pipeline.inputBatchCount: 2000</code> and <code>inputBatchPeriod: 200ms</code> processes records in groups. In the test this raised the rate from 2,440 to 3,260 flows/s per core, so about a quarter fewer cores <span class="badge badge-measured">measured</span>. The price: one row that ClickHouse rejects sends its whole group to the dead-letter topic, while the good rows are also stored. The <a href="dlq-replay.html">replay tool</a> therefore skips those records unless you pass <code>--include-batched</code>, which can duplicate rows. That is why it ships off.</p>
+<p><em>At-least-once pipeline only; the option is removed in the unreleased exactly-once chart, whose Kafka input always cuts blocks (<code>connect.blocks.*</code>).</em> Setting <code>connect.pipeline.inputBatchCount: 2000</code> and <code>inputBatchPeriod: 200ms</code> processes records in groups. In the test this raised the rate from 2,440 to 3,260 flows/s per core, so about a quarter fewer cores <span class="badge badge-measured">measured</span>. The price: one row that ClickHouse rejects sends its whole group to the dead-letter topic, while the good rows are also stored. The <a href="dlq-replay.html">replay tool</a> therefore skips those records unless you pass <code>--include-batched</code>, which can duplicate rows. That is why it ships off.</p>
 
 <h3 id="clickhouse-more-shards">ClickHouse: more shards</h3>
 <p>A <em>shard</em> holds part of the data; each shard has two replicas for safety. <code>clickhouse.shardsCount</code> adds shards, and the tables already use distributed names, so no schema change is needed. Backups taken from N shards restore only to N shards.</p>

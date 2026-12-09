@@ -141,18 +141,21 @@ enabled: true and the values' config and settings written in. Other files ship b
 
 {{/*
 sanzu.connect.goMemLimit: Go's soft memory limit. connect.goMemLimit wins; otherwise 90 % of
-resources.limits.memory when it is given in Mi or Gi; "" (no GOMEMLIMIT) otherwise.
+the memory limit when it is given in Mi or Gi (80 % exactly-once, the figure the sink derives itself and
+its in-flight budget is measured against; 90 % at-least-once); "" (no GOMEMLIMIT) otherwise.
 */}}
 {{- define "sanzu.connect.goMemLimit" -}}
 {{- $v := .Values.connect -}}
 {{- if $v.goMemLimit -}}
 {{- $v.goMemLimit -}}
 {{- else -}}
-{{- $limit := toString (dig "limits" "memory" "" ($v.resources | default dict)) -}}
+{{- $limit := include "sanzu.connect.memoryLimit" . -}}
+{{- $pct := 9 -}}
+{{- if eq (include "sanzu.connect.delivery" .) "exactly-once" -}}{{- $pct = 8 -}}{{- end -}}
 {{- if regexMatch `^[0-9]+Gi$` $limit -}}
-{{- printf "%dMiB" (div (mul (int64 (trimSuffix "Gi" $limit)) 1024 9) 10) -}}
+{{- printf "%dMiB" (div (mul (int64 (trimSuffix "Gi" $limit)) 1024 $pct) 10) -}}
 {{- else if regexMatch `^[0-9]+Mi$` $limit -}}
-{{- printf "%dMiB" (div (mul (int64 (trimSuffix "Mi" $limit)) 9) 10) -}}
+{{- printf "%dMiB" (div (mul (int64 (trimSuffix "Mi" $limit)) $pct) 10) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

@@ -33,3 +33,21 @@ func softLimit(s string) (int64, bool) {
 	}
 	return n / 10 * 8, true
 }
+
+// heldRowBytes is what a row costs while it waits between sanzu_block and the end of the output's
+// write, compacted to bytes by the pipeline (measured 2.0 KB, mem_test.go) plus the message
+// envelope, metadata and the sink's row (about 1 KB).
+const heldRowBytes = 3000
+
+// autoBudgetRows is the in-flight row budget for a memory limit: 40% of it is for held rows (the
+// rest: raw unacknowledged messages, fetch buffers, the pipeline's decode working set, GC headroom).
+func autoBudgetRows(limit int64) int {
+	if limit <= 0 || limit >= 1<<50 {
+		return 100000
+	}
+	n := int(limit / 10 * 4 / heldRowBytes)
+	if n < 2000 {
+		n = 2000
+	}
+	return n
+}
