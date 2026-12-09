@@ -330,10 +330,17 @@
 <table>
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
+    <tr><td><code>connect.delivery</code></td><td><code>exactly-once</code></td><td><strong>Unreleased.</strong> <code>exactly-once</code> (<code>connect/pipeline.yaml</code>) or <code>at-least-once</code> (the 0.1.x pipeline, the fallback). Both need the Sanzu Connect image. Switching is not rolling: scale Connect to 0 first. In 0.1.1 the key does not exist and delivery is at-least-once.</td></tr>
+    <tr><td><code>connect.blocks.count</code>, <code>connect.blocks.period</code></td><td><code>1000</code>, <code>5s</code></td><td><strong>Unreleased, exactly-once.</strong> The Kafka input cuts each partition into blocks after this many records or this time. INSERT/s is at most active partitions / period. Replace <code>inputBatchCount</code> and <code>inputBatchPeriod</code>, which are removed and fail the render.</td></tr>
+    <tr><td><code>connect.blocks.fetchMaxBytes</code></td><td><code>8MiB</code></td><td><strong>Unreleased, exactly-once.</strong> Largest Kafka fetch per partition; bounds the records read ahead of the output.</td></tr>
+    <tr><td><code>connect.sink.maxRows</code></td><td><code>50000</code></td><td><strong>Unreleased, exactly-once.</strong> Rows per INSERT (rows of one day).</td></tr>
+    <tr><td><code>connect.sink.identicalRetryTimeout</code>, <code>visibilityTimeout</code>, <code>settle</code></td><td><code>10m</code>, <code>60m</code>, <code>10s</code></td><td><strong>Unreleased, exactly-once.</strong> How long an unknown-outcome block is re-sent identically; how long a block waits for a part not visible on every replica before it may be stored twice (counted); quiet time before a part counts as gone.</td></tr>
+    <tr><td><code>connect.sink.maxInFlightRows</code></td><td><code>-1</code></td><td><strong>Unreleased, exactly-once.</strong> Rows held in memory. <code>-1</code> derives the bound from the memory limit (40 % of the Go memory limit / 3 KB per row); <code>0</code> no bound.</td></tr>
+    <tr><td><code>connect.sink.claimConcurrency</code></td><td><code>1</code></td><td><strong>Unreleased, exactly-once.</strong> Blocks of a partition prepared in parallel (experimental).</td></tr>
     <tr><td><code>connect.replicas</code></td><td><code>3</code></td><td>Connect pods in one consumer group. Ignored when autoscaling is on.</td></tr>
     <tr><td><code>connect.resources.requests.cpu</code></td><td><code>1</code></td><td>CPU per pod. The defaults (3 pods x 1 CPU) suit about 5,000 flows/s.</td></tr>
     <tr><td><code>connect.resources.requests.memory</code></td><td><code>1Gi</code></td><td>Memory request.</td></tr>
-    <tr><td><code>connect.resources.limits.memory</code></td><td><code>3Gi</code></td><td>Memory limit. Keep 3Gi: 1Gi made Go's garbage collector thrash at high rates.</td></tr>
+    <tr><td><code>connect.resources.limits.memory</code></td><td><code>3Gi</code></td><td>Memory limit. Keep 3Gi for at-least-once: 1Gi made Go's garbage collector thrash at high rates. The unreleased exactly-once mode runs in 1Gi (its in-flight budget follows the limit).</td></tr>
     <tr><td><code>connect.autoscaling.enabled</code></td><td><code>false</code></td><td>CPU-based HorizontalPodAutoscaler. It then owns the replica count.</td></tr>
     <tr><td><code>connect.autoscaling.minReplicas</code></td><td><code>3</code></td><td>Lowest replica count.</td></tr>
     <tr><td><code>connect.autoscaling.maxReplicas</code></td><td><code>12</code></td><td>Highest replica count; may not exceed <code>kafka.topics.flowsRaw.partitions</code>.</td></tr>
@@ -344,8 +351,8 @@
     <tr><td><code>connect.output.insertRetries</code></td><td><code>3</code></td><td>Retries of a batch INSERT before it is split into rows.</td></tr>
     <tr><td><code>connect.output.rowRetries</code></td><td><code>1</code></td><td>Retries of one row after a data error; a row that still fails goes to <code>flows-dlq</code>. Transient failures are retried without limit.</td></tr>
     <tr><td><code>connect.pipeline.threads</code></td><td><code>-1</code></td><td>Processing threads per replica; <code>-1</code> is one per CPU.</td></tr>
-    <tr><td><code>connect.pipeline.checkpointLimit</code></td><td><code>20000</code></td><td>Unacknowledged flows per partition.</td></tr>
-    <tr><td><code>connect.pipeline.inputBatchCount</code></td><td><code>1</code></td><td>Per-partition batch before processing. <code>1</code> is off; more is faster but a rejected row then sends its whole input batch to <code>flows-dlq</code>.</td></tr>
+    <tr><td><code>connect.pipeline.checkpointLimit</code></td><td><code>20000</code></td><td>Unacknowledged flows per partition. In exactly-once mode it must be at least <code>sink.maxRows</code> + <code>blocks.count</code>.</td></tr>
+    <tr><td><code>connect.pipeline.inputBatchCount</code></td><td><code>1</code></td><td>At-least-once only (removed, and failing the render, in the unreleased exactly-once chart). Per-partition batch before processing. <code>1</code> is off; more is faster but a rejected row then sends its whole input batch to <code>flows-dlq</code>.</td></tr>
     <tr><td><code>connect.pipeline.inputBatchPeriod</code></td><td><code>50ms</code></td><td>Longest wait to fill an input batch.</td></tr>
     <tr><td><code>connect.env</code></td><td><code>[]</code></td><td>Extra environment, for example <code>GEOIP_DB</code> and <code>GEOIP_DB_EPOCH</code> for a real GeoIP database.</td></tr>
     <tr><td><code>connect.dataVolume</code></td><td><code>{}</code></td><td>Your enrichment data: any volume source, mounted at <code>/connect/data</code>. Must hold <code>gen/</code> built from your own files.</td></tr>
