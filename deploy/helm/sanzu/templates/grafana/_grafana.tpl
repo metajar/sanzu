@@ -14,9 +14,14 @@
 {{- toJson (dict "globs" (list "files/grafana/provisioning/**") "prefix" "files/grafana/provisioning/" "maxBytes" 921600) -}}
 {{- end -}}
 
-{{/* Sorted chart paths of the dashboards (grafana/dashboards/*.json), newline-separated. */}}
+{{/* Sorted chart paths of the enabled dashboards (grafana/dashboards/*.json), newline-separated.
+     grafana.dashboards.operations.enabled=false leaves operations.json out. */}}
 {{- define "sanzu.grafana.dashboardPaths" -}}
-{{- include "sanzu.filesList" (dict "ctx" . "globs" (list "files/grafana/dashboards/*.json")) -}}
+{{- $paths := splitList "\n" (include "sanzu.filesList" (dict "ctx" . "globs" (list "files/grafana/dashboards/*.json"))) -}}
+{{- if not .Values.grafana.dashboards.operations.enabled -}}
+{{- $paths = without $paths "files/grafana/dashboards/operations.json" -}}
+{{- end -}}
+{{- join "\n" $paths -}}
 {{- end -}}
 
 {{/* ConfigMap name for one dashboard path: <fullname>-dashboard-<file stem, DNS-safe>. */}}

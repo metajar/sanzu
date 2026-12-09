@@ -3,7 +3,10 @@
 #   1. promtool check config: prometheus/prometheus.yaml and every rule file it loads;
 #   2. promtool test rules: prometheus/tests/*_test.yaml;
 #   3. every alert and recording rule in prometheus/rules/ is named in some test;
-#   4. offline check of grafana/dashboards/pipeline-health.json (tests/monitoring_dashboard.py).
+#   4. offline check of grafana/dashboards/pipeline-health.json (tests/monitoring_dashboard.py)
+#      and grafana/dashboards/operations.json (tests/operations_dashboard.py);
+#   5. the generated lag-ladder rules are up to date (prometheus/tools/gen_lag_ladder.py --check);
+#   6. every alert in sanzu-ops-alerts.yaml has tests that fail when it is broken (tests/ops_rules_mutation.sh).
 # promtool runs in the pinned Prometheus image (docs/versions.md). Quiet on success.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -26,3 +29,6 @@ for n in $names; do
 done
 
 python3 "$ROOT/tests/monitoring_dashboard.py"
+python3 "$ROOT/tests/operations_dashboard.py"
+python3 "$ROOT/prometheus/tools/gen_lag_ladder.py" --check || fail "lag ladder rules are out of date (run prometheus/tools/gen_lag_ladder.py)"
+out=$("$ROOT/tests/ops_rules_mutation.sh" 2>&1) || { echo "$out" >&2; fail "tests/ops_rules_mutation.sh: an alert mutation survived"; }

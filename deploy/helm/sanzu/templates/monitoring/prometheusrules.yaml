@@ -1,12 +1,32 @@
 {{- /* One PrometheusRule per prometheus/rules/*.yml|*.yaml (standard rule file: top-level
        groups), via the files/prometheus symlink, plus <fullname>-extra from extraGroups (verbatim).
-       The rule files name the default topics/group; the configured names are put in here. */ -}}
+       The rule files name the default topics/group; the configured names are put in here.
+       sanzu-ops-*: left out with prometheusRules.ops.enabled=false. In sanzu-ops-retention the
+       literal "48 * 3600" (flows-raw retention in seconds) becomes the configured retention; the
+       render fails if that rule no longer has the literal, so the value cannot silently be ignored. */ -}}
 {{- if .Values.monitoring.prometheusRules.enabled }}
 {{- range $path := splitList "\n" (include "sanzu.filesList" (dict "ctx" $ "globs" (list "files/prometheus/rules/*.yml" "files/prometheus/rules/*.yaml"))) }}
-{{- if $path }}
+{{- if and $path (or $.Values.monitoring.prometheusRules.ops.enabled (not (hasPrefix "sanzu-ops-" (base $path)))) }}
 {{- $doc := include "sanzu.kafka.renameDefaults" (dict "ctx" $ "text" ($.Files.Get $path)) | fromYaml }}
 {{- if hasKey $doc "Error" }}
 {{- fail (printf "%s: %s" $path $doc.Error) }}
+{{- end }}
+{{- if eq (base $path) "sanzu-ops-retention.yaml" }}
+{{- $found := false }}
+{{- range $group := $doc.groups }}
+{{- range $rule := $group.rules }}
+{{- if eq (toString $rule.record) "sanzu:kafka_topic_retention_seconds" }}
+{{- if not (contains "48 * 3600" (toString $rule.expr)) }}
+{{- fail (printf "%s: sanzu:kafka_topic_retention_seconds must contain the literal \"48 * 3600\", which the chart replaces with kafka.topics.flowsRaw.retentionHours" $path) }}
+{{- end }}
+{{- $_ := set $rule "expr" (toString $rule.expr | replace "48 * 3600" (printf "%d * 3600" (int64 $.Values.kafka.topics.flowsRaw.retentionHours))) }}
+{{- $found = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if not $found }}
+{{- fail (printf "%s: no rule sanzu:kafka_topic_retention_seconds" $path) }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: monitoring.coreos.com/v1

@@ -1,0 +1,14 @@
+# Retention of Kafka flows-raw, in seconds, for the "how close to losing data" rules.
+# MUST equal retention.ms of flows-raw: kafka-init in deploy/docker/kafka.yaml (172800000 ms) and
+# the Helm default kafka.topics.flowsRaw.retentionHours (48). The chart replaces the literal
+# expression below with the configured retentionHours, so keep its exact text. If you change
+# retention by hand on a running topic, change it here too: Prometheus cannot read it.
+# Nothing else belongs in this file (the lag drill mounts its own copy to shorten retention).
+# Tested by prometheus/tests/sanzu-ops-recording_test.yaml.
+groups:
+  - name: sanzu-ops-retention
+    rules:
+      - record: sanzu:kafka_topic_retention_seconds
+        expr: vector(48 * 3600)
+        labels:
+          topic: flows-raw

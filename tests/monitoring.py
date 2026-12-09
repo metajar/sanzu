@@ -2,13 +2,15 @@
 """Live check of Prometheus monitoring (PRD 7.7 M1) against a RUNNING stack.
 
 Does not start or stop anything: run `make up` (or `make smoke`) first; `make test-monitoring`
-runs this, then tests/monitoring_dashboard.py --live.
+runs this, then tests/monitoring_dashboard.py --live and tests/operations_dashboard.py --live.
   1. every expected scrape target (goflow2, its UDP counter sidecar, kafka, connect, both ClickHouse replicas' server
-     metrics, table-row and per-exporter queries, prometheus) is present and `up`;
+     metrics, table-row and per-exporter queries, prometheus; and the operations jobs: broker
+     JMX, the Kafka data volume, Keeper, the system.parts queries) is present and `up`;
   2. one named series per tier has data: goflow2 received flows, Kafka lag of the Connect
      consumer group, Connect input and output counts,
      goflow2's kernel UDP counters and the UDP loss recording rules, ClickHouse inserted rows (both replicas),
-     per-exporter last-flow age;
+     per-exporter last-flow age; broker JMX families, Kafka disk size and free space, Keeper,
+     Connect process metrics, and the three clickhouse-ops gauges with a recent newest row;
   3. the recording and alert rules are loaded without errors;
   4. Grafana's Prometheus datasource (uid prometheus) is healthy and the Pipeline health
      dashboard (uid sanzu-pipeline-health) is provisioned.
@@ -55,6 +57,10 @@ TARGETS = {
     "clickhouse": {"clickhouse-01:9363", "clickhouse-02:9363"},
     "clickhouse-tables": {"clickhouse-01:8123", "clickhouse-02:8123"},
     "clickhouse-exporters": {"clickhouse-01:8123"},  # one target: the query reads Distributed tables
+    "kafka-broker": {"kafka:9404"},
+    "kafka-disk": {"kafka-disk:9100"},
+    "keeper": {"clickhouse-keeper:9363"},
+    "clickhouse-ops": {"clickhouse-01:8123", "clickhouse-02:8123"},
 }
 # tier -> (query, minimum number of series, any value allowed (True) or > 0 required (False)).
 # kafka-exporter reports lag -1 for partitions with no committed offset yet.
@@ -87,6 +93,29 @@ SERIES = [
      'sanzu_exporter_last_flow_age_seconds{job="clickhouse-exporters"}', 4, True),
     ("Per-exporter unknown sampling share (flows_1m)",
      'sanzu_exporter_unknown_sampling_ratio{job="clickhouse-exporters"}', 4, True),
+    ("Broker under-replicated partitions",
+     'kafka_server_replicamanager_underreplicatedpartitions{job="kafka-broker"}', 1, True),
+    ("Broker under-min-ISR partitions",
+     'kafka_server_replicamanager_underminisrpartitioncount{job="kafka-broker"}', 1, True),
+    ("Controller offline partitions",
+     'kafka_controller_kafkacontroller_offlinepartitionscount{job="kafka-broker"}', 1, True),
+    ("Broker ISR shrinks",
+     'kafka_server_replicamanager_isrshrinkspersec_total{job="kafka-broker"}', 1, True),
+    ("Broker Produce latency p99",
+     'kafka_network_requestmetrics_total_time_ms{job="kafka-broker", request="Produce", quantile="0.99"}', 1, True),
+    ("Broker log size of flows-raw", 'kafka_log_log_size{job="kafka-broker", topic="flows-raw"}', 24, True),
+    ("Kafka data volume size", 'node_filesystem_size_bytes{job="kafka-disk", mountpoint="/kafka-data"}', 1, False),
+    ("Kafka data volume free", 'node_filesystem_avail_bytes{job="kafka-disk", mountpoint="/kafka-data"}', 1, True),
+    ("Keeper leader flag", 'ClickHouseAsyncMetrics_KeeperIsLeader{job="keeper"}', 1, False),
+    ("Keeper outstanding requests", 'ClickHouseMetrics_KeeperOutstandingRequests{job="keeper"}', 1, True),
+    ("Connect process CPU", 'process_cpu_seconds_total{job="connect"}', 1, False),
+    ("Connect process memory", 'process_resident_memory_bytes{job="connect"}', 1, False),
+    ("Connect Go runtime", 'go_goroutines{job="connect"}', 1, False),
+    # newest row within 2 minutes of now on both replicas (flowgen and the generators keep sending)
+    ("Newest flows_local row is recent",
+     'time() - sanzu_clickhouse_newest_row_seconds{job="clickhouse-ops", table="flows_local"} < 120', 2, True),
+    ("Parts per partition", 'sanzu_clickhouse_max_parts_per_partition{job="clickhouse-ops", table="flows_local"}', 2, False),
+    ("Table bytes", 'sanzu_clickhouse_table_bytes{job="clickhouse-ops", table="flows_local"}', 2, False),
 ]
 
 

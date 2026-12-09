@@ -1,0 +1,550 @@
+# Sanzu operations recording rules: Kafka backlog (in records and in time), distance to data loss,
+# and capacity. Read by sanzu-ops-alerts.yaml and the "Sanzu operations" dashboard.
+# E = log end offset (kafka_topic_partition_current_offset), C = committed offset of group
+# sanzu-connect (kafka_consumergroup_current_offset, -1 = none), O = log start offset.
+# Plain Prometheus rule file: the Helm chart loads it as-is (no templating).
+# Tested by prometheus/tests/sanzu-ops-*_test.yaml (make test-monitoring-rules).
+# Runbook (how to read lag, and its limits): docs/operations-runbook.md.
+groups:
+  # One group on purpose: rules are evaluated in order, and later ones read earlier ones.
+  - name: sanzu-ops-kafka
+    rules:
+      # C without the "no commit yet" -1 and without the exporter's instance label, so its
+      # history stays one series when the exporter pod is replaced.
+      - record: sanzu:kafka_committed_offset:partition
+        expr: max by (consumergroup, topic, partition) (kafka_consumergroup_current_offset{consumergroup="sanzu-connect", topic="flows-raw"} >= 0)
+
+      # Records/s appended to each partition.
+      - record: sanzu:kafka_produce_rate:rate5m
+        expr: max by (topic, partition) (rate(kafka_topic_partition_current_offset{topic="flows-raw"}[5m]))
+
+      # Records/s committed by Connect. A partition whose window holds a -1 is left out: the
+      # jump from -1 to the first commit is not consumption. Same samples and window as the
+      # produce rate, so the two can be subtracted.
+      - record: sanzu:kafka_consume_rate:rate5m
+        expr: |
+          max by (consumergroup, topic, partition) (
+            rate(kafka_consumergroup_current_offset{consumergroup="sanzu-connect", topic="flows-raw"}[5m])
+            and min_over_time(kafka_consumergroup_current_offset{consumergroup="sanzu-connect", topic="flows-raw"}[5m]) >= 0
+          )
+
+      # Unconsumed records per partition (-1 = no commit yet, skipped).
+      - record: sanzu:kafka_lag_messages:partition
+        expr: max by (consumergroup, topic, partition) (kafka_consumergroup_lag{consumergroup="sanzu-connect", topic="flows-raw"} >= 0)
+
+      # Records removed from the log (O) before the group committed past them: lost flows.
+      - record: sanzu:kafka_deleted_unread:messages
+        expr: |
+          clamp_min(
+            max by (topic, partition) (kafka_topic_partition_oldest_offset{topic="flows-raw"})
+            - on (topic, partition) group_right () sanzu:kafka_committed_offset:partition,
+            0)
+
+      # BEGIN GENERATED lag ladder (prometheus/tools/gen_lag_ladder.py; do not edit by hand)
+      # Lower bound of the age of the record at the committed offset: age of the OLDEST
+      # ladder sample of E that was already above C. 0 when caught up.
+      - record: sanzu:kafka_lag_seconds_lower:partition
+        expr: |
+          (
+            (max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"}) <= on (topic, partition) max by (topic, partition) (sanzu:kafka_committed_offset:partition)) * 0
+            or
+            (time() - (
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 168h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 168h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 144h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 144h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 120h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 120h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 96h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 96h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 72h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 72h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 64h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 64h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 56h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 56h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 48h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 48h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 42h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 42h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 36h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 36h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 30h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 24h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 24h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 20h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 20h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 16h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 16h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 12h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 12h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 8h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 8h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 6h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 6h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 4h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 4h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 3h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 3h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 2h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 2h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 1h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 1h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 30m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 15m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 15m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 10m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 10m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 5m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 5m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 2m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 2m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 1m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 1m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 30s) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30s > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              min by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"}) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+            ))
+          )
+          * on (topic, partition) group_left (consumergroup) (sanzu:kafka_committed_offset:partition * 0 + 1)
+
+      # Upper bound of the same age: age of the YOUNGEST ladder sample of E that was still
+      # <= C (so the record did not exist yet). The sample's own timestamp is used, not the
+      # nominal lookback, so scrape gaps cannot make it too small. Absent when Prometheus
+      # holds no sample that old (new install, or older than 168 h). 0 when caught up.
+      - record: sanzu:kafka_lag_seconds_upper:partition
+        expr: |
+          (
+            (max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"}) <= on (topic, partition) max by (topic, partition) (sanzu:kafka_committed_offset:partition)) * 0
+            or
+            (time() - (
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 30s) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30s <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 1m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 1m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 2m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 2m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 5m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 5m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 10m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 10m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 15m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 15m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 30m) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 1h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 1h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 2h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 2h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 3h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 3h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 4h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 4h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 6h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 6h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 8h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 8h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 12h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 12h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 16h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 16h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 20h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 20h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 24h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 24h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 30h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 36h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 36h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 42h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 42h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 48h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 48h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 56h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 56h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 64h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 64h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 72h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 72h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 96h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 96h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 120h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 120h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 144h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 144h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+              or
+              max by (topic, partition) (timestamp(kafka_topic_partition_current_offset{topic="flows-raw"} offset 168h) and on (topic, partition, instance) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 168h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition))
+            ))
+          )
+          * on (topic, partition) group_left (consumergroup) (sanzu:kafka_committed_offset:partition * 0 + 1)
+
+      # E at the sample behind the lower bound (> C), for the interpolation.
+      - record: sanzu:kafka_ladder_lower_offset:partition
+        expr: |
+          (
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 168h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 144h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 120h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 96h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 72h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 64h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 56h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 48h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 42h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 36h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 24h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 20h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 16h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 12h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 8h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 6h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 4h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 3h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 2h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 1h > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 15m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 10m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 5m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 2m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 1m > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30s > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            min by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} > on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+          )
+          * on (topic, partition) group_left (consumergroup) (sanzu:kafka_committed_offset:partition * 0 + 1)
+
+      # E at the sample behind the upper bound (<= C), for the interpolation.
+      - record: sanzu:kafka_ladder_upper_offset:partition
+        expr: |
+          (
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30s <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 1m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 2m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 5m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 10m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 15m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30m <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 1h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 2h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 3h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 4h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 6h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 8h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 12h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 16h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 20h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 24h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 30h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 36h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 42h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 48h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 56h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 64h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 72h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 96h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 120h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 144h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+            or
+            max by (topic, partition) (kafka_topic_partition_current_offset{topic="flows-raw"} offset 168h <= on (topic, partition) group_left () sanzu:kafka_committed_offset:partition)
+          )
+          * on (topic, partition) group_left (consumergroup) (sanzu:kafka_committed_offset:partition * 0 + 1)
+
+      # Estimate: linear interpolation inside [lower, upper] for the moment E reached C + 1.
+      # E_upper <= C < E_lower, so the result stays inside the bracket. Falls back to the
+      # lower bound when there is no upper bound (and gives 0 when caught up).
+      - record: sanzu:kafka_lag_seconds:partition
+        expr: |
+          (
+            sanzu:kafka_lag_seconds_upper:partition
+            - (sanzu:kafka_lag_seconds_upper:partition - sanzu:kafka_lag_seconds_lower:partition)
+              * (sanzu:kafka_committed_offset:partition + 1 - sanzu:kafka_ladder_upper_offset:partition)
+              / (sanzu:kafka_ladder_lower_offset:partition - sanzu:kafka_ladder_upper_offset:partition)
+          )
+          or sanzu:kafka_lag_seconds_lower:partition
+
+      # History Prometheus must hold for the retention alerts to work: the smallest ladder step
+      # above 3/4 of the retention (42 h for 48 h). With less, an old record has no upper bound,
+      # its lower bound stops at the oldest step held, and HeadroomCritical cannot fire.
+      # +Inf when 3/4 of the retention is beyond the last step (168 h): never enough.
+      # Compared with sanzu:prometheus_history_seconds by SanzuPrometheusHistoryTooShort.
+      - record: sanzu:prometheus_history_needed_seconds
+        expr: |
+          (sanzu:kafka_topic_retention_seconds * 0 + 30 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 60 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 120 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 300 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 900 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 1800 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 3600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 7200 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 10800 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 14400 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 21600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 28800 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 43200 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 57600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 72000 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 86400 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 108000 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 129600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 151200 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 172800 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 201600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 230400 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 259200 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 345600 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 432000 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 518400 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + 604800 > sanzu:kafka_topic_retention_seconds * 0.75)
+          or
+          (sanzu:kafka_topic_retention_seconds * 0 + Inf)
+
+      # END GENERATED lag ladder
+      - record: sanzu:kafka_produce_rate:sum_rate5m
+        expr: sum by (topic) (sanzu:kafka_produce_rate:rate5m)
+
+      - record: sanzu:kafka_consume_rate:sum_rate5m
+        expr: sum by (consumergroup, topic) (sanzu:kafka_consume_rate:rate5m)
+
+      # consume / produce. Below 1 the backlog grows. Absent when nothing is produced.
+      - record: sanzu:kafka_keepup:ratio_rate5m
+        expr: sanzu:kafka_consume_rate:sum_rate5m / on (topic) group_left () (sanzu:kafka_produce_rate:sum_rate5m > 0)
+
+      # produce - consume, records/s: > 0 means falling behind.
+      - record: sanzu:kafka_lag_growth:rate5m
+        expr: -(sanzu:kafka_consume_rate:sum_rate5m - on (topic) group_left () sanzu:kafka_produce_rate:sum_rate5m)
+
+      - record: sanzu:kafka_lag_messages:sum
+        expr: sum by (consumergroup, topic) (sanzu:kafka_lag_messages:partition)
+
+      - record: sanzu:kafka_lag_seconds:max
+        expr: max by (consumergroup, topic) (sanzu:kafka_lag_seconds:partition)
+
+      # Worst partition's upper bound. Where a partition has no upper bound (history too short)
+      # its lower bound stands in, so that partition is not silently left out of the maximum:
+      # the value is then a floor, not a ceiling.
+      - record: sanzu:kafka_lag_seconds_upper:max
+        expr: max by (consumergroup, topic) (sanzu:kafka_lag_seconds_upper:partition or sanzu:kafka_lag_seconds_lower:partition)
+
+      # Time to drain the backlog at the current net rate. Caught up (0) while the oldest unread
+      # record is at most 60 s old: a healthy consumer always has some backlog in flight (output
+      # batches of up to 1 s, offsets committed every 5 s; the Docker stack read an age of about
+      # 16 s, upper bound 44 s), and dividing that by a near-zero net rate gives noise or +Inf.
+      # Above 60 s: backlog / (consume - produce), or +Inf when Connect is not consuming faster
+      # than data arrives.
+      - record: sanzu:kafka_catchup_seconds:estimate
+        expr: |
+          (sanzu:kafka_lag_messages:sum and on (consumergroup, topic) (sanzu:kafka_lag_seconds:max <= 60)) * 0
+          or sanzu:kafka_lag_messages:sum / on (consumergroup, topic) (-sanzu:kafka_lag_growth:rate5m > 0)
+          or (sanzu:kafka_lag_messages:sum > 0 and on (consumergroup, topic) sanzu:kafka_lag_growth:rate5m >= 0) * +Inf
+
+      # Share of the retention time that the oldest unread record has already used.
+      - record: sanzu:kafka_retention_used:ratio
+        expr: sanzu:kafka_lag_seconds_upper:max / on (topic) group_left () sanzu:kafka_topic_retention_seconds
+
+      # Retention minus that age: how long until the oldest unread record may be deleted.
+      - record: sanzu:kafka_retention_headroom_seconds
+        expr: sanzu:kafka_topic_retention_seconds - on (topic) group_right () sanzu:kafka_lag_seconds_upper:max
+
+      # How far back Prometheus's own storage reaches, in seconds: the oldest sample of its TSDB
+      # (moves forward when retention time or size deletes blocks). The youngest TSDB wins if several
+      # Prometheus servers are scraped (max of the lowest timestamps). An empty TSDB reports a huge
+      # sentinel timestamp: clamped to 0. Absent when no Prometheus is scraped.
+      - record: sanzu:prometheus_history_seconds
+        expr: clamp_min(time() - max(prometheus_tsdb_lowest_timestamp_seconds), 0)
+
+      # Busiest partition / average partition, over all partitions. goflow2 keys records by
+      # exporter, so few exporters mean a high value by construction.
+      - record: sanzu:kafka_partition_skew:ratio_rate5m
+        expr: max by (topic) (sanzu:kafka_produce_rate:rate5m) / (avg by (topic) (sanzu:kafka_produce_rate:rate5m) > 0)
+
+      # Partitions that had unread records 10 minutes ago, still have, and have not committed
+      # anything in between (value: the backlog). Requiring the backlog 10 minutes ago keeps a
+      # quiet partition that just received a record from counting.
+      - record: sanzu:kafka_partition_stalled:lag_messages
+        expr: |
+          (sanzu:kafka_lag_messages:partition > 0)
+          and (sanzu:kafka_lag_messages:partition offset 10m > 0)
+          and (changes(sanzu:kafka_committed_offset:partition[10m]) == 0)
+
+      - record: sanzu:kafka_partitions_stalled:count
+        expr: |
+          count by (consumergroup, topic) (sanzu:kafka_partition_stalled:lag_messages)
+          or sanzu:kafka_lag_messages:sum * 0
+
+  - name: sanzu-ops-capacity
+    rules:
+      # Free share of the Kafka data filesystem. Docker: node-exporter on the data volume (job
+      # kafka-disk). Kubernetes: kubelet volume stats of the Strimzi PVCs (data-...kafka...),
+      # with the PVC name as instance.
+      - record: sanzu:kafka_disk_free:ratio
+        expr: |
+          min by (instance) (node_filesystem_avail_bytes{job="kafka-disk", fstype!~"tmpfs|ramfs"} / node_filesystem_size_bytes{job="kafka-disk", fstype!~"tmpfs|ramfs"})
+          or
+          min by (instance) (label_replace(
+            kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-.*kafka.*"}
+            / kubelet_volume_stats_capacity_bytes{persistentvolumeclaim=~"data-.*kafka.*"},
+            "instance", "$1", "persistentvolumeclaim", "(.*)"))
+
+      # Seconds until that filesystem is full at the slope of the last 6 h. Absent when it is not
+      # shrinking, or with less than 1 h of history (a slope over a few minutes is noise).
+      - record: sanzu:kafka_disk_full_in_seconds:predict6h
+        expr: |
+          min by (instance) (
+            node_filesystem_avail_bytes{job="kafka-disk", fstype!~"tmpfs|ramfs"}
+            / (-deriv(node_filesystem_avail_bytes{job="kafka-disk", fstype!~"tmpfs|ramfs"}[6h]) > 0)
+            and node_filesystem_avail_bytes{job="kafka-disk", fstype!~"tmpfs|ramfs"} offset 1h)
+          or
+          min by (instance) (label_replace(
+            kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-.*kafka.*"}
+            / (-deriv(kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-.*kafka.*"}[6h]) > 0)
+            and kubelet_volume_stats_available_bytes{persistentvolumeclaim=~"data-.*kafka.*"} offset 1h,
+            "instance", "$1", "persistentvolumeclaim", "(.*)"))
+
+      - record: sanzu:clickhouse_disk_free:ratio
+        expr: max by (instance) (ClickHouseAsyncMetrics_FilesystemMainPathAvailableBytes) / max by (instance) (ClickHouseAsyncMetrics_FilesystemMainPathTotalBytes)
+
+      - record: sanzu:clickhouse_disk_full_in_seconds:predict6h
+        expr: |
+          max by (instance) (
+            ClickHouseAsyncMetrics_FilesystemMainPathAvailableBytes
+            / (-deriv(ClickHouseAsyncMetrics_FilesystemMainPathAvailableBytes[6h]) > 0)
+            and ClickHouseAsyncMetrics_FilesystemMainPathAvailableBytes offset 1h)
+
+      # Age of the newest stored flow (max_time of the active parts of flows_local, any replica
+      # or shard: one stale shard of several does not show here).
+      - record: sanzu:pipeline_freshness_seconds
+        expr: time() - max(sanzu_clickhouse_newest_row_seconds{table="flows_local"})
+
+      # Share of datagrams lost at the collector: kernel receive-buffer drops plus goflow2 queue
+      # drops, over datagrams that arrived. The two come from different scrape ports of the same
+      # host, so the port is cut from instance to join them. 0 when idle.
+      - record: sanzu:collector_loss:ratio_rate5m
+        expr: |
+          (
+            sum by (instance) (label_replace(
+              rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+"))
+            + (sum by (instance) (label_replace(
+                 rate(node_netstat_Udp6_RcvbufErrors{job="goflow2-udp"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+"))
+               or sum by (instance) (label_replace(
+                 rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+")) * 0)
+            + (sum by (instance) (label_replace(
+                 rate(goflow2_flow_dropped_packets_total{job="goflow2"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+"))
+               or sum by (instance) (label_replace(
+                 rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+")) * 0)
+          )
+          / clamp_min(
+            sum by (instance) (label_replace(
+              rate(node_netstat_Udp_InDatagrams{job="goflow2-udp"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+"))
+            + (sum by (instance) (label_replace(
+                 rate(node_netstat_Udp6_InDatagrams{job="goflow2-udp"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+"))
+               or sum by (instance) (label_replace(
+                 rate(node_netstat_Udp_InDatagrams{job="goflow2-udp"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+")) * 0)
+            + sum by (instance) (label_replace(
+              rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+"))
+            + (sum by (instance) (label_replace(
+                 rate(node_netstat_Udp6_RcvbufErrors{job="goflow2-udp"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+"))
+               or sum by (instance) (label_replace(
+                 rate(node_netstat_Udp_RcvbufErrors{job="goflow2-udp"}[5m]), "instance", "$1", "instance", "(.*):[0-9]+")) * 0),
+            1e-9)
+
+      # Share of decoded flows that did not reach flows-raw. Decoded flows are counted as in
+      # sanzu:collector_flows:rate1m (sanzu-recording.yaml). Absent when the collector is idle.
+      # Other producers into flows-raw (DLQ replay, load test) push it below 0.
+      - record: sanzu:collector_kafka_shortfall:ratio_rate5m
+        expr: |
+          1 - sum(rate(kafka_topic_partition_current_offset{topic="flows-raw"}[5m]))
+          / (
+            (
+              (sum(rate(goflow2_flow_process_nf_flowset_total{version="5", type="DataFlowSet"}[5m])) or vector(0))
+              + (sum(rate(goflow2_flow_process_nf_flowset_records_total{version=~"9|10", type="DataFlowSet"}[5m])) or vector(0))
+              + (sum(rate(goflow2_flow_process_sf_samples_total{type=~"FlowSample|ExpandedFlowSample"}[5m])) or vector(0))
+            ) > 0
+          )
+
+      - record: sanzu:connect_cpu_cores:rate5m
+        expr: sum by (instance) (rate(process_cpu_seconds_total{job="connect"}[5m]))

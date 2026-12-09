@@ -69,7 +69,9 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 | `clickhouse-01`, `clickhouse-02` | clickhouse-server 26.8 LTS | `:8123` HTTP, `:9000` native, `:9363/metrics` | Cluster `sanzu`, 1 shard x 2 replicas. |
 | `clickhouse-migrate` | clickhouse-server | n/a | One-shot: applies `clickhouse/migrations/`. |
 | `clickhouse-ready` | clickhouse-server | n/a | Idles once migrations succeeded, so `up --wait` waits for them. |
-| `kafka` | apache/kafka 4.4.0 (KRaft) | `kafka:9092` | |
+| `kafka` | apache/kafka 4.4.0 (KRaft) | `kafka:9092`, `:9404/metrics` | `9404` is the JMX exporter, present only when its jar is available ([below](#broker-jmx-exporter)). |
+| `kafka-jmx-agent` | apache/kafka | n/a | One-shot: caches the JMX exporter jar on the host; always exits 0. |
+| `kafka-disk` | node-exporter 1.13.1 | `kafka-disk:9100/metrics` (not published) | Size and free space of the filesystem under the Kafka data volume. |
 | `kafka-init` | apache/kafka | n/a | One-shot: creates `flows-raw` (24 partitions, 48 h) and `flows-dlq`. |
 | `goflow2` | goflow2 v2.2.7 | `goflow2:2055/udp`, `:6343/udp`, `:8080/metrics` | Writes binary FlowMessage keyed by exporter. |
 | `goflow2-netstat` | node-exporter 1.13.1 | `goflow2:9100/metrics` (not published) | Kernel UDP counters of goflow2's network namespace (UDP loss ahead of goflow2). |
@@ -88,7 +90,7 @@ To add a router or other flow exporter (router settings, inventory, health check
 
 Materialized views fill three rollup tables from every insert into `flows`: `flows_1m` (kept 7 days), `flows_5m` (90 days) and `flows_1h` (365 days). They have the same columns as `flows`, without addresses and ports, plus a `flow_count` measure. Details: [docs/rollups.md](docs/rollups.md).
 
-Grafana provisions four dashboards in folder **Sanzu**: Traffic overview, Top talkers, Exporters and interfaces, and Raw flow search. Dashboards 1-3 pick `flows` or a rollup from the selected time range, through a hidden `table` variable. Traffic overview and Top talkers count each packet once, where it enters the network on an `external` interface (variable **Count**). In the Docker demo that is the `flowgen` traffic; to include the NetFlow v5 generator too, set Count to **Every record**. Raw search reads `flows` only, so it covers the last 15 days. Conventions: [grafana/dashboards/README.md](grafana/dashboards/README.md).
+Grafana provisions the dashboards in folder **Sanzu**. Four show traffic: Traffic overview, Top talkers, Exporters and interfaces, and Raw flow search. Two show the pipeline itself: Sanzu operations and Pipeline health ([Monitoring](#monitoring)). Dashboards 1-3 pick `flows` or a rollup from the selected time range, through a hidden `table` variable. Traffic overview and Top talkers count each packet once, where it enters the network on an `external` interface (variable **Count**). In the Docker demo that is the `flowgen` traffic; to include the NetFlow v5 generator too, set Count to **Every record**. Raw search reads `flows` only, so it covers the last 15 days. Conventions: [grafana/dashboards/README.md](grafana/dashboards/README.md).
 
 ```sh
 make test-rollups     # make up, then tests/rollups.sh (schema, exact sums, live rows)
@@ -100,7 +102,7 @@ make test-flowgen     # make up, then tests/flowgen_e2e.py (sFlow, NetFlow v9, I
 
 ## Monitoring
 
-Prometheus (`deploy/docker/monitoring.yaml`, config `prometheus/prometheus.yaml`) scrapes every tier every 15 s:
+Prometheus (`deploy/docker/monitoring.yaml`, config `prometheus/prometheus.yaml` and `prometheus/scrape.d/ops.yaml`) scrapes every tier every 15 s:
 
 | Job | Targets | Key series |
 |---|---|---|
@@ -111,10 +113,16 @@ Prometheus (`deploy/docker/monitoring.yaml`, config `prometheus/prometheus.yaml`
 | `clickhouse` | `clickhouse-0{1,2}:9363` | `ClickHouseProfileEvents_InsertedRows`, `..._InsertQuery`, `..._InsertQueryTimeMicroseconds`, `ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay` |
 | `clickhouse-tables` | `clickhouse-0{1,2}:8123` | `sanzu_clickhouse_table_rows{table}`: active rows per `sanzu` table, from a read-only SQL query in ClickHouse's Prometheus output format |
 | `clickhouse-exporters` (every 60 s) | `clickhouse-01:8123` (one target: the query reads the Distributed rollups) | `sanzu_exporter_last_flow_age_seconds{exporter, exporter_name}`, `sanzu_exporter_unknown_sampling_ratio{exporter, exporter_name}`: per-exporter last flow and unknown-sampling share, from a read-only SQL query on `flows_1m` / `flows_1h`, as `sanzu_metrics` |
+| `kafka-broker` | `kafka:9404` (JMX exporter) | under-replicated, under-min-ISR and offline partitions, ISR shrinks and expands, request latency, log size per partition |
+| `kafka-disk` | `kafka-disk:9100` | `node_filesystem_avail_bytes`, `node_filesystem_size_bytes` of the filesystem under the Kafka data volume. That is the whole filesystem, shared with whatever else Docker keeps there |
+| `keeper` | `clickhouse-keeper:9363` | `ClickHouseMetrics_Keeper*`, `ClickHouseProfileEvents_Keeper*` |
+| `clickhouse-ops` | `clickhouse-0{1,2}:8123` | `sanzu_clickhouse_newest_row_seconds`, `sanzu_clickhouse_max_parts_per_partition`, `sanzu_clickhouse_table_bytes`: from a read-only query on `system.parts`, as `sanzu_metrics` |
+
+Connect also exports its process CPU, memory and Go runtime metrics (`connect/pipeline.yaml`, `metrics`).
 
 `prometheus/rules/sanzu-recording.yaml` turns these into one flows/s series per tier (`sanzu:collector_flows:rate1m`, `sanzu:kafka_in_flows:rate1m`, `sanzu:connect_in_flows:rate1m`, `sanzu:connect_out_flows:rate1m`, `sanzu:clickhouse_inserted_flows:rate1m`), plus `sanzu:dlq_flows:rate1m` and `sanzu:kafka_consumer_lag:sum`. UDP loss ahead of goflow2 is recorded as `sanzu:collector_udp_rcvbuf_drops:rate1m` and `sanzu:collector_udp_loss:ratio_rate5m`. Connect's `output_sent` counts archived batches, not flows, so Connect out reads the batch processor's input by its path in `connect/pipeline.yaml`; update the rule if the output layout changes.
 
-Alerts (`prometheus/rules/sanzu-alerts.yaml`; thresholds are starting points):
+There are two sets of alerts, and thresholds in both are starting points. The [operations alerts](#operations-dashboard-and-alerts) cover lag, data loss risk and capacity. The basic ones are in `prometheus/rules/sanzu-alerts.yaml`:
 
 | Alert | Fires when |
 |---|---|
@@ -131,11 +139,38 @@ Alerts (`prometheus/rules/sanzu-alerts.yaml`; thresholds are starting points):
 
 The two exporter alerts read the `sanzu_exporter_*` gauges of the `clickhouse-exporters` job (`prometheus/prometheus.yaml`). Each scrape reads the last 75 minutes of `flows_1m` and 7 days of `flows_1h`, not the whole 7-day `flows_1m`. On Kubernetes the chart scrapes the same query from one ClickHouse pod (`deploy/helm/sanzu/templates/monitoring/podmonitors.yaml`). The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
 
+### Operations dashboard and alerts
+
+Grafana dashboard **Sanzu operations** (`grafana/dashboards/operations.json`, uid `sanzu-operations`) is the one to open first. Its top row answers "is the pipeline keeping up, and is anything being lost?": age of the oldest unconsumed record (estimate and upper bound), keep-up ratio (records consumed / produced), catch-up time, age of the newest stored row, time left before unread records reach Kafka's retention and the share of it already used, collector loss, records already deleted unread, and the alerts firing now. The rows below break that down into Kafka lag per partition, the consumer group, brokers, Connect, ClickHouse and the collector. Every panel's description says what is normal and what to do. It reads the `sanzu:*` series of `prometheus/rules/sanzu-ops-recording.yaml`.
+
+**How lag time is estimated.** No exporter here reports record timestamps, so the age of the oldest unread record is read from Prometheus' own history of each partition's log end offset: the rules look back in steps (30 s, 1 m, 2 m, 5 m and so on up to 168 h) for when the log end passed the committed offset, which gives a lower and an upper bound, and the estimate interpolates between them. Steps are coarse for old backlogs (6 h apart around a day and a half). It needs history: on a new or emptied Prometheus there is no upper bound and the age can be **understated**. An age of 60 s or less counts as caught up, and ages above 168 h read as 168 h. All limits: [docs/operations-runbook.md](docs/operations-runbook.md#how-to-read-lag).
+
+The operations alerts are in `prometheus/rules/sanzu-ops-alerts.yaml`. Each carries a `runbook_url` into [docs/operations-runbook.md](docs/operations-runbook.md), which says what it means, what to check and what to do.
+
+| Area | Alerts (critical in **bold**) |
+|---|---|
+| Connect keeping up | `SanzuKafkaConsumerFallingBehind`, `SanzuKafkaLagTimeHigh` (oldest unread record over 5 m old), `SanzuKafkaPartitionStalled`, `SanzuKafkaPartitionUnconsumed`, **`SanzuKafkaConsumerGroupEmpty`**, `SanzuKafkaRebalanceStorm`, `SanzuConnectScaleCeiling` |
+| Distance to loss | `SanzuKafkaRetentionHeadroomLow` (over 50% of retention used), **`SanzuKafkaRetentionHeadroomCritical`** (over 75%), **`SanzuKafkaFlowsDeletedUnread`**, `SanzuPrometheusHistoryTooShort` (Prometheus keeps less history than the two retention alerts need: 42 h for 48 h retention) |
+| Kafka | `SanzuKafkaUnderReplicated`, **`SanzuKafkaUnderMinIsr`**, **`SanzuKafkaOfflinePartitions`**, `SanzuKafkaDiskFillingUp` |
+| ClickHouse | `SanzuClickHouseTooManyParts`, `SanzuClickHouseInsertsDelayed`, **`SanzuClickHouseInsertsRejected`**, **`SanzuClickHouseReplicaReadonly`**, `SanzuClickHouseReplicationLag`, `SanzuClickHouseDiskFillingUp` |
+| End to end | `SanzuDataStale` (newest stored row over 5 m old while the collector decodes, or no rows at all), `SanzuCollectorKafkaShortfall` |
+
+The retention the lag is compared with is a constant, 48 h, in `prometheus/rules/sanzu-ops-retention.yaml`; it is not read from Kafka. If you change the topic's retention, change it there too (the Helm chart does this from `kafka.topics.flowsRaw.retentionHours`).
+
+`make lag-drill` (about an hour; it first removes this checkout's Docker stack and its data, like `make down`) starts its own stack, provokes a backlog until Kafka deletes unread records, and checks what these alerts and the age estimate show: [docs/benchmarks/lag-drill.md](docs/benchmarks/lag-drill.md).
+
+### Broker JMX exporter
+
+The `kafka-broker` job comes from the Prometheus JMX exporter 1.7.0, a Java agent inside the broker. On the first `make up`, `kafka-jmx-agent` downloads the jar from GitHub into `deploy/docker/.cache/jmx/` and checks its pinned sha256 ([docs/versions.md](docs/versions.md)); later starts reuse that copy. Monitoring must not stop the data path, so if there is no jar with that checksum, or the agent cannot start, **Kafka starts without it**: `SanzuTargetDown` fires for `kafka-broker`, the broker panels that need JMX stay empty and `SanzuKafkaUnderMinIsr` cannot fire. Lag, offsets, under-replicated partitions and a second signal for `SanzuKafkaOfflinePartitions` come from `kafka-exporter` and are not affected. A jar with another checksum is never loaded. Without access to GitHub, set `JMX_AGENT_URL` to a mirror of the same file, or save it as `deploy/docker/.cache/jmx/jmx_prometheus_javaagent.jar`, then recreate Kafka.
+
+### Pipeline health dashboard
+
 Grafana dashboard **Pipeline health** (`grafana/dashboards/pipeline-health.json`, uid `sanzu-pipeline-health`, datasource uid `prometheus`) shows flows/s per tier, consumer lag, collector drops and decode errors, DLQ rate and output errors, insert latency, and enrichment misses, miss ratio and data age per processor.
 
 ```sh
-make test-monitoring        # stack must be running (make up): targets up, one series per tier, every panel has data
-make test-monitoring-rules  # no stack: promtool config check, rule unit tests (prometheus/tests/), dashboard static check
+make test-monitoring        # stack must be running (make up): targets up, one series per tier, panels of both health dashboards
+make test-monitoring-rules  # no stack: promtool config check, rule unit tests (prometheus/tests/), checks of both health
+                            # dashboards, and tests/ops_rules_mutation.sh (broken ops alerts must fail their tests)
 make test-udp-loss          # make up, then flood goflow2 (fixed datagram count) and check the kernel drop metric rises
 ```
 
@@ -169,10 +204,10 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 | `connect/data/` | Enrichment data sources (CSV), builders and compiled `gen/` data ([docs/enrichment.md](docs/enrichment.md)) |
 | `goflow2/`, `generator/` | Collector mapping and notes; generator notes |
 | `grafana/` | Provisioning (datasources) and `dashboards/` |
-| `prometheus/` | `prometheus.yaml` (scrape config), `rules/` (recording and alert rules), `tests/` (promtool rule tests) |
-| `tests/` | `smoke.sh` (full stack), per-component smoke tests, `rollups.sh`, `dashboards.py`, `dashboards_static.py`, `monitoring*.py`/`.sh` |
+| `prometheus/` | `prometheus.yaml` (scrape config), `scrape.d/` (operations scrape jobs), `rules/` (recording and alert rules), `tests/` (promtool rule tests) |
+| `tests/` | `smoke.sh` (full stack), per-component smoke tests, `rollups.sh`, `dashboards.py`, `dashboards_static.py`, `monitoring*.py`/`.sh`, `operations_dashboard.py` (Sanzu operations dashboard, offline and `--live`), `ops_rules_mutation.sh` |
 | `deploy/helm/` | Helm chart `sanzu` (Kubernetes) and its README |
-| `docs/` | PRD, schema, pinned versions |
+| `docs/` | PRD, schema, pinned versions, operations runbook, benchmarks |
 
 ## Extending
 
@@ -186,6 +221,7 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 - The enrichment processors (exporter, interface, GeoIP, prefix) are real, but they ship with sample data. The default GeoIP DB is **synthetic test data**: switch to DB-IP Lite or MaxMind as described in [docs/enrichment.md](docs/enrichment.md).
 - Docker credentials are plaintext defaults, for local testing only (PRD X2): ClickHouse `default` has no password, `grafana`/`grafana` is read-only, and the Grafana login is admin/admin. Kafka and ClickHouse run without TLS.
 - Single Kafka broker and single Keeper node, with no replication of Kafka data.
-- Grafana installs the ClickHouse plugin on first start, so it needs internet access then.
+- Grafana installs the ClickHouse plugin on first start, so it needs internet access then. The broker's JMX exporter jar is also downloaded on first start; without it the stack still starts ([Broker JMX exporter](#broker-jmx-exporter)).
+- Lag age and retention headroom are estimates from Prometheus' history, not record timestamps ([Operations dashboard and alerts](#operations-dashboard-and-alerts)). `SanzuKafkaFlowsDeletedUnread` can miss a loss, so a quiet alert is not proof that nothing was deleted unread. The retention alerts need Prometheus to keep at least 42 h of history for 48 h retention ([runbook](docs/operations-runbook.md#how-to-read-lag)); `SanzuPrometheusHistoryTooShort` fires while it keeps less, for example for 42 h after a new Prometheus.
 - No Alertmanager in Docker: alerts are visible in Prometheus only. UDP loss is measured only at goflow2's sockets, not on the network or host (see Monitoring).
 - On Kubernetes, goflow2 v2.2.7 produces to Kafka with acks=1 (hard-coded), so a broker crash can drop a few ms of unacknowledged records (see deploy/helm/README.md).

@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Monitoring and alerts · Sanzu</title>
-<meta name="description" content="What Prometheus scrapes, the flows-per-second series for each tier, every Sanzu alert with what to check, and the loss that no metric can show.">
-<meta name="sanzu:source" content="prometheus/prometheus.yaml prometheus/rules/sanzu-alerts.yaml prometheus/rules/sanzu-recording.yaml README.md grafana/dashboards/pipeline-health.json goflow2/README.md deploy/helm/README.md deploy/helm/sanzu/templates/monitoring/podmonitors.yaml deploy/helm/sanzu/templates/monitoring/prometheusrules.yaml docs/dlq-replay.md">
+<meta name="description" content="What Prometheus scrapes, how Kafka lag is measured in records and in time, every Sanzu alert, and the loss that no metric can show.">
+<meta name="sanzu:source" content="prometheus/prometheus.yaml prometheus/scrape.d/ops.yaml prometheus/rules/sanzu-alerts.yaml prometheus/rules/sanzu-ops-alerts.yaml prometheus/rules/sanzu-ops-recording.yaml docs/operations-runbook.md grafana/dashboards/operations.json deploy/docker/kafka.yaml prometheus/rules/sanzu-recording.yaml README.md grafana/dashboards/pipeline-health.json goflow2/README.md deploy/helm/README.md deploy/helm/sanzu/templates/monitoring/podmonitors.yaml deploy/helm/sanzu/templates/monitoring/prometheusrules.yaml docs/dlq-replay.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/operate/monitoring.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sanzu">
 <meta property="og:title" content="Monitoring and alerts · Sanzu">
-<meta property="og:description" content="What Prometheus scrapes, the flows-per-second series for each tier, every Sanzu alert with what to check, and the loss that no metric can show.">
+<meta property="og:description" content="What Prometheus scrapes, how Kafka lag is measured in records and in time, every Sanzu alert, and the loss that no metric can show.">
 <meta property="og:url" content="https://sanzu.henrynetworks.com/operate/monitoring.html">
 <meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
 <meta property="og:image:width" content="1200">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 8</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/<wbr>prometheus.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/monitoring/podmonitors.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>monitoring/<wbr>podmonitors.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/monitoring/prometheusrules.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>monitoring/<wbr>prometheusrules.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/<wbr>prometheus.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/scrape.d/ops.yaml">prometheus/<wbr>scrape.d/<wbr>ops.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-ops-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-ops-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/<wbr>operations-runbook.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/operations.json">grafana/<wbr>dashboards/<wbr>operations.json</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/kafka.yaml">deploy/<wbr>docker/<wbr>kafka.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/monitoring/podmonitors.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>monitoring/<wbr>podmonitors.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/monitoring/prometheusrules.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>monitoring/<wbr>prometheusrules.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -145,11 +145,16 @@
 <ul>
   <li><strong>Docker:</strong> alerts at <code>http://localhost:9090/alerts</code> (port <code>PROMETHEUS_PORT</code>). There is no Alertmanager, so nothing is sent anywhere. Prometheus keeps 7 days of data, up to 1 GB.</li>
   <li><strong>Kubernetes:</strong> the chart brings no Prometheus. Set <code>monitoring.serviceMonitors.enabled</code> and <code>monitoring.prometheusRules.enabled</code> for yours, and route the alerts as you do others.</li>
-  <li><strong>Grafana:</strong> the <a href="#pipeline-health">Pipeline health</a> dashboard.</li>
+  <li><strong>Grafana:</strong> the <a href="dashboards.html#sanzu-operations">Sanzu operations</a> dashboard first (is the pipeline keeping up, is anything being lost?), then <a href="#pipeline-health">Pipeline health</a>.</li>
 </ul>
 
+<div class="callout callout-note">
+  <p class="callout-title">Newer than 0.1.1</p>
+  <p>The operations dashboard and alerts, the lag-time estimate and the jobs <code>kafka-disk</code> and <code>clickhouse-ops</code> are not in the 0.1.1 release. They are in the repository's main branch once merged there.</p>
+</div>
+
 <h2 id="what-is-scraped">What is scraped</h2>
-<p>In Docker, every 15 seconds, except where noted (the chart's monitors use <code>monitoring.serviceMonitors.interval</code>, default 30 seconds). The Docker configuration is <a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/prometheus.yaml</a>; Prometheus also scrapes itself.</p>
+<p>In Docker, every 15 seconds, except where noted (the chart's monitors use <code>monitoring.serviceMonitors.interval</code>, default 30 seconds). The Docker configuration is <a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/prometheus.yaml</a> with <a href="https://github.com/metajar/sanzu/blob/main/prometheus/scrape.d/ops.yaml">scrape.d/ops.yaml</a>; Prometheus also scrapes itself.</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Job</th><th>Docker target</th><th>Key series</th></tr></thead>
@@ -161,10 +166,14 @@
     <tr><td><code>clickhouse</code></td><td><code>clickhouse-01:9363</code>, <code>clickhouse-02:9363</code></td><td><code>ClickHouseProfileEvents_*</code> (inserted rows, insert queries and their time), <code>ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay</code></td></tr>
     <tr><td><code>clickhouse-tables</code></td><td>both replicas, HTTP 8123</td><td><code>sanzu_clickhouse_table_rows{table}</code>: active rows per table, from a read-only SQL query</td></tr>
     <tr><td><code>clickhouse-exporters</code> (every 60 s)</td><td><code>clickhouse-01:8123</code> only</td><td><code>sanzu_exporter_last_flow_age_seconds</code>, <code>sanzu_exporter_unknown_sampling_ratio</code>, per exporter</td></tr>
+    <tr><td><code>kafka-broker</code></td><td><code>kafka:9404</code> (<a href="#broker-jmx-exporter">JMX exporter</a>)</td><td>Under-replicated, under-min-ISR and offline partitions, ISR changes, request latency, log size</td></tr>
+    <tr><td><code>kafka-disk</code></td><td><code>kafka-disk:9100</code></td><td>Size and free space of the whole filesystem under the Kafka data volume</td></tr>
+    <tr><td><code>keeper</code></td><td><code>clickhouse-keeper:9363</code></td><td><code>ClickHouseMetrics_Keeper*</code>, <code>ClickHouseProfileEvents_Keeper*</code></td></tr>
+    <tr><td><code>clickhouse-ops</code></td><td>both replicas, HTTP 8123</td><td><code>sanzu_clickhouse_newest_row_seconds</code>, <code>…_max_parts_per_partition</code>, <code>…_table_bytes</code></td></tr>
   </tbody>
 </table>
 </div>
-<p>On Kubernetes the monitors use the same job names, plus <code>keeper</code> and <code>kafka-broker</code>. The two SQL jobs log in as <code>sanzu_metrics</code>, which cannot read raw flows. With <code>monitoring.serviceMonitors.enabled</code>, the job <code>goflow2-udp</code> comes from the PodMonitor <code>&lt;release&gt;-goflow2-udp</code>, which reads a <a href="../learn/glossary.html#node-exporter">node-exporter</a> sidecar in each goflow2 pod (<code>goflow2.udpMetrics.enabled</code>, on by default).</p>
+<p>On Kubernetes the monitors use the same job names. <code>kafka-broker</code> is Strimzi's broker JMX, and there is no <code>kafka-disk</code> job: the disk rules read the kubelet's volume statistics. The SQL jobs log in as <code>sanzu_metrics</code>, which cannot read raw flows. With <code>monitoring.serviceMonitors.enabled</code>, the job <code>goflow2-udp</code> comes from the PodMonitor <code>&lt;release&gt;-goflow2-udp</code>, which reads a <a href="../learn/glossary.html#node-exporter">node-exporter</a> sidecar in each goflow2 pod (<code>goflow2.udpMetrics.enabled</code>, on by default).</p>
 
 <h2 id="one-rate-per-tier">One rate per tier</h2>
 <p>A <em>recording rule</em> computes a series ahead of time. <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">sanzu-recording.yaml</a> gives one flows-per-second figure per tier, as 1-minute rates. In steady state the first five lines overlap; a gap between two of them shows where flows queue or disappear.</p>
@@ -186,8 +195,53 @@
 </div>
 <p><code>sanzu:connect_out_flows:rate1m</code> reads a processor by its position in <code>connect/pipeline.yaml</code>. If you change the output layout there, update the rule.</p>
 
-<h2 id="alerts">Alerts</h2>
-<p>All are defined in <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">sanzu-alerts.yaml</a> and unit-tested in <a href="https://github.com/metajar/sanzu/blob/main/prometheus/tests/sanzu-alerts_test.yaml">prometheus/tests/</a>. The thresholds are starting points; tune them for your site. “Held” is how long the condition must stay true before the alert fires.</p>
+<h2 id="lag-in-time">Lag in time</h2>
+<p>A count of waiting records does not say how close they are to being deleted. The operations rules therefore also give the age of the oldest unread record. No exporter here reports record timestamps, so Prometheus' own history of each partition's newest offset is used: the rules look back in steps (30 s, 1 m, 2 m, 5 m and so on up to 168 h) for when the log passed the committed offset. That gives a lower and an upper bound, and the estimate interpolates between them.</p>
+<ul>
+  <li>Steps are coarse for old backlogs: 6 hours apart around a day and a half.</li>
+  <li>It needs history. On a new or emptied Prometheus there is no upper bound, and the age and retention use can be <strong>understated</strong>. The retention alerts need Prometheus to keep at least the smallest ladder step above three quarters of the topic retention: <strong>42 h for the default 48 h</strong> (time and size retention). <code>SanzuPrometheusHistoryTooShort</code> fires while it keeps less.</li>
+  <li>An age of 60 s or less counts as caught up. Ages above 168 h read as 168 h.</li>
+  <li>A partition with no committed offset has no lag and no age; <code>SanzuKafkaPartitionUnconsumed</code> covers it.</li>
+  <li>The retention compared against is a constant, 48 h, in <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-retention.yaml">sanzu-ops-retention.yaml</a>, not a value read from Kafka. The Helm chart sets it from <code>kafka.topics.flowsRaw.retentionHours</code>.</li>
+</ul>
+<p>All limits: <a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#how-to-read-lag">How to read lag</a> in the runbook.</p>
+<p>To see these signals in a real backlog, <code>make lag-drill</code> slows and then stops Connect until Kafka deletes unread records, restarts it, and checks the alert order and the age estimate (about an hour; it first removes this checkout's Docker stack and its data). The recorded run, with its timeline, is in <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/lag-drill.md">docs/benchmarks/lag-drill.md</a>: under steady load the age estimate was within 1 s of the real record timestamps, and the catch-up estimate read too long for the first minutes after Connect restarted.</p>
+
+<h2 id="operations-alerts">Operations alerts</h2>
+<p>Lag, distance to data loss and capacity, from <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-alerts.yaml">sanzu-ops-alerts.yaml</a>. Each name links to its runbook entry: what it means for your data, what to check and what to do. Thresholds are starting points.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Alert</th><th>Condition</th><th>Held</th><th>Severity</th></tr></thead>
+  <tbody>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaconsumerfallingbehind"><code>SanzuKafkaConsumerFallingBehind</code></a></td><td>Connect commits over 2% fewer records a second than arrive, with a backlog</td><td>10m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkalagtimehigh"><code>SanzuKafkaLagTimeHigh</code></a></td><td>oldest unread record over 5 minutes old (estimate)</td><td>5m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaretentionheadroomlow"><code>SanzuKafkaRetentionHeadroomLow</code></a></td><td>over 50% of the retention used (upper bound; with 48 h it can fire from 20 h)</td><td>5m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaretentionheadroomcritical"><code>SanzuKafkaRetentionHeadroomCritical</code></a></td><td>over 75% of the retention used</td><td>1m</td><td>critical</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuprometheushistorytooshort"><code>SanzuPrometheusHistoryTooShort</code></a></td><td>Prometheus holds less history than the two retention alerts need (42 h for 48 h retention), or its history cannot be read</td><td>10m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaflowsdeletedunread"><code>SanzuKafkaFlowsDeletedUnread</code></a></td><td>in the last hour Kafka removed records not yet committed. It can miss a loss</td><td>none</td><td>critical</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkapartitionstalled"><code>SanzuKafkaPartitionStalled</code></a></td><td>a partition with a backlog has committed nothing for 10 minutes</td><td>5m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkapartitionunconsumed"><code>SanzuKafkaPartitionUnconsumed</code></a></td><td>records arrive on a partition with no committed offset</td><td>15m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaconsumergroupempty"><code>SanzuKafkaConsumerGroupEmpty</code></a></td><td>records arrive and the consumer group has no member</td><td>5m</td><td>critical</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkarebalancestorm"><code>SanzuKafkaRebalanceStorm</code></a></td><td>member count changed more than 6 times in 30 minutes</td><td>none</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuconnectscaleceiling"><code>SanzuConnectScaleCeiling</code></a></td><td>falling behind and more Connect cannot help (members reach the partitions, or the autoscaler is at its maximum)</td><td>15m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaunderreplicated"><code>SanzuKafkaUnderReplicated</code></a></td><td>partitions with replicas out of sync (not possible with one broker)</td><td>10m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaunderminisr"><code>SanzuKafkaUnderMinIsr</code></a></td><td>fewer in-sync replicas than <code>min.insync.replicas</code></td><td>1m</td><td>critical</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaofflinepartitions"><code>SanzuKafkaOfflinePartitions</code></a></td><td>partitions without a leader</td><td>1m</td><td>critical</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkadiskfillingup"><code>SanzuKafkaDiskFillingUp</code></a></td><td>under 15% free, or full within 3 days at the last 6 hours' rate</td><td>10m / 30m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousetoomanyparts"><code>SanzuClickHouseTooManyParts</code></a></td><td>over 500 active parts in one partition</td><td>15m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhouseinsertsdelayed"><code>SanzuClickHouseInsertsDelayed</code></a></td><td>ClickHouse delays inserts</td><td>5m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhouseinsertsrejected"><code>SanzuClickHouseInsertsRejected</code></a></td><td>an insert refused for too many parts in 5 minutes</td><td>none</td><td>critical</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousereplicareadonly"><code>SanzuClickHouseReplicaReadonly</code></a></td><td>replicated tables are read-only</td><td>2m</td><td>critical</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousereplicationlag"><code>SanzuClickHouseReplicationLag</code></a></td><td>a replica over 5 minutes behind</td><td>10m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousediskfillingup"><code>SanzuClickHouseDiskFillingUp</code></a></td><td>as for the Kafka disk</td><td>10m / 30m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzudatastale"><code>SanzuDataStale</code></a></td><td>newest stored row over 5 minutes old while goflow2 decodes, or no rows at all</td><td>5m / 10m</td><td>warning</td></tr>
+    <tr><td><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzucollectorkafkashortfall"><code>SanzuCollectorKafkaShortfall</code></a></td><td>over 2% of decoded flows do not appear in <code>flows-raw</code></td><td>15m</td><td>warning</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="alerts">Basic alerts</h2>
+<p>These are defined in <a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">sanzu-alerts.yaml</a> and unit-tested in <a href="https://github.com/metajar/sanzu/blob/main/prometheus/tests/sanzu-alerts_test.yaml">prometheus/tests/</a>. The thresholds are starting points; tune them for your site. “Held” is how long the condition must stay true before the alert fires.</p>
 <p>The rule files name the default topics <code>flows-raw</code> and <code>flows-dlq</code> and the default consumer group <code>sanzu-connect</code>. This page does too. Since 0.1.1, the Helm chart puts your <code>kafka.topics.*.name</code> and <code>kafka.connectGroup</code> values into the rules it installs. Groups you add with <code>monitoring.prometheusRules.extraGroups</code> are copied unchanged.</p>
 <div class="table-wrap">
 <table>
@@ -268,6 +322,9 @@
   <p>The last two alerts read the <code>clickhouse-exporters</code> job. On Kubernetes it exists only with <code>monitoring.serviceMonitors.enabled</code>; without it the rules load and never fire. The job also reads from one ClickHouse pod only: if that pod is down, the series go stale.</p>
 </div>
 
+<h2 id="broker-jmx-exporter">Broker JMX exporter (Docker)</h2>
+<p>The broker's own metrics come from the Prometheus JMX exporter 1.7.0, a Java agent inside Kafka. The first <code>make up</code> downloads it from GitHub into <code>deploy/docker/.cache/jmx/</code> and checks its sha256; later starts reuse the copy. Without a jar that matches, or if the agent cannot start, <strong>Kafka starts without it</strong>, because monitoring must not stop the flows. Then <code>SanzuTargetDown</code> fires for <code>kafka-broker</code>, the panels that need JMX stay empty and <code>SanzuKafkaUnderMinIsr</code> cannot fire. Lag and offsets are not affected. Without access to GitHub, set <code>JMX_AGENT_URL</code> to a mirror of the same file, or save it as <code>deploy/docker/.cache/jmx/jmx_prometheus_javaagent.jar</code>, then recreate Kafka.</p>
+
 <h2 id="pipeline-health">The Pipeline health dashboard</h2>
 <p>It reads Prometheus and shows, over the last hour by default: flows/s per tier; collector input and rows inserted; Kafka brokers and targets down; consumer lag in total and per partition; collector drops and decode errors; kernel UDP drops ahead of goflow2; dead-letter rate and output errors; insert latency, insert query time, failed inserts and replication delay; and enrichment misses, miss ratio and data age per lookup. Panel by panel: <a href="dashboards.html">Dashboards tour</a>.</p>
 
@@ -290,8 +347,8 @@
 <p><strong>Still not counted:</strong> loss on the network, on the host's or node's interface, in Docker's published-port path, or in the load balancer path before a packet reaches the pod. Compare with the exporters' own sent counters. Lost flows cannot be recovered.</p>
 
 <h2 id="test-the-rules">Test the rules</h2>
-<pre><code>make test-monitoring-rules   # no stack: config check, rule unit tests, dashboard check
-make test-monitoring         # running stack: targets up, one series per tier, every panel has data
+<pre><code>make test-monitoring-rules   # no stack: config check, rule unit and mutation tests, dashboard checks
+make test-monitoring         # running stack: targets up, one series per tier, health dashboard panels
 make test-udp-loss           # starts the stack, floods goflow2, checks the drop metric rises</code></pre>
 
 </article>
@@ -310,7 +367,9 @@ make test-udp-loss           # starts the stack, floods goflow2, checks the drop
     <li><a href="#where-to-look">Where to look</a></li>
     <li><a href="#what-is-scraped">What is scraped</a></li>
     <li><a href="#one-rate-per-tier">One rate per tier</a></li>
-    <li><a href="#alerts">Alerts</a>
+    <li><a href="#lag-in-time">Lag in time</a></li>
+    <li><a href="#operations-alerts">Operations alerts</a></li>
+    <li><a href="#alerts">Basic alerts</a>
       <ol>
         <li><a href="#sanzutargetdown">SanzuTargetDown</a></li>
         <li><a href="#sanzukafkaconsumerlaghigh">SanzuKafkaConsumerLagHigh</a></li>
@@ -324,6 +383,7 @@ make test-udp-loss           # starts the stack, floods goflow2, checks the drop
         <li><a href="#sanzuexporterunknownsamplingrate">SanzuExporterUnknownSamplingRate</a></li>
       </ol>
     </li>
+    <li><a href="#broker-jmx-exporter">Broker JMX exporter (Docker)</a></li>
     <li><a href="#pipeline-health">The Pipeline health dashboard</a></li>
     <li><a href="#udp-loss">UDP loss ahead of the collector</a></li>
     <li><a href="#test-the-rules">Test the rules</a></li>
