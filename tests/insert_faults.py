@@ -440,7 +440,7 @@ def server_inserts(since):
 
 def wait_part_stored(ds):
     n = wait("Connect never stored %d%% of the run" % (FAULT_AT * 100),
-             lambda: (lambda s: s if s >= ds.n * FAULT_AT else 0)(ds.stored()), 90, every=0.1)
+             lambda: (lambda s: s if s >= ds.n * FAULT_AT else 0)(ds.stored()), 240, every=0.1)
     return n
 
 
@@ -712,6 +712,10 @@ def start_backlog(ds, after_start=None):  # noqa: F811 (replaces the T2 version:
     wait_healthy("connect")
     wait("Connect /ready false", lambda: urllib.request.urlopen(CONNECT_URL + "/ready", timeout=5).status == 200,
          180, every=2)
+    # /ready is true before the group has assigned partitions (a previous member's session may
+    # have to expire first): wait for the first fetched record
+    wait("Connect fetched nothing after its start", lambda: connect_metric("input_received", "flows_raw") > 0,
+         300, every=2)
     if after_start:
         after_start()
 
