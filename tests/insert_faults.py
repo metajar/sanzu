@@ -751,8 +751,13 @@ def fault_lost_reply(ds, info):
     recreate_connect(via_proxy(t))
     # a 50k backlog drains in seconds: cut the replies as soon as Connect starts fetching, not after 15% is stored
     since = server_time() - 2
-    # the replies are cut from /ready on, before Connect fetches its first record: every INSERT commits unanswered
-    start_backlog(ds, on_ready=lambda: t.toxic("limit_data", "downstream", bytes=0))
+    # replies are slowed (3 s) from /ready on and cut when the first INSERT of the backlog is on the server: the
+    # sink's lookups before an INSERT also use this URL, so a cut from the start would stop it before any INSERT
+    start_backlog(ds, on_ready=lambda: t.toxic("latency", "downstream", latency=3000))
+    wait("no INSERT reached clickhouse-01", lambda: int(rows(
+        "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE 'INSERT INTO sanzu.flows%'"
+    )[0][0]) > 0, 120, every=0.2)
+    t.toxic("limit_data", "downstream", bytes=0)
     info["stored_at_fault"] = wait_part_stored(ds)
     time.sleep(LOST_REPLY_S)
     t.clear()
