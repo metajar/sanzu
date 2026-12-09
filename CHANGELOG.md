@@ -33,10 +33,12 @@ prevented (see Known limitations below).
   can and cannot see (nothing before Kafka, window edges, expired data): docs/schema.md.
 - `flows-dlq` records carry a `sanzu_source` header (`topic:partition:offset` of the original record).
 - **Insert fault injection** (`make test-insert-faults`, docs/benchmarks/insert-faults.md): kills
-  and pauses Connect and ClickHouse mid-insert and drops the connection, then compares the
+  and pauses Connect, ClickHouse and Keeper during inserts, then compares the
   acknowledged marker IDs with the stored IDs, and expected flows/bytes/packets with raw and each
   rollup; also replays after a lost reply, with different batch boundaries and outside the dedup
-  window, and runs the provenance audit and the reconciliation after each fault.
+  window, checks that no offset is committed before ClickHouse acknowledges (`connect-kill-ch-down`,
+  shown to fail with an early-committing pipeline), and runs the provenance audit and the
+  reconciliation after each fault. Rollups are compared with raw per exporter and minute bucket.
 - `make test-provenance` (stack: provenance per row, the audit finds injected duplicates and gaps,
   a row with an unknown column is held, not dead-lettered) and `make audit-provenance ARGS=...`
   (the audit on the running Docker stack). `make test` also runs `tests/provenance.py --static`.
@@ -143,17 +145,21 @@ prevented (see Known limitations below).
 - **Crash-replay double counting is not prevented.** If Connect dies (or loses ClickHouse's reply)
   after ClickHouse stored a batch but before the Kafka offset is committed, the records are
   redelivered; in different batch boundaries, or after the dedup window, they are stored again in
-  raw and all three rollups alike. Measured with `async_insert=0`: 11,640-80,250 duplicate rows per
-  `connect-kill` fault, 0 acknowledged IDs missing (docs/benchmarks/insert-faults.md). Reconciliation
+  raw and all three rollups alike. Measured with `async_insert=0`: 2,354-52,051 duplicate rows per
+  `connect-kill` fault in the two final runs, 0 acknowledged IDs missing (docs/benchmarks/insert-faults.md). Reconciliation
   cannot see this (all tables agree); the provenance audit counts it while raw rows are retained.
   Prevention (binding offsets to the write) is a separate follow-up.
-- **A ClickHouse crash mid-insert can double a block in raw but not in (some) rollups**: 3 of 40
-  repeated `ch-kill` runs with `async_insert=0`, raw above the rollups, no ID missing. Reconciliation
+- **A ClickHouse crash mid-insert can double a block in raw but not in (some) rollups**: 7 of 20
+  repeated `ch-kill` runs with `async_insert=0` on the final test (3 of 40 in an earlier series; the
+  rate is not stable), raw above the rollups, no ID missing. Any rollup may be doubled along with raw
+  while the others are right. Reconciliation
   reports it (`SanzuRollupMismatch`, about 30 minutes after the hour ends), the audit counts the
   duplicates. Removing duplicate raw rows has no documented procedure yet. Why raw did not recognise
   the resend is not established.
-- The provenance audit sees nothing before Kafka (UDP loss, goflow2's `acks=1` producer), and not
-  at a window's edges or past raw retention (docs/schema.md, Audit).
+- The provenance audit sees nothing before Kafka (UDP loss, goflow2's `acks=1` producer), nor at a
+  window's edges, in a partition with no stored row, or past raw retention, so a clean audit does not
+  prove that nothing was lost: it reported 0 missing for a deliberate 150,000-record loss with
+  nothing stored around it (docs/schema.md, Audit).
 - Tested on one shard only; a real dedup-window expiry was emulated
   (`replicated_deduplication_window=0`), not waited for; the faults were not run on Kubernetes.
 
