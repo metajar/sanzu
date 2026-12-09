@@ -212,6 +212,16 @@ prevented (see Known limitations below).
   swap minute), and so may flows enriched while NetBox is unavailable; totals stay exact, no backfill. INSERT
   CPU for 50,000 rows: 2.64 s before, 2.78 s after (5 reps in sequence on a loaded host, inside the
   spread; no cost claimed or ruled out). The rebuild block in docs/rollups.md selects them, and `tests/rollups.sh` fails if its columns differ from a rollup's.
+  **On upgrade: stop Connect while the migrations run** (Docker: `stop connect`, `run --rm
+  clickhouse-migrate`, `start connect`; Helm: scale the Connect Deployment to 0 before `helm upgrade`, back
+  after; [steps](docs/enrichers.md#outputs-as-rollup-keys)). Kafka holds the flows meanwhile. Each view's
+  `MODIFY QUERY` is followed by renaming it away and back: on ClickHouse 26.8 any `ALTER` on a materialized
+  view changes the deduplication identity of its pushes (UUID instead of name) until the next restart, so
+  without the rename an identical re-sent INSERT was deduplicated in raw but counted twice in all three
+  rollups after one replica restarted ([root cause and repro](docs/benchmarks/enricher-rollups.md#mv-dedup-after-alter)).
+  `make test` refuses a migration that ALTERs an insert view without that rename
+  (`tests/migrations_mv_alter.sh`); `FAULTS=retry-block-restart` in `tests/insert_faults.py` re-sends one
+  token across the migration and a one-replica restart, through both replicas.
 
 ### Fixed
 
