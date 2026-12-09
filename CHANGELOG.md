@@ -160,6 +160,10 @@ prevented (see Known limitations below).
   window's edges, in a partition with no stored row, or past raw retention, so a clean audit does not
   prove that nothing was lost: it reported 0 missing for a deliberate 150,000-record loss with
   nothing stored around it (docs/schema.md, Audit).
+- **Less Connect headroom at 16,000 flows/s**: load test B run B on this branch failed once (14,844
+  rows/s) and passed once by 12 rows/s, with consumer lag far above 0.1.1's run B2; roughly 9 % more
+  Connect CPU per row, cause not attributed (docs/benchmarks/load-test-b.md, re-run after
+  accuracy-guard). The sizing figures are still 0.1.1's.
 - Tested on one shard only; a real dedup-window expiry was emulated
   (`replicated_deduplication_window=0`), not waited for; the faults were not run on Kubernetes.
 
