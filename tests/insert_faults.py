@@ -1897,6 +1897,12 @@ def audit(fault, ds, duplicates):
     note = {k: t[k] for k in ("duplicate_rows", "missing", "unexplained", "pending", "dead_lettered")}
     note["duplicate_rows_other_traffic"] = others
     problems = []
+    if ds.midnight:
+        # the records' time_received is a day boundary hours back, the generator's traffic between their
+        # offsets is dated now and outside the audit window: its gaps cannot be judged here (the ID
+        # comparison of the run is the check for these faults)
+        note["gaps_not_judged"] = {k: t[k] for k in ("missing", "unexplained")}
+        t["missing"] = t["unexplained"] = 0
     if t["missing"] or t["unexplained"] or t["conflicting_pairs"] or t["reused_offsets"]:
         problems.append("%s: provenance audit: %s" % (fault, t))
     if t["duplicate_rows"] != duplicates + others:
