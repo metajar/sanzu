@@ -73,6 +73,12 @@ def env(name, default):
 
 URL = f"http://localhost:{env('CLICKHOUSE_HTTP_PORT', '8123')}/"
 NET = env("COMPOSE_PROJECT_NAME", "docker") + "_default"
+# Compose names the Connect image sanzu-connect:${SANZU_VERSION:-dev}; `make` exports the version, a direct run
+# of this script must do the same or a restart of Connect below would use another (stale) image.
+try:
+    os.environ.setdefault("SANZU_VERSION", open(os.path.join(ROOT, "VERSION")).read().strip())
+except OSError:
+    pass
 COMPOSE = ["docker", "compose"] + (["--env-file", ENV_FILE] if os.path.exists(ENV_FILE) else []) + [
     "-f", os.path.join(ROOT, "deploy", "docker", "compose.yaml")]
 
