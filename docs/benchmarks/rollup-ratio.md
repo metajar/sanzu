@@ -71,7 +71,7 @@ One shared 16-vCPU / 31 GB host (load average 8 to 200 during the runs; irreleva
 compose stack of this worktree (slot 46), ClickHouse 26.8.55.16, two replicas, 1 shard, ClickHouse
 containers memory-limited to 1.8 GB. Study queries run on `clickhouse-01` over HTTP. Raw outputs:
 
-- `docs/benchmarks/results/20261209T121432Z-T8-enr-defaults-15k.txt`
+- `docs/benchmarks/results/20261209T140020Z-T8-flowsA.txt`
 - `docs/benchmarks/results/20261209T125930Z-T8-as2000.txt`
 - `docs/benchmarks/results/20261209T123908Z-T8-as200000.txt`
 - `docs/benchmarks/results/20261209T130316Z-T8-addrs1m.txt`
@@ -107,14 +107,14 @@ python3 loadtest/study/rollup_ratio.py --source sanzu_study.enr_raw --label enr 
 
 ### groups(N) for the full rollup key (33 columns), 3,000,000 rows
 
-| N rows | chunks | groups (mean) | rows per raw row | min..max ratio over chunks |
-|---|---|---|---|---|
-| 1,000 | 5 | 1,000 | 1.0000 | 1.0000..1.0000 |
-| 10,000 | 5 | 9,998 | 0.9998 | 0.9997..0.9999 |
-| 100,000 | 5 | 99,771 | 0.9977 | 0.9975..0.9978 |
-| 300,000 | 5 | 298,039 | 0.9935 | 0.9932..0.9937 |
-| 1,000,000 | 3 | 981,206 | 0.9812 | 0.9811..0.9813 |
-| 3,000,000 | 1 | 2,872,493 | 0.9575 | 0.9575..0.9575 |
+| N rows | chunks | groups (mean) | rows per raw row | min..max ratio over chunks | keys seen once (f1/N, first chunk) | local growth exponent f1/groups |
+|---|---|---|---|---|---|---|
+| 1,000 | 5 | 1,000 | 1.0000 | 1.0000..1.0000 | 1.0000 | 1.0000 |
+| 10,000 | 5 | 9,998 | 0.9998 | 0.9997..0.9999 | 0.9994 | 0.9997 |
+| 100,000 | 5 | 99,771 | 0.9977 | 0.9975..0.9978 | 0.9956 | 0.9978 |
+| 300,000 | 5 | 298,039 | 0.9935 | 0.9932..0.9937 | 0.9875 | 0.9939 |
+| 1,000,000 | 3 | 981,206 | 0.9812 | 0.9811..0.9813 | 0.9661 | 0.9845 |
+| 3,000,000 | 1 | 2,872,493 | 0.9575 | 0.9575..0.9575 | 0.9293 | 0.9706 |
 
 Keys seen once (f1/N) is the Good-Turing probability that the next flow opens a new key, and
 f1/groups is the local slope d ln(groups) / d ln(N): it is still 0.95-0.98 at N = 3M in every run (the
@@ -139,6 +139,11 @@ key space is far from saturated), where the fitted exponents below are 0.975-0.9
 Residuals of the fit (measured/fitted - 1): N=3e5 -0.22 %, N=1e6 +0.46 %, N=3e6 -0.24 %.
 
 Hold-out (predict a measured point from the 3 below it): N=3e5 measured 298039 predicted 299246 (+0.4 %); N=1e6 measured 981206 predicted 992346 (+1.1 %); N=3e6 measured 2872493 predicted 2923553 (+1.8 %). The slope flattens with N (saturation), so extrapolation over-predicts rows: values marked EXTRAPOLATED are upper bounds.
+
+A second extrapolation with the measured local slope at 3M (f1/groups = 0.971) instead of the fitted
+exponent 0.984 gives lower values: 1h at 50,000 flows/s 0.849 (fit: 0.899), 1h at 200,000 flows/s 0.814
+(0.880), 5m at 50,000 flows/s 0.914 (0.936). If the slope keeps falling beyond 3M, as it did up to 3M, the truth is
+below the lower figure; read the extrapolated cells as "somewhere between 0.8 and the marked value".
 
 ### Run A: rollup rows per raw row at realistic rates
 
