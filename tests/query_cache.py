@@ -83,6 +83,7 @@ SEEN = {
     },
     FORENSICS: {
         "readonly": "2", "max_execution_time": "600", "max_memory_usage": "800000000",
+        "max_memory_usage_for_user": "1200000000",
         "max_bytes_before_external_group_by": "400000000", "max_bytes_before_external_sort": "400000000",
         "max_threads": "4", "priority": "10", "max_concurrent_queries_for_user": "4", "use_query_cache": "0",
     },
@@ -92,7 +93,8 @@ REFUSED = {
                    "max_memory_usage = 0", "query_cache_ttl = 61", "query_cache_share_between_users = 1",
                    "readonly = 0"],
     FORENSICS: ["max_execution_time = 601", "max_execution_time = 0", "max_memory_usage = 800000001",
-                "max_memory_usage = 0", "max_threads = 5", "max_threads = 0", "priority = 1", "priority = 0",
+                "max_memory_usage = 0", "max_memory_usage_for_user = 1200000001",
+                "max_memory_usage_for_user = 0", "max_threads = 5", "max_threads = 0", "priority = 1", "priority = 0",
                 "max_concurrent_queries_for_user = 5", "max_concurrent_queries_for_user = 0",
                 "query_cache_ttl = 61", "query_cache_share_between_users = 1", "readonly = 0"],
 }

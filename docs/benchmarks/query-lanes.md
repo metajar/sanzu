@@ -45,6 +45,7 @@ Forensics profile `forensics`:
 | `readonly` | 2 | as above | (readonly=2) |
 | `max_execution_time` | 600 s | a search over 15 days of raw may take minutes | 1..600 |
 | `max_memory_usage` | 800 000 000 B | per query, of a 2 GB container | 1..same |
+| `max_memory_usage_for_user` | 1 200 000 000 B | all searches of the lane together: an out-of-memory kill of ClickHouse would stop ingest too | 1..same |
 | `max_bytes_before_external_group_by`, `max_bytes_before_external_sort` | 400 000 000 B | half the memory limit: spill to disk instead of failing | none |
 | `max_threads` | 4 | one search never takes every core | 1..4 |
 | `priority` | 10 | below dashboards | min 10 |
@@ -70,8 +71,9 @@ container. A result over a per-entry limit is not cached. The sizes are judgemen
 
 ### Not covered
 
-- No per-user memory total: four concurrent searches may ask for 3.2 GB in a 2 GB container.
-  `max_memory_usage_for_user` would bound it; not set.
+- The per-user total bounds the forensics lane only. Dashboards (1 GB per query, no total), inserts and
+  merges are bounded by the server's own memory limit. When the lane is over its total, ClickHouse
+  stops a query of that user (`MEMORY_LIMIT_EXCEEDED`); the total itself is not exercised by a test.
 - The concurrency limit counts per ClickHouse user, so it is shared by all Grafana users.
 - On more than one shard, remote parts of a query run as the cluster's inter-server user with the
   initiator's changed settings. Not tested (Docker and the tests have one shard).
@@ -136,10 +138,12 @@ picker, or `?from=now-1h/m&to=now-1m/m` in the display's URL). From source, not 
 Not the default, because it hides the newest data from every single viewer to save queries only where
 there are several. The cache's correctness is shown by the staleness test, not by a dashboard hit rate.
 
-## Exception: pipeline-health
+## Refresh shorter than the TTL: pipeline-health
 
-`sanzu-pipeline-health` refreshes every 30 s and its collapsed Provenance row reads ClickHouse through
-the dashboard lane, so that row may repeat an answer across one refresh (still at most 60 s old).
+A cached answer must not outlive the dashboard's refresh. `sanzu-pipeline-health` refreshes every 30 s,
+so the two ClickHouse queries of its collapsed Provenance row end with `SETTINGS use_query_cache = 0`
+(allowed under `readonly = 2`). `tests/query_lanes_static.py` requires this of every `clickhouse` query in
+a dashboard whose refresh is shorter than 60 s.
 
 ## Tests
 
