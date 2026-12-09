@@ -12,8 +12,27 @@ Operations monitoring (Kafka lag in records and time, retention headroom, 23 ope
 pinned and fault-tested, rollups are reconciled against raw flows, and every raw flow records the
 Kafka record it came from. Crash-replay double counting is now measured and detectable, but not
 prevented (see Known limitations below).
+Raw flows move to a cold disk after 3 days, and heavy searches get their own query lane; neither has run
+on a stack yet.
 
 ### Added
+
+- **Tiered raw retention** (migration `0213`, [docs/benchmarks/tiered-retention.md](docs/benchmarks/tiered-retention.md)):
+  raw flows stay 3 days on the ClickHouse data disk, then move to a `cold` disk (storage policy
+  `sanzu_tiered`); deletion stays at 15 days. Docker and the Helm chart are wired; on Helm,
+  `clickhouse.coldStorage.enabled` (default `false`: a directory of the data volume) chooses a second
+  volume. The chart is rendered and asserted by `make test-helm`; not installed on a cluster yet.
+  `tests/retention_static.py` passes; `make test-tiered-retention` has **not run yet**, so the moves have
+  not been observed.
+- **Query lanes** ([docs/benchmarks/query-lanes.md](docs/benchmarks/query-lanes.md)): a second ClickHouse
+  user `grafana_forensics` (profile `forensics`) and Grafana data source **ClickHouse (forensics)** with
+  their own time (600 s), memory (800 MB), thread (4) and concurrency (4) limits (Docker values), used by
+  Raw flow search. Dashboards run at a higher query priority. Helm:
+  `clickhouse.forensicsLimits` (default 600 s, 2 GB, 4 threads, 4 queries), `clickhouse.queryCache`
+  (512 MiB per replica) and the Secret key `forensics-password`; rendered and asserted by `make test-helm`; not installed on a cluster yet.
+- **Dashboard query cache**: queries of the `grafana` user are cached in ClickHouse for 60 s, so a
+  dashboard answer can be up to 60 s old. That bound is read from the ClickHouse 26.8 source;
+  `make test-query-cache`, which checks it, has **not run yet**.
 
 - **Enrichers** ([docs/enrichers.md](docs/enrichers.md)): add columns from sources outside the flow,
   through a Go SDK or a small HTTP protocol (`remote`), cached inside Connect. Three ship, all off by
@@ -117,7 +136,7 @@ prevented (see Known limitations below).
   sampler against its exact pmf, the value mappings, seed determinism, and that the loader's Bloblang
   draws equal the Python reference.
 - **Distinct addresses beyond 15 days** ([docs/rollups.md](docs/rollups.md#distinct-addresses-beyond-15-days-sketch-tables),
-  [docs/benchmarks/distinct-sketch.md](docs/benchmarks/distinct-sketch.md)): `flows_distinct_5m` (90 days)
+  [docs/benchmarks/distinct-sketch.md](docs/benchmarks/distinct-sketch.md)): `flows_distinct_5m` (30 days, see `0214` under Changed)
   and `flows_distinct_1h` (365 days, migration `0211`) keep `uniqCombined64(14)` states of the source and
   destination addresses per bucket, exporter, interface pair and boundary pair. Traffic overview shows
   "Distinct source addresses", "Distinct destination addresses" and a per-bucket series, each labelled
@@ -161,6 +180,31 @@ prevented (see Known limitations below).
 
 ### Changed
 
+- **Upgrade, tiered raw retention (`0213`):** every replica needs `config.d/storage.xml` and its own
+  storage at `/var/lib/clickhouse-cold` **before** the migration runs (Docker: `make up` does both).
+  **One way:** afterwards the table cannot return to the `default` storage policy, and every replica (and
+  the target of a restore) needs the policy and the cold disk. Parts stored before the upgrade stay on the
+  data disk until they expire.
+- **Upgrade, 5-minute distinct-address sketches (`0214`):** `flows_distinct_5m` is kept 30 days instead of
+  90. **The migration deletes the 5-minute sketches older than 30 days; they cannot be rebuilt.** The
+  hourly sketches (365 days) are unchanged. The distinct-address panels read the 5-minute table only for
+  ranges that start within the last 30 days, and count every whole bucket that overlaps the range.
+- **Upgrade, query lanes:** new ClickHouse user `grafana_forensics` and Grafana environment variables
+  `SANZU_CLICKHOUSE_FORENSICS_USER` / `SANZU_CLICKHOUSE_FORENSICS_PASSWORD`, needed by the new data source
+  `clickhouse-forensics` (Docker sets all of them; restart ClickHouse and Grafana, as `make up` does when
+  the files changed). The `grafana` user's time and memory limits can no longer be lifted by setting
+  them to 0.
+- **Upgrade, Helm** ([deploy/helm/README.md](deploy/helm/README.md#upgrading-an-existing-release); not
+  run on a cluster yet):
+  - Add the key `forensics-password` to the ClickHouse users Secret **first** (with
+    `clickhouse.auth.existingSecret`, to your own Secret).
+  - Then apply the new ClickHouseInstallation **before** `helm upgrade`: the migrations run in a
+    `pre-upgrade` hook against the deployed ClickHouse, and `0213` needs the storage policy there.
+  - Choose `clickhouse.coldStorage.enabled` **before parts reach the cold disk** (3 days after the
+    upgrade; rows older than that go there at once): switching later mounts an empty directory over the
+    old one and does not copy the files.
+  - `helm upgrade --reuse-values` fails to render, because it leaves out the new defaults; pass your
+    values file (or `--reset-then-reuse-values`).
 - goflow2: the collector's per-listener decode queue is bounded (`queue_size=1500`, Helm value
   `goflow2.queueSize` with the same default) instead of goflow2 v2.2.7's 1,000,000 queued
   packets x ~9 kB, which OOM-killed the 256M container under a decode-heavy UDP flood (measured:

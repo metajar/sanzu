@@ -107,6 +107,7 @@ one window for all of wave-b.
 
 - Target tables are `ReplicatedAggregatingMergeTree` with `replicated_deduplication_window = 100000`, `ON CLUSTER`,
   `_local` + Distributed pair, TTL 90 d (5m) / 365 d (1h), like the rollups.
+  *(2026-12-09: migration `0214` shortens the 5m TTL to 30 d; [tiered-retention.md](tiered-retention.md#5-minute-sketch-retention).)*
 - The MVs only call `toStartOfFiveMinutes` / `toStartOfHour` and `uniqCombined64State` over a non-nullable
   `IPv6`: nothing can throw on a row raw accepts. `tests/distinct_sketch.py` inserts edge rows (`::`,
   IPv4-mapped, zero interface indexes, empty boundary strings, zero ports, zero bytes, sampling rate 0) and
@@ -123,6 +124,8 @@ else 1h). Title, panel description and legend carry the error string above;
 `tests/dashboards_static.py` requires them to equal the `Error string:` line of this document and the merge
 precision to equal `Precision: P =` above. The description also says what a sampled-flow address count means:
 addresses are those of stored flow records, so with sampling the value is a lower bound of the number of hosts.
+
+*2026-12-09: with `0214` the panels read the 5m table only when the range **starts** within the last 30 days, and filter whole buckets instead of `$__timeFilter` ([tiered-retention.md](tiered-retention.md#5-minute-sketch-retention); not yet run on a stack).*
 
 ## Limits
 
@@ -143,6 +146,7 @@ addresses are those of stored flow records, so with sampling the value is a lowe
 
 > ### Distinct source / destination addresses (sketch tables)
 >
+> *(Proposed text as of 0211; since `0214` the 5m table is kept 30 days.)*
 > `flows_distinct_5m` (90 days) and `flows_distinct_1h` (365 days) hold `uniqCombined64(14)` states of `src_addr`
 > and `dst_addr` per bucket, exporter, interface pair and boundary pair, filled by materialized views on
 > `flows_local` from migration 0211 on (no backfill). `uniqCombined64Merge(14)` over any set of rows estimates

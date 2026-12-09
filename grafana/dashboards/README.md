@@ -14,7 +14,7 @@ Grafana loads every `*.json` in this directory, which is mounted at `/var/lib/gr
 ## Dashboard JSON
 
 - Set `"id": null`. The uid comes from the table above, and new dashboards also use a `sanzu-` prefix. `tags` must include `sanzu`.
-- Every `datasource` object, at panel, target and variable level, is exactly `{"type": "grafana-clickhouse-datasource", "uid": "clickhouse"}`. Never reference the datasource by name, through a `${datasource}` variable, or through `__inputs`.
+- Every `datasource` object, at panel, target and variable level, is exactly `{"type": "grafana-clickhouse-datasource", "uid": "clickhouse"}`, except in `sanzu-raw-flows`, where it is uid `clickhouse-forensics` everywhere ([query lanes](../../docs/benchmarks/query-lanes.md)). Never reference the datasource by name, through a `${datasource}` variable, or through `__inputs`.
 - Every target uses the shape that plugin 4.25.0 saves: `"editorType": "sql"`, `"rawSql"`, `"format"` (`0` = time series, `1` = table), `"queryType"` (`"timeseries"` / `"table"`), `"pluginVersion": "4.25.0"`.
 - Time-series queries return the long format: `time`, one string label column and value columns. The plugin pivots this to wide, one field per label value. To show only the label in legends, set `fieldConfig.defaults.displayName` to `${__field.labels.<label column>}`.
 
