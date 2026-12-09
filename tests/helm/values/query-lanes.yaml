@@ -8,6 +8,7 @@ clickhouse:
   forensicsLimits:
     maxExecutionTime: 300
     maxMemoryUsage: 6000000001
+    maxMemoryUsageForUser: 12000000000
     maxThreads: 8
     maxConcurrentQueries: 2
     priority: 20
