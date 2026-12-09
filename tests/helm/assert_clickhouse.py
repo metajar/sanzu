@@ -178,7 +178,7 @@ for case, e in EXPECT.items():
     t.eq(igrants, DOCKER_INGEST_GRANTS, f"{case}: ingest grants = Docker's")
     t.eq(sorted(igrants), sorted([
         "GRANT INSERT, SELECT ON sanzu.*", "GRANT REMOTE ON *.*", "GRANT SELECT ON system.clusters", "GRANT SELECT ON system.macros",
-        "GRANT SELECT ON system.merge_tree_settings", "GRANT SELECT ON system.parts", "GRANT SELECT ON system.replicas",
+        "GRANT SELECT ON system.merge_tree_settings", "GRANT SHOW COLUMNS ON system.one", "GRANT SELECT ON system.parts", "GRANT SELECT ON system.replicas",
         "GRANT SELECT ON system.replication_queue", "GRANT SELECT ON system.zookeeper"]),
          f"{case}: ingest grants: sanzu.* plus REMOTE and the four system tables of the exactly-once sink")
     t.eq(users.get("sanzu_ingest/profile"), "sanzu_ingest", f"{case}: ingest profile")
