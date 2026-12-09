@@ -86,6 +86,14 @@
     </ol>
   </div>
   <div class="nav-section">
+    <h2 class="nav-heading">Coming from Apache Druid</h2>
+    <ol class="nav-list">
+      <li><a href="druid/index.html">Sanzu for Druid users</a></li>
+      <li><a href="druid/migration.html">Move a Druid NetFlow setup</a></li>
+      <li><a href="druid/gaps.html">What you lose and what is still missing</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
     <h2 class="nav-heading">Operate</h2>
     <ol class="nav-list">
       <li><a href="operate/helm-install.html">Install on Kubernetes</a></li>
@@ -300,7 +308,7 @@
   <li><strong>Capacity and peering</strong>: how much traffic goes where, through which interface, to which autonomous system, over the last year.</li>
   <li><strong>Forensics</strong>: who talked to this address last Tuesday, with every flow record of the last 15 days.</li>
 </ul>
-<p>It is built for one organisation (single tenant), with Grafana as the way in. It is not a billing system: delivery is at-least-once, so a crash can count a batch twice. It does no real-time detection or alerting on traffic itself; its alerts are about the health of the pipeline.</p>
+<p>It is built for one organisation (single tenant), with Grafana as the way in. It is not a billing system: delivery is at-least-once, so a crash can count a batch twice. If you are leaving Apache Druid, start with <a href="druid/index.html">Sanzu for Druid users</a>. It does no real-time detection or alerting on traffic itself; its alerts are about the health of the pipeline.</p>
 
 <h2 id="status">Status</h2>
 <p>Version 0.1.1 (2026-12-08) is the current release, meant like 0.1.0 (2026-12-05) for an internal pilot below the measured capacity. It adds a DLQ replay tool, runs migrations before an upgrade rolls out, wires custom topic and cluster names through the chart, sends NetFlow v9 and IPFIX in the Docker demo and alerts on UDP loss at the collector (<a href="releases/index.html#v0.1.1">release notes</a>). On one 16-vCPU test host the shipped configuration kept up at 16,000 flows/s <span class="badge badge-measured">measured</span>; the chart defaults are sized for about 5,000 flows/s. What was measured and what is extrapolated: <a href="operate/sizing.html">Sizing and scaling</a>. Everything that is not finished yet: <a href="releases/known-limitations.html">Known limitations</a>.</p>
@@ -321,6 +329,8 @@ make smoke   # check that demo flows reach ClickHouse within 60 s</code></pre>
       <ul><li><a href="architecture/index.html">Overview and data contracts</a></li><li><a href="architecture/delivery.html">Delivery, retries and the DLQ</a></li><li><a href="architecture/enrichment.html">Enrichment design</a></li><li><a href="architecture/storage.html">Schema, rollups and retention</a></li><li><a href="architecture/kubernetes.html">High availability and backups</a></li></ul></td></tr>
     <tr><th scope="row">Get started</th><td><p>Run the Docker stack, then point real exporters at it.</p>
       <ul><li><a href="start/quick-start.html">Docker quick start</a></li><li><a href="start/your-own-flows.html">Send your own flows</a></li><li><a href="start/onboarding-exporter.html">Onboard an exporter</a></li></ul></td></tr>
+    <tr><th scope="row">Coming from Apache Druid</th><td><p>If you run Druid for NetFlow today: the comparison, how to move, and what you lose.</p>
+      <ul><li><a href="druid/index.html">Sanzu for Druid users</a></li><li><a href="druid/migration.html">Move a Druid NetFlow setup</a></li><li><a href="druid/gaps.html">What you lose and what is still missing</a></li></ul></td></tr>
     <tr><th scope="row">Operate</th><td><p>Production on Kubernetes: install, size, watch, fix.</p>
       <ul><li><a href="operate/helm-install.html">Install on Kubernetes</a></li><li><a href="operate/sizing.html">Sizing and scaling</a></li><li><a href="operate/monitoring.html">Monitoring and alerts</a></li><li><a href="operate/dashboards.html">Dashboards tour</a></li><li><a href="operate/enrichment-data.html">Refresh enrichment data</a></li><li><a href="operate/troubleshooting.html">Troubleshooting</a></li><li><a href="operate/security.html">Security model</a></li></ul></td></tr>
     <tr><th scope="row">Reference</th><td><p>Look-up tables.</p>
