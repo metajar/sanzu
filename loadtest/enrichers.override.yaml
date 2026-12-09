@@ -1,0 +1,24 @@
+# Load test with enrichers (LOADTEST_ENRICHERS=1; loadtest/run.sh), on top of
+# deploy/docker/enrichers-demo.yaml and loadtest/compose.override.yaml: netbox_device,
+# netbox_interface and customer on, in their shipped configuration (interfaces matched by name),
+# with the bench fleet in the NetBox test double before Connect starts. (Paths: deploy/docker/.)
+services:
+  netbox-seed:
+    image: python:3.13.18-alpine3.24
+    command: ["python3", "-I", "/opt/seed.py", "netbox", "http://netbox-double:8000", "/src", "sanzu-demo-token"]
+    volumes:
+      - ../../loadtest/enrichers_seed.py:/opt/seed.py:ro
+      - ../../loadtest/data/src:/src:ro
+    depends_on:
+      netbox-double:
+        condition: service_healthy
+    restart: "no"
+
+  connect:
+    depends_on:
+      netbox-seed:
+        condition: service_completed_successfully
+    environment:
+      SANZU_ENRICH_NETBOX_INTERFACE_IFINDEX_FIELD: ""
+      SANZU_ENRICH_CUSTOMER_SOURCE: /connect/data/gen/customers.csv
+      SANZU_ENRICH_CUSTOMER_OWN_RANGES: 10.0.0.0/8,100.64.0.0/10,fd10::/16

@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Sanzu chart values (only the enrichers block is constrained; templates check it against enrichers/manifest.json)",
+  "type": "object",
+  "properties": {
+    "enrichers": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "config": {
+            "type": "object",
+            "propertyNames": {"not": {"pattern": "(?i)(token|password|passwd|secret|api_?key|authorization|credential)"}},
+            "additionalProperties": {"type": ["string", "number", "boolean", "array"]}
+          },
+          "secretRef": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "key"],
+              "properties": {
+                "name": {"type": "string", "minLength": 1},
+                "key": {"type": "string", "minLength": 1}
+              }
+            }
+          },
+          "settings": {
+            "type": "object",
+            "propertyNames": {"not": {"pattern": "(?i)(token|password|secret)"}},
+            "additionalProperties": {"type": ["string", "number", "boolean"]}
+          }
+        }
+      }
+    }
+  }
+}

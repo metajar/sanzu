@@ -1,0 +1,5 @@
+# A misspelt config key is refused.
+# expect: enrichers.customer.config.sources: unknown key
+connect:
+  sampleData: true
+enrichers: {customer: {config: {sources: x}}}

@@ -3,6 +3,8 @@ __pycache__/
 # downloaded GeoIP databases (connect/data/geoip/fetch-dbip.sh)
 connect/data/geoip/dbip/
 tests/helm/.cache/
+# ci/run.sh output
+.ci-logs/
 
 # Impeccable: per-machine hook consent
 .impeccable/config.local.json

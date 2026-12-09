@@ -1,0 +1,22 @@
+# Every enricher on, with config, secrets, a setting override, a private CA and a snapshot volume.
+connect:
+  sampleData: true
+  extraCaSecrets: [{name: netbox-ca, key: ca.pem}]
+  enrichSnapshots:
+    volume: {persistentVolumeClaim: {claimName: sanzu-enrich}}
+enrichers:
+  netbox_device:
+    enabled: true
+    config: {url: "https://netbox.example.com"}
+    secretRef: {token: {name: netbox-token, key: token}}
+    settings: {sync_interval: 15m, max_bytes: 536870912}
+  netbox_interface:
+    enabled: true
+    config: {url: "https://netbox.example.com", ifindex_field: snmp_index}
+    secretRef: {token: {name: netbox-token, key: api}}
+  customer:
+    enabled: true
+    config: {own_ranges: ["10.0.0.0/8", "2001:db8::/32"]}
+monitoring:
+  prometheusRules:
+    enabled: true

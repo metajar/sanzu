@@ -1,0 +1,12 @@
+# Test fixture (connect/tests/enrich_plugins_test.yaml): an enabled `remote`
+# enricher whose service does not exist.
+unreachable:
+  type: remote
+  enabled: true
+  url: http://127.0.0.1:1
+  keys:
+    device: exporter_address
+  outputs:
+    team: string
+    speed: uint64
+    tags: "[]string"

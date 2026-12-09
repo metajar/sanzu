@@ -1,0 +1,13 @@
+# Demo source of the customer enricher (enrichers/customer): which customer owns
+# which prefix. Fills src_customer_* and dst_customer_*.
+# prefix: IPv4 or IPv6 CIDR, no host bits set. The most specific prefix wins.
+# customer_id, customer_name: your billing or CRM customer (not the IPAM tenant).
+# A prefix must not name two customers. Re-read every sync_interval; no restart.
+prefix,customer_id,customer_name
+# demo and fixture hosts (generator/README.md, connect/tests/fixtures)
+10.0.0.0/24,C-1001,Acme Retail
+10.0.1.0/24,C-1002,Globex
+10.0.1.128/25,C-1003,Globex Analytics
+10.20.0.0/22,C-1004,Initech
+192.0.2.0/26,C-1005,Umbrella Hosting
+2001:db8:1::/64,C-1002,Globex

@@ -1,0 +1,5 @@
+# A misspelt setting is refused, not ignored.
+# expect: enrichers.customer.settings.sync_intervall: unknown setting
+connect:
+  sampleData: true
+enrichers: {customer: {settings: {sync_intervall: 1m}}}

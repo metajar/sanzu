@@ -1,0 +1,5 @@
+# Test harness for enrich_plugins (connect/processors/enrich_plugins.yaml): the
+# resource alone, reading the repo's connect/enrichers/ (nothing enabled).
+pipeline:
+  processors:
+    - resource: enrich_plugins

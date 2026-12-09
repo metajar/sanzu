@@ -11,8 +11,12 @@ export LOADTEST_DURATION=${LOADTEST_DURATION:-600}
 env_arg=""
 [ -f .env ] && env_arg="--env-file .env"
 export LOADTEST_COMPOSE="docker compose $env_arg -f deploy/docker/compose.yaml -f loadtest/compose.override.yaml"
+if [ "${LOADTEST_ENRICHERS:-0}" = 1 ]; then
+  export LOADTEST_COMPOSE="docker compose $env_arg -f deploy/docker/compose.yaml -f deploy/docker/enrichers-demo.yaml -f loadtest/compose.override.yaml -f loadtest/enrichers.override.yaml"
+fi
 
 python3 loadtest/gen_data.py
+python3 loadtest/enrichers_seed.py customers loadtest/data/src loadtest/data/gen/customers.csv
 loadtest/check_record.sh
 teardown() {
   if [ "${LOADTEST_KEEP:-0}" = 1 ]; then
@@ -25,7 +29,8 @@ trap teardown EXIT
 trap 'exit 130' INT TERM
 # fresh stack: the loader topic, consumer group and tables start empty
 $LOADTEST_COMPOSE --profile loadtest down -v --remove-orphans >/dev/null 2>&1 || true
-$LOADTEST_COMPOSE up -d --wait --quiet-pull
+# --build: the sanzu-connect:<VERSION> tag is shared by every checkout on a host, so never reuse it
+$LOADTEST_COMPOSE up -d --wait --quiet-pull --build
 rc=0
 python3 loadtest/report.py || rc=$?
 exit $rc
