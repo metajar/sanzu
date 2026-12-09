@@ -11,7 +11,7 @@ set -eu
 cd "$(dirname "$0")/.."
 [ -d .arms/alo ] || git worktree add --detach .arms/alo 164325c
 [ -d .arms/eo ] || git worktree add --detach .arms/eo "${EO_REF:-am/lead-exactly-once}"
-git -C .arms/eo checkout -q --detach "$(git rev-parse "${EO_REF:-am/lead-exactly-once}")"
+git -C .arms/eo checkout -q -f --detach "$(git rev-parse "${EO_REF:-am/lead-exactly-once}")"
 for d in alo eo; do cp .env .arms/$d/.env; cp loadtest/report.py loadtest/ab.sh .arms/$d/loadtest/; done
 export LOADTEST_RATE="${WIN_RATE:-50000}" LOADTEST_DURATION="${WIN_DURATION:-300}" LOADTEST_CONNECT_REPLICAS=2 LOADTEST_CONNECT_CPUS=5 LOADTEST_DRAIN_MAX_S="${WIN_DRAIN:-300}"
 export LOADTEST_CONNECT_MEM="${WIN_MEM:-1G}" CONNECT_MEMORY_LIMIT="${WIN_MEM:-1G}"
