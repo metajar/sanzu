@@ -4,10 +4,10 @@
 Every manifest enricher has a values.yaml block (off). Off: its connect/enrichers YAML ships byte for
 byte, no token env. On (case "enrichers"): enabled/config/settings written into the YAML, tokens only
 as secretKeyRef, snapshot volume, extra CA; and the alert rule file becomes a PrometheusRule. The
-stale-data alert names the shipped listed enrichers. Values that must
+stale-data alert names no enricher, and deploy/docker/connect-enrichers.yaml is current. Values that must
 refuse to render are in values-fail/enricher-*.yaml; the stock image in stock-connect-image.yaml.
 """
-import json, os, re, subprocess, tempfile
+import json, os, re, subprocess, sys, tempfile
 
 import lib
 from lib import dig
@@ -102,13 +102,16 @@ if "enrichers" in t.cases():
              for g in d["spec"]["groups"] for r in g["rules"]]
     t.ok("SanzuEnricherSchemaMissing" in rules, f"enricher PrometheusRule: {rules}")
 
-stale = re.search(r'sanzu_enrich_data_age_seconds\{processor=~"([^"]+)"\}',
-                  lib.repo_file("prometheus/rules/sanzu-enrichers.yaml").decode())
-if t.ok(stale, "no data age rule"):
-    # The manifest does not say which enrichers are listed (lookup-only ones must not be added), so
-    # check the shipped listed ones are there and no name is misspelt.
-    names = set(stale[1].split("|"))
-    t.ok({"customer", "netbox_device", "netbox_interface"} <= names, f"SanzuEnricherDataStale lacks a listed enricher: {names}")
-    t.ok(names <= set(manifest), f"SanzuEnricherDataStale names unknown enrichers: {names - set(manifest)}")
+# The stale-data alert works for any listed enricher: no names, no fixed age.
+rule = re.search(r"- alert: SanzuEnricherDataStale\n\s+expr: (.*)\n",
+                 lib.repo_file("prometheus/rules/sanzu-enrichers.yaml").decode())
+if t.ok(rule, "no data age rule"):
+    t.ok("sanzu_enrich_sync_interval_seconds" in rule[1], f"data age rule ignores the sync interval: {rule[1]}")
+    t.ok("{" not in rule[1] and not any(n in rule[1] for n in manifest), f"data age rule selects enrichers: {rule[1]}")
+
+# The compose fragment of enricher variables matches deploy/enrichers.env.
+gen = subprocess.run([sys.executable, os.path.join(lib.ROOT, "deploy/docker/gen_enrichers_env.py"), "--check"],
+                     capture_output=True, text=True)
+t.eq(gen.returncode, 0, "compose enricher variables: " + gen.stderr.strip())
 
 t.done()

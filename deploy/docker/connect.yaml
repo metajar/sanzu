@@ -22,6 +22,10 @@ services:
     # only the affected processor degrades: it flags flows in enrich_missing and
     # counts sanzu_enrich_errors_total (docs/enrichment.md). Config errors are still
     # caught by `make test` (lint in Connect and Bento).
+    # Enrichers (docs/enrichers.md): their variables, generated from the enricher definitions.
+    extends:
+      file: connect-enrichers.yaml
+      service: enricher-env
     command: [ "run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml" ]
     environment:
       KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
@@ -41,21 +45,6 @@ services:
       GEOIP_DB_EPOCH: ${GEOIP_DB_EPOCH:-}
       # Enricher snapshots (volume below); empty = no snapshots.
       SANZU_ENRICH_SNAPSHOT_DIR: ${SANZU_ENRICH_SNAPSHOT_DIR-/var/lib/sanzu-enrich}
-      # Enrichers (docs/enrichers.md; deploy/enrichers.env lists them). No value = passed through
-      # from the shell or .env only when set there; unset leaves the connect/enrichers/*.yaml
-      # default (every enricher off). `make test-enrichers-e2e` checks this list is complete.
-      SANZU_ENRICH_CUSTOMER_ENABLED:
-      SANZU_ENRICH_CUSTOMER_SOURCE:
-      SANZU_ENRICH_CUSTOMER_TOKEN:
-      SANZU_ENRICH_CUSTOMER_OWN_RANGES:
-      SANZU_ENRICH_NETBOX_DEVICE_ENABLED:
-      SANZU_ENRICH_NETBOX_DEVICE_URL:
-      SANZU_ENRICH_NETBOX_DEVICE_TOKEN:
-      SANZU_ENRICH_NETBOX_INTERFACE_ENABLED:
-      SANZU_ENRICH_NETBOX_INTERFACE_URL:
-      SANZU_ENRICH_NETBOX_INTERFACE_TOKEN:
-      SANZU_ENRICH_NETBOX_INTERFACE_IFINDEX_FIELD:
-      SANZU_ENRICH_NETBOX_INTERFACE_MODE:
     volumes:
       - ../../connect:/connect:ro
       # enricher snapshots: a restarted Connect starts from the last full list

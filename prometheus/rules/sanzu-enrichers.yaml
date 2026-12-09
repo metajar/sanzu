@@ -36,16 +36,16 @@ groups:
           summary: "Enricher {{ $labels.processor }} could not apply a list from its source"
           description: "In the last 30 minutes a full list of {{ $labels.processor }} was not applied: the source failed, or the list was empty, dropped more than max_delete_ratio of the entries or exceeded max_bytes. The previous table is still in use and ages. Connect's log says which (sync failed / sync rejected); for an intended mass deletion see enrichers/README.md."
 
-      # Listed enrichers: no accepted full list for 3 x sync_interval. 1800 s = 3 x the default 10m;
-      # if you change sync_interval, change this. Add your own listed enrichers to the expression.
+      # Listed enrichers (only they export sync_interval_seconds): no accepted full list for
+      # 3 x their sync_interval. One alert per enricher: the oldest replica against the interval.
       - alert: SanzuEnricherDataStale
-        expr: max by (processor) (sanzu_enrich_data_age_seconds{processor=~"customer|netbox_device|netbox_interface"}) > 1800
+        expr: max by (processor) (sanzu_enrich_data_age_seconds) > 3 * max by (processor) (sanzu_enrich_sync_interval_seconds)
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "Enricher {{ $labels.processor }} data is {{ $value | humanizeDuration }} old"
-          description: "{{ $labels.processor }} has not loaded a full list from its source for more than 30 minutes. Flows get old values (flagged :stale), or :unavailable if no list was ever loaded."
+          description: "{{ $labels.processor }} has not loaded a full list from its source for more than 3 times its sync_interval. Flows get old values (flagged :stale), or :unavailable if no list was ever loaded."
 
       - alert: SanzuEnricherListLookupMismatch
         expr: sum by (processor) (increase(sanzu_enrich_list_lookup_mismatch_total[30m])) > 0

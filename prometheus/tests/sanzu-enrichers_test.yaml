@@ -75,14 +75,30 @@ tests:
       - eval_time: 40m
         alertname: SanzuEnricherSyncRejected
         exp_alerts: []
-  # Listed enricher without a full list for over 30m. 25m is fine; an unlisted name never matches.
+  # Older than 3 x its own sync_interval: any enricher name, long and short intervals, one stale replica of two is enough. No interval gauge (lookup only) never alerts.
   - interval: 1m
     input_series:
-      - series: 'sanzu_enrich_data_age_seconds{processor="netbox_device"}'
+      - series: 'sanzu_enrich_data_age_seconds{processor="netbox_device", instance="a:4195"}'
         values: '1860+60x20'
-      - series: 'sanzu_enrich_data_age_seconds{processor="customer"}'
+      - series: 'sanzu_enrich_sync_interval_seconds{processor="netbox_device", instance="a:4195"}'
+        values: '600x20'
+      - series: 'sanzu_enrich_data_age_seconds{processor="netbox_device", instance="b:4195"}'
+        values: '60x20'
+      - series: 'sanzu_enrich_sync_interval_seconds{processor="netbox_device", instance="b:4195"}'
+        values: '600x20'
+      - series: 'sanzu_enrich_data_age_seconds{processor="customer", instance="a:4195"}'
         values: '1500x20'
-      - series: 'sanzu_enrich_data_age_seconds{processor="geoip"}'
+      - series: 'sanzu_enrich_sync_interval_seconds{processor="customer", instance="a:4195"}'
+        values: '600x20'
+      - series: 'sanzu_enrich_data_age_seconds{processor="netbox_interface", instance="a:4195"}'
+        values: '7200x20'
+      - series: 'sanzu_enrich_sync_interval_seconds{processor="netbox_interface", instance="a:4195"}'
+        values: '3600x20'
+      - series: 'sanzu_enrich_data_age_seconds{processor="exporter_team", instance="b:4195"}'
+        values: '600x20'
+      - series: 'sanzu_enrich_sync_interval_seconds{processor="exporter_team", instance="b:4195"}'
+        values: '60x20'
+      - series: 'sanzu_enrich_data_age_seconds{processor="lookup_only", instance="a:4195"}'
         values: '86400x20'
     alert_rule_test:
       - eval_time: 4m
@@ -96,7 +112,13 @@ tests:
               processor: netbox_device
             exp_annotations:
               summary: "Enricher netbox_device data is 41m 0s old"
-              description: "netbox_device has not loaded a full list from its source for more than 30 minutes. Flows get old values (flagged :stale), or :unavailable if no list was ever loaded."
+              description: "netbox_device has not loaded a full list from its source for more than 3 times its sync_interval. Flows get old values (flagged :stale), or :unavailable if no list was ever loaded."
+          - exp_labels:
+              severity: warning
+              processor: exporter_team
+            exp_annotations:
+              summary: "Enricher exporter_team data is 10m 0s old"
+              description: "exporter_team has not loaded a full list from its source for more than 3 times its sync_interval. Flows get old values (flagged :stale), or :unavailable if no list was ever loaded."
   # A List/Lookup mismatch.
   - interval: 1m
     input_series:

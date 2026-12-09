@@ -242,7 +242,7 @@ WHERE time_received &gt; now() - INTERVAL 1 HOUR AND has(enrich_missing, 'netbox
 <p>Each enricher has <code>connect/enrichers/&lt;name&gt;.yaml</code>: <code>enabled</code>, <code>config</code> and any cache setting (<code>sync_interval</code>, <code>ttl</code>, <code>stale_after</code>, <code>max_bytes</code>, ... : full table in <a href="https://github.com/metajar/sanzu/blob/main/enrichers/README.md#configuration">enrichers/README.md</a>). <code>${VAR:default}</code> is expanded; secrets are read only from <code>SANZU_ENRICH_&lt;NAME&gt;_&lt;FIELD&gt;</code>. Restart Connect after a change.</p>
 <p>A malformed file, an unknown key or enricher name stops the whole enrichers processor: every flow is flagged <code>enrichers:unavailable</code> (<code>make test-enrichers</code> catches this before you deploy). Anything else (source unreachable, bad token, missing column) affects only that enricher. None of it sends a flow to the dead letter queue.</p>
 <h3 id="docker">Docker</h3>
-<p>The variables above go in <code>.env</code> or the shell; <code>deploy/docker/connect.yaml</code> passes them on. For your own NetBox:</p>
+<p>The variables above go in <code>.env</code> or the shell; compose passes them on (the list, <code>deploy/docker/connect-enrichers.yaml</code>, is generated). For your own NetBox:</p>
 <pre><code>cat &gt;&gt; .env &lt;&lt;'EOF'
 SANZU_ENRICH_NETBOX_DEVICE_ENABLED=true
 SANZU_ENRICH_NETBOX_DEVICE_URL=https://netbox.example.com
@@ -265,7 +265,7 @@ sanzu-enrich netbox_interface list --limit 20          # what a sync would load
 sanzu-enrich netbox_device coverage --clickhouse http://localhost:8123 --since 1h
                                                        # how many of your recent flows would resolve</code></pre>
 <h2 id="metrics-and-alerts">Metrics and alerts</h2>
-<p>All metrics carry <code>processor="&lt;name&gt;"</code> and the prefix <code>sanzu_enrich_</code>: <code>lookups_total</code>, <code>misses_total</code> (any flag), <code>errors_total</code>, <code>cache_hits_total</code>, <code>skipped_total</code>, <code>unavailable_total{reason}</code>, <code>stale_total</code>, <code>source_requests_total</code>, <code>source_latency_seconds</code>, <code>sync_rejected_total</code>, <code>list_lookup_mismatch_total</code>, <code>entries</code>, <code>bytes</code>, <code>data_age_seconds</code>, <code>breaker_open</code>. Definitions: <a href="https://github.com/metajar/sanzu/blob/main/enrichers/README.md#metrics">enrichers/README.md</a>. Connect's log names the ten most missed keys of each enricher every five minutes.</p>
+<p>All metrics carry <code>processor="&lt;name&gt;"</code> and the prefix <code>sanzu_enrich_</code>: <code>lookups_total</code>, <code>misses_total</code> (any flag), <code>errors_total</code>, <code>cache_hits_total</code>, <code>skipped_total</code>, <code>unavailable_total{reason}</code>, <code>stale_total</code>, <code>source_requests_total</code>, <code>source_latency_seconds</code>, <code>sync_rejected_total</code>, <code>list_lookup_mismatch_total</code>, <code>entries</code>, <code>bytes</code>, <code>data_age_seconds</code>, <code>sync_interval_seconds</code> (listed only), <code>breaker_open</code>. Definitions: <a href="https://github.com/metajar/sanzu/blob/main/enrichers/README.md#metrics">enrichers/README.md</a>. Connect's log names the ten most missed keys of each enricher every five minutes.</p>
 <h3 id="alerts">Alerts</h3>
 <p><code>prometheus/rules/sanzu-enrichers.yaml</code> (Docker Prometheus loads it; the chart renders it with <code>monitoring.prometheusRules.enabled</code>):</p>
 <div class="table-wrap">
@@ -275,7 +275,7 @@ sanzu-enrich netbox_device coverage --clickhouse http://localhost:8123 --since 1
     <tr><td><code>SanzuEnricherUnavailable</code></td><td>over 1 % of an enricher's flows are <code>:unavailable</code> for 10 min</td><td><code>unavailable_total</code> by <code>reason</code>, Connect's log</td></tr>
     <tr><td><code>SanzuEnricherBreakerOpen</code></td><td>a lookup source has been failing for 5 min</td><td>the source</td></tr>
     <tr><td><code>SanzuEnricherSyncRejected</code></td><td>a list failed or was refused in the last 30 min (one failed request to the source is enough)</td><td>Connect's log: <code>sync failed</code> (source) or <code>sync rejected</code> (a real mass deletion? token rights)</td></tr>
-    <tr><td><code>SanzuEnricherDataStale</code></td><td>no accepted list for 30 min (3 x the default <code>sync_interval</code>)</td><td>the source; edit the rule if you changed <code>sync_interval</code> or added a listed enricher</td></tr>
+    <tr><td><code>SanzuEnricherDataStale</code></td><td>a listed enricher has had no accepted list for 3 x its <code>sync_interval</code></td><td>the source</td></tr>
     <tr><td><code>SanzuEnricherListLookupMismatch</code></td><td><code>List</code> and <code>Lookup</code> disagreed for a key</td><td>the enricher's code</td></tr>
     <tr><td><code>SanzuEnricherSchemaMissing</code></td><td>columns missing in ClickHouse (at once)</td><td>run the migrations, restart Connect</td></tr>
     <tr><td><code>SanzuEnrichersNotRunning</code></td><td>the whole processor could not be built</td><td>Connect's start-up log names the file</td></tr>
@@ -301,7 +301,7 @@ s.get(ctx, "/devices?"+query.Encode(), &amp;body)</code></pre>
 <p><strong>3. Test and generate</strong> (about 10 s):</p>
 <pre><code>go test -race ./exporter_team
 cd .. &amp;&amp; make enrichers-gen</code></pre>
-<p><code>gen</code> writes the import, <code>connect/enrichers/exporter_team.yaml</code>, the migration <code>clickhouse/migrations/0303_enrich_exporter_team.sql</code>, and the docs, variable list and manifest.</p>
+<p><code>gen</code> writes the import, <code>connect/enrichers/exporter_team.yaml</code>, the migration <code>clickhouse/migrations/0303_enrich_exporter_team.sql</code>, the docs, manifest and variable lists.</p>
 <p><strong>4. Run it.</strong> To try it, set in <code>connect/enrichers/exporter_team.yaml</code>:</p>
 <pre><code>  enabled: true
   config:
@@ -321,7 +321,7 @@ docker run -d --rm --name team-api --network docker_default --network-alias team
 curl -s localhost:8123/ --data-binary "SELECT exporter_team_team, count() FROM sanzu.flows
   WHERE exporter_team_team != '' GROUP BY 1"</code></pre>
 <p>(<code>docker_default</code> is the stack's network; with <code>COMPOSE_PROJECT_NAME</code> set it is <code>&lt;name&gt;_default</code>.) Rows appear within about 30 s: the first calls fail before the API is up, and the SDK then leaves it alone for 30 s. Meanwhile those flows are stored flagged <code>exporter_team:unavailable</code>.</p>
-<p><strong>5. Before you commit.</strong> Put the <code>${SANZU_ENRICH_EXPORTER_TEAM_ENABLED:false}</code> and <code>${SANZU_ENRICH_EXPORTER_TEAM_URL:}</code> defaults back (with an enricher on in the file, <code>make test</code> fails: the pipeline tests expect it off). To deploy it, add its variables to <code>environment:</code> in <code>deploy/docker/connect.yaml</code> (<code>make test-enrichers-e2e</code> checks) and an <code>enrichers.exporter_team</code> block to <code>deploy/helm/sanzu/values.yaml</code> (<code>make test-helm</code> checks). If it is a listed enricher, add it to the <code>SanzuEnricherDataStale</code> alert.</p>
+<p><strong>5. Before you commit.</strong> Put the <code>${SANZU_ENRICH_EXPORTER_TEAM_ENABLED:false}</code> and <code>${SANZU_ENRICH_EXPORTER_TEAM_URL:}</code> defaults back (with an enricher on in the file, <code>make test</code> fails: the pipeline tests expect it off). Docker needs nothing more: <code>make enrichers-gen</code> added its variables to what compose passes to Connect. For Kubernetes, add an <code>enrichers.exporter_team</code> block to <code>deploy/helm/sanzu/values.yaml</code> (<code>make test-helm</code> checks). The alerts cover it as they are.</p>
 <p>Measured while writing this (16-core host, load 18-30, Docker images and Go modules already cached): scaffold 2 s, <code>go test -race</code> 6 s, <code>gen</code> 1 s, <code>make connect-image</code> 12 s, <code>make up</code> 30 s, first rows 29 s later. The rest of the 15 minutes is yours for step 2. A first build with empty caches takes longer (not measured).</p>
 <h3 id="the-same-as-a-separate-service-remote">The same as a separate service (<code>remote</code>)</h3>
 <p>Any HTTP service that speaks the small protocol in <a href="https://github.com/metajar/sanzu/blob/main/enrichers/remote/remote.go">enrichers/remote/remote.go</a> works, in any language, with no rebuild of Connect: the cache, flags and metrics stay inside Connect. For Go, <code>remote.Serve</code> turns a source into such a service. Put the same <code>Key</code>, <code>Out</code> and <code>Lookup</code> in a <code>main</code> package:</p>

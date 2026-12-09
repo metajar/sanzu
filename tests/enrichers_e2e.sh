@@ -34,8 +34,10 @@ say() { [ "${E2E_VERBOSE:-0}" = 1 ] && echo "enrichers_e2e: $* ($(date +%T), loa
 # Every variable the enricher YAMLs and deploy/enrichers.env name reaches the Connect container.
 want_env=$({ grep -ho '\${SANZU_ENRICH_[A-Z0-9_]*' connect/enrichers/*.yaml | cut -c3-
              sed -n 's/^\(SANZU_ENRICH_[A-Z0-9_]*\)=.*/\1/p' deploy/enrichers.env; } | sort -u)
+have_env=$(docker compose -f deploy/docker/compose.yaml config --format json |
+  python3 -c 'import json, sys; print("\n".join(json.load(sys.stdin)["services"]["connect"]["environment"]))')
 for v in $want_env; do
-  grep -q "^      $v:" deploy/docker/connect.yaml || fail "deploy/docker/connect.yaml does not pass $v to Connect"
+  echo "$have_env" | grep -qx "$v" || fail "the Connect service does not accept $v (make enrichers-gen)"
 done
 
 envget() {
@@ -177,6 +179,13 @@ dlq_before=$(dlq_count)
 say "A: NetBox up"
 send 1
 expect1 "A enriched" 1 "[]"
+# SanzuEnricherDataStale compares each listed enricher's data age with this gauge: without it the
+# alert is silently dead. 5 = the sync_interval of the mounted test copy.
+metrics=$(curl -sf "http://localhost:$CONNECT_PORT/metrics") || die "reading Connect's metrics"
+for e in customer netbox_device netbox_interface; do
+  echo "$metrics" | grep -q "^sanzu_enrich_sync_interval_seconds{.*processor=\"$e\".*} 5\$" ||
+    fail "A: no sanzu_enrich_sync_interval_seconds of 5 for $e"
+done
 expect "A unknown interface is flagged netbox_interface; own range without customer is flagged customer" 1 2 \
   edge-2 north edge sanzu-demo '' '' 0 '[]' ge-0/0/0 peering-ix '' '' C-1005 'Umbrella Hosting' "['customer','netbox_interface']"
 expect "A unknown exporter; public addresses are not flagged customer" 1 3 \
