@@ -13,7 +13,7 @@ commit); the control was re-run on the final image and its table is under Result
 ## Exactly-once mode
 
 `SANZU_DELIVERY=exactly-once` (the Sanzu Connect pipeline with the `sanzu_block` processor and the
-`sanzu_clickhouse` output: claims, dedup tokens `<topic>:<partition>:<offset>:<attempt>:s<shard>`, the
+`sanzu_clickhouse` output: claims, dedup tokens `<topic>:<partition>:<first offset>:<first row's time>:s<number of shards>[:v<n>]` (`:v<n>` = the counter of a fresh token after a lost claim; `parseClaimToken` in `enrichers/sink/heal.go`), the
 `prov_bm` lookup before every INSERT, identical retry of an unknown-outcome INSERT, visibility hold,
 predecessor watchdog, heal of a part whose rollup pushes may not have run; design in
 `docs/delivery.md`). `make test-eo-faults` runs `tests/insert_faults.py` against it, `make test-insert-faults`
@@ -46,7 +46,7 @@ Connect memory limit 1G = the shipped default, no overrides):
 | matrix C: sigterm x4, at-least-once control, sabotage | `sha256:d4c6e53ca0251aaf28c9f4363192cbbc794749a28d6ee61e3aa4b11f962e157e` | `e4557fc` | + `_block_number` persisted (0205) |
 | 2-shard `group-reset` stalls (`final10`, `final12`) | same `d4c6e53c…` | | unbounded heal retry still present |
 | 2-shard, lead head (`final15`, `final16`) | `sha256:833b76130ad3c8c09a951ce1a2fe11ab07ea9e7019c810a504c72c2a72cc2c13` | `572090a` | + U1d (565b47f: `mv_ok`, age at sight, block reuse, bounded heal reads) |
-| full `make test-eo-faults` (`20:13:12 start`) | `pending` | `pending` | |
+| full `make test-eo-faults` (`20:58:31 start`) | `pending` | `pending` | |
 
 ### What the harness checks (changes since the control)
 
