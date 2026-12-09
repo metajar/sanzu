@@ -504,8 +504,6 @@ def lane_overrides(g_time, g_mem, f_time, f_mem, f_user_mem, f_threads, f_querie
 
 DEFAULT_LANES = (lane_overrides(120, 4000000000, 600, 2000000000, 4000000000, 4, 4, 10), (536870912, 1024, 8388608, 1000000))
 LANES = {"query-lanes": (lane_overrides(90, 8000000000, 300, 6000000001, 12000000000, 8, 2, 20), (1073741824, 2048, 16777216, 2000000))}
-# Allowed to be missing from Docker's file until it has the per-user total; compared like the others.
-MAY_PRECEDE_DOCKER = {"max_memory_usage_for_user", "constraints/max_memory_usage_for_user/max"}
 CACHE_KEYS = ("max_size_in_bytes", "max_entries", "max_entry_size_in_bytes", "max_entry_size_in_rows")
 t.ok(set(LANES) <= set(t.cases()), f"values cases {sorted(LANES)} were rendered")
 for case in t.cases():
@@ -514,11 +512,8 @@ for case in t.cases():
         prof = dig(chi, "spec", "configuration", "profiles", default={})
         for name, mine_ in overrides.items():
             want = flatten(DOCKER_USERS.find(f"profiles/{name}"))
-            lacks = set(mine_) - set(want) - MAY_PRECEDE_DOCKER
-            t.ok(not lacks, f"{name}: Docker's profile lacks {sorted(lacks)}")
+            t.ok(set(mine_) <= set(want), f"{name}: Docker's profile lacks {sorted(set(mine_) - set(want))}")
             want.update({k: str(v) for k, v in mine_.items()})
-            if name == "forensics":
-                want["constraints/max_memory_usage_for_user/min"] = "1"
             got = {k.split("/", 1)[1]: str(v) for k, v in prof.items() if k.startswith(name + "/")}
             t.eq(got, want, f"[{case}] profile {name} = Docker's with the chart's limits")
         body = dig(chi, "spec", "configuration", "files", "config.d/sanzu-query-cache.xml", default="<clickhouse/>")
