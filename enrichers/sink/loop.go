@@ -387,6 +387,11 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					m.RollupsUnverified(1)
 					unverified = false
 				}
+				if len(hits) > 0 {
+					// Progress: the claim now starts at a new first offset, i.e. under a new token. The
+					// :v counter and the fresh-OK evidence belong to the old position.
+					v, freshOK = 0, false
+				}
 				rem = without(rem, hits)
 				holdSince = time.Time{}
 			}
@@ -496,9 +501,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		switch out {
 		case sendOK:
 			ownOK = true
-			if v > 0 {
-				freshOK = true
-			}
+			// evidence for exactly this rem: an OK under a :v token (overwritten by every OK, cleared
+			// when rem shrinks)
+			freshOK = v > 0
 			for _, it := range rem {
 				sent[it.row.Offset] = true
 			}
