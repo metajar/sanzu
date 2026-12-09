@@ -947,3 +947,44 @@ func TestResendOfTheBlockBeingWrittenDoesNotHang(t *testing.T) {
 		t.Fatal("the first attempt did not finish")
 	}
 }
+
+// Drain (graceful shutdown) ends the hold for MinInsertInterval: a queued block is written at once
+// instead of seconds later, so that the engine's graceful stop can acknowledge it in time.
+func TestDrainSkipsTheMinimumInsertInterval(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+	s, _ := newTestSink(t, f, clock, func(c *Config) {
+		c.MinInsertInterval = 3 * time.Second
+		c.Now = time.Now // real time: the hold is a real sleep that Drain must cut short
+		c.Sleep = func(ctx context.Context, d time.Duration) error {
+			select {
+			case <-time.After(d):
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+	})
+	if _, err := s.Write(context.Background(), testBlock(0, 1, 0, 9, t0)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() { _, err := s.Write(context.Background(), testBlock(0, 2, 20, 29, t0)); done <- err }()
+	time.Sleep(100 * time.Millisecond) // the pump is now holding block 2 for the interval
+	s.Drain()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("block 2 is still held back after Drain")
+	}
+	if el := time.Since(start); el > 1500*time.Millisecond {
+		t.Errorf("block 2 took %v after Drain", el)
+	}
+	if len(f.insertSizes) != 2 {
+		t.Errorf("INSERT sizes %v, want two", f.insertSizes)
+	}
+}

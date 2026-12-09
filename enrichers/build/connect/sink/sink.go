@@ -12,10 +12,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/redpanda-data/benthos/v4/public/service"
@@ -97,10 +99,12 @@ func init() {
 // ---- output ----
 
 type output struct {
-	sink  *core.Sink
-	mode  string
-	topic string
-	tmeta string
+	sink    *core.Sink
+	mode    string
+	topic   string
+	tmeta   string
+	sigOnce sync.Once
+	sigStop func()
 }
 
 func newOutput(conf *service.ParsedConfig, res *service.Resources) (service.BatchOutput, service.BatchPolicy, int, error) {
@@ -151,9 +155,38 @@ func newOutput(conf *service.ParsedConfig, res *service.Resources) (service.Batc
 	return &output{sink: core.New(cfg, be), mode: mode, topic: cfg.Topic, tmeta: str("token_meta")}, none, connectMaxInFlight, nil
 }
 
-func (o *output) Connect(ctx context.Context) error { return o.sink.Start(ctx) }
+func (o *output) Connect(ctx context.Context) error {
+	if err := o.sink.Start(ctx); err != nil {
+		return err
+	}
+	o.watchSignals()
+	return nil
+}
 
-func (o *output) Close(context.Context) error { o.sink.Close(); return nil }
+// watchSignals: at SIGTERM/SIGINT the engine stops reading and waits (shutdown_timeout) for the
+// blocks it has in flight to be acknowledged. The sink holds blocks back for min_insert_interval;
+// told the process is stopping it writes them at once, so the graceful stop completes and the
+// consumer leaves its group instead of being cut off.
+func (o *output) watchSignals() {
+	o.sigOnce.Do(func() {
+		ch := make(chan os.Signal, 1)
+		signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
+		o.sigStop = func() { signal.Stop(ch) }
+		go func() {
+			if _, ok := <-ch; ok {
+				o.sink.Drain()
+			}
+		}()
+	})
+}
+
+func (o *output) Close(context.Context) error {
+	if o.sigStop != nil {
+		o.sigStop()
+	}
+	o.sink.Close()
+	return nil
+}
 
 // Healthy reports the readiness view of the sink (config errors, shard change, stuck predecessor).
 func (o *output) Healthy() error { return o.sink.Healthy() }
