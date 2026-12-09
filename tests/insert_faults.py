@@ -1555,7 +1555,8 @@ def localize_shortfall(table, hour):
     """Evidence for one hour of one rollup that disagrees with raw: the minutes that differ, the raw parts
     of those minutes (part_log NewPart + the INSERT's query_log row: exception code, dedup token) and
     every INSERT that used the same token."""
-    out = {"table": table, "hour": int(hour)}
+    hour = int(hour)
+    out = {"table": table, "hour": hour}
     mins = rows(
         "SELECT toUnixTimestamp(m), raw, roll FROM (SELECT toStartOfMinute(time_received) m, count() raw FROM "
         "sanzu.flows_local WHERE time_received >= toDateTime(%d) AND time_received < toDateTime(%d) GROUP BY m) a "
