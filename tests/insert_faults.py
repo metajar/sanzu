@@ -87,7 +87,7 @@ RECORDS = int(os.environ.get("RECORDS", "150000"))
 MODE = os.environ.get("SANZU_DELIVERY", "exactly-once")
 T2_FAULTS = ["retry-block", "ch-kill", "connect-kill", "connect-kill-ch-down", "stall",
              "keeper-stall", "keeper-stall-nodedup"]
-EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "midnight",
+EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "midnight", "midnight-alt",
              "rebalance-join", "rebalance-leave-kill", "rebalance-leave-graceful", "rebalance-stall",
              "zombie-late", "replica-down-wait", "replica-down-timeout", "group-reset", "replay-late",
              "data-error-bisect", "dlq-replay-twice", "mv-race"]
@@ -264,8 +264,9 @@ def committed_offsets():
 class Dataset:
     """The records of one fault: identity is (exporter, sequence number)."""
 
-    def __init__(self, nonce, fid, n, midnight=False, bad=()):
+    def __init__(self, nonce, fid, n, midnight=False, bad=(), alternate=False):
         self.n = n
+        self.midnight, self.alternate = midnight, alternate
         self.bad = set(bad)  # records a constraint rejects: they go to the DLQ, not to raw
         self.reconciles = not midnight  # rollup_reconcile only looks at the test hour
         # fd5a:<nonce>:<fault>:<kind 1=exporter 2=source>::<number>
@@ -304,7 +305,12 @@ class Dataset:
         return 1 + i % 7
 
     def time_of(self, i):
-        """time_received of record i: one of 4 minutes, 2 on each side of the boundary."""
+        """time_received of record i. Default: one of 4 minutes, 2 on each side of the boundary. midnight:
+        realistic, rising with the offset order so each partition crosses the day boundary once, with a
+        +-2 s collector-skew jitter (interleaving) around it; alternate (midnight-alt): the day changes on
+        every record of a partition, the worst case for claims (one claim = one day partition)."""
+        if self.midnight and not self.alternate:
+            return self.boundary - 100 + i * 200 // self.n + (i * 7919 % 5) - 2  # inside self.window
         return self.boundary - 120 + 60 * (i // EXPORTERS % 4) + 7  # inside self.window
 
     def src(self, i):
@@ -825,7 +831,7 @@ def fault_midnight(ds, info, meter):
     time.sleep(2)
     stored = ds.stored()
     info["window"] = {"stored_at_kill": stored}
-    if not 0 < stored < ds.n:
+    if not 0 < stored < ds.n and not ds.alternate:  # the 200-row case is a correctness check: no kill window needed
         raise Fail("midnight missed its window: %d of %d records stored at the kill" % (stored, ds.n))
     recreate_connect({"CONNECT_INPUT_BATCH_COUNT": "3331", "CONNECT_INPUT_BATCH_PERIOD": "2s"})
     days = int(ch("SELECT uniqExact(toYYYYMMDD(time_received)) FROM %s WHERE %s" % (RAW, ds.where)))
@@ -1345,8 +1351,9 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     if fault == "mv-race":
         return run_mv_race(fid, nonce, meter, reconciled, result, problems, report)
     t0 = time.time()
-    n = 20000 if fault == "retry-block" else 10000 if fault in BAD_FAULTS else RECORDS
-    ds = Dataset(nonce, fid, n, midnight=fault == "midnight", bad=(5000,) if fault in BAD_FAULTS else ())
+    n = (20000 if fault == "retry-block" else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
+         else RECORDS)
+    ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt", bad=(5000,) if fault in BAD_FAULTS else ())
     info = {}
     sink_before = meter.snapshot()[0]
     dlq_before = sum(end_offsets("flows-dlq").values())
@@ -1369,6 +1376,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
                  "mv-fail-transient": lambda: fault_mv_fail(ds, info, "transient"),
                  "mv-fail-data": lambda: fault_mv_fail(ds, info, "data"),
                  "midnight": lambda: fault_midnight(ds, info, meter),
+                 "midnight-alt": lambda: fault_midnight(ds, info, meter),
                  "rebalance-join": lambda: fault_rebalance(ds, info, meter),
                  "rebalance-leave-kill": lambda: fault_rebalance(ds, info, meter, "kill"),
                  "rebalance-leave-graceful": lambda: fault_rebalance(ds, info, meter, "graceful"),
