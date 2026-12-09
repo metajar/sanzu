@@ -1,0 +1,407 @@
+# Sanzu operations alerts: Kafka backlog and distance to data loss, broker health, ClickHouse
+# insert health, disks, freshness. Each alert has a section in docs/operations-runbook.md.
+# They read prometheus/rules/sanzu-ops-recording.yaml and sanzu-ops-retention.yaml, plus
+# sanzu:collector_flows:rate1m from sanzu-recording.yaml.
+# Plain Prometheus rule file: the Helm chart loads it as-is (no templating).
+# Thresholds are starting points for the Docker stack; tune them per site.
+# Tested by prometheus/tests/sanzu-ops-alerts_test.yaml; tests/ops_rules_mutation.sh checks that
+# every alert's tests fail when the alert never fires or always fires.
+groups:
+  - name: sanzu-ops-kafka-lag
+    rules:
+      # The early warning: Connect commits more than 2% slower than records arrive, with a backlog,
+      # for 10 minutes. 2% is above the jitter of periodic offset commits in a 5 minute rate (5 s
+      # commit period / 300 s = 1.7% at worst, and not sustained); 10 minutes is longer than a burst
+      # stays in the 5 minute rate window.
+      - alert: SanzuKafkaConsumerFallingBehind
+        expr: |
+          (1 - sanzu:kafka_keepup:ratio_rate5m) > 0.02
+          and on (consumergroup, topic) sanzu:kafka_lag_messages:sum > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.consumergroup }} is consuming {{ $value | humanizePercentage }} slower than {{ $labels.topic }} is filling'
+          description: 'Connect has committed more than 2% fewer records than arrived for 10 minutes, so the backlog is growing. Nothing is lost yet; flows reach ClickHouse later and later until retention deletes them unread.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaconsumerfallingbehind
+
+      # The same backlog expressed as time: the oldest unread record of the worst partition is over
+      # 5 minutes old (estimate from the offset history). Dashboards are that far behind.
+      - alert: SanzuKafkaLagTimeHigh
+        expr: |
+          sanzu:kafka_lag_seconds:max > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.consumergroup }} is {{ $value | humanizeDuration }} behind on {{ $labels.topic }}'
+          description: 'The oldest unread record of the worst partition has been more than 5 minutes old for 5 minutes. Flows reach ClickHouse that late.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkalagtimehigh
+
+      # Half of the retention time is used up by the oldest unread record (24 h of 48 h): about a day
+      # left to fix it. Uses the conservative age (upper bound, or the lower bound while the history
+      # is too short). The upper bound is a ladder step plus the scrape offset, so it can fire one
+      # step early: from about 20 h behind with 48 h retention.
+      - alert: SanzuKafkaRetentionHeadroomLow
+        expr: |
+          sanzu:kafka_retention_used:ratio > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Oldest unread records on {{ $labels.topic }} have used {{ $value | humanizePercentage }} of retention'
+          description: 'Time left before the oldest unread record may be deleted: about {{ with printf "sanzu:kafka_retention_headroom_seconds{consumergroup=%q,topic=%q}" $labels.consumergroup $labels.topic | query }}{{ . | first | value | humanizeDuration }}{{ end }}. Unread records that pass retention are lost.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaretentionheadroomlow
+
+      # Three quarters used (36 h of 48 h), by the same conservative age: from about 30 h behind with
+      # 48 h retention. Held only 1 minute: the age is already a slow signal.
+      - alert: SanzuKafkaRetentionHeadroomCritical
+        expr: |
+          sanzu:kafka_retention_used:ratio > 0.75
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Flows will be deleted unread: {{ $labels.topic }} retention is {{ $value | humanizePercentage }} used'
+          description: 'Time left before the oldest unread record may be deleted: about {{ with printf "sanzu:kafka_retention_headroom_seconds{consumergroup=%q,topic=%q}" $labels.consumergroup $labels.topic | query }}{{ . | first | value | humanizeDuration }}{{ end }} (negative: already past retention). Raise the topic retention now, then fix consumption.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaretentionheadroomcritical
+
+      # The two headroom alerts above can only see as far back as Prometheus's own history: with
+      # less than sanzu:prometheus_history_needed_seconds (42 h for 48 h retention) an old backlog
+      # has no upper bound and HeadroomCritical cannot fire. This makes that blindness visible: on a
+      # new Prometheus (until the history is long enough) and when retention time or size cuts it.
+      # Rule 2: the history cannot be read (Prometheus does not scrape its own /metrics).
+      - alert: SanzuPrometheusHistoryTooShort
+        expr: |
+          sanzu:prometheus_history_needed_seconds > on () group_left () sanzu:prometheus_history_seconds
+        for: 10m
+        labels:
+          severity: warning
+          reason: short
+        annotations:
+          summary: 'Retention alerts for {{ $labels.topic }} are blind: Prometheus holds {{ with query "sanzu:prometheus_history_seconds" }}{{ . | first | value | humanizeDuration }}{{ end }} of history, they need {{ $value | humanizeDuration }}'
+          description: 'SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical cannot see an unread record older than the history Prometheus holds, so they may stay silent while flows approach deletion. Normal for that long after a new Prometheus; otherwise raise the Prometheus retention time and size. Watch the lag age and FlowsDeletedUnread meanwhile.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuprometheushistorytooshort
+
+      - alert: SanzuPrometheusHistoryTooShort
+        expr: |
+          sanzu:prometheus_history_needed_seconds unless on () sanzu:prometheus_history_seconds
+        for: 10m
+        labels:
+          severity: warning
+          reason: unknown
+        annotations:
+          summary: 'Retention alerts for {{ $labels.topic }} may be blind: Prometheus history unknown (no prometheus_tsdb_lowest_timestamp_seconds)'
+          description: 'The history Prometheus holds cannot be read because it does not scrape its own metrics, so whether SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical can fire is unknown. They need {{ $value | humanizeDuration }}. Let Prometheus scrape itself.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuprometheushistorytooshort
+
+      # The log start offset passed the committed offset: records are gone and were never processed.
+      # No hold, and max_over_time keeps it firing for 1 hour, because a running consumer moves its
+      # offset forward within seconds and the evidence disappears. A scrape can still miss that
+      # window entirely: the headroom alerts are the protection, this is the confirmation.
+      - alert: SanzuKafkaFlowsDeletedUnread
+        expr: |
+          sum by (consumergroup, topic) (max_over_time(sanzu:kafka_deleted_unread:messages[1h])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $value }} flow records on {{ $labels.topic }} were deleted before {{ $labels.consumergroup }} read them'
+          description: 'Kafka removed records that the consumer group had not committed (log start offset above committed offset, seen in the last hour). Those flows are lost unless another copy exists.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaflowsdeletedunread
+
+      # A partition with a backlog whose committed offset has not moved for 10 minutes (the rule
+      # below), held 5 more: one partition can be stuck while the totals still look healthy.
+      - alert: SanzuKafkaPartitionStalled
+        expr: |
+          sanzu:kafka_partition_stalled:lag_messages
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Partition {{ $labels.partition }} of {{ $labels.topic }} is not being consumed ({{ $value }} records waiting)'
+          description: '{{ $labels.consumergroup }} has committed nothing on this partition for more than 15 minutes while records wait. They are lost when they pass retention.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkapartitionstalled
+
+      # Records arrive on a partition that has no committed offset at all, so the lag series (and
+      # every age rule) cannot see it. 15 minutes covers startup and rebalances. A partition that
+      # receives records only rarely (more than 5 minutes apart) never holds long enough.
+      - alert: SanzuKafkaPartitionUnconsumed
+        expr: |
+          (sanzu:kafka_produce_rate:rate5m > 0)
+          unless on (topic, partition) sanzu:kafka_committed_offset:partition
+        for: 15m
+        labels:
+          severity: warning
+          consumergroup: sanzu-connect
+        annotations:
+          summary: 'Partition {{ $labels.partition }} of {{ $labels.topic }} receives records but has never been committed'
+          description: 'Records have been arriving ({{ $value | printf "%.1f" }}/s) for 15 minutes on a partition with no committed offset for sanzu-connect. Lag and age metrics do not cover it.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkapartitionunconsumed
+
+      # No consumer in the group while records arrive. kafka-exporter reports 0 members for a group
+      # that still exists; the second branch covers a group Kafka no longer knows. 5 minutes covers
+      # restarts and rolling updates.
+      - alert: SanzuKafkaConsumerGroupEmpty
+        expr: |
+          (
+            max by (consumergroup) (kafka_consumergroup_members{consumergroup="sanzu-connect"}) == 0
+            and on () sum(sanzu:kafka_produce_rate:sum_rate5m{topic="flows-raw"}) > 0
+          )
+          or on ()
+          (
+            label_replace(sum(sanzu:kafka_produce_rate:sum_rate5m{topic="flows-raw"}) > 0, "consumergroup", "sanzu-connect", "", "") * 0
+            unless on () kafka_consumergroup_members{consumergroup="sanzu-connect"}
+          )
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Consumer group {{ $labels.consumergroup }} has no members while records arrive'
+          description: 'No Connect instance has been in the group for 5 minutes. Records wait in Kafka and are lost when they pass retention.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaconsumergroupempty
+
+      # Heuristic: the member count changed more than 6 times in 30 minutes (three restarts or
+      # scale cycles are 6). Rebalances that leave the count unchanged between scrapes are not seen.
+      - alert: SanzuKafkaRebalanceStorm
+        expr: |
+          max by (consumergroup) (changes(kafka_consumergroup_members{consumergroup="sanzu-connect"}[30m])) > 6
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Consumer group {{ $labels.consumergroup }} membership changed {{ $value }} times in 30 minutes'
+          description: 'Members keep joining and leaving. Consumption pauses during rebalances and uncommitted batches are read again (duplicates).'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkarebalancestorm
+
+  - name: sanzu-ops-kafka-brokers
+    rules:
+      # Fewer in-sync replicas than replicas for 10 minutes: longer than a rolling restart.
+      - alert: SanzuKafkaUnderReplicated
+        expr: |
+          sum by (topic) (kafka_topic_partition_under_replicated_partition) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value }} partitions of {{ $labels.topic }} are under-replicated'
+          description: 'Some replicas have been out of sync for 10 minutes. One more broker failure can take partitions offline or lose records.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaunderreplicated
+
+      # Fewer in-sync replicas than min.insync.replicas (broker JMX). acks=all writes fail then.
+      # goflow2 produces with acks=1, which Kafka still accepts, with fewer copies.
+      - alert: SanzuKafkaUnderMinIsr
+        expr: |
+          sum by (instance) (kafka_server_replicamanager_underminisrpartitioncount) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Broker {{ $labels.instance }} leads {{ $value }} partitions below min.insync.replicas'
+          description: 'Writes with acks=all are refused for these partitions. goflow2 (acks=1) keeps writing to the leader alone, so records can be lost if that broker fails.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaunderminisr
+
+      # Partitions without a leader. Controller JMX is the main signal. kafka-exporter drops the
+      # leader series of such a partition (it still reports its replicas), which the other two
+      # branches catch when the controller cannot be scraped.
+      - alert: SanzuKafkaOfflinePartitions
+        expr: |
+          max(kafka_controller_kafkacontroller_offlinepartitionscount) > 0
+          or on ()
+          count(
+            (kafka_topic_partition_leader == -1)
+            or (kafka_topic_partition_replicas unless on (topic, partition) kafka_topic_partition_leader)
+          ) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $value }} Kafka partitions are offline'
+          description: 'Partitions without a leader accept no writes and no reads. goflow2 has no durable buffer: flows it cannot produce for them are lost.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaofflinepartitions
+
+  - name: sanzu-ops-disks
+    rules:
+      # Two rules, one alert name. This one: less than 15% free (merges and segment rolls need room).
+      - alert: SanzuKafkaDiskFillingUp
+        expr: |
+          sanzu:kafka_disk_free:ratio < 0.15
+        for: 10m
+        labels:
+          severity: warning
+          reason: low_free
+        annotations:
+          summary: 'Kafka disk {{ $labels.instance }} has {{ $value | humanizePercentage }} free'
+          description: 'Less than 15% free for 10 minutes. A full Kafka disk stops the broker: flows arriving after that are lost.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkadiskfillingup
+
+      # This one: full within 3 days at the last 6 hours' rate (time to add space), held 30 minutes.
+      - alert: SanzuKafkaDiskFillingUp
+        expr: |
+          sanzu:kafka_disk_full_in_seconds:predict6h < 3 * 86400
+        for: 30m
+        labels:
+          severity: warning
+          reason: filling
+        annotations:
+          summary: 'Kafka disk {{ $labels.instance }} is full in {{ $value | humanizeDuration }} at the current rate'
+          description: 'Free space has been shrinking fast enough to run out within 3 days. A full Kafka disk stops the broker: flows arriving after that are lost.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkadiskfillingup
+
+      # Two rules, one alert name. This one: less than 15% free (merges and segment rolls need room).
+      - alert: SanzuClickHouseDiskFillingUp
+        expr: |
+          sanzu:clickhouse_disk_free:ratio < 0.15
+        for: 10m
+        labels:
+          severity: warning
+          reason: low_free
+        annotations:
+          summary: 'ClickHouse disk {{ $labels.instance }} has {{ $value | humanizePercentage }} free'
+          description: 'Less than 15% free for 10 minutes. A full ClickHouse disk fails inserts: records wait in Kafka and are lost if they pass retention.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousediskfillingup
+
+      # This one: full within 3 days at the last 6 hours' rate (time to add space), held 30 minutes.
+      - alert: SanzuClickHouseDiskFillingUp
+        expr: |
+          sanzu:clickhouse_disk_full_in_seconds:predict6h < 3 * 86400
+        for: 30m
+        labels:
+          severity: warning
+          reason: filling
+        annotations:
+          summary: 'ClickHouse disk {{ $labels.instance }} is full in {{ $value | humanizeDuration }} at the current rate'
+          description: 'Free space has been shrinking fast enough to run out within 3 days. A full ClickHouse disk fails inserts: records wait in Kafka and are lost if they pass retention.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousediskfillingup
+
+      # Falling behind (same condition as SanzuKafkaConsumerFallingBehind) while scaling out cannot
+      # help: as many members as partitions, or the Connect autoscaler (Kubernetes, kube-state-metrics)
+      # at its maximum. 15 minutes gives an autoscaler time to act first.
+      - alert: SanzuConnectScaleCeiling
+        expr: |
+          (1 - sanzu:kafka_keepup:ratio_rate5m) > 0.02
+          and on (consumergroup, topic) sanzu:kafka_lag_messages:sum > 0
+          and on () (
+            max(kafka_consumergroup_members{consumergroup="sanzu-connect"})
+              >= count(count by (partition) (kafka_topic_partition_current_offset{topic="flows-raw"}))
+            or
+            max by (namespace, horizontalpodautoscaler) (kube_horizontalpodautoscaler_status_current_replicas{horizontalpodautoscaler=~".*sanzu.*-connect"})
+              >= max by (namespace, horizontalpodautoscaler) (kube_horizontalpodautoscaler_spec_max_replicas{horizontalpodautoscaler=~".*sanzu.*-connect"})
+          )
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Connect is falling behind {{ $labels.topic }} and cannot scale out further'
+          description: 'Consuming {{ $value | humanizePercentage }} slower than records arrive, with Connect at the partition count or the autoscaler maximum. Add CPU per replica, raise the maximum, or add partitions.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuconnectscaleceiling
+
+  - name: sanzu-ops-clickhouse
+    rules:
+      # Half of parts_to_delay_insert (1000 in the pinned 26.x image; inserts are refused at
+      # parts_to_throw_insert, 3000): merges are not keeping up with inserts.
+      - alert: SanzuClickHouseTooManyParts
+        expr: |
+          max by (instance) (ClickHouseAsyncMetrics_MaxPartCountForPartition) > 500
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'ClickHouse {{ $labels.instance }} has {{ $value }} active parts in one partition'
+          description: 'Above 500 for 15 minutes. At 1000 inserts are slowed, at 3000 they are refused and records back up in Kafka.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousetoomanyparts
+
+      # ClickHouse is already throttling inserts because of the part count.
+      - alert: SanzuClickHouseInsertsDelayed
+        expr: |
+          sum by (instance) (rate(ClickHouseProfileEvents_DelayedInserts[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'ClickHouse {{ $labels.instance }} is delaying inserts'
+          description: 'Inserts have been slowed for 5 minutes ({{ $value | printf "%.2f" }} delayed inserts/s) because of too many parts. Connect slows down and Kafka lag grows.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhouseinsertsdelayed
+
+      # Any refused insert ("too many parts"): no hold, it is already failing.
+      - alert: SanzuClickHouseInsertsRejected
+        expr: |
+          sum by (instance) (increase(ClickHouseProfileEvents_RejectedInserts[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: 'ClickHouse {{ $labels.instance }} rejected inserts'
+          description: '{{ $value | printf "%.0f" }} inserts were refused in the last 5 minutes (too many parts). Connect retries them; check flows-dlq and Kafka lag.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhouseinsertsrejected
+
+      # A replicated table is read-only, usually because Keeper is unreachable. 2 minutes covers a
+      # Keeper leader election.
+      - alert: SanzuClickHouseReplicaReadonly
+        expr: |
+          max by (instance) (ClickHouseMetrics_ReadonlyReplica) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: 'ClickHouse {{ $labels.instance }} has {{ $value }} read-only replicated tables'
+          description: 'Inserts into these tables fail, so records back up in Kafka. Usually Keeper is down or unreachable.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousereplicareadonly
+
+      # A replica is more than 5 minutes behind for 10 minutes: queries on it miss recent flows and
+      # the newest data has fewer copies.
+      - alert: SanzuClickHouseReplicationLag
+        expr: |
+          max by (instance) (ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay) > 300
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'ClickHouse {{ $labels.instance }} replication is {{ $value | humanizeDuration }} behind'
+          description: 'A replica has lagged more than 5 minutes for 10 minutes. Its query results miss recent flows.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousereplicationlag
+
+  - name: sanzu-ops-end-to-end
+    rules:
+      # The end-to-end check: the collector is decoding flows, but the newest stored flow is over
+      # 5 minutes old. Catches any stall between the two, whatever its cause.
+      - alert: SanzuDataStale
+        expr: |
+          sanzu:pipeline_freshness_seconds > 300
+          and on () sanzu:collector_flows:rate1m > 0
+        for: 5m
+        labels:
+          severity: warning
+          reason: stale
+        annotations:
+          summary: 'Newest stored flow is {{ $value | humanizeDuration }} old'
+          description: 'goflow2 is decoding flows but nothing newer than 5 minutes has reached sanzu.flows_local. Check Kafka lag, Connect errors and flows-dlq.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzudatastale
+
+      # Same alert when there is no stored flow at all (the freshness series does not exist for an
+      # empty table) although the ClickHouse SQL scrape works. 10 minutes covers a first start.
+      - alert: SanzuDataStale
+        expr: |
+          (sanzu:collector_flows:rate1m > 0)
+          and on () count(up{job="clickhouse-ops"} == 1)
+          unless on () sanzu_clickhouse_newest_row_seconds{table="flows_local"}
+        for: 10m
+        labels:
+          severity: warning
+          reason: no_rows
+        annotations:
+          summary: 'No stored flows although the collector decodes {{ $value | printf "%.1f" }}/s'
+          description: 'sanzu.flows_local has no rows while goflow2 is decoding flows. Check Connect errors, flows-dlq and Kafka lag.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzudatastale
+
+      # goflow2 decoded flows that did not appear in flows-raw (goflow2 exposes no metric for
+      # failed produce requests). 2% is above the error from scraping the two counters at different
+      # moments over 5 minutes; ignored below 1 flow/s.
+      - alert: SanzuCollectorKafkaShortfall
+        expr: |
+          sanzu:collector_kafka_shortfall:ratio_rate5m > 0.02
+          and on () sanzu:collector_flows:rate1m > 1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $value | humanizePercentage }} of decoded flows are not reaching flows-raw'
+          description: 'For 15 minutes goflow2 has decoded more flows than Kafka appended. The missing flows are lost. Check goflow2 logs for produce errors and the Kafka brokers.'
+          runbook_url: https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzucollectorkafkashortfall

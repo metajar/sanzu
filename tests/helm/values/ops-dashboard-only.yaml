@@ -1,0 +1,11 @@
+# Operations dashboard on, operations rules off, monitors on: the clickhouse-ops PodMonitor stays
+# (the dashboard reads it). assert_ops_scrape.py.
+connect:
+  sampleData: true
+monitoring:
+  serviceMonitors:
+    enabled: true
+  prometheusRules:
+    enabled: true
+    ops:
+      enabled: false

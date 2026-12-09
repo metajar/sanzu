@@ -171,7 +171,7 @@
     <tr><td><code>test</code></td><td>Connect lint and unit tests (also under Bento), Compose port and fragment checks, enrichment checks, dashboard static check, demo sender (<code>flowgen.py</code>) encoder self-test, load test overlay check, provenance static check, site check.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
     <tr><td><code>test-enrichment</code></td><td>Enrichment data in sync with its sources, data tool tests, each processor independent of the others.</td><td>yes</td><td>no</td><td>via <code>test</code></td><td>yes</td></tr>
     <tr><td><code>test-enrichment-degraded</code></td><td>A missing or corrupt data file per processor: flows are flagged, never errored or sent to the dead-letter topic.</td><td>yes</td><td>no</td><td>no</td><td>yes</td></tr>
-    <tr><td><code>test-monitoring-rules</code></td><td>Prometheus config check and rule unit tests with <code>promtool</code>, plus a static check of the Pipeline health dashboard.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
+    <tr><td><code>test-monitoring-rules</code></td><td>Prometheus config check and rule unit tests with <code>promtool</code>, plus static checks of the Pipeline health and Sanzu operations dashboards and mutation tests of the operations alerts.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
     <tr><td><code>test-helm</code></td><td>Helm chart checks without a cluster: lint, render, kubeconform with the operator CRDs, assertions. Downloads pinned <code>helm</code> and <code>kubeconform</code>.</td><td>no</td><td>no</td><td>yes</td><td>yes</td></tr>
     <tr><td><code>test-release</code></td><td><code>VERSION</code> equals the chart <code>version</code> and <code>appVersion</code>, <code>CHANGELOG.md</code> has the entry, the CI config is consistent.</td><td>no</td><td>no</td><td>yes</td><td>yes</td></tr>
     <tr><td><code>test-site</code></td><td>Documentation site check: links, anchors, metadata, search index, release notes. Needs <code>python3</code> only.</td><td>no</td><td>no</td><td>via <code>test</code></td><td>yes</td></tr>
@@ -209,12 +209,13 @@
   <tbody>
     <tr><td><code>bench-enrichment</code></td><td>Enrichment throughput in the pinned Connect image; warns below <code>ENRICH_BENCH_MIN</code> (50000 flows/s).</td><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
     <tr><td><code>bench-loadtest</code></td><td>Load test B: loader to Kafka to Connect to ClickHouse, report in <code>loadtest/results</code>. See <a href="benchmarks.html">Benchmarks</a>.</td><td>yes</td><td>starts its own</td><td>no</td><td>no</td></tr>
+    <tr><td><code>lag-drill</code></td><td>Kafka lag drill, about an hour: slows and then stops Connect until Kafka deletes unread records, restarts it, and checks that the operations alerts fire in order and resolve and that the lag age estimate matches real record timestamps. See <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/lag-drill.md">docs/benchmarks/lag-drill.md</a> and <a href="../operate/monitoring.html">Monitoring</a>.</td><td>yes</td><td>starts its own</td><td>no</td><td>no</td></tr>
     <tr><td><code>helm-kind</code></td><td>Installs the chart on a throwaway <code>kind</code> (Kubernetes in Docker) cluster, kills one pod per tier and checks that no acknowledged data is lost. Then it checks that an upgrade runs migrations before Connect rolls, and runs the DLQ replay Job. The script header says about 10 minutes.</td><td>yes</td><td>creates a cluster</td><td>no</td><td>no</td></tr>
   </tbody>
 </table>
 </div>
 
-<div class="callout callout-warning"><p class="callout-title">bench-loadtest resets the stack</p><p>It starts from a fresh stack (<code>down -v</code> first) and removes it with its volumes at the end unless <code>LOADTEST_KEEP=1</code>. Run it only where no other Sanzu stack holds data you need.</p></div>
+<div class="callout callout-warning"><p class="callout-title">bench-loadtest and lag-drill reset the stack</p><p>Both start from a fresh stack (<code>down -v</code> first) and remove it with its volumes at the end unless <code>LOADTEST_KEEP=1</code> or <code>DRILL_KEEP=1</code>. Run it only where no other Sanzu stack holds data you need.</p></div>
 
 <h2 id="what-check-and-suite-run">What check and suite run</h2>
 <p><code>make check</code> calls <code>ci/run.sh check</code>, which runs <code>make test</code>, <code>test-enrichment-degraded</code>, <code>test-helm</code>, <code>test-monitoring-rules</code> and <code>test-release</code>. It needs Docker (for the pinned tool images), <code>python3</code> and <code>curl</code>.</p>

@@ -1,0 +1,12 @@
+# Lag drill copy of prometheus/rules/sanzu-ops-retention.yaml: flows-raw retention 1500 s instead
+# of 48 h. tests/lag_drill.sh sets the same retention.ms on the topic.
+# Why 1500: the age upper bound moves in ladder steps (..., 10m, 15m, 30m). With 1500 s, the 15m
+# step is above half of retention but below three quarters, so HeadroomLow (hold 5 m) has time to
+# fire before the next step makes HeadroomCritical (hold 1 m) true.
+groups:
+  - name: sanzu-ops-retention
+    rules:
+      - record: sanzu:kafka_topic_retention_seconds
+        expr: vector(1500)
+        labels:
+          topic: flows-raw

@@ -1,0 +1,319 @@
+# Boundary cases for prometheus/rules/sanzu-ops-alerts.yaml: for each threshold one input about 5%
+# (or less) inside and one outside, so that tests/ops_rules_mutation.sh can move it by 10% either way
+# and see a failure. Hold times and wiring are tested in sanzu-ops-alerts_test.yaml.
+rule_files:
+  - ../rules/sanzu-ops-retention.yaml
+  - ../rules/sanzu-recording.yaml
+  - ../rules/sanzu-ops-recording.yaml
+  - ../rules/sanzu-ops-alerts.yaml
+
+evaluation_interval: 15s
+group_eval_order:
+  - sanzu-ops-retention
+  - sanzu-flow-rates
+  - sanzu-udp-loss
+  - sanzu-ops-kafka
+  - sanzu-ops-capacity
+  - sanzu-ops-kafka-lag
+  - sanzu-ops-kafka-brokers
+  - sanzu-ops-disks
+  - sanzu-ops-clickhouse
+  - sanzu-ops-end-to-end
+
+tests:
+  - name: 'falling behind boundary: 2.1% shortfall fires'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1468.5x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+31.5x100'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: 'sanzu-connect is consuming 2.1% slower than flows-raw is filling'
+              description: 'Connect has committed more than 2% fewer records than arrived for 10 minutes, so the backlog is growing. Nothing is lost yet; flows reach ClickHouse later and later until retention deletes them unread.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkaconsumerfallingbehind'
+
+  - name: 'falling behind boundary: 1.9% shortfall does not'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1471.5x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+28.5x100'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: SanzuKafkaConsumerFallingBehind
+        exp_alerts: []
+
+  - name: 'scale ceiling boundary: 2.1% shortfall fires'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1468.5x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+31.5x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '99000+1468.5x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '1000+31.5x100'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '2x100'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: 'Connect is falling behind flows-raw and cannot scale out further'
+              description: 'Consuming 2.1% slower than records arrive, with Connect at the partition count or the autoscaler maximum. Add CPU per replica, raise the maximum, or add partitions.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuconnectscaleceiling'
+
+  - name: 'scale ceiling boundary: 1.9% shortfall does not'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '99000+1471.5x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '1000+28.5x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="1"}'
+        values: '100000+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '99000+1471.5x100'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="1"}'
+        values: '1000+28.5x100'
+      - series: 'kafka_consumergroup_members{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect"}'
+        values: '2x100'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: SanzuConnectScaleCeiling
+        exp_alerts: []
+
+  - name: 'lag time boundary: constantly 310 s behind fires'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x20 500+1500x79'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x20 31000x79'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SanzuKafkaLagTimeHigh
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              consumergroup: 'sanzu-connect'
+              topic: 'flows-raw'
+            exp_annotations:
+              summary: 'sanzu-connect is 5m 9s behind on flows-raw'
+              description: 'The oldest unread record of the worst partition has been more than 5 minutes old for 5 minutes. Flows reach ClickHouse that late.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzukafkalagtimehigh'
+
+  - name: 'lag time boundary: constantly 290 s behind does not'
+    interval: 15s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1500x100'
+      - series: 'kafka_consumergroup_current_offset{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x19 1000+1500x80'
+      - series: 'kafka_consumergroup_lag{job="kafka", instance="kafka-exporter:9308", consumergroup="sanzu-connect", topic="flows-raw", partition="0"}'
+        values: '-1x19 29000x80'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SanzuKafkaLagTimeHigh
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: SanzuKafkaLagTimeHigh
+        exp_alerts: []
+
+  - name: 'parts boundary: 510 fires'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_MaxPartCountForPartition{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '510x80'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: SanzuClickHouseTooManyParts
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              instance: 'clickhouse-01:9363'
+            exp_annotations:
+              summary: 'ClickHouse clickhouse-01:9363 has 510 active parts in one partition'
+              description: 'Above 500 for 15 minutes. At 1000 inserts are slowed, at 3000 they are refused and records back up in Kafka.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousetoomanyparts'
+
+  - name: 'parts boundary: 490 does not'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_MaxPartCountForPartition{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '490x80'
+    alert_rule_test:
+      - eval_time: 16m
+        alertname: SanzuClickHouseTooManyParts
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: SanzuClickHouseTooManyParts
+        exp_alerts: []
+
+  - name: 'replication lag boundary: 310 s fires'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '310x80'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: SanzuClickHouseReplicationLag
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              instance: 'clickhouse-01:9363'
+            exp_annotations:
+              summary: 'ClickHouse clickhouse-01:9363 replication is 5m 10s behind'
+              description: 'A replica has lagged more than 5 minutes for 10 minutes. Its query results miss recent flows.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousereplicationlag'
+
+  - name: 'replication lag boundary: 290 s does not'
+    interval: 15s
+    input_series:
+      - series: 'ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay{job="clickhouse", instance="clickhouse-01:9363"}'
+        values: '290x80'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: SanzuClickHouseReplicationLag
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: SanzuClickHouseReplicationLag
+        exp_alerts: []
+
+  - name: 'data stale boundary: always 310 s behind fires'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+150x100'
+      - series: 'sanzu_clickhouse_newest_row_seconds{job="clickhouse-ops", instance="clickhouse-01:8123", database="sanzu", table="flows_local"}'
+        values: '-310+15x100'
+      - series: 'up{job="clickhouse-ops", instance="clickhouse-01:8123"}'
+        values: '1x100'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: SanzuDataStale
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+              reason: 'stale'
+            exp_annotations:
+              summary: 'Newest stored flow is 5m 10s old'
+              description: 'goflow2 is decoding flows but nothing newer than 5 minutes has reached sanzu.flows_local. Check Kafka lag, Connect errors and flows-dlq.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzudatastale'
+
+  - name: 'data stale boundary: always 290 s behind does not'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+150x100'
+      - series: 'sanzu_clickhouse_newest_row_seconds{job="clickhouse-ops", instance="clickhouse-01:8123", database="sanzu", table="flows_local"}'
+        values: '-290+15x100'
+      - series: 'up{job="clickhouse-ops", instance="clickhouse-01:8123"}'
+        values: '1x100'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: SanzuDataStale
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: SanzuDataStale
+        exp_alerts: []
+
+  - name: 'collector shortfall boundary: 2.1% fires'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+1500x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1468.5x100'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+            exp_annotations:
+              summary: '2.1% of decoded flows are not reaching flows-raw'
+              description: 'For 15 minutes goflow2 has decoded more flows than Kafka appended. The missing flows are lost. Check goflow2 logs for produce errors and the Kafka brokers.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzucollectorkafkashortfall'
+
+  - name: 'collector shortfall boundary: 1.9% does not'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+1500x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+1471.5x100'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts: []
+
+  - name: 'collector shortfall boundary: 1.05 flows/s counts'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+15.75x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+7.875x100'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts:
+          - exp_labels:
+              severity: 'warning'
+            exp_annotations:
+              summary: '50% of decoded flows are not reaching flows-raw'
+              description: 'For 15 minutes goflow2 has decoded more flows than Kafka appended. The missing flows are lost. Check goflow2 logs for produce errors and the Kafka brokers.'
+              runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzucollectorkafkashortfall'
+
+  - name: 'collector shortfall boundary: 0.95 flows/s is ignored'
+    interval: 15s
+    input_series:
+      - series: 'goflow2_flow_process_nf_flowset_total{job="goflow2", instance="goflow2:8080", router="10.0.0.1", version="5", type="DataFlowSet"}'
+        values: '0+14.25x100'
+      - series: 'kafka_topic_partition_current_offset{job="kafka", instance="kafka-exporter:9308", topic="flows-raw", partition="0"}'
+        values: '0+7.125x100'
+    alert_rule_test:
+      - eval_time: 17m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: SanzuCollectorKafkaShortfall
+        exp_alerts: []

@@ -5,6 +5,14 @@
         <console>1</console>
     </logger>
     <listen_host>0.0.0.0</listen_host>
+    <!-- Prometheus metrics (scrape job keeper, prometheus/scrape.d/ops.yaml). -->
+    <prometheus>
+        <endpoint>/metrics</endpoint>
+        <port>9363</port>
+        <metrics>true</metrics>
+        <events>true</events>
+        <asynchronous_metrics>true</asynchronous_metrics>
+    </prometheus>
     <keeper_server>
         <tcp_port>9181</tcp_port>
         <server_id>1</server_id>

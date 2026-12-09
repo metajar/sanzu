@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline check of grafana/dashboards/*.json against grafana/dashboards/README.md.
 
-Skips pipeline-health.json (monitoring dashboard, other conventions).
+Skips pipeline-health.json and operations.json (Prometheus dashboards, other conventions).
 Quiet on success; prints one line per problem and exits 1 otherwise.
 Usage: python3 tests/dashboards_static.py [dashboard.json ...]
 """
@@ -13,7 +13,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DASH_DIR = os.path.join(ROOT, "grafana", "dashboards")
-SKIP = {"pipeline-health.json"}
+SKIP = {"pipeline-health.json", "operations.json"}  # Prometheus dashboards, checked separately
 
 DS = {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"}
 # Grafana's standard built-in annotation ("Annotations & Alerts") uses its own datasource.
