@@ -53,7 +53,7 @@ func TestPropertyExactlyOnce(t *testing.T) {
 	}
 	close(seeds)
 	wg.Wait()
-	t.Logf("rollup deviations explained by MV failure: %d", SimMVExplained.Load())
+	t.Logf("rollup deviations explained by MV failure: %d (heals %d, counted %d)", SimMVExplained.Load(), SimHealed.Load(), SimHealCounted.Load())
 	t.Logf("%d seeds in %s, %d failed", n, time.Since(start).Round(time.Millisecond), failed.Load())
 	for _, f := range first {
 		t.Error(f)
@@ -73,10 +73,13 @@ func TestBrokenVariantsFail(t *testing.T) {
 		{"no sequencing", Variant{NoSequencing: true}, 0, 3 * time.Second},
 		// the lookup of a claim reads one day, so rows of the other day are never seen: re-inserts forever
 		{"claim spanning two days", Variant{ClaimSpansDays: true}, 100, 700 * time.Millisecond},
-		{"retry from the loop instead of identical re-send", Variant{NoIdenticalRetry: true}, 0, 3 * time.Second},
+		// (with the heal off: the heal of stored parts would otherwise repair the rollups this variant shorts)
+		{"retry from the loop instead of identical re-send", Variant{NoIdenticalRetry: true, NoHeal: true}, 0, 3 * time.Second},
 		{"verify only the last row", Variant{VerifyLastOnly: true}, 0, 3 * time.Second},
 		{"hits not confirmed", Variant{NoConfirm: true}, 0, 3 * time.Second},
 		{"no settle before a new token", Variant{NoSettle: true}, 0, 3 * time.Second},
+		// a writer stopped in the middle of an INSERT leaves a rollup short that nobody counts
+		{"no heal of stored parts", Variant{NoHeal: true}, 0, 3 * time.Second},
 	}
 	for _, bv := range variants {
 		bv := bv

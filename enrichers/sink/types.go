@@ -56,6 +56,7 @@ type Variant struct {
 	VerifyLastOnly   bool // look up only the last row of a claim
 	NoConfirm        bool // trust every lookup hit
 	NoSettle         bool // take a new token as soon as no progress is seen once
+	NoHeal           bool // never heal (or count) the rollups of stored parts this process did not send
 }
 
 // Config of the sink core (the adapters fill it from the YAML).
@@ -81,7 +82,17 @@ type Config struct {
 	// Settle: before a winner's part is declared gone (new :v token), no progress must hold across
 	// lookups at least this far apart (10 s default; negative disables). A Keeper commit can precede
 	// the part going Active on its replica, and the other replicas may not have queued it yet.
-	Settle              time.Duration
+	Settle time.Duration
+	// NoHeal switches off the heal of rollups left short by an unknown INSERT (loop.go healStored): rows
+	// found stored that this process did not send are then only counted (default: heal).
+	NoHeal bool
+	// HealLogWait: how long to wait for part_log / query_log to flush before a heal gives up and
+	// counts (8 s: ClickHouse flushes system logs every 7.5 s).
+	HealLogWait time.Duration
+	// CloseGrace: Close waits this long for the groups being written to finish before it cancels them
+	// (0: cancel at once). The process exits after Close, so the container's stop grace period must
+	// cover the engine's shutdown_timeout plus this.
+	CloseGrace          time.Duration
 	PredecessorWatchdog time.Duration // 5 min: how long a partition may wait for a block seq that never reached the sink
 	// OnFatal is called once, when the watchdog expires: the process should exit so that it is
 	// restarted (unacknowledged offsets are re-read and deduplicated). Nil: only Healthy() and the log.
@@ -128,6 +139,9 @@ func (c *Config) defaults() {
 	}
 	if c.Settle == 0 {
 		c.Settle = 10 * time.Second
+	}
+	if c.HealLogWait <= 0 {
+		c.HealLogWait = 8 * time.Second
 	}
 	if c.ConfirmAge <= 0 {
 		c.ConfirmAge = 10 * time.Minute
@@ -185,6 +199,9 @@ type Metrics interface {
 	DetailLookups(n int)
 	InsertRows(n int)
 	Inserts(n int)
+	// RollupHeals counts the outcome of a heal attempt for rows found stored that this process did not
+	// send: HealOK, or the reason it was only counted (Heal* constants).
+	RollupHeals(result string, n int)
 }
 
 // NopMetrics discards everything.
@@ -205,6 +222,7 @@ func (NopMetrics) ForeignOffsets(int)                      {}
 func (NopMetrics) DetailLookups(int)                       {}
 func (NopMetrics) InsertRows(int)                          {}
 func (NopMetrics) Inserts(int)                             {}
+func (NopMetrics) RollupHeals(string, int)                 {}
 
 // Blocked reasons.
 const (
@@ -216,11 +234,12 @@ const (
 
 // Topology is what the start-up checks learned from the cluster.
 type Topology struct {
-	Shards   int
-	Weights  []int      // per shard: system.clusters shard_weight (nil: all 1)
-	Replicas [][]string // per shard (0-based): the replica names Lookup reports in Answered
-	Timezone string     // server time zone (toYYYYMMDD uses it)
-	Warnings []string   // start-up checks that could not run (missing optional grants)
+	Shards             int
+	Weights            []int      // per shard: system.clusters shard_weight (nil: all 1)
+	Replicas           [][]string // per shard (0-based): the replica names Lookup reports in Answered
+	Timezone           string     // server time zone (toYYYYMMDD uses it)
+	DedupWindowSeconds int        // replicated_deduplication_window_seconds of the local table (-1: unknown)
+	Warnings           []string   // start-up checks that could not run (missing optional grants)
 }
 
 // InsertRequest is one INSERT: the claim's rows, identical on every retry.
@@ -230,6 +249,9 @@ type InsertRequest struct {
 	Shard     int    // 0-based; ShardID is sent only when Shards > 1
 	Partition int32
 	Day       int
+	// dropMV: test only (the fake): the raw part commits and the rollup pushes die with the query,
+	// as when the sender is stopped and the INSERT is cancelled.
+	dropMV bool
 }
 
 // LookupQuery asks which of Offsets of (Partition, Day) are stored.
@@ -262,6 +284,31 @@ type PartHit struct {
 	InKeeper bool          // listed under <replica_path>/parts in Keeper
 }
 
+// Heal results (RollupHeals).
+const (
+	HealOK         = "healed"
+	HealNoLog      = "no_log"          // part_log / query_log has no entry (disabled, TTL, not flushed)
+	HealForeign    = "foreign_token"   // the INSERT's token is not one of this sink's claim tokens
+	HealNotInClaim = "not_in_claim"    // the original part's rows are not all rows of this resolve
+	HealMerged     = "merged"          // the original part is merged away: its rows are no longer identifiable
+	HealRowSet     = "rowset_mismatch" // the original part's rows are not what the token and row count say
+	HealFailed     = "insert_failed"   // the identical re-send failed (data error, or gave up)
+)
+
+// PartOrigin is how a stored part was created, read from system.part_log (rows, time) and
+// system.query_log (the insert_deduplication_token of the creating INSERT).
+type PartOrigin struct {
+	Part   string    // the original (level 0) part name
+	Host   string    // the replica that created it (part names repeat across shards)
+	Merged bool      // the part is a merge result (Token empty): the rows of its INSERTs cannot be told apart any more
+	Rows   int64     // rows of the original part
+	Token  string    // "" when query_log has no token for it
+	At     time.Time // creation time
+}
+
+// RawRow is a stored row's identity.
+type RawRow struct{ Offset, Time int64 }
+
 // Backend is the ClickHouse side. The HTTP implementation is NewHTTPBackend;
 // tests use a fake.
 type Backend interface {
@@ -273,6 +320,14 @@ type Backend interface {
 	// matching q.Day / q.Partition), for hit confirmation.
 	// It also returns the replicas that answered.
 	Detail(ctx context.Context, q LookupQuery) (parts []PartHit, answered []string, err error)
+	// PartOrigins traces the given parts (of the day partition) back through merges to the parts
+	// the INSERTs created and returns their rows and tokens. complete is false when part_log has no
+	// entry for some name (not flushed yet, disabled, expired) or query_log has none for a leaf.
+	PartOrigins(ctx context.Context, day int, parts []string) (origins []PartOrigin, complete bool, err error)
+	// PartRows returns the rows of the part with exactly this name (an INSERT's original part, as
+	// long as it has not been merged) for (day, partition), over the given replicas (the claim's shard: part names repeat across shards), and the
+	// replicas that answered. Empty: no such part (merged away, or dropped).
+	PartRows(ctx context.Context, day int, partition int32, part string, replicas []string) (rows []RawRow, answered []string, err error)
 	// FetchesPending: a live replica has GET_PART entries for the day partition in
 	// system.replication_queue.
 	FetchesPending(ctx context.Context, day int, shard int) (bool, error)

@@ -37,7 +37,8 @@ type Sink struct {
 
 	lastConfigErr atomic.Int64 // unix nanos of cfg.Now()
 	unhealthy     atomic.Pointer[string]
-	fatal         atomic.Bool // OnFatal has been called
+	fatal         atomic.Bool  // OnFatal has been called
+	active        atomic.Int32 // processGroup calls in progress (Close waits for them, up to CloseGrace)
 	wg            sync.WaitGroup
 }
 
@@ -126,7 +127,17 @@ func (s *Sink) Start(ctx context.Context) error {
 func (s *Sink) Drain() { s.drain() }
 
 // Close stops background work; Writes in flight return an error.
+//
+// With CloseGrace > 0 it first lets the groups being written finish (their INSERTs keep the identical
+// retry): cancelling a sent INSERT leaves an unknown outcome that the next owner can only count.
 func (s *Sink) Close() {
+	if g := s.cfg.CloseGrace; g > 0 {
+		s.drain()
+		deadline := time.Now().Add(g)
+		for s.active.Load() > 0 && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
 	s.cancel()
 	s.wg.Wait()
 }
@@ -214,17 +225,36 @@ func (s *Sink) Write(ctx context.Context, blk Block) (Result, error) {
 		return r.res, r.err
 	case <-ctx.Done():
 		return Result{}, ctx.Err()
+	case <-s.ctx.Done():
+		// closed: a block queued behind a missing predecessor would wait for ever
+		return Result{}, s.ctx.Err()
 	}
 }
 
 func (s *Sink) processDirect(ctx context.Context, blk Block) (Result, error) {
-	ctx, cancel := mergeCtx(ctx, s.ctx)
-	defer cancel()
-	res, err := s.processGroup(ctx, []*pending{{blk: blk}})
-	if err != nil {
-		return Result{}, err
+	// The work runs under the sink's context, not the caller's: an INSERT that was sent keeps its
+	// identical retry when the engine cancels the caller at a graceful stop (only Close, after its
+	// grace, cancels it). The caller just stops waiting.
+	type out struct {
+		res []Result
+		err error
 	}
-	return res[0], nil
+	done := make(chan out, 1)
+	s.active.Add(1) // counted from here: Close must not miss a goroutine that has not started yet
+	go func() {
+		defer s.active.Add(-1)
+		res, err := s.processGroup(s.ctx, []*pending{{blk: blk}})
+		done <- out{res, err}
+	}()
+	select {
+	case o := <-done:
+		if o.err != nil {
+			return Result{}, o.err
+		}
+		return o.res[0], nil
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	}
 }
 
 // pump processes one partition's queue in seq order until it is empty or the
@@ -302,6 +332,8 @@ type identity struct {
 
 // processGroup stores the rows of the (coalesced) blocks and returns one Result per block.
 func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, error) {
+	s.active.Add(1)
+	defer s.active.Add(-1)
 	results := make([]Result, len(group))
 	var items []*item
 	seen := map[identity]bool{}

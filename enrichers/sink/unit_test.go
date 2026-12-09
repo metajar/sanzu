@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1040,5 +1041,87 @@ func TestShortDayRunsAreResolvedConcurrently(t *testing.T) {
 	}
 	if par*3 > seq {
 		t.Errorf("concurrent %v is not at least 3x faster than sequential %v", par, seq)
+	}
+}
+
+// slowFailBackend: the first INSERT hangs for d and then fails (a timeout: its outcome is unknown),
+// the rest pass through.
+type slowFailBackend struct {
+	Backend
+	d     time.Duration
+	first atomic.Bool
+	sent  chan struct{}
+}
+
+func (b *slowFailBackend) Insert(ctx context.Context, r InsertRequest) error {
+	if b.first.CompareAndSwap(false, true) {
+		close(b.sent)
+		time.Sleep(b.d)
+		return errors.New("read tcp: i/o timeout")
+	}
+	return b.Backend.Insert(ctx, r)
+}
+
+// A graceful stop must not abandon an INSERT whose outcome is unknown: Close waits (CloseGrace) for
+// the group being written, whose identical retry then settles it. Without the grace the write is
+// cancelled with the INSERT possibly committed and its rollups lost.
+func TestCloseWaitsForTheInsertBeingRetried(t *testing.T) {
+	run := func(grace time.Duration) (stored int, werr error) {
+		f := newFake(newVClock(), 1, 1, faultCfg{rollups: 1})
+		be := &slowFailBackend{Backend: f, d: 200 * time.Millisecond, sent: make(chan struct{})}
+		s := New(Config{Topic: "flows-raw", Now: time.Now, Sleep: func(ctx context.Context, d time.Duration) error { return ctx.Err() },
+			Metrics: &countMetrics{}, ReportInterval: -1, CloseGrace: grace}, be)
+		if err := s.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		blk := Block{Topic: "flows-raw", Partition: 0, Seq: 1}
+		for o := int64(0); o < 10; o++ {
+			blk.Rows = append(blk.Rows, Row{Partition: 0, Offset: o, Time: t0, Body: []byte(fmt.Sprintf(`{"o":%d}`, o))})
+		}
+		done := make(chan error, 1)
+		go func() { _, err := s.Write(context.Background(), blk); done <- err }()
+		<-be.sent
+		s.Close() // the SIGTERM path: the INSERT is in flight
+		select {
+		case werr = <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Write did not return")
+		}
+		return len(f.insertSizes), werr
+	}
+	if _, err := run(0); err == nil {
+		t.Errorf("without a grace the write should be cancelled (documents the old behaviour)")
+	}
+	n, err := run(5 * time.Second)
+	if err != nil || n < 1 {
+		t.Errorf("with a grace: err %v, INSERTs %d: want the identical retry to finish", err, n)
+	}
+}
+
+// A re-send processed directly (a retried block) keeps its INSERT's identical retry when the
+// caller's context is cancelled (the engine at shutdown): the caller stops waiting, the sink goes on.
+func TestDirectWriteKeepsItsRetryWhenTheCallerIsCancelled(t *testing.T) {
+	f := newFake(newVClock(), 1, 1, faultCfg{rollups: 1})
+	be := &slowFailBackend{Backend: f, d: 200 * time.Millisecond, sent: make(chan struct{})}
+	s := New(Config{Topic: "flows-raw", Now: time.Now, Sleep: func(ctx context.Context, d time.Duration) error { return ctx.Err() },
+		Metrics: &countMetrics{}, ReportInterval: -1, CloseGrace: 5 * time.Second}, be)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	blk := Block{Topic: "flows-raw", Partition: 0, Seq: 0} // Seq 0: processed directly
+	for o := int64(0); o < 10; o++ {
+		blk.Rows = append(blk.Rows, Row{Partition: 0, Offset: o, Time: t0, Body: []byte(fmt.Sprintf(`{"o":%d}`, o))})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := s.Write(ctx, blk); done <- err }()
+	<-be.sent
+	cancel() // the engine cancels the caller while the INSERT hangs
+	if err := <-done; err == nil {
+		t.Fatal("the caller should stop waiting with its context error")
+	}
+	s.Close() // waits for the claim's retry
+	if len(f.insertSizes) < 1 {
+		t.Errorf("the identical retry did not complete: INSERTs %d", len(f.insertSizes))
 	}
 }

@@ -23,6 +23,14 @@ type countMetrics struct {
 	claimsLost, unverifiedBlocks, rollupsUnver atomic.Int64
 	errs                                       [3]atomic.Int64
 	detail, settles, foreign                   atomic.Int64
+	mu                                         sync.Mutex
+	heals                                      map[string]int
+}
+
+func (m *countMetrics) healCount(result string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.heals[result]
 }
 
 func (m *countMetrics) Rows(r string, n int) {
@@ -39,16 +47,24 @@ func (m *countMetrics) PartitionBlocked(int32, string, float64) {}
 func (m *countMetrics) ClaimsLost(n int)                        { m.claimsLost.Add(int64(n)) }
 func (m *countMetrics) UnverifiedBlocks(n int)                  { m.unverifiedBlocks.Add(int64(n)) }
 func (m *countMetrics) RollupsUnverified(n int)                 { m.rollupsUnver.Add(int64(n)) }
-func (m *countMetrics) Errors(c string, n int)                  {}
-func (m *countMetrics) ReplicaSkipped(string, int)              {}
-func (m *countMetrics) LookupSeconds(float64)                   {}
-func (m *countMetrics) InsertSeconds(float64)                   {}
-func (m *countMetrics) LookupRowsRead(int64)                    {}
-func (m *countMetrics) Settles(n int)                           { m.settles.Add(int64(n)) }
-func (m *countMetrics) ForeignOffsets(n int)                    { m.foreign.Add(int64(n)) }
-func (m *countMetrics) DetailLookups(n int)                     { m.detail.Add(int64(n)) }
-func (m *countMetrics) InsertRows(int)                          {}
-func (m *countMetrics) Inserts(int)                             {}
+func (m *countMetrics) RollupHeals(result string, n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.heals == nil {
+		m.heals = map[string]int{}
+	}
+	m.heals[result] += n
+}
+func (m *countMetrics) Errors(c string, n int)     {}
+func (m *countMetrics) ReplicaSkipped(string, int) {}
+func (m *countMetrics) LookupSeconds(float64)      {}
+func (m *countMetrics) InsertSeconds(float64)      {}
+func (m *countMetrics) LookupRowsRead(int64)       {}
+func (m *countMetrics) Settles(n int)              { m.settles.Add(int64(n)) }
+func (m *countMetrics) ForeignOffsets(n int)       { m.foreign.Add(int64(n)) }
+func (m *countMetrics) DetailLookups(n int)        { m.detail.Add(int64(n)) }
+func (m *countMetrics) InsertRows(int)             {}
+func (m *countMetrics) Inserts(int)                {}
 
 type kpart struct {
 	end       int64
@@ -109,6 +125,8 @@ type scenario struct {
 	stepSecs    int64
 	maxRows     int
 	factory     SimFactory
+	pStop       float64 // per INSERT: the sending writer is stopped after the raw commit (rollup pushes lost)
+	maxStops    int
 }
 
 type harness struct {
@@ -123,6 +141,8 @@ type harness struct {
 	failed    map[identity]bool
 	reassigns int
 	badSet    map[identity]bool // (p,o,0)
+	dead      map[int]bool      // writers stopped by a cancelled INSERT
+	stops     int
 	decSet    map[identity]bool
 }
 
@@ -154,7 +174,7 @@ func randScenario(seed int64) scenario {
 
 func newHarness(sc scenario) *harness {
 	h := &harness{sc: sc, clock: newVClock(), rng: rand.New(rand.NewSource(sc.seed * 7919)), failed: map[identity]bool{},
-		badSet: map[identity]bool{}, decSet: map[identity]bool{}}
+		badSet: map[identity]bool{}, decSet: map[identity]bool{}, dead: map[int]bool{}}
 	h.fake = newFake(h.clock, sc.seed*31+1, sc.shards, sc.faults)
 	// Kafka partitions: rows around midnight
 	midnight := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).Unix()
@@ -166,6 +186,11 @@ func newHarness(sc scenario) *harness {
 				Body: []byte(fmt.Sprintf(`{"p":%d,"o":%d}`, p, o))})
 		}
 		h.kparts = append(h.kparts, kp)
+	}
+	// Restarts during an unknown INSERT (drawn separately, like the ghosts)
+	if sr := rand.New(rand.NewSource(sc.seed * 15485863)); sc.writers > 1 && sr.Intn(3) == 0 {
+		h.sc.pStop = 0.01 + sr.Float64()*0.05
+		h.sc.maxStops = 1 + sr.Intn(2)
 	}
 	// Foreign identities (drawn separately: the scenarios of the fixed seeds stay as they were)
 	if fr := rand.New(rand.NewSource(sc.seed * 104729)); fr.Intn(3) == 0 {
@@ -199,7 +224,7 @@ func newHarness(sc scenario) *harness {
 		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, ClaimConcurrency: 1, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: visibility, MaxInFlight: 4,
 			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.clock.Sleep,
-			Metrics: m, Variant: sc.variant, ReportInterval: -1, Settle: 10 * time.Second}
+			Metrics: m, Variant: sc.variant, ReportInterval: -1, Settle: 10 * time.Second, NoHeal: sc.variant.NoHeal}
 		if os.Getenv("SINK_DUMP") != "" {
 			cfg.Log = slog.New(&evHandler{f: h.fake, id: i})
 		}
@@ -207,7 +232,7 @@ func newHarness(sc scenario) *harness {
 		if mk == nil {
 			mk = coreFactory
 		}
-		sw, err := mk(h.fake, cfg)
+		sw, err := mk(&stopBackend{Backend: h.fake, h: h, id: i}, cfg)
 		if err != nil {
 			panic(err)
 		}
@@ -246,6 +271,50 @@ func (h *harness) assign(p int32, w int) {
 	go h.consume(h.writers[w], p, gen, start)
 }
 
+// pickWriterLocked draws a writer; a stopped one is skipped (the draw itself is unchanged when none is).
+func (h *harness) pickWriterLocked() int {
+	w := h.rng.Intn(h.sc.writers)
+	for h.dead[w] {
+		w = (w + 1) % h.sc.writers
+	}
+	return w
+}
+
+// shouldStop: the INSERT of writer id is cancelled by a stop of that process (at least one writer stays).
+func (h *harness) shouldStop(id int) bool {
+	if h.sc.pStop == 0 {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.stops >= h.sc.maxStops || h.dead[id] || len(h.dead)+1 >= h.sc.writers || h.rng.Float64() >= h.sc.pStop {
+		return false
+	}
+	h.dead[id] = true
+	h.stops++
+	return true
+}
+
+// stopBackend is a writer's view of the fake: it can end the writer's process in the middle of an INSERT.
+type stopBackend struct {
+	Backend
+	h  *harness
+	id int
+}
+
+func (b *stopBackend) Insert(ctx context.Context, req InsertRequest) error {
+	if !b.h.shouldStop(b.id) {
+		return b.Backend.Insert(ctx, req)
+	}
+	req.dropMV = true // the raw part commits, the rollup pushes die with the query
+	err := b.Backend.Insert(ctx, req)
+	b.h.writers[b.id].sink.Close() // the process stops: no identical retry
+	if err == nil {
+		err = context.Canceled
+	}
+	return err
+}
+
 func (h *harness) maybeReassign() {
 	sc := h.sc
 	if sc.reassign == 0 {
@@ -260,7 +329,7 @@ func (h *harness) maybeReassign() {
 	}
 	h.mu.Lock()
 	p := int32(h.rng.Intn(sc.partitions))
-	w := h.rng.Intn(sc.writers)
+	w := h.pickWriterLocked()
 	h.mu.Unlock()
 	h.assign(p, w)
 }
@@ -351,13 +420,16 @@ func (h *harness) run(timeout time.Duration) []string {
 		h.mu.Lock()
 		var stuck []int32
 		for p, kp := range h.kparts {
-			if kp.committed < kp.end && h.consumersIdleLocked(kp) {
+			if kp.committed < kp.end && (h.consumersIdleLocked(kp) || kp.owner >= 0 && h.dead[kp.owner]) {
 				stuck = append(stuck, int32(p))
 			}
 		}
 		h.mu.Unlock()
 		for _, p := range stuck {
-			h.assign(p, h.randN(h.sc.writers))
+			h.mu.Lock()
+			w := h.pickWriterLocked()
+			h.mu.Unlock()
+			h.assign(p, w)
 		}
 		time.Sleep(200 * time.Microsecond)
 	}
@@ -387,6 +459,9 @@ func (h *harness) consumersIdleLocked(kp *kpart) bool { return false }
 // SimMVExplained counts rollup deviations (short or doubled positions) explained by an MV failure.
 var SimMVExplained atomic.Int64
 
+// SimHealed / SimHealCounted: heals done and heal attempts that only counted, over all scenarios.
+var SimHealed, SimHealCounted atomic.Int64
+
 func (h *harness) check() []string {
 	var v []string
 	// Rollup deviations are allowed only where the fake recorded an MV failure for the position
@@ -398,6 +473,8 @@ func (h *harness) check() []string {
 	// that condition a sink that never retries identically would pass.
 	var unver int64 = int64(h.fake.mismatch)
 	for _, w := range h.writers {
+		SimHealed.Add(int64(w.metrics.healCount(HealOK)))
+		SimHealCounted.Add(w.metrics.rollupsUnver.Load())
 		unver += w.metrics.rollupsUnver.Load() + w.metrics.unverifiedBlocks.Load()
 	}
 	explained := 0
@@ -448,7 +525,11 @@ func (h *harness) check() []string {
 				}
 				touched := h.fake.mvTouched[[2]int64{int64(p), o}]
 				if n > 1 || n == 0 {
-					if touched && unver > 0 {
+					// a part of a cancelled INSERT first seen after identical_retry_timeout is the documented
+					// residual (nobody can recover its token in time; the reconciliation reports it)
+					if h.fake.staleDropped[[2]int64{int64(p), o}] {
+						explained++
+					} else if touched && unver > 0 {
 						explained++
 					} else if n > 1 {
 						v = append(v, fmt.Sprintf("ROLLUP%d DOUBLE row (%d,%d) counted %d without an MV failure", j, p, o, n))
@@ -501,6 +582,9 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""
 	h.fake.logOn = dump
+	if dump {
+		h.fake.trace = map[identity][]string{}
+	}
 	v := h.run(timeout)
 	if dump && len(v) > 0 {
 		var b strings.Builder
@@ -514,6 +598,9 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 				os_ = append(os_, r.o)
 			}
 			fmt.Fprintf(&b, "PART %d shard=%d day=%d tok=%s local=%s keeper=%v discard=%v created=%s rows(p=%d)=%v\n", pt.id, pt.shard, pt.day, pt.token, pt.local, pt.inKeeper, !pt.discardAt.IsZero(), pt.created.Format("15:04:05.000"), pt.rows[0].p, os_)
+		}
+		for id, tr := range h.fake.trace {
+			fmt.Fprintf(&b, "TRACE p%d o%d: %s\n", id.p, id.o, strings.Join(tr, " | "))
 		}
 		os.WriteFile(fmt.Sprintf("%s/seed%d.log", os.Getenv("SINK_DUMP"), seed), []byte(b.String()), 0o644)
 	}

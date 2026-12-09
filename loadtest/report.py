@@ -207,12 +207,14 @@ def query_log_split(t0, t1):
          "WHERE type = 'QueryFinish' AND is_initial_query AND event_time >= toDateTime(%d) "
          "AND event_time <= toDateTime(%d) GROUP BY user, query_kind ORDER BY cpu_s DESC FORMAT JSONEachRow"
          % (t0, t1))
-    shapes = ("SELECT user, query_kind, normalized_query_hash AS h, count() AS n, "
+    # every sanzu_ingest query, initial or not: a lookup through clusterAllReplicas runs its remote half on the other
+    # replica as a secondary query, and its CPU belongs to the sink's lookup cost
+    shapes = ("SELECT user, query_kind, is_initial_query AS initial, normalized_query_hash AS h, count() AS n, "
               "round(sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6, 3) AS cpu_s, "
               "any(substring(query, 1, 160)) AS sample FROM system.query_log "
-              "WHERE type = 'QueryFinish' AND is_initial_query AND user = 'sanzu_ingest' "
+              "WHERE type = 'QueryFinish' AND user = 'sanzu_ingest' "
               "AND event_time >= toDateTime(%d) AND event_time <= toDateTime(%d) "
-              "GROUP BY user, query_kind, h ORDER BY cpu_s DESC LIMIT 12 FORMAT JSONEachRow" % (t0, t1))
+              "GROUP BY user, query_kind, initial, h ORDER BY cpu_s DESC LIMIT 40 FORMAT JSONEachRow" % (t0, t1))
     out = {}
     for rep in ("clickhouse-01", "clickhouse-02"):
         sh(COMPOSE + ["exec", "-T", rep, "clickhouse-client", "-q", "SYSTEM FLUSH LOGS"], check=False)
@@ -467,7 +469,7 @@ def main():
             ("CONNECT_THREADS", "default"), ("CONNECT_BATCH_COUNT", "default"),
             ("CONNECT_MAX_IN_FLIGHT", "default"), ("CONNECT_CHECKPOINT_LIMIT", "default"),
             ("CONNECT_INPUT_BATCH_COUNT", "default"), ("CONNECT_INPUT_BATCH_PERIOD", "default"),
-            ("LOADTEST_CONNECT_MEM", "3G"))},
+            ("LOADTEST_CONNECT_MEM", "3G"), ("SANZU_DELIVERY", "unset"), ("CONNECT_MEMORY_LIMIT", "unset"))},
         "fleet": {k: v for k, v in fleet.items() if k != "exporter_addresses"},
         "loader_exit_code": loader_code,
         "produce_s": r2(produce_s, 1),
