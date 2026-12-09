@@ -785,8 +785,22 @@ def fault_keeper_unknown(ds, info):
         info["stored_at_fault"] = wait_part_stored(ds)
         # the sink's INSERT carries max_execution_time=30 s (ch_http.go InsertTimeout), so the server kills the
         # hung INSERT with Code 159 (TIMEOUT_EXCEEDED) at 30 s, before the Keeper timeout would give 319
-        got = wait("no INSERT ended with Code 319 or 159",
-                   lambda: exceptions_seen(319, since) + exceptions_seen(159, since), 420, every=5)
+        armed = [time.time()]
+
+        def seen():
+            n = exceptions_seen(319, since) + exceptions_seen(159, since)
+            if not n and time.time() - armed[0] > 25 and not int(rows(
+                    "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
+                    "'INSERT INTO sanzu.flows%'")[0][0]):
+                # the 'once' failpoint may have been taken by another replicated commit (a periodic check, a
+                # rollup): arm it again until an INSERT of the sink hangs on it
+                for f in fps:
+                    eo_lib.failpoint(system_on, "clickhouse-01", f, on=False)
+                    eo_lib.failpoint(system_on, "clickhouse-01", f)
+                armed[0] = time.time()
+            return n
+
+        got = wait("no INSERT ended with Code 319 or 159", seen, 420, every=5)
     finally:
         for f in fps:
             eo_lib.failpoint(system_on, "clickhouse-01", f, on=False)
