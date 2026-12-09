@@ -258,6 +258,16 @@ go run ./cmd/sanzu-enrich new exporter_team --keys exporter_address:ip --outputs
 This writes `exporter_team/exporter_team.go` (Config, Key, Out, `Lookup`) and a test with an API
 double that answers: one object, none, two, 404, 403, 500 and a timeout.
 
+- `--keys field:type,...`: the row columns a lookup is keyed by, each `ip`, `string` or `uint64`.
+- `--outputs field[:type],...`: the values it adds: `string` (default), `highcard`, `uint64`,
+  `int64`, `float64`, `bool` or `[]string`.
+- Each output becomes a column named `<prefix><field>`. The scaffold sets the prefix to
+  `<name>_` in `Bindings[].Prefix`; change it there, before the first `gen`, for another name
+  (`exporter_` would give `exporter_team`).
+
+The scaffold assumes an HTTP/JSON API. For a table that is compiled in or read from a file, see
+[From a static table](#from-a-static-table) below.
+
 **2. Fit it to your API.** In `exporter_team.go`, three changes:
 
 ```go
@@ -283,8 +293,30 @@ go test -race ./exporter_team
 cd .. && make enrichers-gen
 ```
 
-`gen` writes the import, `connect/enrichers/exporter_team.yaml`, the migration
-`clickhouse/migrations/0303_enrich_exporter_team.sql`, the docs, manifest and variable lists.
+`make enrichers-gen` (that is, `sanzu-enrich gen`) writes everything that follows from the new
+package:
+
+- the imports of Connect, Bento and the CLI;
+- `connect/enrichers/exporter_team.yaml`;
+- the migration `clickhouse/migrations/0303_enrich_exporter_team.sql`;
+- the docs, the manifest and `deploy/enrichers.env`;
+- the variables Docker Compose passes to Connect;
+- a disabled `enrichers.exporter_team` block in `deploy/helm/sanzu/values.yaml`.
+
+Try a key without the stack (only the API must be up):
+
+```sh
+cd enrichers
+SANZU_ENRICH_EXPORTER_TEAM_URL=http://localhost:8000 \
+  go run ./cmd/sanzu-enrich exporter_team lookup exporter_address=192.0.2.1
+echo '{"exporter_address": "::ffff:192.0.2.1"}' | SANZU_ENRICH_EXPORTER_TEAM_URL=http://localhost:8000 \
+  go run ./cmd/sanzu-enrich exporter_team explain --row -
+```
+
+`explain --row` takes one flow as a JSON object of row columns (as `SELECT ... FORMAT
+JSONEachRow` prints them; columns the bindings do not read can be left out). It prints each
+binding's key, verdict (`hit`, `not_found`, `unavailable` with its reason) and values, and the
+flags the flow would get.
 
 **4. Run it.** To try it, set in `connect/enrichers/exporter_team.yaml`:
 
@@ -320,15 +352,119 @@ Rows appear within about 30 s: the first calls fail before the API is up, and th
 it alone for 30 s. Meanwhile those flows are stored flagged `exporter_team:unavailable`.
 
 **5. Before you commit.** Put the `${SANZU_ENRICH_EXPORTER_TEAM_ENABLED:false}` and
-`${SANZU_ENRICH_EXPORTER_TEAM_URL:}` defaults back (with an enricher on in the file, `make test`
-fails: the pipeline tests expect it off). Docker needs nothing more: `make enrichers-gen` added its
-variables to what compose passes to Connect. For Kubernetes, add an `enrichers.exporter_team` block
-to `deploy/helm/sanzu/values.yaml` (`make test-helm` checks). The alerts cover it as they are.
+`${SANZU_ENRICH_EXPORTER_TEAM_URL:}` defaults back (with an enricher on in the file, the pipeline
+tests fail: they expect it off). Then run what CI runs on every push:
+
+```sh
+make enrichers-gen && make check
+```
+
+`make check` must pass with no other file edited. If it fails anywhere outside your package and
+the generated files, that is a framework bug: `make test-enrichers-newcomer` checks this case
+(a scaffolded enricher, `make enrichers-gen`, then `make check` of a copy). Docker and Kubernetes
+need nothing more: `gen` added the Compose variables and the Helm values block (edit its comments
+if you like; it is never rewritten). The alerts cover the new enricher as they are.
 
 Measured while writing this (16-core host, load 18-30, Docker images and Go modules already
 cached): scaffold 2 s, `go test -race` 6 s, `gen` 1 s, `make connect-image` 12 s, `make up` 30 s,
 first rows 29 s later. The rest of the 15 minutes is yours for step 2. A first build with empty
 caches takes longer (not measured).
+
+### From a static table
+
+A source with no API, such as a table in the code or a file read at start-up, needs no
+scaffold beyond the package. It implements `List` instead of `Lookup`. The SDK then lists it at
+start and every `sync_interval`, and answers every flow from memory. This one names the
+destination port's service. Save it as `enrichers/port_service/port_service.go`:
+
+```go
+// Package port_service names the destination port's service from a table
+// compiled in: no source to call. It is listed at start-up and once a day.
+package port_service
+
+import (
+	"context"
+	"time"
+
+	"github.com/metajar/sanzu/enrichers/sdk"
+)
+
+type Config struct{}
+
+type Key struct {
+	Port uint64 `sanzu:"port"`
+}
+
+type Out struct {
+	Name string `sanzu:"name"`
+}
+
+var services = map[uint64]string{22: "ssh", 53: "dns", 80: "http", 443: "https"}
+
+type source struct{}
+
+// List makes the enricher listed: every flow is answered from memory, and a
+// port not in the table is "not found" without any call.
+func (source) List(_ context.Context, emit func(Key, Out)) error {
+	for port, name := range services {
+		emit(Key{port}, Out{name})
+	}
+	return nil
+}
+
+// FlagMiss false: an unnamed port is normal, so it gets an empty name and no flag.
+func (source) FlagMiss(Key) bool { return false }
+
+func init() {
+	sdk.Register(sdk.Def[Config, Key, Out]{
+		Name:     "port_service",
+		Doc:      "Service name of the destination port: dst_port_service_name",
+		Bindings: []sdk.Binding{{Prefix: "dst_port_service_", Key: map[string]string{"port": "dst_port"}}},
+		New:      func(Config) (any, error) { return source{}, nil },
+		Defaults: sdk.Settings{SyncInterval: 24 * time.Hour},
+	})
+}
+```
+
+Notes:
+
+- The column is `Prefix` + output name: `dst_port_service_name`.
+- `FlagMiss` returning false means a port that is not in the table gets `''` with no flag in
+  `enrich_missing`. Leave `FlagMiss` out if a miss is worth flagging.
+- To read a file instead, put its path in `Config` (for example ``Path string `sanzu:"path,required"` ``)
+  and read it in `List`. A failed read must return an error: the SDK then keeps the last table.
+  `enrichers/customer` reads a CSV file or URL this way.
+
+Its test, `port_service_test.go`, runs the same conformance suite as any enricher:
+
+```go
+package port_service
+
+import (
+	"testing"
+
+	"github.com/metajar/sanzu/enrichers/sdk/sdktest"
+)
+
+func TestConformance(t *testing.T) {
+	sdktest.Conformance(t, "port_service", sdktest.Fixtures{
+		Found:    []sdktest.Case{{Key: map[string]any{"port": uint64(443)}, Want: map[string]any{"name": "https"}}},
+		NotFound: []map[string]any{{"port": uint64(8443)}},
+	})
+}
+```
+
+Then step 3 onwards as above:
+
+```sh
+go test -race ./port_service
+cd .. && make enrichers-gen
+cd enrichers && go run ./cmd/sanzu-enrich port_service lookup port=443
+echo '{"dst_port": 8443}' | go run ./cmd/sanzu-enrich port_service explain --row -
+```
+
+The lookup prints `"status": "hit"` and `"name": "https"`. The explain prints `verdict not_found`
+and `flags added to enrich_missing: []`. (Both checked while writing this.)
 
 ### The same as a separate service (`remote`)
 

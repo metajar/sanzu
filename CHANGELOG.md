@@ -14,7 +14,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   default: `netbox_device`, `netbox_interface` (NetBox 4.x) and `customer` (a CSV file or URL of
   customer prefixes). New columns (migrations `0300`-`0302`, additive) and `enrich_missing` flags
   `<name>`, `<name>:unavailable`, `<name>:stale`. `sanzu-enrich` scaffolds, tests and previews an
-  enricher.
+  enricher; `make enrichers-gen` writes every file derived from it, including its Compose variables and
+  a disabled Helm values block. `make test-enrichers-newcomer` checks that a new enricher passes
+  `make check` with no other file edited.
 - Helm values `enrichers.*`, `connect.goMemLimit`, `connect.extraCaSecrets`, `connect.enrichSnapshots`;
   Docker `make up-enrichers` (with a NetBox test double); alerts in
   `prometheus/rules/sanzu-enrichers.yaml`; `make test-enrichers-e2e`.

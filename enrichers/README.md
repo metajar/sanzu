@@ -13,14 +13,30 @@ cd enrichers
 go run ./cmd/sanzu-enrich new exporter_team --keys exporter_address:ip --outputs team
 $EDITOR exporter_team/exporter_team.go      # Config, Key, Out, Lookup (and List)
 go test -race ./exporter_team               # runs the conformance suite
-go run ./cmd/sanzu-enrich gen               # imports, YAML, migration, docs, env, manifest
 SANZU_ENRICH_EXPORTER_TEAM_URL=http://... \
   go run ./cmd/sanzu-enrich exporter_team lookup exporter_address=192.0.2.1
+cd .. && make enrichers-gen && make check   # generate, then what CI runs
 ```
 
-`gen --check` (for CI) fails if a generated file is stale or two migrations share
-a number. If you delete an enricher, also remove its line from
-`cmd/sanzu-enrich/imports.go` before running `gen`.
+`make enrichers-gen` runs `sanzu-enrich gen`, which writes every derived file:
+
+- imports of the binaries;
+- the first YAML;
+- the migration;
+- the docs and the manifest;
+- `deploy/enrichers.env` and the Compose variables;
+- a disabled block in the Helm values.
+
+`gen --check` (part of `make check`) fails if any of them is stale or if two
+migrations share a number. No other file needs an edit: `make
+test-enrichers-newcomer` proves it on a scaffolded enricher. If you delete an
+enricher, also remove its line from `cmd/sanzu-enrich/imports.go` and its block
+from `deploy/helm/sanzu/values.yaml`.
+
+`new` scaffolds an HTTP/JSON source. For a static table or a file, see
+docs/enrichers.md, "From a static table". `--keys` and `--outputs`: see
+`sanzu-enrich help`. A column is named `<Bindings[].Prefix><output>`; the
+scaffold uses `<name>_`.
 
 The contract is `sdk/api.go`. Rules that matter:
 
@@ -116,7 +132,7 @@ The ten most missed keys of each enricher are logged every five minutes.
 sanzu-enrich list-enrichers
 sanzu-enrich <name> lookup field=value ...
 sanzu-enrich <name> list --limit 20
-sanzu-enrich <name> explain --row row.json
+sanzu-enrich <name> explain --row row.json   # one flow as a JSON object of row columns; - reads stdin
 sanzu-enrich <name> coverage --clickhouse http://localhost:8123 --since 1h
 ```
 
