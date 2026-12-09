@@ -1537,7 +1537,7 @@ def after_fault(fault, meter):
         ("clones", lambda: stop_clones(meter)),
         ("proxy", lambda: TOXI.down() if TOXI else None),
         ("connect", ensure_connect_default),
-        ("rollups", lambda: heal_rollups() if fault in ROLLUP_RESIDUE else None),
+        ("rollups", lambda: heal_rollups(fault, meter)),
     ]
     for what, fn in steps:
         try:
@@ -1546,23 +1546,83 @@ def after_fault(fault, meter):
             log("after %s: restoring %s: %s" % (fault, what, e))
 
 
-ROLLUP_RESIDUE = ("keeper-unknown", "ch-kill", "mv-fail-data", "replica-down-timeout", "midnight", "midnight-alt")
+def localize_shortfall(table, hour):
+    """Evidence for one hour of one rollup that disagrees with raw: the minutes that differ, the raw parts
+    of those minutes (part_log NewPart + the INSERT's query_log row: exception code, dedup token) and
+    every INSERT that used the same token."""
+    out = {"table": table, "hour": int(hour)}
+    mins = rows(
+        "SELECT toUnixTimestamp(m), raw, roll FROM (SELECT toStartOfMinute(time_received) m, count() raw FROM "
+        "sanzu.flows_local WHERE time_received >= toDateTime(%d) AND time_received < toDateTime(%d) GROUP BY m) a "
+        "LEFT JOIN (SELECT toStartOfMinute(time_received) m, sum(flow_count) roll FROM sanzu.%s_local WHERE "
+        "time_received >= toDateTime(%d) AND time_received < toDateTime(%d) GROUP BY m) b USING m "
+        "WHERE raw != roll ORDER BY m LIMIT 20" % (hour, hour + 3600, table, hour, hour + 3600))
+    out["minutes_raw_vs_rollup"] = [[int(a), int(b), int(c or 0)] for a, b, c in mins]
+    parts = []
+    for m, _, _ in mins[:5]:
+        system_on("clickhouse-01", "SYSTEM FLUSH LOGS")
+        parts += rows(
+            "SELECT p.event_time, p.part_name, p.rows, p.query_id, q.exception_code, q.type, "
+            "q.Settings['insert_deduplication_token'] FROM system.part_log p LEFT JOIN system.query_log q "
+            "ON q.query_id = p.query_id AND q.type != 'QueryStart' WHERE p.table = 'flows_local' AND "
+            "p.event_type = 'NewPart' AND p.min_block_number >= 0 AND p.event_time >= toDateTime(%d) - 3600*3 "
+            "AND p.partition_id >= '' AND p.query_id != '' AND p.rows > 0 AND p.event_time >= now() - INTERVAL 8 HOUR "
+            "AND toStartOfMinute(p.event_time) >= toDateTime(%d) - 600 AND toStartOfMinute(p.event_time) <= "
+            "toDateTime(%d) + 3600 ORDER BY p.event_time LIMIT 40" % (m, m, m))
+    out["raw_parts_near"] = parts[:40]
+    tokens = sorted({r[6] for r in parts if len(r) > 6 and r[6]})[:10]
+    out["inserts_by_token"] = {}
+    for tok in tokens:
+        out["inserts_by_token"][tok] = rows(
+            "SELECT event_time, type, exception_code, written_rows, substring(exception, 1, 120) FROM system.query_log "
+            "WHERE query_kind = 'Insert' AND Settings['insert_deduplication_token'] = '%s' AND type != 'QueryStart' "
+            "ORDER BY event_time" % tok.replace("'", ""))
+    return out
 
 
-def heal_rollups(hours=6):
-    """These faults can leave a rollup short of raw for the generator's rows of the same hour (the INSERT
-    that ended unknown or failed in a view committed raw only: rollups_unverified). The documented
-    rebuild-from-raw of docs/rollups.md for each hour and rollup that differs, so that the next fault
-    starts from agreeing tables."""
-    for table, col in (("flows_1m", "flow_count"), ("flows_5m", "flow_count"), ("flows_1h", "flow_count")):
+ROLLUP_FINDINGS = []
+
+
+def heal_rollups(fault="", meter=None, hours=6):
+    """A rollup short of raw for any hour is a FINDING, never silent: it is recorded (per hour and rollup, the
+    minutes, the parts and INSERTs involved, the sink counters) in rollup-findings.json under EO_LOG_DIR (and
+    in the final output), and only then healed with the documented rebuild-from-raw of docs/rollups.md, so
+    the next fault starts from agreeing tables."""
+    found = []
+    for table in ("flows_1m", "flows_5m", "flows_1h"):
         diff = rows(
-            "SELECT toUnixTimestamp(h) FROM (SELECT toStartOfHour(time_received) h, count() c FROM sanzu.flows_local "
-            "WHERE time_received > now() - INTERVAL %d HOUR GROUP BY h) a LEFT JOIN (SELECT toStartOfHour(time_received) h, "
-            "sum(%s) c FROM sanzu.%s_local WHERE time_received > now() - INTERVAL %d HOUR GROUP BY h) b USING h "
-            "WHERE a.c != b.c" % (hours, col, table, hours))
-        for (h,) in diff:
-            log("healing %s for hour %s from raw (documented rebuild)" % (table, h))
-            rebuild_rollup(table, int(h))
+            "SELECT toUnixTimestamp(h), a.c, b.c FROM (SELECT toStartOfHour(time_received) h, count() c FROM "
+            "sanzu.flows_local WHERE time_received > now() - INTERVAL %d HOUR GROUP BY h) a LEFT JOIN (SELECT "
+            "toStartOfHour(time_received) h, sum(flow_count) c FROM sanzu.%s_local WHERE time_received > now() - "
+            "INTERVAL %d HOUR GROUP BY h) b USING h WHERE a.c != b.c" % (hours, table, hours))
+        for h, raw, roll in diff:
+            f = {"fault": fault, "table": table, "hour": int(h), "raw_flows": int(raw), "rollup_flows": int(roll or 0)}
+            try:
+                f["evidence"] = localize_shortfall(table, h)
+            except Exception as e:
+                f["evidence_error"] = str(e)[:200]
+            found.append(f)
+    if found:
+        if meter is not None:
+            try:
+                f0 = eo_lib.summarize(*meter.snapshot())
+                for f in found:
+                    f["sink_counters_since_meter_start"] = f0
+            except Exception:
+                pass
+        ROLLUP_FINDINGS.extend(found)
+        for f in found:
+            log("FINDING: after %s, %s hour %d is %d flows short of raw (raw %d, rollup %d)"
+                % (fault, f["table"], f["hour"], f["raw_flows"] - f["rollup_flows"], f["raw_flows"], f["rollup_flows"]))
+        d = os.environ.get("EO_LOG_DIR")
+        if d:
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "rollup-findings.jsonl"), "a") as fh:
+                for f in found:
+                    fh.write(json.dumps(f, default=str) + "\n")
+    for f in found:
+        log("healing %s for hour %d from raw (documented rebuild)" % (f["table"], f["hour"]))
+        rebuild_rollup(f["table"], f["hour"])
 
 
 def ensure_connect_default():
