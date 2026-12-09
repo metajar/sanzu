@@ -1,0 +1,44 @@
+# 9a857bb, Docker stack, upgrade from 0001-0212 + 0303 (compose file of ffb482d) to 0213 + 0214
+# pre-upgrade stack: compose file of ffb482d, migrations without 0213/0214
+make up rc=0
+clickhouse-migrate-1  | migrate: done: 13 applied, 0 already applied
+$ python3 tests/tiered_retention.py --upgrade-seed /tmp/t13/upgrade.json
+tiered_retention: seeded 400 rows of 2001:db8:71:eefb::e46; state in /tmp/t13/upgrade.json
+rc=0
+$ python3 tests/distinct_sketch.py --upgrade-seed
+distinct_sketch: upgrade seeded: {'flows_distinct_5m_local': {'clickhouse-01': [1, 1], 'clickhouse-02': [1, 1]}, 'flows_distinct_1h_local': {'clickhouse-01': [1, 1], 'clickhouse-02': [1, 1]}}
+rc=0
+# connect stopped for a stable snapshot rc=0
+# generator rows before the upgrade (replica table flows bytes packets)
+clickhouse-01 flows 10416	36956163	2884617
+clickhouse-01 flows_1m 10416	36956163	2884617
+clickhouse-01 flows_5m 10416	36956163	2884617
+clickhouse-01 flows_1h 10416	36956163	2884617
+clickhouse-02 flows 10416	36956163	2884617
+clickhouse-02 flows_1m 10416	36956163	2884617
+clickhouse-02 flows_5m 10416	36956163	2884617
+clickhouse-02 flows_1h 10416	36956163	2884617
+# upgrade: new compose file and migrations
+clickhouse up rc=0
+clickhouse-migrate-1  | migrate: applying 0211_distinct_sketch.sql
+clickhouse-migrate-1  | migrate: applying 0212_addr_index.sql
+clickhouse-migrate-1  | migrate: done: 13 applied, 0 already applied
+clickhouse-migrate-1  | migrate: applying 0213_raw_tiered.sql
+clickhouse-migrate-1  | migrate: applying 0214_distinct_5m_ttl.sql
+clickhouse-migrate-1  | migrate: done: 2 applied, 13 already applied
+$ python3 tests/tiered_retention.py --upgrade-verify /tmp/t13/upgrade.json
+tiered_retention: upgrade ok (400 rows; pre-upgrade parts {'clickhouse-01': [['20261204_0_0_0', 'default', 200]], 'clickhouse-02': [['20261204_0_0_0', 'default', 200]]})
+rc=0
+$ python3 tests/distinct_sketch.py --upgrade-verify
+distinct_sketch: upgrade ok: {'flows_distinct_5m_local': {'clickhouse-01': [0, 1], 'clickhouse-02': [0, 1]}, 'flows_distinct_1h_local': {'clickhouse-01': [1, 1], 'clickhouse-02': [1, 1]}}
+rc=0
+# generator sums identical after the upgrade
+# clickhouse-01: TTL mutations; unfinished mutations; flows_local parts (disk, parts, rows, without move time)
+flows_distinct_5m_local	(MATERIALIZE TTL)	1
+0
+default	4	10416	4
+# clickhouse-02: TTL mutations; unfinished mutations; flows_local parts (disk, parts, rows, without move time)
+flows_distinct_5m_local	(MATERIALIZE TTL)	1
+0
+default	4	10416	4
+$ make up   (whole stack again, Connect restarted) rc=0

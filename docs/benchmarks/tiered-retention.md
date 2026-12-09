@@ -6,10 +6,10 @@ deleted after 15 days** (migration `0213_raw_tiered.sql`, storage policy `sanzu_
 and sketch tables stay on the data disk. Docker and the Helm chart are wired
 ([chart README](../../deploy/helm/README.md#tiered-raw-storage): `clickhouse.coldStorage`, upgrade order; rendered and asserted by `make test-helm`; not installed on a cluster yet).
 
-**Status: nothing here has run on a ClickHouse server.** The behaviour described under
-[What the ALTERs do](#what-the-alters-do-from-source-reading) comes from reading the ClickHouse
-`v26.8.55.16-lts` source (the pinned server version). `tests/tiered_retention.py` checks it on a stack
-and has not been run. The sizing numbers are arithmetic on one measured number.
+**Status (2026-12-09): run on the Docker stack** (ClickHouse 26.8.55.16): the stack tests on a fresh stack and
+the upgrade from a stack without 0213/0214 pass ([Tests](#tests)). Not run: a Helm install, a full data disk,
+`move_factor`, deletion at day 15, and anything about speed. The sizing numbers are arithmetic on one measured
+number. [What the ALTERs do](#what-the-alters-do) says which claims were observed and which are source reading.
 
 ## The policy
 
@@ -106,6 +106,13 @@ This starts a `MATERIALIZE TTL` mutation that recalculates the recorded move and
 parts; watch `system.mutations`. Do **not** add `materialize_ttl_after_modify = 0` here: existing parts
 would keep their old delete time and vanish at 15 days although the table says 30.
 
+**Every other table with a delete TTL too** (the rollups, the sketch tables): set
+`materialize_ttl_recalculate_only = 1` before changing its TTL. They have `ttl_only_drop_parts = 1`, and
+without the setting ClickHouse 26.8.55.16 empties expired parts inside the mutation, after which every later
+mutation of that table (an `ALTER ... DELETE` of one address, say) stays unfinished
+([results](results/20261209T224047Z-T13-alter-probes.txt): `p_plain` against `p_recalc`). Whether a server restart clears
+such a stuck mutation was not tried.
+
 - **Extending**: add cold capacity first (table above).
 - **Shortening** deletes data for good, soon after the mutation.
 - **More hot days**: parts already on `cold` do not move back; use `MOVE PARTITION ... TO VOLUME 'default'`.
@@ -127,20 +134,22 @@ would be a different ClickHouse disk type; it was not looked at. **Never put obj
 rules (expiry or archive transitions) on live table storage**: ClickHouse owns those files, and only its
 TTL may remove them.
 
-## What the ALTERs do (from source reading)
+## What the ALTERs do
 
-Source: `github.com/ClickHouse/ClickHouse`, tag `v26.8.55.16-lts`. **Not yet confirmed on a server.**
+Source: `github.com/ClickHouse/ClickHouse`, tag `v26.8.55.16-lts`. "Observed" is on a ClickHouse 26.8.55.16
+server in Docker: [stack tests](results/20261209T224047Z-T13-stack-tests.txt), [upgrade](results/20261209T224047Z-T13-upgrade.txt),
+[ALTER probes](results/20261209T224047Z-T13-alter-probes.txt) ([script](results/20261209T224047Z-T13-alter-probes.py)).
 
-| claim | where |
-|---|---|
-| A policy change is refused unless the new policy has each old volume by name with its disks; the built-in policy is volume `default` = disk `default`. | `src/Disks/StoragePolicy.cpp`: `checkCompatibleWith`, constructor |
-| `materialize_ttl_after_modify` defaults to 1; a `MODIFY TTL` that changes the TTL then adds a `MATERIALIZE TTL` mutation. With 0 it adds none. | `src/Core/Settings.cpp`; `src/Storages/AlterCommands.cpp`: `getMutationCommands`; `StorageReplicatedMergeTree::alter` |
-| That mutation only recalculates TTL times if `materialize_ttl_recalculate_only` is set, or if `ttl_only_drop_parts` is set and the only TTL deletes rows. A move rule voids the second case, and with a delete rule every column becomes a TTL target: the parts are rewritten. | `src/Interpreters/MutationsInterpreter.cpp` (`MATERIALIZE_TTL` branch); `StorageInMemoryMetadata::hasOnlyRowsTTL` |
-| With `materialize_ttl_recalculate_only = 1` the TTL expression's column is read and `ttl.txt` written. For Wide parts other column files are hardlinked; Compact (small) parts are rewritten whole. | `src/Storages/MergeTree/MutateTask.cpp`: `shouldExecuteTTL`, `rewritesAllPartColumns` |
-| A part with no recorded time for a move rule is skipped by the mover, so old parts stay put; their recorded delete time still applies. | `MergeTreeDataPartTTLInfo.cpp`: `selectTTLDescriptionForTTLInfos`; `MergeTreePartsMover.cpp` |
-| A merge of parts with missing TTL times calculates them, so a merged old part would get the move rule. Only parts that still merge are affected (in practice the current day's). | `src/Storages/MergeTree/MergeTask.cpp`: `checkAllTTLCalculated` |
-| An insert whose move time is already past is written straight to `cold` (`perform_ttl_move_on_insert` defaults to true). Late data and DLQ replays older than 3 days land there. | `MergeTreeData::tryReserveSpacePreferringTTLRules`; `src/Disks/VolumeJBOD.cpp` |
-| The server image's entrypoint creates and chowns the directories of the configured disks. | `docker/server/entrypoint.sh` |
+| claim | observed | where in the source |
+|---|---|---|
+| A policy change is refused unless the new policy has each old volume by name with its disks; the built-in policy is volume `default` = disk `default`. | Yes, going back to `default` is refused with that reason. A policy with a volume named `hot` was not tried. | `src/Disks/StoragePolicy.cpp`: `checkCompatibleWith`, constructor |
+| `materialize_ttl_after_modify` defaults to 1; a `MODIFY TTL` that changes the TTL then adds a `MATERIALIZE TTL` mutation. With 0 it adds none. | Yes, both. | `src/Core/Settings.cpp`; `src/Storages/AlterCommands.cpp`: `getMutationCommands`; `StorageReplicatedMergeTree::alter` |
+| With a move rule next to the delete rule, that mutation rewrites every column. | Yes (`MutationAllPartColumns`). | `src/Interpreters/MutationsInterpreter.cpp` (`MATERIALIZE_TTL` branch); `StorageInMemoryMetadata::hasOnlyRowsTTL` |
+| With `materialize_ttl_recalculate_only = 1` it only recalculates the times: existing parts get the new move and delete times. For Wide parts other column files are hardlinked; Compact (small) parts are rewritten whole. | Yes for a Wide part (`MutationSomePartColumns`, new times, moved to `cold`). Hardlinks and Compact parts not checked. | `src/Storages/MergeTree/MutateTask.cpp`: `shouldExecuteTTL`, `rewritesAllPartColumns` |
+| A part with no recorded time for a move rule is skipped by the mover, so old parts stay put; their recorded delete time still applies. | Yes: after the upgrade the old parts kept name and disk, with the 15-day delete time and no move time. The deletion itself was not waited for. | `MergeTreeDataPartTTLInfo.cpp`: `selectTTLDescriptionForTTLInfos`; `MergeTreePartsMover.cpp` |
+| A merge of parts with missing TTL times calculates them, so a merged old part would get the move rule. Only parts that still merge are affected (in practice the current day's). | No. | `src/Storages/MergeTree/MergeTask.cpp`: `checkAllTTLCalculated` |
+| An insert whose move time is already past goes to `cold` (`perform_ttl_move_on_insert` defaults to true). Late data and DLQ replays older than 3 days land there. | Yes: rows 4 days old were on `cold` on both replicas at the first look after the insert. | `MergeTreeData::tryReserveSpacePreferringTTLRules`; `src/Disks/VolumeJBOD.cpp` |
+| The server image's entrypoint creates and chowns the directories of the configured disks. | Yes. | `docker/server/entrypoint.sh` |
 
 Hence the statement form in 0213: `MODIFY TTL ... SETTINGS materialize_ttl_after_modify = 0`. The other
 safe form, `materialize_ttl_recalculate_only = 1`, would give old parts a move time at once and so start
@@ -149,7 +158,7 @@ moving up to 12 days of raw to the cold disk during the upgrade (about 2 TB per 
 ## 5-minute sketch retention
 
 `flows_distinct_5m` keeps **30 days** (was 90; migration `0214_distinct_5m_ttl.sql`). `flows_distinct_1h`
-stays at 365. Like the rest of this page, **not yet run on a server**.
+stays at 365.
 
 **Why.** The sketch tables' size follows the exporter and interface population as well as the flow rate.
 Per replica, from [storage.md](storage.md) "Distinct-address sketch tables", multiplied out:
@@ -178,35 +187,38 @@ take every bucket that overlaps the range instead:
 The value can therefore include addresses seen up to one bucket outside the range (5 minutes or an hour);
 the panel descriptions say so.
 
-**Existing parts are materialized** (`materialize_ttl_after_modify = 1`), the opposite of 0213. Left
-alone, parts written before 0214 would keep their 90-day delete time, so the table would shrink only
-after 90 days. The rewrite that 0213 avoids does not happen here (source, `v26.8.55.16-lts`): the only
-TTL deletes rows and `ttl_only_drop_parts = 1`, so `MutationsInterpreter` only recalculates the TTL
-times (Wide parts keep their sketch column files; Compact parts, which are small, are rewritten), and
-`MutateTask`'s `ExecutableTaskDropTTLExpiredPartsDecorator` replaces wholly expired parts with empty
-ones. `materialize_ttl_recalculate_only = 1` is not needed for that and would switch the immediate drop
-off. **The upgrade deletes the 5m sketches older than 30 days; they cannot be rebuilt** (the 1h states
-remain). An operator who wants to keep 90 days must change 0214 before running it; afterwards, a longer
-TTL only affects what is still stored.
-
-Cost of the mutation (not measured): at most about 90 day partitions, reading `time_received`.
+**Existing parts are materialized**, the opposite of 0213. Left alone, parts written before 0214 would keep
+their 90-day delete time, so the table would shrink only after 90 days. 0214 first sets
+`materialize_ttl_recalculate_only = 1` (it stays on), then changes the TTL: the mutation only recalculates the
+delete times, and ordinary TTL merges drop the expired parts. **Without that setting it must not be done.** The
+first version of 0214 left it out; on this delete-only table ClickHouse then empties expired parts inside the
+mutation (`ExecutableTaskDropTTLExpiredPartsDecorator`), and on the upgrade run every later `ALTER ... DELETE`
+on the table stayed unfinished, waiting for a part name that did not exist. `tests/distinct_sketch.py
+--upgrade-verify` now checks that a later mutation finishes, and `tests/dashboards_static.py` that the setting
+comes first. **The upgrade deletes the 5m sketches older than 30 days; they cannot be rebuilt** (the 1h states
+remain). An operator who wants to keep 90 days must change 0214 before running it; afterwards, a longer TTL
+only affects what is still stored.
 
 ## Tests
 
 - `python3 tests/retention_static.py` (no stack): the TTL, the policy, the query-log coupling and the
   Compose mounts. Run on 2026-12-09: passes, and fails on seven doctored copies (materialize left on, 30-day
   delete, unknown volume, hot volume renamed, 2 hot days, a missing cold volume, a missing `storage.xml` mount).
-- `tests/tiered_retention.py` (stack): **not run yet.** Policy and TTL on both replicas and no
-  `MATERIALIZE TTL` mutation; rows at now-1h and now-4d land on the right disks; forced moves in both
-  directions with raw = flows_1m/5m/1h = inserted totals before and after each, per replica and through
-  the Distributed tables. Not covered: deletion at day 15 (only the recorded delete time is checked),
-  `move_factor`, a full disk, moves under load.
-- 5m sketch retention: `tests/dashboards_static.py` (in `make test`, passes) checks the last TTL the
-  migrations give the table (30 days, materialized), the routing variable and the panel filter.
-  `tests/distinct_sketch.py` checks the TTL on both replicas and the filter on a 1-minute window; its
-  `--upgrade-seed` / `--upgrade-verify` check that 45-day-old sketch rows go and 5-day-old ones stay.
-  **Neither stack check has run.**
-- Upgrade path, also **not run yet**, on a stack of the previous revision (base commit `ffb482d`):
+- `tests/tiered_retention.py` (`make test-tiered-retention`): **passes** on a fresh stack. Policy and TTL on both
+  replicas and no `MATERIALIZE TTL` mutation; rows at now-1h and now-4d on the right disks; forced moves in both
+  directions with raw = flows_1m/5m/1h = inserted totals before and after each, per replica and through the
+  Distributed tables. Not covered: deletion at day 15 (only the recorded delete time is checked), `move_factor`,
+  a full disk, moves under heavy load.
+- 5m sketch retention: `tests/dashboards_static.py` (in `make test`) checks the last TTL the migrations give the
+  table, the setting before it, the routing variable and the panel filter. `make test-distinct-sketch` (TTL on
+  both replicas, the filter on a 1-minute window) and `make test-dashboards` **pass** on a fresh stack
+  ([results](results/20261209T224047Z-T13-stack-tests.txt)).
+- Upgrade path: **passes** ([results](results/20261209T224047Z-T13-upgrade.txt)). A stack of base commit `ffb482d`
+  (migrations without 0213/0214) with generator traffic and seeded old rows, then the new Compose file and
+  migrations. Old parts unchanged on the data disk; 45-day-old 5m sketch rows gone, 5-day-old and 1h rows kept;
+  no unfinished mutation; raw and rollup totals of the generator rows identical before and after on both
+  replicas (Connect stopped while comparing). The steps (the recorded run also stopped
+  Connect and compared the totals):
 
   ```sh
   git show ffb482d:deploy/docker/clickhouse.yaml > deploy/docker/clickhouse.yaml
