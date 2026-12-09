@@ -1560,6 +1560,7 @@ def localize_shortfall(table, hour):
     out["minutes_raw_vs_rollup"] = [[int(a), int(b), int(c or 0)] for a, b, c in mins]
     parts = []
     for m, _, _ in mins[:5]:
+        m = int(m)
         system_on("clickhouse-01", "SYSTEM FLUSH LOGS")
         parts += rows(
             "SELECT p.event_time, p.part_name, p.rows, p.query_id, q.exception_code, q.type, "
