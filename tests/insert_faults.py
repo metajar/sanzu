@@ -1596,6 +1596,16 @@ def heal_rollups(fault="", meter=None, hours=6):
     in the final output), and only then healed with the documented rebuild-from-raw of docs/rollups.md, so
     the next fault starts from agreeing tables."""
     found = []
+    # Connect must not be stopped under an INSERT of the live traffic that is still running or unknown (the
+    # failpoint of keeper-unknown can land on it): a SIGTERM cancels the retry and the next owner's lookup
+    # settles the block from raw alone, leaving the rollups short (measured, reported to the lead)
+    try:
+        wait("INSERTs still running", lambda: all(int(rows(
+            "SELECT count() FROM remote('%s', system.processes) WHERE query LIKE 'INSERT INTO sanzu.flows%%'" % r
+        )[0][0]) == 0 for r in REPLICAS), 120, every=1)
+        wait_lag_low(2000)
+    except Fail as e:
+        log("heal: %s" % e)
     # live traffic moves the current hour between two reads: Connect stops first (the generator's records
     # wait in Kafka), so that raw and the rollups are compared at rest, and the rebuild cannot race an INSERT
     try:
