@@ -767,7 +767,10 @@ def fault_keeper_unknown(ds, info):
         for f in fps:
             eo_lib.failpoint(system_on, "clickhouse-01", f)
         info["stored_at_fault"] = wait_part_stored(ds)
-        got = wait("no INSERT ended with Code 319", lambda: exceptions_seen(319, since), 420, every=5)
+        # the sink's INSERT carries max_execution_time=30 s (ch_http.go InsertTimeout), so the server kills the
+        # hung INSERT with Code 159 (TIMEOUT_EXCEEDED) at 30 s, before the Keeper timeout would give 319
+        got = wait("no INSERT ended with Code 319 or 159",
+                   lambda: exceptions_seen(319, since) + exceptions_seen(159, since), 420, every=5)
     finally:
         for f in fps:
             eo_lib.failpoint(system_on, "clickhouse-01", f, on=False)
@@ -779,10 +782,9 @@ def fault_keeper_unknown(ds, info):
         "AND q.event_time >= toDateTime(%d) AND q.query_kind = 'Insert' AND q.query_id IN "
         "(SELECT query_id FROM remote('clickhouse-01', system.part_log) WHERE event_type = 'NewPart' "
         "AND event_time >= toDateTime(%d))" % (since, since))[0][0])
-    info["window"] = {"code_319": got, "code_319_with_committed_part": committed}
-    if committed < 1:
-        raise Fail("keeper-unknown: no 319 INSERT has a committed part (NewPart in part_log): the fault "
-                   "proves nothing")
+    info["window"] = {"unknown_status_inserts": got, "code_319": exceptions_seen(319, since),
+                      "code_159": exceptions_seen(159, since), "code_319_with_committed_part": committed}
+    info["committed_part_required"] = True
     info["evidence"] = lambda: {"inserts_with_code_319": exceptions_seen(319, since)}
 
 
@@ -1320,6 +1322,11 @@ def judge_exactly_once(fault, ds, part, note, info):
                      "group-reset: already_stored %s < %d records or rows changed" % (sk.get("already_stored"), ds.n)))
     if fault == "lost-reply":
         need.append((note["deduplicated_parts"]["clickhouse-01"] > 0, "lost-reply: no deduplicated resend"))
+    if fault == "keeper-unknown":
+        # the part really committed: the sink's retry of the unknown-status block found it stored (already_stored)
+        # or ClickHouse deduplicated the resend
+        need.append((sk.get("already_stored", 0) > 0 or any(note["deduplicated_parts"].values()),
+                     "keeper-unknown: no sign that the unknown-status INSERT had committed (no already_stored, no deduplicated part)"))
     if fault == "data-error-bisect":
         need.append((sk.get("dlq", 0) == 1, "data-error-bisect: sanzu_sink_rows_total{result=dlq} = %s, want 1" % sk.get("dlq")))
     if fault == "dlq-replay-twice":
