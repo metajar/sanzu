@@ -740,10 +740,11 @@ def fault_lost_reply(ds, info):
     """INSERTs commit but their replies never reach Connect (toxiproxy cuts the response)."""
     t = toxi()
     recreate_connect(via_proxy(t))
+    # a 50k backlog drains in seconds: cut the replies as soon as Connect starts fetching, not after 15% is stored
     start_backlog(ds)
     since = server_time() - 2
-    info["stored_at_fault"] = wait_part_stored(ds)
     t.toxic("limit_data", "downstream", bytes=0)
+    info["stored_at_fault"] = wait_part_stored(ds)
     time.sleep(LOST_REPLY_S)
     t.clear()
     wait_healthy("connect")
