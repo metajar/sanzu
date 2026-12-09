@@ -2167,13 +2167,15 @@ def main(definitions):
     # reconciliation checks, even if an hour boundary passes during the run
     HOUR = int(ch("SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE)) - 7200"))
     if os.environ.get("EO_KEEP_GENERATOR") != "1":
-        # The generator's records fill every 5-minute window of the past hours (the earlier free windows were
-        # holes made by group resets that skipped them): the test records go into the CURRENT hour, after
-        # the generator is stopped, so that their windows hold no other row. It is started again at the end.
-        run(COMPOSE + ["stop", "-t", "20", "generator", "flowgen"], timeout=120)
-        GENERATOR_STOPPED.append(True)
-        HOUR = int(ch("SELECT toUnixTimestamp(toStartOfHour(now()))"))
-        time.sleep(3)
+        # The generator's records fill every 5-minute window of the hours it ran in (the earlier free windows
+        # were holes made by group resets that skipped them). With the generator STOPPED (compose stop
+        # generator flowgen, kept stopped for the whole matrix), the test records go into the newest CLOSED hour
+        # (the hours rollup_reconcile checks), in windows after the generator stopped: that needs the hour
+        # after the stop to have closed.
+        if int(ch("SELECT count() FROM sanzu.flows WHERE time_received >= now() - INTERVAL 2 MINUTE")) > 0:
+            raise Fail("the generator is running: stop it for the matrix (docker compose stop generator flowgen), "
+                       "its rows fill the windows the audit needs free; EO_KEEP_GENERATOR=1 keeps it")
+        HOUR = int(ch("SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE)) - 3600"))
     reconciled = reconcile()
     meter = eo_lib.Meter()
     meter.add_source("connect", lambda: urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=4).read().decode())
@@ -2227,9 +2229,4 @@ if __name__ == "__main__":
             except (Fail, OSError, subprocess.TimeoutExpired) as e:
                 print("insert_faults: FAIL: %s" % e, file=sys.stderr)
                 status = 1
-        if GENERATOR_STOPPED:
-            try:
-                run(COMPOSE + ["start", "generator", "flowgen"], timeout=120)
-            except Exception as e:
-                print("insert_faults: could not start the generator again: %s" % e, file=sys.stderr)
     sys.exit(status)
