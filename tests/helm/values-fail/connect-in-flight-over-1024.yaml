@@ -1,0 +1,9 @@
+# The exactly-once output holds at most 1024 blocks at once: partitions x (ceil(checkpointLimit / blocks.count) + 1).
+# expect: exceeds the 1024 blocks the exactly-once output holds at once
+connect:
+  sampleData: true
+  delivery: exactly-once
+  blocks:
+    count: 1000
+  pipeline:
+    checkpointLimit: 60000

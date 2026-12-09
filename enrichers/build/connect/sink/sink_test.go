@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -232,5 +233,175 @@ func TestPropertyThroughTheAdapter(t *testing.T) {
 	t.Logf("%d seeds through the adapter, %d failed", n, failed.Load())
 	for _, f := range first {
 		t.Error(f)
+	}
+}
+
+// ---- rows mode (DLQ replay): no sequencing, a token per row from token_meta ----
+
+func rowsOutput(t *testing.T, sb *core.SimBackend) *output {
+	t.Helper()
+	oldB, oldT := newBackend, tweakCore
+	t.Cleanup(func() { newBackend, tweakCore = oldB, oldT })
+	newBackend = func(core.HTTPConfig) (core.Backend, error) { return sb, nil }
+	tweakCore = func(c *core.Config) { c.Now, c.Sleep, c.ReportInterval, c.TopologyRefresh = sb.Now, sb.Sleep, -1, 0 }
+	conf, err := outputSpec().ParseYAML("mode: rows\ntoken_meta: tok\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _, _, err := newOutput(conf, service.MockResources())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Connect(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { out.Close(context.Background()) })
+	return out.(*output)
+}
+
+func rowMsg(now time.Time, part int, off int64, tok string) *service.Message {
+	m := service.NewMessage([]byte(fmt.Sprintf(`{"time_received":%d,"exporter_address":"::ffff:198.18.7.7","kafka_partition":%d,"kafka_offset":%d,"bytes":1}`, now.Unix(), part, off)))
+	m.MetaSet("kafka_topic", "flows-raw")
+	m.MetaSet("kafka_partition", strconv.Itoa(part))
+	m.MetaSet("kafka_offset", strconv.FormatInt(off, 10))
+	m.MetaSet("tok", tok)
+	return m
+}
+
+func writeBounded(t *testing.T, o *output, batch service.MessageBatch) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- o.WriteBatch(context.Background(), batch) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("rows mode WriteBatch did not complete within 10 s")
+		return nil
+	}
+}
+
+func TestRowsModeOneMessage(t *testing.T) {
+	sb := core.NewSimBackend()
+	o := rowsOutput(t, sb)
+	if err := writeBounded(t, o, service.MessageBatch{rowMsg(sb.Now(), 3, 987654321, "sanzu-dlq:dbg-1")}); err != nil {
+		t.Fatal(err)
+	}
+	if n := sb.Stored(3, 987654321); n != 1 {
+		t.Fatalf("row stored %d times, want 1", n)
+	}
+	// a replay of the same record is a no-op
+	if err := writeBounded(t, o, service.MessageBatch{rowMsg(sb.Now(), 3, 987654321, "sanzu-dlq:dbg-1")}); err != nil {
+		t.Fatal(err)
+	}
+	if n := sb.Stored(3, 987654321); n != 1 {
+		t.Fatalf("replayed row stored %d times, want 1", n)
+	}
+}
+
+func TestRowsModeManyPartitionsArbitraryOffsets(t *testing.T) {
+	sb := core.NewSimBackend()
+	o := rowsOutput(t, sb)
+	for round := 0; round < 3; round++ { // consecutive batches, as a replay delivers them
+		var batch service.MessageBatch
+		for i := 0; i < 20; i++ {
+			part, off := i%5, int64(1000000*(round+1)+i*7919)
+			batch = append(batch, rowMsg(sb.Now(), part, off, fmt.Sprintf("sanzu-dlq:r%d-%d", round, i)))
+		}
+		if err := writeBounded(t, o, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for round := 0; round < 3; round++ {
+		for i := 0; i < 20; i++ {
+			part, off := i%5, int64(1000000*(round+1)+i*7919)
+			if n := sb.Stored(int32(part), off); n != 1 {
+				t.Errorf("row (%d,%d) stored %d times", part, off, n)
+			}
+		}
+	}
+}
+
+// ---- failure texts (output_fallback copies the top-level text of a 1-message batch) ----
+
+func TestFailedRowsCarryTheClickHouseErrorText(t *testing.T) {
+	sb := core.NewSimBackend()
+	o := rowsOutput(t, sb)
+	sb.RejectRow(3, 11)
+	// one failing message: the top-level error text is what a fallback tier keeps
+	err := writeBounded(t, o, service.MessageBatch{rowMsg(sb.Now(), 3, 11, "sanzu-dlq:bad-1")})
+	if err == nil || !strings.Contains(err.Error(), "code 117") {
+		t.Fatalf("1-message batch error = %v, want the row's ClickHouse error with its code", err)
+	}
+	// several failing rows: the top-level text carries the first one's, each message its own
+	sb.RejectRow(3, 12)
+	batch := service.MessageBatch{rowMsg(sb.Now(), 3, 11, "sanzu-dlq:bad-1"), rowMsg(sb.Now(), 3, 20, "sanzu-dlq:ok-20"), rowMsg(sb.Now(), 3, 12, "sanzu-dlq:bad-2")}
+	err = writeBounded(t, o, batch)
+	var be *service.BatchError
+	if !errors.As(err, &be) || !strings.Contains(err.Error(), "code 117") {
+		t.Fatalf("batch error = %v", err)
+	}
+	failed := 0
+	be.WalkMessages(func(i int, _ *service.Message, merr error) bool {
+		if merr != nil {
+			failed++
+			if !strings.Contains(merr.Error(), "code 117") {
+				t.Errorf("message %d error %q lacks the ClickHouse code", i, merr)
+			}
+		}
+		return true
+	})
+	if failed != 2 {
+		t.Errorf("%d failed messages, want 2", failed)
+	}
+	if n := sb.Stored(3, 20); n != 1 {
+		t.Errorf("good row stored %d times", n)
+	}
+}
+
+// A replayed record carries the DLQ topic's kafka_* metadata; the row's identity is in its JSON.
+func TestRowsModeUsesTheRowsOwnCoordinates(t *testing.T) {
+	sb := core.NewSimBackend()
+	o := rowsOutput(t, sb)
+	m := service.NewMessage([]byte(fmt.Sprintf(`{"time_received":%d,"kafka_partition":3,"kafka_offset":987,"bytes":1}`, sb.Now().Unix())))
+	m.MetaSet("kafka_topic", "flows-dlq")
+	m.MetaSet("kafka_partition", "0")
+	m.MetaSet("kafka_offset", "5")
+	m.MetaSet("tok", "sanzu-dlq:x-1")
+	if err := writeBounded(t, o, service.MessageBatch{m}); err != nil {
+		t.Fatal(err)
+	}
+	if sb.Stored(3, 987) != 1 || sb.Stored(0, 5) != 0 {
+		t.Fatalf("stored (3,987)=%d (0,5)=%d: the DLQ topic's coordinates must not be used", sb.Stored(3, 987), sb.Stored(0, 5))
+	}
+}
+
+// A row without its own coordinates (or the 65535 sentinel) cannot be found by a lookup: it takes the
+// plain path (its own token, no lookup, no settle) instead of waiting for a row that is never seen.
+func TestRowsModeRowWithoutCoordinatesTakesThePlainPath(t *testing.T) {
+	for name, body := range map[string]string{
+		"no coordinates in the JSON": `{"time_received":%d,"bytes":1}`,
+		"sentinel partition":         `{"time_received":%d,"kafka_partition":65535,"kafka_offset":4294967295,"bytes":1}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sb := core.NewSimBackend()
+			o := rowsOutput(t, sb)
+			m := service.NewMessage([]byte(fmt.Sprintf(body, sb.Now().Unix())))
+			m.MetaSet("kafka_partition", "3")
+			m.MetaSet("kafka_offset", "987654321")
+			m.MetaSet("tok", "sanzu-dlq:dbg-1")
+			if err := writeBounded(t, o, service.MessageBatch{m}); err != nil {
+				t.Fatal(err)
+			}
+			// the same token again (a repeat, or a reused token): deduplicated, and no hang
+			m2 := service.NewMessage([]byte(fmt.Sprintf(body, sb.Now().Unix())))
+			m2.MetaSet("tok", "sanzu-dlq:dbg-1")
+			if err := writeBounded(t, o, service.MessageBatch{m2}); err != nil {
+				t.Fatal(err)
+			}
+			if n := sb.Total(); n != 1 {
+				t.Fatalf("%d rows stored, want 1 (same token twice)", n)
+			}
+		})
 	}
 }

@@ -192,6 +192,9 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 
 func (s *Sink) tokenFor(ci claimInfo, rem []*item, v int) string {
 	if ci.plain {
+		if s.cfg.Mode == "rows" && len(rem) == 1 {
+			return rem[0].row.Token // "" unless the row has its own token
+		}
 		return ""
 	}
 	f := rem[0].row
@@ -304,7 +307,24 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		pendClear   bool      // the replication queue was found empty just before the next lookup
 		unverified  bool      // gave up an identical retry: a rollup may be short if rows turn out stored
 		settleSince time.Time // no progress, queue empty and complete since then (zero: not settling)
+		freshOK     bool      // an INSERT under a fresh :v token returned OK
+		waitSince   time.Time // the claim has been holding or settling since (zero: not waiting)
+		lastWarn    time.Time
 	)
+	// warnWait logs a claim that has been holding or settling for more than 30 s (counted from its
+	// first wait): once, then at most every 5 min.
+	warnWait := func(reason string) {
+		now := s.cfg.Now()
+		if waitSince.IsZero() {
+			waitSince = now
+		}
+		if now.Sub(waitSince) < 30*time.Second || !lastWarn.IsZero() && now.Sub(lastWarn) < 5*time.Minute {
+			return
+		}
+		lastWarn = now
+		s.cfg.Log.Warn("claim is waiting", "reason", reason, "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset,
+			"rows", len(rem), "token", s.tokenFor(ci, rem, v), "waiting", now.Sub(waitSince).Round(time.Second))
+	}
 	for len(rem) > 0 {
 		var lk lookupOut
 		if !ci.plain {
@@ -331,6 +351,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				}
 				s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(hits), "vanished", vanished)
 				if vanished {
+					warnWait("a stored row could not be found again (replica went silent or part dropped)")
 					if holdSince.IsZero() {
 						holdSince = s.cfg.Now()
 					}
@@ -365,6 +386,11 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				if unverified {
 					m.RollupsUnverified(1)
 					unverified = false
+				}
+				if len(hits) > 0 {
+					// Progress: the claim now starts at a new first offset, i.e. under a new token. The
+					// :v counter and the fresh-OK evidence belong to the old position.
+					v, freshOK = 0, false
 				}
 				rem = without(rem, hits)
 				holdSince = time.Time{}
@@ -402,6 +428,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				}
 				if pend || noProgress && !lk.complete {
 					settleSince = time.Time{}
+					warnWait("visibility: replicas missing or parts still being fetched")
 					if holdSince.IsZero() {
 						holdSince = s.cfg.Now()
 					}
@@ -437,6 +464,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						wait := s.cfg.Settle - lk.at.Sub(settleSince)
 						s.cfg.Log.Debug("settle", "p", ci.partition, "first", rem[0].row.Offset, "wait", wait)
 						if wait > 0 {
+							warnWait("settle: own INSERT acknowledged but the rows are not visible (token reused, or the row's identity differs from the one looked up)")
 							if err := s.sleep(ctx, wait); err != nil {
 								return nil, err
 							}
@@ -444,6 +472,18 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 							continue // lastSentN is kept: lookup and queue check again
 						}
 						settleSince = time.Time{}
+					}
+					if freshOK {
+						// An INSERT under a fresh :v token returned OK and, after a settle, the rows are
+						// still entirely invisible. OK under a token nobody used proves the rows are in a
+						// committed part (a concurrent writer with the same :v<n> would at least show its
+						// first row), so it is the lookup that cannot find them (their JSON identity
+						// differs from the one claimed). Inserting again would only add duplicates.
+						m.UnverifiedBlocks(1)
+						s.cfg.Log.Error("claim not visible after repeated OK inserts: giving up re-inserting, rows treated as stored; check that the rows carry their own kafka_partition/kafka_offset",
+							"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "versions", v)
+						rem = nil
+						break
 					}
 					m.ClaimsLost(1)
 					v++
@@ -461,6 +501,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		switch out {
 		case sendOK:
 			ownOK = true
+			// evidence for exactly this rem: an OK under a :v token (overwritten by every OK, cleared
+			// when rem shrinks)
+			freshOK = v > 0
 			for _, it := range rem {
 				sent[it.row.Offset] = true
 			}

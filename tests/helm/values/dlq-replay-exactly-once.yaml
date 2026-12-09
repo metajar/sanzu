@@ -1,0 +1,14 @@
+# DLQ replay Job on in exactly-once mode (replay.yaml, through the sink): same options as dlq-replay.yaml.
+dlqReplay:
+  enabled: true
+  dryRun: false
+  class: "insert:469"
+  from: 1796700000
+  to: "2026-12-09T00:00:00Z"
+  includeBatched: true
+  includeLegacy: true
+clickhouse:
+  shardsCount: 2
+connect:
+  delivery: exactly-once
+  sampleData: true

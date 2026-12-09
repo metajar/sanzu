@@ -10,6 +10,7 @@ NS = "sanzu"
 BOOTSTRAP = f"{REL}-kafka-kafka-bootstrap.{NS}.svc:9093"
 KAFKA_CA = f"{REL}-kafka-cluster-ca-cert"
 EXPECT_REPLICAS = {"default": (3, 3), "ha": (4, 6)}
+AT_LEAST_ONCE = {"at-least-once"}  # cases rendered with connect.delivery at-least-once; every other case is exactly-once (the default)
 
 
 def container(dep, name):
@@ -177,11 +178,13 @@ def check_connect(docs, case):
         return
     t.eq(dep["spec"]["replicas"], EXPECT_REPLICAS.get(case, (3, 3))[1], f"{case}: connect replicas")
     c = container(dep, "connect")
+    eo = case not in AT_LEAST_ONCE
     # the Sanzu build, tagged with the chart's appVersion (the repo's VERSION)
     t.eq(c.get("image"), "ghcr.io/metajar/sanzu-connect:" + lib.repo_file("VERSION").decode().strip(), f"{case}: connect image")
     cmd = (c.get("command") or []) + (c.get("args") or [])
-    t.eq(cmd, ["run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"],
-         f"{case}: connect command")
+    t.eq(cmd, ["run", "--chilled", "-r", "/connect/processors/*.yaml",
+               "/connect/pipeline.yaml" if eo else "/connect/pipeline-at-least-once.yaml"],
+         f"{case}: connect command (pipeline file follows connect.delivery)")
     # --chilled keeps Connect running with a broken enrichment data file (degraded, flagged)
     t.ok("--chilled" in cmd, f"{case}: connect runs with --chilled")
     env = envmap(c)
@@ -192,9 +195,26 @@ def check_connect(docs, case):
         # ClickHouse output knobs (connect/pipeline.yaml); ingest-options overrides the batch size
         "CONNECT_BATCH_COUNT": "5000" if case == "ingest-options" else "10000",
         "CONNECT_MAX_IN_FLIGHT": "4", "CONNECT_INSERT_RETRIES": "3", "CONNECT_ROW_RETRIES": "1",
-        "CONNECT_THREADS": "-1", "CONNECT_CHECKPOINT_LIMIT": "20000",
-        "CONNECT_INPUT_BATCH_COUNT": "1", "CONNECT_INPUT_BATCH_PERIOD": "50ms",
+        "CONNECT_THREADS": "-1",
     }
+    if eo:
+        # exactly-once: blocks, rows per INSERT and checkpoint limit (the case "exactly-once" sets its own
+        # blocks and rows; the in-flight count is fixed inside the output, so there is no knob for it)
+        own = case == "exactly-once"
+        plain.update({"CONNECT_CHECKPOINT_LIMIT": "60000", "CONNECT_INPUT_BATCH_COUNT": "5000" if own else "10000",
+                      "CONNECT_INPUT_BATCH_PERIOD": "2s" if own else "5s",
+                      "CONNECT_SINK_MAX_ROWS": "40000" if own else "50000",
+                      "CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT": "20m" if own else "10m",
+                      "CONNECT_SINK_VISIBILITY_TIMEOUT": "90m" if own else "60m",
+                      "CONNECT_SINK_SETTLE": "15s" if own else "10s",
+                      "CLICKHOUSE_URLS": f"https://clickhouse-{REL}.{NS}.svc:8443"})
+        t.ok("CONNECT_SINK_MAX_IN_FLIGHT" not in env, f"{case}: connect env has no CONNECT_SINK_MAX_IN_FLIGHT")
+    else:
+        # at-least-once keeps 0.1.x: input batching off, 20000 un-acked flows per partition
+        plain.update({"CONNECT_CHECKPOINT_LIMIT": "20000",
+                      "CONNECT_INPUT_BATCH_COUNT": "1", "CONNECT_INPUT_BATCH_PERIOD": "50ms"})
+        for k in ("CONNECT_SINK_MAX_ROWS", "CONNECT_SINK_VISIBILITY_TIMEOUT", "CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT", "CONNECT_SINK_SETTLE", "CONNECT_SINK_MAX_IN_FLIGHT", "CLICKHOUSE_URLS"):
+            t.ok(k not in env, f"{case}: connect env has no {k} in at-least-once mode")
     for k, want in plain.items():
         t.eq(dig(env, k, "value"), want, f"{case}: connect env {k}")
     t.eq(dig(env, "KAFKA_SASL_PASSWORD", "valueFrom", "secretKeyRef"), {"name": f"{REL}-connect", "key": "password"},
@@ -219,7 +239,7 @@ def check_connect(docs, case):
     t.eq(dig(vol, "configMap", "name"), f"{REL}-connect-files", f"{case}: connect volume ConfigMap")
     items = {i["path"]: i["key"] for i in dig(vol, "configMap", "items", default=[])}
     t.eq([m["mountPath"] for m in mount(c, "connect")], ["/connect"], f"{case}: connect tree mount")
-    rels = ["connect/pipeline.yaml"] + sorted(glob.glob("connect/processors/*.yaml", root_dir=lib.ROOT)) \
+    rels = ["connect/pipeline.yaml", "connect/pipeline-at-least-once.yaml"] + sorted(glob.glob("connect/processors/*.yaml", root_dir=lib.ROOT)) \
         + sorted(glob.glob("connect/proto/*.proto", root_dir=lib.ROOT)) \
         + sorted(glob.glob("connect/enrichers/*.yaml", root_dir=lib.ROOT))
     # case "enrichers" rewrites the enabled YAMLs and adds the sample customers.csv (assert_enrichers.py)
@@ -254,7 +274,7 @@ def check_connect(docs, case):
     t.eq(dig(svc, "metadata", "labels", "sanzu.io/metrics"), "true", f"{case}: connect Service metrics label")
 
 
-for case in ["default", "ha", "ingest-options"]:
+for case in ["default", "ha", "ingest-options", "exactly-once"]:
     if case not in t.cases():
         t.fail(f"values case {case} was not rendered")
         continue

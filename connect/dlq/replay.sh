@@ -61,6 +61,15 @@ for n in "$samples" "$idle"; do case "$n" in '' | *[!0-9]*) die "--samples and -
 [ -n "$group" ] || die "--group must not be empty"
 
 here=$(cd "$(dirname "$0")" && pwd)
+# SANZU_DELIVERY picks the config, as for the pipeline: exactly-once (replay.yaml, through sanzu_clickhouse)
+# or at-least-once (replay-at-least-once.yaml, http_client). Both run in the Sanzu build of Connect.
+delivery=${SANZU_DELIVERY:-exactly-once}
+case "$delivery" in
+  exactly-once) cfg=replay.yaml ;;
+  at-least-once) cfg=replay-at-least-once.yaml ;;
+  *) die "SANZU_DELIVERY must be exactly-once or at-least-once, got '$delivery'" ;;
+esac
+# The Connect binary of the Sanzu build (its ENTRYPOINT)
 connect=${REPLAY_CONNECT_BIN:-/redpanda-connect}
 
 # ms TIME -> unix milliseconds
@@ -107,7 +116,7 @@ echo "0 0" >"$tmp/state"
 if [ "$dry" = true ]; then
   echo "dlq-replay: dry run of ${KAFKA_TOPIC_DLQ:-flows-dlq} (run $REPLAY_RUN)"
 else
-  echo "dlq-replay: replaying ${KAFKA_TOPIC_DLQ:-flows-dlq} as group $group (run $REPLAY_RUN)"
+  echo "dlq-replay: replaying ${KAFKA_TOPIC_DLQ:-flows-dlq} as group $group (run $REPLAY_RUN, $delivery)"
 fi
 
 # Splits Connect's output: report lines (stdout), progress feed (state file: received,
@@ -147,7 +156,7 @@ awk -v state="$tmp/state" -v counts="$tmp/counts" -v broken="$tmp/broken" -v dry
   END { for (k in n) print k, n[k] > counts }
 ' <"$tmp/log" &
 awk_pid=$!
-"$connect" run "$here/replay.yaml" >"$tmp/log" 2>&1 &
+"$connect" run "$here/$cfg" >"$tmp/log" 2>&1 &
 pid=$!
 trap 'echo "dlq-replay: interrupted; run again to resume" >&2; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true; exit 130' INT TERM
 

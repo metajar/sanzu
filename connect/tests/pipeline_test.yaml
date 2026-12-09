@@ -140,8 +140,8 @@ tests:
             !errored() && this.keys().length() == 43 &&
             !this.exists("kafka_partition") && !this.exists("kafka_offset")
 
-  - name: decode DLQ record names the flows-raw record in sanzu_source
-    target_processors: '../pipeline.yaml#/output/switch/cases/0/output/processors'
+  - name: decode DLQ record names the flows-raw record in sanzu_source (at-least-once)
+    target_processors: '../pipeline-at-least-once.yaml#/output/switch/cases/0/output/processors'
     input_batch:
       - content: 'x'
         metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1234" }
@@ -150,8 +150,8 @@ tests:
             sanzu_source: "flows-raw:7:1234"
             sanzu_stage: decode
 
-  - name: insert DLQ record names the flows-raw record in sanzu_source
-    target_processors: '../pipeline.yaml#/output/switch/cases/1/output/retry/output/fallback/2/switch/cases/0/output/processors'
+  - name: insert DLQ record names the flows-raw record in sanzu_source (at-least-once)
+    target_processors: '../pipeline-at-least-once.yaml#/output/switch/cases/1/output/retry/output/fallback/2/switch/cases/0/output/processors'
     input_batch:
       - content: '{}'
         metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1235", fallback_error: "Code: 469." }

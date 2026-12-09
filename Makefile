@@ -4,10 +4,15 @@ COMPOSE_FILE_PATH := deploy/docker/compose.yaml
 ENV_FILE_ARG := $(if $(wildcard .env),--env-file .env,)
 COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 # Tag of the Sanzu Connect image (deploy/docker/connect.yaml, `make connect-image`).
-export SANZU_VERSION := $(shell cat VERSION)
+# Precedence: the environment, then SANZU_VERSION in .env (setup-worktree writes <VERSION>-s<slot> so
+# parallel worktrees never overwrite each other's image tag), then the VERSION file (releases, CI).
+ifeq ($(origin SANZU_VERSION),undefined)
+SANZU_VERSION := $(or $(shell sed -n 's/^SANZU_VERSION=//p' .env 2>/dev/null),$(shell cat VERSION))
+endif
+export SANZU_VERSION
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance audit-provenance lag-drill
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance test-exactly-once-schema audit-provenance lag-drill
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -89,13 +94,16 @@ test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to
 
 dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-run --class insert:469" (docs/dlq-replay.md)
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \
-		-v "$(CURDIR)/connect:/connect:ro" --entrypoint sh redpandadata/connect:4.121.0 /connect/dlq/replay.sh $(ARGS)
+		-e SANZU_DELIVERY -v "$(CURDIR)/connect:/connect:ro" --entrypoint sh sanzu-connect:$(SANZU_VERSION) /connect/dlq/replay.sh $(ARGS)
 
 test-insert-faults: up ## Start the stack, then kill/stall ClickHouse, Connect and Keeper during inserts: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)
 	python3 tests/insert_faults.py
 
 test-provenance: up ## Start the stack, then check every stored flow names its flows-raw record and the provenance audit finds injected duplicates and gaps (leaves it running)
 	python3 tests/provenance.py
+
+test-exactly-once-schema: up ## Start the stack, then check the exactly-once schema: prov_bm projection, dedup window, sharding key, scheduled provenance duplicate check and its alert (leaves it running)
+	tests/exactly_once_schema.sh
 
 audit-provenance: ## Provenance audit of the running Docker stack: duplicate rows and missing flows-raw offsets, e.g. ARGS="--from 2026-12-07T00:00:00Z --to 2026-12-08T00:00:00Z" (docs/schema.md#audit)
 	python3 clickhouse/audit/provenance.py --docker $(ARGS)

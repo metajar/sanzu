@@ -84,6 +84,9 @@ func (s *Sink) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for _, w := range topo.Warnings {
+		s.cfg.Log.Warn("sink: start-up check skipped", "detail", w)
+	}
 	if topo.Shards < 1 {
 		topo.Shards = 1
 	}
@@ -301,7 +304,7 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 	}
 	loc := s.loc.Load()
 	topo := s.topology()
-	claims := plainClaims(items, s.cfg.MaxRows)
+	claims := plainClaims(items, s.cfg.MaxRows, s.cfg.Mode == "rows")
 	claims = append(claims, cutClaims(items, cutOpts{loc: loc, maxRows: s.cfg.MaxRows, shards: topo.Shards, weights: topo.Weights,
 		spanDays: s.cfg.Variant.ClaimSpansDays})...)
 	for _, c := range claims {

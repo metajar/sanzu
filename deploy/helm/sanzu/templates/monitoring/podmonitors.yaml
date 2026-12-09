@@ -5,10 +5,10 @@
 ClickHouse server pods (label clickhouse.altinity.com/chi), Prometheus endpoint on the
 container port named "metrics" (9363), declared in the CHI pod template.
 */}}
-# Username for the clickhouse-tables, -exporters and -rollup-reconcile scrapes (basicAuth needs a Secret
+# Username for the clickhouse-tables, -exporters, -rollup-reconcile and -provenance scrapes (basicAuth needs a Secret
 # key); the password is the metrics-password key of the ClickHouse users Secret. User
 # sanzu_metrics reads system.parts, the rollup columns the exporters query needs and
-# sanzu.rollup_reconcile; no raw flows.
+# sanzu.rollup_reconcile and sanzu.provenance_check; no raw flows.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -113,6 +113,30 @@ spec:
           name: {{ include "sanzu.chSecretName" $ }}
           key: metrics-password
       {{- include "sanzu.monitoring.jobRelabel" "clickhouse-rollup-reconcile" | nindent 6 }}
+    {{- end }}
+    {{- /* Provenance duplicate check (sanzu_provenance_*), the Docker job "clickhouse-provenance": same
+           SQL, as sanzu_metrics (SELECT on sanzu.provenance_check). That table is per replica
+           and not replicated, so every pod is scraped. */}}
+    {{- with include "sanzu.monitoring.dockerJob" (dict "ctx" $ "job" "clickhouse-provenance") }}
+    {{- $job := fromJson . }}
+    - port: https
+      scheme: https
+      path: {{ $job.metrics_path | default "/" }}
+      interval: {{ $interval }}
+      params:
+        {{- toYaml $job.params | nindent 8 }}
+      tlsConfig:
+        serverName: {{ include "sanzu.clickhouseHost" $ }}
+        ca:
+          secret: {name: {{ include "sanzu.chTlsSecretName" $ }}, key: ca.crt}
+      basicAuth:
+        username:
+          name: {{ include "sanzu.fullname" $ }}-clickhouse-metrics-user
+          key: username
+        password:
+          name: {{ include "sanzu.chSecretName" $ }}
+          key: metrics-password
+      {{- include "sanzu.monitoring.jobRelabel" "clickhouse-provenance" | nindent 6 }}
     {{- end }}
 ---
 {{- /*

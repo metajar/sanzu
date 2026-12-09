@@ -34,14 +34,14 @@ for case in t.cases():
                 if kind == "group" and pattern == "prefix" and ops == {"Read"}]
     t.eq(prefixes, ["sanzu-dlq-replay"], p + "replay group prefix ACL")
 
-    if case != "dlq-replay":
+    if not case.startswith("dlq-replay"):
         t.eq((len(jobs), len(maps)), (0, 0), p + "no replay Job or ConfigMap unless dlqReplay.enabled")
         continue
 
     if not t.ok(len(jobs) == 1 and len(maps) == 1, p + "one replay Job and ConfigMap"):
         continue
     job, cm = jobs[0], maps[0]
-    for f in ("replay.sh", "replay.yaml"):
+    for f in ("replay.sh", "replay.yaml", "replay-at-least-once.yaml"):
         t.eq(dig(cm, "data", f"dlq__{f}"), lib.repo_file(f"connect/dlq/{f}").decode(), p + f"ConfigMap has {f}")
     spec = dig(job, "spec", "template", "spec")
     t.eq(dig(job, "spec", "backoffLimit"), 0, p + "backoffLimit")
@@ -60,7 +60,11 @@ for case in t.cases():
                  "KAFKA_SASL_PASSWORD", "CLICKHOUSE_URL", "CLICKHOUSE_USER", "CLICKHOUSE_PASSWORD", "SSL_CERT_DIR"):
         t.eq(e.get(name), ce.get(name), p + f"env {name} as Connect")
     t.eq((e.get("KAFKA_TOPIC_RAW"), e.get("KAFKA_TOPIC_DLQ")), ("flows-raw", "flows-dlq"), p + "topic env")
-    t.eq(e.get("REPLAY_SHARDS"), "2", p + "shard count for the dedup tokens")
+    t.eq(e.get("REPLAY_SHARDS"), "2", p + "shard count for the dedup tokens (at-least-once)")
+    # the replay follows the delivery mode of Connect: replay.yaml through the sink, or the http path
+    t.eq(e.get("SANZU_DELIVERY"), "exactly-once" if case == "dlq-replay-exactly-once" else "at-least-once",
+         p + "SANZU_DELIVERY")
+    t.eq(e.get("CLICKHOUSE_URLS"), ce.get("CLICKHOUSE_URLS"), p + "CLICKHOUSE_URLS as Connect")
     ca = [v for v in spec["volumes"] if v["name"] == "ca"]
     cca = [v for v in dig(connect[0], "spec", "template", "spec", "volumes") if v["name"] == "ca"]
     t.eq(ca, cca, p + "CA volume as Connect")

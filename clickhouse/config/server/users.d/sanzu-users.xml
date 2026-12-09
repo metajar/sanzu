@@ -1,7 +1,11 @@
 <!--
   Docker-only credentials (PRD X2): plaintext, for local testing.
   default: no password, full access (used by the migrator and inter-replica queries).
-  sanzu_ingest: Connect, no password, INSERT/SELECT on sanzu only. Same user name, profile and
+  sanzu_ingest: Connect, no password, INSERT/SELECT on sanzu, plus what the exactly-once sink
+  (sanzu_clickhouse) reads to find rows already stored: REMOTE (ClickHouse 26.8 shows it as
+  "READ ON REMOTE"; clusterAllReplicas fails with Code 497 without it) and SELECT on
+  system.clusters + system.macros (shard count: getMacro needs SELECT on system.macros), system.replication_queue (is a part still being fetched)
+  and system.zookeeper (is a part registered in Keeper). Same user name, profile and
   grants as the Helm chart (deploy/helm/sanzu/templates/clickhouse/chi.yaml). Profile sanzu_ingest
   pins the insert semantics, identically in both, so that a server upgrade cannot change them
   (26.2 changed three of these defaults). Measured in docs/benchmarks/insert-faults.md.
@@ -32,7 +36,8 @@
   (prometheus/prometheus.yaml). SELECT on system.parts plus SHOW TABLES on sanzu (system.parts
   lists only tables the user can see), and SELECT on exactly the rollup columns the exporters
   scrape reads (flows_1m and flows_1h, Distributed plus _local; no addresses, AS or countries).
-  Also SELECT on sanzu.rollup_reconcile, the results of the rollup reconciliation.
+  Also SELECT on sanzu.rollup_reconcile and sanzu.provenance_check, the results of the rollup
+  reconciliation and of the provenance duplicate check.
   No grant on sanzu.flows / flows_local: the monitoring credential cannot read raw flows.
   Same grants as the Helm chart.
   Exposure: every published port binds to 127.0.0.1 (BIND_ADDR / FLOW_BIND_ADDR in deploy/docker),
@@ -83,6 +88,15 @@
             <quota>default</quota>
             <grants>
                 <query>GRANT INSERT, SELECT ON sanzu.*</query>
+                <query>GRANT REMOTE ON *.*</query>
+                <query>GRANT SELECT ON system.clusters</query>
+                <query>GRANT SELECT ON system.macros</query>
+                <query>GRANT SELECT ON system.merge_tree_settings</query>
+                <query>GRANT SHOW COLUMNS ON system.one</query>
+                <query>GRANT SELECT ON system.parts</query>
+                <query>GRANT SELECT ON system.replicas</query>
+                <query>GRANT SELECT ON system.replication_queue</query>
+                <query>GRANT SELECT ON system.zookeeper</query>
             </grants>
         </sanzu_ingest>
         <grafana>
@@ -111,6 +125,7 @@
                 <query>GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h</query>
                 <query>GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local</query>
                 <query>GRANT SELECT ON sanzu.rollup_reconcile</query>
+                <query>GRANT SELECT ON sanzu.provenance_check</query>
             </grants>
         </sanzu_metrics>
     </users>

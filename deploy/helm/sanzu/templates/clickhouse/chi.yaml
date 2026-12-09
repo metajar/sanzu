@@ -101,8 +101,19 @@ spec:
       sanzu_ingest/networks/ip: ["::/0"]
       sanzu_ingest/profile: sanzu_ingest
       sanzu_ingest/quota: default
+      # Same grants as clickhouse/config/server/users.d/sanzu-users.xml: the exactly-once sink
+      # (sanzu_clickhouse) reads clusterAllReplicas and four system tables.
       sanzu_ingest/grants/query:
         - GRANT INSERT, SELECT ON sanzu.*
+        - GRANT REMOTE ON *.*
+        - GRANT SELECT ON system.clusters
+        - GRANT SELECT ON system.macros
+        - GRANT SELECT ON system.merge_tree_settings
+        - GRANT SHOW COLUMNS ON system.one
+        - GRANT SELECT ON system.parts
+        - GRANT SELECT ON system.replicas
+        - GRANT SELECT ON system.replication_queue
+        - GRANT SELECT ON system.zookeeper
       # Grafana.
       grafana/password:
         valueFrom:
@@ -131,6 +142,7 @@ spec:
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local
         - GRANT SELECT ON sanzu.rollup_reconcile
+        - GRANT SELECT ON sanzu.provenance_check
     files:
       # Server certificate for 8443/9440 (and 9010); the client side verifies replicas against the CA.
       config.d/sanzu-tls.xml: |

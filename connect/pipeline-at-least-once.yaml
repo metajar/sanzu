@@ -1,0 +1,352 @@
+# Sanzu ETL, at-least-once delivery: Kafka flows-raw -> decode -> normalize -> enrich -> ClickHouse.
+#
+# This is the delivery mode of 0.1.x: SANZU_DELIVERY=at-least-once (Docker), connect.delivery
+# (Helm). It runs on the same Sanzu image as connect/pipeline.yaml and is the fallback and the
+# rollback from it, the exactly-once default (docs/delivery.md). A block ClickHouse stored but Connect did not commit
+# (a crash, a lost reply, every consumer-group rebalance) is read again and stored again.
+# Keep the `pipeline:` section identical to connect/pipeline.yaml (tests/smoke_connect.sh compares
+# them): the two files differ only in input and output.
+#
+# Run: redpanda-connect run -r "/connect/processors/*.yaml" /connect/pipeline.yaml
+# (Bento: SANZU_PROTOBUF_OPERATOR=to_json bento -r "/connect/processors/*.yaml" -c /connect/pipeline.yaml)
+# The repo's connect/ directory must be mounted at /connect (proto paths are absolute).
+#
+# Environment (Docker defaults):
+#   KAFKA_BROKERS        kafka:9092
+#   CLICKHOUSE_URL       http://clickhouse-01:8123
+#   CLICKHOUSE_USER      sanzu_ingest (Docker and Helm; profile sets distributed_foreground_insert=1)
+#   CLICKHOUSE_PASSWORD  (empty)
+#   KAFKA_TLS_ENABLED    false (true on Kubernetes: Strimzi TLS listener; CA from SSL_CERT_DIR)
+#   KAFKA_SASL_MECHANISM none  (SCRAM-SHA-512 on Kubernetes)
+#   KAFKA_SASL_USER      (empty)
+#   KAFKA_SASL_PASSWORD  (empty)
+#   CONNECT_BATCH_COUNT  10000  rows per ClickHouse INSERT
+#   CONNECT_MAX_IN_FLIGHT 4     parallel INSERTs
+#   CONNECT_INSERT_RETRIES 3    retries of a batch INSERT before it is split
+#   CONNECT_ROW_RETRIES  1      retries of a single-row INSERT after a data error
+#   KAFKA_TOPIC_RAW      flows-raw      input topic (Helm: kafka.topics.flowsRaw.name)
+#   KAFKA_TOPIC_DLQ      flows-dlq      dead-letter topic (Helm: kafka.topics.flowsDlq.name)
+#   KAFKA_CONSUMER_GROUP sanzu-connect  consumer group (Helm: kafka.connectGroup)
+#
+# Record format: goflow2 v2 `-format bin` writes <varint length><flowpb.FlowMessage>.
+# Decode: prepend byte 0x0A so the record is a valid sanzu.FlowEnvelope (see
+# proto/sanzu_envelope.proto), decode with `protobuf` and take `.flow`.
+#
+# Tuning (env, defaults in brackets): CONNECT_THREADS [-1 = one per CPU],
+# CONNECT_CHECKPOINT_LIMIT [20000], CONNECT_INPUT_BATCH_COUNT [1 = off],
+# CONNECT_INPUT_BATCH_PERIOD [50ms], SANZU_PROTOBUF_OPERATOR [decode; Bento: to_json].
+#
+# Row contract handed to the enrich_* resources (connect/processors/*.yaml):
+# a JSON object with exactly the sanzu.flows columns (docs/schema.md); IPs as
+# IPv6 text (IPv4 as ::ffff:a.b.c.d, missing as ::), times as unix seconds,
+# 64-bit counters as numbers, enrich_missing = []. A processor only overwrites
+# its own columns and appends its name to enrich_missing on a miss.
+# kafka_partition / kafka_offset are the flows-raw record the row came from (one record
+# per flow, so the pair identifies the flow: docs/schema.md "Provenance"). They are left
+# out only when the message has no Kafka metadata (unit tests): ClickHouse then stores
+# the "no provenance" sentinels (migration 0200).
+#
+# Errors: if decode or normalize fails, the message gets its original bytes back
+# (metadata sanzu_raw, step dlq_restore), is flagged errored and goes to Kafka flows-dlq with
+# the error in header `sanzu_error`. Everything else is batched into ClickHouse.
+# Every flows-dlq record also carries headers `sanzu_stage` (decode: the payload is the
+# record as received from flows-raw; insert: the payload is the JSON row ClickHouse
+# rejected) and `sanzu_input_batch` (CONNECT_INPUT_BATCH_COUNT when it was written: above 1,
+# an insert record may be a good row of a rejected batch that WAS stored). Headers
+# `sanzu_replay_run` / `sanzu_replay_of`, set by the DLQ replay tool (docs/dlq-replay.md) on
+# records it re-sends to flows-raw, are carried over to flows-dlq if such a record fails again.
+# Header `sanzu_source` = <topic>:<partition>:<offset> of the flows-raw record that was
+# dead-lettered: the provenance audit (clickhouse/audit/provenance.py) uses it to tell
+# dead-lettered offsets from lost ones.
+# Kafka offsets are committed only after the output acknowledges (at-least-once).
+
+http:
+  enabled: true
+  address: 0.0.0.0:4195
+  debug_endpoints: false
+
+input:
+  label: flows_raw
+  kafka_franz:
+    seed_brokers: [ "${KAFKA_BROKERS:kafka:9092}" ]
+    tls:
+      enabled: ${KAFKA_TLS_ENABLED:false}
+    sasl:
+      - mechanism: "${KAFKA_SASL_MECHANISM:none}"
+        username: "${KAFKA_SASL_USER:}"
+        password: "${KAFKA_SASL_PASSWORD:}"
+    topics: [ "${KAFKA_TOPIC_RAW:flows-raw}" ]
+    consumer_group: "${KAFKA_CONSUMER_GROUP:sanzu-connect}"
+    checkpoint_limit: ${CONNECT_CHECKPOINT_LIMIT:20000}
+    # Optional batching per partition before processing (count 1 = off). Load test B
+    # ran with 2000 / 200ms: fewer, larger batches cut each processor's per-batch cost.
+    # Trade-off: a row ClickHouse rejects then sends its whole input batch to flows-dlq
+    # (the batch's good rows are stored as well, so replaying the DLQ would duplicate
+    # them), hence off by default. Offsets are committed only after the output acks.
+    batching:
+      count: ${CONNECT_INPUT_BATCH_COUNT:1}
+      period: ${CONNECT_INPUT_BATCH_PERIOD:50ms}
+
+pipeline:
+  # CONNECT_THREADS: processing threads per Connect replica (-1 = one per CPU).
+  threads: ${CONNECT_THREADS:-1}
+  processors:
+    - try:
+        # decode + normalize (one `try`: stop at the first failure so the DLQ header
+        # carries its error). The original record is kept in metadata sanzu_raw and
+        # put back below if anything fails, so the DLQ gets the bytes as received.
+        # (A `branch` did the same but cost ~10 us/flow.)
+        - label: decode_prepare
+          # 0x0A = protobuf tag of FlowEnvelope.flow (field 1, length-delimited);
+          # the record's own varint prefix then serves as the field length.
+          mapping: |
+            meta sanzu_raw = content()
+            root = "\n" + content().string()
+        - label: decode
+          protobuf:
+            # decode (Connect) builds the structured message directly, ~35 us/flow
+            # cheaper than to_json + JSON parse. Bento has only to_json: run Bento
+            # with SANZU_PROTOBUF_OPERATOR=to_json (normalize accepts both).
+            operator: ${SANZU_PROTOBUF_OPERATOR:decode}
+            message: sanzu.FlowEnvelope
+            import_paths: [ /connect/proto ]
+            use_proto_names: true
+            discard_unknown: true
+        - label: normalize
+          mapping: |
+            # `decode` gives bytes fields as bytes and integers as numbers; `to_json`
+            # (Bento) gives base64 strings and 64-bit ints as strings. Both are
+            # accepted. Enums are names; zero values are omitted (hence .or()).
+            map ip {
+              let b = if this.type() == "string" { this.decode("base64") } else { this }
+              root = match $b.length() {
+                0 => "::"
+                4 => "::ffff:" + $b.index(0).string() + "." + $b.index(1).string() + "." + $b.index(2).string() + "." + $b.index(3).string()
+                16 => $b.encode("hex").apply("hex_ip")
+                _ => throw("address has %d bytes, want 4 or 16".format($b.length()))
+              }
+            }
+            map hex_ip {
+              # 32 hex digits -> 8 groups (no regex: this runs up to 3 times per flow)
+              root = this.slice(0, 4) + ":" + this.slice(4, 8) + ":" + this.slice(8, 12) + ":" + this.slice(12, 16) + ":" + this.slice(16, 20) + ":" + this.slice(20, 24) + ":" + this.slice(24, 28) + ":" + this.slice(28, 32)
+            }
+            map secs {
+              # integer division: float division would round up near a second boundary
+              let n = this.int64()
+              root = (($n - $n % 1000000000) / 1000000000).int64()
+            }
+
+            let f = this.flow.or(throw("record holds no FlowMessage"))
+
+            root.time_received = $f.time_received_ns.or("0").apply("secs")
+            root.time_flow_start = $f.time_flow_start_ns.or("0").apply("secs")
+            root.time_flow_end = $f.time_flow_end_ns.or("0").apply("secs")
+            root.sampling_rate = $f.sampling_rate.or("0").uint64()
+            root.flow_type = $f.type.or("FLOWUNKNOWN").string()
+
+            root.exporter_address = $f.sampler_address.or("").apply("ip")
+            root.exporter_name = ""
+            root.exporter_site = ""
+            root.exporter_role = ""
+
+            root.in_if_index = $f.in_if.or(0).uint32()
+            root.out_if_index = $f.out_if.or(0).uint32()
+            root.in_if_name = ""
+            root.in_if_description = ""
+            root.in_if_boundary = ""
+            root.out_if_name = ""
+            root.out_if_description = ""
+            root.out_if_boundary = ""
+            root.in_if_speed = 0
+            root.out_if_speed = 0
+
+            root.src_addr = $f.src_addr.or("").apply("ip")
+            root.dst_addr = $f.dst_addr.or("").apply("ip")
+            root.src_port = $f.src_port.or(0).uint16()
+            root.dst_port = $f.dst_port.or(0).uint16()
+            root.src_as = $f.src_as.or(0).uint32()
+            root.dst_as = $f.dst_as.or(0).uint32()
+            root.src_country = ""
+            root.dst_country = ""
+            root.src_net_name = ""
+            root.src_net_site = ""
+            root.src_net_role = ""
+            root.src_net_tenant = ""
+            root.dst_net_name = ""
+            root.dst_net_site = ""
+            root.dst_net_role = ""
+            root.dst_net_tenant = ""
+
+            root.ip_version = match $f.etype.or(0) {
+              2048 => 4
+              34525 => 6
+              _ => 0
+            }
+            root.proto = $f.proto.or(0).uint8()
+            root.tcp_flags = $f.tcp_flags.or(0).uint16()
+            root.ip_tos = $f.ip_tos.or(0).uint8()
+            root.forwarding_status = $f.forwarding_status.or(0).uint8()
+            root.bytes = $f.bytes.or("0").uint64()
+            root.packets = $f.packets.or("0").uint64()
+
+            # Provenance: where this flow sits in flows-raw. A redelivery has the same pair.
+            root.kafka_partition = if @kafka_partition != null { @kafka_partition.int64() } else { deleted() }
+            root.kafka_offset = if @kafka_offset != null { @kafka_offset.int64() } else { deleted() }
+
+            root.enrich_missing = []
+            meta sanzu_raw = deleted()
+        - resource: enrich_exporter
+        - resource: enrich_interface
+        - resource: enrich_geoip
+        - resource: enrich_prefix
+        # Sanzu enrichers (connect/enrichers/*.yaml; does nothing while none is enabled).
+        - resource: enrich_plugins
+    - label: dlq_restore
+      switch:
+        - check: errored()
+          processors:
+            - mapping: 'root = @sanzu_raw'
+
+# Output. Decode/normalize failures (errored()) go straight to flows-dlq. Rows go
+# to ClickHouse through a `fallback` chain, so one bad row never blocks the topic:
+#  1. clickhouse: the batch as one JSONEachRow INSERT, retried CONNECT_INSERT_RETRIES
+#     times. On failure every row of the batch moves on with @fallback_error set.
+#  2. if @fallback_error is a DATA error (ClickHouse rejected the content: HTTP 400,
+#     or an exception code in the list below: parse/type/constraint errors),
+#     clickhouse_row inserts that row alone (CONNECT_ROW_RETRIES retries), so the
+#     batch's good rows are stored. Anything else (connection refused, timeout,
+#     5xx such as too many parts or memory limit) is TRANSIENT: `reject` fails it.
+#  3. a row that still fails with a DATA error goes to flows-dlq with the error in
+#     header `sanzu_error` (like the decode DLQ); a TRANSIENT failure is rejected.
+# A rejected row is retried from the start of the chain by the `retry` output, so
+# the Kafka offset is not committed (E4) and nothing transient reaches the DLQ.
+# ClickHouse runs inserts with distributed_foreground_insert=1 (user sanzu_ingest,
+# Docker and Helm alike), so an ack means the rows are on every target shard and a
+# rejected row fails the INSERT itself.
+# One exception: "Code: 117 ... Unknown field found while parsing" is TRANSIENT, not DATA.
+# It means a row has a field the table has no column for, i.e. this Connect is newer than
+# the schema. Such rows are held (retried, offsets uncommitted, lag rises) until the
+# migration is applied: never stored without the value, never dead-lettered. This needs
+# input_format_skip_unknown_fields=0, which the sanzu_ingest profile sets; no INSERT here
+# overrides it (with 1, ClickHouse silently drops the value). The same holds for a field
+# no migration will ever add (a custom processor's typo): ingest stops until it is fixed.
+output:
+  switch:
+    cases:
+      - check: errored()
+        output:
+          label: dlq
+          kafka_franz:
+            seed_brokers: [ "${KAFKA_BROKERS:kafka:9092}" ]
+            tls:
+              enabled: ${KAFKA_TLS_ENABLED:false}
+            sasl:
+              - mechanism: "${KAFKA_SASL_MECHANISM:none}"
+                username: "${KAFKA_SASL_USER:}"
+                password: "${KAFKA_SASL_PASSWORD:}"
+            topic: "${KAFKA_TOPIC_DLQ:flows-dlq}"
+            key: '${! @kafka_key }'
+            metadata:
+              include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of|source)$" ]
+          processors:
+            - mapping: |
+                meta sanzu_error = error()
+                meta sanzu_stage = "decode"
+                meta sanzu_input_batch = "${CONNECT_INPUT_BATCH_COUNT:1}"
+                meta sanzu_source = if @kafka_offset != null { "%v:%v:%v".format(@kafka_topic, @kafka_partition, @kafka_offset) } else { deleted() }
+                root = content()
+      - output:
+          # A rejected (TRANSIENT) row is retried here, 1s..10s apart, forever: the Kafka
+          # offset stays uncommitted meanwhile, and recovery after an outage is quick.
+          # (`retry` stops reading new records while one of its transactions is being retried; here that
+          # is the point: a ClickHouse outage must not read ahead.)
+          retry:
+            max_retries: 0
+            backoff:
+              initial_interval: 1s
+              max_interval: 10s
+              max_elapsed_time: 0s
+            output:
+              fallback:
+                - label: clickhouse
+                  http_client:
+                    url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow'
+                    verb: POST
+                    headers:
+                      Content-Type: application/x-ndjson
+                      X-ClickHouse-User: '${CLICKHOUSE_USER:sanzu_ingest}'
+                      X-ClickHouse-Key: '${CLICKHOUSE_PASSWORD:}'
+                    timeout: 30s
+                    retries: ${CONNECT_INSERT_RETRIES:3}
+                    retry_period: 1s
+                    max_retry_backoff: 10s
+                    # A DATA error will fail again: give up at once and split the batch.
+                    drop_on: [ 400 ]
+                    max_in_flight: ${CONNECT_MAX_IN_FLIGHT:4}
+                    batching:
+                      count: ${CONNECT_BATCH_COUNT:10000}
+                      period: 1s
+                      processors:
+                        - archive:
+                            format: lines
+                - switch:
+                    cases:
+                      - check: &data_error >-
+                          @fallback_error.or("").re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b") &&
+                          !@fallback_error.or("").re_match("Code: 117\\. DB::Exception: Unknown field found while parsing")
+                        output:
+                          label: clickhouse_row
+                          http_client:
+                            # async_insert=0: ClickHouse would otherwise flush concurrent single-row
+                            # INSERTs together, and a bad row would fail its good neighbours too.
+                            url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0'
+                            verb: POST
+                            headers:
+                              Content-Type: application/x-ndjson
+                              X-ClickHouse-User: '${CLICKHOUSE_USER:sanzu_ingest}'
+                              X-ClickHouse-Key: '${CLICKHOUSE_PASSWORD:}'
+                            timeout: 30s
+                            retries: ${CONNECT_ROW_RETRIES:1}
+                            retry_period: 1s
+                            drop_on: [ 400 ]
+                            max_in_flight: ${CONNECT_MAX_IN_FLIGHT:4}
+                      - output:
+                          label: insert_retry
+                          reject: '${! @fallback_error }'
+                - switch:
+                    cases:
+                      - check: *data_error
+                        output:
+                          label: insert_dlq
+                          kafka_franz:
+                            seed_brokers: [ "${KAFKA_BROKERS:kafka:9092}" ]
+                            tls:
+                              enabled: ${KAFKA_TLS_ENABLED:false}
+                            sasl:
+                              - mechanism: "${KAFKA_SASL_MECHANISM:none}"
+                                username: "${KAFKA_SASL_USER:}"
+                                password: "${KAFKA_SASL_PASSWORD:}"
+                            topic: "${KAFKA_TOPIC_DLQ:flows-dlq}"
+                            key: '${! @kafka_key }'
+                            metadata:
+                              include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of|source)$" ]
+                          processors:
+                            - mapping: |
+                                meta sanzu_error = @fallback_error
+                                meta sanzu_stage = "insert"
+                                meta sanzu_input_batch = "${CONNECT_INPUT_BATCH_COUNT:1}"
+                                meta sanzu_source = if @kafka_offset != null { "%v:%v:%v".format(@kafka_topic, @kafka_partition, @kafka_offset) } else { deleted() }
+                                root = content()
+                      - output:
+                          label: row_retry
+                          reject: '${! @fallback_error }'
+
+metrics:
+  prometheus:
+    # process_* (CPU, memory) and go_* of the Connect process itself, for the operations rules.
+    add_process_metrics: true
+    add_go_metrics: true
+
+logger:
+  level: INFO
+  format: logfmt

@@ -4,6 +4,7 @@ with Connect's Kafka user, ClickHouse user and CAs (templates/connect/deployment
 Component "dlq-replay", not "connect": the Connect Service and PDB must not select it.
 */ -}}
 {{- if .Values.dlqReplay.enabled }}
+{{- include "sanzu.connect.validate" . }}
 {{- $r := .Values.dlqReplay }}
 {{- $files := dict "ctx" $ "globs" (list "files/connect/dlq/*") "prefix" "files/connect/" }}
 {{- $name := printf "%s-dlq-replay" (include "sanzu.fullname" .) }}
@@ -88,7 +89,13 @@ spec:
                   key: ingest-password
             - name: SSL_CERT_DIR
               value: /etc/sanzu/ca
-            # keeps a row's INSERT on one shard, where its dedup token is remembered
+            # exactly-once: replay.yaml, through the sanzu_clickhouse sink;
+            # at-least-once: replay-at-least-once.yaml (http_client)
+            - name: SANZU_DELIVERY
+              value: {{ include "sanzu.connect.delivery" . | quote }}
+            - name: CLICKHOUSE_URLS
+              value: {{ printf "https://%s:8443" (include "sanzu.clickhouseHost" .) | quote }}
+            # at-least-once: keeps a row's INSERT on one shard, where its dedup token is remembered
             - name: REPLAY_SHARDS
               value: {{ .Values.clickhouse.shardsCount | quote }}
           {{- with $r.resources }}

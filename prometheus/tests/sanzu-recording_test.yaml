@@ -164,3 +164,21 @@ tests:
             value: 0
           - labels: 'sanzu:collector_udp_loss:ratio_rate5m{instance="goflow2-c:9100"}'
             value: 0
+
+  # Exactly-once mode: the flows Connect handed to ClickHouse are the sink's rows, stored now or
+  # already stored; dead-lettered rows are not among them. No at-least-once series exists.
+  - name: connect out flows, exactly-once mode
+    interval: 15s
+    input_series:
+      - series: 'sanzu_sink_rows_total{job="connect", instance="connect:4195", result="inserted"}'
+        values: '0+150x10'
+      - series: 'sanzu_sink_rows_total{job="connect", instance="connect:4195", result="already_stored"}'
+        values: '0+30x10'
+      - series: 'sanzu_sink_rows_total{job="connect", instance="connect:4195", result="dlq"}'
+        values: '0+15x10'
+    promql_expr_test:
+      - expr: sanzu:connect_out_flows:rate1m
+        eval_time: 2m
+        exp_samples:
+          - labels: 'sanzu:connect_out_flows:rate1m'
+            value: 12

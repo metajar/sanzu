@@ -1,7 +1,9 @@
 #!/bin/sh
 # Connect unit acceptance (no running stack needed; everything runs in containers):
-#  1. lint connect/pipeline.yaml + connect/processors/*.yaml in Redpanda Connect and Bento
-#     (the Sanzu builds), and connect/dlq/replay.yaml in Connect
+#  1. lint both pipelines (connect/pipeline.yaml exactly-once, connect/pipeline-at-least-once.yaml) and
+#     connect/processors/*.yaml in Redpanda Connect and Bento (the Sanzu builds, which carry sanzu_block and
+#     sanzu_clickhouse), and both DLQ replay files in Connect; the two pipeline files must have the same
+#     `pipeline:` section
 #  2. Connect config unit tests (connect/tests/*_test.yaml) pass in Connect and Bento
 #  3. the same tests pass on fixtures freshly built by connect/tests/fixtures/gen.sh
 #     (protobuf field order is not deterministic, so .bin files are not byte-compared)
@@ -31,12 +33,24 @@ unit() {
 }
 
 cd "$root"
-files="/connect/pipeline.yaml"
-for f in connect/processors/*.yaml; do files="$files /$f"; done
+procs=""
+for f in connect/processors/*.yaml; do procs="$procs /$f"; done
+files="/connect/pipeline-at-least-once.yaml /connect/pipeline.yaml$procs"
 
 # 1. lint
-run "$CONNECT_IMAGE" lint $files /connect/dlq/replay.yaml || fail "lint in $CONNECT_IMAGE"
+run "$CONNECT_IMAGE" lint $files /connect/dlq/replay.yaml /connect/dlq/replay-at-least-once.yaml || fail "lint in $CONNECT_IMAGE"
 run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" lint $files || fail "lint in $BENTO_IMAGE"
+
+# 1b. exactly-once: same pipeline: section as at-least-once (they differ only in input and output)
+section() { awk '/^pipeline:/ {p = 1; print; next} p && /^[^ \t]/ {exit} p' "$1" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}'; }
+section connect/pipeline.yaml >"$tmp/eo.section"
+section connect/pipeline-at-least-once.yaml >"$tmp/al.section"
+[ -s "$tmp/eo.section" ] || fail "no pipeline: section in connect/pipeline.yaml"
+diff "$tmp/eo.section" "$tmp/al.section" >"$tmp/out" 2>&1 ||
+  fail "the pipeline: sections of connect/pipeline.yaml and connect/pipeline-at-least-once.yaml differ"
+# the file name Docker derives from SANZU_DELIVERY (deploy/docker/connect.yaml)
+[ "$(readlink connect/pipeline-exactly-once.yaml)" = pipeline.yaml ] ||
+  fail "connect/pipeline-exactly-once.yaml must be a link to pipeline.yaml"
 
 # 2. unit tests
 unit
@@ -54,6 +68,12 @@ services:
   clickhouse-migrate: { image: busybox }
 YAML
 envf=/dev/null; [ -f "$root/.env" ] && envf="$root/.env"
-docker compose --env-file "$envf" --project-directory "$root/deploy/docker" \
-  -f "$root/deploy/docker/connect.yaml" -f "$tmp/deps.yaml" config -q >"$tmp/out" 2>&1 ||
-  fail "deploy/docker/connect.yaml does not validate"
+for delivery in exactly-once at-least-once; do
+  SANZU_DELIVERY=$delivery docker compose --env-file "$envf" --project-directory "$root/deploy/docker" \
+    -f "$root/deploy/docker/connect.yaml" -f "$tmp/deps.yaml" config >"$tmp/compose.out" 2>"$tmp/out" ||
+    fail "deploy/docker/connect.yaml does not validate with SANZU_DELIVERY=$delivery"
+  # the pipeline file in the command exists (a link for exactly-once) and the mode reaches Connect
+  grep -q -- "- /connect/pipeline-$delivery.yaml\$" "$tmp/compose.out" ||
+    fail "SANZU_DELIVERY=$delivery does not select /connect/pipeline-$delivery.yaml"
+  [ -e "$root/connect/pipeline-$delivery.yaml" ] || fail "connect/pipeline-$delivery.yaml does not exist"
+done
