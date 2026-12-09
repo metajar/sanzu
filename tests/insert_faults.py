@@ -87,10 +87,10 @@ RECORDS = int(os.environ.get("RECORDS", "150000"))
 MODE = os.environ.get("SANZU_DELIVERY", "exactly-once")
 T2_FAULTS = ["retry-block", "ch-kill", "connect-kill", "connect-kill-ch-down", "stall",
              "keeper-stall", "keeper-stall-nodedup"]
-EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "midnight", "midnight-alt", "sigterm-during-unknown-insert", "catch-up",
+EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "mv-race", "midnight", "midnight-alt", "sigterm-during-unknown-insert", "catch-up",
              "rebalance-join", "rebalance-leave-kill", "rebalance-leave-graceful", "rebalance-stall",
              "zombie-late", "replica-down-wait", "replica-down-timeout", "group-reset", "replay-late",
-             "data-error-bisect", "dlq-replay-twice", "mv-race", "mv-modify-query"]
+             "data-error-bisect", "dlq-replay-twice", "mv-modify-query"]
 ALL_FAULTS = T2_FAULTS + EO_FAULTS
 # at-least-once is the control: accuracy-guard's faults only
 FAULTS = os.environ.get("FAULTS", " ".join(T2_FAULTS if MODE == "at-least-once" else ALL_FAULTS)).split()
