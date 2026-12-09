@@ -52,7 +52,11 @@ func NewCHError(httpStatus, code int, text string) *CHError {
 
 var dataCodes = map[int]bool{6: true, 16: true, 26: true, 27: true, 38: true, 41: true, 53: true, 69: true, 70: true, 72: true,
 	117: true, 131: true, 321: true, 349: true, 441: true, 467: true, 469: true, 675: true, 676: true}
-var configCodes = map[int]bool{497: true, 170: true, 60: true, 81: true, 516: true, 192: true, 194: true}
+
+// 164 READONLY and 452 SETTING_CONSTRAINT_VIOLATION: the profile forbids a setting the sink pins on
+// every INSERT (one block, so the token alone deduplicates): an install problem, never a bad row, even
+// when ClickHouse answers it with HTTP 400.
+var configCodes = map[int]bool{497: true, 170: true, 60: true, 81: true, 516: true, 192: true, 194: true, 164: true, 452: true}
 
 // Classify sorts an error into data (bad row), config (install problem) and
 // transient (everything else, including network errors).

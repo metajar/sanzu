@@ -40,6 +40,8 @@ func TestClassify(t *testing.T) {
 		{"unknown user 192", ch(401, 0, "Code: 192. DB::Exception: x"), ClassConfig},
 		{"wrong password 194", ch(401, 0, "Code: 194. DB::Exception: x"), ClassConfig},
 		{"170", ch(500, 0, "Code: 170. DB::Exception: x"), ClassConfig},
+		{"readonly 164 (a profile forbids a pinned INSERT setting)", ch(400, 0, "Code: 164. DB::Exception: Cannot modify 'input_format_parallel_parsing' setting in readonly mode. (READONLY)"), ClassConfig},
+		{"constraint 452 (a profile forbids a pinned INSERT setting)", ch(400, 0, "Code: 452. DB::Exception: Setting input_format_parallel_parsing should not be changed. (SETTING_CONSTRAINT_VIOLATION)"), ClassConfig},
 		{"too many parts 252", ch(500, 0, "Code: 252. DB::Exception: Too many parts"), ClassTransient},
 		{"keeper 999", ch(500, 0, "Code: 999. DB::Exception: Coordination error"), ClassTransient},
 		{"unknown status 319", ch(500, 0, "Code: 319. DB::Exception: x"), ClassTransient},
@@ -57,7 +59,7 @@ func TestClassify(t *testing.T) {
 			t.Errorf("code %d: got %v want data", code, got)
 		}
 	}
-	for _, code := range []int{497, 170, 60, 81, 516, 192, 194} {
+	for _, code := range []int{497, 170, 60, 81, 516, 192, 194, 164, 452} {
 		if got := Classify(NewCHError(500, code, "")); got != ClassConfig {
 			t.Errorf("code %d: got %v want config", code, got)
 		}
