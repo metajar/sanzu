@@ -165,7 +165,8 @@ for case, e in EXPECT.items():
     # users, grants, profiles
     users = conf.get("users", {})
     for user, key in (("sanzu_admin", "admin-password"), ("sanzu_ingest", "ingest-password"),
-                      ("grafana", "grafana-password"), ("sanzu_metrics", "metrics-password")):
+                      ("grafana", "grafana-password"), ("grafana_forensics", "forensics-password"),
+                      ("sanzu_metrics", "metrics-password")):
         t.eq(dig(users, f"{user}/password", "valueFrom", "secretKeyRef"), {"name": e["users"], "key": key},
              f"{case}: {user} password from Secret")
         t.eq(users.get(f"{user}/networks/ip"), ["::/0"], f"{case}: {user} networks")
@@ -174,6 +175,8 @@ for case, e in EXPECT.items():
     t.eq(users.get("sanzu_ingest/profile"), "sanzu_ingest", f"{case}: ingest profile")
     t.eq(users.get("grafana/grants/query"), ["GRANT SELECT ON sanzu.*"], f"{case}: grafana grants")
     t.eq(users.get("grafana/profile"), "grafana", f"{case}: grafana profile")
+    t.eq(users.get("grafana_forensics/grants/query"), ["GRANT SELECT ON sanzu.*"], f"{case}: forensics grants")
+    t.eq(users.get("grafana_forensics/profile"), "forensics", f"{case}: forensics profile")
     # Prometheus' scrapes have their own user that cannot read raw flows (security Blocker 4):
     # system.parts for clickhouse-tables, and only the rollup columns the clickhouse-exporters
     # query reads. Same grants as the Docker users.d file.
@@ -190,7 +193,7 @@ for case, e in EXPECT.items():
     t.ok(not any(re.search(r"sanzu\.(\*|flows(_local)?\b(?!_))", g) and "SHOW TABLES" not in g for g in mgrants),
          f"{case}: sanzu_metrics has no grant on raw flows or sanzu.*")
     t.eq(users.get("sanzu_metrics/profile"), "sanzu_metrics", f"{case}: sanzu_metrics profile")
-    for u in ("sanzu_admin", "sanzu_ingest", "grafana", "sanzu_metrics"):
+    for u in ("sanzu_admin", "sanzu_ingest", "grafana", "grafana_forensics", "sanzu_metrics"):
         # ClickHouse refuses other access settings next to <grants> and would not start.
         for k in users:
             if k.startswith(u + "/") and k.split("/")[1] in (
@@ -289,7 +292,8 @@ for case, e in EXPECT.items():
     us = [d for d in by_kind(docs, "Secret") if d["metadata"]["name"] == "sanzu-clickhouse-users"]
     if e["users"] == "sanzu-clickhouse-users":
         if t.eq(len(us), 1, f"{case}: users Secret"):
-            t.eq(sorted(us[0].get("data", {})), ["admin-password", "grafana-password", "ingest-password", "metrics-password"],
+            t.eq(sorted(us[0].get("data", {})), ["admin-password", "forensics-password", "grafana-password", "ingest-password",
+                                                  "metrics-password"],
                  f"{case}: users Secret keys")
     else:
         t.eq(len(us), 0, f"{case}: no users Secret with existingSecret")
@@ -465,6 +469,57 @@ for case in t.cases():
             script = " ".join(c["command"][-1] for c in inits if c.get("name") == "wait-cluster")
             t.ok("policy_name = 'sanzu_tiered'" in script and '[ "$p" = 1 ]' in script,
                  f"[{sub}{case}] wait-cluster waits for the storage policy that 0213 needs")
+
+# Query lanes (T14): both profiles hold the same settings and constraints as Docker's users.d file,
+# with the chart's own limits; the server query cache the same keys as Docker's config.d.
+def flatten(el, prefix=""):
+    """XML profile -> {"constraints/max_threads/min": "1", ...}; a <readonly/> constraint -> "1"."""
+    out = {}
+    for child in el:
+        key = prefix + child.tag
+        if len(child):
+            out.update(flatten(child, key + "/"))
+        else:
+            out[key] = (child.text or "").strip() or "1"
+    return out
+
+
+DOCKER_USERS = ET.fromstring(lib.repo_file("clickhouse/config/server/users.d/sanzu-users.xml"))
+DOCKER_CACHE = flatten(ET.fromstring(lib.repo_file("clickhouse/config/server/config.d/sanzu.xml")).find("query_cache"))
+
+
+def lane_overrides(g_time, g_mem, f_time, f_mem, f_threads, f_queries, f_priority):
+    """The settings that come from values, per profile; every other one must equal Docker's."""
+    both = lambda k, v, lo="constraints/%s/max": {k: v, lo % k: v}
+    return {
+        "grafana": {**both("max_execution_time", g_time), **both("max_memory_usage", g_mem)},
+        "forensics": {**both("max_execution_time", f_time), **both("max_memory_usage", f_mem),
+                      **both("max_threads", f_threads), **both("max_concurrent_queries_for_user", f_queries),
+                      **both("priority", f_priority, "constraints/%s/min"),
+                      "max_bytes_before_external_group_by": f_mem // 2,
+                      "max_bytes_before_external_sort": f_mem // 2},
+    }
+
+
+DEFAULT_LANES = (lane_overrides(120, 4000000000, 600, 2000000000, 4, 4, 10), (536870912, 1024, 8388608, 1000000))
+LANES = {"query-lanes": (lane_overrides(90, 8000000000, 300, 6000000001, 8, 2, 20), (1073741824, 2048, 16777216, 2000000))}
+CACHE_KEYS = ("max_size_in_bytes", "max_entries", "max_entry_size_in_bytes", "max_entry_size_in_rows")
+t.ok(set(LANES) <= set(t.cases()), f"values cases {sorted(LANES)} were rendered")
+for case in t.cases():
+    overrides, cache = LANES.get(case, DEFAULT_LANES)
+    for chi in by_kind(t.load(case), "ClickHouseInstallation"):
+        prof = dig(chi, "spec", "configuration", "profiles", default={})
+        for name, mine_ in overrides.items():
+            want = flatten(DOCKER_USERS.find(f"profiles/{name}"))
+            t.ok(set(mine_) <= set(want), f"{name}: Docker's profile lacks {sorted(set(mine_) - set(want))}")
+            want.update({k: str(v) for k, v in mine_.items()})
+            got = {k.split("/", 1)[1]: str(v) for k, v in prof.items() if k.startswith(name + "/")}
+            t.eq(got, want, f"[{case}] profile {name} = Docker's with the chart's limits")
+        body = dig(chi, "spec", "configuration", "files", "config.d/sanzu-query-cache.xml", default="<clickhouse/>")
+        section = ET.fromstring(body).find("query_cache")
+        got = flatten(section) if section is not None else {}
+        t.eq(sorted(got), sorted(DOCKER_CACHE), f"[{case}] query_cache has the same settings as Docker's")
+        t.eq(got, {k: str(v) for k, v in zip(CACHE_KEYS, cache)}, f"[{case}] query_cache sizes")
 
 # Migrations wait until every replica sees the whole cluster (race found by make helm-kind).
 for case, want in (("default", 2), ("ha", 4)):

@@ -1,0 +1,6 @@
+# expect: maxExecutionTime
+connect:
+  sampleData: true
+clickhouse:
+  forensicsLimits:
+    maxExecutionTime: 10

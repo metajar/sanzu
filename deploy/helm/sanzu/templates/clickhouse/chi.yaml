@@ -16,6 +16,7 @@ a container that already mounts the template `data` anywhere (ContainerAppendVol
 leave ClickHouse's data on the container filesystem.
 */ -}}
 {{- $ch := .Values.clickhouse -}}
+{{- $fl := $ch.forensicsLimits -}}
 {{- include "sanzu.clickhouse.validateCluster" . -}}
 {{- $chi := include "sanzu.chiName" . -}}
 {{- $users := include "sanzu.chSecretName" . -}}
@@ -78,13 +79,49 @@ spec:
       # A row carrying a column the table does not have (yet) must fail the INSERT, never be stored
       # with that value silently dropped (the server default is 1). A request can still override it.
       sanzu_ingest/input_format_skip_unknown_fields: 0
-      # Read-only, but may change query settings (Grafana's plugin sets some) within the
-      # constraints: time and memory per query capped (clickhouse.grafanaLimits).
+      # Two query lanes with the same grants (docs/benchmarks/query-lanes.md); settings as in
+      # clickhouse/config/server/users.d/sanzu-users.xml, which says why each one is there.
+      # Both are read-only but may change query settings (Grafana's plugin sets some) within the
+      # constraints. A min as well as a max wherever 0 means "no limit". The value of a
+      # `readonly` constraint is ignored: the element makes the setting unchangeable.
+      # Dashboards: short queries (clickhouse.grafanaLimits), highest priority, query cache.
       grafana/readonly: 2
       grafana/max_execution_time: {{ int64 $ch.grafanaLimits.maxExecutionTime }}
       grafana/max_memory_usage: {{ int64 $ch.grafanaLimits.maxMemoryUsage }}
+      grafana/priority: 1
+      grafana/use_query_cache: 1
+      grafana/query_cache_ttl: 60
+      grafana/query_cache_nondeterministic_function_handling: save
+      grafana/query_cache_system_table_handling: ignore
+      grafana/query_cache_share_between_users: 0
+      grafana/constraints/max_execution_time/min: 1
       grafana/constraints/max_execution_time/max: {{ int64 $ch.grafanaLimits.maxExecutionTime }}
+      grafana/constraints/max_memory_usage/min: 1
       grafana/constraints/max_memory_usage/max: {{ int64 $ch.grafanaLimits.maxMemoryUsage }}
+      grafana/constraints/query_cache_ttl/max: 60
+      grafana/constraints/query_cache_share_between_users/readonly: 1
+      # Forensics: ad-hoc full-detail search (clickhouse.forensicsLimits), spills to disk at half
+      # its memory limit, waits for dashboard queries, no query cache.
+      forensics/readonly: 2
+      forensics/max_execution_time: {{ int64 $fl.maxExecutionTime }}
+      forensics/max_memory_usage: {{ int64 $fl.maxMemoryUsage }}
+      forensics/max_bytes_before_external_group_by: {{ div (int64 $fl.maxMemoryUsage) 2 }}
+      forensics/max_bytes_before_external_sort: {{ div (int64 $fl.maxMemoryUsage) 2 }}
+      forensics/max_threads: {{ int64 $fl.maxThreads }}
+      forensics/priority: {{ int64 $fl.priority }}
+      forensics/max_concurrent_queries_for_user: {{ int64 $fl.maxConcurrentQueries }}
+      forensics/use_query_cache: 0
+      forensics/constraints/max_execution_time/min: 1
+      forensics/constraints/max_execution_time/max: {{ int64 $fl.maxExecutionTime }}
+      forensics/constraints/max_memory_usage/min: 1
+      forensics/constraints/max_memory_usage/max: {{ int64 $fl.maxMemoryUsage }}
+      forensics/constraints/max_threads/min: 1
+      forensics/constraints/max_threads/max: {{ int64 $fl.maxThreads }}
+      forensics/constraints/priority/min: {{ int64 $fl.priority }}
+      forensics/constraints/max_concurrent_queries_for_user/min: 1
+      forensics/constraints/max_concurrent_queries_for_user/max: {{ int64 $fl.maxConcurrentQueries }}
+      forensics/constraints/query_cache_ttl/max: 60
+      forensics/constraints/query_cache_share_between_users/readonly: 1
       sanzu_metrics/readonly: 1
       sanzu_metrics/max_execution_time: 10
     users:
@@ -117,6 +154,15 @@ spec:
       grafana/profile: grafana
       grafana/quota: default
       grafana/grants/query:
+        - GRANT SELECT ON sanzu.*
+      # Grafana, datasource "ClickHouse (forensics)".
+      grafana_forensics/password:
+        valueFrom:
+          secretKeyRef: {name: {{ $users }}, key: forensics-password}
+      grafana_forensics/networks/ip: ["::/0"]
+      grafana_forensics/profile: forensics
+      grafana_forensics/quota: default
+      grafana_forensics/grants/query:
         - GRANT SELECT ON sanzu.*
       # Prometheus' clickhouse-tables and clickhouse-exporters scrapes (templates/monitoring/
       # podmonitors.yaml): row counts from system.parts, which lists only tables the user can see
@@ -193,6 +239,16 @@ spec:
                 <ttl>event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</ttl>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_views_log>
+        </clickhouse>
+      # Memory for the dashboard lane's cached results, per replica (clickhouse.queryCache).
+      config.d/sanzu-query-cache.xml: |
+        <clickhouse>
+            <query_cache>
+                <max_size_in_bytes>{{ int64 $ch.queryCache.maxSizeInBytes }}</max_size_in_bytes>
+                <max_entries>{{ int64 $ch.queryCache.maxEntries }}</max_entries>
+                <max_entry_size_in_bytes>{{ int64 $ch.queryCache.maxEntrySizeInBytes }}</max_entry_size_in_bytes>
+                <max_entry_size_in_rows>{{ int64 $ch.queryCache.maxEntrySizeInRows }}</max_entry_size_in_rows>
+            </query_cache>
         </clickhouse>
       # Same endpoint as clickhouse/config/server/config.d/sanzu.xml (Docker).
       config.d/sanzu-prometheus.xml: |

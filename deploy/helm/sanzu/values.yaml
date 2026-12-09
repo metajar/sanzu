@@ -113,16 +113,39 @@ clickhouse:
     # Keeper Prometheus endpoint (/metrics).
     metricsPort: 7000
   # Users. Passwords come from existingSecret (keys admin-password, ingest-password,
-  # grafana-password) or are generated once and kept across upgrades.
+  # grafana-password, ...) or are generated once and kept across upgrades.
   auth:
-    # Secret with keys admin-password, ingest-password, grafana-password, metrics-password
-    # (metrics-password: user sanzu_metrics, Prometheus' table-row scrape). Empty: generated once.
+    # Secret with keys admin-password, ingest-password, grafana-password, forensics-password,
+    # metrics-password (forensics-password: user grafana_forensics, the datasource "ClickHouse
+    # (forensics)"; metrics-password: user sanzu_metrics, Prometheus' table-row scrape).
+    # Empty: generated once.
     existingSecret: ""
-  # Limits for every query of the Grafana reader (profile grafana): ClickHouse constraints stop a
-  # Grafana Editor raising them per query, so one dashboard cannot starve inserts.
+  # Two query lanes (docs/benchmarks/query-lanes.md): dashboards (user grafana) and ad-hoc search
+  # (user grafana_forensics). ClickHouse constraints stop a Grafana Editor raising these per query.
+  # Dashboard lane (profile grafana), per query.
   grafanaLimits:
-    maxExecutionTime: 120     # seconds
+    # Seconds. Keep at 65 or more: Grafana's plugin asks for 65 with each query by default, and
+    # ClickHouse refuses a value above this limit (from source, not yet observed).
+    maxExecutionTime: 120
     maxMemoryUsage: 4000000000  # bytes per query (the default server limit is 8Gi)
+  # Forensics lane (profile forensics): the Raw flows dashboard and Explore when picked. The
+  # defaults are judgement for the default 8Gi pod, not measured; raise them with the pod.
+  forensicsLimits:
+    # Seconds, at least 20. The datasource's queryTimeout is set to this minus 10.
+    maxExecutionTime: 600
+    # Bytes per query; GROUP BY and ORDER BY spill to disk at half of it. There is no per-user
+    # total: maxConcurrentQueries x this (8 GB) is about all of the default pod's memory.
+    maxMemoryUsage: 2000000000
+    maxThreads: 4              # per query
+    maxConcurrentQueries: 4    # for all Grafana users together; the next one fails
+    priority: 10               # 2 or more: larger yields more; dashboards are 1 (highest)
+  # Server query cache, per replica; only the dashboard lane uses it (results are served for up to
+  # 60 s). A result over a per-entry limit is not cached. Judgement, not measured.
+  queryCache:
+    maxSizeInBytes: 536870912       # 512 MiB, about 6 % of the default pod
+    maxEntries: 1024
+    maxEntrySizeInBytes: 8388608    # 8 MiB
+    maxEntrySizeInRows: 1000000
   # system.query_log / query_thread_log / query_views_log keep the text of every query (the IPs a
   # user searched for): keep them as long as raw flows (sanzu.flows TTL, PRD X3).
   queryLogTTLDays: 15

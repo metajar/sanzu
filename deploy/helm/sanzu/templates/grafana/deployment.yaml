@@ -3,7 +3,7 @@
 {{- $files := merge (dict "ctx" $) (include "sanzu.grafana.provisioningFiles" . | fromJson) }}
 {{- $dashboards := splitList "\n" (include "sanzu.grafana.dashboardPaths" .) | compact }}
 {{- /* Env set from Secrets; never overridden by grafana.env. */}}
-{{- $secretEnv := list "GF_SECURITY_ADMIN_USER" "GF_SECURITY_ADMIN_PASSWORD" "SANZU_CLICKHOUSE_PASSWORD" "SANZU_CLICKHOUSE_CA_CERT" }}
+{{- $secretEnv := list "GF_SECURITY_ADMIN_USER" "GF_SECURITY_ADMIN_PASSWORD" "SANZU_CLICKHOUSE_PASSWORD" "SANZU_CLICKHOUSE_FORENSICS_PASSWORD" "SANZU_CLICKHOUSE_CA_CERT" }}
 {{- /* Plain env: chart defaults (as deploy/docker/grafana.yaml) with grafana.env merged over them. */}}
 {{- $defaults := dict
   "GF_PLUGINS_PREINSTALL_SYNC" $g.plugins
@@ -15,6 +15,7 @@
   "SANZU_CLICKHOUSE_PORT" "9440"
   "SANZU_CLICKHOUSE_SECURE" "true"
   "SANZU_CLICKHOUSE_USER" "grafana"
+  "SANZU_CLICKHOUSE_FORENSICS_USER" "grafana_forensics"
   "SANZU_PROMETHEUS_URL" $g.prometheusUrl }}
 {{- $env := merge (deepCopy ($g.env | default dict)) $defaults }}
 apiVersion: apps/v1
@@ -66,12 +67,17 @@ spec:
                 secretKeyRef:
                   name: {{ include "sanzu.grafana.adminSecret" . }}
                   key: admin-password
-            # Read-only ClickHouse user (PRD X1); expanded by grafana/provisioning/datasources/clickhouse.yaml.
+            # Read-only ClickHouse users (PRD X1), one per query lane; expanded by grafana/provisioning/datasources/clickhouse.yaml.
             - name: SANZU_CLICKHOUSE_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ include "sanzu.chSecretName" . }}
                   key: grafana-password
+            - name: SANZU_CLICKHOUSE_FORENSICS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sanzu.chSecretName" . }}
+                  key: forensics-password
             - name: SANZU_CLICKHOUSE_CA_CERT
               valueFrom:
                 secretKeyRef:

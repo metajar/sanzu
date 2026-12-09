@@ -1,11 +1,43 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Sanzu chart values (only the enrichers block, which templates check against enrichers/manifest.json, and clickhouse.coldStorage are constrained)",
+  "title": "Sanzu chart values (only the enrichers block, which templates check against enrichers/manifest.json, and clickhouse's coldStorage, grafanaLimits, forensicsLimits and queryCache are constrained)",
   "type": "object",
   "properties": {
     "clickhouse": {
       "type": "object",
       "properties": {
+        "grafanaLimits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxExecutionTime", "maxMemoryUsage"],
+          "properties": {
+            "maxExecutionTime": {"type": "integer", "minimum": 1},
+            "maxMemoryUsage": {"type": "integer", "minimum": 1}
+          }
+        },
+        "forensicsLimits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxExecutionTime", "maxMemoryUsage", "maxThreads", "maxConcurrentQueries", "priority"],
+          "properties": {
+            "maxExecutionTime": {"type": "integer", "minimum": 20},
+            "maxMemoryUsage": {"type": "integer", "minimum": 2},
+            "maxThreads": {"type": "integer", "minimum": 1},
+            "maxConcurrentQueries": {"type": "integer", "minimum": 1},
+            "priority": {"type": "integer", "minimum": 2}
+          }
+        },
+        "queryCache": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxSizeInBytes", "maxEntries", "maxEntrySizeInBytes", "maxEntrySizeInRows"],
+          "properties": {
+            "maxSizeInBytes": {"type": "integer", "minimum": 0},
+            "maxEntries": {"type": "integer", "minimum": 0},
+            "maxEntrySizeInBytes": {"type": "integer", "minimum": 0},
+            "maxEntrySizeInRows": {"type": "integer", "minimum": 0}
+          }
+        },
         "coldStorage": {
           "type": "object",
           "additionalProperties": false,
