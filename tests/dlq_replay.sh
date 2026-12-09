@@ -238,7 +238,10 @@ START=$(date +%s)
 T_ROW=$((START - 1200))
 row() { # row DST_PORT: JSON of a good row as a new flow (src_port 445)
   # the filter sits in a subquery: outside, the column names mean the replaced values
-  q "SELECT * REPLACE (445 AS src_port, $1 AS dst_port, toDateTime($T_ROW) AS time_received)
+  # no provenance (65535 / max offset): a 0.1.0 record never had a flows-raw position, and a copy of the stored
+  # row's own pair would be an identity that is already in raw
+  q "SELECT * REPLACE (445 AS src_port, $1 AS dst_port, toDateTime($T_ROW) AS time_received,
+                       65535 AS kafka_partition, toUInt64('18446744073709551615') AS kafka_offset)
      FROM (SELECT * FROM sanzu.flows WHERE src_port = 443 AND time_received >= toDateTime($T)
            AND time_received < toDateTime($T + 100) LIMIT 1)
      SETTINGS output_format_json_quote_64bit_integers = 0 FORMAT JSONEachRow"
