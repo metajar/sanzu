@@ -97,8 +97,16 @@ def check_goflow2(docs, case):
     c = container(dep, "goflow2")
     t.eq(c.get("image"), "netsampler/goflow2:v2.2.7", f"{case}: goflow2 image")
     args = c.get("args", [])
-    for a in ["-listen=netflow://:2055,sflow://:6343", "-addr=:8080", "-format=bin",
-              "-mapping=/etc/goflow2/mapping.yaml", "-transport=kafka",
+    # goflow2.queueSize bounds the per-listener decode queue (goflow2/README.md, "Queue bound");
+    # default 1500, ingest-options sets 4096. Same flags as deploy/docker/collector.yaml.
+    queue = {"default": 1500, "ha": 1500, "ingest-options": 4096}.get(case, 1500)
+    listen = f"-listen=netflow://:2055?queue_size={queue},sflow://:6343?queue_size={queue}"
+    t.ok(listen in args, f"{case}: goflow2 arg {listen}")
+    docker = lib.repo_file("deploy/docker/collector.yaml").decode()
+    docker_listen = [l.strip()[2:] for l in docker.splitlines() if "-listen=netflow://" in l]
+    if case == "default":
+        t.ok(docker_listen == [listen], f"{case}: goflow2 -listen matches Docker ({docker_listen})")
+    for a in ["-addr=:8080", "-format=bin", "-mapping=/etc/goflow2/mapping.yaml", "-transport=kafka",
               f"-transport.kafka.brokers={BOOTSTRAP}", "-transport.kafka.topic=flows-raw",
               "-transport.kafka.hashing", "-transport.kafka.version=2.8.0",
               "-transport.kafka.flushfreq=1s", "-transport.kafka.tls",

@@ -258,12 +258,13 @@ make test</code></pre>
     <p><code>make enrich-data</code> compiles the CSV files into <code>connect/data/gen/</code> and stops with a message on invalid input. <code>make test</code> (needs Docker) fails if <code>gen/</code> is out of date.</p></li>
   <li><span class="step-title">Commit the CSV files and connect/data/gen/</span>
     <p>The compiled files are part of the repository.</p></li>
-  <li><span class="step-title">Restart Connect so it loads the new data</span>
+  <li><span class="step-title">Roll Connect so it loads the new data</span>
     <p>Docker (add <code>--env-file .env</code> if you have that file):</p>
     <pre><code>docker compose -f deploy/docker/compose.yaml restart connect</code></pre>
-    <p>Kubernetes: how the data reaches the pods depends on <code>connect.dataVolume</code>; see <a href="../operate/enrichment-data.html">Refresh enrichment data</a>.</p></li>
+    <p>That is enough for changed files. A changed <em>environment variable</em> (such as <code>GEOIP_DB_EPOCH</code>) needs a recreate: <code>make up</code>.</p>
+    <p>Kubernetes with <code>connect.sampleData</code>: <code>helm upgrade</code> with the new chart files; the pod template checksum changes, so Connect rolls. Kubernetes with your own <code>connect.dataVolume</code>: update the volume's contents, then <code>kubectl rollout restart deployment/&lt;release&gt;-connect</code> — the chart cannot see the volume, so <code>helm upgrade</code> alone does not roll Connect. The Kubernetes ConfigMap holds at most 900 KiB of Connect files (about 8-9k interfaces); beyond that, see <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>.</p></li>
 </ol>
-<p>Enrichment happens when a flow is stored, and the result is kept in the summary tables for up to a year. Flows that arrive before the inventory is loaded keep empty names and boundaries; loading it later does not fill them in.</p>
+<p>Enrichment happens when a flow is stored, and the result is kept in the raw rows and the summary tables (up to a year for <code>flows_1h</code>). <strong>Load the inventory before you turn on export.</strong> Flows that arrive before it is loaded keep empty names and boundaries (and, with no rate from the router, <code>sampling_rate</code> 0) for as long as they are kept. They cannot be re-enriched: rebuilding or backfilling a rollup copies the stored, still empty, values, and inserting raw rows into a rollup that already has them counts them twice. Note the time you loaded the inventory, and do not report on the exporter before it.</p>
 
 <h2 id="confirm-the-exporter-is-healthy">Confirm the exporter is healthy</h2>
 <p>Wait 5 minutes after turning on export, then check each item.</p>

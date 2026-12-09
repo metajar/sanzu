@@ -2,6 +2,8 @@
 goflow2 collector: NetFlow v5/v9/IPFIX (udp 2055) + sFlow (udp 6343) -> Kafka flows-raw.
 Same flags as deploy/docker/collector.yaml (see goflow2/README.md), plus TLS + SCRAM-SHA-512
 against the Strimzi "tls" listener (9093) with the KafkaUser <release>-goflow2.
+goflow2.queueSize bounds the per-listener decode queue (goflow2's 1,000,000-packet default
+OOM-kills a flooded collector; excess is dropped and counted, see goflow2/README.md).
 
 Known limit: goflow2 v2.2.7 hard-codes the producer to acks=1 (sarama WaitForLocal; there is
 no flag). A broker crash can lose the last few ms of in-flight records, as can UDP before the
@@ -53,7 +55,7 @@ spec:
           image: {{ include "sanzu.image" (dict "ctx" $ "key" "goflow2") }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           args:
-            - -listen=netflow://:2055,sflow://:6343
+            - -listen=netflow://:2055?queue_size={{ $v.queueSize }},sflow://:6343?queue_size={{ $v.queueSize }}
             - -addr=:8080
             - -format=bin
             - -mapping=/etc/goflow2/mapping.yaml

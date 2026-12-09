@@ -173,6 +173,14 @@ flagged `enrichers:unavailable` (`make test-enrichers` catches this before you d
 (source unreachable, bad token, missing column) affects only that enricher. None of it sends a flow
 to the dead letter queue.
 
+Apply an enricher's migration before you turn it on. At start Connect asks ClickHouse for the
+columns, and an enricher whose columns are missing writes none (its flows are flagged
+`:unavailable`) until they exist. If ClickHouse cannot be asked at start, the enrichers write their
+columns anyway, and the check is repeated within 30 s. Should a column really be missing, the
+rows already written with it are held, like any row with a field the table lacks (see
+`connect/pipeline.yaml`). Held means not stored, not dead-lettered, and the Kafka lag rises until
+the migration is applied.
+
 ### Docker
 
 The variables above go in `.env` or the shell; compose passes them on (the list,

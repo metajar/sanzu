@@ -58,13 +58,15 @@ Single repetitions differ by 2-3 µs, so read the one-enricher rows as "under 2 
 default (all off) the processor's cost is not distinguishable from zero.
 
 All three together cost more than the three alone added up. The extra cost is paid once per flow:
-the flow row is a Go map with 43 keys, and adding a 57th key doubles its table (a rehash and about
-4.9 KB of garbage per flow). The three shipped enrichers together add 19 columns, so they cross that
-line; any 14 added columns do. With the columns already present, the runtime costs 0.4 / 0.9 /
-0.5 µs per flow (device / interface / customer) and 2.2 µs for all three
-(`go test -run '^$' -bench . -cpu 4 ./perf/` in `enrichers/`; a second run at load 14 gave 0.4 /
-1.1 / 0.6 and 1.6 µs, and showed the allocation per flow jumping from 2,392 to 7,288 bytes at the
-14th added column).
+the flow row is a Go map, and adding a 57th key doubles its table (a rehash and about 4.9 KB of
+garbage per flow). The row has 45 keys since Kafka provenance (`kafka_partition`, `kafka_offset`);
+the CPU figures above were measured before, on 43. The three shipped enrichers together add 19
+columns, so they cross that line either way; any 12 added columns do now (14 before). With the
+columns already present, the runtime costs 0.4 / 0.9 / 0.5 µs per flow (device / interface /
+customer) and 2.2 µs for all three (`go test -run '^$' -bench . -cpu 4 ./perf/` in `enrichers/`; a
+second run at load 14 gave 0.4 / 1.1 / 0.6 and 1.6 µs). Again on 45-key rows, load 9: 0.3 / 0.9 /
+0.6 and 1.5 µs, and the allocation per flow jumping from 2,392 to 7,288 bytes at the 12th added
+column.
 
 ## Hit path against a literal map
 

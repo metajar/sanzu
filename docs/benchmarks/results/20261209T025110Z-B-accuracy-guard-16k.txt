@@ -1,0 +1,48 @@
+Sanzu load test B (T5) 20261209T025110Z: FAIL
+  FAIL: sustained 14844.0 rows/s < 0.98 x 16000
+target            16000 flows/s x 240 s
+knobs             CONNECT_REPLICAS=2 CONNECT_CPUS=5 CH_CPUS=3 KAFKA_CPUS=2 LOADER_CPUS=1 CONNECT_THREADS=default CONNECT_BATCH_COUNT=default CONNECT_MAX_IN_FLIGHT=default CONNECT_CHECKPOINT_LIMIT=default CONNECT_INPUT_BATCH_COUNT=default CONNECT_INPUT_BATCH_PERIOD=default CONNECT_MEM=3G
+fleet             240 known + 20 unknown exporters (90% known, Zipf s=1.0: top1 14.8%, top10 43.5% of flows), 8277 interfaces, 50 own prefixes
+produced          3840000, loader ran 249.4 s (first 9.5 s: start-up) = 15977.0 flows/s (loader exit 0)
+stored            3840000 (loss 0.0000%, duplicates 0)
+sustained         14844.0 rows/s into ClickHouse (steady window [59.5, 249.5] s)
+consumer lag      max 297524.0, avg 171201.0 (Prometheus kafka_consumergroup_lag, 15 s scrape)
+time-to-queryable p50 1.8 s, p99 2.0 s, max 2.0 s (now - newest time_received, while producing)
+drain             30.0 s after the loader stopped
+cpu cores         loader avg 0.21 max 0.27  kafka avg 0.46 max 1.60  connect avg 6.68 max 7.53  clickhouse avg 2.02 max 2.92  other avg 0.09 max 0.44
+partitions        24/24 non-empty, min 18047 max 651581 mean 160000.0, skew max/mean 4.072 (K5)
+enrich miss ratio exporter 9.90%  geoip 0.00%  interface 15.21%  prefix 4.98%
+dlq               0 records
+timeline (t s, rows, lag, ttq s, cpu loader/kafka/connect/clickhouse):
+      10 produce          0        ?     ?  0.22/0.58/7.01/1.49
+      20 produce     143112        ?   1.8  0.24/1.16/6.26/2.06
+      30 produce     290912    50675   1.8  0.22/1.81/6.41/2.42
+      40 produce     435122    67510   1.8  0.24/0.15/6.55/1.14
+      50 produce     579521    67510   0.8  0.22/0.93/6.29/1.88
+      60 produce     725124    83567   1.8  0.22/0.12/6.88/1.46
+      70 produce     865692   110252   0.9  0.22/0.41/6.43/1.85
+      80 produce    1008170   110252   1.9  0.22/1.31/6.32/2.24
+      90 produce    1156478   129217   1.9  0.25/0.25/6.80/1.46
+     100 produce    1306563   154530   1.9  0.25/0.11/6.98/1.89
+     110 produce    1446709   154530   1.8  0.19/0.55/6.79/1.76
+     120 produce    1598305   165186   1.9  0.21/1.60/6.65/2.29
+     130 produce    1737054   197483   0.9  0.20/0.09/7.29/1.94
+     140 produce    1883749   197483   1.8  0.23/0.61/6.46/2.65
+     150 produce    2024076   204955   1.9  0.26/0.07/5.62/2.21
+     160 produce    2168958   234651   1.9  0.24/0.27/6.91/1.87
+     170 produce    2321557   234651   1.8  0.22/1.08/6.80/2.06
+     180 produce    2480474   255269   0.9  0.20/0.12/7.53/1.87
+     190 produce    2639377   253778   0.9  0.20/0.11/6.74/2.92
+     200 produce    2795695   253778   1.9  0.20/0.56/6.89/2.58
+     210 produce    2954206   263596   0.9  0.20/0.67/6.99/1.81
+     220 produce    3091363   270254   2.0  0.19/0.45/6.89/1.69
+     230 produce    3253400   270254   0.9  0.27/0.61/7.51/1.75
+     240 produce    3404375   274726   0.9  0.19/0.11/6.60/1.78
+     250 produce    3545389   297524   1.9  0.00/0.03/4.53/2.29
+     260 drain      3649329   297524   9.9  0.00/2.01/4.26/1.09
+     267 drain      3733156   169962  17.7  0.00/0.01/4.09/0.63
+     275 drain      3807119   169962  25.2  0.00/0.38/3.96/0.92
+     282 drain      3840000    12879  32.7  0.00/0.01/0.02/0.19
+     290 drain      3840000    12879  40.0  0.00/0.32/0.08/0.10
+     297 drain      3840000        0  47.4  0.00/0.01/0.02/0.31
+results           loadtest/results/20261209T025110Z

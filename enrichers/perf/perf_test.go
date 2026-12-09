@@ -7,13 +7,14 @@
 // The figures are process CPU time, so they include the garbage collector's work
 // on other cores. One flow per batch, as in the pipeline.
 //
-//   - DemoFlow: a new 43-column row each time; subtract "off" (building it).
+//   - DemoFlow: a new 45-column row each time (the pipeline's row with Kafka
+//     provenance); subtract "off" (building it).
 //   - ColumnsPresent: the runtime alone, on rows that already have the columns.
 //     Here "all" is the sum of the three.
 //   - RowGrowth: no enricher at all, only N assignments to a new row. The row is
 //     a Go map; its 57th key makes it move to a table twice the size (rehash of
 //     every key, ~4.9 KB more garbage). So a flow pays that once as soon as more
-//     than 13 columns are added to it, whatever adds them: none of the three
+//     than 11 columns are added to it, whatever adds them: none of the three
 //     shipped enrichers does alone (5, 10, 4), together they do (19). That is why
 //     DemoFlow "all" costs more than the three added up.
 package perf
@@ -35,7 +36,7 @@ import (
 	"github.com/metajar/sanzu/enrichers/sdk"
 )
 
-const rowColumns = 43
+const rowColumns = 45
 
 // demoRows are normalized flows of the demo exporters between demo customers:
 // every lookup of the three enrichers is a hit.
@@ -62,6 +63,7 @@ func demoRows() []sdk.Row {
 		for c := range strings.FieldsSeq("flow_type exporter_name exporter_site exporter_role in_if_name in_if_description in_if_boundary out_if_name out_if_description out_if_boundary src_country dst_country src_net_name src_net_site src_net_role src_net_tenant dst_net_name dst_net_site dst_net_role dst_net_tenant") {
 			row[c] = "v"
 		}
+		row["kafka_partition"], row["kafka_offset"] = int64(n%24), int64(1_000_000+n)
 		row["enrich_missing"] = []any{}
 		rows = append(rows, row)
 	}
@@ -195,7 +197,7 @@ var sink sdk.Row
 func BenchmarkRowGrowth(b *testing.B) {
 	base := demoRows()
 	var v any = "x"
-	for _, add := range []int{0, 5, 10, 13, 14, 19} {
+	for _, add := range []int{0, 5, 10, 11, 12, 19} {
 		cols := make([]string, add)
 		for i := range cols {
 			cols[i] = fmt.Sprintf("added_column_%02d", i)

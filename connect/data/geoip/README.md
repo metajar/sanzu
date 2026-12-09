@@ -25,7 +25,7 @@ Space where both are unknown has no record, so a lookup there is a clean miss.
 Things to know about these settings:
 - Paths are as seen inside the Connect container, where the repo's `connect/` directory is mounted at `/connect`.
 - An empty variable counts as unset.
-- If the file is missing or not of an ASN type, Connect fails at startup: Bento exits, and Redpanda Connect logs the error and never becomes ready.
+- If the file is missing or is not an mmdb, Connect does **not** stop: in the stack (Redpanda Connect, started with `run --chilled`) it stays ready, `geoip` flags every flow in `enrich_missing` and counts each in `sanzu_enrich_errors_total`, and the other processors carry on; Bento, the compatibility runtime, refuses to start instead (it builds resources eagerly). `make test-enrichment-degraded` proves it per data file, missing and corrupt. A valid mmdb of another type also loads: one whose records lack the ASN fields (e.g. a plain GeoLite2-Country DB) makes every lookup raise an error, so it is counted, not silent.
 - **Do not point `GEOIP_DB` at a plain GeoLite2-ASN or DB-IP ASN file.** It would load, but it would report AS organization names as countries. Always run `geoip_compile.py` first.
 
 ## geoip_compile.py

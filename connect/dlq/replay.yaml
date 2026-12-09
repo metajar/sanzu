@@ -146,9 +146,11 @@ pipeline:
                   # inside it, so a transient error must never enter it: it stays flagged
                   # and `retry` repeats the INSERT.
                   - switch:
-                      # Same DATA-error test as connect/pipeline.yaml (&data_error).
+                      # Same DATA-error test as connect/pipeline.yaml (&data_error): an unknown
+                      # field (the schema is behind the row) is transient there and here.
                       - check: >-
-                          errored() && error().re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b")
+                          errored() && error().re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b") &&
+                          !error().re_match("Code: 117\\. DB::Exception: Unknown field found while parsing")
                         processors:
                           - catch:
                               - mapping: |
@@ -205,7 +207,7 @@ output:
                   topic: "${KAFKA_TOPIC_DLQ:flows-dlq}"
                   key: '${! @kafka_key }'
                   metadata:
-                    include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of)$" ]
+                    include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of|source)$" ]
                 processors:
                   # sanzu_stage / sanzu_input_batch pass through unchanged: a copy of a 0.1.0
                   # record (neither header) must stay legacy, or a later default run would

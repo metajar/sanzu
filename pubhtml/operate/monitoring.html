@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Monitoring and alerts · Sanzu</title>
-<meta name="description" content="What Prometheus scrapes, how Kafka lag is measured in records and in time, every Sanzu alert, and the loss that no metric can show.">
-<meta name="sanzu:source" content="prometheus/prometheus.yaml prometheus/scrape.d/ops.yaml prometheus/rules/sanzu-alerts.yaml prometheus/rules/sanzu-ops-alerts.yaml prometheus/rules/sanzu-ops-recording.yaml docs/operations-runbook.md grafana/dashboards/operations.json deploy/docker/kafka.yaml prometheus/rules/sanzu-recording.yaml README.md grafana/dashboards/pipeline-health.json goflow2/README.md deploy/helm/README.md deploy/helm/sanzu/templates/monitoring/podmonitors.yaml deploy/helm/sanzu/templates/monitoring/prometheusrules.yaml docs/dlq-replay.md">
+<meta name="description" content="What Prometheus scrapes, how Kafka lag is measured in records and in time, every Sanzu alert, raw-against-rollup reconciliation, and the loss that no metric can show.">
+<meta name="sanzu:source" content="prometheus/prometheus.yaml prometheus/scrape.d/ops.yaml prometheus/rules/sanzu-alerts.yaml prometheus/rules/sanzu-ops-alerts.yaml prometheus/rules/sanzu-ops-recording.yaml docs/operations-runbook.md grafana/dashboards/operations.json deploy/docker/kafka.yaml prometheus/rules/sanzu-recording.yaml README.md grafana/dashboards/pipeline-health.json goflow2/README.md deploy/helm/README.md deploy/helm/sanzu/templates/monitoring/podmonitors.yaml deploy/helm/sanzu/templates/monitoring/prometheusrules.yaml docs/dlq-replay.md docs/rollups.md docs/schema.md docs/benchmarks/insert-faults.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/operate/monitoring.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sanzu">
 <meta property="og:title" content="Monitoring and alerts · Sanzu">
-<meta property="og:description" content="What Prometheus scrapes, how Kafka lag is measured in records and in time, every Sanzu alert, and the loss that no metric can show.">
+<meta property="og:description" content="What Prometheus scrapes, how Kafka lag is measured in records and in time, every Sanzu alert, raw-against-rollup reconciliation, and the loss that no metric can show.">
 <meta property="og:url" content="https://sanzu.henrynetworks.com/operate/monitoring.html">
 <meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
 <meta property="og:image:width" content="1200">
@@ -135,7 +135,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 9</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/<wbr>prometheus.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/scrape.d/ops.yaml">prometheus/<wbr>scrape.d/<wbr>ops.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-ops-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-ops-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/<wbr>operations-runbook.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/operations.json">grafana/<wbr>dashboards/<wbr>operations.json</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/kafka.yaml">deploy/<wbr>docker/<wbr>kafka.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/monitoring/podmonitors.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>monitoring/<wbr>podmonitors.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/monitoring/prometheusrules.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>monitoring/<wbr>prometheusrules.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/<wbr>prometheus.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/scrape.d/ops.yaml">prometheus/<wbr>scrape.d/<wbr>ops.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-ops-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-ops-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/<wbr>operations-runbook.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/operations.json">grafana/<wbr>dashboards/<wbr>operations.json</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/kafka.yaml">deploy/<wbr>docker/<wbr>kafka.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/monitoring/podmonitors.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>monitoring/<wbr>podmonitors.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/monitoring/prometheusrules.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>monitoring/<wbr>prometheusrules.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/<wbr>benchmarks/<wbr>insert-faults.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -166,6 +166,7 @@
     <tr><td><code>connect</code></td><td><code>connect:4195</code></td><td><code>input_received</code>, <code>processor_received</code>, <code>output_sent</code>, <code>output_error</code>, <code>output_latency_ns</code>, <code>kafka_lag</code>, <code>sanzu_enrich_*</code></td></tr>
     <tr><td><code>clickhouse</code></td><td><code>clickhouse-01:9363</code>, <code>clickhouse-02:9363</code></td><td><code>ClickHouseProfileEvents_*</code> (inserted rows, insert queries and their time), <code>ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay</code></td></tr>
     <tr><td><code>clickhouse-tables</code></td><td>both replicas, HTTP 8123</td><td><code>sanzu_clickhouse_table_rows{table}</code>: active rows per table, from a read-only SQL query</td></tr>
+    <tr><td><code>clickhouse-rollup-reconcile</code> (every 60 s)</td><td>both replicas, HTTP 8123</td><td><code>sanzu_rollup_mismatch_hours{rollup, replica}</code>, <code>sanzu_rollup_check_age_seconds{replica}</code>: the raw-against-rollup checks of <code>sanzu.rollup_reconcile</code>. See <a href="#rollup-reconciliation">Rollup reconciliation</a></td></tr>
     <tr><td><code>clickhouse-exporters</code> (every 60 s)</td><td><code>clickhouse-01:8123</code> only</td><td><code>sanzu_exporter_last_flow_age_seconds</code>, <code>sanzu_exporter_unknown_sampling_ratio</code>, per exporter</td></tr>
     <tr><td><code>kafka-broker</code></td><td><code>kafka:9404</code> (<a href="#broker-jmx-exporter">JMX exporter</a>)</td><td>Under-replicated, under-min-ISR and offline partitions, ISR changes, request latency, log size</td></tr>
     <tr><td><code>kafka-disk</code></td><td><code>kafka-disk:9100</code></td><td>Size and free space of the whole filesystem under the Kafka data volume</td></tr>
@@ -258,6 +259,8 @@
     <tr><td><a href="#sanzuenrichmentdatastale"><code>SanzuEnrichmentDataStale</code></a></td><td>GeoIP over 35 days old, inventory over 90</td><td>15m</td><td>warning</td></tr>
     <tr><td><a href="#sanzuexportersilent"><code>SanzuExporterSilent</code></a></td><td>no flows from an exporter for over 10 minutes</td><td>5m</td><td>warning</td></tr>
     <tr><td><a href="#sanzuexporterunknownsamplingrate"><code>SanzuExporterUnknownSamplingRate</code></a></td><td>over 1% of an exporter's bytes without a rate</td><td>15m</td><td>warning</td></tr>
+    <tr><td><a href="#sanzurollupmismatch"><code>SanzuRollupMismatch</code></a></td><td>a rollup disagrees with the raw flows</td><td>5m</td><td>warning</td></tr>
+    <tr><td><a href="#sanzurollupreconcilestale"><code>SanzuRollupReconcileStale</code></a></td><td>no reconciliation check for over an hour</td><td>5m</td><td>warning</td></tr>
   </tbody>
 </table>
 </div>
@@ -273,9 +276,10 @@
 <p><strong>Do:</strong> if Connect is at its CPU request, add replicas. If it is idle, look at ClickHouse (insert latency, output errors) and at <em>Lag per partition</em>: one partition far above the rest means one very busy exporter. See <a href="sizing.html">Sizing and scaling</a>.</p>
 
 <h3 id="sanzucollectorreceivedrops">SanzuCollectorReceiveDrops</h3>
-<p><strong>Rule:</strong> <code>goflow2_flow_dropped_packets_total</code> increased in the last 5 minutes, held 1 minute.</p>
+<p><strong>Rule:</strong> <code>goflow2_flow_dropped_packets_total</code> increased in the last 5 minutes, or a series was born non-zero within them, held 1 minute.</p>
 <p><strong>It means:</strong> goflow2 received packets but dropped them before decoding because its internal queue was full. Those flows are lost.</p>
-<p><strong>Do:</strong> see whether goflow2 is short of CPU and whether Kafka, where it writes, is healthy. The queue holds up to 1,000,000 packets per listener by default, which is <a href="../start/your-own-flows.html#check-for-udp-loss">more than goflow2's memory limit can hold</a>; with a smaller <code>queue_size</code> set, the excess shows up in this counter. Kernel drops are a separate loss, covered by the next alert.</p>
+<p><strong>Do:</strong> see whether goflow2 is short of CPU and whether Kafka, where it writes, is healthy. The queue is bounded at 1,500 packets per listener (Helm value <code>goflow2.queueSize</code>), so the excess shows up in this counter instead of running the collector out of memory; sizing and how to change it are in <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a> ("Queue bound"). Kernel drops are a separate loss, covered by the next alert.</p>
+<p>The rule has a second arm because a burst of drops that starts and ends inside one scrape interval creates the counter series at its final value, which an <code>increase()</code> over it reads as zero: a series that did not exist 5 minutes ago counts with its whole value instead. To avoid firing on old drops again after a Prometheus restart, that arm also requires the target to have been up 5 minutes ago.</p>
 
 <h3 id="sanzucollectorudploss">SanzuCollectorUdpLoss</h3>
 <p><strong>Rule:</strong> <code>sanzu:collector_udp_loss:ratio_rate5m &gt; 0.001</code> (0.1%) for 5 minutes, per goflow2 instance. One short burst stays quiet.</p>
@@ -285,7 +289,7 @@
 <ul>
   <li>Raise <code>goflow2.resources.requests.cpu</code>, or add <code>goflow2.replicas</code>. Each exporter stays on one pod, so more replicas help only when many exporters share the load.</li>
   <li>Set <code>net.core.rmem_default</code> (for example 8388608, with <code>net.core.rmem_max</code> the same) on the nodes, through your node configuration. A pod cannot set it. Then restart the Deployment.</li>
-  <li>Open more sockets with <code>goflow2.extraArgs: ["-listen=netflow://:2055?count=8,sflow://:6343?count=4"]</code>. One exporter always lands on one socket.</li>
+  <li>Open more sockets with <code>goflow2.extraArgs: ["-listen=netflow://:2055?queue_size=1500&count=8,sflow://:6343?queue_size=1500&count=4"]</code>. A custom <code>-listen</code> replaces the shipped one (the last <code>-listen</code> wins), so repeat <code>queue_size</code> in it; the sockets share the listener's single queue, so <code>count</code> does not change the memory bound. One exporter always lands on one socket.</li>
 </ul>
 
 <h3 id="sanzucollectordecodeerrors">SanzuCollectorDecodeErrors</h3>
@@ -318,6 +322,16 @@
 <p><strong>It means:</strong> neither the flows nor the inventory give a sampling rate, so dashboards count that traffic 1:1 and under-count it by the real rate.</p>
 <p><strong>Do:</strong> make the router send its sampler option table (Cisco: <code>option sampler-table</code>, refresh 60 s or less), or set its <code>sampling_rate</code> in <code>connect/data/exporters.csv</code>, run <code>make enrich-data</code> and restart Connect. Stored rows are not rescaled. In the Docker demo this fires for the two NetFlow v5 <code>generator</code> containers, correctly.</p>
 
+<h3 id="sanzurollupmismatch">SanzuRollupMismatch</h3>
+<p><strong>Rule:</strong> <code>sanzu_rollup_mismatch_hours</code> (from the <code>clickhouse-rollup-reconcile</code> scrape) is above 0 for 5 minutes, per rollup and replica. The table behind it already requires two checks 15 minutes apart to agree on a difference, so <code>for</code> only rides out a missed scrape.</p>
+<p><strong>It means:</strong> for that many closed hours, flows, bytes or packets in a rollup differ from the raw flows on that replica, so dashboards reading that rollup are wrong for them. See <a href="#rollup-reconciliation">Rollup reconciliation</a> for what a check is and what it cannot see.</p>
+<p><strong>Do:</strong> follow the runbook in <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a> ("When SanzuRollupMismatch fires"): list the hours, rule out a replica catching up or late data still arriving, then decide which side is wrong. <strong>Run the provenance audit for the hour before rebuilding anything:</strong> if raw holds a block twice (possible after a ClickHouse crash mid-insert) and the rollups agree, rebuilding from raw would copy the duplicates into rollups that were right — and note that a rollup agreeing with raw does not prove raw right: in the measured cases one rollup was doubled along with raw and both were wrong. Rebuild only by deleting the hour first; re-inserting without the delete counts it twice.</p>
+
+<h3 id="sanzurollupreconcilestale">SanzuRollupReconcileStale</h3>
+<p><strong>Rule:</strong> <code>sanzu_rollup_check_age_seconds</code> is above 3600 for 5 minutes, per replica.</p>
+<p><strong>It means:</strong> the refreshable view <code>sanzu.rollup_reconcile_mv</code> should write a check every 15 minutes and has not for over an hour, so a raw/rollup difference on that replica would go unnoticed. Until it is fixed, "no mismatch" from that replica means nothing. A very large age means no check has ever been recorded.</p>
+<p><strong>Do:</strong> on that replica look at <code>status</code> and <code>exception</code> in <code>system.view_refreshes</code> (view <code>rollup_reconcile_mv</code>); <code>SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv</code> runs a check now.</p>
+
 <div class="callout callout-warning">
   <p class="callout-title">Exporter alerts need their series</p>
   <p>The last two alerts read the <code>clickhouse-exporters</code> job. On Kubernetes it exists only with <code>monitoring.serviceMonitors.enabled</code>; without it the rules load and never fire. The job also reads from one ClickHouse pod only: if that pod is down, the series go stale.</p>
@@ -327,7 +341,7 @@
 <p>The broker's own metrics come from the Prometheus JMX exporter 1.7.0, a Java agent inside Kafka. The first <code>make up</code> downloads it from GitHub into <code>deploy/docker/.cache/jmx/</code> and checks its sha256; later starts reuse the copy. Without a jar that matches, or if the agent cannot start, <strong>Kafka starts without it</strong>, because monitoring must not stop the flows. Then <code>SanzuTargetDown</code> fires for <code>kafka-broker</code>, the panels that need JMX stay empty and <code>SanzuKafkaUnderMinIsr</code> cannot fire. Lag and offsets are not affected. Without access to GitHub, set <code>JMX_AGENT_URL</code> to a mirror of the same file, or save it as <code>deploy/docker/.cache/jmx/jmx_prometheus_javaagent.jar</code>, then recreate Kafka.</p>
 
 <h2 id="pipeline-health">The Pipeline health dashboard</h2>
-<p>It reads Prometheus and shows, over the last hour by default: flows/s per tier; collector input and rows inserted; Kafka brokers and targets down; consumer lag in total and per partition; collector drops and decode errors; kernel UDP drops ahead of goflow2; dead-letter rate and output errors; insert latency, insert query time, failed inserts and replication delay; and enrichment misses, miss ratio and data age per lookup. Panel by panel: <a href="dashboards.html">Dashboards tour</a>.</p>
+<p>It reads Prometheus and shows, over the last hour by default: flows/s per tier; collector input and rows inserted; Kafka brokers and targets down; consumer lag in total and per partition; collector drops and decode errors; kernel UDP drops ahead of goflow2; dead-letter rate and output errors; insert latency, insert query time, failed inserts and replication delay; enrichment misses, miss ratio and data age per lookup; and a collapsed <em>Provenance</em> row. Panel by panel: <a href="dashboards.html">Dashboards tour</a>.</p>
 
 <h2 id="udp-loss">UDP loss ahead of the collector</h2>
 <p>Flows arrive over UDP, which never resends. goflow2 counts only packets it has read. A datagram that arrives while a socket's receive buffer is full is dropped by the kernel before that. Since 0.1.1 those drops are measured.</p>
@@ -347,10 +361,28 @@
 <p>On Kubernetes, <code>SanzuCollectorUdpLoss</code> needs these series: <code>goflow2.udpMetrics.enabled</code> for the sidecar, <code>monitoring.serviceMonitors.enabled</code> for the PodMonitor, <code>monitoring.prometheusRules.enabled</code> for the rules, and a Prometheus that picks them up. If the Docker sidecar does not come back after goflow2 restarts, <code>SanzuTargetDown</code> fires for job <code>goflow2-udp</code>.</p>
 <p><strong>Still not counted:</strong> loss on the network, on the host's or node's interface, in Docker's published-port path, or in the load balancer path before a packet reaches the pod. Compare with the exporters' own sent counters. Lost flows cannot be recovered.</p>
 
+<h2 id="rollup-reconciliation">Rollup reconciliation</h2>
+<p>An insert into <code>flows_local</code> and the three rollup inserts it triggers are not one transaction: a crash between them can leave the raw rows stored and a rollup short, or the reverse. Sanzu does not prevent this; it detects it. A refreshable materialized view, <code>sanzu.rollup_reconcile_mv</code>, runs on every replica every 15 minutes and compares, per hour, <code>count()</code>, <code>sum(bytes)</code> and <code>sum(packets)</code> of that replica's <code>flows_local</code> with the same totals of its three rollups, appending the result to <code>sanzu.rollup_reconcile</code> (a plain MergeTree, per replica, kept 30 days).</p>
+<p>An hour is checked from 10 minutes after it ends. Each run checks the last 3 closed hours, one older hour in rotation (3 to 47 hours back, each hour coming up at least every 15 hours), <strong>the hour 48 hours before the last closed one</strong> — so every hour is looked at again 48 h 15 min to 49 h after it ends, after Kafka's default 48 h retention has passed for all of its flows — and up to 12 hours under 6 days old whose newest check differed. An hour is <strong>mismatched</strong> only when its two newest checks found the same non-zero difference: a single check can catch an insert or a replication fetch half way. With the 15-minute schedule, a difference in a recent hour is counted about 30 minutes after the hour ends; drift that appears late in an hour's life is found at its next visit, which can be up to about 15 hours later. A check started by hand with <code>SYSTEM REFRESH VIEW</code> counts like a scheduled one; leave time for replication between two manual checks, or a replica still fetching a part can read as a mismatch until a later check finds it equal.</p>
+<p>The two series above feed <a href="#sanzurollupmismatch">SanzuRollupMismatch</a> and <a href="#sanzurollupreconcilestale">SanzuRollupReconcileStale</a>. What the checks cannot see:</p>
+<ul>
+  <li>a difference that cancels out within one hour (the same flows, bytes and packets lost and doubled), or wrong dimension values with right totals;</li>
+  <li>rows that never reached <code>flows_local</code> (loss before ClickHouse is not a raw/rollup difference);</li>
+  <li>duplicates stored through <code>flows_local</code>: a batch inserted again after a crash between "stored" and "committed" fires the rollup views again, so raw and all three rollups inflate together and still agree. The <a href="../reference/schema.html#provenance">provenance audit</a> finds those while the raw rows are retained;</li>
+  <li>differences between two replicas, as long as each is consistent with itself;</li>
+  <li>drift that appears in an hour more than about 49 hours after it ended, unless the hour is already flagged: the 48-hour visit is fixed in the view and does not follow Kafka's retention, which Helm makes configurable (<code>kafka.topics.flowsRaw.retentionHours</code>, default 48), so with a longer retention, late data past 49 hours is not covered. A DLQ replay can also add rows to older hours (<code>flows-dlq</code> keeps 168 h, and replayed rows keep their <code>time_received</code>);</li>
+  <li>an hour's 48-hour visit on a replica that runs no check during that hour (down, or its refresh failing);</li>
+  <li>any hour older than 6 days: a mismatched hour that is not repaired within 6 days drops out of the count and the alert clears, although the rollups stay wrong (the rows stay in <code>rollup_reconcile</code> for 30 days).</li>
+</ul>
+<p>Full procedure, the mismatch runbook and the rebuild SQL: <a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>.</p>
+
 <h2 id="test-the-rules">Test the rules</h2>
 <pre><code>make test-monitoring-rules   # no stack: config check, rule unit and mutation tests, dashboard checks
 make test-monitoring         # running stack: targets up, one series per tier, health dashboard panels
-make test-udp-loss           # starts the stack, floods goflow2, checks the drop metric rises</code></pre>
+make test-udp-loss           # starts the stack, floods goflow2, checks the drop metrics rise
+make test-insert-faults      # starts the stack, kills ClickHouse and Connect mid-insert (~6 min)
+make test-rollups            # starts the stack, rollups, reconciliation and rebuild</code></pre>
+<p><code>make test-udp-loss</code> now also floods goflow2 hard enough that an unbounded decode queue would be OOM-killed, and checks that the bound holds: goflow2 stays up, the queue drops are counted and the <code>SanzuCollectorReceiveDrops</code> expression is above zero in Prometheus. <code>make test-insert-faults</code> is the fault-injection benchmark: <a href="../reference/benchmarks.html#insert-faults">Insert fault injection</a>.</p>
 
 </article>
 <!-- site:pagefoot -->
@@ -382,11 +414,14 @@ make test-udp-loss           # starts the stack, floods goflow2, checks the drop
         <li><a href="#sanzuenrichmentdatastale">SanzuEnrichmentDataStale</a></li>
         <li><a href="#sanzuexportersilent">SanzuExporterSilent</a></li>
         <li><a href="#sanzuexporterunknownsamplingrate">SanzuExporterUnknownSamplingRate</a></li>
+        <li><a href="#sanzurollupmismatch">SanzuRollupMismatch</a></li>
+        <li><a href="#sanzurollupreconcilestale">SanzuRollupReconcileStale</a></li>
       </ol>
     </li>
     <li><a href="#broker-jmx-exporter">Broker JMX exporter (Docker)</a></li>
     <li><a href="#pipeline-health">The Pipeline health dashboard</a></li>
     <li><a href="#udp-loss">UDP loss ahead of the collector</a></li>
+    <li><a href="#rollup-reconciliation">Rollup reconciliation</a></li>
     <li><a href="#test-the-rules">Test the rules</a></li>
   </ol>
 </aside>

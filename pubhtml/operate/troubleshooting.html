@@ -232,7 +232,7 @@ make logs SERVICE=connect</code></pre>
   </tbody>
 </table>
 </div>
-<p>If one lookup flags <em>every</em> flow and <code>sanzu_enrich_errors_total</code> rises, its data file is missing or corrupt. The Connect log says <code>Failed to obtain processor resource</code>. Run <code>make enrich-data</code> (or fix <code>GEOIP_DB</code>) and restart Connect. Procedure: <a href="enrichment-data.html">Refresh enrichment data</a>.</p>
+<p>If one lookup flags <em>every</em> flow and <code>sanzu_enrich_errors_total</code> rises, its data file is missing or corrupt. Connect keeps running: every flow is still stored, flagged in <code>enrich_missing</code>, and counted in <code>sanzu_enrich_errors_total</code> — it does not stop, and nothing goes to <code>flows-dlq</code> for this. The Connect log says <code>Failed to obtain processor resource</code>. Run <code>make enrich-data</code> (or fix <code>GEOIP_DB</code>) and restart Connect; for a changed <code>GEOIP_DB</code> environment variable, recreate it instead (<code>make up</code> in Docker, since <code>docker compose restart</code> keeps the old environment). Procedure: <a href="enrichment-data.html">Refresh enrichment data</a>.</p>
 
 <h2 id="low-totals">Totals are far too low or doubled</h2>
 <ul>
@@ -263,11 +263,11 @@ make logs SERVICE=connect</code></pre>
   <li>Raise the socket buffer on the Docker host, or on the Kubernetes nodes that run goflow2. goflow2 v2.2.7 does not set its own size, so raising <code>net.core.rmem_max</code> alone changes nothing:
 <pre><code>sysctl -w net.core.rmem_default=8388608 net.core.rmem_max=8388608</code></pre>
   Make it permanent (for example in <code>/etc/sysctl.d/</code>), then recreate the goflow2 container, or restart the Deployment: the size applies when a socket opens.</li>
-  <li>With many exporters, open more sockets, each with its own buffer: <code>-listen=netflow://:2055?count=8,sflow://:6343?count=4</code> (on Kubernetes through <code>goflow2.extraArgs</code>). One exporter always lands on one socket.</li>
+  <li>With many exporters, open more sockets, each with its own buffer: <code>-listen=netflow://:2055?queue_size=1500&count=8,sflow://:6343?queue_size=1500&count=4</code> (on Kubernetes through <code>goflow2.extraArgs</code>; a custom <code>-listen</code> replaces the shipped one, so keep <code>queue_size</code> in it). One exporter always lands on one socket.</li>
 </ol>
-<div class="callout callout-warning">
-<p class="callout-title">A hard flood can run goflow2 out of memory</p>
-<p>Packets goflow2 has read but not decoded wait in a queue of up to 1,000,000 packets per listener (<code>queue_size</code>, the default), each with a 9000-byte buffer. That is far more than its memory limit (256M in Docker, 512Mi on Helm). A 3 s flood of about 600,000 packets/s killed it in Docker. Setting <code>?queue_size=N</code> on <code>-listen</code> bounds the queue (budget about 9 kB x N per listener); the excess is then dropped and counted (<code>SanzuCollectorReceiveDrops</code>). The shipped configuration does not set it. This also applied to 0.1.0.</p>
+<div class="callout callout-note">
+<p class="callout-title">The decode queue is bounded, so a flood drops and counts instead of killing goflow2</p>
+<p>Packets goflow2 has read but not decoded wait in a queue in memory, capped at 1,500 packets per listener (<code>?queue_size=1500</code> on the shipped <code>-listen</code>; Helm value <code>goflow2.queueSize</code>). goflow2's own default is a million queued packets of about 9 kB each — far more than its memory limit — and a decode-heavy flood OOM-killed an unbounded collector within a second in testing (that was the state in 0.1.0 and 0.1.1). With the bound, whatever overflows is dropped and counted in <code>goflow2_flow_dropped_packets_total</code> (<code>SanzuCollectorReceiveDrops</code>): measured peak 51 % of the Docker memory limit, no drops at 49,200 valid flows/s. Sizing and how to change it: <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>, "Queue bound".</p>
 </div>
 <p>If <code>SanzuTargetDown</code> fires for job <code>goflow2-udp</code> in Docker, recreate the counter container: <code>docker compose -f deploy/docker/compose.yaml up -d --force-recreate goflow2-netstat</code> (if you have a <code>./.env</code>, add <code>--env-file .env</code> after <code>compose</code>).</p>
 

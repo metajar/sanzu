@@ -9,7 +9,7 @@
 
 *Named for the Sanzu River (三途の川), the river of three crossings: every flow crosses it on its way from the network to the dashboards.*
 
-Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows and publishes them to **Kafka**. **Redpanda Connect** decodes, normalizes and enriches them and writes them to a replicated **ClickHouse** cluster, which **Grafana** queries. Requirements and design are in the PRD: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). This repo currently holds milestone 1: the full Docker stack with demo flow sources.
+Sanzu is a self-hosted NetFlow/IPFIX/sFlow pipeline. **goflow2** collects flows and publishes them to **Kafka**. **Redpanda Connect** decodes, normalizes and enriches them and writes them to a replicated **ClickHouse** cluster, which **Grafana** queries. Requirements and design are in the PRD: [docs/prd-netflow-pipeline.md](docs/prd-netflow-pipeline.md). This repo currently holds PRD milestones 1-3 and 5 - the full Docker stack with demo flow sources and monitoring, the schema with rollups and dashboards, the enrichment processors, and the Helm chart - plus the milestone 4 load-test harness and its measured verdict ([docs/benchmarks/load-test-b.md](docs/benchmarks/load-test-b.md)). The production pilot (milestone 6) and rollout are not part of it.
 
 ## Quick start
 
@@ -113,6 +113,7 @@ Prometheus (`deploy/docker/monitoring.yaml`, config `prometheus/prometheus.yaml`
 | `clickhouse` | `clickhouse-0{1,2}:9363` | `ClickHouseProfileEvents_InsertedRows`, `..._InsertQuery`, `..._InsertQueryTimeMicroseconds`, `ClickHouseAsyncMetrics_ReplicasMaxAbsoluteDelay` |
 | `clickhouse-tables` | `clickhouse-0{1,2}:8123` | `sanzu_clickhouse_table_rows{table}`: active rows per `sanzu` table, from a read-only SQL query in ClickHouse's Prometheus output format |
 | `clickhouse-exporters` (every 60 s) | `clickhouse-01:8123` (one target: the query reads the Distributed rollups) | `sanzu_exporter_last_flow_age_seconds{exporter, exporter_name}`, `sanzu_exporter_unknown_sampling_ratio{exporter, exporter_name}`: per-exporter last flow and unknown-sampling share, from a read-only SQL query on `flows_1m` / `flows_1h`, as `sanzu_metrics` |
+| `clickhouse-rollup-reconcile` (every 60 s) | `clickhouse-0{1,2}:8123` (each replica: the check runs per replica) | `sanzu_rollup_mismatch_hours{rollup, replica}`: closed hours whose two newest reconciliation checks found the same raw/rollup difference; `sanzu_rollup_check_age_seconds{replica}`: age of the newest check. Read from `sanzu.rollup_reconcile` as `sanzu_metrics` ([docs/rollups.md, Reconciliation](docs/rollups.md#reconciliation-raw-against-the-rollups)) |
 | `kafka-broker` | `kafka:9404` (JMX exporter) | under-replicated, under-min-ISR and offline partitions, ISR shrinks and expands, request latency, log size per partition |
 | `kafka-disk` | `kafka-disk:9100` | `node_filesystem_avail_bytes`, `node_filesystem_size_bytes` of the filesystem under the Kafka data volume. That is the whole filesystem, shared with whatever else Docker keeps there |
 | `keeper` | `clickhouse-keeper:9363` | `ClickHouseMetrics_Keeper*`, `ClickHouseProfileEvents_Keeper*` |
@@ -136,6 +137,8 @@ There are two sets of alerts, and thresholds in both are starting points. The [o
 | `SanzuEnrichmentDataStale` | `sanzu_enrich_data_age_seconds` > 35 days for `geoip` (missed monthly DB refresh) or > 90 days for `exporter`, `interface`, `prefix` (inventory not rebuilt), for 15 m |
 | `SanzuExporterSilent` | an exporter seen in the last 7 days has had no flows in `flows_1m` for > 10 min, for 5 m |
 | `SanzuExporterUnknownSamplingRate` | > 1% of an exporter's reported bytes (unscaled) in the last 15 min have `sampling_rate` 0 (not reported and not in `exporters.csv`), for 15 m. Fires in the Docker demo for the two NetFlow generator exporters: they send rate 0 and are not in the inventory. |
+| `SanzuRollupMismatch` | on a replica, a closed hour of `flows_1m`, `flows_5m` or `flows_1h` differs from the raw flows in flows, bytes or packets, the same in the two newest checks, for 5 m. Repair: [docs/rollups.md](docs/rollups.md#rebuild-a-rollup-from-raw) |
+| `SanzuRollupReconcileStale` | a replica has written no reconciliation check for over 1 h, for 5 m |
 
 The two exporter alerts read the `sanzu_exporter_*` gauges of the `clickhouse-exporters` job (`prometheus/prometheus.yaml`). Each scrape reads the last 75 minutes of `flows_1m` and 7 days of `flows_1h`, not the whole 7-day `flows_1m`. On Kubernetes the chart scrapes the same query from one ClickHouse pod (`deploy/helm/sanzu/templates/monitoring/podmonitors.yaml`). The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
 
@@ -174,7 +177,7 @@ make test-monitoring-rules  # no stack: promtool config check, rule unit tests (
 make test-udp-loss          # make up, then flood goflow2 (fixed datagram count) and check the kernel drop metric rises
 ```
 
-**UDP loss ahead of the collector (PRD M4).** `goflow2_flow_dropped_packets_total` counts packets goflow2 dropped from its own queue. Datagrams the kernel drops because a goflow2 socket buffer is full are counted by `goflow2-netstat`, a node-exporter in goflow2's network namespace (on Kubernetes a sidecar in the goflow2 pod, `goflow2.udpMetrics`), and shown on the Pipeline health dashboard; `make test-udp-loss` floods the stack to check it. Loss on the network, on the host interface or in Docker's published-port path is still not counted. What to do when `SanzuCollectorUdpLoss` fires: [goflow2/README.md](goflow2/README.md#udp-loss).
+**UDP loss ahead of the collector (PRD M4).** `goflow2_flow_dropped_packets_total` counts packets goflow2 dropped from its own decode queue, which is bounded so a flood drops and counts instead of OOM-killing the collector ([goflow2/README.md, Queue bound](goflow2/README.md#queue-bound)). Datagrams the kernel drops because a goflow2 socket buffer is full are counted by `goflow2-netstat`, a node-exporter in goflow2's network namespace (on Kubernetes a sidecar in the goflow2 pod, `goflow2.udpMetrics`), and shown on the Pipeline health dashboard; `make test-udp-loss` floods the stack to check it. Loss on the network, on the host interface or in Docker's published-port path is still not counted. What to do when `SanzuCollectorUdpLoss` fires: [goflow2/README.md](goflow2/README.md#udp-loss).
 
 ## Load test B (benchmark gate)
 

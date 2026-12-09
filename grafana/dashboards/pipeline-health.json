@@ -35,7 +35,7 @@
   "templating": {
     "list": []
   },
-  "description": "Sanzu pipeline end to end: flows/s per tier, Kafka lag, drops, DLQ, insert latency, enrichment (PRD 7.7 M3). Data: Prometheus (uid prometheus).",
+  "description": "Sanzu pipeline end to end: flows/s per tier, Kafka lag, drops, DLQ, insert latency, enrichment (PRD 7.7 M3). Data: Prometheus (uid prometheus); the collapsed Provenance row reads ClickHouse (uid clickhouse).",
   "panels": [
     {
       "type": "row",
@@ -1182,6 +1182,134 @@
           "range": false,
           "instant": true,
           "editorMode": "code"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Provenance: raw flows by Kafka offset (expand to run; scans sanzu.flows)",
+      "id": 23,
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 46
+      },
+      "panels": [
+        {
+          "type": "timeseries",
+          "title": "Duplicate rows by Kafka offset",
+          "id": 24,
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "description": "Exact: raw rows beyond the first of one (kafka_partition, kafka_offset), i.e. redelivered flows, by time_received. Rows without provenance are left out. Duplicates made before Kafka have two offsets and are not counted. Scans the raw flows of the range, so keep it short: ranges of many hours can exceed the 120 s query limit. docs/schema.md, Provenance.",
+          "gridPos": {
+            "h": 8,
+            "w": 16,
+            "x": 0,
+            "y": 47
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "min": 0,
+              "decimals": 0,
+              "custom": {
+                "drawStyle": "bars",
+                "fillOpacity": 60,
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi"
+            }
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-clickhouse-datasource",
+                "uid": "clickhouse"
+              },
+              "editorType": "sql",
+              "pluginVersion": "4.25.0",
+              "format": 0,
+              "queryType": "timeseries",
+              "rawSql": "SELECT time, sum(extra) AS \"duplicate rows\"\nFROM (\n  SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, 60) SECOND) AS time,\n         count() - groupBitmap(kafka_offset) AS extra\n  FROM sanzu.flows\n  WHERE $__timeFilter(time_received) AND kafka_partition != 65535\n  GROUP BY time, kafka_partition\n)\nGROUP BY time\nORDER BY time"
+            }
+          ]
+        },
+        {
+          "type": "stat",
+          "title": "Kafka offsets without a stored row",
+          "id": 25,
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "description": "Per partition, offsets between the lowest and highest stored in the range (first 60 s and last 2 min left out) that no row since the start of the range has: dead-lettered, lost, still being inserted, or stored without provenance during an upgrade. Records re-sent by a DLQ replay with a time_received before the range also count here. Offsets lost at the very edges are not seen, and neither is loss before Kafka (UDP drops, records a broker lost under goflow2's acks=1). For the exact split run clickhouse/audit/provenance.py; scope: docs/schema.md, Provenance.",
+          "gridPos": {
+            "h": 8,
+            "w": 8,
+            "x": 16,
+            "y": 47
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 0,
+              "noValue": "no data",
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "orange",
+                    "value": 1
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            },
+            "colorMode": "value",
+            "graphMode": "none"
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "grafana-clickhouse-datasource",
+                "uid": "clickhouse"
+              },
+              "editorType": "sql",
+              "pluginVersion": "4.25.0",
+              "format": 1,
+              "queryType": "table",
+              "rawSql": "SELECT if(count() = 0, NULL, sum(hi - lo + 1 - bitmapCardinality(bitmapSubsetInRange(stored, lo, hi + 1)))) AS \"offsets without a row\"\nFROM (\n  SELECT minIf(kafka_offset, inside) AS lo, maxIf(kafka_offset, inside) AS hi, countIf(inside) AS n,\n         groupBitmapState(kafka_offset) AS stored\n  FROM (\n    SELECT kafka_partition, kafka_offset,\n           time_received >= $__fromTime + INTERVAL 60 SECOND\n             AND time_received < least($__toTime, now() - INTERVAL 120 SECOND) AS inside\n    FROM sanzu.flows\n    WHERE time_received >= $__fromTime AND kafka_partition != 65535\n  )\n  GROUP BY kafka_partition\n  HAVING n > 0\n)"
+            }
+          ]
         }
       ]
     }

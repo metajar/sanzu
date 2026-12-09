@@ -1,6 +1,6 @@
 #!/bin/sh
 # CI entry point (.woodpecker.yaml). Usage: ci/run.sh check | suite
-#   check  stack-free tests: make test test-helm test-monitoring-rules test-release test-enrichers
+#   check  stack-free tests: make test test-enrichment-degraded test-helm test-monitoring-rules test-release test-enrichers
 #          (needs Docker for the pinned tool images, python3, curl; no stack, no cluster)
 #   suite  the full suite: make down, make smoke, every `test*` make target, make down
 #          (needs Docker and Compose; brings the whole stack up on this host, ~5-10 min)
@@ -16,7 +16,7 @@ cd "$root" || exit 1
 [ -n "${CI:-}" ] && cp ci/env .env
 mode=${1:-check}
 case "$mode" in
-  check) targets="test test-helm test-monitoring-rules test-release test-enrichers" ;;
+  check) targets="test test-enrichment-degraded test-helm test-monitoring-rules test-release test-enrichers" ;;
   suite) targets="smoke $(sed -n 's/^\(test[a-z0-9_-]*\):.*/\1/p' Makefile | sort -u | tr '\n' ' ')" ;;
   *) echo "usage: ci/run.sh check|suite" >&2; exit 2 ;;
 esac

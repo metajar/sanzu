@@ -137,7 +137,7 @@ Resources per tier (Docker limits) and what was used (`docker stats`, average / 
 | Produced | 30,000,000 flows, 48,475 flows/s over the loader's run (the loader kept up) |
 | Sustained into ClickHouse | **32,018 rows/s** (steady window 140-630 s) |
 | Consumer lag | grew steadily ~17k flows/s, max 9.87 M records at the loader stop |
-| Stored vs produced | 23,958,474 stored when the 120 s drain limit ran out; produced - stored = 6.04 M and the last lag sample was 6.20 M. Stored + lag ≈ produced: they differ only by rows already stored whose offsets were not yet committed. The report's "loss 20 %" is that backlog, not loss. The gate run did not drain, so it cannot show duplicates. The verifier's drained 180 s run with the same settings did: 9,000,000 produced and 9,000,000 stored exactly, so no loss and no duplicates (33,636 rows/s sustained, drained in 238 s). DLQ 0. |
+| Stored vs produced | 23,958,474 stored when the 120 s drain limit ran out; produced - stored = 6.04 M and the last lag sample was 6.20 M. Stored + lag ≈ produced: they differ only by rows already stored whose offsets were not yet committed. The report's "loss 20 %" is that backlog, not loss. The gate run did not drain, so it cannot show duplicates. The verifier's drained 180 s run with the same settings did: 9,000,000 produced and 9,000,000 stored exactly: as many rows as records, which a loss cancelled by a duplicate would also give, so not proof of zero of either (records were not compared by ID; [insert-faults.md](insert-faults.md) does that) (33,636 rows/s sustained, drained in 238 s). DLQ 0. |
 | Time to queryable | while producing, newest stored flow was p50 9.2 s, p99 11.7 s, max 12.4 s old; it grows once a backlog builds, since Kafka holds what Connect has not reached yet |
 | Drain | not reached within 120 s (backlog of ~10 M at ~32k/s needs ~5 min) |
 | Enrichment misses | exporter 11.1 %, interface 16.4 %, prefix 5.1 %, geoip 0 % (as designed) |
@@ -186,7 +186,7 @@ with the sFlow demo source on (~16 flows/s, < 0.1 % of the offered rate; see B2 
 - **B kept up** at 16k flows/s on 2 replicas (82 % of A's capacity): rows/s matched the offered rate,
   lag stayed under 72k records (a few seconds), newest flow queryable within ~2 s. DLQ 0 in both runs;
   enrichment miss ratios as designed (exporter 10-13 %, interface 15-18 %, prefix 5 %, geoip 0 %).
-- **No loss, no duplicates (run B2)**. In B the report never saw the drain finish: after the loader
+- **Counts consistent with no loss and no duplicates (run B2)**; a count comparison cannot rule out a loss cancelled by a duplicate, and records were not compared by ID (that is [insert-faults.md](insert-faults.md)). In B the report never saw the drain finish: after the loader
   stopped, lag fell to a few dozen records but the stored count kept rising ~16 rows/s for the whole
   drain window. The cause is the harness, not Connect: the sFlow demo source (`sflow-demo`, added to
   the stack after the gate run) was not scaled to 0 by `loadtest/compose.override.yaml`, so it kept
@@ -195,11 +195,41 @@ with the sFlow demo source on (~16 flows/s, < 0.1 % of the offered rate; see B2 
   `flows_local` 3,853,920 on clickhouse-01 and 3,853,936 on clickhouse-02 a moment later (replication
   queues empty), consumer lag 80 at that moment (counts appended to the committed B2 report),
   i.e. stored = produced minus the 80-96 records still in flight (5-6 s of the demo trickle), and
-  stored never exceeded produced (no duplicates). B2 itself: 16,027 flows/s offered,
+  stored never exceeded produced. B2 itself: 16,027 flows/s offered,
   15,875 rows/s sustained, lag avg 10.6k / max 54k, time to queryable p50 1.7 s / p99 2.7 s, Connect
   6.57 cores, ClickHouse 2.09. The overlay now scales `sflow-demo` to 0 too, and
   `tests/loadtest_static.sh` (in `make test`) fails if any flow source other than the loader runs
   under it.
+
+## Re-run after accuracy-guard (2026-12-09)
+
+Run B repeated on the branch that adds the provenance columns (written by Connect's `normalize`), the
+pinned `sanzu_ingest` insert settings (`async_insert=0`) and the ops-observability work, same knobs as
+run B (`LOADTEST_RATE=16000 LOADTEST_DURATION=240`, 2 Connect x 5 CPUs, ClickHouse 3 CPUs,
+`LOADTEST_DRAIN_MAX_S=300`). Reports: [run 1](results/20261209T025110Z-B-accuracy-guard-16k.txt),
+[run 2](results/20261209T025709Z-B-accuracy-guard-16k.txt).
+
+| | B2 (0.1.1, 2026-12-05) | Run 1 | Run 2 |
+|---|---|---|---|
+| Verdict | PASS | **FAIL** | PASS (by 12 rows/s) |
+| Sustained rows/s (gate 15,680) | 15,875 | 14,844 | 15,692 |
+| Consumer lag avg / max | 10.6k / 54k | 171k / 298k | 310k / 404k |
+| Time to queryable p50 / p99 | 1.7 s / 2.7 s | 1.8 s / 2.0 s | 3.7 s / 11.7 s |
+| Connect cores avg | 6.57 | 6.68 | 6.91 |
+| Host 1-minute load, start to end | n/a | 3.0 to 10.8 | 8.3 to 13.2 (another stack running) |
+| Stored vs produced after drain | not drained | 3,840,000 = 3,840,000 | 3,840,000 = 3,840,000 |
+
+At 16,000 flows/s Connect now keeps up only marginally: in both runs lag grew for the whole run, where
+B2 held it near 10k. With about the same Connect CPU it stored fewer rows per second in run 1, i.e.
+roughly 9 % more Connect CPU per row. **The provenance fields account for about +1.7 % of it**:
+an independent micro-benchmark (pinned Connect 4.121.0 binary, the full `pipeline:` section with
+Kafka metadata set, 200k fixture records, 1 thread, 6 alternating pairs, user+sys CPU) measured
+57.25 s without and 58.20 s with them (paired differences -1.4 to +3.9 s, within noise). **The rest
+of the gap is not attributed**: the only other Connect hot-path change since 0.1.1 is the process
+and Go runtime metrics (`add_process_metrics`, `add_go_metrics`); host load during the runs (the
+second shared the host with another stack) is a plausible cause. A paired load-test A/B on a quiet
+host is needed before changing the [sizing](#sizing) figures, which were measured on 0.1.1. Equal stored and produced counts are consistent with no loss and no
+duplicates, not proof of either (see above).
 
 ## CPU profile (shipped configuration)
 
