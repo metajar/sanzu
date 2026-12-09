@@ -219,17 +219,42 @@ run B (`LOADTEST_RATE=16000 LOADTEST_DURATION=240`, 2 Connect x 5 CPUs, ClickHou
 | Host 1-minute load, start to end | n/a | 3.0 to 10.8 | 8.3 to 13.2 (another stack running) |
 | Stored vs produced after drain | not drained | 3,840,000 = 3,840,000 | 3,840,000 = 3,840,000 |
 
-At 16,000 flows/s Connect now keeps up only marginally: in both runs lag grew for the whole run, where
-B2 held it near 10k. With about the same Connect CPU it stored fewer rows per second in run 1, i.e.
-roughly 9 % more Connect CPU per row. **The provenance fields account for about +1.7 % of it**:
-an independent micro-benchmark (pinned Connect 4.121.0 binary, the full `pipeline:` section with
-Kafka metadata set, 200k fixture records, 1 thread, 6 alternating pairs, user+sys CPU) measured
-57.25 s without and 58.20 s with them (paired differences -1.4 to +3.9 s, within noise). **The rest
-of the gap is not attributed**: the only other Connect hot-path change since 0.1.1 is the process
-and Go runtime metrics (`add_process_metrics`, `add_go_metrics`); host load during the runs (the
-second shared the host with another stack) is a plausible cause. A paired load-test A/B on a quiet
-host is needed before changing the [sizing](#sizing) figures, which were measured on 0.1.1. Equal stored and produced counts are consistent with no loss and no
-duplicates, not proof of either (see above).
+At 16,000 flows/s Connect kept up only marginally in both runs: lag grew for the whole run, where B2 held it near 10k. Run 1 stored fewer rows per second with about the same Connect CPU, which read as roughly 9 % more Connect CPU per row. **That figure is not confirmed and is withdrawn** (the paired measurement is in [the next section](#011-against-8d7550d-paired-runs-under-shared-load-2026-12-09)). Those two runs were starved by host load (the second shared the host with another stack), and an independent micro-benchmark (pinned Connect 4.121.0 binary, the full `pipeline:` section with Kafka metadata set, 200k fixture records, 1 thread, 6 alternating pairs, user+sys CPU) measured the provenance fields at about +1.7 % (57.25 s without, 58.20 s with; paired differences -1.4 to +3.9 s, within noise). Equal stored and produced counts are consistent with no loss and no duplicates, not proof of either (see above).
+
+## 0.1.1 against 8d7550d: paired runs under shared load (2026-12-09)
+
+Question: does the accuracy-guard pipeline (8d7550d: provenance columns, pinned insert settings, process and Go runtime metrics) cost more Connect CPU per row than 0.1.1? Method: `loadtest/ab.sh` with `AB_SERIES=gap-8k`, one stack slot, one run at a time, 8,000 flows/s for 300 s, 2 Connect x 5 CPUs, ClickHouse 3 CPUs, `LOADTEST_DRAIN_MAX_S=300`; both arms use the stock `redpandadata/connect:4.121.0` image, pinned by tag and never built from a worktree (the running image id is recorded only in the later runs, `sha256:e5b8dd2d...`). Back-to-back pairs, the order reversed every other rep. CPU is the cgroup user+sys of the Connect containers over the steady window (from 20 % of the run to the loader stop) divided by the rows stored in that window. A run counts only if it passes the gate (sustained >= 98 % of the target, lag drained, no loss): a starved run is kept as `*-INVALID-<k>` and redone, at most twice.
+
+**At 8,000 flows/s under shared load (1-minute load average 10-28 in the valid runs, 54-66 and more later, on 16 cores; 3-4 other Sanzu stacks up), 2 valid pairs were obtained:**
+
+| | 0.1.1 rep 1 | 8d7550d rep 1 | 0.1.1 rep 2 | 8d7550d rep 2 |
+|---|---|---|---|---|
+| Host load start / end | 12.4 / 27.9 | 24.1 / 16.5 | 26.4 / 19.9 | 11.0 / 28.4 |
+| Connect CPU-s per 1M rows | 507.5 | 495.8 | 481.6 | 504.4 |
+| ClickHouse CPU-s per 1M rows (both replicas) | 233.9 | 223.9 | 206.2 | 232.6 |
+| Keeper CPU-s per 1M rows | 16.4 | 16.6 | 15.6 | 17.3 |
+| Sustained rows/s | 7,888 | 7,974 | 7,989 | 7,861 |
+| Time to queryable p50 / p99 | 1.6 / 1.7 s | 1.2 / 2.2 s | 1.6 / 1.7 s | 1.8 / 3.9 s |
+| Lag avg | 32.4k | 17.6k | 20.2k | 57.3k |
+| Stored vs produced | 2,400,000 = 2,400,000 | same | same | same |
+
+Paired differences, 8d7550d minus 0.1.1: **Connect CPU per row -2.3 % (rep 1) and +4.7 % (rep 2)**; ClickHouse CPU per row -4.3 % and +12.8 %. Medians of the two runs per arm: Connect 494.6 (0.1.1) and 500.1 (8d7550d) CPU-s per 1M rows. The differences straddle zero: **no ~9 % gap is visible, and two pairs are too few to bound the difference.** The sizing figures, measured on 0.1.1, are not changed by this. Result files: `results/*-gap-8k-*` (`.txt` report, `.json` with the per-sample timeline, memory peaks and the query_log split).
+
+The measurement is limited by the host. The series was meant to have 5 pairs; rep 3 of either arm never produced a valid run (3 attempts each), the host load having climbed to 54-66 and above, and the series was stopped there. The 16,000 flows/s runs of the same day (`results/*-gap-16k-*`, one run per arm, host load 13.6-35.6) were starved and are not used: sustained 13,149 and 10,579 rows/s against a gate of 15,680; they gave 456.9 (0.1.1) and 473.2 (8d7550d) Connect CPU-s per 1M rows. What the starved runs do show is that Connect CPU per row **rises with host load**: the invalid 8k attempts (appendix) read 517-592, against 481-508 in the valid ones. A difference of the size once read as a gap is within what host load alone moves.
+
+**Appendix: invalid attempts (kept, not used above).**
+
+| File (`results/`) | Host load start / end | Sustained rows/s | Lag avg | Connect CPU-s per 1M rows | Why invalid |
+|---|---|---|---|---|---|
+| `20261209T072404Z-gap-16k-v011-rep1` | 13.6 / 21.4 | 13,149 | 417k | 456.9 | 16k, below gate (series later dropped for 8k) |
+| `20261209T073158Z-gap-16k-ag-rep1` | 18.7 / 35.6 | 10,579 | 861k | 473.2 | 16k, below gate, backlog not drained (loss 5.3 % is that backlog) |
+| `20261209T075232Z-gap-8k-ag-rep1-INVALID-0` | 23.0 / 32.8 | 6,214 | 310k | 525.8 | below gate |
+| `20261209T081858Z-gap-8k-v011-rep3-INVALID-0` | 13.9 / 35.6 | 6,886 | 94k | 517.5 | below gate |
+| `20261209T082632Z-gap-8k-v011-rep3-INVALID-1` | 38.6 / 87.1 | 4,046 | 529k | 545.0 | below gate |
+| `20261209T083800Z-gap-8k-v011-rep3-INVALID-2` | 54.1 / 27.7 | 5,561 | 407k | 524.8 | below gate |
+| `20261209T084702Z-gap-8k-ag-rep3-INVALID-0` | 29.8 / 42.9 | 4,293 | 474k | 557.8 | below gate |
+| `20261209T085701Z-gap-8k-ag-rep3-INVALID-1` | 57.5 / 54.4 | 4,025 | 496k | 591.9 | below gate |
+| `20261209T090729Z-gap-8k-ag-rep3-INVALID-2` | 43.3 / 98.8 | 4,447 | 585k | 567.0 | below gate, backlog not drained within 300 s |
 
 ## CPU profile (shipped configuration)
 
