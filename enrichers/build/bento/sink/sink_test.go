@@ -260,7 +260,7 @@ func rowsOutput(t *testing.T, sb *core.SimBackend) *output {
 }
 
 func rowMsg(now time.Time, part int, off int64, tok string) *service.Message {
-	m := service.NewMessage([]byte(fmt.Sprintf(`{"time_received":%d,"exporter_address":"::ffff:198.18.7.7","bytes":1}`, now.Unix())))
+	m := service.NewMessage([]byte(fmt.Sprintf(`{"time_received":%d,"exporter_address":"::ffff:198.18.7.7","kafka_partition":%d,"kafka_offset":%d,"bytes":1}`, now.Unix(), part, off)))
 	m.MetaSet("kafka_topic", "flows-raw")
 	m.MetaSet("kafka_partition", strconv.Itoa(part))
 	m.MetaSet("kafka_offset", strconv.FormatInt(off, 10))
@@ -356,5 +356,52 @@ func TestFailedRowsCarryTheClickHouseErrorText(t *testing.T) {
 	}
 	if n := sb.Stored(3, 20); n != 1 {
 		t.Errorf("good row stored %d times", n)
+	}
+}
+
+// A replayed record carries the DLQ topic's kafka_* metadata; the row's identity is in its JSON.
+func TestRowsModeUsesTheRowsOwnCoordinates(t *testing.T) {
+	sb := core.NewSimBackend()
+	o := rowsOutput(t, sb)
+	m := service.NewMessage([]byte(fmt.Sprintf(`{"time_received":%d,"kafka_partition":3,"kafka_offset":987,"bytes":1}`, sb.Now().Unix())))
+	m.MetaSet("kafka_topic", "flows-dlq")
+	m.MetaSet("kafka_partition", "0")
+	m.MetaSet("kafka_offset", "5")
+	m.MetaSet("tok", "sanzu-dlq:x-1")
+	if err := writeBounded(t, o, service.MessageBatch{m}); err != nil {
+		t.Fatal(err)
+	}
+	if sb.Stored(3, 987) != 1 || sb.Stored(0, 5) != 0 {
+		t.Fatalf("stored (3,987)=%d (0,5)=%d: the DLQ topic's coordinates must not be used", sb.Stored(3, 987), sb.Stored(0, 5))
+	}
+}
+
+// A row without its own coordinates (or the 65535 sentinel) cannot be found by a lookup: it takes the
+// plain path (its own token, no lookup, no settle) instead of waiting for a row that is never seen.
+func TestRowsModeRowWithoutCoordinatesTakesThePlainPath(t *testing.T) {
+	for name, body := range map[string]string{
+		"no coordinates in the JSON": `{"time_received":%d,"bytes":1}`,
+		"sentinel partition":         `{"time_received":%d,"kafka_partition":65535,"kafka_offset":4294967295,"bytes":1}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			sb := core.NewSimBackend()
+			o := rowsOutput(t, sb)
+			m := service.NewMessage([]byte(fmt.Sprintf(body, sb.Now().Unix())))
+			m.MetaSet("kafka_partition", "3")
+			m.MetaSet("kafka_offset", "987654321")
+			m.MetaSet("tok", "sanzu-dlq:dbg-1")
+			if err := writeBounded(t, o, service.MessageBatch{m}); err != nil {
+				t.Fatal(err)
+			}
+			// the same token again (a repeat, or a reused token): deduplicated, and no hang
+			m2 := service.NewMessage([]byte(fmt.Sprintf(body, sb.Now().Unix())))
+			m2.MetaSet("tok", "sanzu-dlq:dbg-1")
+			if err := writeBounded(t, o, service.MessageBatch{m2}); err != nil {
+				t.Fatal(err)
+			}
+			if n := sb.Total(); n != 1 {
+				t.Fatalf("%d rows stored, want 1 (same token twice)", n)
+			}
+		})
 	}
 }

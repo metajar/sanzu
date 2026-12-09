@@ -32,6 +32,9 @@ const (
 	// Connect's own max_in_flight for the output: waiting successor blocks must
 	// never fill every slot (design 3.1); the core limits concurrent claims.
 	connectMaxInFlight = 1024
+
+	// noProvenanceSentinel is the kafka_partition the pipeline stamps on rows without provenance.
+	noProvenanceSentinel = 65535
 )
 
 // Test hooks.
@@ -242,6 +245,24 @@ func (o *output) toRow(msg *service.Message) (core.Row, uint64, error) {
 			seq, _ = strconv.ParseUint(s, 10, 64)
 		}
 	}
+	if o.mode == "rows" && r.Err == nil {
+		// A replayed record's kafka_* metadata are those of the DLQ topic, not of the row: the
+		// row's own coordinates are in its JSON (the pipeline stamps them), and they are what the
+		// lookup and the stored row's identity must use.
+		p, okp := intField(body, "kafka_partition")
+		off, oko := intField(body, "kafka_offset")
+		if okp && oko {
+			r.Partition, r.Offset = int32(p), off
+		} else {
+			// Without its own coordinates in the JSON the stored row could not be found again by
+			// the lookup: it takes the plain path (its own token, no lookup).
+			r.Partition, r.Offset = core.NoProvenance, 0
+		}
+	}
+	if r.Partition == noProvenanceSentinel {
+		// the pipeline's "no provenance" value (0.1.x DLQ records, manual inserts)
+		r.Partition, r.Offset = core.NoProvenance, 0
+	}
 	if o.mode == "rows" && o.tmeta != "" {
 		r.Token, _ = msg.MetaGet(o.tmeta)
 	}
@@ -250,6 +271,26 @@ func (o *output) toRow(msg *service.Message) (core.Row, uint64, error) {
 		r.Exporter = core.ExporterOf(body)
 	}
 	return r, seq, nil
+}
+
+// intField reads an integer field of a flat JSON row.
+func intField(body []byte, name string) (int64, bool) {
+	key := []byte(`"` + name + `"`)
+	i := bytes.Index(body, key)
+	if i < 0 {
+		return 0, false
+	}
+	rest := bytes.TrimLeft(body[i+len(key):], " \t")
+	if len(rest) == 0 || rest[0] != ':' {
+		return 0, false
+	}
+	rest = bytes.TrimLeft(rest[1:], " \t")
+	j := 0
+	for j < len(rest) && (rest[j] >= '0' && rest[j] <= '9' || j == 0 && rest[j] == '-') {
+		j++
+	}
+	n, err := strconv.ParseInt(string(rest[:j]), 10, 64)
+	return n, err == nil
 }
 
 var timeKey = []byte(`"time_received"`)
