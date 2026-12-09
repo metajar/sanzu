@@ -133,6 +133,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 	}
 	var parts []PartHit
 	var answered []string
+	s.cfg.Metrics.DetailLookups(1)
 	err = s.withRetry(ctx, ci.partition, "confirm", func(ctx context.Context) error {
 		var e error
 		parts, answered, e = s.be.Detail(ctx, LookupQuery{Partition: ci.partition, Day: ci.day, Shard: ci.shard, Offsets: offs, Times: times})
@@ -309,6 +310,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			hits := lk.hits
 			s.cfg.Log.Debug("lookup", "p", ci.partition, "first", rem[0].row.Offset, "n", len(rem), "hits", len(hits), "complete", lk.complete, "ownOK", ownOK)
+			// No fast path for hits seen on >= 2 replicas: after two unknown-outcome INSERTs on two
+			// replicas each holds its own uncommitted local part of the same token (design 2.2;
+			// property test seed 1894 loses rows when such hits are trusted).
 			if len(hits) > 0 && !s.cfg.Variant.NoConfirm {
 				var vanished, detailComplete bool
 				nhits := len(hits)

@@ -53,6 +53,7 @@ func TestPropertyExactlyOnce(t *testing.T) {
 	}
 	close(seeds)
 	wg.Wait()
+	t.Logf("rollup deviations explained by MV failure: %d", SimMVExplained.Load())
 	t.Logf("%d seeds in %s, %d failed", n, time.Since(start).Round(time.Millisecond), failed.Load())
 	for _, f := range first {
 		t.Error(f)

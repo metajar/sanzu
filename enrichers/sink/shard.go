@@ -1,19 +1,38 @@
 package sink
 
-// ShardOf returns the 0-based shard of a record for s shards. It only has to be
-// deterministic and uniform: every writer computes it the same way and passes
-// it as insert_shard_id, so it need not equal the Distributed table's own
-// sharding expression (cityHash64 over an integer takes a ClickHouse-internal
-// path that is not worth reproducing; the lookups read every shard anyway).
-func ShardOf(partition int32, offset int64, s int) int {
-	if s <= 1 {
+// ShardOf returns the 0-based shard of a record: the Distributed table's own
+// mapping of its sharding key kafka_partition + kafka_offset (UInt64), i.e. the
+// key modulo the total weight, walked through the cumulative shard weights of
+// system.clusters. With weights of 1 that is key % shards, so consecutive
+// offsets balance perfectly. Any other writer of the table (INSERT into the
+// Distributed table) lands a row on the same shard. nil weights: one shard.
+func ShardOf(partition int32, offset int64, weights []int) int {
+	if len(weights) <= 1 {
 		return 0
 	}
-	x := uint64(uint16(partition))<<48 ^ uint64(offset)
-	// splitmix64 finalizer
-	x += 0x9e3779b97f4a7c15
-	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
-	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
-	x ^= x >> 31
-	return int(x % uint64(s))
+	total := uint64(0)
+	for _, w := range weights {
+		total += uint64(w)
+	}
+	if total == 0 {
+		return 0
+	}
+	slot := uint64(int64(partition)+offset) % total
+	acc := uint64(0)
+	for i, w := range weights {
+		acc += uint64(w)
+		if slot < acc {
+			return i
+		}
+	}
+	return len(weights) - 1
+}
+
+// UniformWeights is n shards of weight 1.
+func UniformWeights(n int) []int {
+	w := make([]int, n)
+	for i := range w {
+		w[i] = 1
+	}
+	return w
 }

@@ -173,6 +173,10 @@ func (b *HTTPBackend) lookupParams(query string) url.Values {
 	v.Set("log_queries_min_query_duration_ms", "1000")
 	v.Set("max_result_rows", "0")
 	v.Set("enable_parallel_replicas", "0")
+	// a claim of 50000 offsets is a ~400 KB array literal; the default max_query_size is 256 KiB
+	v.Set("max_query_size", "16777216")
+	v.Set("max_ast_elements", "10000000")
+	v.Set("max_expanded_ast_elements", "10000000")
 	return v
 }
 
@@ -251,7 +255,7 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	if err != nil {
 		return topo, err
 	}
-	rows, _, err := b.selectJSON(ctx, "SELECT shard_num, replica_num, host_name FROM system.clusters WHERE cluster = "+sqlStr(cluster)+" ORDER BY shard_num, replica_num", url.Values{}, b.cfg.LookupTimeout)
+	rows, _, err := b.selectJSON(ctx, "SELECT shard_num, shard_weight, replica_num, host_name FROM system.clusters WHERE cluster = "+sqlStr(cluster)+" ORDER BY shard_num, replica_num", url.Values{}, b.cfg.LookupTimeout)
 	if err != nil {
 		return topo, fmt.Errorf("sink: reading system.clusters as %s: %w", b.cfg.User, err)
 	}
@@ -264,6 +268,12 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 			topo.Replicas = append(topo.Replicas, nil)
 		}
 		topo.Replicas[sh-1] = append(topo.Replicas[sh-1], jstr(r, "host_name"))
+		for len(topo.Weights) < sh {
+			topo.Weights = append(topo.Weights, 1)
+		}
+		if w := int(jint(r, "shard_weight")); w > 0 {
+			topo.Weights[sh-1] = w
+		}
 	}
 	topo.Shards = len(topo.Replicas)
 	b.nShards.Store(int32(topo.Shards))
@@ -398,23 +408,34 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 	if err != nil {
 		return nil, nil, err
 	}
-	buckets := map[int64]bool{}
-	for _, t := range q.Times {
-		buckets[t-t%300] = true
+	// The primary key starts with toStartOfFiveMinute(time_received): a plain time_received range
+	// prunes by it (an equality on toStartOfFiveMinute(...) or a toUnixTimestamp(...) IN does not:
+	// measured on the lead's stack, 30M rows read per replica instead of the bucket's 4.8M).
+	timeFilter := ""
+	if len(q.Times) > 0 {
+		tmin, tmax := q.Times[0], q.Times[0]
+		for _, t := range q.Times {
+			tmin, tmax = min(tmin, t), max(tmax, t)
+		}
+		timeFilter = fmt.Sprintf(" AND time_received >= toDateTime(%d) AND time_received <= toDateTime(%d)", tmin, tmax)
 	}
-	var bl []string
-	for t := range buckets {
-		bl = append(bl, strconv.FormatInt(t, 10))
-	}
-	sort.Strings(bl)
-	bucketFilter := ""
-	if len(bl) > 0 {
-		bucketFilter = " AND toUnixTimestamp(toStartOfFiveMinute(time_received)) IN (" + strings.Join(bl, ",") + ")"
+	want := map[int64]bool{}
+	lo, hi := int64(0), int64(0)
+	for i, o := range q.Offsets {
+		want[o] = true
+		if i == 0 || o < lo {
+			lo = o
+		}
+		if i == 0 || o > hi {
+			hi = o
+		}
 	}
 	params := b.lookupParams("")
+	// A range, not an IN list: a 50000-row claim's list would exceed max_query_size; rows of other
+	// claims inside the range are dropped below.
 	sql := fmt.Sprintf(`SELECT hostName() AS h, _part AS part, kafka_offset AS o, toUnixTimestamp(time_received) AS t `+
-		`FROM clusterAllReplicas(%s, %s) WHERE toYYYYMMDD(time_received) = %d%s AND kafka_partition = %d AND kafka_offset IN (%s)`,
-		sqlStr(cluster), b.tbl(b.cfg.LocalTable), q.Day, bucketFilter, q.Partition, offsetsList(q.Offsets))
+		`FROM clusterAllReplicas(%s, %s) WHERE toYYYYMMDD(time_received) = %d%s AND kafka_partition = %d AND kafka_offset BETWEEN %d AND %d`,
+		sqlStr(cluster), b.tbl(b.cfg.LocalTable), q.Day, timeFilter, q.Partition, lo, hi)
 	rows, _, err := b.selectJSON(ctx, sql, params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return nil, nil, err
@@ -423,6 +444,9 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 	answered := map[string]bool{}
 	parts := map[string]bool{}
 	for _, r := range rows {
+		if !want[jint(r, "o")] {
+			continue
+		}
 		h := PartHit{Offset: jint(r, "o"), Time: jint(r, "t"), Part: jstr(r, "part"), Replica: jstr(r, "h")}
 		hits = append(hits, h)
 		parts[h.Part] = true

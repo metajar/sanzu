@@ -103,6 +103,7 @@ type fakeCH struct {
 	logOn                    bool
 	sig                      map[bkey]string
 	mismatch                 int
+	mvTouched                map[[2]int64]bool             // (partition, offset) of rows whose rollup push failed inside ClickHouse, or was retried under a token whose push failed
 	extraInsert              func(req InsertRequest) error // test hook, may fail an INSERT before any effect
 }
 
@@ -368,6 +369,14 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 						n = 100
 					}
 					f.mvFail[k] = n
+				}
+			}
+			if _, failed := f.mvFail[k]; failed {
+				if f.mvTouched == nil {
+					f.mvTouched = map[[2]int64]bool{}
+				}
+				for _, row := range rows {
+					f.mvTouched[[2]int64{int64(row.Partition), row.Offset}] = true
 				}
 			}
 			if n := f.mvFail[k]; n > 0 && j == mvIdx {

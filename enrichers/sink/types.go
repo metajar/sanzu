@@ -157,6 +157,7 @@ type Metrics interface {
 	LookupSeconds(s float64)
 	InsertSeconds(s float64)
 	LookupRowsRead(n int64)
+	DetailLookups(n int)
 	InsertRows(n int)
 	Inserts(n int)
 }
@@ -174,6 +175,7 @@ func (NopMetrics) ReplicaSkipped(string, int)              {}
 func (NopMetrics) LookupSeconds(float64)                   {}
 func (NopMetrics) InsertSeconds(float64)                   {}
 func (NopMetrics) LookupRowsRead(int64)                    {}
+func (NopMetrics) DetailLookups(int)                       {}
 func (NopMetrics) InsertRows(int)                          {}
 func (NopMetrics) Inserts(int)                             {}
 
@@ -188,6 +190,7 @@ const (
 // Topology is what the start-up checks learned from the cluster.
 type Topology struct {
 	Shards   int
+	Weights  []int      // per shard: system.clusters shard_weight (nil: all 1)
 	Replicas [][]string // per shard (0-based): the replica names Lookup reports in Answered
 	Timezone string     // server time zone (toYYYYMMDD uses it)
 }

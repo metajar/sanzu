@@ -106,6 +106,27 @@ func TestHTTPBackendAgainstClickHouse(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("pending=%v hits=%v detail=%+v", pend, res.Hits, parts[0])
+	// a full-size claim: 50000 offsets must not exceed max_query_size, and the range detail
+	// query must still find the stored rows and ignore the others
+	big := make([]int64, 50000)
+	times := make([]int64, 50000)
+	for i := range big {
+		big[i] = 100 + int64(i)*2 // gaps, as with 2 shards
+		times[i] = now
+	}
+	bres, err := b.Lookup(ctx, LookupQuery{Partition: 4, Day: day, Offsets: big})
+	if err != nil || fmt.Sprint(bres.Hits) != "[100 102]" {
+		t.Fatalf("50000-offset lookup: %v %v", bres.Hits, err)
+	}
+	bparts, _, err := b.Detail(ctx, LookupQuery{Partition: 4, Day: day, Offsets: big, Times: times})
+	if err != nil {
+		t.Fatalf("50000-offset detail: %v", err)
+	}
+	for _, p := range bparts {
+		if p.Offset != 100 && p.Offset != 102 {
+			t.Errorf("detail returned an unrequested offset %d", p.Offset)
+		}
+	}
 	// an empty lookup (the start-up check shape)
 	if _, err := b.Lookup(ctx, LookupQuery{Partition: 0, Day: 19700101}); err != nil {
 		t.Fatalf("empty lookup: %v", err)

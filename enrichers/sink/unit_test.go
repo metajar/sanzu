@@ -133,8 +133,8 @@ func TestCutClaimsShards(t *testing.T) {
 	for _, c := range cs {
 		total += len(c.items)
 		for _, it := range c.items {
-			if ShardOf(it.row.Partition, it.row.Offset, 2) != c.shard {
-				t.Fatalf("row %d in claim of shard %d but hashes to %d", it.row.Offset, c.shard, ShardOf(5, it.row.Offset, 2))
+			if ShardOf(it.row.Partition, it.row.Offset, UniformWeights(2)) != c.shard {
+				t.Fatalf("row %d in claim of shard %d but hashes to %d", it.row.Offset, c.shard, ShardOf(5, it.row.Offset, UniformWeights(2)))
 			}
 		}
 		if n := len(c.items); n < 400 || n > 600 {
@@ -145,7 +145,7 @@ func TestCutClaimsShards(t *testing.T) {
 		t.Errorf("%d rows in claims, want 1000", total)
 	}
 	// deterministic
-	if ShardOf(5, 77, 4) != ShardOf(5, 77, 4) || ShardOf(1, 1, 1) != 0 {
+	if ShardOf(5, 77, UniformWeights(4)) != ShardOf(5, 77, UniformWeights(4)) || ShardOf(1, 1, UniformWeights(1)) != 0 {
 		t.Error("ShardOf is not deterministic")
 	}
 }
@@ -520,5 +520,24 @@ func TestUncommittedHitIsNotStored(t *testing.T) {
 	}
 	if n := run(Variant{NoConfirm: true}); n != 0 {
 		t.Errorf("broken variant (hits not confirmed): row stored %d times; the test should show the loss (0)", n)
+	}
+}
+
+// The Distributed sharding key is kafka_partition + kafka_offset; shard = key % total weight
+// walked through the cumulative weights (design: shard routing equals the table's own).
+func TestShardOfIsDistributedMapping(t *testing.T) {
+	for off := int64(0); off < 20; off++ {
+		if got, want := ShardOf(3, off, UniformWeights(2)), int((3+off)%2); got != want {
+			t.Fatalf("offset %d: shard %d want %d", off, got, want)
+		}
+	}
+	// weights 1,3: slots 0 -> shard 0, 1..3 -> shard 1
+	for key, want := range map[int64]int{0: 0, 1: 1, 2: 1, 3: 1, 4: 0, 5: 1} {
+		if got := ShardOf(0, key, []int{1, 3}); got != want {
+			t.Errorf("key %d: shard %d want %d", key, got, want)
+		}
+	}
+	if ShardOf(7, 9, nil) != 0 {
+		t.Error("nil weights is shard 0")
 	}
 }
