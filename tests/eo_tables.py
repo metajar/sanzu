@@ -45,7 +45,7 @@ def main(files):
         rss = max([(r["note"].get("connect_peak_rss_mib") or 0) for _, r in runs] or [0])
         acked = max(x.get("acked", 0) for x in recs if x["table"] == "flows")
         load = "%.0f -> %.0f" % (runs[-1][0]["load_start"][0], runs[-1][0]["load_end"][0])
-        print("| %s | %s | %d | %d | %d | %s | %s | %d | %d | %d | %d | %d | %d | %d | %s | %d | %d | %d | %d | %s | %s |" % (
+        print("| %s | %s | %d | %d | %d | %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %d | %d | %d | %s | %s |" % (
             mode, name, len(runs), acked, missing, " / ".join(dups), " / ".join(extra),
             sk.get("inserted", 0), sk.get("already_stored", 0), sk.get("dlq", 0), sk.get("claims_lost", 0),
             sk.get("unverified_blocks", 0), sk.get("rollups_unverified", 0), heals_s, sk.get("detail_lookups", 0),
