@@ -1388,7 +1388,9 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     part, found, stored = measure(fault, ds)
     bad += found
     first = stored[REPLICAS[0]]
-    duplicates = sum(g[0] - 1 for g in first.values())
+    duplicates = sum(r["duplicates"] for r in part if r["table"] == "flows" and r["replica"] in LEADERS)
+    if getattr(ds, "shard_notes", None):
+        note["shards"] = ds.shard_notes
     if "window" in info:
         note.update(info["window"])
     if fault == "retry-block":
@@ -1542,19 +1544,40 @@ def stored_by_id(ds, replica):
 
 
 def measure(fault, ds):
-    result, problems, stored = [], [], {}
+    result, problems, stored, notes = [], [], {}, []
     want = [sum(v[j] for v in ds.per_exporter.values()) for j in range(3)]  # flows, bytes, packets
 
-    def extra(totals):
+    def extra(totals, against=None):
+        """totals minus what was produced (one shard) or minus `against` (several shards: a replica
+        holds only its shard; raw is compared with the sum over the shards, a rollup with its own raw)."""
         got = [sum(v[j] for v in totals.values()) for j in range(3)]
-        return dict(extra_flows=got[0] - want[0], extra_bytes=got[1] - want[1],
-                    extra_packets=got[2] - want[2])
+        ref = against if against is not None else want
+        return dict(extra_flows=got[0] - ref[0], extra_bytes=got[1] - ref[1], extra_packets=got[2] - ref[2])
 
     acked = set(range(ds.n)) - ds.bad  # all read back from Kafka (retry-block: all INSERTs succeeded)
     for r in REPLICAS:
-        got = stored[r] = stored_by_id(ds, r)
-        missing, unknown = acked - got.keys(), got.keys() - acked
+        stored[r] = stored_by_id(ds, r)
+    # every shard's first replica together hold each record once; the replicas of a shard are equal
+    leaders = [stored[r] for r in LEADERS]
+    everywhere = set().union(*(g.keys() for g in leaders))
+    cross = {i for i in everywhere if sum(i in g for g in leaders) > 1}  # on two shards
+    for a, b in zip(REPLICAS[::2], REPLICAS[1::2]):
+        if stored[a] != stored[b]:
+            problems.append("%s: %s and %s (one shard) hold different rows" % (fault, a, b))
+    if SHARDS > 1:
+        sizes = [sum(g[0] for g in d.values()) for d in leaders]
+        balance = max(abs(x - sum(sizes) / len(sizes)) for x in sizes) / max(1, sum(sizes) / len(sizes))
+        notes.append(dict(shard_rows=sizes, imbalance=round(balance, 4)))
+        if sum(sizes) >= 150000 * 0.99 and balance > 0.05:
+            problems.append("%s: shard imbalance %.1f %% (rows per shard %s), limit 5 %%" % (fault, balance * 100, sizes))
+    shard_sum = [sum(g[j] for d in leaders for g in d.values()) for j in range(3)]  # flows, bytes, packets
+    for r in REPLICAS:
+        got = stored[r]
+        missing, unknown = acked - everywhere, got.keys() - acked
         duplicates = sum(g[0] - 1 for g in got.values())
+        if cross and r in REPLICAS[2:]:
+            duplicates += len(cross)  # the same record on both shards
+            problems.append("%s: %d records stored on both shards (seen on %s)" % (fault, len(cross), r))
         times = collections.Counter(g[0] for g in got.values() if g[0] > 1)
         wrong_values = wrong_offsets = 0
         raw = collections.defaultdict(lambda: [0, 0, 0])  # (exporter, time) -> rows, bytes, packets
@@ -1571,7 +1594,8 @@ def measure(fault, ds):
                 wrong_offsets += ((kp0, ko0), (kp1, ko1)) != (ds.offset[i], ds.offset[i])
         result.append(dict(fault=fault, table="flows", replica=r, acked=len(acked),
                            rows=sum(g[0] for g in got.values()), missing=len(missing),
-                           duplicates=duplicates, times_stored=dict(times), **extra(raw)))
+                           duplicates=duplicates, times_stored=dict(times),
+                           **(extra(raw) if SHARDS == 1 else extra({None: shard_sum}))))
         for n, what in ((len(missing), "acknowledged IDs missing from"),
                         (len(unknown), "IDs never produced in"),
                         (wrong_values, "IDs with other bytes/packets/time_received than their record in"),
@@ -1591,7 +1615,9 @@ def measure(fault, ds):
             differs = have != dict(expected)
             total = sum(v[0] for v in have.values())
             result.append(dict(fault=fault, table=t, replica=r, acked=len(acked), rows=total,
-                               equals_raw=not differs, **extra(have)))
+                               equals_raw=not differs,
+                               **(extra(have) if SHARDS == 1 else extra(have, [sum(v[j] for v in raw.values()) for j in range(3)]))))
+    ds.shard_notes = notes
     return result, problems, stored
 
 

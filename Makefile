@@ -91,8 +91,18 @@ dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \
 		-v "$(CURDIR)/connect:/connect:ro" --entrypoint sh redpandadata/connect:4.121.0 /connect/dlq/replay.sh $(ARGS)
 
-test-insert-faults: up ## Start the stack, then kill/stall ClickHouse, Connect and Keeper during inserts: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)
-	python3 tests/insert_faults.py
+.PHONY: test-eo-faults test-eo-2shard
+test-insert-faults: up ## Start the stack, then the at-least-once control of the fault matrix: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)
+	SANZU_DELIVERY=at-least-once python3 tests/insert_faults.py
+
+test-eo-faults: up ## Start the stack, then the exactly-once fault matrix: nothing missing, no duplicate in raw or the rollups, provenance 0/0 (~1.5 h; docs/benchmarks/insert-faults.md)
+	SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py
+
+test-eo-2shard: ## Recreate the stack as 2 shards x 2 replicas, run retry-block, connect-kill, rebalance-stall, group-reset and the shard balance, then remove it (~25 min)
+	$(COMPOSE) down -v
+	$(COMPOSE) -f deploy/docker/compose.2shard.yaml up -d --wait --build
+	SANZU_SHARDS=2 SANZU_DELIVERY=exactly-once FAULTS="retry-block connect-kill rebalance-stall group-reset" python3 tests/insert_faults.py; rc=$$?; \
+		$(COMPOSE) -f deploy/docker/compose.2shard.yaml down -v; exit $$rc
 
 test-provenance: up ## Start the stack, then check every stored flow names its flows-raw record and the provenance audit finds injected duplicates and gaps (leaves it running)
 	python3 tests/provenance.py
