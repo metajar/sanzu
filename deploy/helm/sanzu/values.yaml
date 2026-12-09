@@ -270,7 +270,7 @@ connect:
     # Rows held in memory by blocks waiting for their turn or for ClickHouse: -1 = derived (40 % of the Go
     # memory limit / 3 KB per held row), 0 = no bound, else the number of rows.
     maxInFlightRows: -1
-    # Blocks of a partition prepared in parallel (experimental; 1 = off).
+    # Claims of one block resolved in parallel (a block splits into claims at day changes and max_rows; experimental; 1 = off).
     claimConcurrency: 1
   # ClickHouse output of the at-least-once pipeline (connect/pipeline-at-least-once.yaml): rows per
   # INSERT, parallel INSERTs, retries of a batch INSERT before it is split into rows, retries of one row
