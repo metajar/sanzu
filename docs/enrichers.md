@@ -65,6 +65,27 @@ A key that the flow simply does not carry (interface index 0, address `::`, or a
 Rows are not repaired later. ClickHouse mutations on the raw table are heavy and the rollup views
 never fire again, so `:unavailable` rows stay as they are.
 
+## Outputs as rollup keys
+
+By default an enricher column exists only in `sanzu.flows` (15 days). Tag an output `rollup` and
+`sanzu-enrich gen` also writes one migration (`03NN_enrich_rollups.sql`) that appends the column to the
+sorting key of `flows_{1m,5m,1h}_local`, adds it to the Distributed tables and replaces each
+rollup view with `ALTER ... MODIFY QUERY` (never a drop). Totals stay exact. Rows stored before the
+migration, and rows around it, may carry the empty value for the new key.
+
+Every key column multiplies rollup rows by the number of distinct values it adds, so tag an output only if
+
+1. it is a function of keys the rollup already has (`exporter_address`, `in_if_index`,
+   `out_if_index`) or has a small fixed set of values (a customer id), and
+2. it raises 1-hour rollup rows per raw row by at most 5 % on a zipf run with enrichers
+   (`tests/enrichers_rollup_cardinality.sh`; [numbers](benchmarks/enricher-rollups.md)), and
+3. it is not free text, a list or something that is edited often: descriptions and tags are
+   refused (`highcard`, `[]string` and `float64` outputs cannot be `rollup`).
+
+Renaming a value at the source (a NetBox site, say) splits a rollup row from then on, because old rows
+keep the old value. Removing the tag later does not remove the key; that takes a hand-written migration.
+The shipped enrichers tag: see `docs/schema-enrichers.md` (the Rollup column).
+
 ## How fresh is a value?
 
 An enricher either **lists** its source (all three shipped ones) or **looks up** one key at a time.
@@ -281,6 +302,10 @@ double that answers: one object, none, two, 404, 403, 500 and a timeout.
 - Each output becomes a column named `<prefix><field>`. The scaffold sets the prefix to
   `<name>_` in `Bindings[].Prefix`; change it there, before the first `gen`, for another name
   (`exporter_` would give `exporter_team`).
+
+- Add `,rollup` to an output's tag (`Site string \`sanzu:"site,rollup"\``) to make its column a key
+  of `flows_1m`, `flows_5m` and `flows_1h` as well as a raw column; see
+  [Outputs as rollup keys](#outputs-as-rollup-keys).
 
 The scaffold assumes an HTTP/JSON API. For a table that is compiled in or read from a file, see
 [From a static table](#from-a-static-table) below.

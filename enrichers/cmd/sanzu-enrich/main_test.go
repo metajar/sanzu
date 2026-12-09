@@ -235,6 +235,39 @@ func TestNewAndGenOnThrowawayCopy(t *testing.T) {
 		t.Error("an existing migration was edited")
 	}
 
+	// A rollup output gets one more migration, after the column migrations; gen
+	// again writes nothing, and the earlier files stay as they are.
+	write(t, code, strings.Replace(read(t, code), "Owner string `sanzu:\"owner\"`", "Owner string `sanzu:\"owner,rollup\"`", 1))
+	if o, err := goRun(t, root, "run", "./cmd/sanzu-enrich", "gen"); err != nil {
+		t.Fatalf("gen with a rollup output: %v\n%s", err, o)
+	}
+	rollupSQL := read(t, filepath.Join(root, "clickhouse", "migrations", "0304_enrich_rollups.sql"))
+	for _, want := range []string{
+		"ALTER TABLE sanzu.flows_1h_local ON CLUSTER '{cluster}'\n    ADD COLUMN IF NOT EXISTS exporter_team_owner LowCardinality(String),\n    MODIFY ORDER BY (time_received,",
+		"ALTER TABLE sanzu.flows_5m ON CLUSTER '{cluster}'\n    ADD COLUMN IF NOT EXISTS exporter_team_owner LowCardinality(String);",
+		"ALTER TABLE sanzu.flows_1m_mv ON CLUSTER '{cluster}'\nMODIFY QUERY\nSELECT",
+	} {
+		if !strings.Contains(rollupSQL, want) {
+			t.Errorf("rollup migration lacks %q:\n%s", want, rollupSQL)
+		}
+	}
+	if strings.Contains(rollupSQL, "exporter_team_team") {
+		t.Error("an unflagged output is a rollup key")
+	}
+	if o, err := goRun(t, root, "run", "./cmd/sanzu-enrich", "gen"); err != nil || strings.Contains(o, "wrote clickhouse") {
+		t.Fatalf("a second gen writes migrations: %v\n%s", err, o)
+	}
+	if o, err := check(); err != nil {
+		t.Fatalf("check after rollup gen: %v\n%s", err, o)
+	}
+	if !strings.Contains(read(t, filepath.Join(root, "docs", "schema-enrichers.md")), "| `exporter_team_owner` | `LowCardinality(String)` | yes |") ||
+		!strings.Contains(read(t, filepath.Join(root, "enrichers", "manifest.json")), `"rollup": true`) {
+		t.Error("docs or manifest do not mark the rollup column")
+	}
+	if read(t, filepath.Join(root, "clickhouse", "migrations", "0303_enrich_exporter_team.sql")) != added {
+		t.Error("an existing migration was edited")
+	}
+
 	// Colliding numbers fail.
 	write(t, filepath.Join(root, "clickhouse", "migrations", "0303_other.sql"), "-- x\n")
 	if o, err := check(); err == nil || !strings.Contains(o, "collide") {
@@ -243,7 +276,7 @@ func TestNewAndGenOnThrowawayCopy(t *testing.T) {
 	os.Remove(filepath.Join(root, "clickhouse", "migrations", "0303_other.sql"))
 
 	// A type change cannot be generated.
-	write(t, code, strings.Replace(read(t, code), "Owner string `sanzu:\"owner\"`", "Owner string `sanzu:\"owner,highcard\"`", 1))
+	write(t, code, strings.Replace(read(t, code), "Owner string `sanzu:\"owner,rollup\"`", "Owner string `sanzu:\"owner,highcard\"`", 1))
 	if o, err := check(); err == nil || !strings.Contains(o, "hand-written migration") {
 		t.Fatalf("type change: %v\n%s", err, o)
 	}
