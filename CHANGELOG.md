@@ -205,6 +205,8 @@ on a stack yet.
     old one and does not copy the files.
   - `helm upgrade --reuse-values` fails to render, because it leaves out the new defaults; pass your
     values file (or `--reset-then-reuse-values`).
+  - Once `0213` has run, never `helm rollback` to a chart revision without tiered raw storage:
+    ClickHouse cannot load `sanzu.flows_local` without the `sanzu_tiered` storage policy.
 - goflow2: the collector's per-listener decode queue is bounded (`queue_size=1500`, Helm value
   `goflow2.queueSize` with the same default) instead of goflow2 v2.2.7's 1,000,000 queued
   packets x ~9 kB, which OOM-killed the 256M container under a decode-heavy UDP flood (measured:
