@@ -61,7 +61,23 @@ for n in "$samples" "$idle"; do case "$n" in '' | *[!0-9]*) die "--samples and -
 [ -n "$group" ] || die "--group must not be empty"
 
 here=$(cd "$(dirname "$0")" && pwd)
-connect=${REPLAY_CONNECT_BIN:-/redpanda-connect}
+# SANZU_DELIVERY picks the config, as for the pipeline: exactly-once (replay.yaml) needs the Sanzu build
+# of Connect, at-least-once (replay-at-least-once.yaml) runs on the stock image.
+# TODO(U1b): default -> exactly-once (as connect/pipeline.yaml, deploy/docker/connect.yaml, Helm values).
+delivery=${SANZU_DELIVERY:-at-least-once}
+case "$delivery" in
+  exactly-once) cfg=replay.yaml ;;
+  at-least-once) cfg=replay-at-least-once.yaml ;;
+  *) die "SANZU_DELIVERY must be exactly-once or at-least-once, got '$delivery'" ;;
+esac
+# The Connect binary: REPLAY_CONNECT_BIN, else the Sanzu build's if the image has one, else the stock one.
+connect=${REPLAY_CONNECT_BIN:-}
+if [ -z "$connect" ]; then
+  for c in sanzu-connect /sanzu-connect /redpanda-connect redpanda-connect; do
+    if command -v "$c" >/dev/null 2>&1; then connect=$c; break; fi
+  done
+fi
+[ -n "$connect" ] || die "no Connect binary found (set REPLAY_CONNECT_BIN)"
 
 # ms TIME -> unix milliseconds
 ms() {
@@ -107,7 +123,7 @@ echo "0 0" >"$tmp/state"
 if [ "$dry" = true ]; then
   echo "dlq-replay: dry run of ${KAFKA_TOPIC_DLQ:-flows-dlq} (run $REPLAY_RUN)"
 else
-  echo "dlq-replay: replaying ${KAFKA_TOPIC_DLQ:-flows-dlq} as group $group (run $REPLAY_RUN)"
+  echo "dlq-replay: replaying ${KAFKA_TOPIC_DLQ:-flows-dlq} as group $group (run $REPLAY_RUN, $delivery)"
 fi
 
 # Splits Connect's output: report lines (stdout), progress feed (state file: received,
@@ -147,7 +163,7 @@ awk -v state="$tmp/state" -v counts="$tmp/counts" -v broken="$tmp/broken" -v dry
   END { for (k in n) print k, n[k] > counts }
 ' <"$tmp/log" &
 awk_pid=$!
-"$connect" run "$here/replay.yaml" >"$tmp/log" 2>&1 &
+"$connect" run "$here/$cfg" >"$tmp/log" 2>&1 &
 pid=$!
 trap 'echo "dlq-replay: interrupted; run again to resume" >&2; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true; exit 130' INT TERM
 

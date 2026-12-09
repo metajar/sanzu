@@ -65,7 +65,7 @@ test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to
 
 dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-run --class insert:469" (docs/dlq-replay.md)
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \
-		-v "$(CURDIR)/connect:/connect:ro" --entrypoint sh redpandadata/connect:4.121.0 /connect/dlq/replay.sh $(ARGS)
+		-e SANZU_DELIVERY -v "$(CURDIR)/connect:/connect:ro" --entrypoint sh $(or $(SANZU_CONNECT_IMAGE),redpandadata/connect:4.121.0) /connect/dlq/replay.sh $(ARGS)
 
 test-insert-faults: up ## Start the stack, then kill/stall ClickHouse, Connect and Keeper during inserts: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)
 	python3 tests/insert_faults.py

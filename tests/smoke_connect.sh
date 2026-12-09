@@ -52,11 +52,13 @@ diff "$tmp/eo.section" "$tmp/al.section" >"$tmp/out" 2>&1 ||
   fail "connect/pipeline-exactly-once.yaml must be a link to pipeline.yaml"
 
 # 1c. exactly-once with stock stand-ins for the two Sanzu components
-python3 - connect/pipeline.yaml "$tmp/stub-pipeline.yaml" <<'PY' || fail "cannot build the stand-in pipeline"
+python3 - connect/pipeline.yaml "$tmp/stub-pipeline.yaml" 1 <<'PY' || fail "cannot build the stand-in pipeline"
 import re, sys
 src = open(sys.argv[1]).read()
+want_block = int(sys.argv[3])
 # input processor: sanzu_block + its topic line -> a mapping that does nothing
 src, n1 = re.subn(r"(?m)^(\s*)- sanzu_block:\n\1    topic: .*$", r"\1- mapping: 'root = this'", src)
+n1 = n1 if want_block else 1
 # output: the sanzu_clickhouse mapping (until the next line indented no deeper) -> a stock output
 src, n2 = re.subn(r"(?m)^(\s*)sanzu_clickhouse:\n(?:\1  .*\n)+", r"\1reject: stand-in for sanzu_clickhouse\n", src)
 if (n1, n2) != (1, 1):
@@ -65,7 +67,17 @@ open(sys.argv[2], "w").write(src)
 PY
 cp -R "$root/connect" "$tmp/stub"
 cp "$tmp/stub-pipeline.yaml" "$tmp/stub/pipeline.yaml"
-dir=$tmp/stub run "$CONNECT_IMAGE" lint /connect/pipeline.yaml $procs || fail "lint of the exactly-once pipeline with stand-in components in $CONNECT_IMAGE"
+python3 - connect/dlq/replay.yaml "$tmp/stub/dlq/replay.yaml" 0 <<'PY' || fail "cannot build the stand-in DLQ replay"
+import re, sys
+src = open(sys.argv[1]).read()
+src, n = re.subn(r"(?m)^(\s*)sanzu_clickhouse:\n(?:\1  .*\n)+", r"\1reject: stand-in for sanzu_clickhouse\n", src)
+if n != 1:
+    sys.exit("expected one sanzu_clickhouse, replaced %d" % n)
+open(sys.argv[2], "w").write(src)
+PY
+dir=$tmp/stub run "$CONNECT_IMAGE" lint /connect/pipeline.yaml /connect/dlq/replay.yaml $procs ||
+  fail "lint of the exactly-once pipeline and DLQ replay with stand-in components in $CONNECT_IMAGE"
+run "$CONNECT_IMAGE" lint /connect/dlq/replay-at-least-once.yaml || fail "lint of connect/dlq/replay-at-least-once.yaml in $CONNECT_IMAGE"
 dir=$tmp/stub run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" lint /connect/pipeline.yaml $procs || fail "lint of the exactly-once pipeline with stand-in components in $BENTO_IMAGE"
 
 # 1d. exactly-once in the real Sanzu builds, once they exist
@@ -79,8 +91,8 @@ has_components() {
     docker run --rm "$1" list outputs 2>/dev/null | grep -Eq '^ *- sanzu_clickhouse$'
 }
 if has_components "$SANZU_CONNECT_IMAGE"; then
-  run "$SANZU_CONNECT_IMAGE" lint /connect/pipeline.yaml $procs ||
-    fail "lint of connect/pipeline.yaml in $SANZU_CONNECT_IMAGE"
+  run "$SANZU_CONNECT_IMAGE" lint /connect/pipeline.yaml /connect/dlq/replay.yaml $procs ||
+    fail "lint of connect/pipeline.yaml and connect/dlq/replay.yaml in $SANZU_CONNECT_IMAGE"
 else
   echo "smoke_connect: SKIPPED lint of connect/pipeline.yaml in the Sanzu Connect build: no image $SANZU_CONNECT_IMAGE with sanzu_block and sanzu_clickhouse" >&2
 fi

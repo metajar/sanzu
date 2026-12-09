@@ -1,10 +1,18 @@
-# DLQ replay: flows-dlq -> sanzu.flows (rows ClickHouse rejected) or flows-raw (records
+# DLQ replay, exactly-once delivery (the default; needs the Sanzu build of Connect, like
+# connect/pipeline.yaml; at-least-once uses replay-at-least-once.yaml, whose input and per-record
+# decisions are the same). flows-dlq -> sanzu.flows (rows ClickHouse rejected) or flows-raw (records
 # that failed to decode). Run it through replay.sh, which sets the REPLAY_* variables,
 # stops Connect when the backlog is done and prints the summary (docs/dlq-replay.md).
-# Kafka and ClickHouse env are those of connect/pipeline.yaml, plus REPLAY_SHARDS [1].
+# Kafka and ClickHouse env are those of connect/pipeline.yaml (CLICKHOUSE_URLS lists every replica).
+# An insert record goes through the sink in `rows` mode: the sink looks up the row by the flows-raw
+# partition and offset it carries (stored rows are found, not inserted twice), sends the rest with the
+# insert_deduplication_token "sanzu-dlq:" + sanzu_replay_of, retries after any error until ClickHouse
+# acknowledges, routes the row to its shard itself (so no REPLAY_SHARDS here), and returns a row
+# ClickHouse rejects as bad data, which goes back to flows-dlq (redlq). Repeating a replay therefore
+# inserts nothing while the rows are in raw.
 #
 # Per record: @action is what the report says, @do is what happens:
-#   insert  one-row INSERT; a DATA error turns it into redlq
+#   insert  one-row INSERT through the sink; a DATA error turns it into redlq
 #   decode  original bytes back to flows-raw
 #   redlq   back to flows-dlq with the new error
 #   hold    never acked: written after this run started (or by it), so it is left for the
@@ -88,12 +96,6 @@ pipeline:
         # every copy share one insert_deduplication_token.
         meta sanzu_replay_of = @sanzu_replay_of.or("%v:%v:%v".format(@kafka_topic, @kafka_partition, @kafka_offset))
         meta payload = content()
-        # sanzu.flows spreads rows with rand(), and each shard remembers only its own tokens: with
-        # several shards (REPLAY_SHARDS) the token must always pick the same one.
-        let shards = env("REPLAY_SHARDS").or("1").number()
-        meta shard_param = if $shards > 1 {
-          "&insert_shard_id=%v".format((@sanzu_replay_of.string().hash("fnv32").number() % $shards + 1).int64())
-        } else { "" }
         meta report = {
           "action": $action, "class": $class, "partition": @kafka_partition, "offset": @kafka_offset
         }.assign(if env("REPLAY_DRY_RUN") == "true" {
@@ -120,45 +122,6 @@ pipeline:
           processors:
             - sleep:
                 duration: 24h
-        - check: '@do == "insert"'
-          processors:
-            # Transient failures (ClickHouse down, 5xx, ...) are retried without limit.
-            - retry:
-                backoff:
-                  initial_interval: 1s
-                  max_interval: 10s
-                  max_elapsed_time: 0s
-                processors:
-                  - http:
-                      # No duplicates comes from the group: a record is committed once its INSERT
-                      # is acked. The token is only a best-effort net for a repeat (a crash
-                      # between the two): windowed, single-shard (docs/dlq-replay.md). Every
-                      # setting it needs is pinned here, not left to server defaults.
-                      url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&distributed_foreground_insert=1&insert_deduplicate=1&deduplicate_blocks_in_dependent_materialized_views=1&insert_deduplication_token=${! ("sanzu-dlq:" + @sanzu_replay_of).escape_url_query() }${! @shard_param }'
-                      verb: POST
-                      headers:
-                        Content-Type: application/x-ndjson
-                        X-ClickHouse-User: '${CLICKHOUSE_USER:sanzu_ingest}'
-                        X-ClickHouse-Key: '${CLICKHOUSE_PASSWORD:}'
-                      timeout: 30s
-                      retries: 0
-                  # Only a DATA error is caught. `catch` clears the error flag whatever happens
-                  # inside it, so a transient error must never enter it: it stays flagged
-                  # and `retry` repeats the INSERT.
-                  - switch:
-                      # Same DATA-error test as connect/pipeline.yaml (&data_error): an unknown
-                      # field (the schema is behind the row) is transient there and here.
-                      - check: >-
-                          errored() && error().re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b") &&
-                          !error().re_match("Code: 117\\. DB::Exception: Unknown field found while parsing")
-                        processors:
-                          - catch:
-                              - mapping: |
-                                  meta do = "redlq"
-                                  meta action = "redlq"
-                                  meta sanzu_error = error()
-                                  meta report = @report.assign({"action": "redlq"})
-            - mapping: 'root = @payload'
 
 output:
   switch:
@@ -190,6 +153,55 @@ output:
               - stdout: {}
                 processors:
                   - mapping: 'root = @report'
+      # An insert record: the row goes to ClickHouse through the sink (rows mode), then its report line
+      # is printed. The sink retries anything transient forever (the record stays unacked); a row
+      # ClickHouse rejects as bad data comes back in a BatchError and goes to flows-dlq again (tier 2).
+      # One record per batch (max_yield_batch_bytes), so a failure is always this record's.
+      - check: '@do == "insert"'
+        output:
+          fallback:
+            - broker:
+                pattern: fan_out_sequential
+                outputs:
+                  - label: replay_insert
+                    sanzu_clickhouse:
+                      urls: [ "${CLICKHOUSE_URLS:http://clickhouse-01:8123,http://clickhouse-02:8123}" ]
+                      user: '${CLICKHOUSE_USER:sanzu_ingest}'
+                      password: '${CLICKHOUSE_PASSWORD:}'
+                      database: sanzu
+                      table: flows
+                      local_table: flows_local
+                      cluster: '{cluster}'
+                      topic: '${KAFKA_TOPIC_RAW:flows-raw}'
+                      mode: rows
+                      # the first dead-lettering of the row (see sanzu_replay_of above), as today
+                      token_meta: sanzu_replay_of
+                  - stdout: {}
+                    processors:
+                      - mapping: 'root = @report'
+            - broker:
+                pattern: fan_out_sequential
+                outputs:
+                  - label: replay_redlq_insert
+                    kafka_franz:
+                      seed_brokers: [ "${KAFKA_BROKERS:kafka:9092}" ]
+                      tls:
+                        enabled: ${KAFKA_TLS_ENABLED:false}
+                      sasl:
+                        - mechanism: "${KAFKA_SASL_MECHANISM:none}"
+                          username: "${KAFKA_SASL_USER:}"
+                          password: "${KAFKA_SASL_PASSWORD:}"
+                      topic: "${KAFKA_TOPIC_DLQ:flows-dlq}"
+                      key: '${! @kafka_key }'
+                      metadata:
+                        include_patterns: [ "^sanzu_(error|stage|input_batch|replay_run|replay_of|source)$" ]
+                    processors:
+                      - mapping: |
+                          meta sanzu_error = @fallback_error
+                          meta sanzu_replay_run = env("REPLAY_RUN")
+                  - stdout: {}
+                    processors:
+                      - mapping: 'root = @report.assign({"action": "redlq"})'
       - check: '@do == "redlq"'
         output:
           broker:

@@ -19,7 +19,8 @@ between them). All have time_received about 6 h ago, so the audit window holds o
      uncommitted; with the column added every held row is stored with it and its offset, and
      a row the constraint rejects goes to the DLQ. The DLQ replay waits the same way.
 Without a stack, `--static` checks that no INSERT overrides input_format_skip_unknown_fields
-and how pipeline.yaml and replay.yaml classify real ClickHouse errors.
+and how pipeline-at-least-once.yaml and replay-at-least-once.yaml classify real ClickHouse errors
+(exactly-once classifies in the sink, enrichers/sink).
 Step 5 makes raw and rollups differ, so on exit, passed or failed, every row of this run
 (it has its own exporter address) is deleted from flows_local and the three rollups, and
 the rollup reconciliation (migration 0201) is made to check the hour on both replicas: any
@@ -184,7 +185,9 @@ def panel(title, t_from, t_to, table="sanzu.flows"):
 def static_checks():
     """No INSERT overrides input_format_skip_unknown_fields: the sanzu_ingest profile sets it
     to 0, so a row with a column the table lacks is held, never stored without the value."""
-    for name, n in (("pipeline.yaml", 2), (os.path.join("dlq", "replay.yaml"), 1)):
+    # exactly-once inserts through the sink, which sets its own (pinned) parameters: no URLs in its files
+    for name, n in (("pipeline-at-least-once.yaml", 2), (os.path.join("dlq", "replay-at-least-once.yaml"), 1),
+                    ("pipeline.yaml", 0), (os.path.join("dlq", "replay.yaml"), 0)):
         with open(os.path.join(ROOT, "connect", name)) as f:
             urls = re.findall(r"url: '[^\n]*INSERT%20INTO[^\n]*", f.read())
         eq(len(urls), n, f"INSERT URLs in connect/{name}")
@@ -227,7 +230,8 @@ def classification():
         # exactly-once classifies in the sink (enrichers/sink, its unit tests): this is the stock-image pipeline
         "pipeline-at-least-once.yaml": expression("pipeline-at-least-once.yaml", "- check: &data_error >-").replace(
             '@fallback_error.or("")', "this.e"),
-        os.path.join("dlq", "replay.yaml"): expression(os.path.join("dlq", "replay.yaml"), "- check: >-").replace(
+        os.path.join("dlq", "replay-at-least-once.yaml"):
+            expression(os.path.join("dlq", "replay-at-least-once.yaml"), "- check: >-").replace(
             "errored() && ", "").replace("error()", "this.e"),
     }
     for name, expr in checks.items():
