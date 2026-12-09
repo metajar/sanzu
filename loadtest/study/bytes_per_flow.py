@@ -341,6 +341,55 @@ def combos(ch, out, spec):
     P("")
 
 
+def sketch(ch, out, source, ns, window_ns):
+    """Size of the T10 sketch tables (flows_distinct_{5m,1h}_local) per sketch row and per raw row covered.
+    N raw rows from `source` are re-stamped uniformly into ONE window (seconds) 60 days ahead, so the MVs
+    fire; a 300 s window makes one 5m bucket and one 1h bucket of N rows, a 3600 s window one 1h bucket of
+    N rows and 12 5m buckets of N/12. After OPTIMIZE FINAL the partition's rows and compressed bytes are
+    read from system.parts and the partition is dropped. Run on an idle stack."""
+    P = out.append
+    total = int(ch.q("SELECT count() FROM %s" % source))
+    t0 = int(ch.q("SELECT toUnixTimestamp(toStartOfDay(now()) + INTERVAL 60 DAY)"))
+    rows = []
+    for window, n in window_ns:
+        if n > total:
+            continue
+        mod = max(1, round(total / n))
+        for tbl in ("flows_local", "flows_distinct_5m_local", "flows_distinct_1h_local"):
+            if int(ch.q("SELECT count() FROM sanzu.%s WHERE time_received >= now() + INTERVAL 45 DAY" % tbl)):
+                sys.exit("sanzu.%s already holds far-future rows: refusing" % tbl)
+        ch.q("INSERT INTO sanzu.flows_local SELECT * REPLACE (toDateTime(%d + sipHash64(cityHash64(*)) %% %d) AS time_received) "
+             "FROM %s WHERE cityHash64(*) %% %d = 0" % (t0, window, source, mod),
+             settings={"max_insert_threads": "1", "max_insert_block_size": "50000", "min_insert_block_size_rows": "50000",
+                       "min_insert_block_size_bytes": "0", "max_threads": "2"})
+        raw = int(ch.q("SELECT count() FROM sanzu.flows_local WHERE time_received >= %d" % t0))
+        cells = []
+        for tier in ("5m", "1h"):
+            tbl = "sanzu.flows_distinct_%s_local" % tier
+            ch.q("OPTIMIZE TABLE %s FINAL" % tbl, settings={"alter_sync": "2"})
+            r = ch.rows("SELECT count() FROM %s WHERE time_received >= %d" % (tbl, t0))[0]
+            nrows = int(r[0])
+            pk = ch.q("SELECT partition_key FROM system.tables WHERE database='sanzu' AND name='flows_distinct_%s_local'" % tier)
+            pv = ch.q("SELECT %s FROM (SELECT toDateTime(%d) AS time_received)" % (pk, t0))
+            b = int(ch.q("SELECT sum(bytes_on_disk) FROM system.parts WHERE database='sanzu' AND table='flows_distinct_%s_local' "
+                         "AND active AND partition = '%s'" % (tier, pv)))
+            cells.append((tier, nrows, b))
+        for tbl in ("flows_local", "flows_1m_local", "flows_5m_local", "flows_1h_local", "flows_distinct_5m_local", "flows_distinct_1h_local"):
+            pk = ch.q("SELECT partition_key FROM system.tables WHERE database='sanzu' AND name='%s'" % tbl)
+            pv = ch.q("SELECT %s FROM (SELECT toDateTime(%d) AS time_received)" % (pk, t0))
+            ch.q("ALTER TABLE sanzu.%s DROP PARTITION %s" % (tbl, pv), settings={"alter_sync": "2"})
+        for tier, nrows, b in cells:
+            buckets = (window // 300 if tier == "5m" else 1)
+            rows.append([tier, "%d s window" % window, "{:,}".format(raw), buckets, "{:,}".format(nrows),
+                         "%.4f" % (nrows / raw), "{:,}".format(b), "%.0f" % (b / max(nrows, 1)), "%.2f" % (b / raw),
+                         "%.0f" % (raw / buckets)])
+    P("### Sketch tables (T10): rows and bytes per raw row covered")
+    P("")
+    P(md(rows, ["tier", "window", "raw rows", "buckets", "sketch rows", "rows per raw row", "bytes on disk",
+                "bytes / sketch row", "bytes per raw row", "flows per bucket"]))
+    P("")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     env = envfile()
@@ -349,6 +398,8 @@ def main():
     ap.add_argument("--codecs", action="store_true")
     ap.add_argument("--cpu", action="store_true")
     ap.add_argument("--optimize", action="store_true")
+    ap.add_argument("--sketch", action="store_true", help="size flows_distinct_{5m,1h}_local at several N (needs 0211, idle stack)")
+    ap.add_argument("--source", default="sanzu_study.enr_raw", help="--sketch: raw rows to re-stamp")
     ap.add_argument("--combos", default="", help="build candidates 'name=v1+v2;name2=v3' (needs the base copy from --codecs)")
     ap.add_argument("--variants", default="", help="comma list of variants (default all)")
     ap.add_argument("--reps", type=int, default=3)
@@ -357,7 +408,7 @@ def main():
     ap.add_argument("--b", default="flows_codec_combo", help="--cpu: candidate copy (sanzu_study.<name>)")
     ap.add_argument("--out")
     a = ap.parse_args()
-    if not (a.sizes or a.codecs or a.cpu or a.combos):
+    if not (a.sizes or a.codecs or a.cpu or a.combos or a.sketch):
         a.sizes = True
     ch = CH(a.url)
     out = []
@@ -367,6 +418,8 @@ def main():
         sizes(ch, out)
     if a.codecs:
         codecs(ch, out, [v for v in a.variants.split(",") if v])
+    if a.sketch:
+        sketch(ch, out, a.source, None, [(300, 10000), (300, 100000), (300, 300000), (300, 1000000), (300, 3000000), (3600, 3000000)])
     if a.combos:
         combos(ch, out, a.combos)
     if a.cpu:

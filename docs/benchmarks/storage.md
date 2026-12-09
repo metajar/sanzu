@@ -83,6 +83,7 @@ Raw outputs:
 - `docs/benchmarks/results/20261209T140634Z-T9-combos2.txt`
 - `docs/benchmarks/results/20261209T140644Z-T9-cpu-ab-ip3_cnt_ports_small.txt`
 - `docs/benchmarks/results/20261209T141343Z-T9-sizes-addrs1m-noenrichers.txt`
+- `docs/benchmarks/results/20261209T145109Z-T9-sketch-sizes.txt`
 
 ## Results
 
@@ -403,6 +404,58 @@ independent, real traffic repeats keys more ([rollup-ratio.md](rollup-ratio.md#l
 customer's own data when possible: after `OPTIMIZE ... FINAL`, bytes per raw flow of a rollup is
 `sum(data_compressed_bytes) / count of raw rows of the same hours`, which `bytes_per_flow.py --sizes`
 prints for the tables of a running stack.
+
+## Distinct-address sketch tables (T10, migration 0211)
+
+`flows_distinct_5m_local` / `flows_distinct_1h_local` hold two `uniqCombined64(14)` states per row, one row
+per (bucket, exporter, in/out interface, in/out boundary). Their row count follows the **key population**
+(exporter x interface pairs seen in the bucket), not the flow rate, and the bytes per row follow the number
+of distinct addresses in the row until the state saturates at about 12.3 KB per state
+([distinct-sketch.md](distinct-sketch.md)). So both have to be measured against N, as in T8.
+
+Method (`bytes_per_flow.py --sketch`, idle stack with migrations through 0211): N rows of run A are
+re-stamped uniformly into one 300 s window (one 5m bucket and one 1h bucket of N flows) or one 3600 s
+window (12 5m buckets of N/12, one 1h bucket), 60 days ahead so the MVs fire; `OPTIMIZE ... FINAL`; rows and
+`bytes_on_disk` of the partition; then the partitions are dropped.
+
+| tier | window | raw rows | buckets | sketch rows | rows per raw row | bytes on disk | bytes / sketch row | bytes per raw row | flows per bucket |
+|---|---|---|---|---|---|---|---|---|---|
+| 5m | 300 s window | 9,825 | 1 | 7,018 | 0.7143 | 180,561 | 26 | 18.38 | 9825 |
+| 1h | 300 s window | 9,825 | 1 | 7,018 | 0.7143 | 180,561 | 26 | 18.38 | 9825 |
+| 5m | 300 s window | 99,741 | 1 | 16,216 | 0.1626 | 1,343,834 | 83 | 13.47 | 99741 |
+| 1h | 300 s window | 99,741 | 1 | 16,216 | 0.1626 | 1,343,834 | 83 | 13.47 | 99741 |
+| 5m | 300 s window | 300,081 | 1 | 16,341 | 0.0545 | 3,660,670 | 224 | 12.20 | 300081 |
+| 1h | 300 s window | 300,081 | 1 | 16,341 | 0.0545 | 3,660,670 | 224 | 12.20 | 300081 |
+| 5m | 300 s window | 999,394 | 1 | 16,341 | 0.0164 | 11,212,179 | 686 | 11.22 | 999394 |
+| 1h | 300 s window | 999,394 | 1 | 16,341 | 0.0164 | 11,212,179 | 686 | 11.22 | 999394 |
+| 5m | 300 s window | 3,000,000 | 1 | 16,341 | 0.0054 | 31,194,389 | 1909 | 10.40 | 3000000 |
+| 1h | 300 s window | 3,000,000 | 1 | 16,341 | 0.0054 | 31,194,389 | 1909 | 10.40 | 3000000 |
+| 5m | 3600 s window | 3,000,000 | 12 | 196,092 | 0.0654 | 36,969,990 | 189 | 12.32 | 250000 |
+| 1h | 3600 s window | 3,000,000 | 1 | 16,341 | 0.0054 | 31,194,389 | 1909 | 10.40 | 3000000 |
+
+Reading it: the key population is **16,341 rows per bucket** (260 exporters, their interface pairs, from N =
+300,000 up it no longer grows), and the bytes per raw flow covered fall slowly with N, 13.5 to 10.4 bytes
+between N = 100k and 3M, because each row holds more flows' addresses but small sets are stored exactly
+(about 5 bytes per distinct address) and only large ones collapse to the fixed-size sketch. Extrapolated
+(marked) with: rows per bucket 16,341 (saturated), bytes per row = min(10.4 bytes x flows per row, 24.6 KB
+= 2 states x 12.3 KB at P = 14):
+
+| tier (retention) | flows/s | N per bucket | flows per sketch row | bytes per raw flow | bytes/day per replica | retained |
+|---|---|---|---|---|---|---|
+| 5m (90 d) | 1,000 | 3.0e5 | 18 | 12.2 (measured) | 1.1 GB | 95 GB |
+| 5m (90 d) | 10,000 | 3.0e6 | 184 | 10.4 (measured) | 9.0 GB | 0.81 TB |
+| 5m (90 d) | 50,000 | 1.5e7 | 918 | <= 10.4 (extrap., upper bound) | <= 45 GB | <= 4.0 TB |
+| 1h (365 d) | 1,000 | 3.6e6 | 220 | ~10.4 (just beyond data) | 0.9 GB | 0.33 TB |
+| 1h (365 d) | 10,000 | 3.6e7 | 2,203 | <= 10.4 (extrap., upper bound) | <= 9.0 GB | <= 3.3 TB |
+| 1h (365 d) | 50,000 | 1.8e8 | 11,013 | <= 2.2 (extrap.: sketch cap) | <= 9.6 GB | <= 3.5 TB |
+
+Per-day bytes cap at buckets per day x 16,341 rows x 24.6 KB: 116 GB/day for 5m, 9.6 GB/day for 1h, whatever
+the rate. So the sketches add, per replica: about 0.8 TB (5m, 90 d) and up to 3.3 TB (1h, 365 d) at 10,000
+flows/s, against 1.1 TB and 4.0 TB for the 5m and 1h rollups at the same rate; at 50,000 flows/s the 1h
+sketch (3.5 TB) is small next to the 1h rollup (19.6 TB). The 1h sketch costs about the same disk at 10k and
+50k flows/s; the 5m sketch grows with the rate until its rows saturate. The key population is a property
+of the fleet (260 exporters here): more exporters or interfaces mean proportionally more rows. The address
+population (100,000 per side, zipf) also affects the bytes per row: measure on real data.
 
 ## Limits
 
