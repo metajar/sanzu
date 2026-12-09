@@ -1,0 +1,22 @@
+     arm  rep    CPU ms  duration ms   load1
+    with    0     340.0          437   28.15
+    with    1     428.6          593   28.70
+    with    2     400.3          550   28.70
+    with    3     385.7          491   28.70
+    with    4     277.3          373   29.92
+    with    5     486.4          681   29.92
+    with    6     298.2          391   29.92
+    with    7     251.2          354   28.81
+    with    8     255.7          346   28.81
+ without    0     334.8          443   28.70
+ without    1     434.1          570   28.70
+ without    2     314.1          399   28.70
+ without    3     239.2          301   28.70
+ without    4     396.4          478   29.92
+ without    5     292.0          390   29.92
+ without    6     255.7          350   29.92
+ without    7     236.3          345   28.81
+ without    8     203.4          267   28.81
+with: median CPU 340.0 ms for 50,000 rows
+without: median CPU 292.0 ms for 50,000 rows
+sketch MVs add 48.0 ms CPU (+16.5 %) per 50,000 rows

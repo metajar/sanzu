@@ -65,6 +65,17 @@ UNKNOWN_SAMPLING_SHARE = "sumIf(bytes, sampling_rate = 0) / greatest(sum(bytes),
 UNKNOWN_SAMPLING_PANELS = {("sanzu-overview", "Traffic with unknown sampling rate"),
                            ("sanzu-exporters", "Exporters")}
 BUCKET = "toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND)"
+# Distinct-address sketch panels (T10, docs/benchmarks/distinct-sketch.md): they read the sketch
+# tables through hidden variables of the overview, bucket on the sketch resolution, and must carry
+# the measured error string of the doc in title, description and legend.
+SKETCH_UID = "sanzu-overview"
+SKETCH_TABLE_SQL = ("SELECT if(toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, "
+                    "'flows_distinct_5m', 'flows_distinct_1h')")
+SKETCH_RES_SQL = "SELECT if('${sketch_table}' = 'flows_distinct_5m', 300, 3600)"
+SKETCH_BUCKET = "toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${sketch_res}) SECOND)"
+SKETCH_DOC = os.path.join(ROOT, "docs", "benchmarks", "distinct-sketch.md")
+SKETCH_ERR_RE = r"Error string: `(estimated; RMSE [\d.]+ %, max [\d.]+ % over \d+ seeds)`"
+SKETCH_PRECISION_RE = r"Precision: P = (\d+)"
 # Columns that exist only in sanzu.flows (not in the rollups): banned in dashboards 1-3.
 RAW_ONLY = ["src_addr", "dst_addr", "src_port", "dst_port",
             "time_flow_start", "time_flow_end", "enrich_missing"]
@@ -99,9 +110,40 @@ def walk_datasources(node, path="$"):
             yield from walk_datasources(v, f"{path}[{i}]")
 
 
-def check_sql(sql, where, raw, filter_vars, errs):
+def sketch_doc():
+    """(error string, precision) from the benchmark doc, or (None, None)."""
+    try:
+        text = open(SKETCH_DOC).read()
+    except OSError:
+        return None, None
+    e, p = re.search(SKETCH_ERR_RE, text), re.search(SKETCH_PRECISION_RE, text)
+    return (e.group(1) if e else None), (int(p.group(1)) if p else None)
+
+
+def check_sketch_panel(p, t, where, errs):
+    """A panel reading the sketch tables: error string everywhere, doc precision, no sketch outside."""
+    sql = t["rawSql"]
+    err, prec = sketch_doc()
+    if err is None:
+        errs.append(f"{where}: {os.path.relpath(SKETCH_DOC, ROOT)} has no 'Error string: `estimated; RMSE x %, max y % over n seeds`' line")
+        return
+    if err not in (p.get("title") or ""):
+        errs.append(f"{where}: panel title must carry the measured error string {err!r}")
+    if err not in (p.get("description") or ""):
+        errs.append(f"{where}: panel description must carry the measured error string {err!r}")
+    if "estimated" not in sql or f"uniqCombined64Merge({prec})" not in sql:
+        errs.append(f"{where}: must merge with uniqCombined64Merge({prec}) (the doc's precision) and name the value 'estimated'")
+    if p.get("type") == "timeseries":
+        name = (p.get("fieldConfig") or {}).get("defaults", {}).get("displayName", "")
+        if err not in name:
+            errs.append(f"{where}: legend (displayName) must carry the measured error string {err!r}")
+    if sql.count(SKETCH_BUCKET) != sql.count("toStartOfInterval("):
+        errs.append(f"{where}: time bucket must be {SKETCH_BUCKET}")
+
+
+def check_sql(sql, where, raw, filter_vars, errs, sketch=False):
     """Panel SQL rules; also applied to filter-variable option queries."""
-    table_ref = "sanzu.flows" if raw else "sanzu.${table}"
+    table_ref = "sanzu.flows" if raw else "sanzu.${sketch_table}" if sketch else "sanzu.${table}"
     refs = re.findall(r"\bsanzu\.(\$\{\w+\}|\$\w+|\w+)", sql)
     if not refs:
         errs.append(f"{where}: does not read {table_ref}")
@@ -126,8 +168,8 @@ def check_sql(sql, where, raw, filter_vars, errs):
         if n_tokens != n_scaled:
             errs.append(f"{where}: '{col}' used without the exact scaling '{expr}'")
     for m in re.finditer(r"toStartOfInterval\(", sql):
-        if not sql.startswith(BUCKET, m.start()):
-            errs.append(f"{where}: time bucket must be {BUCKET}")
+        if not sql.startswith(SKETCH_BUCKET if sketch else BUCKET, m.start()):
+            errs.append(f"{where}: time bucket must be {SKETCH_BUCKET if sketch else BUCKET}")
     if not raw:
         for col in RAW_ONLY:
             if re.search(rf"\b{col}\b", code):
@@ -197,6 +239,8 @@ def check_dashboard(path, errs, seen_uids):
     for v in (d.get("templating") or {}).get("list") or []:
         variables[v.get("name")] = v
     hidden = dict(HIDDEN_VARS, table=RAW_TABLE_SQL if raw else TABLE_SQL)
+    if uid == SKETCH_UID:
+        hidden.update(sketch_table=SKETCH_TABLE_SQL, sketch_res=SKETCH_RES_SQL)
     for vname, sql in hidden.items():
         v = variables.get(vname)
         if v is None:
@@ -242,7 +286,12 @@ def check_dashboard(path, errs, seen_uids):
             if t.get("editorType") != "sql" or not t.get("rawSql"):
                 errs.append(f"{where}: must be editorType sql with rawSql")
                 continue
-            check_sql(t["rawSql"], where, raw, filter_vars, errs)
+            is_sketch = bool(re.search(r"\bsanzu\.\$\{sketch_table\}", t["rawSql"]))
+            if is_sketch and uid != SKETCH_UID:
+                errs.append(f"{where}: sketch tables are only read by {SKETCH_UID}")
+            check_sql(t["rawSql"], where, raw, filter_vars, errs, sketch=is_sketch)
+            if is_sketch:
+                check_sketch_panel(p, t, where, errs)
             if (d.get("uid"), p.get("title")) in UNKNOWN_SAMPLING_PANELS:
                 unknown_seen.add((d.get("uid"), p.get("title")))
                 if UNKNOWN_SAMPLING_SHARE not in t["rawSql"]:

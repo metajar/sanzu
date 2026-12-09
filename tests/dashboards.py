@@ -44,6 +44,9 @@ RAW_UID = "sanzu-raw-flows"
 FOLDER = "Sanzu"
 DS = {"type": "grafana-clickhouse-datasource", "uid": "clickhouse"}
 HIDDEN = ("table", "res", "flow_count_expr")
+# Hidden variables of the overview for the distinct-address sketch panels (tests/dashboards_static.py).
+SKETCH_HIDDEN = ("sketch_table", "sketch_res")
+SKETCH_TABLES = ("flows_distinct_5m", "flows_distinct_1h")
 # res per table with export_interval at its default (60 s).
 EXPECTED_RES = {"flows": "60", "flows_1m": "60", "flows_5m": "300", "flows_1h": "3600"}
 ROLLUPS = ("flows_1m", "flows_5m", "flows_1h")
@@ -267,9 +270,9 @@ def check_dashboard(d, now, errs):
         if name not in variables:
             errs.append(f"{uid}: missing variable {name}")
             return
-    filter_names = [n for n, v in variables.items() if v.get("type") == "query" and n not in HIDDEN]
+    filter_names = [n for n, v in variables.items() if v.get("type") == "query" and n not in HIDDEN + SKETCH_HIDDEN]
     others = {n: default_value(v) for n, v in variables.items()
-              if n not in HIDDEN and n not in filter_names}
+              if n not in HIDDEN + SKETCH_HIDDEN and n not in filter_names}
     targets = []
     for p in walk_panels(d.get("panels")):
         for t in p.get("targets") or []:
@@ -287,6 +290,14 @@ def check_dashboard(d, now, errs):
                 errs.append(f"{uid}: variable {name} for {table}: {err or 'no value'}")
                 return None
             vals[name] = str(val)
+        for name in SKETCH_HIDDEN:
+            if name in variables:
+                err, frames = ds_query(substitute(var_sql(variables[name]), vals, {}), frm, to)
+                val = first_value(frames)
+                if err or val is None:
+                    errs.append(f"{uid}: variable {name}: {err or 'no value'}")
+                    return None
+                vals[name] = str(val)
         if vals["res"] != EXPECTED_RES.get(table) and others.get("export_interval") == "60":
             errs.append(f"{uid}: res for {table} is {vals['res']}, want {EXPECTED_RES.get(table)}")
         return vals
@@ -298,7 +309,7 @@ def check_dashboard(d, now, errs):
             errs.append(f"{where}: unsubstituted variables {left}")
             return None
         refs = set(re.findall(r"\bsanzu\.(\w+)", sql))
-        if refs != {table}:
+        if refs != {table} and not (refs and refs <= set(SKETCH_TABLES)):
             errs.append(f"{where}: reads {sorted(refs)}, expected only sanzu.{table}")
         err, frames = ds_query(sql, frm, to, fmt)
         if err:

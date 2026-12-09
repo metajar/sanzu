@@ -1,0 +1,7 @@
+  P  configuration                       mean card   RMSE %  max |err| %  n
+ 12  dataset exporter-hour src_addr           4312    1.281        4.097  248
+ 14  dataset exporter-hour src_addr           4312    0.600        2.896  248
+ 17  dataset exporter-hour src_addr           4312    0.107        0.644  248
+ 12  dataset exporter-hour dst_addr           4340    1.361        5.126  246
+ 14  dataset exporter-hour dst_addr           4340    0.600        1.888  246
+ 17  dataset exporter-hour dst_addr           4340    0.089        0.468  246

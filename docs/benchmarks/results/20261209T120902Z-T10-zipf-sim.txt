@@ -1,0 +1,13 @@
+  .. P=12 zipf-sim pool=200000: RMSE 1.570 % max 5.248 %
+  .. P=14 zipf-sim pool=200000: RMSE 0.747 % max 1.544 %
+  .. P=17 zipf-sim pool=200000: RMSE 0.212 % max 0.465 %
+  .. P=12 zipf-sim pool=2000000: RMSE 1.774 % max 3.910 %
+  .. P=14 zipf-sim pool=2000000: RMSE 0.963 % max 2.537 %
+  .. P=17 zipf-sim pool=2000000: RMSE 0.210 % max 0.639 %
+  P  configuration                       mean card   RMSE %  max |err| %  n
+ 12  zipf-sim hour, pool 200000             107111    1.570        5.248  40
+ 14  zipf-sim hour, pool 200000             107111    0.747        1.544  40
+ 17  zipf-sim hour, pool 200000             107111    0.212        0.465  40
+ 12  zipf-sim hour, pool 2000000            200819    1.774        3.910  40
+ 14  zipf-sim hour, pool 2000000            200819    0.963        2.537  40
+ 17  zipf-sim hour, pool 2000000            200819    0.210        0.639  40
