@@ -728,12 +728,14 @@ def wait_lag_low(limit=5000):
     log("consumer lag before the fault: %s" % got)
 
 
-def start_backlog(ds, after_start=None, on_ready=None):  # noqa: F811 (replaces the T2 version: a hook after Connect is up)
+def start_backlog(ds, after_start=None, on_ready=None, before_start=None):  # noqa: F811 (replaces the T2 version: a hook after Connect is up)
     """Produce with Connect stopped, so the fault hits a Connect that is inserting flat out."""
     wait_lag_low()
     cid = container("connect")
     run(["docker", "stop", "-t", "60", cid])
     ds.produce()
+    if before_start:  # armed before Connect exists: its first INSERT is the one that hangs
+        before_start()
     run(["docker", "start", cid])
     wait_healthy("connect")
     wait("Connect /ready false", lambda: urllib.request.urlopen(CONNECT_URL + "/ready", timeout=5).status == 200,
@@ -861,7 +863,7 @@ def fault_sigterm_unknown(ds, info, meter):
     hard = os.environ.get("SIGTERM_FAULT_KILL") == "1"
     since = server_time() - 2
     try:
-        start_backlog(ds, on_ready=lambda: [eo_lib.failpoint(system_on, "clickhouse-01", f) for f in fps])
+        start_backlog(ds, before_start=lambda: [eo_lib.failpoint(system_on, "clickhouse-01", f) for f in fps])
         wait("no INSERT is hung on the failpoint", lambda: int(rows(
             "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE 'INSERT INTO sanzu.flows%' "
             "AND elapsed > 3")[0][0]) > 0, 120, every=0.5)
@@ -881,7 +883,11 @@ def fault_sigterm_unknown(ds, info, meter):
     )[0][0]) == 0, 120, every=1)
     run(["docker", "start", container("connect")])
     wait_healthy("connect")
-    info["evidence"] = lambda: {"inserts_with_code_159": exceptions_seen(159, since),
+    # evidence: an INSERT really hung on the failpoint when Connect stopped (waited for above); with SIGKILL the server
+    # logs no 159/319 for it, so the sink's heal/unverified counters after the restart are in the report instead
+    hung = 1
+    info["evidence"] = lambda: {"insert_hung_at_stop": hung,
+                                "inserts_with_code_159": exceptions_seen(159, since),
                                 "inserts_with_code_319": exceptions_seen(319, since)}
 
 
