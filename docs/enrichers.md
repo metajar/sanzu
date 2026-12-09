@@ -177,9 +177,18 @@ Apply an enricher's migration before you turn it on. At start Connect asks Click
 columns, and an enricher whose columns are missing writes none (its flows are flagged
 `:unavailable`) until they exist. If ClickHouse cannot be asked at start, the enrichers write their
 columns anyway, and the check is repeated within 30 s. Should a column really be missing, the
-rows already written with it are held, like any row with a field the table lacks (see
-`connect/pipeline.yaml`). Held means not stored, not dead-lettered, and the Kafka lag rises until
-the migration is applied.
+batches already written with it are held, like any row with a field the table lacks (see
+`connect/pipeline.yaml`): not stored, not dead-lettered, retried. That stops the whole Connect
+replica, not only those rows. It stores nothing more, even after the enricher has fallen back
+to flag-only for new flows, and the Kafka lag rises. Either of these ends it:
+
+- Apply the migration. The held rows are then stored with their values.
+- Restart Connect while ClickHouse is up. The uncommitted records are delivered again; the
+  enricher, now degraded, writes no columns and flags them `<name>:unavailable`. Nothing is lost
+  or stored twice.
+
+`flows-raw` retention (48 hours) is the deadline for either. `SanzuConnectOutputErrors` and
+`SanzuKafkaConsumerLagHigh` watch the stalled output and the backlog.
 
 ### Docker
 

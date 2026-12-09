@@ -241,6 +241,12 @@ WHERE time_received &gt; now() - INTERVAL 1 HOUR AND has(enrich_missing, 'netbox
 <h2 id="configuration">Configuration</h2>
 <p>Each enricher has <code>connect/enrichers/&lt;name&gt;.yaml</code>: <code>enabled</code>, <code>config</code> and any cache setting (<code>sync_interval</code>, <code>ttl</code>, <code>stale_after</code>, <code>max_bytes</code>, ... : full table in <a href="https://github.com/metajar/sanzu/blob/main/enrichers/README.md#configuration">enrichers/README.md</a>). <code>${VAR:default}</code> is expanded; secrets are read only from <code>SANZU_ENRICH_&lt;NAME&gt;_&lt;FIELD&gt;</code>. Restart Connect after a change.</p>
 <p>A malformed file, an unknown key or enricher name stops the whole enrichers processor: every flow is flagged <code>enrichers:unavailable</code> (<code>make test-enrichers</code> catches this before you deploy). Anything else (source unreachable, bad token, missing column) affects only that enricher. None of it sends a flow to the dead letter queue.</p>
+<p>Apply an enricher's migration before you turn it on. At start Connect asks ClickHouse for the columns, and an enricher whose columns are missing writes none (its flows are flagged <code>:unavailable</code>) until they exist. If ClickHouse cannot be asked at start, the enrichers write their columns anyway, and the check is repeated within 30 s. Should a column really be missing, the batches already written with it are <strong>held</strong>, like any row with a field the table lacks (<a href="../architecture/delivery.html#connect-newer-than-the-schema">Connect newer than the schema</a>): not stored, not dead-lettered, retried. That stops the whole Connect replica, not only those rows. It stores nothing more, even after the enricher has fallen back to flag-only for new flows, and the Kafka lag rises. Either of these ends it:</p>
+<ul>
+  <li>Apply the migration. The held rows are then stored with their values.</li>
+  <li>Restart Connect while ClickHouse is up. The uncommitted records are delivered again; the enricher, now degraded, writes no columns and flags them <code>&lt;name&gt;:unavailable</code>. Nothing is lost or stored twice.</li>
+</ul>
+<p><code>flows-raw</code> retention (48 hours) is the deadline for either. <code>SanzuConnectOutputErrors</code> and <code>SanzuKafkaConsumerLagHigh</code> watch the stalled output and the backlog.</p>
 <h3 id="docker">Docker</h3>
 <p>The variables above go in <code>.env</code> or the shell; compose passes them on (the list, <code>deploy/docker/connect-enrichers.yaml</code>, is generated). For your own NetBox:</p>
 <pre><code>cat &gt;&gt; .env &lt;&lt;'EOF'
@@ -301,7 +307,15 @@ s.get(ctx, "/devices?"+query.Encode(), &amp;body)</code></pre>
 <p><strong>3. Test and generate</strong> (about 10 s):</p>
 <pre><code>go test -race ./exporter_team
 cd .. &amp;&amp; make enrichers-gen</code></pre>
-<p><code>gen</code> writes the import, <code>connect/enrichers/exporter_team.yaml</code>, the migration <code>clickhouse/migrations/0303_enrich_exporter_team.sql</code>, the docs, manifest and variable lists.</p>
+<p><code>make enrichers-gen</code> (that is, <code>sanzu-enrich gen</code>) writes everything that follows from the new package:</p>
+<ul>
+  <li>the imports of Connect, Bento and the CLI;</li>
+  <li><code>connect/enrichers/exporter_team.yaml</code>;</li>
+  <li>the migration <code>clickhouse/migrations/0303_enrich_exporter_team.sql</code>;</li>
+  <li>the docs, the manifest and <code>deploy/enrichers.env</code>;</li>
+  <li>the variables Docker Compose passes to Connect;</li>
+  <li>a disabled <code>enrichers.exporter_team</code> block in <code>deploy/helm/sanzu/values.yaml</code>.</li>
+</ul>
 <p><strong>4. Run it.</strong> To try it, set in <code>connect/enrichers/exporter_team.yaml</code>:</p>
 <pre><code>  enabled: true
   config:
@@ -321,8 +335,11 @@ docker run -d --rm --name team-api --network docker_default --network-alias team
 curl -s localhost:8123/ --data-binary "SELECT exporter_team_team, count() FROM sanzu.flows
   WHERE exporter_team_team != '' GROUP BY 1"</code></pre>
 <p>(<code>docker_default</code> is the stack's network; with <code>COMPOSE_PROJECT_NAME</code> set it is <code>&lt;name&gt;_default</code>.) Rows appear within about 30 s: the first calls fail before the API is up, and the SDK then leaves it alone for 30 s. Meanwhile those flows are stored flagged <code>exporter_team:unavailable</code>.</p>
-<p><strong>5. Before you commit.</strong> Put the <code>${SANZU_ENRICH_EXPORTER_TEAM_ENABLED:false}</code> and <code>${SANZU_ENRICH_EXPORTER_TEAM_URL:}</code> defaults back (with an enricher on in the file, <code>make test</code> fails: the pipeline tests expect it off). Docker needs nothing more: <code>make enrichers-gen</code> added its variables to what compose passes to Connect. For Kubernetes, add an <code>enrichers.exporter_team</code> block to <code>deploy/helm/sanzu/values.yaml</code> (<code>make test-helm</code> checks). The alerts cover it as they are.</p>
+<p><strong>5. Before you commit.</strong> Put the <code>${SANZU_ENRICH_EXPORTER_TEAM_ENABLED:false}</code> and <code>${SANZU_ENRICH_EXPORTER_TEAM_URL:}</code> defaults back (with an enricher on in the file, the pipeline tests fail: they expect it off). Then run what CI runs on every push:</p>
+<pre><code>make enrichers-gen &amp;&amp; make check</code></pre>
+<p><code>make check</code> must pass with no other file edited. If it fails anywhere outside your package and the generated files, that is a framework bug: <code>make test-enrichers-newcomer</code> checks this case (a scaffolded enricher, <code>make enrichers-gen</code>, then <code>make check</code> of a copy). Docker and Kubernetes need nothing more: <code>gen</code> added the Compose variables and the Helm values block. The alerts cover the new enricher as they are.</p>
 <p>Measured while writing this (16-core host, load 18-30, Docker images and Go modules already cached): scaffold 2 s, <code>go test -race</code> 6 s, <code>gen</code> 1 s, <code>make connect-image</code> 12 s, <code>make up</code> 30 s, first rows 29 s later. The rest of the 15 minutes is yours for step 2. A first build with empty caches takes longer (not measured).</p>
+<p>The scaffold assumes an HTTP/JSON API. For a table compiled in or read from a file, implement <code>List</code> instead of <code>Lookup</code>: a tested example is in <a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md#from-a-static-table">docs/enrichers.md, From a static table</a>, with the <code>--keys</code> / <code>--outputs</code> syntax, the column prefix (<code>Bindings[].Prefix</code>) and the <code>explain --row</code> input.</p>
 <h3 id="the-same-as-a-separate-service-remote">The same as a separate service (<code>remote</code>)</h3>
 <p>Any HTTP service that speaks the small protocol in <a href="https://github.com/metajar/sanzu/blob/main/enrichers/remote/remote.go">enrichers/remote/remote.go</a> works, in any language, with no rebuild of Connect: the cache, flags and metrics stay inside Connect. For Go, <code>remote.Serve</code> turns a source into such a service. Put the same <code>Key</code>, <code>Out</code> and <code>Lookup</code> in a <code>main</code> package:</p>
 <pre><code>type source struct{ base string }
