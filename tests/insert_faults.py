@@ -90,10 +90,11 @@ T2_FAULTS = ["retry-block", "ch-kill", "connect-kill", "connect-kill-ch-down", "
 EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "midnight", "midnight-alt", "sigterm-during-unknown-insert", "catch-up",
              "rebalance-join", "rebalance-leave-kill", "rebalance-leave-graceful", "rebalance-stall",
              "zombie-late", "replica-down-wait", "replica-down-timeout", "group-reset", "replay-late",
-             "data-error-bisect", "dlq-replay-twice", "mv-race"]
+             "data-error-bisect", "dlq-replay-twice", "mv-race", "mv-modify-query"]
 ALL_FAULTS = T2_FAULTS + EO_FAULTS
 # at-least-once is the control: accuracy-guard's faults only
 FAULTS = os.environ.get("FAULTS", " ".join(T2_FAULTS if MODE == "at-least-once" else ALL_FAULTS)).split()
+RB = ("retry-block", "mv-modify-query")  # the same block sent again; mv-modify-query first MODIFYs the MVs
 STALL_S = int(os.environ.get("STALL_S", "40"))
 SABOTAGE = os.environ.get("SABOTAGE", "")
 KEEP = os.environ.get("KEEP") == "1"
@@ -609,7 +610,23 @@ def settle():
     sync_replicas()
 
 
+def modify_mv_queries():
+    """ALTER TABLE sanzu.flows_{1m,5m,1h}_mv MODIFY QUERY <its current SELECT, unchanged> on the cluster (what migration
+    0303 does). Wave-b U6: on 26.8.55.16 this, plus a data-class rejection in the same server process, left later
+    identical re-sent blocks deduplicated in raw but not in the rollup targets until a ClickHouse restart."""
+    done = []
+    for t in ("flows_1m", "flows_5m", "flows_1h"):
+        select = ch("SELECT as_select FROM system.tables WHERE database = 'sanzu' AND name = '%s_mv' "
+                    "FORMAT RawBLOB" % t).strip()
+        ch("ALTER TABLE sanzu.%s_mv ON CLUSTER '{cluster}' MODIFY QUERY %s" % (t, select),
+           params="alter_sync=2&distributed_ddl_task_timeout=120")
+        done.append(t)
+    return done
+
+
 def fault_retry_block(ds, info):
+    if info.get("fault") == "mv-modify-query":
+        info["modified_mvs"] = modify_mv_queries()
     """The same 4 blocks: sent together, sent together again, then once more to clickhouse-02."""
     size = ds.n // 4
     blocks = []
@@ -1476,17 +1493,17 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
         return run_mv_race(fid, nonce, meter, reconciled, result, problems, report)
     t0 = time.time()
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
-         else 20000 if fault == "retry-block" else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
+         else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          else RECORDS)
     ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt", bad=(5000,) if fault in BAD_FAULTS else ())
-    info = {}
+    info = {"fault": fault}
     sink_before = meter.snapshot()[0]
     dlq_before = sum(end_offsets("flows-dlq").values())
     log_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     stop = False
     try:
         try:
-            if fault == "retry-block":
+            if fault in RB:
                 fault_retry_block(ds, info)
             else:
                 info["dedup_before"] = dedup_blocks()
@@ -1519,7 +1536,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
             # stop here, but still report what the earlier faults found
             problems.append("%s: %s" % (fault, e))
             stop = True
-        if not stop and fault != "retry-block":
+        if not stop and fault not in RB:
             try:
                 drain(ds)
             except Fail as e:  # still count: the table shows what is missing
@@ -1538,7 +1555,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     note = {"deduplicated_parts": {
         r: after[r] - info["dedup_before"][r] if after[r] >= info["dedup_before"][r] else after[r]
         for r in REPLICAS if r in info.get("dedup_before", {})}}
-    if fault != "retry-block":
+    if fault not in RB:
         note["partitions"] = len(ds.partitions)
         note["stored_at_fault"] = info["stored_at_fault"]
     if "evidence" in info:
@@ -1556,7 +1573,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
         note["shards"] = ds.shard_notes
     if "window" in info:
         note.update(info["window"])
-    if fault == "retry-block":
+    if fault in RB:
         note["inserts_sent"] = info["inserts_sent"]
         bad += ["retry-block: %d duplicates on %s: a re-sent block was not deduplicated"
                 % (r["duplicates"], r["replica"]) for r in part if r.get("duplicates")]
