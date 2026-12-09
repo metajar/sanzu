@@ -16,8 +16,9 @@ prevented (see Known limitations below).
 
 - **Rollup reconciliation**: every 15 minutes each ClickHouse replica compares flows, bytes and
   packets of `flows_local` with `flows_1m`, `flows_5m` and `flows_1h` per closed hour (the last 3
-  closed hours, one rotating older hour, and hours still differing within 6 days) and records the
-  result in `sanzu.rollup_reconcile` (migration 0201, refreshable view
+  closed hours, one rotating older hour, every hour again 48-49 h after it ends so late data within
+  Kafka's 48 h is covered, and hours still differing within 6 days) and records the
+  result in `sanzu.rollup_reconcile` (migrations 0201 and 0202, refreshable view
   `sanzu.rollup_reconcile_mv`, kept 30 days). Alerts `SanzuRollupMismatch` (the two newest checks
   show the same non-zero difference) and `SanzuRollupReconcileStale` (no check for 1 h), from the
   new `clickhouse-rollup-reconcile` scrape (Docker, and an endpoint on the Helm ClickHouse
