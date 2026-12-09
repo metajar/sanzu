@@ -19,7 +19,8 @@ boundary: a Grafana user who may query datasources can pick either.
 
 ## Limits (Docker values) and why
 
-The Helm chart has the same two lanes with its own sizes (`clickhouse.grafanaLimits`,
+The Helm chart has the same two lanes with its own sizes (`clickhouse.grafanaLimits`, whose
+`maxExecutionTime` must be at least 65, see "Query timeout" below;
 `clickhouse.forensicsLimits`, `clickhouse.queryCache`, Secret key `forensics-password`; forensics memory 2 GB per query and
 `maxMemoryUsageForUser` 4 GB for all of them, which may not be below the per-query value; datasource
 `queryTimeout` = `forensicsLimits.maxExecutionTime` - 10; [chart README](../../deploy/helm/README.md#query-lanes)):
