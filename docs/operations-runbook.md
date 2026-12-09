@@ -374,10 +374,22 @@ SELECT name, free_space, total_space FROM system.disks;
 ```
 
 Below 10 % free on `default`, ClickHouse moves raw parts to `cold` early (`move_factor` default; from
-ClickHouse's documentation of the setting, not tested). To change hot days or retention follow
-[tiered retention](benchmarks/tiered-retention.md#changing-hot-days-or-raw-retention): set
-`materialize_ttl_recalculate_only = 1` before any `MODIFY TTL` (otherwise every existing part is
-rewritten; observed on 26.8.55.16), and keep the query-log TTL equal to raw retention. The moves and the
+ClickHouse's documentation of the setting, not tested).
+
+**Before changing the TTL of any Sanzu table** (`flows_local`, the rollups, the sketch tables), first set
+on that table:
+
+```sql
+ALTER TABLE sanzu.<table>_local ON CLUSTER '{cluster}'
+    MODIFY SETTING materialize_ttl_recalculate_only = 1;
+```
+
+Without it, on ClickHouse 26.8.55.16, a `MATERIALIZE TTL` that drops expired parts inside the mutation
+left every later mutation of the table unfinished (observed,
+[probes](benchmarks/results/20261209T224047Z-T13-alter-probes.txt)); whether a restart clears that was not
+tried. On `flows_local` the setting also stops every existing part being rewritten (observed). Then follow
+[tiered retention, "Changing hot days or raw retention"](benchmarks/tiered-retention.md#changing-hot-days-or-raw-retention),
+and keep the query-log TTL equal to raw retention. The moves and the
 upgrade were run on a Docker stack ([results](benchmarks/results/20261209T224047Z-T13-stack-tests.txt),
 [upgrade](benchmarks/results/20261209T224047Z-T13-upgrade.txt)); a full data disk and Kubernetes were not.
 
