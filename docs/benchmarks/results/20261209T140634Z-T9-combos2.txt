@@ -1,0 +1,4 @@
+| candidate | variants | total compressed bytes | bytes / row | total vs base |
+|---|---|---|---|---|
+| ip3_cnt_ports_small | ipv6_zstd3 + counters_zstd3 + ports_as_zstd1 + small_zstd1 | 98,529,453 | 32.8 | -15.1 % |
+
