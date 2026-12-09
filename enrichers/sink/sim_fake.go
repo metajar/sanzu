@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"runtime"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -50,10 +51,12 @@ type faultCfg struct {
 
 type fpart struct {
 	id          int
+	seq         int // per-shard sequence: part names repeat across shards, like 20261209_0_0_0
 	shard       int
 	day         int
 	token       string
 	rows        []frow
+	mvDropped   bool // the INSERT that created it was cancelled after the raw commit (rollup pushes lost)
 	local       string
 	created     time.Time
 	visibleAt   map[string]time.Time
@@ -88,16 +91,17 @@ type fakeCH struct {
 	S     int
 	reps  [][]string
 
-	parts  []*fpart
-	nextID int
-	keeper []*keeperTable // 0 raw, 1.. rollups
-	rollup []map[identity]int
-	mvFail map[bkey]int
-	down   map[string]time.Time
-	ghost  map[identity]bool // (p,o,0): another row (other time_received/exporter) holds this identity: lookups hit it, detail never lists it
-	bad    map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
-	onTick func()
-	ops    int
+	parts    []*fpart
+	nextID   int
+	shardSeq map[int]int
+	keeper   []*keeperTable // 0 raw, 1.. rollups
+	rollup   []map[identity]int
+	mvFail   map[bkey]int
+	down     map[string]time.Time
+	ghost    map[identity]bool // (p,o,0): another row (other time_received/exporter) holds this identity: lookups hit it, detail never lists it
+	bad      map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
+	onTick   func()
+	ops      int
 
 	insertCalls, lookupCalls int
 	insertSizes              []int
@@ -107,8 +111,13 @@ type fakeCH struct {
 	logOn                    bool
 	sig                      map[bkey]string
 	mismatch                 int
+	staleDropped             map[[2]int64]bool             // positions of a cancelled INSERT's part seen only after identical_retry_timeout: the documented residual
 	mvTouched                map[[2]int64]bool             // (partition, offset) of rows whose rollup push failed inside ClickHouse, or was retried under a token whose push failed
 	extraInsert              func(req InsertRequest) error // test hook, may fail an INSERT before any effect
+	dropMV                   func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
+	noQueryLog               bool                          // part_log/query_log have no entry (PartOrigins incomplete)
+	originsErr               error                         // PartOrigins fails with this (a missing grant)
+	mergedNames              bool                          // Detail reports a hit's part under a merged name ("m<id>")
 }
 
 func newFake(clock *vclock, seed int64, S int, cfg faultCfg) *fakeCH {
@@ -328,7 +337,11 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 			}
 		}
 		if req.Token == "" || !f.keeper[0].has[k] {
-			p := &fpart{id: f.nextID, shard: req.Shard, day: d, token: req.Token, local: rep, created: now,
+			if f.shardSeq == nil {
+				f.shardSeq = map[int]int{}
+			}
+			f.shardSeq[req.Shard]++
+			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, local: rep, created: now,
 				visibleAt: map[string]time.Time{}}
 			f.nextID++
 			for _, row := range rows {
@@ -365,6 +378,26 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 		}
 		if unk && !committed319 {
 			continue
+		}
+		if req.dropMV || f.dropMV != nil && f.dropMV(req) {
+			for _, pp := range f.parts {
+				if pp.token == req.Token && pp.day == d && pp.shard == req.Shard {
+					pp.mvDropped = true
+				}
+			}
+			// the query died after the raw commit: its rollup pushes are lost, nothing is registered.
+			// Later INSERTs under this token (a longer claim of the next owner) push their rows to the
+			// starved rollup: those positions are touched as well (as for a failed push).
+			if _, ok := f.mvFail[k]; !ok {
+				f.mvFail[k] = 0
+			}
+			for _, row := range rows {
+				if f.mvTouched == nil {
+					f.mvTouched = map[[2]int64]bool{}
+				}
+				f.mvTouched[[2]int64{int64(row.Partition), row.Offset}] = true
+			}
+			return context.Canceled
 		}
 		// materialized views push to the rollups, each deduplicated by the same token
 		for j := 1; j <= f.cfg.rollups; j++ {
@@ -487,7 +520,17 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				}
 				for _, row := range p.rows {
 					if row.p == q.Partition && want[row.o] {
-						out = append(out, PartHit{Offset: row.o, Time: row.t, Part: fmt.Sprintf("p%d", p.id), Replica: r,
+						name := fmt.Sprintf("p%d", p.seq)
+						if f.mergedNames {
+							name = fmt.Sprintf("m%d", p.seq)
+						}
+						if p.mvDropped && now.Sub(p.created) >= 10*time.Minute {
+							if f.staleDropped == nil {
+								f.staleDropped = map[[2]int64]bool{}
+							}
+							f.staleDropped[[2]int64{int64(row.p), row.o}] = true
+						}
+						out = append(out, PartHit{Offset: row.o, Time: row.t, Part: name, Replica: r,
 							Age: now.Sub(p.created), InKeeper: p.inKeeper})
 					}
 				}
@@ -545,4 +588,94 @@ func (f *fakeCH) rawCount(replica string) map[identity]int {
 		}
 	}
 	return out
+}
+
+// PartOrigins: the fake knows every part's token, row count and creation time (part_log + query_log).
+func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string) ([]PartOrigin, bool, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.originsErr != nil {
+		return nil, false, f.originsErr
+	}
+	var out []PartOrigin
+	complete := true
+	seen := map[int]bool{}
+	for _, n := range names {
+		id := -1
+		if len(n) > 1 {
+			if v, err := strconv.Atoi(n[1:]); err == nil {
+				id = v
+			}
+		}
+		var ps []*fpart
+		for _, q := range f.parts {
+			if q.seq == id {
+				ps = append(ps, q)
+			}
+		}
+		if len(ps) == 0 || f.noQueryLog {
+			complete = false
+			continue
+		}
+		for _, p := range ps {
+			if seen[p.id] {
+				continue
+			}
+			seen[p.id] = true
+			if f.mergedNames {
+				out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Host: p.local, Merged: true, At: p.created})
+				continue
+			}
+			out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Host: p.local, Rows: int64(len(p.rows)), Token: p.token, At: p.created})
+		}
+	}
+	return out, complete, nil
+}
+
+// PartRows: the original part's rows by its name; gone when its name was merged away (mergedNames).
+func (f *fakeCH) PartRows(ctx context.Context, day int, partition int32, part string, replicas []string) ([]RawRow, []string, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sweep()
+	var answered []string
+	for _, reps := range f.reps {
+		for _, r := range reps {
+			if !f.isDown(r) && contains(replicas, r) {
+				answered = append(answered, r)
+			}
+		}
+	}
+	if f.mergedNames {
+		return nil, answered, nil
+	}
+	id := -1
+	if len(part) > 1 {
+		if v, err := strconv.Atoi(part[1:]); err == nil {
+			id = v
+		}
+	}
+	now := f.clock.Now()
+	var out []RawRow
+	for _, p := range f.parts {
+		if p.seq != id || p.day != day || !contains(replicas, p.local) {
+			continue
+		}
+		on := false
+		for _, r := range answered {
+			if p.visibleOn(r, now) {
+				on = true
+			}
+		}
+		if !on {
+			continue
+		}
+		for _, row := range p.rows {
+			if row.p == partition {
+				out = append(out, RawRow{row.o, row.t})
+			}
+		}
+	}
+	return out, answered, nil
 }

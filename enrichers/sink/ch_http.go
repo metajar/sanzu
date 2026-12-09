@@ -33,6 +33,10 @@ type HTTPConfig struct {
 	InsertTimeout time.Duration // 30 s
 	// MinDedupWindow is the replicated_deduplication_window the start-up check demands on LocalTable.
 	MinDedupWindow int // 100000
+	// MinDedupSeconds is the replicated_deduplication_window_seconds demanded on LocalTable: the heal
+	// of a stored part re-sends its INSERT within IdenticalRetryTimeout, so the block must outlive it
+	// (the adapter sets twice that). 0: not checked.
+	MinDedupSeconds int
 	// SkipChecks disables the start-up checks beyond reading the topology (tests).
 	SkipChecks bool
 }
@@ -247,6 +251,7 @@ func (b *HTTPBackend) clusterName(ctx context.Context) (string, error) {
 }
 
 var windowRE = regexp.MustCompile(`replicated_deduplication_window\s*=\s*(\d+)`)
+var windowSecRE = regexp.MustCompile(`replicated_deduplication_window_seconds\s*=\s*(\d+)`)
 
 // Check runs the start-up checks (3.3-3.6) and returns the topology.
 func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
@@ -326,6 +331,31 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 		if window >= 0 && window < int64(b.cfg.MinDedupWindow) {
 			return topo, fmt.Errorf("sink: replicated_deduplication_window of %s is %d, need >= %d (migration 0203)", b.tbl(b.cfg.LocalTable), window, b.cfg.MinDedupWindow)
 		}
+	}
+	// the dedup window in seconds (the heal re-sends an INSERT up to IdenticalRetryTimeout after it)
+	if b.cfg.MinDedupSeconds > 0 && err == nil {
+		sec := int64(-1)
+		if m := windowSecRE.FindStringSubmatch(jstr(w[0], "engine_full")); m != nil {
+			sec, _ = strconv.ParseInt(m[1], 10, 64)
+		} else {
+			d, _, derr := b.selectJSON(ctx, "SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window_seconds'", url.Values{}, b.cfg.LookupTimeout)
+			if derr != nil && !denied("replicated_deduplication_window_seconds", derr) || derr == nil && len(d) != 1 {
+				return topo, fmt.Errorf("sink: reading the default replicated_deduplication_window_seconds: %v", derr)
+			}
+			if derr == nil {
+				sec = jint(d[0], "value")
+			}
+		}
+		topo.DedupWindowSeconds = int(sec)
+		if sec >= 0 && sec < int64(b.cfg.MinDedupSeconds) {
+			return topo, fmt.Errorf("sink: replicated_deduplication_window_seconds of %s is %d, need >= %d (twice the identical retry timeout): a block must outlive the identical retry and the heal", b.tbl(b.cfg.LocalTable), sec, b.cfg.MinDedupSeconds)
+		}
+	}
+	// deduplicate_blocks_in_dependent_materialized_views must be on: a rollup push deduplicates by the
+	// block's derived token, which is what makes an identical re-send safe and able to heal a rollup
+	dm, _, derr := b.selectJSON(ctx, "SELECT value FROM system.settings WHERE name = 'deduplicate_blocks_in_dependent_materialized_views'", url.Values{}, b.cfg.LookupTimeout)
+	if derr != nil && !denied("deduplicate_blocks_in_dependent_materialized_views", derr) || derr == nil && (len(dm) != 1 || jstr(dm[0], "value") != "1") {
+		return topo, fmt.Errorf("sink: deduplicate_blocks_in_dependent_materialized_views is not 1 for user %s (profile): the rollups would not deduplicate an identical re-send: %v", b.cfg.User, derr)
 	}
 	// the profile must make a Distributed INSERT return after it reached the shard
 	d, _, err := b.selectJSON(ctx, "SELECT value FROM system.settings WHERE name = 'distributed_foreground_insert'", url.Values{}, b.cfg.LookupTimeout)
@@ -546,4 +576,165 @@ func (b *HTTPBackend) FetchesPending(ctx context.Context, day int, shard int) (b
 		return false, err
 	}
 	return len(rows) == 1 && jint(rows[0], "c") > 0, nil
+}
+
+// PartOrigins traces parts back through merges to the parts INSERTs created (system.part_log:
+// MergeParts.merged_from, NewPart.rows) and reads each creating INSERT's insert_deduplication_token
+// from system.query_log (the row of the part's query_id; a secondary query forwarded by a Distributed
+// INSERT carries the settings too, else its initial query does). complete is false when a part has no
+// part_log history or a leaf has no token (logs disabled, expired, not flushed yet).
+func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string) ([]PartOrigin, bool, error) {
+	cluster, err := b.clusterName(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	params := b.lookupParams("")
+	type leaf struct {
+		part, qid, host string
+		rows            int64
+		at              time.Time
+	}
+	var leaves []leaf
+	var mergedAway []PartOrigin
+	complete := true
+	var in []string
+	for _, n := range names {
+		in = append(in, sqlStr(n))
+	}
+	if len(in) == 0 {
+		return nil, true, nil
+	}
+	sort.Strings(in)
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, part_name, event_type, rows, query_id, at FROM clusterAllReplicas(%s, view(`+
+		`SELECT hostName() AS h, part_name, event_type, rows, query_id, toUnixTimestamp(event_time) AS at `+
+		`FROM system.part_log WHERE database = %s AND table = %s AND partition_id = %s AND part_name IN (%s) `+
+		`AND event_type IN ('NewPart', 'MergeParts')))`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), strings.Join(in, ",")), params, b.cfg.LookupTimeout+2*time.Second)
+	if err != nil {
+		return nil, false, err
+	}
+	known := map[string]bool{}
+	for _, r := range rows {
+		name := jstr(r, "part_name")
+		known[name] = true
+		switch jstr(r, "event_type") {
+		case "NewPart":
+			leaves = append(leaves, leaf{host: jstr(r, "h"), part: name, qid: jstr(r, "query_id"), rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0)})
+		case "MergeParts":
+			// a merge result: the rows it holds came from many INSERTs and which of them are the
+			// caller's cannot be told any more
+			mergedAway = append(mergedAway, PartOrigin{Part: name, Host: jstr(r, "h"), Merged: true, At: time.Unix(jint(r, "at"), 0)})
+		}
+	}
+	for _, n := range names {
+		if !known[n] {
+			complete = false
+		}
+	}
+	if len(leaves) == 0 {
+		return mergedAway, complete, nil
+	}
+	var qids []string
+	seenQ := map[string]bool{}
+	for _, l := range leaves {
+		if l.qid != "" && !seenQ[l.qid] {
+			seenQ[l.qid] = true
+			qids = append(qids, sqlStr(l.qid))
+		}
+	}
+	tokOf := map[string]string{}
+	initOf := map[string]string{}
+	if len(qids) > 0 {
+		sort.Strings(qids)
+		qrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, initial_query_id, tok FROM clusterAllReplicas(%s, view(`+
+			`SELECT query_id, initial_query_id, Settings['insert_deduplication_token'] AS tok `+
+			`FROM system.query_log WHERE event_date >= today() - 2 AND query_id IN (%s) `+
+			`AND type IN ('QueryStart', 'QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart')))`,
+			sqlStr(cluster), strings.Join(qids, ",")), params, b.cfg.LookupTimeout+2*time.Second)
+		if err != nil {
+			return nil, false, err
+		}
+		var inits []string
+		for _, r := range qrows {
+			q := jstr(r, "query_id")
+			if t := jstr(r, "tok"); t != "" {
+				tokOf[q] = t
+			} else if iq := jstr(r, "initial_query_id"); iq != "" && iq != q {
+				initOf[q] = iq
+				inits = append(inits, sqlStr(iq))
+			}
+		}
+		if len(inits) > 0 {
+			sort.Strings(inits)
+			irows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, tok FROM clusterAllReplicas(%s, view(`+
+				`SELECT query_id, Settings['insert_deduplication_token'] AS tok `+
+				`FROM system.query_log WHERE event_date >= today() - 2 AND query_id IN (%s)))`,
+				sqlStr(cluster), strings.Join(inits, ",")), params, b.cfg.LookupTimeout+2*time.Second)
+			if err != nil {
+				return nil, false, err
+			}
+			for _, r := range irows {
+				if t := jstr(r, "tok"); t != "" {
+					tokOf[jstr(r, "query_id")] = t
+				}
+			}
+		}
+	}
+	out := append([]PartOrigin(nil), mergedAway...)
+	done := map[string]bool{}
+	for _, l := range leaves {
+		tok := tokOf[l.qid]
+		if tok == "" {
+			tok = tokOf[initOf[l.qid]]
+		}
+		if tok == "" {
+			complete = false
+			continue
+		}
+		k := l.part + "\x00" + tok
+		if done[k] {
+			continue
+		}
+		done[k] = true
+		out = append(out, PartOrigin{Part: l.part, Host: l.host, Rows: l.rows, Token: tok, At: l.at})
+	}
+	return out, complete, nil
+}
+
+// PartRows returns the rows of the part named part (as the INSERT created it), over every replica.
+func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, part string, replicas []string) ([]RawRow, []string, error) {
+	cluster, err := b.clusterName(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	params := b.lookupParams("")
+	var hl []string
+	for _, h := range replicas {
+		hl = append(hl, sqlStr(h))
+	}
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p `+
+		`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _part = %s AND toYYYYMMDD(time_received) = %d GROUP BY o, t, p`,
+		sqlStr(cluster), b.tbl(b.cfg.LocalTable), strings.Join(hl, ","), sqlStr(part), day), params, b.cfg.LookupTimeout+2*time.Second)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]RawRow, 0, len(rows))
+	for _, r := range rows {
+		if int32(jint(r, "p")) != partition {
+			// a part of one INSERT holds one kafka_partition: another one means it is not ours
+			return nil, nil, fmt.Errorf("sink: part %s holds rows of kafka partition %d, expected %d", part, jint(r, "p"), partition)
+		}
+		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t")})
+	}
+	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), params, b.cfg.LookupTimeout+2*time.Second)
+	if err != nil {
+		return nil, nil, err
+	}
+	var ans []string
+	for _, r := range rrows {
+		ans = append(ans, jstr(r, "h"))
+	}
+	sort.Strings(ans)
+	return out, ans, nil
 }

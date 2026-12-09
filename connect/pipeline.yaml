@@ -75,6 +75,12 @@
 # "Provenance"); the sink needs them on every row, a message without them (unit tests) is inserted
 # without claims.
 
+# A graceful stop (SIGTERM) lets in-flight INSERTs finish: insert_timeout (30 s) + one identical retry
+# fits inside 45 s. The sink never abandons a sent INSERT while this time lasts, because the
+# raw part may commit while the rollup pushes die with the query (docs/delivery.md). Compose
+# stop_grace_period and Helm terminationGracePeriodSeconds must stay above it (60 s).
+shutdown_timeout: 45s
+
 http:
   enabled: true
   address: 0.0.0.0:4195

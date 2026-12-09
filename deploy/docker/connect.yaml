@@ -28,6 +28,8 @@ services:
     extends:
       file: connect-enrichers.yaml
       service: enricher-env
+    # above Connect's shutdown_timeout (45 s, connect/pipeline.yaml): a stop waits for in-flight INSERTs
+    stop_grace_period: 60s
     command: [ "run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-exactly-once}.yaml" ]
     environment:
       KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
