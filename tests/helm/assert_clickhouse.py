@@ -420,6 +420,52 @@ for case, e in EXPECT.items():
         t.eq(len(cjs), 0, f"{case}: no CronJob when backup disabled")
         t.ok("config.d/sanzu-backup.xml" not in files, f"{case}: no named collection when backup disabled")
 
+# Tiered raw storage (migration 0213) in every values case: the repo's storage.xml as it is, and a
+# writable mount at the cold disk's path, on its own volume or a directory of the data volume.
+STORAGE_XML = lib.repo_file("clickhouse/config/server/config.d/storage.xml")
+sroot = ET.fromstring(STORAGE_XML)
+COLD_PATH = (sroot.findtext("storage_configuration/disks/cold/path") or "").rstrip("/")
+t.eq(COLD_PATH, "/var/lib/clickhouse-cold", "storage.xml: cold disk path the chart mounts")
+t.ok(sroot.find("storage_configuration/policies/sanzu_tiered/volumes/cold") is not None,
+     "storage.xml: policy sanzu_tiered with volume cold (the wait-cluster check asks for it)")
+COLD_CASES = {"cold-storage": ("4Ti", "cold-hdd")}  # values cases with coldStorage.enabled
+t.ok(set(COLD_CASES) <= set(t.cases()), f"values cases {sorted(COLD_CASES)} were rendered")
+for case in t.cases():
+    for sub in ("", "upgrade/"):
+        docs = t.load(sub + case)
+        for chi in by_kind(docs, "ClickHouseInstallation"):
+            where = f"[{sub}{case}]"
+            got = dig(chi, "spec", "configuration", "files", "config.d/sanzu-storage.xml", default="")
+            t.ok(got.encode() == STORAGE_XML, f"{where} config.d/sanzu-storage.xml byte-identical to the repo file")
+            pod = dig(chi, "spec", "templates", "podTemplates", 0, "spec", default={})
+            mounts = {m["mountPath"]: m for m in dig(pod, "containers", 0, "volumeMounts", default=[])}
+            claims = {v["name"]: v["spec"] for v in dig(chi, "spec", "templates", "volumeClaimTemplates", default=[])}
+            # Must be explicit: the operator skips its own mount once `data` is mounted elsewhere.
+            t.eq(mounts.get("/var/lib/clickhouse"), {"name": "data", "mountPath": "/var/lib/clickhouse"},
+                 f"{where} data volume mounted at the data directory")
+            cold = mounts.get(COLD_PATH)
+            if case in COLD_CASES:
+                size, cls = COLD_CASES[case]
+                t.eq(cold, {"name": "cold", "mountPath": COLD_PATH}, f"{where} cold volume mounted")
+                t.eq(sorted(claims), ["cold", "data"], f"{where} volume claim templates")
+                t.eq(dig(claims, "cold", "resources", "requests", "storage"), size, f"{where} cold size")
+                t.eq(dig(claims, "cold", "storageClassName"), cls, f"{where} cold storageClass")
+                t.eq(dig(claims, "cold", "accessModes"), ["ReadWriteOnce"], f"{where} cold accessModes")
+                t.ok("storageClassName" not in claims.get("data", {}), f"{where} cold class does not reach data")
+            else:
+                t.eq(cold, {"name": "data", "mountPath": COLD_PATH, "subPath": "sanzu-cold"},
+                     f"{where} cold path is a directory of the data volume")
+                t.eq(sorted(claims), ["data"], f"{where} no second volume")
+            # Writable by the ClickHouse user: kubelet gives the volumes to fsGroup.
+            sc = pod.get("securityContext", {})
+            t.eq((sc.get("runAsUser"), sc.get("runAsGroup"), sc.get("fsGroup")), (101, 101, 101),
+                 f"{where} CH pod user and fsGroup")
+        for job in mine(docs, "Job", "migrations"):
+            inits = dig(job, "spec", "template", "spec", "initContainers", default=[])
+            script = " ".join(c["command"][-1] for c in inits if c.get("name") == "wait-cluster")
+            t.ok("policy_name = 'sanzu_tiered'" in script and '[ "$p" = 1 ]' in script,
+                 f"[{sub}{case}] wait-cluster waits for the storage policy that 0213 needs")
+
 # Migrations wait until every replica sees the whole cluster (race found by make helm-kind).
 for case, want in (("default", 2), ("ha", 4)):
     job = t.one(t.load(case), "Job", "sanzu-clickhouse-migrate")

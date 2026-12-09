@@ -8,6 +8,12 @@ Ports: 8123 / 9000 / 9009 plaintext for the operator and replica traffic only (N
 The cluster is `secure: yes`, so remote_servers (system.clusters) lists each replica on 9440 with
 TLS: Distributed queries/inserts between replicas and migrate.sh's per-replica checks use TLS.
 `secret: auto` makes Distributed queries keep the initial user on the remote replicas.
+
+Tiered raw storage (migration 0213): config.d/storage.xml defines disk `cold` at /var/lib/clickhouse-cold,
+on its own PVC (clickhouse.coldStorage.enabled) or as the directory sanzu-cold of the data PVC.
+The data mount is written out because operator 0.27.4 does not add its own /var/lib/clickhouse mount to
+a container that already mounts the template `data` anywhere (ContainerAppendVolumeMount), which would
+leave ClickHouse's data on the container filesystem.
 */ -}}
 {{- $ch := .Values.clickhouse -}}
 {{- include "sanzu.clickhouse.validateCluster" . -}}
@@ -132,6 +138,9 @@ spec:
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local
         - GRANT SELECT ON sanzu.rollup_reconcile
     files:
+      # Storage policy sanzu_tiered, the repo file as it is (Docker mounts the same one).
+      config.d/sanzu-storage.xml: |
+        {{- required "files/clickhouse/config/server/config.d/storage.xml is not in the chart (.helmignore?)" (.Files.Get "files/clickhouse/config/server/config.d/storage.xml") | nindent 8 }}
       # Server certificate for 8443/9440 (and 9010); the client side verifies replicas against the CA.
       config.d/sanzu-tls.xml: |
         <clickhouse>
@@ -283,6 +292,16 @@ spec:
               securityContext:
                 {{- include "sanzu.containerSecurity" (dict "readOnly" false) | nindent 16 }}
               volumeMounts:
+                - name: data
+                  mountPath: /var/lib/clickhouse
+                {{- if $ch.coldStorage.enabled }}
+                - name: cold
+                  mountPath: /var/lib/clickhouse-cold
+                {{- else }}
+                - name: data
+                  mountPath: /var/lib/clickhouse-cold
+                  subPath: sanzu-cold
+                {{- end }}
                 - name: tls
                   mountPath: {{ $tlsDir }}
                   readOnly: true
@@ -307,3 +326,14 @@ spec:
           resources:
             requests:
               storage: {{ $ch.storage.size }}
+      {{- if $ch.coldStorage.enabled }}
+      - name: cold
+        spec:
+          accessModes: [ReadWriteOnce]
+          {{- with $ch.coldStorage.storageClass }}
+          storageClassName: {{ . }}
+          {{- end }}
+          resources:
+            requests:
+              storage: {{ $ch.coldStorage.size }}
+      {{- end }}

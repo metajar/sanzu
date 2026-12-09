@@ -85,9 +85,20 @@ clickhouse:
   cluster: sanzu
   shardsCount: 1
   replicasCount: 2
+  # Data volume of each replica: everything but the raw flows older than 3 days (see coldStorage).
   storage:
     size: 500Gi
     storageClass: ""
+  # Raw flows move to disk `cold` (/var/lib/clickhouse-cold) after 3 days and are deleted after 15
+  # (migration 0213). enabled: false (default): that path is a directory on the data volume, so one
+  # volume and one storage class are enough and storage.size holds all 15 days, as before 0213.
+  # enabled: true: each replica gets a second volume for it, e.g. on cheaper storage.
+  # Choose before parts reach the cold disk: changing it later hides them (deploy/helm/README.md,
+  # "Tiered raw storage"). size and storageClass are used only when enabled.
+  coldStorage:
+    enabled: false
+    size: 500Gi
+    storageClass: ""   # "" = the cluster's default class (not storage.storageClass)
   resources:
     requests: {cpu: "2", memory: 8Gi}
     limits: {memory: 8Gi}

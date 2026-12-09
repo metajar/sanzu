@@ -16,7 +16,11 @@ files/connect/data/prefixes.csv
 files/connect/data/build
 files/connect/data/README.md
 files/connect/proto/README.md
-files/clickhouse/config/
+# of the Docker ClickHouse config only config.d/storage.xml ships (the CHI renders it as it is)
+files/clickhouse/config/keeper/
+files/clickhouse/config/server/macros/
+files/clickhouse/config/server/users.d/
+files/clickhouse/config/server/config.d/sanzu.xml
 files/grafana/dashboards/README.md
 files/goflow2/README.md
 __pycache__/

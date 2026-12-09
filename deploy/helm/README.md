@@ -41,7 +41,8 @@ Use `--timeout 20m` on install and upgrade. Schema migrations run in a Helm hook
 - **Adding shards or replicas**: on upgrade the Job only waits for the hosts already in the cluster. The new ones are created after it, and the Altinity operator copies the schema to them.
 - **Failed upgrade**: if ClickHouse is unreachable or a migration fails, the upgrade fails and no resource is changed (migrations already applied stay applied). Read `kubectl -n sanzu logs job/sanzu-clickhouse-migrate --all-containers`, fix the cause, run `helm upgrade` again. The Job gives up after `migrations.activeDeadlineSeconds` (1200).
 - **Failed first install**: before retrying with `helm upgrade`, wait until `kubectl -n sanzu get chi` shows `Completed`: the upgrade does not wait for replicas the cluster does not list yet.
-- **Rollback**: `helm rollback` runs no migrations; the schema stays at the newer version.
+- **Rollback**: `helm rollback` runs no migrations; the schema stays at the newer version. Never roll back to a chart revision without [tiered raw storage](#tiered-raw-storage) once migration `0213` has run: ClickHouse cannot load `sanzu.flows_local` without the storage policy.
+- **Upgrading from a chart without tiered raw storage** needs one step before `helm upgrade`: see [Upgrading an existing release](#upgrading-an-existing-release).
 - **Uninstall**: hook resources stay. Remove them with `kubectl -n sanzu delete job/sanzu-clickhouse-migrate configmap/sanzu-clickhouse-migrations-hook`.
 - **GitOps** (tools that render with `helm template`): `.Release.IsUpgrade` is never set there, so the Job always uses the install wait (full shard x replica count), which can hold a scale-out until the new replicas exist. Untested.
 
@@ -59,13 +60,13 @@ The chart contains no copies of repo files. `deploy/helm/sanzu/files/` holds onl
 
 | Symlink | Repo dir | Becomes |
 |---|---|---|
-| `files/clickhouse` | `clickhouse/` | migrations ConfigMap (`migrations/*.sql`, `migrate.sh`) for the hook Job |
+| `files/clickhouse` | `clickhouse/` | migrations ConfigMap (`migrations/*.sql`, `migrate.sh`) for the hook Job; `config/server/config.d/storage.xml` in the ClickHouseInstallation |
 | `files/connect` | `connect/` | Connect ConfigMap mounted at `/connect` (`pipeline.yaml`, `processors/*.yaml`, `proto/*.proto`, `data/gen/**` as binary, only with `connect.sampleData`) |
 | `files/goflow2` | `goflow2/` | `mapping.yaml` |
 | `files/grafana` | `grafana/` | provisioning tree, one ConfigMap per dashboard |
 | `files/prometheus` | `prometheus/` | one PrometheusRule per `rules/*.yaml`; the `clickhouse-tables` scrape query from `prometheus.yaml` |
 
-Helm follows symlinks when it loads a chart, and `helm package` stores their contents, so a packaged chart is self-contained. `.helmignore` leaves out what pods don't read: tests, data sources and builders, the Docker ClickHouse config. Pods see the same paths as the Docker bind mounts. A ConfigMap key cannot contain `/`, so `a/b.yaml` is stored as key `a__b.yaml` and the volume's `items` map it back. Every pod template has a checksum of its files, so changing the pipeline, a processor or its data rolls Connect. That restart is how enrichment data refreshes (see `docs/enrichment.md`). `make test-helm` fails if `files/` contains anything other than symlinks into the repo, and checks that each mounted file is byte-identical to the repo file.
+Helm follows symlinks when it loads a chart, and `helm package` stores their contents, so a packaged chart is self-contained. `.helmignore` leaves out what pods don't read: tests, data sources and builders, and the Docker ClickHouse config except `config.d/storage.xml`, which the ClickHouseInstallation renders as it is. Pods see the same paths as the Docker bind mounts. A ConfigMap key cannot contain `/`, so `a/b.yaml` is stored as key `a__b.yaml` and the volume's `items` map it back. Every pod template has a checksum of its files, so changing the pipeline, a processor or its data rolls Connect. That restart is how enrichment data refreshes (see `docs/enrichment.md`). `make test-helm` fails if `files/` contains anything other than symlinks into the repo, and checks that each mounted file is byte-identical to the repo file.
 
 What lands with no chart change: new migrations, processor files and generated data under `connect/data/gen/`, new dashboards in `grafana/dashboards/`, and alert rule files in `prometheus/rules/*.yaml` or `*.yml` (Prometheus rule-file format; each becomes a PrometheusRule when `monitoring.prometheusRules.enabled`).
 
@@ -146,6 +147,51 @@ Where it comes from, measured on the Docker stack with the NetBox test double (p
 | 600,000 | 705 MiB | 651 MiB | 1.1 KiB |
 
 The table itself is smaller: 252-277 heap bytes per interface entry (`sanzu_enrich_bytes` estimates 242-258). The rest is the re-sync. Each enricher is also capped at `max_bytes` (256 MiB of table, about a million entries): a larger list is refused (alert `SanzuEnricherSyncRejected`), so raise `settings.max_bytes` and the memory together. Lookup-only enrichers hold only the keys seen, under the same cap.
+
+## Tiered raw storage
+
+Raw flows (`sanzu.flows`) stay 3 days on the ClickHouse data disk, then move to the disk `cold` at `/var/lib/clickhouse-cold`, and are deleted after 15 days (migration `0213`; behaviour, sizing and how to change the days: [docs/benchmarks/tiered-retention.md](../../docs/benchmarks/tiered-retention.md)). The chart ships the repo's `storage.xml` and mounts something writable at that path in every ClickHouse pod:
+
+| `clickhouse.coldStorage.enabled` | `/var/lib/clickhouse-cold` is | Volumes per replica |
+|---|---|---|
+| `false` (default) | the directory `sanzu-cold` of the data volume (a `subPath` mount) | `data` (`clickhouse.storage`) |
+| `true` | its own volume, `clickhouse.coldStorage.size` / `.storageClass` | `data` and `cold` |
+
+The default is `false` so that a plain install works with one storage class and no size to choose for a second volume. The schema and the migrations are the same either way.
+
+With `false`:
+
+- `storage.size` has to hold hot and cold raw (all 15 days), as before `0213`.
+- Moving saves no space, but costs I/O: ClickHouse copies each raw part once, at 3 days, on the same filesystem.
+- `system.disks` shows `default` and `cold` with the same free space; do not add them up. Below 10 % free, ClickHouse's `move_factor` copies raw parts to `cold` early, which frees nothing.
+
+With `true`, size the volumes per replica from the table in [tiered-retention.md](../../docs/benchmarks/tiered-retention.md#sizing): at 10,000 flows/s about 100 GB of hot raw (plus rollups and free space) on `data` and 400 GB on `cold` (arithmetic from one measured bytes-per-flow number, not a bound). An empty `coldStorage.storageClass` means the cluster's default class, not `storage.storageClass`.
+
+**Choose before parts reach the cold disk** (3 days after the install or the upgrade; late or replayed rows older than 3 days go there at once). Switching either way mounts an empty directory over the old one and does not copy the files. Switch only if this returns nothing:
+
+```sql
+SELECT hostName(), count() FROM clusterAllReplicas('sanzu', system.parts) WHERE disk_name = 'cold' GROUP BY 1;
+```
+
+Moving a release that has parts there is not supported and not tested.
+
+### Upgrading an existing release
+
+The migrations run in a `pre-upgrade` hook, against the ClickHouse that is already deployed, and `0213` needs the storage policy there. So apply the new ClickHouseInstallation first, with your values (set `clickhouse.coldStorage` now if you want the second volume):
+
+```sh
+helm get values sanzu -n sanzu -o yaml > values.yaml
+helm template sanzu deploy/helm/sanzu -n sanzu -f values.yaml --show-only templates/clickhouse/chi.yaml \
+  | kubectl apply -n sanzu -f -
+# The operator restarts the replicas one at a time. Repeat until every replica is listed:
+kubectl -n sanzu exec -it chi-sanzu-sanzu-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --ask-password \
+  --query "SELECT hostName() FROM clusterAllReplicas('sanzu', system.storage_policies) WHERE policy_name = 'sanzu_tiered' AND volume_name = 'cold'"
+helm upgrade sanzu deploy/helm/sanzu -n sanzu -f values.yaml --timeout 20m
+```
+
+Without the first step the migration Job waits, says that the policy is missing, and fails the upgrade after `migrations.waitTimeoutSeconds` with nothing applied. Parts stored before the upgrade stay on the data disk until they expire.
+
+**Not tested on a cluster:** this chart wiring (the mounts, the `subPath` directory's write permission, the second volume, this upgrade) is rendered and asserted by `make test-helm` only. The pods run as uid/gid 101 with `fsGroup` 101, which should make both volumes writable; on a storage driver that ignores `fsGroup` and gives a root-owned volume, ClickHouse will not start. The tiering itself has not run on any ClickHouse server yet (see the doc's status line).
 
 ## Security (PRD X1)
 

@@ -49,7 +49,8 @@ def check_hooks(docs, label):
          f"{label}: Job mounts the hook ConfigMap")
 
 
-# Fake clickhouse-client: LISTED hosts in system.clusters; host $LAGGING sees one fewer.
+# Fake clickhouse-client: LISTED hosts in system.clusters; host $LAGGING sees one fewer; host
+# $NOPOLICY has no storage policy sanzu_tiered.
 FAKE = """#!/bin/sh
 host=
 while [ $# -gt 0 ]; do
@@ -57,20 +58,21 @@ while [ $# -gt 0 ]; do
     shift
 done
 case $query in
+    *storage_policies*) if [ "$host" = "${NOPOLICY:-}" ]; then echo 0; else echo 1; fi ;;
     *count*) if [ "$host" = "${LAGGING:-}" ]; then echo $((LISTED - 1)); else echo "$LISTED"; fi ;;
     *) i=0; while [ $i -lt "$LISTED" ]; do echo "host-$i"; i=$((i + 1)); done ;;
 esac
 """
 
 
-def run_wait(c, listed, lagging=""):
+def run_wait(c, listed, lagging="", nopolicy=""):
     with tempfile.TemporaryDirectory() as d:
         fake = os.path.join(d, "clickhouse-client")
         with open(fake, "w") as f:
             f.write(FAKE)
         os.chmod(fake, 0o755)
         env = {e["name"]: e.get("value", "") for e in c.get("env", [])}
-        env.update(PATH=d + os.pathsep + os.environ["PATH"], LISTED=str(listed), LAGGING=lagging,
+        env.update(PATH=d + os.pathsep + os.environ["PATH"], LISTED=str(listed), LAGGING=lagging, NOPOLICY=nopolicy,
                    WAIT_TIMEOUT="0")
         return subprocess.run(c["command"][:-1] + [c["command"][-1]], env=env, capture_output=True,
                               text=True, timeout=60)
@@ -109,6 +111,13 @@ for case, n in HOSTS.items():
     t.ok(r.returncode != 0, f"{case} (upgrade): must fail while a replica lists fewer hosts")
     r = run_wait(up, 0)
     t.ok(r.returncode != 0, f"{case} (upgrade): must fail when no cluster is listed")
+    # 0213 needs the policy on every replica; the upgrade runs it against the old ClickHouse config.
+    r = run_wait(up, 2, nopolicy="host-1")
+    t.ok(r.returncode != 0, f"{case} (upgrade): must fail while a replica lacks sanzu_tiered")
+    t.eq(r.stderr.count("apply the new ClickHouseInstallation first"), 1,
+         f"{case} (upgrade): says once what to do: {r.stderr}")
+    r = run_wait(inst, n, nopolicy=env["HOSTS"].split()[-1])
+    t.ok(r.returncode != 0, f"{case}: install wait must fail while a replica lacks sanzu_tiered")
 
 # A first install starts Connect before the tables exist: UNKNOWN_TABLE (60) and UNKNOWN_DATABASE
 # (81) must stay transient (retried), not data errors (flows-dlq).
