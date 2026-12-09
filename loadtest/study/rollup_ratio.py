@@ -71,7 +71,7 @@ class CH:
                                      data=sql.encode(), method="POST")
         try:
             with urllib.request.urlopen(req, timeout=3700) as r:
-                return r.read().decode().strip()
+                return r.read().decode().rstrip("\n")
         except urllib.error.HTTPError as e:
             sys.exit("ClickHouse error: %s\n--- query:\n%s" % (e.read().decode()[:600], sql[:600]))
 
@@ -173,8 +173,8 @@ def prepare(ch, a):
     ch.q("CREATE DATABASE IF NOT EXISTS sanzu_study")
     t = a.table
     ch.q("DROP TABLE IF EXISTS %s" % t)
-    ch.q("CREATE TABLE %s ENGINE = MergeTree ORDER BY r AS SELECT cityHash64(*) AS r, %s FROM %s"
-         % (t, ", ".join(dict.fromkeys(keep)), src),
+    ch.q("CREATE TABLE %s ENGINE = MergeTree ORDER BY r AS SELECT cityHash64(*) AS r, %s FROM %s WHERE %s"
+         % (t, ", ".join(dict.fromkeys(keep)), src, a.where),
          settings={"max_insert_threads": "4"})
     ch.q("ALTER TABLE %s ADD COLUMN th UInt8 DEFAULT 0" % t)
     med = ch.q("SELECT toUInt32(median(time_received)) FROM %s" % t)
@@ -216,16 +216,20 @@ def ratio_study(ch, a, out):
     P = out.append
     P("### groups(N) for the full rollup key (%d columns), %s rows" % (len(KEY), "{:,}".format(total)))
     P("")
-    P("| N rows | chunks | groups (mean) | rows per raw row | min..max ratio over chunks |")
-    P("|---|---|---|---|---|")
+    P("| N rows | chunks | groups (mean) | rows per raw row | min..max ratio over chunks | keys seen once (f1/N, first chunk) | local growth exponent f1/groups |")
+    P("|---|---|---|---|---|---|---|")
     pts = []
     for n in grid:
         reps = max(1, min(a.reps, total // n))
         gs = [groups_batches(ch, a.table, {"k": key}, n, i * n)["k"] for i in range(reps)]
         g = sum(gs) / len(gs)
         pts.append((n, g))
-        P("| %s | %d | %s | %.4f | %.4f..%.4f |" % ("{:,}".format(n), reps, "{:,.0f}".format(g),
-                                                     g / n, min(gs) / n, max(gs) / n))
+        # Good-Turing: the chance the next flow opens a new key is f1/N; d ln(groups)/d ln(N) = f1/groups
+        f1 = int(ch.q("SELECT countIf(c = 1) FROM (SELECT count() AS c FROM (SELECT cityHash64(%s) AS h FROM %s "
+                      "ORDER BY r LIMIT %d) GROUP BY h)" % (key, a.table, n)))
+        P("| %s | %d | %s | %.4f | %.4f..%.4f | %.4f | %.4f |" % (
+            "{:,}".format(n), reps, "{:,.0f}".format(g), g / n, min(gs) / n, max(gs) / n,
+            f1 / n, f1 / gs[0]))
     P("")
     # iid check: halves
     P("### iid check: two disjoint halves of the data (rows per raw row, full key)")
@@ -346,17 +350,36 @@ def dims_study(ch, a, out, cols, total, grid):
     P("")
 
 
+def drop_future(ch, t0):
+    """Drop the partition holding timestamp t0 from raw and the rollups (partition keys differ: the 1h
+    rollup is monthly), by evaluating each table's own partition key."""
+    for tbl in ("flows_local", "flows_1m_local", "flows_5m_local", "flows_1h_local"):
+        pk = ch.q("SELECT partition_key FROM system.tables WHERE database='sanzu' AND name='%s'" % tbl)
+        val = ch.q("SELECT %s FROM (SELECT toDateTime(%s) AS time_received)" % (pk, t0))
+        ch.q("ALTER TABLE sanzu.%s DROP PARTITION %s" % (tbl, val), settings={"alter_sync": "2"})
+
+
 def crosscheck(ch, a, out, cv_pts, total):
     P = out.append
     n = min(a.cross_n, total)
-    day = "toStartOfDay(now()) + INTERVAL 30 DAY"
+    day = "toStartOfDay(now()) + INTERVAL 60 DAY"
     t0 = ch.q("SELECT toUnixTimestamp(%s)" % day)
-    ch.q("ALTER TABLE sanzu.flows_local DROP PARTITION ID '%s'" % ch.q("SELECT toYYYYMMDD(%s)" % day), settings={})
+    for tbl in ("flows_local", "flows_1m_local", "flows_5m_local", "flows_1h_local"):
+        # the partition is dropped afterwards: refuse if anything but a previous cross-check lives out there
+        if int(ch.q("SELECT count() FROM sanzu.%s WHERE time_received >= now() + INTERVAL 45 DAY "
+                    "AND (time_received < %s OR time_received >= %s + 86400)" % (tbl, t0, t0))):
+            sys.exit("sanzu.%s holds rows far in the future other than the cross-check day: refusing" % tbl)
+    drop_future(ch, t0)
     cols = ch.rows("SELECT name FROM system.columns WHERE database='sanzu' AND table='flows_local'")
     # 5 minutes of rows, uniformly random in time: 1m has 5 buckets of ~N/5, 5m and 1h one bucket of N.
+    mod = max(1, round(total / n))
     ch.q("INSERT INTO sanzu.flows_local SELECT * REPLACE (toDateTime(%s + sipHash64(cityHash64(*)) %% 300) "
-         "AS time_received) FROM %s ORDER BY cityHash64(*) LIMIT %d"
-         % (t0, a.source, n), settings={"max_insert_threads": "1"})
+         "AS time_received) FROM %s WHERE cityHash64(*) %% %d = 0 AND %s"
+         % (t0, a.source, mod, a.where),
+         settings={"max_insert_threads": "1", "max_insert_block_size": "50000",
+                   "min_insert_block_size_rows": "50000", "min_insert_block_size_bytes": "0",
+                   "max_threads": "2"})
+    n = int(ch.q("SELECT count() FROM sanzu.flows_local WHERE time_received >= %s AND time_received < %s + 86400" % (t0, t0)))
     # expected rows straight from the raw rows
     key = ", ".join(KEY)
     exp = {}
@@ -381,9 +404,7 @@ def crosscheck(ch, a, out, cv_pts, total):
     P("Model check: predicted 5m/1h rows %.0f (%s) vs measured %d; 1m rows 5 x groups(N/5) = %.0f vs %d." %
       (pred5, cv.at(n)[1].lower(), exp["5m"], pred1, exp["1m"]))
     P("")
-    pid = ch.q("SELECT toYYYYMMDD(%s)" % day)
-    for tbl in ("flows_local", "flows_1m_local", "flows_5m_local", "flows_1h_local"):
-        ch.q("ALTER TABLE sanzu.%s DROP PARTITION ID '%s'" % (tbl, pid), settings={"alter_sync": "2"})
+    drop_future(ch, t0)
     P("(The future-dated partition was dropped from flows_local and the three rollups afterwards.)")
     P("")
 
@@ -393,6 +414,7 @@ def main():
     env = envfile()
     ap.add_argument("--url", default="http://127.0.0.1:%s/" % env.get("CLICKHOUSE_HTTP_PORT", "8123"))
     ap.add_argument("--source", default="sanzu.flows_local", help="raw table to study")
+    ap.add_argument("--where", default="1", help="filter applied when copying the source (e.g. drop stray rows)")
     ap.add_argument("--label", default="ratio", help="scratch table name sanzu_study.<label>_src")
     ap.add_argument("--grid", default="1e3,1e4,1e5,3e5,1e6,3e6,all")
     ap.add_argument("--reps", type=int, default=5, help="max disjoint chunks per N")

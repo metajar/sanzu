@@ -45,6 +45,7 @@ VARIANTS = {
     "counters_t64_zstd3": {c: "T64, ZSTD(3)" for c in COUNTERS},
     "counters_zstd3": {c: "ZSTD(3)" for c in COUNTERS},
     "ipv6_zstd3": {c: "ZSTD(3)" for c in IPV6},
+    "ipv6_zstd1": {c: "ZSTD(1)" for c in IPV6},
     "ports_as_t64_zstd1": {c: "T64, ZSTD(1)" for c in PORTS_AS},
     "ports_as_zstd1": {c: "ZSTD(1)" for c in PORTS_AS},
     "small_zstd1": {c: "ZSTD(1)" for c in SMALL},
@@ -78,7 +79,7 @@ class CH:
                                      data=sql.encode(), method="POST")
         try:
             with urllib.request.urlopen(req, timeout=3700) as r:
-                return r.read().decode().strip()
+                return r.read().decode().rstrip("\n")
         except urllib.error.HTTPError as e:
             sys.exit("ClickHouse error: %s\n--- query:\n%s" % (e.read().decode()[:600], sql[:600]))
 
@@ -252,14 +253,16 @@ def load1():
     return open("/proc/loadavg").read().split()[0]
 
 
-def cpu_ab(ch, out, reps, a_name, b_name):
+def cpu_ab(ch, out, reps, a_name, b_name, inner=3):
     P = out.append
+    run = "r%d" % int(time.time())  # unique log_comment prefix: query_log keeps earlier runs' rows
     A, B = "sanzu_study." + a_name, "sanzu_study." + b_name
     lo, hi = ch.rows("SELECT toUnixTimestamp(min(time_received)), toUnixTimestamp(max(time_received)) FROM " + A)[0]
     span = max(int(hi) - int(lo), 1)
 
     def run_queries(tbl, tag):
-        for name, sql in QUERIES.items():
+        for _ in range(inner if tag != "warm" else 1):
+          for name, sql in QUERIES.items():
             ch.q(sql.format(T=tbl, lo="toDateTime(%s)" % lo, hi="toDateTime(%s)" % hi, span=span) + " FORMAT Null",
                  settings={"log_comment": "%s:%s" % (tag, name), "use_query_cache": "0",
                            "max_threads": "4"})
@@ -269,24 +272,27 @@ def cpu_ab(ch, out, reps, a_name, b_name):
         ch.q("DROP TABLE IF EXISTS %s SYNC" % tgt)
         ch.q("CREATE TABLE %s AS %s" % (tgt, src))
         ch.q("INSERT INTO %s SELECT * FROM sanzu_study.flows_codec_base" % tgt,
-             settings={"log_comment": tag, "max_threads": "4", "max_insert_threads": "4"})
+             settings={"log_comment": tag, "max_threads": "2", "max_insert_threads": "2", "min_insert_block_size_rows": "100000", "min_insert_block_size_bytes": "0", "max_insert_block_size": "100000"})
         ch.q("DROP TABLE %s SYNC" % tgt)
 
     # warm-up (page cache), not measured
     run_queries(A, "warm"); run_queries(B, "warm")
     res = {"A": [], "B": []}
+    perq = {"A": dict.fromkeys(QUERIES, 0), "B": dict.fromkeys(QUERIES, 0)}
     rows = []
     for rep in range(reps):
         order = [("A", A), ("B", B)] if rep % 2 == 0 else [("B", B), ("A", A)]
         loads = load1()
         for side, tbl in order:
-            run_queries(tbl, "ab%d%s" % (rep, side))
-            run_insert(tbl, "ins%d%s" % (rep, side))
+            run_queries(tbl, run + "ab%d%s" % (rep, side))
+            run_insert(tbl, run + "ins%d%s" % (rep, side))
         for side, tbl in order:
-            q_cpu = sum(cpu_us(ch, "ab%d%s:%s" % (rep, side, n))[0] for n in QUERIES)
-            q_rows = sum(cpu_us(ch, "ab%d%s:%s" % (rep, side, n))[1] for n in QUERIES)
-            q_bytes = sum(cpu_us(ch, "ab%d%s:%s" % (rep, side, n))[2] for n in QUERIES)
-            i_cpu = cpu_us(ch, "ins%d%s" % (rep, side))[0]
+            q_cpu = sum(cpu_us(ch, run + "ab%d%s:%s" % (rep, side, n))[0] for n in QUERIES)
+            q_rows = sum(cpu_us(ch, run + "ab%d%s:%s" % (rep, side, n))[1] for n in QUERIES)
+            q_bytes = sum(cpu_us(ch, run + "ab%d%s:%s" % (rep, side, n))[2] for n in QUERIES)
+            for n in QUERIES:
+                perq[side][n] += cpu_us(ch, run + "ab%d%s:%s" % (rep, side, n))[0]
+            i_cpu = cpu_us(ch, run + "ins%d%s" % (rep, side))[0]
             res[side].append((q_cpu, q_rows, q_bytes, i_cpu))
         rows.append((rep, "A,B" if rep % 2 == 0 else "B,A", loads, load1()))
     P("### CPU A/B: A = %s, B = %s (%d paired alternating reps; CPU = user + system microseconds)" % (a_name, b_name, reps))
@@ -301,9 +307,37 @@ def cpu_ab(ch, out, reps, a_name, b_name):
     P("")
     mq = sum(b[0] for b in res["B"]) / sum(a[0] for a in res["A"])
     mi = sum(b[3] for b in res["B"]) / sum(a[3] for a in res["A"])
-    P("Totals over reps: query-set CPU B/A = %.3f, INSERT CPU B/A = %.3f. read_rows A %d / B %d, read_bytes "
-      "(uncompressed) A %d / B %d per query set." % (mq, mi, res["A"][0][1], res["B"][0][1], res["A"][0][2], res["B"][0][2]))
+    rq = sorted(b[0] / a[0] for a, b in zip(res["A"], res["B"]))
+    ri = sorted(b[3] / a[3] for a, b in zip(res["A"], res["B"]))
+    med = lambda v: v[len(v) // 2] if len(v) % 2 else (v[len(v) // 2 - 1] + v[len(v) // 2]) / 2
+    P("Each rep runs the 5-query set %d times per side. Query-set CPU B/A: sum over reps %.3f, median of reps %.3f "
+      "(min %.3f, max %.3f). INSERT CPU B/A: sum %.3f, median %.3f (min %.3f, max %.3f). read_rows A %d / B %d, "
+      "read_bytes (uncompressed) A %d / B %d per query-set run." % (
+          inner, mq, med(rq), rq[0], rq[-1], mi, med(ri), ri[0], ri[-1],
+          res["A"][0][1] // inner, res["B"][0][1] // inner, res["A"][0][2] // inner, res["B"][0][2] // inner))
+    P("")
+    P("Per query, CPU summed over all reps (B/A): " + "; ".join(
+        "%s %.0f -> %.0f ms (%.2f)" % (n, perq["A"][n] / 1000, perq["B"][n] / 1000, perq["B"][n] / max(perq["A"][n], 1))
+        for n in QUERIES) + ".")
+    P("")
     P("Thresholds: query set <= 1.05, INSERT <= 1.10.")
+    P("")
+
+
+def combos(ch, out, spec):
+    """spec 'name=v1+v2;name2=v3': build sanzu_study.flows_codec_<name> from the union of variants."""
+    P = out.append
+    brows, bc, _ = table_sizes(ch, "sanzu_study", "flows_codec_base")
+    rows = []
+    for item in spec.split(";"):
+        name, vs = item.split("=")
+        codecs_ = {}
+        for v in vs.split("+"):
+            codecs_.update(VARIANTS[v])
+        make_copy(ch, "flows_codec_" + name, codecs_)
+        _, c, _ = table_sizes(ch, "sanzu_study", "flows_codec_" + name)
+        rows.append([name, vs.replace("+", " + "), "{:,}".format(c), "%.1f" % (c / brows), "%+.1f %%" % ((c / bc - 1) * 100)])
+    P(md(rows, ["candidate", "variants", "total compressed bytes", "bytes / row", "total vs base"]))
     P("")
 
 
@@ -315,13 +349,15 @@ def main():
     ap.add_argument("--codecs", action="store_true")
     ap.add_argument("--cpu", action="store_true")
     ap.add_argument("--optimize", action="store_true")
+    ap.add_argument("--combos", default="", help="build candidates 'name=v1+v2;name2=v3' (needs the base copy from --codecs)")
     ap.add_argument("--variants", default="", help="comma list of variants (default all)")
     ap.add_argument("--reps", type=int, default=3)
+    ap.add_argument("--inner", type=int, default=3, help="--cpu: query-set repetitions per side per rep")
     ap.add_argument("--a", default="flows_codec_base", help="--cpu: baseline copy (sanzu_study.<name>)")
     ap.add_argument("--b", default="flows_codec_combo", help="--cpu: candidate copy (sanzu_study.<name>)")
     ap.add_argument("--out")
     a = ap.parse_args()
-    if not (a.sizes or a.codecs or a.cpu):
+    if not (a.sizes or a.codecs or a.cpu or a.combos):
         a.sizes = True
     ch = CH(a.url)
     out = []
@@ -331,8 +367,10 @@ def main():
         sizes(ch, out)
     if a.codecs:
         codecs(ch, out, [v for v in a.variants.split(",") if v])
+    if a.combos:
+        combos(ch, out, a.combos)
     if a.cpu:
-        cpu_ab(ch, out, a.reps, a.a, a.b)
+        cpu_ab(ch, out, a.reps, a.a, a.b, a.inner)
     text = "\n".join(out)
     print(text)
     if a.out:

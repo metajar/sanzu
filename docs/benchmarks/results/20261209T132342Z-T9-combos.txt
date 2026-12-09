@@ -1,0 +1,8 @@
+| candidate | variants | total compressed bytes | bytes / row | total vs base |
+|---|---|---|---|---|
+| lean_ip3_times | ipv6_zstd3 + times_delta_zstd | 97,717,633 | 32.6 | -15.8 % |
+| lean_ip1_times | ipv6_zstd1 + times_delta_zstd | 98,802,822 | 32.9 | -14.9 % |
+| mid_ip3_times_lc | ipv6_zstd3 + times_delta_zstd + lc_zstd1 | 89,006,023 | 29.7 | -23.3 % |
+| ip1_only | ipv6_zstd1 | 103,859,412 | 34.6 | -10.5 % |
+| ip3_only | ipv6_zstd3 | 102,774,223 | 34.3 | -11.5 % |
+

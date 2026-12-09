@@ -32,7 +32,7 @@ if [ "$1" = --into ]; then
 fi
 [ -r "$1" ] || { echo "dataset.sh: cannot read $1" >&2; exit 2; }
 before=$(q "SELECT count() FROM sanzu.flows_local")
-zstd -dc "$1" | dc exec -T "$SVC" clickhouse-client -q "INSERT INTO sanzu.flows_local FORMAT Native"
+zstd -dc "$1" | dc exec -T "$SVC" clickhouse-client --max_insert_block_size=50000 --min_insert_block_size_rows=50000 -q "INSERT INTO sanzu.flows_local FORMAT Native"
 echo "flows_local rows: $before -> $(q 'SELECT count() FROM sanzu.flows_local')"
 for t in flows_1m_local flows_5m_local flows_1h_local; do
   echo "$t rows: $(q "SELECT count() FROM sanzu.$t")"
