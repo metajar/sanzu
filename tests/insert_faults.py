@@ -87,7 +87,7 @@ RECORDS = int(os.environ.get("RECORDS", "150000"))
 MODE = os.environ.get("SANZU_DELIVERY", "exactly-once")
 T2_FAULTS = ["retry-block", "ch-kill", "connect-kill", "connect-kill-ch-down", "stall",
              "keeper-stall", "keeper-stall-nodedup"]
-EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "midnight", "midnight-alt", "sigterm-during-unknown-insert",
+EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "midnight", "midnight-alt", "sigterm-during-unknown-insert", "catch-up",
              "rebalance-join", "rebalance-leave-kill", "rebalance-leave-graceful", "rebalance-stall",
              "zombie-late", "replica-down-wait", "replica-down-timeout", "group-reset", "replay-late",
              "data-error-bisect", "dlq-replay-twice", "mv-race"]
@@ -805,6 +805,33 @@ def fault_keeper_unknown(ds, info):
                                 "inserts_with_code_159": exceptions_seen(159, since)}
 
 
+def fault_catch_up(ds, info, meter):
+    """The production outage case: Connect starts on the shipped defaults (memory limit CONNECT_MEMORY_LIMIT, 1G)
+    with a backlog of CATCHUP_RECORDS (900,000) records over 24 partitions, which it must drain with 0 missing, 0
+    duplicates and no OOM kill. Records the container's OOMKilled flag, restart count, cgroup memory.peak and
+    the drain time (Connect's start to the committed end)."""
+    cid = container("connect")
+    start_backlog(ds)
+    started = time.time()
+    t_start = json.loads(run(["docker", "inspect", cid]))[0]["State"]["StartedAt"]
+
+    def done():
+        c = committed_offsets()
+        return all(c.get(p, 0) >= ds.next_offset[p] for p in ds.partitions)
+
+    wait("Connect did not drain the backlog", done, 3600, every=5)
+    drained = time.time() - started
+    st = json.loads(run(["docker", "inspect", cid]))[0]
+    info["stored_at_fault"] = ds.n
+    info["window"] = {
+        "records": ds.n, "drain_seconds_from_first_fetch": round(drained), "oom_killed": st["State"]["OOMKilled"],
+        "restart_count": st["RestartCount"], "started_at": t_start, "memory_limit_bytes": st["HostConfig"]["Memory"],
+        "peak_rss_mib": connect_peak_mib(),
+        "rows_per_second": round(ds.n / drained) if drained else None}
+    if st["State"]["OOMKilled"] or st["RestartCount"]:
+        raise Fail("catch-up: Connect was OOM-killed or restarted (%s)" % info["window"])
+
+
 def fault_sigterm_unknown(ds, info, meter):
     """Connect stops (SIGTERM, or SIGKILL with SIGTERM_FAULT_KILL=1) while an INSERT hangs on the Keeper failpoint
     (raw committed in Keeper, the INSERT's outcome unknown), then restarts and drains. The INSERT's retry
@@ -1408,7 +1435,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     if fault == "mv-race":
         return run_mv_race(fid, nonce, meter, reconciled, result, problems, report)
     t0 = time.time()
-    n = (20000 if fault == "retry-block" else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
+    n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
+         else 20000 if fault == "retry-block" else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          else RECORDS)
     ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt", bad=(5000,) if fault in BAD_FAULTS else ())
     info = {}
@@ -1431,6 +1459,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
                  "lost-reply": lambda: fault_lost_reply(ds, info),
                  "keeper-unknown": lambda: fault_keeper_unknown(ds, info),
                  "sigterm-during-unknown-insert": lambda: fault_sigterm_unknown(ds, info, meter),
+                 "catch-up": lambda: fault_catch_up(ds, info, meter),
                  "mv-fail-transient": lambda: fault_mv_fail(ds, info, "transient"),
                  "mv-fail-data": lambda: fault_mv_fail(ds, info, "data"),
                  "midnight": lambda: fault_midnight(ds, info, meter),
