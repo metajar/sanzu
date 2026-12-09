@@ -37,6 +37,9 @@ type HTTPConfig struct {
 	// of a stored part re-sends its INSERT within IdenticalRetryTimeout, so the block must outlive it
 	// (the adapter sets twice that). 0: not checked.
 	MinDedupSeconds int
+	// RollupTables are the local rollup tables the materialized views of LocalTable push to: an INSERT whose
+	// query id has a NewPart in every one of them was pushed completely (nothing to heal). Empty: never known.
+	RollupTables []string
 	// SkipChecks disables the start-up checks beyond reading the topology (tests).
 	SkipChecks bool
 }
@@ -723,6 +726,94 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			}
 		}
 	}
+	// Were the materialized views pushed? Every rollup table has a NewPart whose query id is the INSERT's,
+	// or the id of any other query that carried the same insert_deduplication_token (an identical retry
+	// of this process or another, a heal): the rollup block of the token is stored whichever query made it.
+	mvOK := map[string]bool{} // by leaf query id
+	if len(b.cfg.RollupTables) > 0 && len(leaves) > 0 {
+		tokenOfLeaf := func(l leaf) string {
+			if t := tokOf[l.qid]; t != "" {
+				return t
+			}
+			return tokOf[initOf[l.qid]]
+		}
+		toks := map[string]bool{}
+		for _, l := range leaves {
+			if t := tokenOfLeaf(l); t != "" {
+				toks[t] = true
+			}
+		}
+		qidsOfTok := map[string][]string{}
+		allQ := map[string]bool{}
+		for _, l := range leaves {
+			if l.qid != "" {
+				allQ[l.qid] = true
+			}
+		}
+		if len(toks) > 0 {
+			var tl []string
+			for t := range toks {
+				tl = append(tl, sqlStr(t))
+			}
+			sort.Strings(tl)
+			trows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, tok FROM clusterAllReplicas(%s, view(`+
+				`SELECT query_id, Settings['insert_deduplication_token'] AS tok FROM system.query_log `+
+				`WHERE event_date >= today() - 1 AND Settings['insert_deduplication_token'] IN (%s) AND type = 'QueryFinish'))`,
+				sqlStr(cluster), strings.Join(tl, ",")), params, b.cfg.LookupTimeout+2*time.Second)
+			if err != nil {
+				return nil, false, err
+			}
+			for _, r := range trows {
+				q, t := jstr(r, "query_id"), jstr(r, "tok")
+				qidsOfTok[t] = append(qidsOfTok[t], q)
+				allQ[q] = true
+			}
+		}
+		var q []string
+		for id := range allQ {
+			q = append(q, sqlStr(id))
+		}
+		sort.Strings(q)
+		var tl []string
+		for _, t := range b.cfg.RollupTables {
+			tl = append(tl, sqlStr(t))
+		}
+		mrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, table FROM clusterAllReplicas(%s, view(`+
+			`SELECT query_id, table FROM system.part_log WHERE database = %s AND table IN (%s)%s `+
+			`AND event_date >= today() - 1 AND event_type = 'NewPart' AND query_id IN (%s) GROUP BY query_id, table))`,
+			sqlStr(cluster), sqlStr(b.cfg.Database), strings.Join(tl, ","), hostFilter, strings.Join(q, ",")), params, b.cfg.LookupTimeout+2*time.Second)
+		if err != nil {
+			return nil, false, err
+		}
+		have := map[string]map[string]bool{}
+		for _, r := range mrows {
+			qid := jstr(r, "query_id")
+			if have[qid] == nil {
+				have[qid] = map[string]bool{}
+			}
+			have[qid][jstr(r, "table")] = true
+		}
+		for _, l := range leaves {
+			tabs := map[string]bool{}
+			for t := range have[l.qid] {
+				tabs[t] = true
+			}
+			for _, q := range qidsOfTok[tokenOfLeaf(l)] {
+				for t := range have[q] {
+					tabs[t] = true
+				}
+			}
+			ok := true
+			for _, t := range b.cfg.RollupTables {
+				if !tabs[t] {
+					ok = false
+				}
+			}
+			if ok {
+				mvOK[l.qid] = true
+			}
+		}
+	}
 	var out []PartOrigin
 	done := map[string]bool{}
 	for _, l := range leaves {
@@ -730,7 +821,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		if tok == "" {
 			tok = tokOf[initOf[l.qid]]
 		}
-		if tok == "" {
+		if tok == "" && !mvOK[l.qid] {
 			complete = false
 			continue
 		}
@@ -739,7 +830,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			continue
 		}
 		done[k] = true
-		out = append(out, PartOrigin{Part: l.part, Host: l.host, Block: blockOfPart(l.part), ViaMerge: l.viaMerge, Rows: l.rows, Token: tok, At: l.at})
+		out = append(out, PartOrigin{Part: l.part, Host: l.host, Block: blockOfPart(l.part), ViaMerge: l.viaMerge, MVOK: mvOK[l.qid], Rows: l.rows, Token: tok, At: l.at})
 	}
 	return out, complete, nil
 }
@@ -778,7 +869,7 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 	out := make([]RawRow, 0, len(rows))
 	for _, r := range rows {
 		if int32(jint(r, "p")) != partition {
-			return nil, nil, fmt.Errorf("sink: block %d holds rows of kafka partition %d, expected %d", block, jint(r, "p"), partition)
+			return nil, nil, fmt.Errorf("%w: block %d holds rows of kafka partition %d, expected %d", ErrBlockReused, block, jint(r, "p"), partition)
 		}
 		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t")})
 	}

@@ -6,6 +6,7 @@ package sink
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 )
@@ -287,6 +288,7 @@ type PartHit struct {
 // Heal results (RollupHeals).
 const (
 	HealOK         = "healed"
+	HealMVOK       = "mv_ok"           // the INSERT's rollup parts exist: nothing was short, nothing to heal
 	HealNoLog      = "no_log"          // part_log / query_log has no entry (disabled, TTL, not flushed)
 	HealForeign    = "foreign_token"   // the INSERT's token is not one of this sink's claim tokens
 	HealNotInClaim = "not_in_claim"    // the original part's rows are not all rows of this resolve
@@ -301,11 +303,17 @@ type PartOrigin struct {
 	Part     string    // the original (level 0) part name
 	Host     string    // the replica that created it (part names repeat across shards)
 	Block    int64     // its block number (min = max of a level-0 part): persisted per row as _block_number once migration 0205 ran
+	MVOK     bool      // every rollup table has a NewPart with this INSERT's query id on the shard: its materialized views pushed
 	ViaMerge bool      // reached through a merge: the stored part holding its rows is a merge result
 	Rows     int64     // rows of the original part
 	Token    string    // "" when query_log has no token for it
 	At       time.Time // creation time
 }
+
+// ErrBlockReused: PartRows found a block number holding another partition's rows. Block numbers
+// restart when a partition was emptied (TRUNCATE, DROP PARTITION), so an old leaf's number can belong to
+// a newer INSERT: the heal cannot use it and counts.
+var ErrBlockReused = errors.New("sink: block number reused by another INSERT")
 
 // RawRow is a stored row's identity.
 type RawRow struct{ Offset, Time int64 }
