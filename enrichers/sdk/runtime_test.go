@@ -604,3 +604,56 @@ func (panicMetrics) Gauge(string, ...string) func(float64, ...string) {
 func (panicMetrics) Timer(string, ...string) func(time.Duration, ...string) {
 	return func(time.Duration, ...string) {}
 }
+
+func TestRollupOption(t *testing.T) {
+	type out struct {
+		Site  string `sanzu:"site,rollup"`
+		Desc  string `sanzu:"desc,highcard"`
+		N     uint64 `sanzu:"n,rollup"`
+		Plain string `sanzu:"plain"`
+	}
+	registerDef(t, sdk.Def[colCfg, indexText, out]{
+		Name:     "t",
+		Bindings: []sdk.Binding{{Prefix: "t_", Key: map[string]string{"index": "in_if_name"}}},
+		New:      func(colCfg) (any, error) { return nil, errors.New("unused") },
+	})
+	var got []string
+	for _, c := range sdk.AllColumns() {
+		got = append(got, fmt.Sprintf("%s:%t", c.Name, c.Rollup))
+	}
+	if want := "t_site:true,t_desc:false,t_n:true,t_plain:false"; strings.Join(got, ",") != want {
+		t.Errorf("got %v, want %s", got, want)
+	}
+}
+
+func TestRollupOptionRefusesUnboundedTypes(t *testing.T) {
+	type tags struct {
+		A []string `sanzu:"a,rollup"`
+	}
+	type floats struct {
+		A float64 `sanzu:"a,rollup"`
+	}
+	type highcard struct {
+		A string `sanzu:"a,rollup,highcard"`
+	}
+	type highcard2 struct {
+		A string `sanzu:"a,highcard,rollup"`
+	}
+	check := func(what string, f func()) {
+		t.Helper()
+		defer sdk.Unregister("x")
+		defer func() {
+			r := recover()
+			if r == nil || !strings.Contains(fmt.Sprint(r), "rollup") && !strings.Contains(fmt.Sprint(r), "highcard") {
+				t.Errorf("%s: panic %v", what, r)
+			}
+		}()
+		f()
+	}
+	b := []sdk.Binding{{Prefix: "x_", Key: map[string]string{"index": "in_if_name"}}}
+	n := func(colCfg) (any, error) { return nil, nil }
+	check("[]string", func() { sdk.Register(sdk.Def[colCfg, indexText, tags]{Name: "x", Bindings: b, New: n}) })
+	check("float64", func() { sdk.Register(sdk.Def[colCfg, indexText, floats]{Name: "x", Bindings: b, New: n}) })
+	check("highcard", func() { sdk.Register(sdk.Def[colCfg, indexText, highcard]{Name: "x", Bindings: b, New: n}) })
+	check("highcard first", func() { sdk.Register(sdk.Def[colCfg, indexText, highcard2]{Name: "x", Bindings: b, New: n}) })
+}
