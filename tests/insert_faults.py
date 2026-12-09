@@ -1497,6 +1497,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     t0 = time.time()
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
+         # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
+         else 600000 if (fault in ("ch-kill", "connect-kill") and MODE == "exactly-once" and "RECORDS" not in os.environ)
          else RECORDS)
     ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt", bad=(5000,) if fault in BAD_FAULTS else ())
     info = {"fault": fault}
@@ -2290,6 +2292,7 @@ def main(definitions):
                 # fault's rows (raw and rollups) now, so its windows are free again for the next fault
                 problems += ["%s: %s" % (fault, p) for p in delete_datasets()]
                 DATASETS.clear()
+                reconciled = reconcile()  # the baseline of the next fault's "grew by" check
     finally:
         meter.close()
     report.update(load_end=os.getloadavg(), seconds=round(time.time() - t_start), problems=problems)
