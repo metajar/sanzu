@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -130,5 +131,50 @@ func TestHTTPBackendAgainstClickHouse(t *testing.T) {
 	// an empty lookup (the start-up check shape)
 	if _, err := b.Lookup(ctx, LookupQuery{Partition: 0, Day: 19700101}); err != nil {
 		t.Fatalf("empty lookup: %v", err)
+	}
+}
+
+// Two writers' claims at one position carry the same token with different rows; Keeper must keep one.
+// A body over 10 MiB (min_chunk_bytes_for_parallel_parsing) parsed in parallel got a per-chunk
+// deduplication id on ClickHouse 26.8, and both INSERTs were stored. The backend's INSERT is one block.
+func TestSameTokenDeduplicatesWhateverTheBodySize(t *testing.T) {
+	// straight into the local table: the default user's Distributed INSERT is asynchronous (the
+	// background sender sends native blocks, which hides the bug); the sink's profile pins
+	// distributed_foreground_insert = 1, where the local INSERT parses the body itself
+	b := chBackend(t, "scratch_lead", "t_local", "t_local")
+	ctx := context.Background()
+	exec(t, b, "CREATE DATABASE IF NOT EXISTS scratch_lead ON CLUSTER sanzu")
+	t.Cleanup(func() { exec(t, b, "DROP DATABASE IF EXISTS scratch_lead ON CLUSTER sanzu SYNC") })
+	exec(t, b, `CREATE TABLE scratch_lead.t_local ON CLUSTER sanzu (time_received DateTime, kafka_partition UInt16, kafka_offset UInt64, v String)
+		ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/scratch_lead/t_local', '{replica}')
+		PARTITION BY toYYYYMMDD(time_received) ORDER BY (kafka_partition, kafka_offset)
+		SETTINGS replicated_deduplication_window = 100000`)
+	exec(t, b, "CREATE TABLE scratch_lead.t ON CLUSTER sanzu AS scratch_lead.t_local ENGINE = Distributed('{cluster}', scratch_lead, t_local, cityHash64(kafka_partition, kafka_offset))")
+	now := time.Now().UTC().Truncate(time.Second).Unix()
+	pad := strings.Repeat("x", 1500)
+	rows := func(n int) []*Row {
+		out := make([]*Row, n)
+		for i := range out {
+			out[i] = &Row{Partition: 4, Offset: int64(i), Time: now, Body: []byte(fmt.Sprintf(`{"time_received":%d,"kafka_partition":4,"kafka_offset":%d,"v":"%s"}`, now, i, pad))}
+		}
+		return out
+	}
+	day := Day(now, time.UTC)
+	for _, order := range [][2]int{{1000, 11000}, {11000, 1000}} { // 1.5 MB and 16.5 MB bodies
+		exec(t, b, "TRUNCATE TABLE scratch_lead.t_local ON CLUSTER sanzu SYNC")
+		tok := fmt.Sprintf("scratch:4:0:%d:s1:%d", now, order[0])
+		for _, n := range order {
+			if err := b.Insert(ctx, InsertRequest{Rows: rows(n), Token: tok, Partition: 4, Day: day}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		v := url.Values{}
+		out, err := b.do(ctx, v, []byte("SELECT count() FROM scratch_lead.t_local"), 30*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(string(out.body)); got != fmt.Sprint(order[0]) {
+			t.Errorf("same token, %d rows then %d rows: %s rows stored, want %d (the second must be dropped)", order[0], order[1], got, order[0])
+		}
 	}
 }

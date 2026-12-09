@@ -1,0 +1,8 @@
+# live migration 0303 on a 2-replica stack under a 1500 flows/s zipf loader with enrichers (migration applied 12:08:42-12:08:48)
+# minute, raw rows with src_customer_id != '', same rows in flows_1m_local with the key set
+2026-12-09 12:07:00	48853	0
+2026-12-09 12:08:00	48604	10279
+2026-12-09 12:09:00	48773	48773
+2026-12-09 12:10:00	49199	49199
+2026-12-09 12:11:00	780	48557
+# whole run: produced 2250000, stored 2250000; per-hour raw vs 1m/5m/1h flow_count 2250000/2250000/2250000/2250000, bytes equal; flows-dlq +0; provenance audit duplicate_rows=0 missing=0 unexplained=0

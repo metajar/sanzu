@@ -1,0 +1,41 @@
+{
+ "rare": [
+  "::ffff:93.76.218.124",
+  "2a00:1450:16a5:f9bd:1e00:0:e237:d828",
+  "::ffff:18.2.95.176"
+ ],
+ "busy": [
+  "::ffff:249.105.224.48",
+  649910
+ ],
+ "cidr64": [
+  "fd99:1a85:dfb7:9900::",
+  "fd99:1a85:dfb7:9900:ffff:ffff:ffff:ffff",
+  2040
+ ],
+ "combo": [
+  [
+   "::ffff:93.76.218.124",
+   "::ffff:10.200.0.1",
+   17
+  ],
+  [
+   "2a00:1450:16a5:f9bd:1e00:0:e237:d828",
+   "::ffff:10.200.0.2",
+   6
+  ],
+  [
+   "::ffff:18.2.95.176",
+   "::ffff:10.200.0.4",
+   17
+  ]
+ ]
+}
+rare IP                      matches        8 rows   src_addr = toIPv6('::ffff:93.76.218.124')
+rare IP                      matches        8 rows   src_addr = toIPv6('2a00:1450:16a5:f9bd:1e00:0:e237:d828')
+rare IP                      matches       12 rows   src_addr = toIPv6('::ffff:18.2.95.176')
+busy IP (top zipf rank)      matches   649910 rows   src_addr = toIPv6('::ffff:249.105.224.48')
+IPv6 /64 CIDR                matches     2040 rows   src_addr >= toIPv6('fd99:1a85:dfb7:9900::') AND src_addr <= toIPv6('fd99:1a85:dfb7:9900:ffff:ffff:ffff:ffff')
+rare IP + exporter + proto   matches        4 rows   src_addr = toIPv6('::ffff:93.76.218.124') AND exporter_address = toIPv6('::ffff:10.200.0.1') AND proto = 17
+rare IP + exporter + proto   matches        4 rows   src_addr = toIPv6('2a00:1450:16a5:f9bd:1e00:0:e237:d828') AND exporter_address = toIPv6('::ffff:10.200.0.2') AND proto = 6
+rare IP + exporter + proto   matches        4 rows   src_addr = toIPv6('::ffff:18.2.95.176') AND exporter_address = toIPv6('::ffff:10.200.0.4') AND proto = 17

@@ -204,7 +204,7 @@ func (d *definition) columns(bs []Binding) []Column {
 			if doc == "" {
 				doc = d.doc + " (" + o.name + ")"
 			}
-			cols = append(cols, Column{Name: b.Prefix + o.name, CHType: o.chType(), Enricher: d.name, Doc: doc})
+			cols = append(cols, Column{Name: b.Prefix + o.name, CHType: o.chType(), Rollup: o.rollup, Enricher: d.name, Doc: doc})
 		}
 	}
 	return cols
@@ -329,8 +329,16 @@ func parseOutFields(t reflect.Type) ([]outField, error) {
 		for _, o := range opts {
 			switch {
 			case o == "highcard" && of.kind == kString:
+				if of.rollup {
+					return nil, fmt.Errorf("field %s: options highcard and rollup exclude each other", f.Name)
+				}
 				of.highcard = true
-			case o == "rollup": // reserved
+			case o == "rollup":
+				// A rollup key must be small and stable: no free text, floats or arrays.
+				if of.kind == kStrings || of.kind == kFloat || of.highcard {
+					return nil, fmt.Errorf("field %s: option rollup needs a bounded, stable value (not highcard, float64 or []string)", f.Name)
+				}
+				of.rollup = true
 			default:
 				return nil, fmt.Errorf("field %s: bad option %q", f.Name, o)
 			}

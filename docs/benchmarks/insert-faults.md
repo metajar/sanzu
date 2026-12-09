@@ -363,6 +363,7 @@ the run is stored.
 | Fault | What happens |
 |---|---|
 | `retry-block` | No fault: 4 blocks of 5,000 rows are inserted as `sanzu_ingest` into `sanzu.flows` together, then again together, then once more through clickhouse-02. 8 of the 12 INSERTs are resends. |
+| `retry-block-restart` | The rollup migration (`0303`, `ALTER ... MODIFY QUERY` on the views) is applied again, then 4 blocks, each with its own `insert_deduplication_token`, go as `sanzu_ingest` through `sanzu.flows` on both replicas and are re-sent 3 times through both after each of: nothing, a restart of clickhouse-01 only (re-sent first through clickhouse-02), a restart of clickhouse-02, the migration once more (104 INSERTs). Added after an `ALTER` on a view was found to change its pushes' deduplication identity until a restart ([enricher-rollups.md](enricher-rollups.md#mv-dedup-after-alter)). |
 | `ch-kill` | SIGKILL of clickhouse-01 (Connect's insert endpoint), restarted 8 s later. |
 | `connect-kill` | `docker pause` Kafka, so no offset can be committed; Connect inserts what it has already fetched; SIGKILL Connect; unpause Kafka; read the committed offsets; restart Connect. |
 | `connect-kill-ch-down` | `docker pause` clickhouse-01, start Connect on the backlog, wait 12 s (over two commit periods), SIGKILL Connect while its INSERTs are unanswered (Kafka up); unpause, read the committed offsets, restart. |
@@ -624,6 +625,7 @@ neighbours.
 | Resend shape (`async_insert=0`) | Dropped? |
 |---|---|
 | The same 5,000-row block sent again by hand, to the same or the other replica (`retry-block`) | yes, all 8 per run |
+| The same token re-sent across a rollup migration and a restart of one replica, to either replica (`retry-block-restart`) | yes, in raw and all three rollups since `0303` renames each view after its `MODIFY QUERY`; before that fix the rollups counted it twice |
 | Connect resending the same request after its 30 s timeout while the server finished the first (`keeper-stall`, some `stall` runs) | yes (`DuplicatedInsertedBlocks`, no duplicate IDs) |
 | The same, with no hash kept (`keeper-stall-nodedup`) | **no** |
 | Records redelivered after Connect was killed, in new batches (`connect-kill`) | **no** |

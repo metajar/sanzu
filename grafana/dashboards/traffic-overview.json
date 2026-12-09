@@ -120,6 +120,44 @@
         "sort": 0
       },
       {
+        "name": "sketch_table",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT if(toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_distinct_5m', 'flows_distinct_1h')",
+        "definition": "SELECT if(toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_distinct_5m', 'flows_distinct_1h')",
+        "hide": 2,
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0
+      },
+      {
+        "name": "sketch_res",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-clickhouse-datasource",
+          "uid": "clickhouse"
+        },
+        "query": "SELECT if('${sketch_table}' = 'flows_distinct_5m', 300, 3600)",
+        "definition": "SELECT if('${sketch_table}' = 'flows_distinct_5m', 300, 3600)",
+        "hide": 2,
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "current": {},
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 0
+      },
+      {
         "name": "exporter",
         "label": "Exporter",
         "type": "query",
@@ -1208,6 +1246,161 @@
           "format": 0,
           "queryType": "timeseries",
           "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(max(if(sampling_rate = 0, 1, sampling_rate)) <= 1, NULL, sumIf(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) / toFloat64(if(sampling_rate = 0, 1, sampling_rate)), sampling_rate > 1) < 50, NULL, round(100 * 1.96 * sqrt(sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1) * ${max_packet_bytes})) / sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate))), 1 - toInt32(floor(log10(100 * 1.96 * sqrt(sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1) * ${max_packet_bytes})) / sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)))))))) AS `±% bytes (95%)`,\n  multiIf(max(if(sampling_rate = 0, 1, sampling_rate)) <= 1, NULL, sumIf(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) / toFloat64(if(sampling_rate = 0, 1, sampling_rate)), sampling_rate > 1) < 50, NULL, round(100 * 1.96 * sqrt(sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1))) / sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate))), 1 - toInt32(floor(log10(100 * 1.96 * sqrt(sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1))) / sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)))))))) AS `±% packets (95%)`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time\nORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 19,
+      "type": "stat",
+      "title": "Distinct source addresses (estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data))",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 39,
+        "w": 4,
+        "h": 6
+      },
+      "description": "Distinct source addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT uniqCombined64Merge(14)(src_addrs) AS estimated\nFROM sanzu.${sketch_table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "type": "stat",
+      "title": "Distinct destination addresses (estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data))",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 39,
+        "w": 4,
+        "h": 6
+      },
+      "description": "Distinct destination addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT uniqCombined64Merge(14)(dst_addrs) AS estimated\nFROM sanzu.${sketch_table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "Distinct source / destination addresses per bucket (estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)) · ${boundary:text}",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 39,
+        "w": 16,
+        "h": 6
+      },
+      "description": "Distinct source / destination addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "displayName": "${__field.name} (estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data))",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 0,
+          "queryType": "timeseries",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${sketch_res}) SECOND) AS time,\n  uniqCombined64Merge(14)(src_addrs) AS `source addresses (estimated)`,\n  uniqCombined64Merge(14)(dst_addrs) AS `destination addresses (estimated)`\nFROM sanzu.${sketch_table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time\nORDER BY time"
         }
       ]
     }

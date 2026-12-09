@@ -1,0 +1,12 @@
+# T11 sizes, clustered layout (sanzu_study.big, 102M rows; first-time MATERIALIZE durations measured under load average 37-50, see doc)
+table sanzu_study.big: 102000000 rows, 3.81 GB compressed, 37.32 B/row (uncompressed 25.56 GB)
+kind           name                  bytes      B/row % of table
+skip index     dst_bf1            62468949      0.612    1.64 %
+skip index     dst_bf4            46403876      0.455    1.22 %
+skip index     src_bf1            62507592      0.613    1.64 %
+skip index     src_bf4            46425554      0.455    1.22 %
+projection     dst_proj          518218936      5.081   13.61 %
+projection     prov_bm             1192656      0.012    0.03 %
+projection     src_proj          517927417      5.078   13.61 %
+
+# first-time MATERIALIZE wall-clock, clustered layout, load average 37-50: prov_bm 21.7 s, src_bf1 11.5, dst_bf1 10.2, src_bf4 10.4, dst_bf4 12.7, src_proj 50.0, dst_proj 38.1 (15 parts each)

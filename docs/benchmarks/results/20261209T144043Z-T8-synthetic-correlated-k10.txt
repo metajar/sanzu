@@ -1,0 +1,139 @@
+### groups(N) for the full rollup key (33 columns), 3,000,000 rows
+
+| N rows | chunks | groups (mean) | rows per raw row | min..max ratio over chunks | keys seen once (f1/N, first chunk) | local growth exponent f1/groups |
+|---|---|---|---|---|---|---|
+| 1,000 | 5 | 999 | 0.9992 | 0.9980..1.0000 | 1.0000 | 1.0000 |
+| 10,000 | 5 | 9,934 | 0.9934 | 0.9930..0.9938 | 0.9861 | 0.9931 |
+| 100,000 | 5 | 93,962 | 0.9396 | 0.9384..0.9410 | 0.8812 | 0.9391 |
+| 300,000 | 5 | 251,732 | 0.8391 | 0.8388..0.8396 | 0.7062 | 0.8419 |
+| 1,000,000 | 3 | 619,310 | 0.6193 | 0.6191..0.6195 | 0.3968 | 0.6408 |
+| 3,000,000 | 1 | 1,137,575 | 0.3792 | 0.3792..0.3792 | 0.1866 | 0.4920 |
+
+### iid check: two disjoint halves of the data (rows per raw row, full key)
+
+| N rows | first half in time | second half in time | random half A | random half B | max rel. spread |
+|---|---|---|---|---|---|
+| 1,000 | 0.9990 | 1.0000 |  0.9990 | 0.9960 | 0.4 % |
+| 10,000 | 0.9928 | 0.9934 |  0.9945 | 0.9934 | 0.2 % |
+| 100,000 | 0.9384 | 0.9389 |  0.9396 | 0.9382 | 0.2 % |
+| 300,000 | 0.8390 | 0.8390 |  0.8388 | 0.8395 | 0.1 % |
+| 1,000,000 | 0.6190 | 0.6197 |  0.6195 | 0.6189 | 0.1 % |
+
+### Model: power law groups(N) = exp(4.192) * N^0.6565 fitted on the last 3 measured points
+
+Residuals of the fit (measured/fitted - 1): N=3e5 -3.48 %, N=1e6 +7.72 %, N=3e6 -3.81 %.
+
+Hold-out (predict a measured point from the 3 below it): N=3e5 measured 251732 predicted 280099 (+11.3 %); N=1e6 measured 619310 predicted 814587 (+31.5 %); N=3e6 measured 1137575 predicted 1562953 (+37.4 %). The slope flattens with N (saturation), so extrapolation over-predicts rows: values marked EXTRAPOLATED are upper bounds.
+
+### Rollup rows per raw row (N = rate x bucket seconds)
+
+| flows/s | 1m: N | 1m rows/raw row | 5m: N | 5m rows/raw row | 1h: N | 1h rows/raw row |
+|---|---|---|---|---|---|---|
+| 1,000 | 6e4 | 0.9513 | 3e5 | 0.8391 | 4e6 | 0.3703 (extrap.) |
+| 10,000 | 6e5 | 0.7045 | 3e6 | 0.3792 | 4e7 | 0.1679 (extrap.) |
+| 50,000 | 3e6 | 0.3792 | 2e7 | 0.2268 (extrap.) | 2e8 | 0.0966 (extrap.) |
+| 200,000 | 1e7 | 0.2449 (extrap.) | 6e7 | 0.1409 (extrap.) | 7e8 | 0.0600 (extrap.) |
+
+Rollup rows per second at the same points (= rows/raw row x flows/s; per replica, each rollup row is stored on both replicas):
+
+| flows/s | 1m rows/s | 5m rows/s | 1h rows/s |
+|---|---|---|---|
+| 1,000 | 951 | 839 | 370 |
+| 10,000 | 7045 | 3792 | 1679 |
+| 50,000 | 18960 | 11340 | 4830 |
+| 200,000 | 48975 | 28177 | 12001 |
+
+### Per-dimension: rows per raw row with a key column removed (first chunk of N rows)
+
+Columns that are functions of other key columns (interface attributes of the interface index, own-prefix attributes of the prefix, AS pairs of each other in the generator) show no change when removed alone; the group rows below remove them together.
+
+| column | distinct values (all rows) | N=1e5 | N=1e6 | N=3e6 | change at N=3e6 |
+|---|---|---|---|---|---|
+| (full key) | | 0.9384 | 0.6193 | 0.3792 | |
+| -{AS pair (src_as+dst_as)} | | 0.9374 | 0.6159 | 0.3766 | -0.69 % |
+| -{countries (src+dst)} | | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -{AS pair + countries} | | 0.6317 | 0.2053 | 0.1115 | -70.59 % |
+| -{own-prefix attrs src (net_name/site/role/tenant)} | | 0.8716 | 0.4025 | 0.1943 | -48.77 % |
+| -{own-prefix attrs src+dst} | | 0.7448 | 0.1809 | 0.0610 | -83.90 % |
+| -{all geo/AS/prefix (AS pair, countries, net_*)} | | 0.1821 | 0.0183 | 0.0061 | -98.39 % |
+| -{interface attrs (names, descriptions, boundary, speed)} | | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -{interface indexes + attrs} | | 0.7736 | 0.4173 | 0.2523 | -33.46 % |
+| -{exporter attrs (name/site/role)} | | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -{header fields (proto, tcp_flags, tos, fwd status, ip_version, flow_type, sampling_rate)} | | 0.9300 | 0.5977 | 0.3657 | -3.55 % |
+| -out_if_index | 1331 | 0.9339 | 0.6075 | 0.3716 | -2.00 % |
+| -ip_version | 2 | 0.9367 | 0.6146 | 0.3764 | -0.74 % |
+| -sampling_rate | 1 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -flow_type | 1 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -exporter_address | 260 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -exporter_name | 241 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -exporter_site | 31 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -exporter_role | 5 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -in_if_index | 1294 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -in_if_name | 51 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -in_if_description | 150 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -in_if_boundary | 3 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -out_if_name | 51 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -out_if_description | 150 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -out_if_boundary | 3 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -in_if_speed | 4 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -out_if_speed | 4 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -src_as | 61741 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -dst_as | 61746 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -src_country | 20 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -dst_country | 20 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -src_net_name | 13 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -src_net_site | 13 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -src_net_role | 5 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -src_net_tenant | 6 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -dst_net_name | 13 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -dst_net_site | 13 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -dst_net_role | 5 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -dst_net_tenant | 6 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -proto | 2 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -tcp_flags | 2 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -ip_tos | 1 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -forwarding_status | 1 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+
+### Per-dimension: rows per raw row with a candidate column added to the key
+
+`+x` multiplies the 1h/5m/1m row count by the shown factor for the same N. Enricher output columns are listed when present in the source (run with LOADTEST_ENRICHERS=1).
+
+| column | distinct values (all rows) | N=1e5 | N=1e6 | N=3e6 | change at N=3e6 |
+|---|---|---|---|---|---|
+| +src_customer_id | 13 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +src_customer_name | 13 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +dst_customer_id | 13 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +dst_customer_name | 13 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +exporter_nb_name | 241 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +exporter_nb_site | 31 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +exporter_nb_role | 5 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +exporter_nb_tenant | 2 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +exporter_nb_platform | 2 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +in_if_nb_name | 51 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +in_if_nb_description | 150 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +in_if_nb_speed | 4 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +in_if_nb_type | 2 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +out_if_nb_name | 51 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +out_if_nb_description | 150 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +out_if_nb_speed | 4 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +out_if_nb_type | 2 | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| +src_prefix_24_48 |  | 0.9975 | 0.9783 | 0.9427 | +148.61 % |
+| +dst_prefix_24_48 |  | 0.9983 | 0.9833 | 0.9546 | +151.75 % |
+| +dst_port | 500 | 0.9982 | 0.9843 | 0.9573 | +152.47 % |
+| +src_addr | 98624 | 0.9988 | 0.9888 | 0.9697 | +155.73 % |
+| +dst_addr | 98563 | 0.9989 | 0.9894 | 0.9712 | +156.12 % |
+| +src_port | 20000 | 0.9992 | 0.9936 | 0.9823 | +159.05 % |
+
+### Candidate columns at the N of each tier (10,000 and 50,000 flows/s)
+
+Rows added by the column = groups(key + column) / groups(key) - 1 at N = flows/s x bucket seconds, from a power-law curve per column fitted to the measured N (measured up to N = 3,000,000). `(extrap.)` = beyond the data, an estimate.
+
+| added column | 1m @ 10k/s (N=6e5) | 5m @ 10k/s (N=3e6) | 1h @ 10k/s (N=4e7) | 1m @ 50k/s (N=3e6) | 5m @ 50k/s (N=2e7) | 1h @ 50k/s (N=2e8) |
+|---|---|---|---|---|---|---|
+| +src_port | +41.3 % | +159.1 % | +475.7 % (extrap.) | +159.1 % | +328.8 % (extrap.) | +889.4 % (extrap.) |
+| +dst_port | +40.4 % | +152.5 % | +448.5 % (extrap.) | +152.5 % | +312.1 % (extrap.) | +827.8 % (extrap.) |
+| +src_addr | +40.8 % | +155.7 % | +461.8 % (extrap.) | +155.7 % | +320.3 % (extrap.) | +857.8 % (extrap.) |
+| +dst_addr | +40.9 % | +156.1 % | +463.5 % (extrap.) | +156.1 % | +321.3 % (extrap.) | +861.8 % (extrap.) |
+| +src_prefix_24_48 | +39.8 % | +148.6 % | +432.9 % (extrap.) | +148.6 % | +302.4 % (extrap.) | +793.0 % (extrap.) |
+| +dst_prefix_24_48 | +40.3 % | +151.7 % | +445.6 % (extrap.) | +151.7 % | +310.3 % (extrap.) | +821.3 % (extrap.) |
+

@@ -384,8 +384,24 @@ func (b *HTTPBackend) Insert(ctx context.Context, req InsertRequest) error {
 		v.Set("insert_shard_id", strconv.Itoa(req.Shard+1))
 	}
 	v.Set("max_execution_time", secs(b.cfg.InsertTimeout))
+	for k, val := range insertBlockSettings {
+		v.Set(k, val)
+	}
 	_, err := b.do(ctx, v, buf.Bytes(), b.cfg.InsertTimeout+5*time.Second)
 	return err
+}
+
+// insertBlockSettings make every INSERT one block, so that its deduplication id is the token's alone.
+// ClickHouse 26.8 parses a body larger than min_chunk_bytes_for_parallel_parsing (10 MiB) in several
+// chunks and then derives the INSERT's deduplication id per chunk: two INSERTs with the same
+// insert_deduplication_token but different rows (two writers racing for one claim position, design 3.3)
+// were both stored when one of them was over 10 MiB (measured: 1,000 rows stored twice in
+// rebalance-leave-graceful). Identical re-sends were not affected (same content, same chunks). A claim
+// holds at most max_rows (50,000) rows, far below max_insert_block_size; the bytes limit is off.
+var insertBlockSettings = map[string]string{
+	"input_format_parallel_parsing": "0",
+	"max_insert_block_size":         "1048576",
+	"max_insert_block_size_bytes":   "0",
 }
 
 func (b *HTTPBackend) shards() int {

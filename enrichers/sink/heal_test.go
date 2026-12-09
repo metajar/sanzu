@@ -104,6 +104,8 @@ func TestRestartAfterCancelledInsertCountsWhatItCannotHeal(t *testing.T) {
 		{"no log", func(f *fakeCH, _ *vclock) { f.noQueryLog = true }, 0, HealNoLog},
 		{"claim starts before this block", nil, 10, HealNotInClaim},
 		{"block number reused by another INSERT (partition emptied)", func(f *fakeCH, _ *vclock) { f.blockReused = true }, 0, HealRowSet},
+		// inside a merge result too: a young INSERT of this partition whose pushes are not logged is counted, not skipped
+		{"merged, block number holds another partition's rows", func(f *fakeCH, _ *vclock) { f.blockReused = true; f.mergedNames = true }, 0, HealRowSet},
 		{"merged before migration 0205 (no _block_number)", func(f *fakeCH, _ *vclock) { f.mergedNames = true; f.preBlock = true }, 0, HealMerged},
 	}
 	for _, c := range cases {

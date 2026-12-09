@@ -174,10 +174,10 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			continue
 		}
 		if reused {
-			if o.ViaMerge {
-				continue // a stale leaf of some other INSERT inside a merge result
-			}
-			s.healCount(ci, HealRowSet, "the block number now belongs to another INSERT (the partition was emptied and its numbers reused)", o)
+			// a young INSERT of this partition whose pushes are not logged, but its block number holds another
+			// partition's rows (numbers reused after the partition was emptied, or an identity the logs cannot
+			// prove): it cannot be healed, and a skip would leave a possible shortfall uncounted
+			s.healCount(ci, HealRowSet, "the block number holds another partition's rows: the INSERT's rows cannot be identified", o)
 			continue
 		}
 		if o.ViaMerge {
@@ -191,6 +191,9 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 				}
 			}
 			if !mine && int64(len(prows)) == o.Rows {
+				// an INSERT of this partition whose pushes are not logged, but none of its rows is in this
+				// resolve (acknowledged earlier): this resolve cannot re-send it, and nobody else will look
+				s.healCount(ci, HealNotInClaim, "an INSERT inside the merge result holds no row of this claim and its rollup parts are not logged", o)
 				continue
 			}
 		}

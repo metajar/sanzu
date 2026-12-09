@@ -42,6 +42,7 @@ type outField struct {
 	name     string
 	kind     kind
 	highcard bool
+	rollup   bool // the column is also a key of flows_1m/5m/1h
 	doc      string
 	offset   uintptr
 }
