@@ -86,6 +86,17 @@ def q(sql, user="default", password=""):
         raise Fail(f"ClickHouse: {e.read().decode()[:500]}\n{sql[:300]}")
 
 
+def connect_image():
+    """The stack's Connect image (the Sanzu build: connect/processors/enrich_plugins.yaml needs it);
+    CONNECT_IMAGE overrides."""
+    if os.environ.get("CONNECT_IMAGE"):
+        return os.environ["CONNECT_IMAGE"]
+    cid = sh(COMPOSE + ["ps", "-q", "connect"]).strip()
+    if not cid:
+        raise Fail("no running connect container to take the image from (set CONNECT_IMAGE)")
+    return sh(["docker", "inspect", "-f", "{{.Config.Image}}", cid]).strip()
+
+
 def sh(cmd, timeout=300):
     # stdin closed: clickhouse-client would wait on an open pipe for more INSERT data
     r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, cwd=ROOT,
@@ -277,7 +288,7 @@ def newer_schema(tmp, run):
     produce(tmp, records, tag)
     sh(["docker", "run", "-d", "--name", f"{tag}-connect", "--network", NET, "-v", f"{connect}:/connect:ro",
         "-e", f"KAFKA_TOPIC_RAW={tag}", "-e", f"KAFKA_TOPIC_DLQ={tag}-dlq", "-e", f"KAFKA_CONSUMER_GROUP={tag}",
-        "redpandadata/connect:4.121.0", "run", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"])
+        connect_image(), "run", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"])
 
     def logs():
         r = subprocess.run(["docker", "logs", f"{tag}-connect"], capture_output=True, text=True, errors="replace")
@@ -317,7 +328,7 @@ def newer_schema(tmp, run):
         replay = subprocess.Popen(
             ["docker", "run", "--rm", "--name", f"{tag}-replay", "--network", NET, "-v",
              f"{os.path.join(ROOT, 'connect')}:/connect:ro", "-e", f"KAFKA_TOPIC_DLQ={tag}-dlq", "--entrypoint",
-             "sh", "redpandadata/connect:4.121.0", "/connect/dlq/replay.sh", "--group", f"{tag}-replay",
+             "sh", connect_image(), "/connect/dlq/replay.sh", "--group", f"{tag}-replay",
              "--idle", "8"], stdout=out, stderr=subprocess.STDOUT)
 
     def replay_log():

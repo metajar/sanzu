@@ -78,6 +78,7 @@ the full report is printed either way.
 | `LOADTEST_LOADER_CPUS` | 1 | CPU limit of the loader; also its pipeline threads (`LOADTEST_LOADER_THREADS` overrides) |
 | `LOADTEST_POOL` | 20000 | Pre-encoded records the loader picks from (more = more variety, slower start-up) |
 | `CONNECT_THREADS`, `CONNECT_BATCH_COUNT`, `CONNECT_MAX_IN_FLIGHT`, `CONNECT_CHECKPOINT_LIMIT`, `CONNECT_INPUT_BATCH_COUNT`, `CONNECT_INPUT_BATCH_PERIOD` | empty (pipeline default) | Passed through to Connect (`connect/pipeline.yaml`) |
+| `LOADTEST_ENRICHERS` | 0 | 1 turns on netbox_device, netbox_interface and customer, with the bench fleet in a NetBox test double (`enrichers.override.yaml`; [results](../docs/benchmarks/enrichers.md)) |
 | `LOADTEST_KEEP` | 0 | 1 leaves the stack running after the report |
 | `LOADTEST_SAMPLE_S`, `LOADTEST_DRAIN_MAX_S` | 10, 300 | Sample period; max wait for lag 0 after the loader stops |
 

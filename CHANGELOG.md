@@ -15,6 +15,17 @@ prevented (see Known limitations below).
 
 ### Added
 
+- **Enrichers** ([docs/enrichers.md](docs/enrichers.md)): add columns from sources outside the flow,
+  through a Go SDK or a small HTTP protocol (`remote`), cached inside Connect. Three ship, all off by
+  default: `netbox_device`, `netbox_interface` (NetBox 4.x) and `customer` (a CSV file or URL of
+  customer prefixes). New columns (migrations `0300`-`0302`, additive) and `enrich_missing` flags
+  `<name>`, `<name>:unavailable`, `<name>:stale`. `sanzu-enrich` scaffolds, tests and previews an
+  enricher; `make enrichers-gen` writes every file derived from it, including its Compose variables and
+  a disabled Helm values block. `make test-enrichers-newcomer` checks that a new enricher passes
+  `make check` with no other file edited.
+- Helm values `enrichers.*`, `connect.goMemLimit`, `connect.extraCaSecrets`, `connect.enrichSnapshots`;
+  Docker `make up-enrichers` (with a NetBox test double); alerts in
+  `prometheus/rules/sanzu-enrichers.yaml`; `make test-enrichers-e2e`.
 - **Rollup reconciliation**: every 15 minutes each ClickHouse replica compares flows, bytes and
   packets of `flows_local` with `flows_1m`, `flows_5m` and `flows_1h` per closed hour (the last 3
   closed hours, one rotating older hour, every hour again 48-49 h after it ends so late data within
@@ -119,6 +130,10 @@ prevented (see Known limitations below).
 - Docker: the pinned, checksum-verified JMX exporter jar is downloaded once into `deploy/docker/.cache/jmx/`
   (`JMX_AGENT_URL` overrides the source). Without a verified jar, the Kafka broker starts without the agent
   and the `kafka-broker` target is down. With the agent, the broker uses about 50 MiB more memory.
+- Redpanda Connect is now the Sanzu build (`sanzu-connect`, same upstream 4.121.0 plus the enrichers),
+  in Docker and in the chart (`images.connect`, default `ghcr.io/metajar/sanzu-connect:<appVersion>`).
+  **On upgrade:** if you override `images.connect` with the stock image the render now fails; publish
+  or mirror the Sanzu image first.
 
 ### Fixed
 

@@ -25,9 +25,13 @@ STRIMZI_URL=https://github.com/strimzi/strimzi-kafka-operator/releases/download/
 STRIMZI_SHA=a244949a63447acc2630f00b89d3854f013cf84601654ae27b1c687cf1d70dfe
 ALTINITY_URL=https://github.com/Altinity/clickhouse-operator/releases/download/release-0.27.4/altinity-clickhouse-operator-0.27.4.tgz
 ALTINITY_SHA=b06241f34f07ebc611090edc4be036a4d4d1c680f82f4df1c5496cc808cb7a13
+# The chart's default Connect image is not published: build the Sanzu Connect image from this tree
+# and load it into the node under a tag of its own (the sanzu-connect:<VERSION> tag is shared by
+# every checkout on the host).
+CONNECT_IMAGE_KIND=sanzu-connect:kind-$(git rev-parse --short HEAD)
 # Images in the host Docker cache are loaded into the node to save pulls (others are pulled).
 LOAD_IMAGES="clickhouse/clickhouse-server:26.8.55.16 clickhouse/clickhouse-keeper:26.8.55.16
- netsampler/goflow2:v2.2.7 prom/node-exporter:v1.13.1 redpandadata/connect:4.121.0 grafana/grafana:13.3.2
+ netsampler/goflow2:v2.2.7 prom/node-exporter:v1.13.1 redpandadata/connect:4.121.0 $CONNECT_IMAGE_KIND grafana/grafana:13.3.2
  quay.io/strimzi/operator:1.3.1 quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
  altinity/clickhouse-operator:0.27.4 altinity/metrics-exporter:0.27.4"
 
@@ -153,6 +157,9 @@ kind create cluster --name "$name" --image "$KIND_NODE_IMAGE" --config tests/hel
     --kubeconfig "$KUBECONFIG" --wait 120s >/dev/null 2>&1 || die "kind create cluster failed"
 
 phase "load images"
+DOCKER_BUILDKIT=1 docker build -q --target connect -t "$CONNECT_IMAGE_KIND" -f enrichers/build/Dockerfile enrichers >/dev/null ||
+    die "building the Sanzu Connect image"
+printf 'images:\n  connect: %s\n' "$CONNECT_IMAGE_KIND" > "$work/images.yaml"
 for img in $LOAD_IMAGES; do
     docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null || die "pull $img"
 done
@@ -194,7 +201,7 @@ k create secret generic sanzu-e2e-backup-s3 \
 phase "helm install"
 # No --wait: the goflow2 Service is ClusterIP here, and readiness is checked below per tier.
 # Helm still waits for the post-install migrations hook Job.
-helm install "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml --timeout 20m \
+helm install "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml -f "$work/images.yaml" --timeout 20m \
     >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; die "helm install failed"; }
 
 phase "wait for tiers"
@@ -576,7 +583,7 @@ upgrade_phase() {
     uids0=$(connect_pods | cut -d' ' -f1)
     job_uid0=$(k get job "$REL-clickhouse-migrate" -o jsonpath='{.metadata.uid}')
 
-    helm upgrade "$REL" "$chart" -n "$NS" -f tests/helm/kind-values.yaml --wait --timeout 20m \
+    helm upgrade "$REL" "$chart" -n "$NS" -f tests/helm/kind-values.yaml -f "$work/images.yaml" --wait --timeout 20m \
         >"$work/helm-upgrade.log" 2>&1 || { cat "$work/helm-upgrade.log" >&2; die "helm upgrade failed"; }
     wait_for "Connect rolled" 600 deploy_full connect
 
@@ -634,7 +641,7 @@ replay_phase() {
         [ "$s0" = "$s1" ]
     }
     run_job() { # run_job DRY -> job log in $work/replay-DRY.log
-        helm template "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml \
+        helm template "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml -f "$work/images.yaml" \
             --set dlqReplay.enabled=true --set "dlqReplay.dryRun=$1" --set dlqReplay.class=insert:469 \
             --show-only templates/connect/dlq-replay.yaml 2>/dev/null | k apply -f - >/dev/null ||
             die "applying the dlq-replay Job (dryRun=$1)"

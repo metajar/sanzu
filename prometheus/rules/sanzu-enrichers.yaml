@@ -1,0 +1,76 @@
+# Alert rules of the Sanzu enrichers (docs/enrichers.md#alerts). Plain Prometheus rule file: the
+# Docker stack loads it with the other rules/*.yaml, the Helm chart renders it as a PrometheusRule.
+# Per enricher (label processor="<name>"). With no enricher enabled none of these can fire.
+# Tested by prometheus/tests/sanzu-enrichers_test.yaml (make test-monitoring-rules).
+groups:
+  - name: sanzu-enrichers
+    rules:
+      # Flows that could not be resolved ("<name>:unavailable"): the gaps in the data.
+      - alert: SanzuEnricherUnavailable
+        expr: |
+          sum by (processor) (rate(sanzu_enrich_unavailable_total[5m]))
+            / sum by (processor) (rate(sanzu_enrich_lookups_total[5m])) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Enricher {{ $labels.processor }} cannot resolve {{ $value | humanizePercentage }} of its flows"
+          description: "More than 1% of the flows {{ $labels.processor }} looked up have been flagged {{ $labels.processor }}:unavailable for 10 minutes. Those rows have empty columns. sanzu_enrich_unavailable_total{processor=\"{{ $labels.processor }}\"} by reason says why (error, incomplete, degraded, ambiguous, budget, breaker, schema, dependency); Connect's log has the source error."
+
+      - alert: SanzuEnricherBreakerOpen
+        expr: max by (processor) (sanzu_enrich_breaker_open) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Enricher {{ $labels.processor }} has stopped calling its source"
+          description: "The breaker of {{ $labels.processor }} has been open for 5 minutes: its source keeps failing. Cached values are still used (flagged :stale when old); unknown keys are flagged :unavailable."
+
+      # A full list that was not applied: it failed (source down, HTTP error, timeout), was too big,
+      # or was refused by the guard (emptied or truncated). The counter does not tell these apart.
+      - alert: SanzuEnricherSyncRejected
+        expr: sum by (processor) (increase(sanzu_enrich_sync_rejected_total[30m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Enricher {{ $labels.processor }} could not apply a list from its source"
+          description: "In the last 30 minutes a full list of {{ $labels.processor }} was not applied: the source failed, or the list was empty, dropped more than max_delete_ratio of the entries or exceeded max_bytes. The previous table is still in use and ages. Connect's log says which (sync failed / sync rejected); for an intended mass deletion see enrichers/README.md."
+
+      # Listed enrichers (only they export sync_interval_seconds): no accepted full list for
+      # 3 x their sync_interval. One alert per enricher: the oldest replica against the interval.
+      - alert: SanzuEnricherDataStale
+        expr: max by (processor) (sanzu_enrich_data_age_seconds) > 3 * max by (processor) (sanzu_enrich_sync_interval_seconds)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Enricher {{ $labels.processor }} data is {{ $value | humanizeDuration }} old"
+          description: "{{ $labels.processor }} has not loaded a full list from its source for more than 3 times its sync_interval. Flows get old values (flagged :stale), or :unavailable if no list was ever loaded."
+
+      - alert: SanzuEnricherListLookupMismatch
+        expr: sum by (processor) (increase(sanzu_enrich_list_lookup_mismatch_total[30m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Enricher {{ $labels.processor }}: list and lookup disagree"
+          description: "A key from the full list gave a different answer when looked up directly. This is usually a bug in the enricher (two code paths that convert differently), or an object that changed between the two calls. One occurrence after a change at the source is expected."
+
+      # An enricher's columns are missing in ClickHouse: it writes nothing, only its flag. No hold.
+      - alert: SanzuEnricherSchemaMissing
+        expr: sum by (processor) (rate(sanzu_enrich_unavailable_total{reason="schema"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Enricher {{ $labels.processor }}: its columns are missing in sanzu.flows"
+          description: "{{ $labels.processor }} found columns missing from sanzu.flows or sanzu.flows_local, so it writes no values and flags every flow {{ $labels.processor }}:unavailable. Apply clickhouse/migrations (make up, or helm upgrade), then restart Connect."
+
+      # The whole processor could not be built (bad YAML in connect/enrichers/): its guard counts
+      # errors as processor="enrichers" and every flow is flagged enrichers:unavailable.
+      - alert: SanzuEnrichersNotRunning
+        expr: sum by (processor) (rate(sanzu_enrich_errors_total{processor="enrichers"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No Sanzu enricher is running"
+          description: "Connect could not build the enrichers processor (malformed YAML, unknown enricher or key in connect/enrichers/, or a dependency cycle). Every flow is flagged enrichers:unavailable. Connect's log at startup names the file."

@@ -1,0 +1,6 @@
+# The stock image does not know the sanzu_enrichers processor, so it cannot run the connect/ tree.
+# expect: images.connect is "redpandadata/connect:4.121.0"
+connect:
+  sampleData: true
+images:
+  connect: redpandadata/connect:4.121.0

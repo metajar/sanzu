@@ -192,6 +192,8 @@ pipeline:
         - resource: enrich_interface
         - resource: enrich_geoip
         - resource: enrich_prefix
+        # Sanzu enrichers (connect/enrichers/*.yaml; does nothing while none is enabled).
+        - resource: enrich_plugins
     - label: dlq_restore
       switch:
         - check: errored()

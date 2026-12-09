@@ -1,0 +1,5 @@
+# A token in values is refused.
+# expect: invalid propertyName 'token'
+connect:
+  sampleData: true
+enrichers: {netbox_device: {enabled: true, config: {url: "https://n", token: abc}}}
