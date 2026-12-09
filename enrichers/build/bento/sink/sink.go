@@ -61,6 +61,7 @@ func outputSpec() *service.ConfigSpec {
 		Field(service.NewDurationField("min_insert_interval").Description("Minimum time between INSERTs of one partition.").Default("5s")).
 		Field(service.NewDurationField("identical_retry_timeout").Default("10m")).
 		Field(service.NewDurationField("visibility_timeout").Default("60m")).
+		Field(service.NewDurationField("settle").Description("Before a winner's part is declared gone (new :v token) no progress must hold across lookups this far apart; negative disables.").Default("10s")).
 		Field(service.NewDurationField("lookup_timeout").Default("10s")).
 		Field(service.NewDurationField("insert_timeout").Default("30s")).
 		Field(service.NewIntField("max_in_flight").Description("Concurrent ClickHouse requests across partitions.").Default(8)).
@@ -124,6 +125,7 @@ func newOutput(conf *service.ParsedConfig, res *service.Resources) (service.Batc
 		Topic: str("topic"), Mode: mode, MaxRows: num("max_rows"), MinInsertInterval: dur("min_insert_interval"),
 		IdenticalRetryTimeout: dur("identical_retry_timeout"), VisibilityTimeout: dur("visibility_timeout"),
 		MaxInFlight: num("max_in_flight"), BackoffInitial: dur("backoff", "initial"), BackoffMax: dur("backoff", "max"),
+		Settle:          dur("settle"),
 		TopologyRefresh: time.Minute,
 		Log:             slog.New(&logHandler{l: res.Logger()}),
 		Metrics:         newMetrics(res.Metrics()),
@@ -243,6 +245,7 @@ func (o *output) toRow(msg *service.Message) (core.Row, uint64, error) {
 	}
 	if r.Err == nil {
 		r.Time = timeReceived(body)
+		r.Exporter = core.ExporterOf(body)
 	}
 	return r, seq, nil
 }
@@ -323,9 +326,9 @@ func (b *block) Close(context.Context) error { return nil }
 // ---- metrics and logging ----
 
 type metrics struct {
-	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows *service.MetricCounter
-	blocked                                                                      *service.MetricGauge
-	lookupT, insertT, insertRows                                                 *service.MetricTimer
+	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles *service.MetricCounter
+	blocked                                                                                       *service.MetricGauge
+	lookupT, insertT, insertRows                                                                  *service.MetricTimer
 }
 
 func newMetrics(m *service.Metrics) *metrics {
@@ -343,6 +346,8 @@ func newMetrics(m *service.Metrics) *metrics {
 		// the engine's timer exports seconds from nanoseconds: rows are fed as rows*1e9
 		insertRows: m.NewTimer("sanzu_sink_insert_rows"),
 		inserts:    m.NewCounter("sanzu_sink_inserts_total"),
+		detail:     m.NewCounter("sanzu_sink_detail_lookups_total"),
+		settles:    m.NewCounter("sanzu_sink_settles_total"),
 	}
 }
 
@@ -361,6 +366,8 @@ func (m *metrics) Errors(c string, n int)         { m.errs.Incr(int64(n), c) }
 func (m *metrics) ReplicaSkipped(r string, n int) { m.skipped.Incr(int64(n), r) }
 func (m *metrics) LookupSeconds(s float64)        { m.lookupT.Timing(int64(s * 1e9)) }
 func (m *metrics) InsertSeconds(s float64)        { m.insertT.Timing(int64(s * 1e9)) }
+func (m *metrics) DetailLookups(n int)            { m.detail.Incr(int64(n)) }
+func (m *metrics) Settles(n int)                  { m.settles.Incr(int64(n)) }
 func (m *metrics) LookupRowsRead(n int64)         { m.lookupRows.Incr(n) }
 func (m *metrics) InsertRows(n int)               { m.insertRows.Timing(int64(n) * 1e9) }
 func (m *metrics) Inserts(n int)                  { m.inserts.Incr(int64(n)) }
@@ -380,6 +387,8 @@ func (t tee) Errors(c string, n int)         { t.a.Errors(c, n); t.b.Errors(c, n
 func (t tee) ReplicaSkipped(r string, n int) { t.a.ReplicaSkipped(r, n); t.b.ReplicaSkipped(r, n) }
 func (t tee) LookupSeconds(s float64)        { t.a.LookupSeconds(s); t.b.LookupSeconds(s) }
 func (t tee) InsertSeconds(s float64)        { t.a.InsertSeconds(s); t.b.InsertSeconds(s) }
+func (t tee) DetailLookups(n int)            { t.a.DetailLookups(n); t.b.DetailLookups(n) }
+func (t tee) Settles(n int)                  { t.a.Settles(n); t.b.Settles(n) }
 func (t tee) LookupRowsRead(n int64)         { t.a.LookupRowsRead(n); t.b.LookupRowsRead(n) }
 func (t tee) InsertRows(n int)               { t.a.InsertRows(n); t.b.InsertRows(n) }
 func (t tee) Inserts(n int)                  { t.a.Inserts(n); t.b.Inserts(n) }

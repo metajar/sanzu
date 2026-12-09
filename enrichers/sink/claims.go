@@ -44,6 +44,7 @@ type cutOpts struct {
 	loc          *time.Location
 	maxRows      int
 	shards       int
+	weights      []int
 	spanDays     bool // broken variant
 	mixPartition bool // rows mode: rows of several partitions
 }
@@ -59,7 +60,7 @@ func cutClaims(items []*item, o cutOpts) []*claim {
 		if len(run) == 0 {
 			return
 		}
-		out = append(out, splitShards(run, runPart, runDay, o.shards)...)
+		out = append(out, splitShards(run, runPart, runDay, o.shards, o.weights)...)
 		run = nil
 	}
 	for _, it := range items {
@@ -79,13 +80,16 @@ func cutClaims(items []*item, o cutOpts) []*claim {
 	return out
 }
 
-func splitShards(run []*item, p int32, day, shards int) []*claim {
+func splitShards(run []*item, p int32, day, shards int, weights []int) []*claim {
+	if len(weights) != shards {
+		weights = UniformWeights(shards)
+	}
 	if shards <= 1 {
 		return []*claim{{partition: p, day: day, items: run}}
 	}
 	by := make([][]*item, shards)
 	for _, it := range run {
-		s := ShardOf(it.row.Partition, it.row.Offset, shards)
+		s := ShardOf(it.row.Partition, it.row.Offset, weights)
 		by[s] = append(by[s], it)
 	}
 	var out []*claim

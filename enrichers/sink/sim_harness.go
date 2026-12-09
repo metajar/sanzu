@@ -22,6 +22,7 @@ type countMetrics struct {
 	inserted, already, dlq                     atomic.Int64
 	claimsLost, unverifiedBlocks, rollupsUnver atomic.Int64
 	errs                                       [3]atomic.Int64
+	detail, settles                            atomic.Int64
 }
 
 func (m *countMetrics) Rows(r string, n int) {
@@ -43,6 +44,8 @@ func (m *countMetrics) ReplicaSkipped(string, int)              {}
 func (m *countMetrics) LookupSeconds(float64)                   {}
 func (m *countMetrics) InsertSeconds(float64)                   {}
 func (m *countMetrics) LookupRowsRead(int64)                    {}
+func (m *countMetrics) Settles(n int)                           { m.settles.Add(int64(n)) }
+func (m *countMetrics) DetailLookups(n int)                     { m.detail.Add(int64(n)) }
 func (m *countMetrics) InsertRows(int)                          {}
 func (m *countMetrics) Inserts(int)                             {}
 
@@ -137,7 +140,7 @@ func randScenario(seed int64) scenario {
 		pMVLong: r.Float64() * 0.01, p319: r.Float64() * 0.12, pLookupErr: r.Float64() * 0.1,
 		pDown: r.Float64() * 0.01, downMax: 20 * time.Minute,
 		lagMax: time.Duration(r.Intn(60)) * time.Second, delayMax: time.Duration(r.Intn(3)) * time.Second * time.Duration(r.Intn(2)),
-		rollups: 2,
+		rollups: 2, pActivate: r.Float64() * 0.3, activateMax: time.Duration(1+r.Intn(8)) * time.Second,
 	}
 	if r.Intn(3) == 0 {
 		sc.badRows = 1 + r.Intn(3)
@@ -182,7 +185,7 @@ func newHarness(sc scenario) *harness {
 		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: 60 * time.Minute, MaxInFlight: 4,
 			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.clock.Sleep,
-			Metrics: m, Variant: sc.variant, ReportInterval: -1}
+			Metrics: m, Variant: sc.variant, ReportInterval: -1, Settle: 10 * time.Second}
 		if os.Getenv("SINK_DUMP") != "" {
 			cfg.Log = slog.New(&evHandler{f: h.fake, id: i})
 		}
@@ -309,11 +312,19 @@ func (h *harness) allCommitted() bool {
 	return true
 }
 
+// randN draws from the scenario's generator under the harness lock: the fake's tick hook
+// (maybeReassign) runs on sink goroutines and draws from it too.
+func (h *harness) randN(n int) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.rng.Intn(n)
+}
+
 // run executes the scenario and returns the violations of the guarantee.
 func (h *harness) run(timeout time.Duration) []string {
 	h.fake.onTick = h.maybeReassign
 	for p := 0; p < h.sc.partitions; p++ {
-		h.assign(int32(p), h.rng.Intn(h.sc.writers))
+		h.assign(int32(p), h.randN(h.sc.writers))
 	}
 	deadline := time.Now().Add(timeout)
 	for !h.allCommitted() {
@@ -331,7 +342,7 @@ func (h *harness) run(timeout time.Duration) []string {
 		}
 		h.mu.Unlock()
 		for _, p := range stuck {
-			h.assign(p, h.rng.Intn(h.sc.writers))
+			h.assign(p, h.randN(h.sc.writers))
 		}
 		time.Sleep(200 * time.Microsecond)
 	}
@@ -353,15 +364,23 @@ func (h *harness) run(timeout time.Duration) []string {
 // consumersIdleLocked is a heuristic: not tracked precisely; reassigning is always safe.
 func (h *harness) consumersIdleLocked(kp *kpart) bool { return false }
 
+// SimMVExplained counts rollup deviations (short or doubled positions) explained by an MV failure.
+var SimMVExplained atomic.Int64
+
 func (h *harness) check() []string {
 	var v []string
-	// Rollup anomalies are explained by a counted rollups_unverified/unverified block, or by an
-	// INSERT whose token was already used with different rows (a shorter winner whose MV push
-	// failed is healed with the loser's rows; a finding of this test, see the report).
+	// Rollup deviations are allowed only where the fake recorded an MV failure for the position
+	// (a rollup write that fails inside ClickHouse after the raw write: the accepted residual,
+	// reported by the hourly reconciliation). Every other deviation fails.
+	// A touched position is excused only if the sink also could not heal it: a counted
+	// rollups_unverified/unverified block (identical retry given up) or a same-token-different-
+	// content INSERT (the shorter winner's rollup push failed, the loser's rows healed it). Without
+	// that condition a sink that never retries identically would pass.
 	var unver int64 = int64(h.fake.mismatch)
 	for _, w := range h.writers {
 		unver += w.metrics.rollupsUnver.Load() + w.metrics.unverifiedBlocks.Load()
 	}
+	explained := 0
 	var dups int
 	for si, reps := range h.fake.reps {
 		for _, rep := range reps {
@@ -372,7 +391,7 @@ func (h *harness) check() []string {
 					id := identity{row.Partition, row.Offset, row.Time}
 					key := identity{row.Partition, row.Offset, 0}
 					n := raw[id]
-					if ShardOf(row.Partition, row.Offset, h.sc.shards) != si {
+					if ShardOf(row.Partition, row.Offset, UniformWeights(h.sc.shards)) != si {
 						if n != 0 {
 							v = append(v, fmt.Sprintf("WRONGSHARD %s row (%d,%d)", rep, p, o))
 						}
@@ -407,20 +426,22 @@ func (h *harness) check() []string {
 					}
 					continue
 				}
-				if n > 1 {
-					if unver == 0 {
-						v = append(v, fmt.Sprintf("ROLLUP%d DOUBLE row (%d,%d) counted %d", j, p, o, n))
+				touched := h.fake.mvTouched[[2]int64{int64(p), o}]
+				if n > 1 || n == 0 {
+					if touched && unver > 0 {
+						explained++
+					} else if n > 1 {
+						v = append(v, fmt.Sprintf("ROLLUP%d DOUBLE row (%d,%d) counted %d without an MV failure", j, p, o, n))
+					} else {
+						short++
+						v = append(v, fmt.Sprintf("ROLLUP%d SHORT row (%d,%d) without an MV failure", j, p, o))
 					}
-				}
-				if n == 0 {
-					short++
 				}
 			}
 		}
 	}
-	if short > 0 && unver == 0 {
-		v = append(v, fmt.Sprintf("ROLLUP SHORT %d rows with no rollups_unverified event", short))
-	}
+	_ = short
+	SimMVExplained.Add(int64(explained))
 	for k := range h.badSet {
 		if !h.failed[k] {
 			v = append(v, fmt.Sprintf("BAD row (%d,%d) was not dead-lettered", k.p, k.o))

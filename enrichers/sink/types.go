@@ -18,6 +18,7 @@ type Row struct {
 	Partition int32 // NoProvenance if the row has no kafka_partition
 	Offset    int64
 	Time      int64  // time_received, unix seconds
+	Exporter  string // exporter_address as an IPv6 literal (ExporterOf); "" when absent or unparsable
 	Body      []byte // one JSONEachRow line
 	Token     string // rows mode: per-row token (token_meta)
 	Err       error  // decode failure: never inserted, returned in Result
@@ -54,6 +55,7 @@ type Variant struct {
 	NoIdenticalRetry bool // after an INSERT error go back to the lookup instead of re-sending identically
 	VerifyLastOnly   bool // look up only the last row of a claim
 	NoConfirm        bool // trust every lookup hit
+	NoSettle         bool // take a new token as soon as no progress is seen once
 }
 
 // Config of the sink core (the adapters fill it from the YAML).
@@ -70,9 +72,13 @@ type Config struct {
 	BackoffMax            time.Duration
 	MaxLookupAge          time.Duration // redo a lookup older than this before a new INSERT (30 s)
 	ConfirmAge            time.Duration // a part older than this counts as committed (10 min)
-	PredecessorWatchdog   time.Duration // 5 min
-	ReportInterval        time.Duration // gauge refresh (1 s); negative disables the reporter (tests with a virtual clock)
-	TopologyRefresh       time.Duration // 60 s; 0 disables
+	// Settle: before a winner's part is declared gone (new :v token), no progress must hold across
+	// lookups at least this far apart (10 s default; negative disables). A Keeper commit can precede
+	// the part going Active on its replica, and the other replicas may not have queued it yet.
+	Settle              time.Duration
+	PredecessorWatchdog time.Duration // 5 min
+	ReportInterval      time.Duration // gauge refresh (1 s); negative disables the reporter (tests with a virtual clock)
+	TopologyRefresh     time.Duration // 60 s; 0 disables
 
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -107,6 +113,9 @@ func (c *Config) defaults() {
 	}
 	if c.MaxLookupAge <= 0 {
 		c.MaxLookupAge = 30 * time.Second
+	}
+	if c.Settle == 0 {
+		c.Settle = 10 * time.Second
 	}
 	if c.ConfirmAge <= 0 {
 		c.ConfirmAge = 10 * time.Minute
@@ -157,6 +166,8 @@ type Metrics interface {
 	LookupSeconds(s float64)
 	InsertSeconds(s float64)
 	LookupRowsRead(n int64)
+	Settles(n int)
+	DetailLookups(n int)
 	InsertRows(n int)
 	Inserts(n int)
 }
@@ -174,6 +185,8 @@ func (NopMetrics) ReplicaSkipped(string, int)              {}
 func (NopMetrics) LookupSeconds(float64)                   {}
 func (NopMetrics) InsertSeconds(float64)                   {}
 func (NopMetrics) LookupRowsRead(int64)                    {}
+func (NopMetrics) Settles(int)                             {}
+func (NopMetrics) DetailLookups(int)                       {}
 func (NopMetrics) InsertRows(int)                          {}
 func (NopMetrics) Inserts(int)                             {}
 
@@ -188,6 +201,7 @@ const (
 // Topology is what the start-up checks learned from the cluster.
 type Topology struct {
 	Shards   int
+	Weights  []int      // per shard: system.clusters shard_weight (nil: all 1)
 	Replicas [][]string // per shard (0-based): the replica names Lookup reports in Answered
 	Timezone string     // server time zone (toYYYYMMDD uses it)
 }
@@ -208,6 +222,9 @@ type LookupQuery struct {
 	Shard     int // the claim's shard (0-based); every shard is read
 	Offsets   []int64
 	Times     []int64 // Detail only: time_received of each offset (primary-key filter)
+	// Exporters (Detail only): the distinct exporter_address values of the rows (IPv6 literals), the
+	// second primary-key column. nil: no filter (some row had none).
+	Exporters []string
 }
 
 // LookupResult: Hits is a subset of Offsets; Answered lists the replicas that

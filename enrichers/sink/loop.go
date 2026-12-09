@@ -131,11 +131,16 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 			hitOffs = append(hitOffs, it.row.Offset)
 		}
 	}
+	// The exporter is part of a row's identity (it is in the row's own JSON), so filtering the
+	// primary key's second column by the claim's exporters cannot drop a stored copy of a claim row.
+	// Any row without a usable exporter switches the filter off.
+	exporters := distinctExporters(rem)
 	var parts []PartHit
 	var answered []string
+	s.cfg.Metrics.DetailLookups(1)
 	err = s.withRetry(ctx, ci.partition, "confirm", func(ctx context.Context) error {
 		var e error
-		parts, answered, e = s.be.Detail(ctx, LookupQuery{Partition: ci.partition, Day: ci.day, Shard: ci.shard, Offsets: offs, Times: times})
+		parts, answered, e = s.be.Detail(ctx, LookupQuery{Partition: ci.partition, Day: ci.day, Shard: ci.shard, Offsets: offs, Times: times, Exporters: exporters})
 		return e
 	})
 	if err != nil {
@@ -290,14 +295,15 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 	rem := items
 	m := s.cfg.Metrics
 	var (
-		ownOK      bool // an INSERT of this claim returned OK
-		sent       = map[int64]bool{}
-		lastSentN  int // len(rem) at the last OK INSERT, until its effect was checked
-		v          int // token suffix counter
-		holdSince  time.Time
-		holdB      = s.cfg.BackoffInitial
-		pendClear  bool // the replication queue was found empty just before the next lookup
-		unverified bool // gave up an identical retry: a rollup may be short if rows turn out stored
+		ownOK       bool // an INSERT of this claim returned OK
+		sent        = map[int64]bool{}
+		lastSentN   int // len(rem) at the last OK INSERT, until its effect was checked
+		v           int // token suffix counter
+		holdSince   time.Time
+		holdB       = s.cfg.BackoffInitial
+		pendClear   bool      // the replication queue was found empty just before the next lookup
+		unverified  bool      // gave up an identical retry: a rollup may be short if rows turn out stored
+		settleSince time.Time // no progress, queue empty and complete since then (zero: not settling)
 	)
 	for len(rem) > 0 {
 		var lk lookupOut
@@ -309,6 +315,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			hits := lk.hits
 			s.cfg.Log.Debug("lookup", "p", ci.partition, "first", rem[0].row.Offset, "n", len(rem), "hits", len(hits), "complete", lk.complete, "ownOK", ownOK)
+			// No fast path for hits seen on >= 2 replicas: after two unknown-outcome INSERTs on two
+			// replicas each holds its own uncommitted local part of the same token (design 2.2;
+			// property test seed 1894 loses rows when such hits are trusted).
 			if len(hits) > 0 && !s.cfg.Variant.NoConfirm {
 				var vanished, detailComplete bool
 				nhits := len(hits)
@@ -364,6 +373,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				break
 			}
 			noProgress := ownOK && lastSentN > 0 && len(rem) >= lastSentN
+			if !noProgress {
+				settleSince = time.Time{}
+			}
 			if ownOK && lastSentN > 0 && !noProgress {
 				m.ClaimsLost(1) // a shorter winner took the token
 				lastSentN = 0
@@ -389,6 +401,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					}
 				}
 				if pend || noProgress && !lk.complete {
+					settleSince = time.Time{}
 					if holdSince.IsZero() {
 						holdSince = s.cfg.Now()
 					}
@@ -410,6 +423,28 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						v++
 					}
 				} else if noProgress {
+					// The winner's part is not visible and nothing is queued. Not yet proof that it is
+					// gone: it may be committed in Keeper but not Active on its replica, with the other
+					// replicas not having queued it. Require the verdict to hold across lookups at
+					// least Settle apart.
+					if s.cfg.Settle > 0 && !s.cfg.Variant.NoSettle {
+						if settleSince.IsZero() {
+							settleSince = lk.at
+							m.Settles(1)
+						}
+						// measured between lookups (lk.at), not by the clock: a stall between the check and
+						// the first lookup must not count as a verdict that held
+						wait := s.cfg.Settle - lk.at.Sub(settleSince)
+						s.cfg.Log.Debug("settle", "p", ci.partition, "first", rem[0].row.Offset, "wait", wait)
+						if wait > 0 {
+							if err := s.sleep(ctx, wait); err != nil {
+								return nil, err
+							}
+							pendClear = false
+							continue // lastSentN is kept: lookup and queue check again
+						}
+						settleSince = time.Time{}
+					}
 					m.ClaimsLost(1)
 					v++
 				}
@@ -519,3 +554,20 @@ func (s *Sink) bisect(ctx context.Context, ci claimInfo, rem []*item, cause erro
 }
 
 var errShutdown = errors.New("sink: shutting down")
+
+func distinctExporters(rem []*item) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, it := range rem {
+		e := it.row.Exporter
+		if e == "" {
+			return nil
+		}
+		if !seen[e] {
+			seen[e] = true
+			out = append(out, e)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
