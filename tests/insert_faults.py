@@ -1015,7 +1015,16 @@ def fault_group_reset(ds, info, meter):
         again = eo_lib.metric_sum(sink0, "sanzu_sink_rows_total", result="already_stored")
         return all(c.get(p, 0) >= ds.next_offset[p] for p in ds.partitions) and stored_now - again >= ds.n
 
-    wait("the replay did not run to the end of the test records", replayed, 900, every=3)
+    try:
+        wait("the replay did not run to the end of the test records", replayed, 900, every=3)
+    except Fail as e:
+        c = committed_offsets()
+        raise Fail("%s: committed %d of %d records past the start, already_stored delta %d of %d (partitions "
+                   "behind: %s)" % (e, sum(min(c.get(p, 0), ds.next_offset[p]) - min(o for q, o in ds.offset.values() if q == p)
+                                           for p in ds.partitions), ds.n,
+                                    int(eo_lib.metric_sum(meter.snapshot()[0], "sanzu_sink_rows_total", result="already_stored")
+                                        - eo_lib.metric_sum(sink0, "sanzu_sink_rows_total", result="already_stored")), ds.n,
+                                    sorted(p for p in ds.partitions if c.get(p, 0) < ds.next_offset[p])))
     time.sleep(10)
     info["stored_at_fault"] = ds.n
     info["window"] = {"rows_identical_to_before_reset": all(stored_by_id(ds, r) == before[r] for r in REPLICAS)}
