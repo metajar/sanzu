@@ -61,12 +61,14 @@ for case in t.cases():
     if not on:
         t.eq(dig(vols, "enrich-snapshots", "emptyDir"), {"sizeLimit": "1Gi"}, f"{case}: snapshot emptyDir")
         t.ok("data__customers.csv" not in cm.get("data", {}), f"{case}: sample customers.csv without the enricher")
-    # GOMEMLIMIT is 90 % of the memory limit
+    # GOMEMLIMIT is 80 % of the memory limit in exactly-once mode (the sink's own derivation), 90 % in at-least-once
+    al = case in ("at-least-once", "dlq-replay")  # the values files with delivery: at-least-once
+    t.ok(al == ("pipeline-at-least-once.yaml" in json.dumps(c)), f"{case}: delivery mode as expected")
     limit = dig(c, "resources", "limits", "memory", default="")
     m = re.fullmatch(r"(\d+)(Mi|Gi)", limit)
     if t.ok(m, f"{case}: memory limit {limit!r}"):
         mib = int(m[1]) * (1024 if m[2] == "Gi" else 1)
-        t.eq(dig(env, "GOMEMLIMIT", "value"), f"{mib * 9 // 10}MiB", f"{case}: GOMEMLIMIT")
+        t.eq(dig(env, "GOMEMLIMIT", "value"), f"{mib * (9 if al else 8) // 10}MiB", f"{case}: GOMEMLIMIT")
 
 if "enrichers" in t.cases():
     docs = t.load("enrichers")

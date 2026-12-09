@@ -169,7 +169,7 @@ Every Connect replica holds the whole table of each listed enricher. Add to the 
 
 **150 MiB per 100,000 entries** (all enrichers together; for NetBox, devices + interfaces)
 
-so `connect.resources.limits.memory` = 3Gi at-least-once (the pipeline's own need at high rates; exactly-once holds rows serialized and bounds them: 1Gi) + 150 MiB x entries / 100,000, rounded up. 100k interfaces fit in the default 3Gi's headroom only at moderate rates: with 300k set 4Gi. `GOMEMLIMIT` follows at 90 % of the limit (`connect.goMemLimit` overrides). Raise the request too.
+so `connect.resources.limits.memory` = 3Gi at-least-once (the pipeline's own need at high rates; exactly-once holds rows serialized and bounds them: 1Gi) + 150 MiB x entries / 100,000, rounded up. 100k interfaces fit in the default 3Gi's headroom only at moderate rates: with 300k set 4Gi. `GOMEMLIMIT` follows at 80 % of the limit in exactly-once (the sink's own derivation) and 90 % in at-least-once (`connect.goMemLimit` overrides). Raise the request too.
 
 Where it comes from, measured on the Docker stack with the NetBox test double (peak cgroup memory of the Connect container over several re-syncs, which hold the old and the new table and the pages being decoded; about 100 flows/s; no `GOMEMLIMIT`; load average 15-21 on 16 cores):
 
