@@ -703,3 +703,92 @@ func (b *recordingBackend) Lookup(ctx context.Context, q LookupQuery) (LookupRes
 	b.onLookup()
 	return b.Backend.Lookup(ctx, q)
 }
+
+// scriptBackend plays a fixed history: which INSERT becomes visible and how.
+type scriptBackend struct {
+	Backend
+	t0       int64
+	visible  map[int64]bool
+	tokens   []string
+	onInsert func(n int, req InsertRequest, s *scriptBackend)
+	reps     []string
+}
+
+func (b *scriptBackend) Insert(ctx context.Context, req InsertRequest) error {
+	b.tokens = append(b.tokens, req.Token)
+	b.onInsert(len(b.tokens), req, b)
+	return nil
+}
+func (b *scriptBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
+	res := LookupResult{Answered: b.reps}
+	for _, o := range q.Offsets {
+		if b.visible[o] {
+			res.Hits = append(res.Hits, o)
+		}
+	}
+	return res, nil
+}
+func (b *scriptBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
+	var out []PartHit
+	for _, o := range q.Offsets {
+		if b.visible[o] {
+			for _, r := range b.reps {
+				out = append(out, PartHit{Offset: o, Time: b.t0, Part: "p", Replica: r, InKeeper: true})
+			}
+		}
+	}
+	return out, b.reps, nil
+}
+func (b *scriptBackend) FetchesPending(context.Context, int, int) (bool, error) { return false, nil }
+
+// The evidence "an OK under a fresh :v token whose rows stay invisible" belongs to one position of
+// the claim. After partial progress the claim starts under a new token: a winner that vanished at
+// the new position must lead to settle and :v again, not to giving up (and treating rows as stored).
+func TestFreshOKDoesNotSurvivePartialProgress(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
+	t0 := clock.Now().Unix()
+	be := &scriptBackend{Backend: f, t0: t0, visible: map[int64]bool{}, reps: f.reps[0]}
+	be.onInsert = func(n int, req InsertRequest, s *scriptBackend) {
+		switch n {
+		case 1: // deduplicated by a shorter winner that is not visible: OK, nothing appears
+		case 2: // :v1 OK; only rows 0..2 become visible (the rest is the vanished winner's part)
+			for o := int64(0); o <= 2; o++ {
+				s.visible[o] = true
+			}
+		case 3: // new position, original token: deduplicated by a part that then vanishes: OK, invisible
+		case 4: // :v1 at the new position: everything shows
+			for o := int64(3); o <= 5; o++ {
+				s.visible[o] = true
+			}
+		}
+	}
+	m := &countMetrics{}
+	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: m, ReportInterval: -1}, be)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	done := make(chan error, 1)
+	go func() { _, err := s.Write(context.Background(), testBlock(1, 1, 0, 5, t0)); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Write did not return")
+	}
+	want := []string{"flows-raw:1:0:%d:s1", "flows-raw:1:0:%d:s1:v1", "flows-raw:1:3:%d:s1", "flows-raw:1:3:%d:s1:v1"}
+	if len(be.tokens) != 4 {
+		t.Fatalf("%d INSERTs %v, want 4: the claim must settle and re-insert at the new position", len(be.tokens), be.tokens)
+	}
+	for i, w := range want {
+		if got := be.tokens[i]; got != fmt.Sprintf(w, t0) {
+			t.Errorf("INSERT %d token %q want %q", i+1, got, fmt.Sprintf(w, t0))
+		}
+	}
+	if m.unverifiedBlocks.Load() != 0 {
+		t.Errorf("unverified blocks %d: the claim gave up", m.unverifiedBlocks.Load())
+	}
+}
