@@ -377,8 +377,9 @@ Below 10 % free on `default`, ClickHouse moves raw parts to `cold` early (`move_
 ClickHouse's documentation of the setting, not tested). To change hot days or retention follow
 [tiered retention](benchmarks/tiered-retention.md#changing-hot-days-or-raw-retention): set
 `materialize_ttl_recalculate_only = 1` before any `MODIFY TTL` (otherwise every existing part is
-rewritten; from the 26.8 source), and keep the query-log TTL equal to raw retention. Not yet run on a
-stack.
+rewritten; observed on 26.8.55.16), and keep the query-log TTL equal to raw retention. The moves and the
+upgrade were run on a Docker stack ([results](benchmarks/results/20261209T224047Z-T13-stack-tests.txt),
+[upgrade](benchmarks/results/20261209T224047Z-T13-upgrade.txt)); a full data disk and Kubernetes were not.
 
 ## Query lanes
 

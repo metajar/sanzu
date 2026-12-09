@@ -12,8 +12,8 @@ Operations monitoring (Kafka lag in records and time, retention headroom, 23 ope
 pinned and fault-tested, rollups are reconciled against raw flows, and every raw flow records the
 Kafka record it came from. Crash-replay double counting is now measured and detectable, but not
 prevented (see Known limitations below).
-Raw flows move to a cold disk after 3 days, and heavy searches get their own query lane; neither has run
-on a stack yet.
+Raw flows move to a cold disk after 3 days, and heavy searches get their own query lane; both are tested
+on a Docker stack, not on a Kubernetes cluster.
 
 ### Added
 
@@ -22,8 +22,10 @@ on a stack yet.
   `sanzu_tiered`); deletion stays at 15 days. Docker and the Helm chart are wired; on Helm,
   `clickhouse.coldStorage.enabled` (default `false`: a directory of the data volume) chooses a second
   volume. The chart is rendered and asserted by `make test-helm`; not installed on a cluster yet.
-  `tests/retention_static.py` passes; `make test-tiered-retention` has **not run yet**, so the moves have
-  not been observed.
+  On a Docker stack `make test-tiered-retention` passes on a fresh stack
+  ([results](docs/benchmarks/results/20261209T224047Z-T13-stack-tests.txt)) and so does the upgrade from a stack without `0213`/`0214`, with
+  identical raw and rollup totals and no unfinished mutation ([results](docs/benchmarks/results/20261209T224047Z-T13-upgrade.txt)). Deletion at
+  day 15, a full disk and speed were not tested.
 - **Query lanes** ([docs/benchmarks/query-lanes.md](docs/benchmarks/query-lanes.md)): a second ClickHouse
   user `grafana_forensics` (profile `forensics`) and Grafana data source **ClickHouse (forensics)** with
   their own time (600 s), memory (800 MB per query, 1.2 GB for all of them), thread (4) and concurrency (4) limits (Docker values), used by
