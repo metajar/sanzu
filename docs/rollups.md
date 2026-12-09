@@ -133,7 +133,7 @@ The bytes interval is an upper bound, because packet sizes are not stored. From 
 
 - packets of one size, or mostly two sizes (all 1500, bimodal 40/1500): 1.0 to 1.02 times, essentially exact;
 - a typical internet mix (IMIX): about 1.3 times the exact width, so the bar is useful and slightly cautious;
-- other mixed-size traffic (uniform 40-1500): 1.0 to 1.3 times;
+- other mixed-size traffic (uniform 40-1500): about 1.24 times;
 - small-packet traffic (DNS-like, 60-300 bytes): about 2.7 times, so there the bytes bar is mostly a caution, not a measurement. The packets bar has no such slack.
 
 The T7 zipf load generator (`loadtest/gen_data.py`) cannot measure this: it draws per-flow byte and packet totals (`bytes`, `packets` per flow record), not per-packet sizes, so there is no packet-size distribution to sample from. The size-class simulation in `tests/sampling_error.py` is the measurement.
