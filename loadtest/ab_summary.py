@@ -35,6 +35,27 @@ def ql(r, kind_user):
     return tot
 
 
+def sink_split(r):
+    """sanzu_ingest CPU-s over both replicas (initial and secondary queries) by what the query is, from the query text:
+    lookup = the bitmap lookup, detail = the hit confirmation (Detail, replicas, parts, zookeeper, replication queue),
+    insert = INSERTs, other = the rest (start-up checks)."""
+    out = {"lookup": 0.0, "detail": 0.0, "insert": 0.0, "other": 0.0}
+    for x in (g(r, "exact.query_log") or {}).values():
+        for q in x.get("sink_shapes") or []:
+            t = q.get("sample", "")
+            if q["query_kind"] == "Insert":
+                k = "insert"
+            elif "groupBitmap" in t or "bitmapBuild" in t:
+                k = "lookup"
+            elif "_part AS part" in t or "system.replicas" in t or "system.parts" in t or "system.zookeeper" in t \
+                    or "replication_queue" in t:
+                k = "detail"
+            else:
+                k = "other"
+            out[k] += q["cpu_s"]
+    return out
+
+
 M = [
     ("connect CPU-s/1M rows", "exact.connect_cpu_s_per_1M_rows"),
     ("clickhouse CPU-s/1M rows", "exact.clickhouse_cpu_s_per_1M_rows"),
@@ -81,3 +102,11 @@ for n, p in M:
 for n, fn in extra:
     print("%-26s %s: %s   %s: %s" % (n, ta, [round(fn(r), 2) for _, r in runs[ta].values()],
                                       tb, [round(fn(r), 2) for _, r in runs[tb].values()]))
+
+print("\n## sanzu_ingest CPU-s in the steady window by kind (both replicas, initial and secondary queries), per run")
+print("%-18s %8s %8s %8s %8s   %s" % ("run", "insert", "lookup", "detail", "other", "(lookup + detail) / insert"))
+for t in (ta, tb):
+    for i, (fn, r) in sorted(runs[t].items()):
+        c = sink_split(r)
+        ratio = 100 * (c["lookup"] + c["detail"]) / c["insert"] if c["insert"] else float("nan")
+        print("%-18s %8.2f %8.2f %8.2f %8.2f   %.1f %%  (gate: <= 10 %%)" % ("%s rep%d" % (t, i), c["insert"], c["lookup"], c["detail"], c["other"], ratio))

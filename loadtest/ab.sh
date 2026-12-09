@@ -10,7 +10,8 @@
 # Quiet-window mode (set AB_MAX_LOAD, e.g. 4): before each run (own stack is down then) wait, polling every 30 s, until the
 # host 1-minute load is <= AB_MAX_LOAD, at most AB_LOAD_WAIT_S (default 600) per attempt; a wait that times out counts as
 # a rejected attempt (same redo cap) and the run is then skipped if the cap is used up. AB_DEADLINE_S (default none) stops
-# starting new runs after that many seconds since the start. Summaries: loadtest/ab_summary.py.
+# starting new runs after that many seconds since the start. AB_SHARED_IMAGE=1 and AB_ENV_<tag> run two modes of ONE build.
+# (Both arms may name the same dir.) Summaries: loadtest/ab_summary.py.
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
 reps=$1; shift
@@ -60,7 +61,12 @@ while [ "$i" -le "$reps" ]; do
         k=$((k+1)); [ "$k" -gt "$max_redo" ] && { echo "ab: giving up rep $i arm $tag"; break; }; continue
       fi
       # private image tag per arm (docker tags are global on this host): builds of other worktrees cannot replace it
-      export SANZU_VERSION="u4-$tag-$(git -C "$dir" rev-parse --short HEAD)"
+      # AB_SHARED_IMAGE=1: both arms are the same commit and the same image (tag u4-ab-<sha>); only the environment differs
+      if [ "${AB_SHARED_IMAGE:-}" = 1 ]; then export SANZU_VERSION="u4-ab-$(git -C "$dir" rev-parse --short HEAD)"
+      else export SANZU_VERSION="u4-$tag-$(git -C "$dir" rev-parse --short HEAD)"; fi
+      # per-arm environment: AB_ENV_<tag>="NAME=value NAME2=value2" (set for every arm, so nothing leaks between arms)
+      armenv=$(eval "echo \"\${AB_ENV_$tag:-}\"")
+      for kv in $armenv; do export "$kv"; done
       echo "ab: rep $i arm $tag ($dir) attempt $k host load $(load) image tag sanzu-connect:$SANZU_VERSION"
       (cd "$dir" && sh loadtest/run.sh) || echo "ab: run exited non-zero (report still written)"
       latest=$(ls -1d "$dir"/loadtest/results/*/ 2>/dev/null | sort | tail -1)
