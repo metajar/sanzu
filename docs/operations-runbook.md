@@ -363,3 +363,33 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 **Panels.** *Decoded vs appended to Kafka*, *Shortfall into Kafka*.
 
 **Act.** Fix Kafka reachability or the broker problem; restart goflow2 if its producer is stuck.
+
+## ClickHouse disks
+
+Raw flows use two disks: `default` (the data directory: raw from the last 3 days, and all other tables)
+and `cold` (`/var/lib/clickhouse-cold`, raw older than 3 days). No alert watches either; check
+
+```sql
+SELECT name, free_space, total_space FROM system.disks;
+```
+
+Below 10 % free on `default`, ClickHouse moves raw parts to `cold` early (`move_factor` default; from
+ClickHouse's documentation of the setting, not tested). To change hot days or retention follow
+[tiered retention](benchmarks/tiered-retention.md#changing-hot-days-or-raw-retention): set
+`materialize_ttl_recalculate_only = 1` before any `MODIFY TTL` (otherwise every existing part is
+rewritten; from the 26.8 source), and keep the query-log TTL equal to raw retention. Not yet run on a
+stack.
+
+## Query lanes
+
+Dashboards query as `grafana`; raw-flow and ad-hoc searches as `grafana_forensics` (data source
+**ClickHouse (forensics)**). Pick that data source in Explore for anything heavy. Docker only so far; the
+Helm chart does not have the second lane yet. Behaviour below is read from the ClickHouse and plugin
+sources, not yet observed on a stack ([query lanes](benchmarks/query-lanes.md)).
+
+- A dashboard answer may be up to 60 s old (query cache). To check against current data, run the query
+  with the forensics data source, or add `SETTINGS use_query_cache = 0`.
+- `TOO_MANY_SIMULTANEOUS_QUERIES` for `grafana_forensics`: four searches are already running (the limit
+  covers all Grafana users). Wait, or find them in `system.processes` and `KILL QUERY`.
+- Raising the forensics time limit: change `max_execution_time` and its constraint in the profile, and the
+  data source's `queryTimeout`, which must stay at least 5 s lower or every query is refused.
