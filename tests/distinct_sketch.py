@@ -55,10 +55,10 @@ def ch(sql, body=None, **params):
 def doc_numbers():
     """(precision, worst RMSE %, max %, seeds) from the 'Error string' line of the doc."""
     text = open(DOC).read()
-    m = re.search(r"Error string: `estimated; RMSE ([\d.]+) %, max ([\d.]+) % over (\d+) seeds`", text)
+    m = re.search(r"Error string: `estimated; RMSE ([\d.]+) %, max ([\d.]+) % \((\d+) seeds \+ zipf data\)`", text)
     p = re.search(r"Precision: P = (\d+)", text)
     if not m or not p:
-        raise RuntimeError(f"{DOC}: no 'Precision: P = N' / 'Error string: `estimated; RMSE x %, max y % over n seeds`' lines")
+        raise RuntimeError(f"{DOC}: no 'Precision: P = N' / 'Error string: `estimated; RMSE x %, max y % (n seeds + zipf data)`' lines")
     return int(p.group(1)), float(m.group(1)), float(m.group(2)), int(m.group(3))
 
 

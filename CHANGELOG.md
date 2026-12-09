@@ -121,9 +121,9 @@ prevented (see Known limitations below).
   and `flows_distinct_1h` (365 days, migration `0211`) keep `uniqCombined64(14)` states of the source and
   destination addresses per bucket, exporter, interface pair and boundary pair. Traffic overview shows
   "Distinct source addresses", "Distinct destination addresses" and a per-bucket series, each labelled
-  `estimated; RMSE 1.0 %, max 2.9 % over 40 seeds` (measured against `uniqExact`, 40 seeds, cardinalities
+  `estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)` (measured against `uniqExact` over 40 seeds and the shared zipf dataset, which gives the 2.9 % max; cardinalities
   1,000 to 1,000,000; exact below about 1,000 addresses per row). The margin is thin (worst RMSE
-  0.963 %); a re-run could pick precision 17. Limits: new rows only, no backfill; with sampling the value is
+  0.963 %; the measurement is deterministic, but other or more seeds could land above 1.0 % and pick precision 17). Limits: new rows only, no backfill; with sampling the value is
   a lower bound of the hosts; a row costs up to 2 x 12.3 KB; the two views add about 48 ms CPU (+16 %,
   spread +-30 %, loaded host) per 50,000 inserted rows; not covered by the reconciliation; Connect rows/s
   with the views is not measured here. `make test-distinct-sketch`.

@@ -27,7 +27,7 @@ challenges.
 | R4 | Kafka provenance columns and audit | T4 | unreleased (am/lead-accuracy-guard @ 7762250, migration 0200) | M | Exact redelivery count within retention |
 | R5 | Deterministic sharding key before shard 2 | T5 (re-scoped) | open | S | Necessary, not sufficient, for dedup across shards |
 | R6 | Sampling uncertainty, packet counts only | T6 (re-scoped) | open | S | Makes estimate error visible where the model holds |
-| R7 | Distinct-count sketch tables | T10 | unreleased (migration 0211, `docs/benchmarks/distinct-sketch.md`; label `estimated; RMSE 1.0 %, max 2.9 % over 40 seeds`) | M | New metric; approximate, labelled with measured RMSE |
+| R7 | Distinct-count sketch tables | T10 | unreleased (migration 0211, `docs/benchmarks/distinct-sketch.md`; label `estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)`) | M | New metric; approximate, labelled with measured RMSE |
 | R8 | Address index on raw (benchmarked) | T11 | unreleased (bloom_filter, migration 0212, `docs/benchmarks/addr-lookup.md`; equality only, p50/p95 under concurrency not measured) | M | None; performance |
 | R9 | Tiered and longer raw retention | T9 + T13 | open | M | None; retention |
 | R10 | Query lanes and dashboard cache | T14 | open | S–M | Cache staleness bounded by TTL |
@@ -216,7 +216,7 @@ prove"):
 ### R7. Distinct-count sketch tables (T10)
 - **Change:** AggregatingMergeTree MVs with `uniqCombined64State(14)` of src and dst addresses per
   bucket, exporter, interface and boundary, kept for 1 year.
-- **Label (shipped):** "estimated; RMSE 1.0 %, max 2.9 % over 40 seeds". Measured against `uniqExact`
+- **Label (shipped):** "estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)". Measured against `uniqExact`
   at precision 14 (`docs/benchmarks/distinct-sketch.md`): worst RMSE 0.963 % and worst maximum error
   2.896 % over single sketches and merged states (cardinalities from 1,000), a thin margin against the
   1.0 % rule. **Not "±1%"** (Codex challenge 9): 1.0 % is an RMSE, and the maximum is 2.9 %.

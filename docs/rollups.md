@@ -242,13 +242,13 @@ The [sketch tables](#distinct-addresses-beyond-15-days-sketch-tables) have one r
 
 The rollups carry no addresses, so "how many distinct source or destination addresses in the last 30 days" cannot come from them, and raw keeps 15 days. `sanzu.flows_distinct_5m` (90 days) and `sanzu.flows_distinct_1h` (365 days) answer it. They are `ReplicatedAggregatingMergeTree` tables (`_local` plus a Distributed table, like the rollups), filled by materialized views on `flows_local` from migration `0211_distinct_sketch.sql` on, with one `uniqCombined64(14)` state of `src_addr` and one of `dst_addr` per time bucket, exporter, interface pair and boundary pair. There is no backfill: states cannot be rebuilt from the rollups.
 
-`uniqCombined64Merge(14)` over any set of rows estimates the distinct addresses. Measured against `uniqExact` over 40 seeds, the RMSE is at most 1.0 % and the maximum error 2.9 % (single sketches and merged states of 288 x 5 min and 720 x 1 h, cardinalities from 1,000 to 1,000,000; below about 1,000 addresses per row the count is exact). The Traffic overview panels ("Distinct source addresses", "Distinct destination addresses", "Distinct source / destination addresses per bucket") carry the label
+`uniqCombined64Merge(14)` over any set of rows estimates the distinct addresses. Measured against `uniqExact` over 40 seeds and the shared zipf dataset, the RMSE is at most 1.0 % and the maximum error 2.9 % (from the zipf dataset; 2.58 % over the seeds; single sketches and merged states of 288 x 5 min and 720 x 1 h, cardinalities from 1,000 to 1,000,000; below about 1,000 addresses per row the count is exact). The Traffic overview panels ("Distinct source addresses", "Distinct destination addresses", "Distinct source / destination addresses per bucket") carry the label
 
 ```
-estimated; RMSE 1.0 %, max 2.9 % over 40 seeds
+estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)
 ```
 
-in title, description and legend, and read `flows_distinct_5m` for ranges up to 90 days, else `flows_distinct_1h`. Precision 14 passed the pick rule by a thin margin (worst RMSE 0.963 %); 40 seeds put about +-11 % of relative uncertainty on an RMSE, so a re-run can land slightly above 1.0 %, and the rule would then pick precision 17.
+in title, description and legend, and read `flows_distinct_5m` for ranges up to 90 days, else `flows_distinct_1h`. Precision 14 passed the pick rule by a thin margin (worst RMSE 0.963 %); 40 seeds put about +-11 % of relative uncertainty on an RMSE, so other or more seeds could land above 1.0 % (the measurement itself is deterministic), and the rule would then pick precision 17.
 
 - With sampling, the addresses are those of stored flow records, so the value is a lower bound of the number of hosts.
 - A row with large cardinalities costs about 2 x 12.3 KB at precision 14 (two states). Sketch bytes follow the number of (bucket, exporter, interface pair, boundary pair) keys, not the flow rate. Against the dataset's 260 exporters the key population was 16,341 rows per bucket (see [Disk of the sketch tables](#disk-of-the-sketch-tables)); a real fleet's was not measured.

@@ -1252,7 +1252,7 @@
     {
       "id": 19,
       "type": "stat",
-      "title": "Distinct source addresses (estimated; RMSE 1.0 %, max 2.9 % over 40 seeds)",
+      "title": "Distinct source addresses (estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data))",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -1263,7 +1263,7 @@
         "w": 4,
         "h": 6
       },
-      "description": "Distinct source addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % over 40 seeds: measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
+      "description": "Distinct source addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
       "fieldConfig": {
         "defaults": {
           "unit": "short"
@@ -1301,7 +1301,7 @@
     {
       "id": 20,
       "type": "stat",
-      "title": "Distinct destination addresses (estimated; RMSE 1.0 %, max 2.9 % over 40 seeds)",
+      "title": "Distinct destination addresses (estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data))",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -1312,7 +1312,7 @@
         "w": 4,
         "h": 6
       },
-      "description": "Distinct destination addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % over 40 seeds: measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
+      "description": "Distinct destination addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
       "fieldConfig": {
         "defaults": {
           "unit": "short"
@@ -1350,7 +1350,7 @@
     {
       "id": 21,
       "type": "timeseries",
-      "title": "Distinct source / destination addresses per bucket (estimated; RMSE 1.0 %, max 2.9 % over 40 seeds) · ${boundary:text}",
+      "title": "Distinct source / destination addresses per bucket (estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)) · ${boundary:text}",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
         "uid": "clickhouse"
@@ -1361,11 +1361,11 @@
         "w": 16,
         "h": 6
       },
-      "description": "Distinct source / destination addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % over 40 seeds: measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
+      "description": "Distinct source / destination addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
-          "displayName": "${__field.name} (estimated; RMSE 1.0 %, max 2.9 % over 40 seeds)",
+          "displayName": "${__field.name} (estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data))",
           "custom": {
             "drawStyle": "line",
             "lineWidth": 1,

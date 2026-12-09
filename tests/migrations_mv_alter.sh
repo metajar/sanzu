@@ -11,6 +11,7 @@
 # (refreshable views do not push on INSERT), each `ALTER TABLE <view>` statement in any of them
 # must be followed directly, in the same file, by
 #   RENAME TABLE <view> TO <tmp>, <tmp> TO <view> [ON CLUSTER ...];
+# with the same ON CLUSTER as the ALTER (none if it has none). ALTER TABLE IF EXISTS counts too.
 #
 # Usage: tests/migrations_mv_alter.sh [DIR]   (default clickhouse/migrations; with no DIR it also
 # checks that it fails on doctored copies). Quiet on success; non-zero with the offending files.
@@ -44,23 +45,25 @@ for _, s in stmts:
         views[m.group(1)] = re.search(r"(?i)\sREFRESH\s", head) is not None
 bad = []
 for i, (f, s) in enumerate(stmts):
-    m = re.match(r"(?i)ALTER\s+TABLE\s+" + NAME, s)
+    m = re.match(r"(?i)ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?" + NAME + r"(?:\s+ON\s+CLUSTER\s+(\S+))?", s)
     if not m:
         continue
-    view = m.group(1)
+    view, cluster = m.group(1), m.group(2)
     if view not in views or views[view]:
         continue
     nxt = stmts[i + 1] if i + 1 < len(stmts) and stmts[i + 1][0] == f else (f, "")
     r = re.match(r"(?i)RENAME\s+TABLE\s+" + NAME + r"\s+TO\s+" + NAME + r"\s*,\s*" + NAME
-                 + r"\s+TO\s+" + NAME + r"(\s+ON\s+CLUSTER\s+\S+)?$", nxt[1])
+                 + r"\s+TO\s+" + NAME + r"(?:\s+ON\s+CLUSTER\s+(\S+))?$", nxt[1])
     ok = False
     if r:
-        g = r.groups()
-        a, t1, t2, b = g[0:4]
-        ok = a == view and b == view and t1 == t2 and t1 != view
+        a, t1, t2, b, rcluster = r.groups()
+        # The rename must reach every replica the ALTER reached: the same ON CLUSTER (a rename on
+        # one replica only leaves the others in the UUID form, and re-sends double count there).
+        ok = a == view and b == view and t1 == t2 and t1 != view and rcluster == cluster
     if not ok:
-        bad.append("%s: ALTER TABLE %s is not followed by RENAME TABLE %s TO <tmp>, <tmp> TO %s"
-                   % (os.path.basename(f), view, view, view))
+        bad.append("%s: ALTER TABLE %s%s is not followed by RENAME TABLE %s TO <tmp>, <tmp> TO %s%s"
+                   % (os.path.basename(f), view, " ON CLUSTER " + cluster if cluster else "",
+                      view, view, " ON CLUSTER " + cluster if cluster else ""))
 if bad:
     print("migrations_mv_alter: an ALTER on an insert materialized view needs the rename pair "
           "right after it (docs/rollups.md#alter-on-an-insert-view):\n  " + "\n  ".join(bad),
@@ -100,6 +103,23 @@ if grep -q '^RENAME TABLE sanzu.flows_1m_mv ' "$ROOT/clickhouse/migrations/0303_
   doctored 0303_enrich_rollups.sql 's/sanzu.flows_1h_mv_0303 TO sanzu.flows_1h_mv$/sanzu.flows_1h_mv_0303 TO sanzu.flows_1h_mv_x/'
   expect_fail "0303 renaming flows_1h_mv to another name"
 fi
+if grep -q "^    ON CLUSTER '{cluster}';" "$ROOT/clickhouse/migrations/0303_enrich_rollups.sql" 2>/dev/null; then
+  # the rename of flows_1m_mv on one replica only (its ON CLUSTER dropped): double counts elsewhere
+  doctored 0303_enrich_rollups.sql '/^RENAME TABLE sanzu.flows_1m_mv /{n;s/^    ON CLUSTER .{cluster}.;$/;/;}'
+  if grep -A1 '^RENAME TABLE sanzu.flows_1m_mv ' "$tmp/m/0303_enrich_rollups.sql" | grep -q 'ON CLUSTER'; then
+    echo "migrations_mv_alter: FAIL: self-test: could not drop ON CLUSTER from the flows_1m_mv rename" >&2
+    exit 1
+  fi
+  expect_fail "0303 renaming flows_1m_mv without ON CLUSTER"
+fi
+rm -rf "$tmp/m" && cp -R "$ROOT/clickhouse/migrations" "$tmp/m"
+echo "ALTER TABLE IF EXISTS sanzu.flows_5m_mv MODIFY COMMENT 'no rename after this';" >"$tmp/m/9999_if_exists.sql"
+expect_fail "ALTER TABLE IF EXISTS on flows_5m_mv without the rename"
+rm -rf "$tmp/m" && cp -R "$ROOT/clickhouse/migrations" "$tmp/m"
+printf '%s\n' "ALTER TABLE sanzu.flows_5m_mv ON CLUSTER '{cluster}' MODIFY COMMENT 'x';" \
+  "RENAME TABLE sanzu.flows_5m_mv TO sanzu.flows_5m_mv_9999, sanzu.flows_5m_mv_9999 TO sanzu.flows_5m_mv ON CLUSTER '{cluster}';" \
+  >"$tmp/m/9999_good.sql"
+check "$tmp/m" || { echo "migrations_mv_alter: FAIL: self-test: a correct ALTER + rename pair was refused" >&2; exit 1; }
 # a refreshable view may be ALTERed without it
 rm -rf "$tmp/m" && cp -R "$ROOT/clickhouse/migrations" "$tmp/m"
 echo "ALTER TABLE sanzu.rollup_reconcile_mv ON CLUSTER '{cluster}' MODIFY COMMENT 'refreshable';" >"$tmp/m/9999_refreshable.sql"

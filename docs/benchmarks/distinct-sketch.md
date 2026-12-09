@@ -11,7 +11,7 @@ without its measured error.
 
 Precision: P = 14
 
-Error string: `estimated; RMSE 1.0 %, max 2.9 % over 40 seeds`
+Error string: `estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)`
 
 Pick rule (stated before measuring): the smallest P in {12, 14, 17} whose RMSE is <= 1.0 % in every measured
 configuration with cardinality >= 1000; if none, P = 17.
@@ -23,9 +23,12 @@ configuration with cardinality >= 1000; if none, P = 17.
 | 17 | 0.276 % | 0.757 % | yes (larger) |
 
 P = 14 passes with a thin margin (0.963 vs 1.0): 40 seeds put about +-11 % of relative uncertainty on an RMSE,
-so a re-run can land slightly above 1.0. The displayed string rounds up (RMSE 0.963 -> 1.0, max 2.896 -> 2.9).
+so other or more seeds could land above 1.0 (the script is deterministic: cityHash64 of fixed seeds, so a re-run
+reproduces 0.963). The displayed string rounds up (RMSE 0.963 -> 1.0, max 2.896 -> 2.9). The 2.896 % maximum
+comes from the shared zipf dataset (248 exporter-hours, no seeds); the worst maximum over the 40-seed
+configurations is 2.582 %, hence "(40 seeds + zipf data)".
 The shared zipf dataset (below) gives RMSE 0.600 % at P = 14, so it does not change the pick. If a later
-re-run puts any P = 14 configuration above 1.0 %, the rule picks P = 17 (change the precision in the
+measurement with other or more seeds puts any P = 14 configuration above 1.0 %, the rule picks P = 17 (change the precision in the
 migration, the panels and this doc together).
 
 ## Method
@@ -143,10 +146,10 @@ addresses are those of stored flow records, so with sampling the value is a lowe
 > `flows_distinct_5m` (90 days) and `flows_distinct_1h` (365 days) hold `uniqCombined64(14)` states of `src_addr`
 > and `dst_addr` per bucket, exporter, interface pair and boundary pair, filled by materialized views on
 > `flows_local` from migration 0211 on (no backfill). `uniqCombined64Merge(14)` over any set of rows estimates
-> the distinct addresses: measured against `uniqExact` over 40 seeds the RMSE is at most 1.0 % and the maximum
-> error 2.9 % (cardinalities from 1,000 to 1,000,000, single sketches and 288 x 5 min / 720 x 1 h merged states;
+> the distinct addresses: measured against `uniqExact` over 40 seeds and the shared zipf dataset the RMSE is at most
+> 1.0 % and the maximum error 2.9 % (from the zipf dataset; cardinalities from 1,000 to 1,000,000, single sketches and 288 x 5 min / 720 x 1 h merged states;
 > below about 1,000 addresses per row the count is exact). The Traffic overview panels show it labelled
-> "estimated; RMSE 1.0 %, max 2.9 % over 40 seeds". With sampling, distinct addresses are of stored flow records
+> "estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)". With sampling, distinct addresses are of stored flow records
 > only (a lower bound of the hosts). A row costs up to 2 x 12 KB at precision 14. The sketch tables are not counts
 > and are not covered by the rollup reconciliation. The two materialized views add about 48 ms CPU (+16 %) per
 > 50,000 inserted rows on top of the rollups.

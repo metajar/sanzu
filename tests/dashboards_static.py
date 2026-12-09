@@ -74,7 +74,7 @@ SKETCH_TABLE_SQL = ("SELECT if(toUnixTimestamp(now()) - toUnixTimestamp($__fromT
 SKETCH_RES_SQL = "SELECT if('${sketch_table}' = 'flows_distinct_5m', 300, 3600)"
 SKETCH_BUCKET = "toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${sketch_res}) SECOND)"
 SKETCH_DOC = os.path.join(ROOT, "docs", "benchmarks", "distinct-sketch.md")
-SKETCH_ERR_RE = r"Error string: `(estimated; RMSE [\d.]+ %, max [\d.]+ % over \d+ seeds)`"
+SKETCH_ERR_RE = r"Error string: `(estimated; RMSE [\d.]+ %, max [\d.]+ % \(\d+ seeds \+ zipf data\))`"
 SKETCH_PRECISION_RE = r"Precision: P = (\d+)"
 # Raw address lookup (T11, docs/benchmarks/addr-lookup.md): the exact-address filter must be a plain
 # `<col> = <constant>` conjunct after Grafana substitutes the textbox, so the bloom_filter skip index of
@@ -149,7 +149,7 @@ def check_sketch_panel(p, t, where, errs):
     sql = t["rawSql"]
     err, prec = sketch_doc()
     if err is None:
-        errs.append(f"{where}: {os.path.relpath(SKETCH_DOC, ROOT)} has no 'Error string: `estimated; RMSE x %, max y % over n seeds`' line")
+        errs.append(f"{where}: {os.path.relpath(SKETCH_DOC, ROOT)} has no 'Error string: `estimated; RMSE x %, max y % (n seeds + zipf data)`' line")
         return
     if err not in (p.get("title") or ""):
         errs.append(f"{where}: panel title must carry the measured error string {err!r}")
