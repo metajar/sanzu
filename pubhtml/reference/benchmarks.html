@@ -148,6 +148,7 @@
 <!-- /site:sheet -->
 </header>
 
+<p><strong>Scope.</strong> The throughput and CPU figures on this page, and the insert-fault results, are for the at-least-once pipeline (0.1.x). The unreleased exactly-once mode adds a lookup per INSERT and runs in a 1&nbsp;GiB Connect memory limit; its quiet-host measurements are not done yet (method and open items: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/exactly-once.md">docs/benchmarks/exactly-once.md</a>), so none are quoted. A note on the 0.1.1 against accuracy-guard comparison: the earlier "about 9% more Connect CPU per row" is withdrawn; the paired runs found no visible gap but are too few to bound it (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">load-test-b.md</a>).</p>
 <p>Two benchmarks exist. <strong>Load test B</strong> measures the running pipeline: how many flow records per second get from Kafka through Redpanda Connect into ClickHouse. The <strong>enrichment micro-benchmark</strong> measures only the lookups Connect adds to each record, without a stack. The sources are <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md"><code>docs/benchmarks/load-test-b.md</code></a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md"><code>docs/enrichment.md</code></a>. All numbers were measured on 2026-12-05 on a single machine; your hardware and traffic mix will differ.</p>
 
 <h2 id="verdict">Load test B: verdict and decision</h2>
