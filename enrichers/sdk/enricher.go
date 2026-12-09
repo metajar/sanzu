@@ -586,6 +586,10 @@ func (e *enricher[K]) observe(now int64) {
 		open = 1
 	}
 	e.m.breakerOpen(open, e.name)
+	if e.listed {
+		// Lets one rule alert on data_age_seconds for every listed enricher.
+		e.m.syncInterval(e.settings.SyncInterval.Seconds(), e.name)
+	}
 
 	if now-e.missesLogged >= int64(missReportEach) {
 		e.missesLogged = now

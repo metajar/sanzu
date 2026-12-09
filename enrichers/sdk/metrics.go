@@ -40,6 +40,7 @@ type metricSet struct {
 	sourceRequests, syncRejected, mismatch        counter
 	unavailable                                   counter
 	dataAge, entries, bytes, breakerOpen          gauge
+	syncInterval                                  gauge // listed enrichers only
 	latency                                       func(time.Duration, ...string)
 }
 
@@ -56,8 +57,8 @@ func newMetricSet(m Metrics) *metricSet {
 		mismatch:    c("list_lookup_mismatch_total"),
 		unavailable: m.Counter("sanzu_enrich_unavailable_total", "processor", "reason"),
 		dataAge:     g("data_age_seconds"), entries: g("entries"), bytes: g("bytes"),
-		breakerOpen: g("breaker_open"),
-		latency:     m.Timer("sanzu_enrich_source_latency_seconds", "processor"),
+		breakerOpen: g("breaker_open"), syncInterval: g("sync_interval_seconds"),
+		latency: m.Timer("sanzu_enrich_source_latency_seconds", "processor"),
 	}
 }
 
