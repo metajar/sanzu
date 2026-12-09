@@ -2130,7 +2130,7 @@ def connect_mode():
 def ensure_mode():
     """Run Connect in MODE (recreate it if it runs the other one)."""
     # always recreate: applies the test memory override (compose.eo-test.yaml) and the mode
-    log("recreating Connect with SANZU_DELIVERY=%s (memory limit %s)" % (MODE, os.environ.get("EO_TEST_CONNECT_MEMORY", "2g")))
+    log("recreating Connect with SANZU_DELIVERY=%s (memory limit %s)" % (MODE, os.environ.get("EO_TEST_CONNECT_MEMORY") or os.environ.get("CONNECT_MEMORY_LIMIT", "1G")))
     ensure_image()
     eo_lib.set_mode(run, COMPOSE, MODE)
     wait_healthy("connect")
