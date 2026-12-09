@@ -117,6 +117,19 @@ def kafka(cmd):
     return sh(COMPOSE + ["exec", "-T", "kafka", "sh", "-c", f"KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/{cmd}"])
 
 
+def delivery():
+    """The delivery mode Connect runs in: exactly-once or at-least-once."""
+    out = sh(COMPOSE + ["exec", "-T", "connect", "printenv", "SANZU_DELIVERY"]).strip()
+    return out or "exactly-once"
+
+
+def already_stored():
+    """sanzu_sink_rows_total{result="already_stored"} of Connect (exactly-once): rows the sink found in raw."""
+    out = sh(COMPOSE + ["exec", "-T", "connect", "wget", "-qO-", "http://127.0.0.1:4195/metrics"])
+    return sum(int(float(line.rsplit(" ", 1)[1])) for line in out.splitlines()
+               if line.startswith("sanzu_sink_rows_total{") and 'result="already_stored"' in line)
+
+
 def committed(group="sanzu-connect", topic="flows-raw"):
     out = kafka(f"kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group {group} 2>/dev/null")
     return {int(f[2]): int(f[3]) for f in (line.split() for line in out.splitlines())
@@ -486,6 +499,8 @@ def live(tmp, run):
     eq([(e["partition"], e["offset"], e["rows"], e["same_record"]) for e in res["duplicate_examples"]],
        [(*pair[9], 2, True), (*pair[11], 2, True)], "duplicated pairs")
     # ... and a real redelivery of the last three records of partition 0
+    eo = delivery() == "exactly-once"
+    stored_before = already_stored() if eo else 0
     sh(COMPOSE + ["stop", "connect"])
     try:
         def rewound():
@@ -496,24 +511,33 @@ def live(tmp, run):
     finally:
         sh(COMPOSE + ["up", "-d", "--no-deps", "--wait", "connect"])
     waitfor("rewound records not consumed again", lambda: committed().get(0, 0) >= ends[0])
-    waitfor("redelivered rows not stored", lambda: len(stored()) >= 21)
+    if eo:
+        # exactly-once: the redelivered rows are found in raw and not stored again (the 2 duplicates above
+        # were inserted by hand); the sink counts them as already stored
+        waitfor("redelivered rows not counted as already stored", lambda: already_stored() - stored_before >= 3)
+        time.sleep(10)  # a late duplicate would land now
+        eq(len(stored()), 18, "rows stored after the redelivery (16 + 2 inserted by hand, none from the redelivery)")
+        dup, per_part = 2, {"1": 2}
+    else:
+        waitfor("redelivered rows not stored", lambda: len(stored()) >= 21)
+        dup, per_part = 5, {"0": 3, "1": 2}
     res = audit(*window, "--docker", rc=1)
-    totals(res, "after redelivery", duplicate_rows=5, duplicate_pairs=5, conflicting_pairs=0, unexplained=0)
-    eq({p: d["extra_rows"] for p, d in res["duplicates"].items()}, {"0": 3, "1": 2}, "duplicates per partition")
+    totals(res, "after redelivery", duplicate_rows=dup, duplicate_pairs=dup, conflicting_pairs=0, unexplained=0)
+    eq({p: d["extra_rows"] for p, d in res["duplicates"].items()}, per_part, "duplicates per partition")
 
     # 5. gaps: delete two neighbouring rows inside partition 1
     # a lightweight DELETE is refused on a table with a projection (prov_bm, 0203): use a mutation
     q(f"ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DELETE WHERE {mine} AND dst_port IN (42012, 42013) "
       "SETTINGS mutations_sync = 2")
     res = audit(*window, "--docker", rc=1)
-    totals(res, "after delete", duplicate_rows=5, missing=3, dead_lettered=1, unexplained=2)
+    totals(res, "after delete", duplicate_rows=dup, missing=3, dead_lettered=1, unexplained=2)
     eq(res["partitions"]["1"]["examples"], [[pair[12][1], pair[13][1]]], "unexplained offsets")
     eq(res["partitions"]["0"]["missing"], 0, "partition 0 missing (generator records in between)")
     totals(audit(*window, rc=1), "without Kafka", missing=3, dead_lettered=None, unexplained=3)
     totals(audit(*window, "--docker", rc=1, user="grafana"), "as read-only user grafana", unexplained=2)
 
     # 6. dashboard panels (the gap panel leaves out the first 60 s and last 2 min of its range)
-    eq(panel("Duplicate rows by Kafka offset", *window), 5, "duplicate panel")
+    eq(panel("Duplicate rows by Kafka offset", *window), dup, "duplicate panel")
     eq(panel("Kafka offsets without a stored row", t - 60, t + 180), 3, "gap panel")
 
 

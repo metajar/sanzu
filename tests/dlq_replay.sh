@@ -157,7 +157,7 @@ stored "$GOOD" 0 0 inject
 kcat -t flows-dlq -C -e -q -o "s@$((START * 1000))" -f '%s\n' 2>/dev/null |
   python3 -c '
 import json, sys
-for line in sys.stdin:
+for line in sys.stdin.buffer:  # the topic also holds binary records (the garbage ones)
     try:
         r = json.loads(line)
     except ValueError:
