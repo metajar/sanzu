@@ -27,7 +27,15 @@
   SELECT on database sanzu only. Profile limits cap one dashboard query (time, memory); the
   constraints stop a Grafana Editor raising them per query. Same 120 s time limit as the Helm
   chart; memory is capped at 1 GB per query here (each ClickHouse container has 2 GB), while the
-  chart's default is 4 GB (clickhouse.grafanaLimits).
+  chart's default is 4 GB (clickhouse.grafanaLimits). It is the dashboard lane (below).
+  Two query lanes (docs/benchmarks/query-lanes.md), so a heavy forensics search cannot take the
+  dashboards down with it:
+    grafana: dashboards. Short queries, query cache on, served first.
+    grafana_forensics/grafana_forensics: ad-hoc full-detail search (Grafana datasource
+      `ClickHouse (forensics)`, dashboard sanzu-raw-flows). Same grants as grafana; longer
+      running, fewer threads, spills to disk, waits for dashboard queries, no query cache.
+  The constraints have a min as well as a max wherever 0 means "no limit": a max alone lets
+  readonly=2 set 0 and run unlimited.
   sanzu_metrics/sanzu_metrics: Prometheus' clickhouse-tables and clickhouse-exporters scrapes
   (prometheus/prometheus.yaml). SELECT on system.parts plus SHOW TABLES on sanzu (system.parts
   lists only tables the user can see), and SELECT on exactly the rollup columns the exporters
@@ -44,11 +52,64 @@
             <readonly>2</readonly>
             <max_execution_time>120</max_execution_time>
             <max_memory_usage>1000000000</max_memory_usage>
+            <!-- Highest priority. In ClickHouse 1 is the highest, larger numbers are lower, and
+                 0 (the default) switches priorities off: a priority-0 query neither waits nor
+                 makes others wait, so dashboards need 1 for forensics queries to yield. -->
+            <priority>1</priority>
+            <!-- Query cache: the same SELECT again within the TTL is answered from memory. -->
+            <use_query_cache>1</use_query_cache>
+            <!-- A result may be served for at most this long after it was computed. Not above
+                 the dashboards' 1m refresh, so a refresh never shows data older than the
+                 previous one did by more than one interval. -->
+            <query_cache_ttl>60</query_cache_ttl>
+            <!-- Panels and the table-choosing variables use now(); the default 'throw' would
+                 fail them. 'save' caches them too: staleness stays bounded by the TTL. -->
+            <query_cache_nondeterministic_function_handling>save</query_cache_nondeterministic_function_handling>
+            <!-- A query on system tables runs uncached instead of failing ('throw' default). -->
+            <query_cache_system_table_handling>ignore</query_cache_system_table_handling>
+            <!-- Nobody else's cached result is served to this user, nor this user's to others. -->
+            <query_cache_share_between_users>0</query_cache_share_between_users>
             <constraints>
-                <max_execution_time><max>120</max></max_execution_time>
-                <max_memory_usage><max>1000000000</max></max_memory_usage>
+                <max_execution_time><min>1</min><max>120</max></max_execution_time>
+                <max_memory_usage><min>1</min><max>1000000000</max></max_memory_usage>
+                <query_cache_ttl><max>60</max></query_cache_ttl>
+                <query_cache_share_between_users><readonly/></query_cache_share_between_users>
             </constraints>
         </grafana>
+        <forensics>
+            <readonly>2</readonly>
+            <!-- A search over 15 days of raw flows may take minutes. 600 s, then it is stopped.
+                 The datasource's queryTimeout (590) must stay at least 5 s below: the plugin's
+                 driver sends max_execution_time = queryTimeout + 5 (or 4) with every query. -->
+            <max_execution_time>600</max_execution_time>
+            <!-- Per query, 800 MB of the container's 2 GB. There is no per-user total: four
+                 concurrent searches may ask for more than the container has. -->
+            <max_memory_usage>800000000</max_memory_usage>
+            <!-- GROUP BY and ORDER BY spill to disk at half the memory limit, so a large
+                 aggregation gets slower instead of failing; the other half is for merging. -->
+            <max_bytes_before_external_group_by>400000000</max_bytes_before_external_group_by>
+            <max_bytes_before_external_sort>400000000</max_bytes_before_external_sort>
+            <!-- One search never takes every core. -->
+            <max_threads>4</max_threads>
+            <!-- Below the dashboards (priority 1): while a higher-priority query runs, this one
+                 pauses between blocks (low_priority_query_wait_time_ms, 1 s each). -->
+            <priority>10</priority>
+            <!-- Searches running at once for this user, i.e. for all Grafana users together;
+                 the next one fails with TOO_MANY_SIMULTANEOUS_QUERIES. -->
+            <max_concurrent_queries_for_user>4</max_concurrent_queries_for_user>
+            <!-- A search shows the data as it is now, and large raw results would only push
+                 dashboard results out of the cache. -->
+            <use_query_cache>0</use_query_cache>
+            <constraints>
+                <max_execution_time><min>1</min><max>600</max></max_execution_time>
+                <max_memory_usage><min>1</min><max>800000000</max></max_memory_usage>
+                <max_threads><min>1</min><max>4</max></max_threads>
+                <priority><min>10</min></priority>
+                <max_concurrent_queries_for_user><min>1</min><max>4</max></max_concurrent_queries_for_user>
+                <query_cache_ttl><max>60</max></query_cache_ttl>
+                <query_cache_share_between_users><readonly/></query_cache_share_between_users>
+            </constraints>
+        </forensics>
         <sanzu_metrics>
             <readonly>1</readonly>
             <max_execution_time>10</max_execution_time>
@@ -96,6 +157,17 @@
                 <query>GRANT SELECT ON sanzu.*</query>
             </grants>
         </grafana>
+        <grafana_forensics>
+            <password>grafana_forensics</password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>forensics</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT ON sanzu.*</query>
+            </grants>
+        </grafana_forensics>
         <sanzu_metrics>
             <password>sanzu_metrics</password>
             <networks>
