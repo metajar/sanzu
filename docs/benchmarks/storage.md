@@ -99,7 +99,10 @@ Raw outputs:
 A raw flow costs 38.6 bytes (compression ratio 6.5); one rollup row 16.0 / 14.5 / 13.8 bytes in the
 1m / 5m / 1h tier. The rollups have about one row per raw row at these cardinalities
 ([rollup-ratio.md](rollup-ratio.md)), so **the three rollups together cost 43.3 bytes per raw flow, more
-than the 38.6 of the raw table.**
+than the 38.6 of the raw table, with this generator.** That is an upper bound, not a forecast: the zipf
+generator draws AS pair, interfaces, countries and prefixes independently per flow, close to the worst case
+for a rollup. Real traffic repeats keys far more; in rollup-ratio.md's synthetic correlated model the rollup
+rows per raw row drop from 0.96 to 0.38-0.77 at 3M flows per bucket.
 
 ### Where the raw bytes go (top 22 of 65 columns)
 
@@ -376,6 +379,11 @@ Medians over 9 reps (the sum over reps in brackets); the limits are 1.05 and 1.1
 reaches 15 % fails the query-set CPU limit. Not adopted.
 
 ## Sizing formula
+
+> **Upper bound for this generator, not a forecast for a real network.** The rollup terms below come from the
+> zipf generator, whose dimensions are independent per flow (see [rollup-ratio.md](rollup-ratio.md)); real
+> traffic repeats rollup keys far more, so the rollup columns (and the totals, which they dominate) overstate
+> what a real network of the same flow rate needs. Measure a deployment's own ratio with `bytes_per_flow.py --sizes`.
 
 For each table T (raw, 1m, 5m, 1h):
 
