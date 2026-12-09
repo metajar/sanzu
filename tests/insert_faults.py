@@ -871,8 +871,7 @@ def fault_replica_down(ds, info, meter, timeout):
     clickhouse-01 goes down and Connect restarts: it cannot see the rows, and Keeper drops its
     identical INSERT as a duplicate of the winner. The partition must hold (reason=visibility);
     when clickhouse-01 is back and fetches resume it continues with no duplicate. timeout: the sink
-    runs with a short visibility_timeout and, after it, stores the block again (counted)."""
-    holder = {}
+    runs with CONNECT_SINK_VISIBILITY_TIMEOUT=20s and, after it, stores the block again (counted)."""
     server = container("clickhouse-01")
     sync_stop_fetches(True)
     try:
@@ -881,9 +880,7 @@ def fault_replica_down(ds, info, meter, timeout):
         run(["docker", "kill", "--signal", "KILL", container("connect")])
         run(["docker", "stop", "-t", "30", server])
         if timeout:
-            mounts = visibility_mounts()
-            holder["mounts"] = mounts
-            name, url = start_clone(meter, "vis", mounts=mounts)
+            name, url = start_clone(meter, "vis", env={"CONNECT_SINK_VISIBILITY_TIMEOUT": "20s"})
         else:
             run(["docker", "start", container("connect")])
             name, url = None, CONNECT_URL
@@ -906,25 +903,6 @@ def fault_replica_down(ds, info, meter, timeout):
     else:
         wait("Connect /ready false", lambda: urllib.request.urlopen(CONNECT_URL + "/ready", timeout=5).status == 200,
              180, every=2)
-
-
-def visibility_mounts():
-    """connect/ with visibility_timeout: 20s added to the sink output: a test value (the pipeline
-    reads no variable for it), mounted instead of the stack's connect/."""
-    import shutil
-    import tempfile
-    d = tempfile.mkdtemp(prefix="eo-connect-")
-    dst = os.path.join(d, "connect")
-    shutil.copytree(os.path.join(ROOT, "connect"), dst)
-    path = os.path.join(dst, "pipeline.yaml")
-    text = open(path).read()
-    key = "max_in_flight: ${CONNECT_SINK_MAX_IN_FLIGHT:256}"
-    if text.count(key) != 1:
-        raise Fail("cannot patch visibility_timeout into connect/pipeline.yaml")
-    open(path, "w").write(text.replace(key, key + "\n            visibility_timeout: 20s"))
-    return ["%s:/connect:ro" % dst] + [b for b in
-                                         json.loads(run(["docker", "inspect", container("connect")]))[0]["HostConfig"].get("Binds", [])
-                                         if not b.endswith(":/connect:ro")]
 
 
 def reset_group(ds, to="start"):
