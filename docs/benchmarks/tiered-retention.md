@@ -139,6 +139,51 @@ Hence the statement form in 0213: `MODIFY TTL ... SETTINGS materialize_ttl_after
 safe form, `materialize_ttl_recalculate_only = 1`, would give old parts a move time at once and so start
 moving up to 12 days of raw to the cold disk during the upgrade (about 2 TB per replica at 50,000 flows/s).
 
+## 5-minute sketch retention
+
+`flows_distinct_5m` keeps **30 days** (was 90; migration `0214_distinct_5m_ttl.sql`). `flows_distinct_1h`
+stays at 365. Like the rest of this page, **not yet run on a server**.
+
+**Why.** The sketch tables' size follows the exporter and interface population as well as the flow rate.
+Per replica, from [storage.md](storage.md) "Distinct-address sketch tables", multiplied out:
+
+| flows/s | 5m per day | kept 90 d | kept 30 d | 1h kept 365 d | basis |
+|---|---|---|---|---|---|
+| 1,000 | 1.1 GB | 95 GB | 32 GB | 0.33 TB | 5m bytes per flow measured at this bucket size |
+| 10,000 | 9.0 GB | 0.81 TB | 0.27 TB | <= 3.3 TB | 5m measured; 1h extrapolated |
+| 50,000 | <= 45 GB | <= 4.0 TB | <= 1.35 TB | <= 3.5 TB | extrapolated, upper bound |
+
+The numbers are for the zipf generator with 260 exporters and 100,000 addresses per side; "measured" means
+the bytes per flow at that bucket size, the totals are arithmetic. At 90 days the 5m sketch could be
+larger than the 15 days of raw it was derived from (<= 4.0 TB against 2.50 TB at 50,000 flows/s); at 30
+days it is at most about half of it. Beyond 30 days the 1h sketch answers the same question from the same flows;
+what is lost is the 5-minute grain, so distinct counts for sub-hour windows more than 30 days old.
+
+**Dashboard routing** (Traffic overview, variable `sketch_table`): the 5m table only when the range
+**starts** within the last 30 days, else 1h. By age and not by length: a short window 60 days ago must
+not read an emptied table. A "Last 30 days" range usually reads 1h, because `now()` is evaluated a moment
+after the range was.
+
+The three panels no longer use `$__timeFilter`: a bucket is stamped with its start, so a window shorter
+than a bucket (any 15-minute window on the 1h table) would match no row and show **0 addresses**. They
+take every bucket that overlaps the range instead:
+`time_received >= toStartOfInterval($__fromTime, INTERVAL ${sketch_res} SECOND) AND time_received <= $__toTime`.
+The value can therefore include addresses seen up to one bucket outside the range (5 minutes or an hour);
+the panel descriptions say so.
+
+**Existing parts are materialized** (`materialize_ttl_after_modify = 1`), the opposite of 0213. Left
+alone, parts written before 0214 would keep their 90-day delete time, so the table would shrink only
+after 90 days. The rewrite that 0213 avoids does not happen here (source, `v26.8.55.16-lts`): the only
+TTL deletes rows and `ttl_only_drop_parts = 1`, so `MutationsInterpreter` only recalculates the TTL
+times (Wide parts keep their sketch column files; Compact parts, which are small, are rewritten), and
+`MutateTask`'s `ExecutableTaskDropTTLExpiredPartsDecorator` replaces wholly expired parts with empty
+ones. `materialize_ttl_recalculate_only = 1` is not needed for that and would switch the immediate drop
+off. **The upgrade deletes the 5m sketches older than 30 days; they cannot be rebuilt** (the 1h states
+remain). An operator who wants to keep 90 days must change 0214 before running it; afterwards, a longer
+TTL only affects what is still stored.
+
+Cost of the mutation (not measured): at most about 90 day partitions, reading `time_received`.
+
 ## Tests
 
 - `python3 tests/retention_static.py` (no stack): the TTL, the policy, the query-log coupling and the
@@ -149,16 +194,23 @@ moving up to 12 days of raw to the cold disk during the upgrade (about 2 TB per 
   directions with raw = flows_1m/5m/1h = inserted totals before and after each, per replica and through
   the Distributed tables. Not covered: deletion at day 15 (only the recorded delete time is checked),
   `move_factor`, a full disk, moves under load.
+- 5m sketch retention: `tests/dashboards_static.py` (in `make test`, passes) checks the last TTL the
+  migrations give the table (30 days, materialized), the routing variable and the panel filter.
+  `tests/distinct_sketch.py` checks the TTL on both replicas and the filter on a 1-minute window; its
+  `--upgrade-seed` / `--upgrade-verify` check that 45-day-old sketch rows go and 5-day-old ones stay.
+  **Neither stack check has run.**
 - Upgrade path, also **not run yet**, on a stack of the previous revision (base commit `ffb482d`):
 
   ```sh
   git show ffb482d:deploy/docker/clickhouse.yaml > deploy/docker/clickhouse.yaml
-  mv clickhouse/migrations/0213_raw_tiered.sql /tmp/0213.sql
+  mkdir /tmp/t13 && mv clickhouse/migrations/021[34]_*.sql /tmp/t13/
   make up
-  python3 tests/tiered_retention.py --upgrade-seed /tmp/t13-upgrade.json
-  git checkout deploy/docker/clickhouse.yaml && mv /tmp/0213.sql clickhouse/migrations/0213_raw_tiered.sql
+  python3 tests/tiered_retention.py --upgrade-seed /tmp/t13/upgrade.json
+  python3 tests/distinct_sketch.py --upgrade-seed
+  git checkout deploy/docker/clickhouse.yaml && mv /tmp/t13/*.sql clickhouse/migrations/
   make up
-  python3 tests/tiered_retention.py --upgrade-verify /tmp/t13-upgrade.json
+  python3 tests/tiered_retention.py --upgrade-verify /tmp/t13/upgrade.json
+  python3 tests/distinct_sketch.py --upgrade-verify
   ```
 
 ## Proposed docs text
@@ -202,3 +254,18 @@ and under "Disk use per flow":
 test-tiered-retention: up ## Start the stack, then check raw retention tiers: disks, forced moves, raw = rollups (docs/benchmarks/tiered-retention.md)
 	python3 tests/tiered_retention.py
 ```
+
+**5-minute sketch retention** (0214):
+
+- **CHANGELOG.md**, under Unreleased: "`flows_distinct_5m` now keeps 30 days instead of 90 (migration
+  `0214`). Upgrading deletes 5-minute sketches older than 30 days; hourly sketches (365 days) are
+  unchanged. The distinct-address panels read the 5-minute table for ranges starting within 30 days and
+  count every whole bucket that overlaps the range." Also change "(90 days)" in the Unreleased sketch entry.
+- **docs/rollups.md**: "(90 days)" to "(30 days)"; "read `flows_distinct_5m` for ranges up to 90 days" to
+  "read `flows_distinct_5m` for ranges that start within the last 30 days, else `flows_distinct_1h`, over
+  every whole bucket that overlaps the range"; in "Disk of the sketch tables" the 5m totals become 0.27 TB
+  (10,000 flows/s) and up to 1.35 TB (50,000 flows/s) kept 30 days.
+- **docs/schema.md**: `TTL` "90 days (5m)" to "30 days (5m)".
+- **docs/benchmarks/distinct-sketch.md** (dashboard section and proposed text) and **pubhtml/**
+  (`architecture/storage.html`, `druid/gaps.html`, `druid/migration.html`, schema reference, search
+  index): the same "90 days" for the 5m sketch.

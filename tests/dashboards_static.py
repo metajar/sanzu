@@ -71,8 +71,15 @@ BUCKET = "toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${re
 # tables through hidden variables of the overview, bucket on the sketch resolution, and must carry
 # the measured error string of the doc in title, description and legend.
 SKETCH_UID = "sanzu-overview"
-SKETCH_TABLE_SQL = ("SELECT if(toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, "
-                    "'flows_distinct_5m', 'flows_distinct_1h')")
+# Retention of flows_distinct_5m_local (migration 0214). The routing is by age: the 5m table only when
+# the range STARTS within it, so a short window further back reads 1h and not an emptied 5m table.
+SKETCH_5M_DAYS = 30
+# Not $__timeFilter: a bucket is stamped with its start, so a window shorter than a bucket would match
+# none and show 0. Take every bucket that overlaps the range.
+SKETCH_FILTER = ("time_received >= toStartOfInterval($__fromTime, INTERVAL ${sketch_res} SECOND) "
+                 "AND time_received <= $__toTime")
+SKETCH_TABLE_SQL = ("SELECT if(toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= %d*86400, "
+                    "'flows_distinct_5m', 'flows_distinct_1h')" % SKETCH_5M_DAYS)
 SKETCH_RES_SQL = "SELECT if('${sketch_table}' = 'flows_distinct_5m', 300, 3600)"
 SKETCH_BUCKET = "toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${sketch_res}) SECOND)"
 SKETCH_DOC = os.path.join(ROOT, "docs", "benchmarks", "distinct-sketch.md")
@@ -163,8 +170,26 @@ def check_sketch_panel(p, t, where, errs):
         name = (p.get("fieldConfig") or {}).get("defaults", {}).get("displayName", "")
         if err not in name:
             errs.append(f"{where}: legend (displayName) must carry the measured error string {err!r}")
-    if sql.count(SKETCH_BUCKET) != sql.count("toStartOfInterval("):
+    if SKETCH_FILTER not in sql:
+        errs.append(f"{where}: sketch time filter must be {SKETCH_FILTER}")
+    if sql.count(SKETCH_BUCKET) + sql.count(SKETCH_FILTER) != sql.count("toStartOfInterval("):
         errs.append(f"{where}: time bucket must be {SKETCH_BUCKET}")
+
+
+def check_sketch_ttl(errs):
+    """The last TTL the migrations give flows_distinct_5m_local is SKETCH_5M_DAYS, and reaches old parts."""
+    last = None
+    for path in sorted(glob.glob(os.path.join(ROOT, "clickhouse", "migrations", "*.sql"))):
+        with open(path) as f:
+            text = re.sub(r"--[^\n]*", "", f.read())
+        for s in (" ".join(x.split()) for x in text.split(";")):
+            if re.match(r"(ALTER TABLE|CREATE TABLE)( IF (NOT )?EXISTS)? sanzu\.flows_distinct_5m_local\b", s) \
+                    and re.search(r"\bTTL\b", s):
+                last = (os.path.basename(path), s)
+    want = f"MODIFY TTL time_received + INTERVAL {SKETCH_5M_DAYS} DAY SETTINGS materialize_ttl_after_modify = 1"
+    if not last or not last[1].endswith(want) or "ON CLUSTER '{cluster}'" not in last[1]:
+        errs.append(f"clickhouse/migrations: the last TTL of flows_distinct_5m_local must be an ON CLUSTER "
+                    f"'{want}', got {last}")
 
 
 def check_sql(sql, where, raw, filter_vars, errs, sketch=False):
@@ -176,7 +201,7 @@ def check_sql(sql, where, raw, filter_vars, errs, sketch=False):
     for r in refs:
         if f"sanzu.{r}" != table_ref:
             errs.append(f"{where}: reads sanzu.{r}, only {table_ref} allowed")
-    if "$__timeFilter(time_received)" not in sql:
+    if not sketch and "$__timeFilter(time_received)" not in sql:
         errs.append(f"{where}: missing $__timeFilter(time_received)")
     if re.search(r"\$table\b", sql):
         errs.append(f"{where}: use ${{table}}, not $table")
@@ -194,6 +219,8 @@ def check_sql(sql, where, raw, filter_vars, errs, sketch=False):
         if n_tokens != n_scaled:
             errs.append(f"{where}: '{col}' used without the exact scaling '{expr}'")
     for m in re.finditer(r"toStartOfInterval\(", sql):
+        if sketch and sql.startswith(SKETCH_FILTER, m.start() - len("time_received >= ")):
+            continue
         if not sql.startswith(SKETCH_BUCKET if sketch else BUCKET, m.start()):
             errs.append(f"{where}: time bucket must be {SKETCH_BUCKET if sketch else BUCKET}")
     if not raw:
@@ -344,6 +371,7 @@ def main(argv):
         print("dashboards_static: no dashboards found in grafana/dashboards")
         return 1
     errs, seen = [], {}
+    check_sketch_ttl(errs)
     for p in paths:
         check_dashboard(p, errs, seen)
     for e in errs:
