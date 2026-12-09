@@ -415,6 +415,20 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Act.** Fix the grant, run the migration, or correct the credentials in the Connect environment (`CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, the cluster name). The sink resumes by itself.
 
+## SanzuSinkForeignOffsets
+
+**Unreleased: exactly-once delivery mode only.** Warning.
+
+**Meaning.** In the last 15 minutes the sink found, for at least one block, that another row already held the `flows-raw` partition and offset in `sanzu.flows`, while the block's own rows were not there. It treated the block's rows as not stored and inserted them (`sanzu_sink_foreign_offsets_total`). Likely causes: the `flows-raw` topic was recreated the same day (offsets restarted from 0), or rows were inserted by hand with a `kafka_partition` and `kafka_offset` that a real record also has.
+
+**Impact on accuracy.** The block is stored once; nothing is lost and nothing is doubled by the sink. But the `(kafka_partition, kafka_offset)` pair is now held by two different rows, so the provenance audit reports those offsets as shared by different records (`conflicting_pairs`, `reused_offsets`) and **its other counts cannot be trusted for that window** ([schema.md](schema.md#audit)). The duplicate check (`SanzuProvenanceDuplicates`) counts rows beyond the first per pair, so it can fire for the same reason without a delivery fault.
+
+**Check.** Was the topic recreated or Kafka's data lost (`kafka-topics.sh --describe`, creation time against the alert)? Were rows inserted by hand or replayed with provenance set (a DLQ replay of insert records keeps the original pair; that is not foreign)? `SELECT kafka_partition, kafka_offset, count(), uniqExact(time_received, exporter_address) FROM sanzu.flows_local WHERE kafka_partition != 65535 GROUP BY 1, 2 HAVING uniqExact(time_received, exporter_address) > 1 LIMIT 20` lists pairs shared by different flows on a replica (not run in this release's tests).
+
+**Panels.** *Pipeline health*, row *Exactly-once delivery*.
+
+**Act.** If the topic was recreated deliberately, expect the alert for the day's first blocks; the pairs of the old and new incarnations stay shared until the old rows expire (15 days), so audit windows that span the recreation are unreliable. If rows were inserted by hand, stop reusing provenance values: leave `kafka_partition` and `kafka_offset` at their defaults (65535 and the maximum UInt64), which every check ignores.
+
 ## SanzuProvenanceDuplicates
 
 **Unreleased: needs migration 0204 and the `clickhouse-provenance` scrape.** Critical.
