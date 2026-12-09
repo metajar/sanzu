@@ -34,10 +34,12 @@ PROFILES = {
     }),
     "forensics": ({
         "readonly": "2", "max_execution_time": "600", "max_memory_usage": "800000000",
+        "max_memory_usage_for_user": "1200000000",
         "max_bytes_before_external_group_by": "400000000", "max_bytes_before_external_sort": "400000000",
         "max_threads": "4", "priority": "10", "max_concurrent_queries_for_user": "4", "use_query_cache": "0",
     }, {
-        "max_execution_time": ("1", "600"), "max_memory_usage": ("1", "800000000"), "max_threads": ("1", "4"),
+        "max_execution_time": ("1", "600"), "max_memory_usage": ("1", "800000000"),
+        "max_memory_usage_for_user": ("1", "1200000000"), "max_threads": ("1", "4"),
         "priority": ("10", None), "max_concurrent_queries_for_user": ("1", "4"),
         "query_cache_ttl": (None, "60"), "query_cache_share_between_users": "readonly",
     }),
@@ -170,6 +172,29 @@ def seconds(duration):
     return int(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)] if m else None
 
 
+NO_CACHE = re.compile(r"\bSETTINGS\s+use_query_cache\s*=\s*0\s*;?\s*$", re.IGNORECASE)
+
+
+def cached_queries(d):
+    """(where, SQL) of every panel and variable query of the dashboard on uid `clickhouse`."""
+    def uid(node, parent=None):
+        ds = node.get("datasource") or parent
+        return ds.get("uid") if isinstance(ds, dict) else None
+
+    def panels(items):
+        for p in items or []:
+            for t in p.get("targets") or []:
+                if "rawSql" in t and uid(t, p.get("datasource")) == "clickhouse":
+                    yield f"panel {p.get('title')!r} {t.get('refId')}", t["rawSql"]
+            yield from panels(p.get("panels"))
+
+    yield from panels(d.get("panels"))
+    for v in (d.get("templating") or {}).get("list") or []:
+        if v.get("type") == "query" and uid(v) == "clickhouse":
+            q = v.get("query")
+            yield f"variable {v.get('name')}", q.get("rawSql", "") if isinstance(q, dict) else q or ""
+
+
 def check_dashboards():
     ttl = int(PROFILES["grafana"][0]["query_cache_ttl"])
     seen_raw = False
@@ -183,10 +208,14 @@ def check_dashboards():
             errs.append(f"{name}: ClickHouse datasource {sorted(uids - {want})}, want only {want}")
         if name == RAW and want not in uids:
             errs.append(f"{name}: does not use {want}")
-        # A cached result must not outlive the refresh of a dashboard that reads through the cache.
+        # A cached result must not outlive a dashboard's refresh: where the refresh is shorter than
+        # the TTL, every query through the dashboard lane switches the cache off.
         refresh = seconds(d.get("refresh") or "")
-        if want == "clickhouse" and want in uids and refresh and name != "pipeline-health.json" and ttl > refresh:
-            errs.append(f"{name}: refresh {d['refresh']} is shorter than query_cache_ttl {ttl}")
+        if refresh and refresh < ttl:
+            for where, sql in cached_queries(d):
+                if not NO_CACHE.search(sql):
+                    errs.append(f"{name}: {where}: refresh {d['refresh']} is shorter than query_cache_ttl {ttl}: "
+                                "the query must end with SETTINGS use_query_cache = 0")
     if not seen_raw:
         errs.append(f"grafana/dashboards/{RAW} missing")
 

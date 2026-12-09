@@ -115,14 +115,14 @@ def interval_ms(frm, to):
     return max(1000, (to - frm) * 1000 // 1000)
 
 
-def ds_query(sql, frm, to, fmt=1):
-    """Run SQL through Grafana's /api/ds/query. Returns (error or None, list of frames)."""
+def ds_query(sql, frm, to, fmt=1, ds=DS):
+    """Run SQL through Grafana's /api/ds/query on datasource ds. Returns (error or None, list of frames)."""
     body = {
         "from": str(frm * 1000),
         "to": str(to * 1000),
         "queries": [{
             "refId": "A",
-            "datasource": DS,
+            "datasource": ds,
             "editorType": "sql",
             "rawSql": sql,
             "format": fmt,
@@ -278,13 +278,17 @@ def check_dashboard(d, now, errs):
         for t in p.get("targets") or []:
             if t.get("rawSql"):
                 targets.append((p, t))
+    # Every query runs on its own datasource, as in Grafana (raw-flow search: the forensics lane).
+    def panel_ds(p, t):
+        return t.get("datasource") or p.get("datasource")
     if not targets:
         errs.append(f"{uid}: no panel queries")
 
     def hidden_values(table, frm, to):
         vals = dict(others, table=table)  # res reads ${export_interval}
         for name in ("res", "flow_count_expr"):
-            err, frames = ds_query(substitute(var_sql(variables[name]), vals, {}), frm, to)
+            err, frames = ds_query(substitute(var_sql(variables[name]), vals, {}), frm, to,
+                                   ds=variables[name].get("datasource"))
             val = first_value(frames)
             if err or val is None:
                 errs.append(f"{uid}: variable {name} for {table}: {err or 'no value'}")
@@ -292,7 +296,8 @@ def check_dashboard(d, now, errs):
             vals[name] = str(val)
         for name in SKETCH_HIDDEN:
             if name in variables:
-                err, frames = ds_query(substitute(var_sql(variables[name]), vals, {}), frm, to)
+                err, frames = ds_query(substitute(var_sql(variables[name]), vals, {}), frm, to,
+                                   ds=variables[name].get("datasource"))
                 val = first_value(frames)
                 if err or val is None:
                     errs.append(f"{uid}: variable {name}: {err or 'no value'}")
@@ -302,7 +307,7 @@ def check_dashboard(d, now, errs):
             errs.append(f"{uid}: res for {table} is {vals['res']}, want {EXPECTED_RES.get(table)}")
         return vals
 
-    def run(where, sql, fmt, table, frm, to):
+    def run(where, sql, fmt, table, frm, to, ds):
         """Check one substituted query; returns its frames (None on a problem)."""
         left = re.findall(r"\$\{?(?!__)\w+", sql)
         if left:
@@ -311,7 +316,7 @@ def check_dashboard(d, now, errs):
         refs = set(re.findall(r"\bsanzu\.(\w+)", sql))
         if refs != {table} and not (refs and refs <= set(SKETCH_TABLES)):
             errs.append(f"{where}: reads {sorted(refs)}, expected only sanzu.{table}")
-        err, frames = ds_query(sql, frm, to, fmt)
+        err, frames = ds_query(sql, frm, to, fmt, ds)
         if err:
             errs.append(f"{where}: {err}")
             return None
@@ -325,7 +330,7 @@ def check_dashboard(d, now, errs):
         for n in filter_names:
             v = variables[n]
             frames = run(f"{uid} [{label}] variable {n}", substitute(var_sql(v), vals, filters),
-                         1, table, frm, to)
+                         1, table, frm, to, v.get("datasource"))
             opts = column_values(frames or [])
             if mode == "one" and opts:
                 filters[n] = opts[:1]
@@ -344,13 +349,13 @@ def check_dashboard(d, now, errs):
         filters = resolve_filters(tag, vals, table, frm, to, mode)
         for p, t in targets:
             run(f"{uid} [{tag}] panel {p.get('title')!r} {t.get('refId')}",
-                substitute(t["rawSql"], vals, filters), t.get("format", 1), table, frm, to)
+                substitute(t["rawSql"], vals, filters), t.get("format", 1), table, frm, to, panel_ds(p, t))
 
     # Table rule and every query, per test range.
     for label, frm, to, want in test_ranges(now):
         if raw:
             want = "flows"
-        err, frames = ds_query(var_sql(variables["table"]), frm, to)
+        err, frames = ds_query(var_sql(variables["table"]), frm, to, ds=variables["table"].get("datasource"))
         got = first_value(frames)
         if err or got != want:
             errs.append(f"{uid} [{label}]: table variable gave {got!r} ({err or 'ok'}), want {want!r}")
@@ -377,10 +382,11 @@ def check_dashboard(d, now, errs):
             return
         vals.update(others, src=addr)
         filters = resolve_filters("search", vals, "flows", now - 900, now, "all")
-        tables = [t for p, t in targets if p.get("type") == "table"]
+        tables = [(p, t) for p, t in targets if p.get("type") == "table"]
         hits = 0
-        for t in tables:
-            err, frames = ds_query(substitute(t["rawSql"], vals, filters), now - 900, now + 60, t.get("format", 1))
+        for p, t in tables:
+            err, frames = ds_query(substitute(t["rawSql"], vals, filters), now - 900, now + 60, t.get("format", 1),
+                                   panel_ds(p, t))
             if err:
                 errs.append(f"{uid}: search src={addr}: {err}")
             hits += frame_rows(frames)
@@ -403,7 +409,8 @@ def check_dashboard(d, now, errs):
         for t in main.get("targets") or []:
             if not t.get("rawSql"):
                 continue
-            err, frames = ds_query(substitute(t["rawSql"], vals, filters), frm, now, t.get("format", 0))
+            err, frames = ds_query(substitute(t["rawSql"], vals, filters), frm, now, t.get("format", 0),
+                                   panel_ds(main, t))
             if err or frame_rows(frames) == 0:
                 errs.append(f"{uid}: main panel {main.get('title')!r} {t.get('refId')} on {table}: "
                             f"{err or 'no rows'}")

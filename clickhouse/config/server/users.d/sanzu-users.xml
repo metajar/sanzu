@@ -82,9 +82,12 @@
                  The datasource's queryTimeout (590) must stay at least 5 s below: the plugin's
                  driver sends max_execution_time = queryTimeout + 5 (or 4) with every query. -->
             <max_execution_time>600</max_execution_time>
-            <!-- Per query, 800 MB of the container's 2 GB. There is no per-user total: four
-                 concurrent searches may ask for more than the container has. -->
+            <!-- Per query, 800 MB of the container's 2 GB. -->
             <max_memory_usage>800000000</max_memory_usage>
+            <!-- All running searches of this user together, 1.2 GB. Without it four of them could
+                 ask for 3.2 GB: an out-of-memory kill of ClickHouse stops ingest too, not only
+                 the search. Leaves the rest of the container to inserts, merges and dashboards. -->
+            <max_memory_usage_for_user>1200000000</max_memory_usage_for_user>
             <!-- GROUP BY and ORDER BY spill to disk at half the memory limit, so a large
                  aggregation gets slower instead of failing; the other half is for merging. -->
             <max_bytes_before_external_group_by>400000000</max_bytes_before_external_group_by>
@@ -103,6 +106,7 @@
             <constraints>
                 <max_execution_time><min>1</min><max>600</max></max_execution_time>
                 <max_memory_usage><min>1</min><max>800000000</max></max_memory_usage>
+                <max_memory_usage_for_user><min>1</min><max>1200000000</max></max_memory_usage_for_user>
                 <max_threads><min>1</min><max>4</max></max_threads>
                 <priority><min>10</min></priority>
                 <max_concurrent_queries_for_user><min>1</min><max>4</max></max_concurrent_queries_for_user>

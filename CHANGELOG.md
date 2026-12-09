@@ -26,9 +26,9 @@ on a stack yet.
   not been observed.
 - **Query lanes** ([docs/benchmarks/query-lanes.md](docs/benchmarks/query-lanes.md)): a second ClickHouse
   user `grafana_forensics` (profile `forensics`) and Grafana data source **ClickHouse (forensics)** with
-  their own time (600 s), memory (800 MB), thread (4) and concurrency (4) limits (Docker values), used by
+  their own time (600 s), memory (800 MB per query, 1.2 GB for all of them), thread (4) and concurrency (4) limits (Docker values), used by
   Raw flow search. Dashboards run at a higher query priority. Helm:
-  `clickhouse.forensicsLimits` (default 600 s, 2 GB, 4 threads, 4 queries), `clickhouse.queryCache`
+  `clickhouse.forensicsLimits` (default 600 s, 2 GB per query and 4 GB for all of them, 4 threads, 4 queries), `clickhouse.queryCache`
   (512 MiB per replica) and the Secret key `forensics-password`; rendered and asserted by `make test-helm`; not installed on a cluster yet.
 - **Dashboard query cache**: queries of the `grafana` user are cached in ClickHouse for 60 s, so a
   dashboard answer can be up to 60 s old. That bound is read from the ClickHouse 26.8 source;

@@ -128,9 +128,10 @@ PY
         out=$(q "$f" "$sql" 2>&1) && fail "grafana_forensics was allowed: $sql"
         echo "$out" | grep -qE 'ACCESS_DENIED|READONLY' || fail "grafana_forensics: unexpected error for $sql: $out"
     done
-    got=$(q "$f" "SELECT getSetting('max_execution_time'), getSetting('max_memory_usage') FORMAT TSV")
-    [ "$got" = "$(printf '600\t800000000')" ] || fail "forensics profile limits: got '$got'"
-    for s in "max_execution_time = 601" "max_memory_usage = 800000001" "max_memory_usage = 0" "readonly = 0"; do
+    got=$(q "$f" "SELECT getSetting('max_execution_time'), getSetting('max_memory_usage'), getSetting('max_memory_usage_for_user') FORMAT TSV")
+    [ "$got" = "$(printf '600\t800000000\t1200000000')" ] || fail "forensics profile limits: got '$got'"
+    for s in "max_execution_time = 601" "max_memory_usage = 800000001" "max_memory_usage = 0" \
+             "max_memory_usage_for_user = 1200000001" "max_memory_usage_for_user = 0" "readonly = 0"; do
         out=$(q "$f" "SELECT 1 SETTINGS $s" 2>&1) && fail "grafana_forensics could set $s"
         echo "$out" | grep -qE 'SETTING_CONSTRAINT_VIOLATION|READONLY' || fail "grafana_forensics $s: unexpected error: $out"
     done
