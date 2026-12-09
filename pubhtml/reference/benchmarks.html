@@ -414,6 +414,23 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
 <h2 id="rollup-address-studies">Rollup and address studies (unreleased)</h2>
 <p>Four studies on the zipf dataset (3,000,000 flows, 260 exporters, one hour) and on a scratch ClickHouse stack on a shared host. Error and row counts are counts, not load sensitive; CPU figures come from a loaded host (load average 4-50) and carry the spreads stated below. Connect rows/s before and after the changes was not measured in these studies.</p>
 
+<h3 id="storage-and-rollup-ratio">Storage and rollup ratio (T8, T9)</h3>
+<p><span class="badge badge-measured">measured</span> on 3,000,000 zipf flows (enrichers on, one replica, after <code>OPTIMIZE ... FINAL</code>); the sizes of larger rates are <span class="badge badge-extrapolated">extrapolated</span>. <strong>Every rollup figure here is an upper bound for the independent-dimension zipf generator, not a forecast</strong>: the generator draws the AS pair, interfaces, countries and own prefix independently per flow. A synthetic correlated model (each interface sees at most K AS pairs; not measured traffic) gives 0.38 rows per raw row at K = 10 and 0.77 at K = 100, against 0.96 independent.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Table</th><th>Bytes per row</th><th>Rows per raw row (3,000,000 flows)</th></tr></thead>
+  <tbody>
+    <tr><td><code>flows_local</code></td><td>38.6 (compression ratio 6.5)</td><td>1</td></tr>
+    <tr><td><code>flows_1m</code></td><td>16.0</td><td>0.99 (2,975,579 rows)</td></tr>
+    <tr><td><code>flows_5m</code></td><td>14.5</td><td>0.98 (2,927,059 rows)</td></tr>
+    <tr><td><code>flows_1h</code></td><td>13.8</td><td>0.96 (2,872,493 rows)</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The three rollups together cost 43.3 bytes per raw flow, more than the raw table. Per replica, with these keys (an upper bound, not a forecast; the 10,000 and 50,000 flows/s rows include fitted extrapolations): 0.59 TB in total at 1,000 flows/s, 5.7 TB at 10,000 and 27.8 TB at 50,000, of which the 1h rollup kept a year is 0.42, 4.02 and 19.57 TB. Dropping the AS pair from the key would remove 60.4 % of the rows at 3,000,000 flows; enricher outputs add +0.00 %; a per-flow column such as a port adds about 4 %.</p>
+<p><strong>Per-column codecs: not adopted.</strong> Four candidates save 15.1 to 27.0 % of <code>flows_local</code>, but each raises the CPU of the dashboard queries by 10 to 36 % (limit 5 %) and of an INSERT by 3 to 16 % (limit 10 %); median of 9 paired reps on a loaded host. <code>ZSTD(3)</code> on the IPv6 columns alone saves 11.5 %. No migration 0210 exists. Background merge CPU and cold-cache wall-clock were not measured.</p>
+<p><strong>Sketch tables:</strong> 12.2 bytes per raw flow covered at 300,000 flows per bucket and 10.4 at 3,000,000 (measured); extrapolated per replica, up to 9.6 GB/day for <code>flows_distinct_1h</code> and up to 45 GB/day for <code>flows_distinct_5m</code> at 50,000 flows/s, with the same qualifier. Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/rollup-ratio.md">docs/benchmarks/rollup-ratio.md</a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/storage.md">docs/benchmarks/storage.md</a>.</p>
+
 <h3 id="distinct-sketch">Distinct-address sketch (T10)</h3>
 <p><span class="badge badge-measured">measured</span> Precision 14 was the smallest of 12, 14 and 17 whose RMSE is at most 1.0 % in every configuration with 1,000 or more distinct addresses (stated before measuring). Error against <code>uniqExact</code>, 40 seeds:</p>
 <div class="table-wrap">
@@ -488,6 +505,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
     </li>
     <li><a href="#rollup-address-studies">Rollup and address studies (unreleased)</a>
       <ol>
+        <li><a href="#storage-and-rollup-ratio">Storage and rollup ratio (T8, T9)</a></li>
         <li><a href="#distinct-sketch">Distinct-address sketch (T10)</a></li>
         <li><a href="#address-lookup">Raw address lookup (T11)</a></li>
         <li><a href="#enricher-rollup-keys">Enricher outputs as rollup keys (T-ENR)</a></li>

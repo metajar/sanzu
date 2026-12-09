@@ -31,7 +31,7 @@ challenges.
 | R8 | Address index on raw (benchmarked) | T11 | unreleased (bloom_filter, migration 0212, `docs/benchmarks/addr-lookup.md`; equality only, p50/p95 under concurrency not measured) | M | None; performance |
 | R9 | Tiered and longer raw retention | T9 + T13 | open | M | None; retention |
 | R10 | Query lanes and dashboard cache | T14 | open | S–M | Cache staleness bounded by TTL |
-| R11 | Realistic-cardinality generator, rollup ratio, bytes per flow | T7, T8 | open | M | None; it makes sizing claims sourceable |
+| R11 | Realistic-cardinality generator, rollup ratio, bytes per flow | T7, T8 | unreleased (generator; `docs/benchmarks/rollup-ratio.md`: 0.93-0.97 rollup rows per raw row at 3M zipf flows; `docs/benchmarks/storage.md`: 38.6 B per raw flow; upper bounds for independent dimensions, not forecasts) | M | None; it makes sizing claims sourceable |
 | R12 | "Current name" overlay | first study, table row 12 | open | S | Druid-style current labels next to the stamped ones |
 | R13 | Prefix talkers rollup | T12 | evaluated, not kept (about 21 % of raw bytes per day against a 5 % threshold, `docs/benchmarks/prefix-talkers.md`) | M | Exact sums at prefix level past 15 days |
 | D1 | Publish "Coming from Apache Druid" docs | new | open (these drafts) | S | Sets honest expectations |

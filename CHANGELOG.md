@@ -137,6 +137,21 @@ prevented (see Known limitations below).
   background mutation on every replica and is not waited for (watch `system.mutations`); until it
   finishes, existing parts answer as before, only slower. Wall-clock p50/p95 under concurrency was not
   measured.
+- **Rollup ratio and bytes per flow measured** ([docs/rollups.md](docs/rollups.md#sizing-rows-and-disk-per-flow),
+  [docs/benchmarks/rollup-ratio.md](docs/benchmarks/rollup-ratio.md),
+  [docs/benchmarks/storage.md](docs/benchmarks/storage.md); scripts `loadtest/study/dataset.sh`,
+  `rollup_ratio.py`, `bytes_per_flow.py`). On 3,000,000 zipf flows the rollups hold 0.93 to 0.97 rows per
+  raw row (0.998 at 60,000 flows per bucket); a raw flow costs 38.6 bytes and a rollup row 16.0 / 14.5 /
+  13.8 bytes (1m / 5m / 1h), so the three rollups together cost 43.3 bytes per raw flow. Worked sizing per
+  replica: 0.59 TB at 1,000 flows/s, 5.7 TB at 10,000, 27.8 TB at 50,000 (the larger rates include fitted
+  extrapolations). **These are upper bounds for the independent-dimension zipf generator, not forecasts:**
+  a synthetic correlated model gives 0.38 to 0.77 rows per raw row at 3,000,000 flows. Measure your own
+  ratio before sizing. **Per-column codecs are not adopted (no migration 0210):** four candidates save
+  15.1 to 27.0 % of `flows_local` but raise the dashboard query CPU by 10 to 36 % (limit 5 %) and INSERT
+  CPU by 3 to 16 % (limit 10 %); the IPv6-only `ZSTD(3)` saves 11.5 %. The sketch tables cost 10.4 to 12.2
+  bytes per raw flow covered where measured (300,000 to 3,000,000 flows per bucket); extrapolated per
+  replica, up to 9.6 GB/day for `flows_distinct_1h` and up to 45 GB/day for `flows_distinct_5m` at 50,000
+  flows/s (upper bounds, not forecasts).
 - **Prefix talkers rollup: evaluated, not kept** ([docs/benchmarks/prefix-talkers.md](docs/benchmarks/prefix-talkers.md)):
   a 1-hour rollup by /24 (/48) prefix pair would be about 21 % of `flows_local`'s bytes per day at 50,000
   flows/s (extrapolated; threshold 5 %). No table or panel was added.

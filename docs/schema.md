@@ -20,6 +20,8 @@ The rollup tables `flows_1m`, `flows_5m` and `flows_1h` are described in [docs/r
 
 The three rollup tables also have seven enricher key columns (migration 0303): `exporter_nb_site`, `exporter_nb_role`, `exporter_nb_tenant`, `in_if_nb_type`, `out_if_nb_type`, `src_customer_id`, `dst_customer_id`, appended to their sorting keys. They are the "Rollup" column of [schema-enrichers.md](schema-enrichers.md); rows rolled up before the migration carry the empty value ([rollups.md](rollups.md#enricher-keys)).
 
+Bytes on disk per flow (3,000,000 zipf flows, enrichers on): 38.6 in `flows_local`; 16.0, 14.5 and 13.8 per row in `flows_1m`, `flows_5m` and `flows_1h`. The rollup figures are an upper bound for the independent-dimension zipf generator, not a forecast ([rollups.md](rollups.md#sizing-rows-and-disk-per-flow)). Per-column codecs were measured and not adopted, so no codec migration exists (no `0210`).
+
 Cluster `sanzu`: 1 shard (`{shard}` = `01`), replicas `clickhouse-01` and `clickhouse-02`, coordinated by `clickhouse-keeper:9181`. All DDL uses `IF NOT EXISTS` and `ON CLUSTER '{cluster}'` (the `cluster` macro, `sanzu` in Docker, `clickhouse.cluster` in Helm); `Distributed` tables name `'{cluster}'` too.
 
 ## Columns
