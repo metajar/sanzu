@@ -16,7 +16,7 @@ provenance.
 
 --live (stack running; never starts or stops it): the provenance panels run through Grafana
 without error and return a value. Every Prometheus panel expression, with
-$__rate_interval set to 1m, is run through the Prometheus HTTP API and must return at least
+$__rate_interval set to 1m and $__range to 1h, is run through the Prometheus HTTP API and must return at least
 one series, except enrichment panels (sanzu_enrich_*), which may be empty until the
 enrichment processors are deployed. Retries for up to WAIT seconds (default 120).
 Quiet on success; prints problems and exits 1 otherwise. Env: ENV_FILE (./.env), WAIT.
@@ -217,7 +217,7 @@ def live(d):
     for p, t in targets(d):
         if p.get("title") in CLICKHOUSE_PANELS:
             continue
-        expr = t["expr"].replace("$__rate_interval", "1m").replace("${__rate_interval}", "1m")
+        expr = t["expr"].replace("$__rate_interval", "1m").replace("${__rate_interval}", "1m").replace("$__range", "1h")
         url = f"{prom}/api/v1/query?" + urllib.parse.urlencode({"query": expr})
         try:
             with urllib.request.urlopen(url, timeout=10) as r:

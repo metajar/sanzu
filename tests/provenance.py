@@ -485,7 +485,9 @@ def live(tmp, run):
     eq({p: d["extra_rows"] for p, d in res["duplicates"].items()}, {"0": 3, "1": 2}, "duplicates per partition")
 
     # 5. gaps: delete two neighbouring rows inside partition 1
-    q(f"DELETE FROM sanzu.flows_local ON CLUSTER sanzu WHERE {mine} AND dst_port IN (42012, 42013)")
+    # a lightweight DELETE is refused on a table with a projection (prov_bm, 0203): use a mutation
+    q(f"ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DELETE WHERE {mine} AND dst_port IN (42012, 42013) "
+      "SETTINGS mutations_sync = 2")
     res = audit(*window, "--docker", rc=1)
     totals(res, "after delete", duplicate_rows=5, missing=3, dead_lettered=1, unexplained=2)
     eq(res["partitions"]["1"]["examples"], [[pair[12][1], pair[13][1]]], "unexplained offsets")
