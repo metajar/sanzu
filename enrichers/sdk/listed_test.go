@@ -196,6 +196,31 @@ func TestIncompleteTableThenRecovers(t *testing.T) {
 	h.expect(h.one("198.51.100.1"), "", "t")
 }
 
+// The gauge an alert compares data_age_seconds with: there from the start, also
+// before any list succeeded, and only for listed enrichers.
+func TestSyncIntervalGauge(t *testing.T) {
+	for _, c := range []struct {
+		name, settings string
+		source         func(*fake) any
+		want           float64
+	}{
+		{"listed", "  sync_interval: 7m\n", func(f *fake) any { return lister{f} }, 7 * 60},
+		{"listed, default", "", func(f *fake) any { return lister{f} }, 10 * 60},
+		{"listed with lookups", "  sync_interval: 1h\n", listedSource, 60 * 60},
+		{"lookup only", "", func(f *fake) any { return looker{f} }, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake()
+			f.err = errors.New("down")
+			register(t, c.source(f))
+			h := start(t, c.settings)
+			if got := h.metric("sync_interval_seconds"); got != c.want {
+				t.Errorf("sync_interval_seconds = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 func TestListedStale(t *testing.T) {
 	f := newFake("192.0.2.1")
 	register(t, lister{f})

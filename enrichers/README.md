@@ -106,6 +106,7 @@ All carry `processor="<name>"`, prefix `sanzu_enrich_`.
 | `source_requests_total`, `source_latency_seconds` | calls to the source |
 | `sync_rejected_total`, `list_lookup_mismatch_total` | lists not applied / List and Lookup disagreeing |
 | `data_age_seconds`, `entries`, `bytes`, `breaker_open` | gauges |
+| `sync_interval_seconds` | gauge, listed enrichers only: alert on `data_age_seconds > 3 * sync_interval_seconds` |
 
 The ten most missed keys of each enricher are logged every five minutes.
 
