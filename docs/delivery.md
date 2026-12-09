@@ -1,0 +1,130 @@
+# Delivery: what Sanzu guarantees between Kafka and ClickHouse
+
+**Unreleased.** This describes the exactly-once mode on `am/lead-exactly-once`. Release 0.1.1 is at-least-once only. Numbers in this
+page are only ones a run produced; where a test has not run yet, the page says so.
+
+Sanzu has two delivery modes. Both run on the Sanzu build of Connect (the chart refuses the stock `redpandadata/connect` image in either mode,
+because the pipelines need the `sanzu_enrichers` processor). The other exit path is the Bento adapter (`sanzu-bento`).
+
+| Mode | Pipeline | Select with | What it means |
+|---|---|---|---|
+| **exactly-once** (default) | `connect/pipeline.yaml` | `connect.delivery: exactly-once` (Helm), `SANZU_DELIVERY=exactly-once` (Docker) | Raw holds each `flows-raw` record once, across Connect restarts, rebalances and lost replies. Rollups are exact except after an in-ClickHouse write failure (below). |
+| **at-least-once** | `connect/pipeline-at-least-once.yaml` (the 0.1.x pipeline) | `connect.delivery: at-least-once`, `SANZU_DELIVERY=at-least-once` | A block that ClickHouse stored but Connect did not commit is stored again. The fallback and the rollback. |
+
+## The guarantee (exactly-once mode)
+
+**Raw is exact.** For every `flows-raw` record that Connect stores, `sanzu.flows_local` holds it once on every replica, across:
+
+- a Connect crash or kill at any point;
+- an INSERT whose reply is lost or times out;
+- a ClickHouse replica crash or restart during an INSERT;
+- consumer-group rebalances (scaling, rolling restart, a member lost while its writes are still in flight);
+- different batch boundaries on replay;
+- a replay at any later time while the row is still in raw, and a consumer-group reset.
+
+**Rollups are exact except after an in-ClickHouse write failure.** `flows_1m`, `flows_5m` and `flows_1h` count a stored record once, with
+one exception that Sanzu cannot prevent: ClickHouse writes the raw rows and then pushes them to the three rollups through materialized views,
+and those two steps are not one atomic commit ([ClickHouse issue 104661](https://github.com/ClickHouse/ClickHouse/issues/104661)). If a
+push fails after the raw commit (a ClickHouse crash between the two, or a failure inside one rollup's view), the rollups can be short, or
+(when a failed push is followed by a block that overlaps it) differ from each other. One failing push aborts all three. The sink counts the cases it sees
+(`sanzu_sink_rollups_unverified_total`, `sanzu_sink_claims_lost_total`) but not all of them. The rollup reconciliation reports the difference
+about 30 minutes after the hour ends; the triage is in [the runbook](operations-runbook.md#sanzurollupmismatch) and [rollups](rollups.md).
+**Run the provenance audit before rebuilding**: a rebuild copies raw into the rollups, so it is right only when raw is.
+
+The test evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md). At the time of writing that page holds the
+at-least-once baseline (where duplicates do occur); the exactly-once fault matrix is added there when its results are on the branch, and the
+guarantee above is limited to what that matrix covers. Topology: one shard, two replicas. Two shards: not claimed here.
+
+### Conditions
+
+1. Every Connect replica runs the same pipeline version in exactly-once mode against the same schema (dead-letter decisions must agree).
+   When an upgrade or migration changes what is dead-lettered, scale Connect to 0 first. In a rolling update from an older version,
+   duplicates are possible.
+2. Raw retention must outlast Kafka retention plus the longest consumer lag. The chart checks `retentionHours` + 24 h against the 15-day raw TTL
+   (360 h). If a replayed row has already expired from raw, it is stored again and counted again in `flows_1h` (365 days). Rows with
+   `time_received` = 0 land in 1970 and expire at once; replays of them always re-insert.
+3. A partition waits when a stored part is on a replica that does not answer. After `visibility_timeout` (60 minutes) it proceeds and may
+   store that block twice; that is counted (`sanzu_sink_unverified_blocks_total`, critical). It never waits longer, so Kafka retention is not at risk.
+4. A partition that keeps failing transiently holds, with an alert, until the cause is fixed.
+5. Every materialized view on `flows_local` is part of the guarantee: new targets must be replicated tables with a
+   `replicated_deduplication_window` of at least 100000, and a view must not fail on data raw accepts.
+
+### Out of scope
+
+UDP loss before the collector; goflow2 producing a record twice (two offsets); duplicates upstream of Kafka; manual INSERTs;
+`ALTER ... DELETE` on raw (a later replay re-inserts the rows; see [schema](schema.md#deleting-raw-rows-gdpr-style)); the rollup rebuild procedure
+(it uses `deduplicate_insert='disable'`); Keeper data loss; parts lost before replication; and a second [DLQ replay](dlq-replay.md) of `decode`
+records, which are re-produced with new offsets and so stored again.
+
+## How it works
+
+1. **Blocks.** The Kafka input cuts each partition into blocks of consecutive records (`blocks.count`, default 1000, or `blocks.period`,
+   default 5 s) and the `sanzu_block` processor stamps each block with a per-partition sequence number. The output writes a partition's blocks
+   strictly in order: block *n* starts only after block *n-1* resolved.
+2. **Claims.** A block is cut into claims: runs of consecutive rows of one day, at most `sink.maxRows` (50,000). One claim is one INSERT is
+   one part. (Records of different days interleaved in one partition cost one INSERT per run; production traffic interleaves days only
+   around midnight and collector clock skew.)
+3. **Look up, then insert.** Before inserting, the sink asks ClickHouse which of the claim's (partition, offset) pairs are already stored,
+   through the `prov_bm` projection (a bitmap of stored offsets per day, partition and 1024-offset bucket; [schema](schema.md)). It sends
+   only the rest, with `insert_deduplication_token = <topic>:<partition>:<first offset>:<first time_received>:s<shards>`.
+4. **Retry identically.** After an error or an unknown outcome it sends the identical INSERT again (same rows, same token) until it is
+   acknowledged, for at most `identicalRetryTimeout` (10 minutes, shorter than the deduplication window). A retry after a failed rollup push
+   heals the rollups, because the raw part is recognised and the views push again.
+5. **Verify.** After every INSERT the next lookup shows what is stored. A row leaves the work list only when it is visible in a committed part or
+   was dead-lettered by this writer.
+6. **Zombies need no fence.** Two writers claiming the same position: Keeper commits one, the loser's next lookup shows the winner's rows and
+   it continues after them.
+7. **Hits are confirmed** (only when a lookup before our own INSERT finds hits, i.e. a replay): a Detail query checks the part is committed and
+   that `time_received` matches. A hit held by another identity (a recreated topic, a manual INSERT with the same offset) is counted
+   (`sanzu_sink_foreign_offsets_total`) and the row is inserted ([runbook](operations-runbook.md#sanzusinkforeignoffsets)).
+8. **Offsets are committed only after ClickHouse acknowledged** the block.
+
+### Memory and shutdown
+
+Held blocks cost memory (about 6 KB per row after enrichment, a third of that after the final `compact` step). The sink holds at most
+`sink.maxInFlightRows` rows; the default `-1` derives the bound from the container's memory limit (40 % of the Go memory limit divided by 3 KB
+per row), so the memory bound follows the limit you set. Exactly-once defaults to a 1 GiB Connect memory limit (at-least-once keeps 3 GiB).
+The Kafka fetch is bounded by `blocks.fetchMaxBytes` (8 MiB per partition) and the un-acknowledged records per partition by
+`checkpoint_limit` (20,000 by default; the chart checks it is at least `sink.maxRows` + `blocks.count`).
+
+On SIGTERM the sink stops waiting, resolves what it can and leaves the consumer group, so a restart does not leave a ghost member holding
+partitions for the session timeout. The stop time at the final defaults has not been measured on a quiet host; it is not quoted.
+
+### Cost
+
+ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT per claim, at most
+active partitions / `blocks.period` INSERTs per second. The extra storage for `prov_bm` is about 0.007 bytes per row. Measured throughput
+and CPU per row against at-least-once: [benchmarks/exactly-once.md](benchmarks/exactly-once.md) (the quiet-window runs; not quoted here until they exist).
+
+## Metrics and alerts
+
+| Metric | Meaning |
+|---|---|
+| `sanzu_sink_rows_total{result}` | rows `inserted`, `already_stored` (duplicates prevented) or sent to the `dlq` |
+| `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `transient`, `config` |
+| `sanzu_sink_unverified_blocks_total`, `sanzu_sink_rollups_unverified_total` | the guarantee may have been broken for a block / a rollup could not be verified (critical) |
+| `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total`, `sanzu_sink_settles_total` | races lost to another writer, offsets held by another identity, settle waits |
+| `sanzu_sink_errors_total{class}` | `config` errors alert at once |
+| `sanzu_sink_lookup_seconds`, `sanzu_sink_insert_seconds`, `sanzu_sink_insert_rows`, `sanzu_sink_detail_lookups_total` | lookup and INSERT cost |
+| `sanzu_block_in_flight_rows`, `sanzu_block_budget_wait_seconds` | the memory budget |
+| `sanzu_provenance_duplicate_rows`, `sanzu_provenance_check_age_seconds` | the scheduled check for duplicate (partition, offset) pairs in raw ([migration 0204](schema.md)) |
+
+Alerts: SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates,
+SanzuProvenanceCheckStale, SanzuRollupMismatch. Each has an entry in the [runbook](operations-runbook.md).
+
+## Choosing a mode, and changing it
+
+Keep exactly-once unless you have a reason. Use at-least-once if you must stay on the 0.1.x pipeline's behaviour (for example while you
+validate the new pipeline), or as the rollback if exactly-once misbehaves on your data.
+
+**Changing modes is not rolling.** Old and new pods writing the same partitions can store rows twice:
+
+```sh
+kubectl scale deploy/<release>-connect --replicas=0
+helm upgrade <release> deploy/helm/sanzu --set connect.delivery=<mode> ...   # then scale back up (the chart does with replicas)
+```
+
+Docker: set `SANZU_DELIVERY` in `.env` and `make up` (it recreates the one Connect). `connect.pipeline.inputBatchCount` and `inputBatchPeriod`
+are removed (`connect.blocks.*` replaces them); setting them fails the render. Migration 0203 raises the deduplication window on `flows_local`
+and the rollup tables and re-creates the Distributed table with a new sharding key; it also blocks
+lightweight `DELETE` on raw (see [schema](schema.md)).
