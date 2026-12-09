@@ -122,7 +122,7 @@ def env_file():
 
 
 ENV_PATH, ENV = env_file()
-os.environ.setdefault("SANZU_VERSION", "%s-eo" % ENV.get("COMPOSE_PROJECT_NAME", "docker"))
+os.environ.setdefault("SANZU_VERSION", ENV.get("SANZU_VERSION") or "%s-eo" % ENV.get("COMPOSE_PROJECT_NAME", "docker"))
 CH_URL = "http://localhost:%s/" % ENV.get("CLICKHOUSE_HTTP_PORT", "8123")
 CONNECT_URL = "http://localhost:%s" % ENV.get("CONNECT_HTTP_PORT", "4195")
 NETWORK = ENV.get("COMPOSE_PROJECT_NAME", "docker") + "_default"
