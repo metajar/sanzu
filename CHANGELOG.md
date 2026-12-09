@@ -186,7 +186,10 @@ on a stack yet.
   the target of a restore) needs the policy and the cold disk. Parts stored before the upgrade stay on the
   data disk until they expire.
 - **Upgrade, 5-minute distinct-address sketches (`0214`):** `flows_distinct_5m` is kept 30 days instead of
-  90. **The migration deletes the 5-minute sketches older than 30 days; they cannot be rebuilt.** The
+  90. **After the migration, ClickHouse's TTL merges delete the 5-minute sketches older than 30 days
+  (in the background, not inside the migration); they cannot be rebuilt.** The migration only
+  recalculates delete times (`materialize_ttl_recalculate_only = 1`): on ClickHouse 26.8.55.16 dropping
+  the parts inside the mutation left every later mutation of the table unfinished (observed). The
   hourly sketches (365 days) are unchanged. The distinct-address panels read the 5-minute table only for
   ranges that start within the last 30 days, and count every whole bucket that overlaps the range.
 - **Upgrade, query lanes:** new ClickHouse user `grafana_forensics` and Grafana environment variables
