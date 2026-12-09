@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dashboards tour · Sanzu</title>
 <meta name="description" content="The five Sanzu dashboards: what each panel answers, how the Count setting avoids double counting, how a table is picked and what the filters do.">
-<meta name="sanzu:source" content="grafana/dashboards/README.md grafana/dashboards/traffic-overview.json grafana/dashboards/top-talkers.json grafana/dashboards/exporters-interfaces.json grafana/dashboards/raw-flows.json grafana/dashboards/pipeline-health.json grafana/dashboards/operations.json prometheus/rules/sanzu-ops-recording.yaml docs/operations-runbook.md prometheus/rules/sanzu-recording.yaml deploy/helm/sanzu/templates/grafana/dashboards-configmaps.yaml">
+<meta name="sanzu:source" content="grafana/dashboards/README.md docs/rollups.md grafana/dashboards/traffic-overview.json grafana/dashboards/top-talkers.json grafana/dashboards/exporters-interfaces.json grafana/dashboards/raw-flows.json grafana/dashboards/pipeline-health.json grafana/dashboards/operations.json prometheus/rules/sanzu-ops-recording.yaml docs/operations-runbook.md prometheus/rules/sanzu-recording.yaml deploy/helm/sanzu/templates/grafana/dashboards-configmaps.yaml">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/operate/dashboards.html">
 <meta property="og:type" content="website">
@@ -135,7 +135,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>4 of 9</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/traffic-overview.json">grafana/<wbr>dashboards/<wbr>traffic-overview.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/top-talkers.json">grafana/<wbr>dashboards/<wbr>top-talkers.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/exporters-interfaces.json">grafana/<wbr>dashboards/<wbr>exporters-interfaces.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/raw-flows.json">grafana/<wbr>dashboards/<wbr>raw-flows.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/operations.json">grafana/<wbr>dashboards/<wbr>operations.json</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-ops-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/<wbr>operations-runbook.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/grafana/dashboards-configmaps.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>grafana/<wbr>dashboards-configmaps.yaml</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/traffic-overview.json">grafana/<wbr>dashboards/<wbr>traffic-overview.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/top-talkers.json">grafana/<wbr>dashboards/<wbr>top-talkers.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/exporters-interfaces.json">grafana/<wbr>dashboards/<wbr>exporters-interfaces.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/raw-flows.json">grafana/<wbr>dashboards/<wbr>raw-flows.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/pipeline-health.json">grafana/<wbr>dashboards/<wbr>pipeline-health.json</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/operations.json">grafana/<wbr>dashboards/<wbr>operations.json</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-ops-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-ops-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md">docs/<wbr>operations-runbook.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-recording.yaml">prometheus/<wbr>rules/<wbr>sanzu-recording.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/grafana/dashboards-configmaps.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>grafana/<wbr>dashboards-configmaps.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -210,6 +210,9 @@
     <tr><td>Flows/s by flow type</td><td>Which export formats are arriving.</td></tr>
     <tr><td>Traffic (bits/s) and Average bit rate by protocol</td><td>TCP, UDP and the rest.</td></tr>
     <tr><td>Average bit rate and Traffic (bits/s) by exporter</td><td>Which router carries what.</td></tr>
+    <tr><td>Total traffic error and Total packets error</td><td>The sampling error of the two totals, as ±% at 95 %: the true value is within that of the shown one 19 times in 20. See <a href="#sampling-error">Sampling error</a>.</td></tr>
+    <tr><td>Sampling error by exporter</td><td>Per router: bits/s, packets/s and the error of each.</td></tr>
+    <tr><td>Sampling error per bucket</td><td>The error of the total in each time bucket. Short buckets hold fewer sampled packets, so the error is larger than in the totals.</td></tr>
   </tbody>
 </table>
 </div>
@@ -228,7 +231,18 @@
   </tbody>
 </table>
 </div>
+<p>Every table here also has <strong>±% bytes (95%)</strong> and <strong>±% packets (95%)</strong> next to the values, explained under <a href="#sampling-error">Sampling error</a>. The ranked bar charts and the time series show no error; look the entry up in the table.</p>
 <p>Empty values and AS 0 show as <code>(unknown)</code>. Countries and AS numbers are only as true as your GeoIP database; the default one is synthetic test data (<a href="enrichment-data.html">Refresh enrichment data</a>).</p>
+
+<h2 id="sampling-error">Sampling error</h2>
+<p>Routers usually look at one packet in N and the dashboards multiply by N, so a number such as 1.2 Gbit/s is an estimate. Next to it, Traffic overview and Top talkers show how far off it can be: <strong>±3.1 %</strong> means the true value is within 3.1 % of the one shown, with 95 % confidence. It gets smaller the more sampled packets a number rests on: a short time bucket, a small country or a 1:4096 exporter has a larger error than a long range of busy traffic.</p>
+<ul>
+  <li><strong>unsampled</strong>: every record in the cell is 1:1 or has no sampling rate, so there is no sampling error to state (it is not zero error from lost packets).</li>
+  <li><strong>too few samples</strong>: fewer than 50 sampled packets, too few for an honest interval. No number is shown.</li>
+  <li>Numbers have two significant digits.</li>
+  <li>The bytes error is an upper bound: Sanzu does not store packet sizes, so it assumes the worst case (packets up to 1522 bytes). The packets error has no such assumption; with small packets such as DNS the real bytes error is a good deal smaller than the one shown. On a network with jumbo frames, change <code>max_packet_bytes</code> in the dashboard JSON to 9216.</li>
+</ul>
+<p>The number covers random packet sampling only. It does not cover records with an unknown rate (see "Traffic with unknown sampling rate"), exporters that sample whole flows, packets lost on the way to the collector, and the order of near-equal entries at the end of a top list.</p>
 
 <h2 id="exporters-and-interfaces">Exporters and interfaces</h2>
 <p>This dashboard has no Count setting: it shows each router's records as reported. Its extra <strong>Interface</strong> filter matches the input or output interface index, depending on the panel.</p>
@@ -345,6 +359,7 @@
     </li>
     <li><a href="#traffic-overview">Traffic overview</a></li>
     <li><a href="#top-talkers">Top talkers</a></li>
+    <li><a href="#sampling-error">Sampling error</a></li>
     <li><a href="#exporters-and-interfaces">Exporters and interfaces</a></li>
     <li><a href="#raw-flow-search">Raw flow search</a></li>
     <li><a href="#sanzu-operations">Sanzu operations</a></li>
