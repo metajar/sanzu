@@ -32,7 +32,9 @@ at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/deliv
     After a hard stop the next owner heals: for rows stored in a part younger than `identical_retry_timeout` that it did not
     send, it recovers the original token from `system.query_log` (via `system.part_log`) and re-sends the identical INSERT
     when it can prove the exact row set; otherwise it counts `sanzu_sink_rollups_unverified_total` and
-    `sanzu_sink_rollup_heals_total{result}` with a WARN. A merged part heals exactly too (migration 0205,
+    `sanzu_sink_rollup_heals_total{result}` with a WARN. When the creating INSERT's rollup parts are all in `system.part_log`
+    (`rollup_tables` option of the sink) the pushes happened and the result is `mv_ok`, nothing counted. A heal read that fails 3 times
+    counts `no_log`; a block number reused after TRUNCATE or DROP PARTITION counts `rowset_mismatch`. A merged part heals exactly too (migration 0205,
     `enable_block_number_column`); only parts merged before 0205, or whose rows were deleted, are counted. Needs `system.part_log` and `system.query_log` enabled and column grants for
     `sanzu_ingest` (users.xml, chi.yaml); without them the heal counts (`no_log`) and never blocks ingestion. Connect refuses to
     start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice
