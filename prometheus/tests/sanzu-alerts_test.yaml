@@ -404,7 +404,7 @@ tests:
               replica: clickhouse-01
             exp_annotations:
               summary: "2 hour(s) of flows_1h on clickhouse-01 disagree with the raw flows"
-              description: "On ClickHouse replica clickhouse-01, flows, bytes or packets in flows_1h_local differ from flows_local for 2 closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica and decide which side is wrong before repairing (docs/rollups.md, When SanzuRollupMismatch fires): if all three rollups agree and raw is higher, run the provenance audit first, because raw may hold a block twice and rebuilding from raw would copy it. Rebuild a rollup only by deleting the hour first; re-inserting without the delete counts it twice."
+              description: "On ClickHouse replica clickhouse-01, flows, bytes or packets in flows_1h_local differ from flows_local for 2 closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica, then run the provenance audit for each hour before rebuilding anything (docs/rollups.md, When SanzuRollupMismatch fires): if it reports duplicate rows, raw holds a block twice and the rollups that differ from raw are the correct ones (one rollup may be doubled along with raw), so rebuilding from raw would copy the duplicates; leave the hour and record it. Only with no duplicates reported, rebuild the differing rollup, deleting the hour first; re-inserting without the delete counts it twice."
 
   # SanzuRollupReconcileStale: newest check older than an hour. clickhouse-01 is checked every
   # 15 minutes (age saws up to 900 s: silent); clickhouse-02 stopped 50 minutes before the
