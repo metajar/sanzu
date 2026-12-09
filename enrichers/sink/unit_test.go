@@ -988,3 +988,57 @@ func TestDrainSkipsTheMinimumInsertInterval(t *testing.T) {
 		t.Errorf("INSERT sizes %v, want two", f.insertSizes)
 	}
 }
+
+type delayBackend struct {
+	Backend
+	d time.Duration
+}
+
+func (b *delayBackend) Insert(ctx context.Context, r InsertRequest) error {
+	time.Sleep(b.d)
+	return b.Backend.Insert(ctx, r)
+}
+func (b *delayBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
+	time.Sleep(b.d)
+	return b.Backend.Lookup(ctx, q)
+}
+func (b *delayBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
+	time.Sleep(b.d)
+	return b.Backend.Detail(ctx, q)
+}
+
+// A block whose rows change day at every record (collector clocks interleaved around midnight) is
+// cut into one claim per run; resolved one at a time at ClickHouse latency that is minutes for a
+// few thousand rows. They are independent, so they are resolved concurrently.
+func TestShortDayRunsAreResolvedConcurrently(t *testing.T) {
+	run := func(conc int) (time.Duration, int) {
+		clock := newVClock()
+		f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+		be := &delayBackend{Backend: f, d: 10 * time.Millisecond}
+		s := New(Config{Topic: "flows-raw", Now: time.Now, Sleep: func(ctx context.Context, d time.Duration) error { return nil },
+			Metrics: &countMetrics{}, ReportInterval: -1, ClaimConcurrency: conc}, be)
+		if err := s.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		blk := Block{Topic: "flows-raw", Partition: 0, Seq: 1}
+		for o := int64(0); o < 64; o++ {
+			ts := t0 + int64(o%2)*86400 // the day alternates on every record
+			blk.Rows = append(blk.Rows, Row{Partition: 0, Offset: o, Time: ts, Body: []byte(fmt.Sprintf(`{"o":%d}`, o))})
+		}
+		start := time.Now()
+		res, err := s.Write(context.Background(), blk)
+		if err != nil || len(res.Failures) != 0 {
+			t.Fatalf("conc %d: %v %v", conc, err, res.Failures)
+		}
+		return time.Since(start), len(f.insertSizes)
+	}
+	seq, nSeq := run(1)
+	par, nPar := run(8)
+	if nSeq != 64 || nPar != 64 {
+		t.Errorf("INSERTs: sequential %d, concurrent %d, want 64 claims each", nSeq, nPar)
+	}
+	if par*3 > seq {
+		t.Errorf("concurrent %v is not at least 3x faster than sequential %v", par, seq)
+	}
+}

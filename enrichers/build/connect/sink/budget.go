@@ -29,6 +29,12 @@ var processBudget = newBudget()
 
 func budgetKey(partition, seq string) string { return partition + "/" + seq }
 
+func (b *budget) limitRows() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.limit
+}
+
 // setLimit sets the cap (every sanzu_block instance of a process carries the same value).
 func (b *budget) setLimit(n int) {
 	b.mu.Lock()

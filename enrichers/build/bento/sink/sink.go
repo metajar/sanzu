@@ -65,6 +65,7 @@ func outputSpec() *service.ConfigSpec {
 		Field(service.NewStringEnumField("mode", "claims", "rows").Description("claims: sequenced claims. rows: DLQ replay, no sequencing, token per row from token_meta.").Default("claims")).
 		Field(service.NewStringField("token_meta").Description("rows mode: metadata key holding the per-row token.").Default("")).
 		Field(service.NewIntField("max_rows").Default(50000)).
+		Field(service.NewIntField("claim_concurrency").Description("Claims of one block (a block is cut at every day change, so a midnight with interleaved collector clocks gives many short ones) resolved at a time; 1 = one at a time. EXPERIMENTAL above 1: the property test (which covers the claim state machine) runs claims one at a time.").Default(1)).
 		Field(service.NewDurationField("min_insert_interval").Description("Minimum time between INSERTs of one partition.").Default("5s")).
 		Field(service.NewDurationField("identical_retry_timeout").Default("10m")).
 		Field(service.NewDurationField("visibility_timeout").Default("60m")).
@@ -133,7 +134,7 @@ func newOutput(conf *service.ParsedConfig, res *service.Resources) (service.Batc
 		return nil, none, 0, err
 	}
 	cfg := core.Config{
-		Topic: str("topic"), Mode: mode, MaxRows: num("max_rows"), MinInsertInterval: dur("min_insert_interval"),
+		Topic: str("topic"), Mode: mode, MaxRows: num("max_rows"), ClaimConcurrency: num("claim_concurrency"), MinInsertInterval: dur("min_insert_interval"),
 		IdenticalRetryTimeout: dur("identical_retry_timeout"), VisibilityTimeout: dur("visibility_timeout"),
 		MaxInFlight: num("max_in_flight"), BackoffInitial: dur("backoff", "initial"), BackoffMax: dur("backoff", "max"),
 		Settle:              dur("settle"),
@@ -210,6 +211,7 @@ func (o *output) WriteBatch(ctx context.Context, batch service.MessageBatch) err
 				processBudget.release(k)
 			}
 		}
+		setInFlightGauge()
 	}()
 	rows := make([]core.Row, len(batch))
 	groups := map[[2]uint64]*group{}
@@ -376,11 +378,13 @@ func timeReceived(body []byte) int64 {
 // ---- sanzu_block ----
 
 type block struct {
-	topic string
-	mu    sync.Mutex
-	seq   map[string]uint64
-	log   *service.Logger
-	wait  *service.MetricTimer
+	topic    string
+	mu       sync.Mutex
+	seq      map[string]uint64
+	log      *service.Logger
+	wait     *service.MetricTimer
+	maxBatch int // largest batch seen
+	warned   int // requirement (partitions x max batch) already warned about
 }
 
 func newBlock(conf *service.ParsedConfig, res *service.Resources) (service.BatchProcessor, error) {
@@ -397,6 +401,7 @@ func newBlock(conf *service.ParsedConfig, res *service.Resources) (service.Batch
 		res.Logger().Infof("sanzu_block: max_in_flight_rows derived from the memory limit: %d", max)
 	}
 	processBudget.setLimit(max)
+	inFlightGauge = res.Metrics().NewGauge("sanzu_block_in_flight_rows")
 	return &block{topic: topic, seq: map[string]uint64{}, log: res.Logger(), wait: res.Metrics().NewTimer("sanzu_block_budget_wait_seconds")}, nil
 }
 
@@ -423,13 +428,25 @@ func (b *block) ProcessBatch(ctx context.Context, batch service.MessageBatch) ([
 	b.mu.Lock()
 	b.seq[first]++
 	n := strconv.FormatUint(b.seq[first], 10)
+	if len(batch) > b.maxBatch {
+		b.maxBatch = len(batch)
+	}
+	need := len(b.seq) * b.maxBatch
+	warn := need > b.warned && processBudget.limitRows() > 0 && processBudget.limitRows() < need
+	if warn {
+		b.warned = need
+	}
 	b.mu.Unlock()
+	if warn {
+		b.log.Warnf("sanzu_block: max_in_flight_rows (%d) is below partitions x batch size (%d x %d = %d): partitions will take turns instead of filling their blocks; raise the memory limit or max_in_flight_rows, or lower the input batching count", processBudget.limitRows(), need/b.maxBatch, b.maxBatch, need)
+	}
 	started := time.Now()
 	if err := processBudget.acquire(ctx, budgetKey(first, n), len(batch), func(waited time.Duration, used, limit int) {
 		b.log.Warnf("sanzu_block: waiting %s for the in-flight row budget (%d of %d rows held downstream): the sink or ClickHouse is slower than the input", waited.Round(time.Second), used, limit)
 	}); err != nil {
 		return nil, err
 	}
+	setInFlightGauge()
 	if d := time.Since(started); d > time.Millisecond {
 		b.wait.Timing(int64(d))
 	}
@@ -440,6 +457,16 @@ func (b *block) ProcessBatch(ctx context.Context, batch service.MessageBatch) ([
 }
 
 func (b *block) Close(context.Context) error { return nil }
+
+// inFlightGauge is sanzu_block_in_flight_rows: the rows held between the processor and the end of
+// the output's write (a leak would show as a value that never returns to 0).
+var inFlightGauge *service.MetricGauge
+
+func setInFlightGauge() {
+	if g := inFlightGauge; g != nil {
+		g.Set(int64(processBudget.inFlight()))
+	}
+}
 
 // ---- metrics and logging ----
 

@@ -196,7 +196,7 @@ func newHarness(sc scenario) *harness {
 	}
 	for i := 0; i < sc.writers; i++ {
 		m := &countMetrics{}
-		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
+		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, ClaimConcurrency: 1, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: visibility, MaxInFlight: 4,
 			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.clock.Sleep,
 			Metrics: m, Variant: sc.variant, ReportInterval: -1, Settle: 10 * time.Second}

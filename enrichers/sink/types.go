@@ -63,7 +63,13 @@ type Config struct {
 	Topic string
 	Mode  string // "claims" (default) | "rows"
 
-	MaxRows               int
+	MaxRows int
+	// ClaimConcurrency: claims of one group (a block cut at every day change: a midnight with
+	// interleaved collector clocks gives hundreds of short ones) are resolved this many at a time.
+	// EXPERIMENTAL above 1: the property harness resolves claims one at a time, so interleavings of
+	// the :v re-claim, settle and foreign-identity logic across claims of one day are not covered.
+	// Default 1 (one at a time).
+	ClaimConcurrency      int
 	MinInsertInterval     time.Duration
 	IdenticalRetryTimeout time.Duration
 	VisibilityTimeout     time.Duration
@@ -95,6 +101,9 @@ type Config struct {
 func (c *Config) defaults() {
 	if c.Mode == "" {
 		c.Mode = "claims"
+	}
+	if c.ClaimConcurrency <= 0 {
+		c.ClaimConcurrency = 1
 	}
 	if c.MaxRows <= 0 {
 		c.MaxRows = 50000
