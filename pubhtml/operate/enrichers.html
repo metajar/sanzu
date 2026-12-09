@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Enrichers · Sanzu</title>
+<meta name="description" content="Add columns from NetBox, a customer table or your own source to every flow, know how fresh they are, and write an enricher in 15 minutes.">
+<meta name="sanzu:source" content="docs/enrichers.md enrichers/README.md docs/benchmarks/enrichers.md">
+<!-- site:head -->
+<link rel="canonical" href="https://sanzu.henrynetworks.com/operate/enrichers.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Sanzu">
+<meta property="og:title" content="Enrichers · Sanzu">
+<meta property="og:description" content="Add columns from NetBox, a customer table or your own source to every flow, know how fresh they are, and write an enricher in 15 minutes.">
+<meta property="og:url" content="https://sanzu.henrynetworks.com/operate/enrichers.html">
+<meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#0b2540">
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="preload" href="../assets/fonts/public-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="../assets/css/site.css">
+<script src="../assets/js/theme.js"></script>
+<script src="../assets/js/site.js" defer></script>
+<!-- /site:head -->
+</head>
+<body>
+<!-- site:header -->
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="masthead">
+  <div class="masthead-row">
+    <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
+    <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
+    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <div class="search js-only" role="search">
+      <label class="visually-hidden" for="search-input">Search the documentation</label>
+      <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+      <input id="search-input" class="search-input" type="search" placeholder="Search docs" autocomplete="off" spellcheck="false" data-index="../search-index.json" data-root="../" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list">
+      <kbd class="search-key" aria-hidden="true">/</kbd>
+      <div id="search-results" class="search-results" role="listbox" aria-label="Search results" hidden></div>
+    </div>
+    <a class="masthead-link" href="https://github.com/metajar/sanzu"><svg class="icon" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" focusable="false"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="masthead-link-text">GitHub</span></a>
+    <button class="theme-toggle js-only" type="button" aria-label="Switch colour theme" title="Switch colour theme"><svg class="icon" viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 3a7 7 0 0 1 0 14z" fill="currentColor"/></svg></button>
+  </div>
+</header>
+<!-- /site:header -->
+<div class="layout">
+<!-- site:nav -->
+<nav class="sidebar" id="sidebar" aria-label="Documentation">
+  <div class="nav-section">
+    <h2 class="nav-heading">Overview</h2>
+    <ol class="nav-list">
+      <li><a href="../index.html">Sanzu at a glance</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Learn</h2>
+    <ol class="nav-list">
+      <li><a href="../learn/flow-telemetry.html">What flow telemetry is</a></li>
+      <li><a href="../learn/why-a-pipeline.html">Why a pipeline</a></li>
+      <li><a href="../learn/components.html">The components</a></li>
+      <li><a href="../learn/life-of-a-flow.html">The life of one flow</a></li>
+      <li><a href="../learn/glossary.html">Glossary</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Architecture</h2>
+    <ol class="nav-list">
+      <li><a href="../architecture/index.html">Overview and data contracts</a></li>
+      <li><a href="../architecture/delivery.html">Delivery, retries and the DLQ</a></li>
+      <li><a href="../architecture/enrichment.html">Enrichment design</a></li>
+      <li><a href="../architecture/storage.html">Schema, rollups and retention</a></li>
+      <li><a href="../architecture/kubernetes.html">High availability and backups</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Get started</h2>
+    <ol class="nav-list">
+      <li><a href="../start/quick-start.html">Docker quick start</a></li>
+      <li><a href="../start/your-own-flows.html">Send your own flows</a></li>
+      <li><a href="../start/onboarding-exporter.html">Onboard an exporter</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Operate</h2>
+    <ol class="nav-list">
+      <li><a href="../operate/helm-install.html">Install on Kubernetes</a></li>
+      <li><a href="../operate/sizing.html">Sizing and scaling</a></li>
+      <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
+      <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
+      <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/enrichers.html" aria-current="page">Enrichers</a></li>
+      <li><a href="../operate/dlq-replay.html">Replay the DLQ</a></li>
+      <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
+      <li><a href="../operate/security.html">Security model</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Reference</h2>
+    <ol class="nav-list">
+      <li><a href="../reference/schema.html">Schema columns</a></li>
+      <li><a href="../reference/make-targets.html">Make targets</a></li>
+      <li><a href="../reference/helm-values.html">Helm values</a></li>
+      <li><a href="../reference/versions.html">Pinned versions</a></li>
+      <li><a href="../reference/benchmarks.html">Benchmarks</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Releases</h2>
+    <ol class="nav-list">
+      <li><a href="../releases/index.html">Release notes</a></li>
+      <li><a href="../releases/known-limitations.html">Known limitations</a></li>
+    </ol>
+  </div>
+  <div class="nav-section">
+    <h2 class="nav-heading">Project</h2>
+    <ol class="nav-list">
+      <li><a href="../contributing/index.html">Source, tests and CI</a></li>
+    </ol>
+  </div>
+</nav>
+<!-- /site:nav -->
+<main id="main" tabindex="-1">
+<article class="doc">
+<header class="titleblock">
+  <div class="titleblock-main">
+    <h1>Enrichers</h1>
+    <p class="lead">An enricher adds columns to every flow from a source outside the flow: NetBox, an IPAM, a billing system, a service you write. You write the part that talks to the source; the Sanzu enricher SDK keeps the answers in memory inside Redpanda Connect, so storing a flow never waits for a call it can avoid. Three ship with Sanzu, all <strong>off by default</strong>:</p>
+  </div>
+<!-- site:sheet -->
+<dl class="sheet">
+  <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Operate</dd></div>
+  <div class="sheet-cell"><dt>Sheet</dt><dd>6 of 9</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/<wbr>enrichers.md</a><a href="https://github.com/metajar/sanzu/blob/main/enrichers/README.md">enrichers/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/enrichers.md">docs/<wbr>benchmarks/<wbr>enrichers.md</a></dd></div>
+</dl>
+<!-- /site:sheet -->
+</header>
+
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Enricher</th><th>Looks up</th><th>Writes</th><th>Source</th></tr></thead>
+  <tbody>
+    <tr><td><code>netbox_device</code></td><td>the exporter's address</td><td><code>exporter_nb_*</code></td><td>NetBox</td></tr>
+    <tr><td><code>netbox_interface</code></td><td>the exporter's in and out interface</td><td><code>in_if_nb_*</code>, <code>out_if_nb_*</code></td><td>NetBox</td></tr>
+    <tr><td><code>customer</code></td><td>source and destination address (longest prefix)</td><td><code>src_customer_*</code>, <code>dst_customer_*</code></td><td>a CSV file or URL</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Enrichers run after the four built-in processors (exporter, interface, GeoIP, prefix: <a href="../architecture/enrichment.html">enrichment.md</a>) and never write their columns. Column types and the full list: <a href="https://github.com/metajar/sanzu/blob/main/docs/schema-enrichers.md">schema-enrichers.md</a>. Writing your own: <a href="#write-your-own-in-15-minutes">below</a>. The developer reference is <a href="https://github.com/metajar/sanzu/blob/main/enrichers/README.md">enrichers/README.md</a>.</p>
+<p>Enrichers need the Sanzu build of Redpanda Connect (<code>sanzu-connect</code>, <code>enrichers/build/</code>). The stock image does not start with this repository's <code>connect/</code> directory.</p>
+<h2 id="try-it">Try it</h2>
+<pre><code>make up-enrichers          # the stack plus a NetBox test double, all three enrichers on
+curl -s 'http://localhost:8123/' --data-binary "
+  SELECT exporter_nb_name, in_if_nb_name, in_if_nb_description, src_customer_name, enrich_missing
+  FROM sanzu.flows WHERE time_received &gt; now() - 60 AND exporter_nb_name != '' LIMIT 5 FORMAT PrettyCompact"
+make down</code></pre>
+<p>The double (<code>enrichers/netbox/netboxtest</code>) holds the demo exporters of <code>connect/data/</code>. It is a test double, not NetBox.</p>
+<h2 id="flags-what-an-empty-value-means">Flags: what an empty value means</h2>
+<p>A flow is always stored. What an enricher could not do is recorded in <code>enrich_missing</code>:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Flag</th><th>Meaning</th><th>The value</th></tr></thead>
+  <tbody>
+    <tr><td><code>&lt;name&gt;</code></td><td>the source has no such object, as of processing</td><td>empty, and that is the truth</td></tr>
+    <tr><td><code>&lt;name&gt;:unavailable</code></td><td>it could not be determined: source down and nothing cached, no list loaded yet, an ambiguous match, columns missing in ClickHouse, a broken configuration</td><td>empty: <strong>a gap</strong></td></tr>
+    <tr><td><code>&lt;name&gt;:stale</code></td><td>the source is failing and the value is older than <code>stale_after</code></td><td>present, probably right</td></tr>
+  </tbody>
+</table>
+</div>
+<p><code>netbox_interface</code> and <code>customer</code> do two lookups per flow (in/out, source/destination); there is one flag per enricher, so look at the columns to see which side it is about.</p>
+<pre><code>-- rows an enricher could not resolve (the gaps), last hour
+SELECT count() FROM sanzu.flows
+WHERE time_received &gt; now() - INTERVAL 1 HOUR AND has(enrich_missing, 'netbox_interface:unavailable');
+
+-- any flag of one enricher
+SELECT arrayJoin(arrayFilter(x -&gt; startsWith(x, 'netbox_interface'), enrich_missing)) AS flag, count()
+FROM sanzu.flows WHERE time_received &gt; now() - INTERVAL 1 HOUR GROUP BY flag;
+
+-- exporters NetBox does not know
+SELECT DISTINCT exporter_address FROM sanzu.flows
+WHERE time_received &gt; now() - INTERVAL 1 HOUR AND has(enrich_missing, 'netbox_device');</code></pre>
+<p>A key that the flow simply does not carry (interface index 0, address <code>::</code>, or an interface name the <code>interface</code> processor already flagged) is skipped: no lookup, no flag.</p>
+<p>Rows are not repaired later. ClickHouse mutations on the raw table are heavy and the rollup views never fire again, so <code>:unavailable</code> rows stay as they are.</p>
+<h2 id="how-fresh-is-a-value">How fresh is a value?</h2>
+<p>An enricher either <strong>lists</strong> its source (all three shipped ones) or <strong>looks up</strong> one key at a time.</p>
+<ul>
+  <li><strong>Listed.</strong> Every <code>sync_interval</code> (10 minutes, ±10 %) the whole source is read and the table in memory is replaced in one step. A change at the source, including a rename of a device's site or a deletion, reaches flows within <code>sync_interval</code> + the time the list takes. A key that is not in a complete table is "not found" without a call.</li>
+  <li><strong>Lookup only</strong> (<code>netbox_interface</code> with <code>mode: lookup</code>, <code>remote</code> without <code>list</code>). A value is re-read after <code>ttl</code> (15 minutes), a "not found" or "ambiguous" after <code>negative_ttl</code> (1 minute). Both are refreshed ahead at 80 % of that time and served while they are refetched. A flow with a key not in the cache waits at most <code>wait_budget</code> (20 ms), and all flows together at most <code>wait_allowance</code> (50 ms per second per enricher and replica); after that it is stored flagged <code>:unavailable</code> while the answer is fetched for the flows that follow.</li>
+  <li><strong>Source failing.</strong> Values already in memory keep being used. Beyond <code>stale_after</code> (listed: 2 x <code>sync_interval</code>; lookup: <code>ttl</code>) the flows are flagged <code>:stale</code>. There is no age at which values are thrown away.</li>
+  <li><strong>"As of the flow" means "as of processing".</strong> After consumer lag, an outage or a DLQ replay, flows get the values current when they are processed, not when they were captured. Two Connect replicas can differ for up to one sync interval.</li>
+  <li><strong>Restarts.</strong> Each accepted list is saved to <code>SANZU_ENRICH_SNAPSHOT_DIR</code>; a restarted Connect starts from it (flagged <code>:stale</code> if old) instead of waiting. With no snapshot and the source down, the first flows wait up to <code>preload_wait</code> (2 minutes; Kafka buffers them), then are stored flagged <code>:unavailable</code>.</li>
+  <li><strong>A suspicious list is refused.</strong> An empty list, or one that would drop more than 10 % of the entries (and more than 10 entries), is not applied: the old table stays and <code>sanzu_enrich_sync_rejected_total</code> rises. For an intended mass deletion raise <code>max_delete_ratio</code>, or delete <code>&lt;snapshot_dir&gt;/&lt;name&gt;.snap</code> and restart.</li>
+</ul>
+<p>Source load does not depend on the flow rate: a listed enricher reads its source once per <code>sync_interval</code> per Connect replica; a lookup one asks once per distinct key per <code>ttl</code> per replica, capped by <code>source_rps</code> (20).</p>
+<h2 id="netbox">NetBox</h2>
+<p>NetBox 4.x REST API. Both enrichers find the device by <code>exporter_address</code> = its <strong>primary</strong> IPv4 or IPv6 address; if your exporters send from a loopback, make that the primary address. Virtual machines and members of a virtual chassis without their own primary address are not found. Two devices with the same primary address (two VRFs) are ambiguous: <code>:unavailable</code>, never a guess.</p>
+<p><strong><code>netbox_device</code></strong>: <code>exporter_nb_name</code>, <code>_site</code>, <code>_role</code>, <code>_tenant</code>, <code>_platform</code>.</p>
+<p><strong><code>netbox_interface</code></strong>: <code>in_if_nb_*</code> and <code>out_if_nb_*</code>: <code>name</code>, <code>description</code>, <code>speed</code> (bit/s), <code>type</code>, <code>tags</code> (slugs). Two ways to match the flow's interface:</p>
+<ul>
+  <li><code>ifindex_field</code> set to a NetBox interface custom field that holds the SNMP ifIndex (e.g. <code>snmp_index</code>): preferred, it depends on nothing else.</li>
+  <li>empty (default): by <code>in_if_name</code> / <code>out_if_name</code>, which the <code>interface</code> processor takes from your <code>interfaces.csv</code>. Vendor abbreviations match (<code>Gi0/0/1</code> = <code>GigabitEthernet0/0/1</code>). An exporter that is not in the CSV has no name to match with.</li>
+</ul>
+<p><code>mode: list</code> (default) keeps every interface in memory. <code>mode: lookup</code> asks per interface (three requests each) and caches: for estates where listing is too slow.</p>
+<p><strong>Token rights</strong> (read only): <code>dcim.device</code>, <code>dcim.interface</code>, <code>ipam.ipaddress</code> "view". A token that may see only part of the estate looks like deletions to the enricher: the guard above refuses the list.</p>
+<p>NetBox and the CSVs overlap (names, sites). Each writes its own columns; query the <code>*_nb_*</code> ones if NetBox is your source of truth.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Setting</th><th>Variable (Docker)</th><th>Helm</th></tr></thead>
+  <tbody>
+    <tr><td>on/off</td><td><code>SANZU_ENRICH_NETBOX_DEVICE_ENABLED</code>, <code>SANZU_ENRICH_NETBOX_INTERFACE_ENABLED</code></td><td><code>enrichers.&lt;name&gt;.enabled</code></td></tr>
+    <tr><td>URL</td><td><code>SANZU_ENRICH_NETBOX_DEVICE_URL</code>, <code>SANZU_ENRICH_NETBOX_INTERFACE_URL</code></td><td><code>enrichers.&lt;name&gt;.config.url</code></td></tr>
+    <tr><td>token</td><td><code>SANZU_ENRICH_NETBOX_DEVICE_TOKEN</code>, <code>SANZU_ENRICH_NETBOX_INTERFACE_TOKEN</code></td><td><code>enrichers.&lt;name&gt;.secretRef.token</code></td></tr>
+    <tr><td>ifIndex custom field</td><td><code>SANZU_ENRICH_NETBOX_INTERFACE_IFINDEX_FIELD</code></td><td><code>enrichers.netbox_interface.config.ifindex_field</code></td></tr>
+    <tr><td>list or lookup</td><td><code>SANZU_ENRICH_NETBOX_INTERFACE_MODE</code></td><td><code>enrichers.netbox_interface.config.mode</code></td></tr>
+  </tbody>
+</table>
+</div>
+<h2 id="customer">Customer</h2>
+<p><code>src_customer_id</code>, <code>src_customer_name</code>, <code>dst_customer_id</code>, <code>dst_customer_name</code>: the most specific customer prefix containing the address. The source is a CSV file or an <code>http(s)://</code> URL serving it:</p>
+<pre><code>prefix,customer_id,customer_name
+10.0.1.0/24,C-1002,Globex
+10.0.1.128/25,C-1003,Globex Analytics</code></pre>
+<p>The header is required; <code>#</code> starts a comment; a bad line, or one prefix with two customers, rejects the whole list (the previous table stays).</p>
+<p>An address in no prefix is "not a customer": empty columns, <strong>no flag</strong>. Only addresses inside <code>own_ranges</code> (space you hand to customers) with no customer are flagged <code>customer</code>.</p>
+<p><code>customer_id</code> is your billing or CRM customer; <code>src_net_tenant</code> (the <code>prefix</code> processor) is the tenant of your own prefixes. Both are kept.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Setting</th><th>Variable (Docker)</th><th>Helm</th></tr></thead>
+  <tbody>
+    <tr><td>on/off</td><td><code>SANZU_ENRICH_CUSTOMER_ENABLED</code></td><td><code>enrichers.customer.enabled</code></td></tr>
+    <tr><td>CSV path or URL (default <code>/connect/data/customers.csv</code>, sample data)</td><td><code>SANZU_ENRICH_CUSTOMER_SOURCE</code></td><td><code>enrichers.customer.config.source</code></td></tr>
+    <tr><td>own ranges, comma separated</td><td><code>SANZU_ENRICH_CUSTOMER_OWN_RANGES</code></td><td><code>enrichers.customer.config.own_ranges</code></td></tr>
+    <tr><td><code>Authorization</code> header of a URL source (whole value, e.g. <code>Bearer abc</code>)</td><td><code>SANZU_ENRICH_CUSTOMER_TOKEN</code></td><td><code>enrichers.customer.secretRef.token</code></td></tr>
+  </tbody>
+</table>
+</div>
+<h2 id="configuration">Configuration</h2>
+<p>Each enricher has <code>connect/enrichers/&lt;name&gt;.yaml</code>: <code>enabled</code>, <code>config</code> and any cache setting (<code>sync_interval</code>, <code>ttl</code>, <code>stale_after</code>, <code>max_bytes</code>, ... : full table in <a href="https://github.com/metajar/sanzu/blob/main/enrichers/README.md#configuration">enrichers/README.md</a>). <code>${VAR:default}</code> is expanded; secrets are read only from <code>SANZU_ENRICH_&lt;NAME&gt;_&lt;FIELD&gt;</code>. Restart Connect after a change.</p>
+<p>A malformed file, an unknown key or enricher name stops the whole enrichers processor: every flow is flagged <code>enrichers:unavailable</code> (<code>make test-enrichers</code> catches this before you deploy). Anything else (source unreachable, bad token, missing column) affects only that enricher. None of it sends a flow to the dead letter queue.</p>
+<h3 id="docker">Docker</h3>
+<p>The variables above go in <code>.env</code> or the shell; <code>deploy/docker/connect.yaml</code> passes them on. For your own NetBox:</p>
+<pre><code>cat &gt;&gt; .env &lt;&lt;'EOF'
+SANZU_ENRICH_NETBOX_DEVICE_ENABLED=true
+SANZU_ENRICH_NETBOX_DEVICE_URL=https://netbox.example.com
+SANZU_ENRICH_NETBOX_DEVICE_TOKEN=...
+EOF
+make up</code></pre>
+<p>Do not commit <code>.env</code>. Cache settings are edited in <code>connect/enrichers/&lt;name&gt;.yaml</code>. The Docker Connect container has a 512 MiB memory limit (<code>deploy/docker/connect.yaml</code>); a NetBox with more than about 100,000 interfaces needs more (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#memory">sizing</a>).</p>
+<h3 id="kubernetes">Kubernetes</h3>
+<pre><code>enrichers:
+  netbox_device:
+    enabled: true
+    config: {url: https://netbox.example.com}
+    secretRef: {token: {name: netbox-token, key: token}}
+    settings: {sync_interval: 15m}</code></pre>
+<p>See <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#enrichers">deploy/helm/README.md</a> for the image, secrets, snapshots, memory sizing and egress.</p>
+<h3 id="check-before-you-turn-one-on">Check before you turn one on</h3>
+<p><code>sanzu-enrich</code> (in <code>enrichers/</code>, <code>go run ./cmd/sanzu-enrich</code>) uses the same code as Connect:</p>
+<pre><code>sanzu-enrich netbox_device lookup device=192.0.2.1     # one key, straight to the source
+sanzu-enrich netbox_interface list --limit 20          # what a sync would load
+sanzu-enrich netbox_device coverage --clickhouse http://localhost:8123 --since 1h
+                                                       # how many of your recent flows would resolve</code></pre>
+<h2 id="metrics-and-alerts">Metrics and alerts</h2>
+<p>All metrics carry <code>processor="&lt;name&gt;"</code> and the prefix <code>sanzu_enrich_</code>: <code>lookups_total</code>, <code>misses_total</code> (any flag), <code>errors_total</code>, <code>cache_hits_total</code>, <code>skipped_total</code>, <code>unavailable_total{reason}</code>, <code>stale_total</code>, <code>source_requests_total</code>, <code>source_latency_seconds</code>, <code>sync_rejected_total</code>, <code>list_lookup_mismatch_total</code>, <code>entries</code>, <code>bytes</code>, <code>data_age_seconds</code>, <code>breaker_open</code>. Definitions: <a href="https://github.com/metajar/sanzu/blob/main/enrichers/README.md#metrics">enrichers/README.md</a>. Connect's log names the ten most missed keys of each enricher every five minutes.</p>
+<h3 id="alerts">Alerts</h3>
+<p><code>prometheus/rules/sanzu-enrichers.yaml</code> (Docker Prometheus loads it; the chart renders it with <code>monitoring.prometheusRules.enabled</code>):</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Alert</th><th>Fires when</th><th>First thing to check</th></tr></thead>
+  <tbody>
+    <tr><td><code>SanzuEnricherUnavailable</code></td><td>over 1 % of an enricher's flows are <code>:unavailable</code> for 10 min</td><td><code>unavailable_total</code> by <code>reason</code>, Connect's log</td></tr>
+    <tr><td><code>SanzuEnricherBreakerOpen</code></td><td>a lookup source has been failing for 5 min</td><td>the source</td></tr>
+    <tr><td><code>SanzuEnricherSyncRejected</code></td><td>a list failed or was refused in the last 30 min (one failed request to the source is enough)</td><td>Connect's log: <code>sync failed</code> (source) or <code>sync rejected</code> (a real mass deletion? token rights)</td></tr>
+    <tr><td><code>SanzuEnricherDataStale</code></td><td>no accepted list for 30 min (3 x the default <code>sync_interval</code>)</td><td>the source; edit the rule if you changed <code>sync_interval</code> or added a listed enricher</td></tr>
+    <tr><td><code>SanzuEnricherListLookupMismatch</code></td><td><code>List</code> and <code>Lookup</code> disagreed for a key</td><td>the enricher's code</td></tr>
+    <tr><td><code>SanzuEnricherSchemaMissing</code></td><td>columns missing in ClickHouse (at once)</td><td>run the migrations, restart Connect</td></tr>
+    <tr><td><code>SanzuEnrichersNotRunning</code></td><td>the whole processor could not be built</td><td>Connect's start-up log names the file</td></tr>
+  </tbody>
+</table>
+</div>
+<h2 id="write-your-own-in-15-minutes">Write your own in 15 minutes</h2>
+<p>You need Go (the version in <code>enrichers/go.mod</code>) and Docker. The example adds the team that owns each exporter, from a JSON API: <code>GET /devices?ip=192.0.2.1</code> returns <code>{"results": [{"owner_team": "core-net"}]}</code>, or an empty list for an unknown address. The column will be <code>exporter_team_team</code>.</p>
+<p><strong>1. Scaffold</strong> (about 2 s):</p>
+<pre><code>cd enrichers
+go run ./cmd/sanzu-enrich new exporter_team --keys exporter_address:ip --outputs team</code></pre>
+<p>This writes <code>exporter_team/exporter_team.go</code> (Config, Key, Out, <code>Lookup</code>) and a test with an API double that answers: one object, none, two, 404, 403, 500 and a timeout.</p>
+<p><strong>2. Fit it to your API.</strong> In <code>exporter_team.go</code>, three changes:</p>
+<pre><code>type apiObject struct {
+	Team string `json:"owner_team"`          // the API's field name
+}
+
+// in Lookup: the API's query
+query := url.Values{"ip": {k.ExporterAddress.String()}}
+...
+s.get(ctx, "/devices?"+query.Encode(), &amp;body)</code></pre>
+<p>and the same in the test's double (path <code>/devices</code>, query <code>ip</code>, field <code>owner_team</code>). Keep the error rules: <code>sdk.ErrNotFound</code> only when the API says there is no such object, <code>sdk.ErrAmbiguous</code> for several, any other error when you cannot tell. Do not cache or retry; the SDK does. If your API can list everything, add <code>List</code> and there is no call per key at all (see <code>enrichers/netbox/device.go</code>).</p>
+<p><strong>3. Test and generate</strong> (about 10 s):</p>
+<pre><code>go test -race ./exporter_team
+cd .. &amp;&amp; make enrichers-gen</code></pre>
+<p><code>gen</code> writes the import, <code>connect/enrichers/exporter_team.yaml</code>, the migration <code>clickhouse/migrations/0303_enrich_exporter_team.sql</code>, and the docs, variable list and manifest.</p>
+<p><strong>4. Run it.</strong> To try it, set in <code>connect/enrichers/exporter_team.yaml</code>:</p>
+<pre><code>  enabled: true
+  config:
+    url: http://team-api:8000</code></pre>
+<p>then build, start the stack and give it an API. A stand-in, saved as <code>teamapi.py</code>:</p>
+<pre><code>import http.server, json, urllib.parse
+TEAMS = {"192.0.2.1": "core-net", "192.0.2.2": "core-net", "192.0.2.3": "warehouse-it", "192.0.2.4": "campus-it"}
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ip = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("ip", [""])[0]
+        self.send_response(200); self.end_headers()
+        self.wfile.write(json.dumps({"results": [{"owner_team": TEAMS[ip]}] if ip in TEAMS else []}).encode())
+http.server.ThreadingHTTPServer(("", 8000), H).serve_forever()</code></pre>
+<pre><code>make connect-image up
+docker run -d --rm --name team-api --network docker_default --network-alias team-api \
+  -v "$PWD/teamapi.py:/app.py:ro" python:3.13.18-alpine3.24 python3 /app.py
+curl -s localhost:8123/ --data-binary "SELECT exporter_team_team, count() FROM sanzu.flows
+  WHERE exporter_team_team != '' GROUP BY 1"</code></pre>
+<p>(<code>docker_default</code> is the stack's network; with <code>COMPOSE_PROJECT_NAME</code> set it is <code>&lt;name&gt;_default</code>.) Rows appear within about 30 s: the first calls fail before the API is up, and the SDK then leaves it alone for 30 s. Meanwhile those flows are stored flagged <code>exporter_team:unavailable</code>.</p>
+<p><strong>5. Before you commit.</strong> Put the <code>${SANZU_ENRICH_EXPORTER_TEAM_ENABLED:false}</code> and <code>${SANZU_ENRICH_EXPORTER_TEAM_URL:}</code> defaults back (with an enricher on in the file, <code>make test</code> fails: the pipeline tests expect it off). To deploy it, add its variables to <code>environment:</code> in <code>deploy/docker/connect.yaml</code> (<code>make test-enrichers-e2e</code> checks) and an <code>enrichers.exporter_team</code> block to <code>deploy/helm/sanzu/values.yaml</code> (<code>make test-helm</code> checks). If it is a listed enricher, add it to the <code>SanzuEnricherDataStale</code> alert.</p>
+<p>Measured while writing this (16-core host, load 18-30, Docker images and Go modules already cached): scaffold 2 s, <code>go test -race</code> 6 s, <code>gen</code> 1 s, <code>make connect-image</code> 12 s, <code>make up</code> 30 s, first rows 29 s later. The rest of the 15 minutes is yours for step 2. A first build with empty caches takes longer (not measured).</p>
+<h3 id="the-same-as-a-separate-service-remote">The same as a separate service (<code>remote</code>)</h3>
+<p>Any HTTP service that speaks the small protocol in <a href="https://github.com/metajar/sanzu/blob/main/enrichers/remote/remote.go">enrichers/remote/remote.go</a> works, in any language, with no rebuild of Connect: the cache, flags and metrics stay inside Connect. For Go, <code>remote.Serve</code> turns a source into such a service. Put the same <code>Key</code>, <code>Out</code> and <code>Lookup</code> in a <code>main</code> package:</p>
+<pre><code>type source struct{ base string }
+
+func (s source) Lookup(ctx context.Context, k Key) (Out, error) { /* as above */ }
+
+func main() {
+	log.Fatal(remote.Serve(":9000", source{base: os.Getenv("TEAM_API")}))
+}</code></pre>
+<p>and declare it in <code>connect/enrichers/exporter_team.yaml</code> instead of a compiled-in package (the two cannot share a name):</p>
+<pre><code>exporter_team:
+  type: remote
+  enabled: true
+  url: http://team-remote:9000
+  keys:
+    exporter_address: exporter_address
+  outputs:
+    team: string</code></pre>
+<p><code>make enrichers-gen</code> still writes the migration; apply it (<code>make up</code>), run the service where Connect can reach it, and restart Connect. A token, if the service wants one, is <code>SANZU_ENRICH_EXPORTER_TEAM_TOKEN</code>, sent as <code>Authorization: Bearer</code>.</p>
+<h2 id="performance">Performance</h2>
+<p>Measured cost, capacity numbers and the cache proof: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/enrichers.md">benchmarks/enrichers.md</a>.</p>
+<h2 id="without-the-custom-build-literal-maps">Without the custom build: literal maps</h2>
+<p>If you cannot run the Sanzu Connect image, an enumerable source can still be exported to a file and compiled into a Bloblang map, the way <code>connect/data/</code> and the four built-in processors work (<a href="../architecture/enrichment.html">enrichment.md</a>). It also works from memory (per flow it costs more: about 6-7 µs against 1.2 µs for the SDK, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/enrichers.md">benchmarks</a>), but:</p>
+<ul>
+  <li>Connect loads the data at start; refreshing means a restart, or <code>run -w</code>, which stops the whole pipeline while the map is parsed (measured: 0.23 s for 10,000 entries, 2.3 s for 100,000, per refresh and replica).</li>
+  <li>You write the exporter, the builder, the mapping, the flags and the metrics yourself.</li>
+  <li>Only for sources small enough to export and parse; no stale flags, no lookup of unknown keys.</li>
+</ul>
+<p>The same note applies to Bento, except that Sanzu also builds a Bento binary with the enrichers (<code>enrichers/build/bento</code>).</p>
+
+</article>
+<!-- site:pagefoot -->
+<nav class="pager" aria-label="Previous and next sheet">
+  <a class="pager-prev" href="../operate/enrichment-data.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Refresh enrichment data</span></a>
+  <a class="pager-next" href="../operate/dlq-replay.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Replay the DLQ</span></a>
+</nav>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/operate/enrichers.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/operate/enrichers.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<!-- /site:pagefoot -->
+</main>
+<!-- site:toc -->
+<aside class="toc" aria-labelledby="toc-heading">
+  <p class="toc-heading" id="toc-heading">On this sheet</p>
+  <ol>
+    <li><a href="#try-it">Try it</a></li>
+    <li><a href="#flags-what-an-empty-value-means">Flags: what an empty value means</a></li>
+    <li><a href="#how-fresh-is-a-value">How fresh is a value?</a></li>
+    <li><a href="#netbox">NetBox</a></li>
+    <li><a href="#customer">Customer</a></li>
+    <li><a href="#configuration">Configuration</a>
+      <ol>
+        <li><a href="#docker">Docker</a></li>
+        <li><a href="#kubernetes">Kubernetes</a></li>
+        <li><a href="#check-before-you-turn-one-on">Check before you turn one on</a></li>
+      </ol>
+    </li>
+    <li><a href="#metrics-and-alerts">Metrics and alerts</a>
+      <ol>
+        <li><a href="#alerts">Alerts</a></li>
+      </ol>
+    </li>
+    <li><a href="#write-your-own-in-15-minutes">Write your own in 15 minutes</a>
+      <ol>
+        <li><a href="#the-same-as-a-separate-service-remote">The same as a separate service (remote)</a></li>
+      </ol>
+    </li>
+    <li><a href="#performance">Performance</a></li>
+    <li><a href="#without-the-custom-build-literal-maps">Without the custom build: literal maps</a></li>
+  </ol>
+</aside>
+<!-- /site:toc -->
+</div>
+<!-- site:footer -->
+<footer class="site-footer">
+  <div class="footer-row">
+    <img class="footer-mark" src="../assets/sanzu-mark.svg" alt="" width="28" height="28">
+    <p class="footer-text">Sanzu is a self-hosted NetFlow, IPFIX and sFlow pipeline built from goflow2, Kafka, Redpanda Connect, ClickHouse and Grafana.</p>
+    <ul class="footer-links">
+      <li><a href="https://github.com/metajar/sanzu">Source on GitHub</a></li>
+      <li><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a></li>
+      <li><a href="../releases/index.html">Release notes</a></li>
+    </ul>
+  </div>
+</footer>
+<!-- /site:footer -->
+</body>
+</html>

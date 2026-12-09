@@ -169,7 +169,8 @@ def check_connect(docs, case):
         return
     t.eq(dep["spec"]["replicas"], EXPECT_REPLICAS.get(case, (3, 3))[1], f"{case}: connect replicas")
     c = container(dep, "connect")
-    t.eq(c.get("image"), "redpandadata/connect:4.121.0", f"{case}: connect image")
+    # the Sanzu build, tagged with the chart's appVersion (the repo's VERSION)
+    t.eq(c.get("image"), "ghcr.io/metajar/sanzu-connect:" + lib.repo_file("VERSION").decode().strip(), f"{case}: connect image")
     cmd = (c.get("command") or []) + (c.get("args") or [])
     t.eq(cmd, ["run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"],
          f"{case}: connect command")
@@ -211,7 +212,12 @@ def check_connect(docs, case):
     items = {i["path"]: i["key"] for i in dig(vol, "configMap", "items", default=[])}
     t.eq([m["mountPath"] for m in mount(c, "connect")], ["/connect"], f"{case}: connect tree mount")
     rels = ["connect/pipeline.yaml"] + sorted(glob.glob("connect/processors/*.yaml", root_dir=lib.ROOT)) \
-        + sorted(glob.glob("connect/proto/*.proto", root_dir=lib.ROOT))
+        + sorted(glob.glob("connect/proto/*.proto", root_dir=lib.ROOT)) \
+        + sorted(glob.glob("connect/enrichers/*.yaml", root_dir=lib.ROOT))
+    # case "enrichers" rewrites the enabled YAMLs and adds the sample customers.csv (assert_enrichers.py)
+    if case == "enrichers":
+        rels = [r for r in rels if not r.startswith("connect/enrichers/")]
+        rels += ["connect/data/customers.csv"]
     data_files = sorted(p for p in glob.glob("connect/data/gen/**", root_dir=lib.ROOT, recursive=True)
                         if os.path.isfile(os.path.join(lib.ROOT, p)))
     use_data_volume = case == "ingest-options"
@@ -222,9 +228,10 @@ def check_connect(docs, case):
         key = items.get(r)
         if t.ok(key, f"{case}: {rel} mounted at /connect/{r}"):
             t.eq(cm_bytes(cm, key), lib.repo_file(rel), f"{case}: {rel} byte-identical in ConfigMap")
-    t.eq(len(items), len(rels), f"{case}: connect volume item count")
+    extra = len(glob.glob("connect/enrichers/*.yaml", root_dir=lib.ROOT)) if case == "enrichers" else 0
+    t.eq(len(items), len(rels) + extra, f"{case}: connect volume item count")
     nkeys = len(cm.get("data", {})) + len(cm.get("binaryData", {}))
-    t.eq(nkeys, len(rels), f"{case}: connect ConfigMap key count")
+    t.eq(nkeys, len(rels) + extra, f"{case}: connect ConfigMap key count")
     if use_data_volume:
         t.ok(not any(p.startswith("data/") for p in items), f"{case}: data/ left out of ConfigMap with dataVolume")
         t.eq([m["mountPath"] for m in mount(c, "data")], ["/connect/data"], f"{case}: dataVolume mount")

@@ -1,0 +1,159 @@
+# promtool unit tests for prometheus/rules/sanzu-enrichers.yaml (make test-monitoring-rules).
+# Every alert has a firing case and a silent case.
+rule_files:
+  - ../rules/sanzu-enrichers.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # Unavailable ratio over 1 % for 10m, summed over reasons; 0.5 % stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_lookups_total{processor="netbox_device"}'
+        values: '0+6000x30'
+      - series: 'sanzu_enrich_unavailable_total{processor="netbox_device", reason="error"}'
+        values: '0+240x30'
+      - series: 'sanzu_enrich_unavailable_total{processor="netbox_device", reason="incomplete"}'
+        values: '0+60x30'
+      - series: 'sanzu_enrich_lookups_total{processor="customer"}'
+        values: '0+6000x30'
+      - series: 'sanzu_enrich_unavailable_total{processor="customer", reason="error"}'
+        values: '0+30x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuEnricherUnavailable
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SanzuEnricherUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              processor: netbox_device
+            exp_annotations:
+              summary: "Enricher netbox_device cannot resolve 5% of its flows"
+              description: "More than 1% of the flows netbox_device looked up have been flagged netbox_device:unavailable for 10 minutes. Those rows have empty columns. sanzu_enrich_unavailable_total{processor=\"netbox_device\"} by reason says why (error, incomplete, degraded, ambiguous, budget, breaker, schema, dependency); Connect's log has the source error."
+  # Breaker open for 5m; a breaker that closes again within 5m stays silent.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_breaker_open{processor="netbox_interface"}'
+        values: '1x20'
+      - series: 'sanzu_enrich_breaker_open{processor="customer"}'
+        values: '1x3 0x16'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuEnricherBreakerOpen
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SanzuEnricherBreakerOpen
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              processor: netbox_interface
+            exp_annotations:
+              summary: "Enricher netbox_interface has stopped calling its source"
+              description: "The breaker of netbox_interface has been open for 5 minutes: its source keeps failing. Cached values are still used (flagged :stale when old); unknown keys are flagged :unavailable."
+  # One rejected list fires at once and clears when it is more than 30m old.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_sync_rejected_total{processor="netbox_device"}'
+        values: '0x5 1x60'
+      - series: 'sanzu_enrich_sync_rejected_total{processor="customer"}'
+        values: '0x65'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SanzuEnricherSyncRejected
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: SanzuEnricherSyncRejected
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              processor: netbox_device
+            exp_annotations:
+              summary: "Enricher netbox_device could not apply a list from its source"
+              description: "In the last 30 minutes a full list of netbox_device was not applied: the source failed, or the list was empty, dropped more than max_delete_ratio of the entries or exceeded max_bytes. The previous table is still in use and ages. Connect's log says which (sync failed / sync rejected); for an intended mass deletion see enrichers/README.md."
+      - eval_time: 40m
+        alertname: SanzuEnricherSyncRejected
+        exp_alerts: []
+  # Listed enricher without a full list for over 30m. 25m is fine; an unlisted name never matches.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_data_age_seconds{processor="netbox_device"}'
+        values: '1860+60x20'
+      - series: 'sanzu_enrich_data_age_seconds{processor="customer"}'
+        values: '1500x20'
+      - series: 'sanzu_enrich_data_age_seconds{processor="geoip"}'
+        values: '86400x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuEnricherDataStale
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: SanzuEnricherDataStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              processor: netbox_device
+            exp_annotations:
+              summary: "Enricher netbox_device data is 41m 0s old"
+              description: "netbox_device has not loaded a full list from its source for more than 30 minutes. Flows get old values (flagged :stale), or :unavailable if no list was ever loaded."
+  # A List/Lookup mismatch.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_list_lookup_mismatch_total{processor="netbox_interface"}'
+        values: '0x5 1x10'
+      - series: 'sanzu_enrich_list_lookup_mismatch_total{processor="netbox_device"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: SanzuEnricherListLookupMismatch
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: SanzuEnricherListLookupMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              processor: netbox_interface
+            exp_annotations:
+              summary: "Enricher netbox_interface: list and lookup disagree"
+              description: "A key from the full list gave a different answer when looked up directly. This is usually a bug in the enricher (two code paths that convert differently), or an object that changed between the two calls. One occurrence after a change at the source is expected."
+  # Missing columns fire without a hold; other reasons do not.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_unavailable_total{processor="customer", reason="schema"}'
+        values: '_x3 100+100x10'
+      - series: 'sanzu_enrich_unavailable_total{processor="netbox_device", reason="error"}'
+        values: '0+100x13'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: SanzuEnricherSchemaMissing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: SanzuEnricherSchemaMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              processor: customer
+            exp_annotations:
+              summary: "Enricher customer: its columns are missing in sanzu.flows"
+              description: "customer found columns missing from sanzu.flows or sanzu.flows_local, so it writes no values and flags every flow customer:unavailable. Apply clickhouse/migrations (make up, or helm upgrade), then restart Connect."
+  # The guard of the enrichers processor counts errors for 5m; one enricher failing does not.
+  - interval: 1m
+    input_series:
+      - series: 'sanzu_enrich_errors_total{processor="enrichers"}'
+        values: '0+100x20'
+      - series: 'sanzu_enrich_errors_total{processor="netbox_device"}'
+        values: '0+100x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuEnrichersNotRunning
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: SanzuEnrichersNotRunning
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              processor: enrichers
+            exp_annotations:
+              summary: "No Sanzu enricher is running"
+              description: "Connect could not build the enrichers processor (malformed YAML, unknown enricher or key in connect/enrichers/, or a dependency cycle). Every flow is flagged enrichers:unavailable. Connect's log at startup names the file."

@@ -11,7 +11,10 @@ images:
   clickhouse: clickhouse/clickhouse-server:26.8.55.16
   keeper: clickhouse/clickhouse-keeper:26.8.55.16
   goflow2: netsampler/goflow2:v2.2.7
-  connect: redpandadata/connect:4.121.0
+  # The Sanzu build of Redpanda Connect 4.121.0 (enrichers/build/). Without a tag the chart's
+  # appVersion is used. Until it is published, build it (`make connect-image`), push it to your
+  # registry and set this. The stock redpandadata/connect image is refused.
+  connect: ghcr.io/metajar/sanzu-connect
   grafana: grafana/grafana:13.3.2
   nodeExporter: prom/node-exporter:v1.13.1 # goflow2 sidecar, goflow2.udpMetrics
   pullPolicy: IfNotPresent
@@ -260,6 +263,46 @@ connect:
   # ONLY: those values are written into flows and the flows_1h rollup (kept 365 days).
   # Ignored when dataVolume is set.
   sampleData: false
+  # Private CA certificates (PEM) to trust besides the public ones, e.g. for an internal NetBox:
+  #   extraCaSecrets: [{name: netbox-ca, key: ca.crt}]
+  extraCaSecrets: []
+  # Go's soft memory limit (GOMEMLIMIT). Empty: 90 % of resources.limits.memory (Mi or Gi).
+  goMemLimit: ""
+  # The enrichers' warm-start snapshots (/var/lib/sanzu-enrich). Default: an emptyDir, which
+  # survives a container restart but not a new pod. For that, give a volume source, e.g.
+  #   volume: {persistentVolumeClaim: {claimName: sanzu-enrich}}   # ReadWriteMany with > 1 replica
+  enrichSnapshots:
+    sizeLimit: 1Gi
+    volume: {}
+
+# ---------------------------------------------------------------- Enrichers (docs/enrichers.md)
+# One block per enricher of enrichers/manifest.json, all off by default.
+#   enabled: true
+#   config:    {key: value}                      source settings (not secrets)
+#   secretRef: {token: {name: s, key: k}}        existing Secret; tokens never go in values
+#   settings:  {sync_interval: 5m, ...}          cache overrides (enrichers/README.md)
+# Size connect.resources.limits.memory for the tables: deploy/helm/README.md#enrichers.
+# Egress: Connect must reach each source (NetBox: its HTTP(S) port). The chart ships no egress
+# NetworkPolicy; if your cluster denies egress by default, allow it for component=connect.
+enrichers:
+  # NetBox device by exporter address: exporter_nb_*
+  netbox_device:
+    enabled: false
+    config: {}      # url: https://netbox.example.com
+    secretRef: {}   # token: {name: netbox-token, key: token}
+    settings: {}
+  # NetBox in/out interface: in_if_nb_*, out_if_nb_*
+  netbox_interface:
+    enabled: false
+    config: {}      # url, ifindex_field: snmp_index (empty: match by name), mode: list|lookup
+    secretRef: {}   # token: {name: netbox-token, key: token}
+    settings: {}
+  # Customer of the source and destination address: src_customer_*, dst_customer_*
+  customer:
+    enabled: false
+    config: {}      # source: CSV path or URL (default: sample data), own_ranges: [10.0.0.0/8]
+    secretRef: {}   # token (optional): the Authorization header of a URL source
+    settings: {}
 
 # ---------------------------------------------------------------- DLQ replay (docs/dlq-replay.md)
 # One-off Job that inspects or re-sends flows-dlq. Leave enabled false in the release and

@@ -35,7 +35,17 @@ app.kubernetes.io/component: {{ .component }}
 {{/* Image reference from images.<key>. Usage: include "sanzu.image" (dict "ctx" $ "key" "connect") */}}
 {{- define "sanzu.image" -}}
 {{- $img := index .ctx.Values.images .key -}}
-{{- required (printf "images.%s is required" .key) $img -}}
+{{- $img = required (printf "images.%s is required" .key) $img -}}
+{{- if eq .key "connect" -}}
+{{- if regexMatch `(^|/)redpandadata/connect([:@]|$)` $img -}}
+{{- fail (printf "images.connect is %q: the stock Redpanda Connect image cannot run this pipeline (connect/processors/enrich_plugins.yaml needs the sanzu_enrichers processor). Use the Sanzu build (default ghcr.io/metajar/sanzu-connect; build it with `make connect-image` and push it to your registry), see deploy/helm/README.md#connect-image" $img) -}}
+{{- end -}}
+{{- /* a repository without tag or digest gets the chart's appVersion */ -}}
+{{- if not (regexMatch `(@|:[^/]*$)` $img) -}}
+{{- $img = printf "%s:%s" $img .ctx.Chart.AppVersion -}}
+{{- end -}}
+{{- end -}}
+{{- $img -}}
 {{- end -}}
 
 {{/* ------------------------------------------------------------------ Kafka */}}
@@ -119,6 +129,7 @@ sanzu.filesList: newline-separated sorted list of chart paths matching any glob 
 {{/*
 sanzu.filesConfigMapData: the data: / binaryData: sections of a ConfigMap.
   args: dict "ctx" $ "globs" (list ...) "prefix" "files/connect/" "binary" (list "data/gen/") "maxBytes" 921600
+  "override" (optional): {chart path: content} used instead of the file's own content.
   Paths whose relative path starts with any "binary" prefix go to binaryData (base64).
   Fails rendering when the total size exceeds maxBytes (ConfigMaps are limited to 1 MiB).
 */}}
@@ -135,10 +146,10 @@ sanzu.filesConfigMapData: the data: / binaryData: sections of a ConfigMap.
 {{- $key := include "sanzu.fileKey" (dict "path" $path "prefix" $prefix) -}}
 {{- $isBin := false -}}
 {{- range $binary -}}{{- if hasPrefix . $rel -}}{{- $isBin = true -}}{{- end -}}{{- end -}}
-{{- $content := $ctx.Files.Get $path -}}
+{{- $content := get ($.override | default dict) $path | default ($ctx.Files.Get $path) -}}
 {{- $total = add $total (len $content) -}}
 {{- if $isBin -}}
-{{- $_ := set $bin $key ($ctx.Files.Get $path | b64enc) -}}
+{{- $_ := set $bin $key ($content | b64enc) -}}
 {{- else -}}
 {{- $_ := set $text $key $content -}}
 {{- end -}}
@@ -181,7 +192,7 @@ sanzu.filesVolumeItems: "items:" list for a configMap volume, mapping keys back 
 {{- $acc := "" -}}
 {{- range $path := splitList "\n" (include "sanzu.filesList" .) -}}
 {{- if $path -}}
-{{- $acc = printf "%s\n%s\n%s" $acc $path ($ctx.Files.Get $path | sha256sum) -}}
+{{- $acc = printf "%s\n%s\n%s" $acc $path (get ($.override | default dict) $path | default ($ctx.Files.Get $path) | sha256sum) -}}
 {{- end -}}
 {{- end -}}
 {{- $acc | sha256sum -}}

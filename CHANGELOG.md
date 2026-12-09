@@ -7,6 +7,25 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+### Added
+
+- **Enrichers** ([docs/enrichers.md](docs/enrichers.md)): add columns from sources outside the flow,
+  through a Go SDK or a small HTTP protocol (`remote`), cached inside Connect. Three ship, all off by
+  default: `netbox_device`, `netbox_interface` (NetBox 4.x) and `customer` (a CSV file or URL of
+  customer prefixes). New columns (migrations `0300`-`0302`, additive) and `enrich_missing` flags
+  `<name>`, `<name>:unavailable`, `<name>:stale`. `sanzu-enrich` scaffolds, tests and previews an
+  enricher.
+- Helm values `enrichers.*`, `connect.goMemLimit`, `connect.extraCaSecrets`, `connect.enrichSnapshots`;
+  Docker `make up-enrichers` (with a NetBox test double); alerts in
+  `prometheus/rules/sanzu-enrichers.yaml`; `make test-enrichers-e2e`.
+
+### Changed
+
+- Redpanda Connect is now the Sanzu build (`sanzu-connect`, same upstream 4.121.0 plus the enrichers),
+  in Docker and in the chart (`images.connect`, default `ghcr.io/metajar/sanzu-connect:<appVersion>`).
+  **On upgrade:** if you override `images.connect` with the stock image the render now fails; publish
+  or mirror the Sanzu image first.
+
 ## [0.1.1] - 2026-12-08
 
 Resolves these 0.1.0 known limitations: no DLQ replay tool; migrations ran as a

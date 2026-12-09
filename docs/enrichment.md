@@ -4,6 +4,10 @@ Redpanda Connect enriches every normalized flow row with four processors before 
 
 Every lookup is served from memory. The data is compiled from human-edited CSV files into `connect/data/gen/` and loaded once, when Connect starts. A processor never makes per-message I/O or network calls, never blocks, and never drops or errors a message. When a lookup that should succeed fails, the flow is still stored, and the processor appends its name to `enrich_missing` (E6). The same holds when a processor's data file is missing or corrupt; see [Missing or corrupt data files](#missing-or-corrupt-data-files).
 
+## Enrichers (external sources)
+
+For data that lives in another system (NetBox, an IPAM, a billing system, your own service) use an [enricher](enrichers.md) instead of exporting it to a CSV: it syncs or looks up the source while Connect runs, without a restart. Enrichers run after the four processors below, write only their own columns and flag the same `enrich_missing`. NetBox device and interface data and a customer-prefix table ship with Sanzu, off by default.
+
 ## Processors
 
 | Processor | Columns filled | Data source | Key | Flagged in `enrich_missing` when | Refresh |
