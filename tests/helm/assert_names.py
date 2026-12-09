@@ -175,6 +175,9 @@ for case in t.cases():
                 # "sanzu-connect" is also <release>-connect: the Deployment, Service, KafkaUser, ...
                 if s in objects:
                     continue
+                # the Connect image repository is ghcr.io/metajar/sanzu-connect
+                if path[-1] == "image" and "/sanzu-connect:" in s:
+                    continue
                 for n in old:
                     t.ok(n not in s, p + f"{d['kind']}/{d['metadata']['name']} {'.'.join(map(str, path))}: "
                          f"still names {n}: {s[:120]!r}")

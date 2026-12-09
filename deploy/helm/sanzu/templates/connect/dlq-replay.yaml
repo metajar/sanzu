@@ -89,8 +89,8 @@ spec:
                   key: ingest-password
             - name: SSL_CERT_DIR
               value: /etc/sanzu/ca
-            # exactly-once: replay.yaml, through the sanzu_clickhouse sink (needs the Sanzu image);
-            # at-least-once: replay-at-least-once.yaml on the stock image
+            # exactly-once: replay.yaml, through the sanzu_clickhouse sink;
+            # at-least-once: replay-at-least-once.yaml (http_client)
             - name: SANZU_DELIVERY
               value: {{ include "sanzu.connect.delivery" . | quote }}
             - name: CLICKHOUSE_URLS

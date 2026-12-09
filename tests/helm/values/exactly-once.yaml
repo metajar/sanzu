@@ -1,7 +1,5 @@
-# Exactly-once delivery (connect.delivery) with the Sanzu build of Connect, and a block size and
-# period of its own. The image is a stand-in name: the chart only refuses the stock repository.
-images:
-  connect: ghcr.io/example/sanzu-connect:test
+# Exactly-once delivery (connect.delivery, the default) with a block size and
+# period of its own.
 connect:
   delivery: exactly-once
   sampleData: true

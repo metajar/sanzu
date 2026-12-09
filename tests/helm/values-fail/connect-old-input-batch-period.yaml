@@ -1,6 +1,4 @@
 # expect: connect.pipeline.inputBatchPeriod was replaced by connect.blocks.period
-images:
-  connect: ghcr.io/example/sanzu-connect:test
 connect:
   sampleData: true
   delivery: exactly-once

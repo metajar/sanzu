@@ -70,6 +70,8 @@ Omitted fields take their type's default: strings `''`, numbers `0`, arrays `[]`
 
 How the `enrich_*` processors fill their columns and when they flag `enrich_missing` is described in [enrichment.md](enrichment.md).
 
+The [enrichers](enrichers.md) add their own columns after these (migrations `03NN_enrich_<name>.sql`; empty unless the enricher is on) and their own flags (`<name>`, `<name>:unavailable`, `<name>:stale`). The generated list is [schema-enrichers.md](schema-enrichers.md).
+
 Bytes and packets are not multiplied by `sampling_rate`; queries scale them, e.g. `sum(bytes * sampling_rate)`.
 
 ## Example row

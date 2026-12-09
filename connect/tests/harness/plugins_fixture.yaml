@@ -1,0 +1,6 @@
+# Test harness: sanzu_enrichers on the fixture enricher directory.
+pipeline:
+  processors:
+    - sanzu_enrichers:
+        dir: /connect/tests/fixtures/enrichers
+        clickhouse_check: false

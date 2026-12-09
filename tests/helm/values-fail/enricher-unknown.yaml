@@ -1,0 +1,5 @@
+# Only enrichers of enrichers/manifest.json.
+# expect: enrichers.netbox: no such enricher
+connect:
+  sampleData: true
+enrichers: {netbox: {enabled: true}}

@@ -1,4 +1,4 @@
-# DLQ replay, at-least-once delivery (SANZU_DELIVERY=at-least-once; stock Connect image; exactly-once
+# DLQ replay, at-least-once delivery (SANZU_DELIVERY=at-least-once; same Sanzu image; exactly-once
 # uses replay.yaml, whose input and per-record decisions are the same). flows-dlq -> sanzu.flows (rows
 # ClickHouse rejected) or flows-raw (records that failed to decode). Run it through replay.sh, which sets the REPLAY_* variables,
 # stops Connect when the backlog is done and prints the summary (docs/dlq-replay.md).

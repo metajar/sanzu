@@ -6,17 +6,23 @@ and never when connect.dataVolume replaces /connect/data. With neither set, rend
 Usage: include "sanzu.connect.files" $ | fromYaml, then set "ctx".
 */}}
 {{- define "sanzu.connect.files" -}}
-{{- $globs := list "files/connect/pipeline.yaml" "files/connect/pipeline-at-least-once.yaml" "files/connect/processors/*.yaml" "files/connect/proto/*.proto" -}}
+{{- include "sanzu.enrichers.validate" . -}}
+{{- $globs := list "files/connect/pipeline.yaml" "files/connect/pipeline-at-least-once.yaml" "files/connect/processors/*.yaml" "files/connect/proto/*.proto" "files/connect/enrichers/*.yaml" -}}
 {{- if not .Values.connect.dataVolume -}}
 {{- if not .Values.connect.sampleData -}}
 {{- fail "connect: no enrichment data. Set connect.dataVolume to a volume holding gen/ built from YOUR exporters/interfaces/prefixes CSVs and a real GeoIP DB (see deploy/helm/README.md), or set connect.sampleData=true for a demo. The repo's sample data has a synthetic GeoIP DB (fake countries and AS numbers) and made-up exporter, interface and prefix names; they would be written into flows and the flows_1h rollup, which is kept 365 days." -}}
 {{- end -}}
 {{- $globs = append $globs "files/connect/data/gen/**" -}}
+{{- /* the customer enricher's demo source (its default `source`), sample data like gen/ */ -}}
+{{- if (index (.Values.enrichers | default dict) "customer" | default dict).enabled -}}
+{{- $globs = append $globs "files/connect/data/customers.csv" -}}
+{{- end -}}
 {{- end -}}
 globs: {{ toJson $globs }}
 prefix: files/connect/
 binary: ["data/gen/"]
 maxBytes: 921600
+override: {{ include "sanzu.enrichers.overrides" . }}
 {{- end -}}
 
 {{/*
@@ -47,18 +53,6 @@ pipeline's own default (60000 exactly-once, 20000 at-least-once).
 {{- end -}}
 
 {{/*
-sanzu.connect.sinkMaxInFlight: blocks the exactly-once output holds at once: connect.sink.maxInFlight, or
-partitions x (ceil(checkpointLimit / blocks.count) + 1) when 0.
-*/}}
-{{- define "sanzu.connect.sinkMaxInFlight" -}}
-{{- $parts := int .Values.kafka.topics.flowsRaw.partitions -}}
-{{- $cp := int (include "sanzu.connect.checkpointLimit" .) -}}
-{{- $count := int .Values.connect.blocks.count -}}
-{{- $need := mul $parts (add (div (add $cp (sub $count 1)) $count) 1) -}}
-{{- int (.Values.connect.sink.maxInFlight | default $need) -}}
-{{- end -}}
-
-{{/*
 sanzu.connect.validate: refuses combinations that would run wrong. Included by the Connect Deployment.
 */}}
 {{- define "sanzu.connect.validate" -}}
@@ -70,10 +64,6 @@ sanzu.connect.validate: refuses combinations that would run wrong. Included by t
 {{- end -}}
 {{- end -}}
 {{- if eq $delivery "exactly-once" -}}
-{{- $img := .Values.images.connect | default "" -}}
-{{- if regexMatch "(^|/)redpandadata/connect([:@]|$)" $img -}}
-{{- fail (printf "connect.delivery exactly-once needs the Sanzu build of Connect (the components sanzu_block and sanzu_clickhouse), but images.connect is the stock image %s. Set images.connect to the Sanzu Connect image, or connect.delivery to at-least-once." $img) -}}
-{{- end -}}
 {{- $parts := int .Values.kafka.topics.flowsRaw.partitions -}}
 {{- $cp := int (include "sanzu.connect.checkpointLimit" .) -}}
 {{- $count := int $v.blocks.count -}}
@@ -82,9 +72,11 @@ sanzu.connect.validate: refuses combinations that would run wrong. Included by t
 {{- if lt $cp (add $rows $count) -}}
 {{- fail (printf "connect.pipeline.checkpointLimit (%d) must be at least connect.sink.maxRows + connect.blocks.count (%d + %d): a full INSERT could not be held" $cp $rows $count) -}}
 {{- end -}}
-{{- $need := mul $parts (add (div (add $cp (sub $count 1)) $count) 1) -}}
-{{- if lt (int (include "sanzu.connect.sinkMaxInFlight" .)) $need -}}
-{{- fail (printf "connect.sink.maxInFlight (%d) must be at least kafka partitions x (ceil(checkpointLimit / blocks.count) + 1) = %d x (%d + 1) = %d, or blocks waiting for a predecessor can fill every slot. Set it to 0 to compute it." (int $v.sink.maxInFlight) $parts (div (add $cp (sub $count 1)) $count) $need) -}}
+{{- /* The exactly-once output holds up to 1024 blocks at once (fixed in the sanzu_clickhouse adapter). Each
+       partition can have ceil(checkpointLimit / blocks.count) blocks being written plus one being cut. */ -}}
+{{- $held := mul $parts (add (div (add $cp (sub $count 1)) $count) 1) -}}
+{{- if gt $held 1024 -}}
+{{- fail (printf "kafka partitions x (ceil(connect.pipeline.checkpointLimit / connect.blocks.count) + 1) = %d x (%d + 1) = %d exceeds the 1024 blocks the exactly-once output holds at once. Lower connect.pipeline.checkpointLimit or raise connect.blocks.count." $parts (div (add $cp (sub $count 1)) $count) $held) -}}
 {{- end -}}
 {{- /* Raw flows are kept 15 days (TTL in clickhouse/migrations/0001_flows.sql). A flows-raw record that is still
        in Kafka when its raw row has expired would be stored again (and counted again in flows_1h, kept 365

@@ -16,8 +16,10 @@
 # Quiet on success; exits non-zero with a reason on failure.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-CONNECT_IMAGE=${CONNECT_IMAGE:-redpandadata/connect:4.121.0}
-BENTO_IMAGE=${BENTO_IMAGE:-ghcr.io/warpstreamlabs/bento:1.23.0}
+# Connect and Bento here are the Sanzu builds of this checkout (enrichers/build/):
+# connect/processors/enrich_plugins.yaml needs them.
+CONNECT_IMAGE=${CONNECT_IMAGE:-$("$root/tests/enrichers_images.sh" connect)}
+BENTO_IMAGE=${BENTO_IMAGE:-$("$root/tests/enrichers_images.sh" bento)}
 export CONNECT_IMAGE BENTO_IMAGE
 
 tmp=$(mktemp -d)
@@ -52,17 +54,18 @@ names=""
 for f in connect/processors/*.yaml; do names="$names $(basename "$f" .yaml)"; done
 [ -n "$names" ] || fail "no processors in connect/processors"
 
-for name in $names; do
+for file in $names; do
+  name=${file#enrich_}  # processors/enrich_plugins.yaml holds enrich_plugins
   dir=$tmp/n1-$name
   cp -R "$root/connect" "$dir"
   pl=$dir/pipeline.yaml
   grep -Eq "^[[:space:]]*- resource: enrich_${name}[[:space:]]*$" "$pl" ||
     fail "connect/pipeline.yaml has no '- resource: enrich_$name' line"
   sed -E -i "/^[[:space:]]*- resource: enrich_${name}[[:space:]]*$/d" "$pl"
-  # both delivery files carry the same pipeline: section; the stock images can lint only the
-  # at-least-once one, the unit tests below read pipeline.yaml
+  # both delivery files carry the same pipeline: section; the lint below reads the at-least-once one,
+  # the unit tests read pipeline.yaml
   sed -E -i "/^[[:space:]]*- resource: enrich_${name}[[:space:]]*$/d" "$dir/pipeline-at-least-once.yaml"
-  rm -f "$dir/processors/$name.yaml" "$dir/tests/enrich_${name}_test.yaml" \
+  rm -f "$dir/processors/$file.yaml" "$dir/tests/enrich_${name}_test.yaml" \
     "$dir/tests/harness/$name.yaml" "$dir/tests/pipeline_test.yaml"
 
   files="/connect/pipeline-at-least-once.yaml"

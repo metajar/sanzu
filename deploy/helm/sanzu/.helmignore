@@ -9,7 +9,10 @@ README.md.orig
 files/connect/tests/
 files/connect/data/tools/
 files/connect/data/geoip/
-files/connect/data/*.csv
+# customers.csv ships: the customer enricher reads it (sample data, only when that enricher is on)
+files/connect/data/exporters.csv
+files/connect/data/interfaces.csv
+files/connect/data/prefixes.csv
 files/connect/data/build
 files/connect/data/README.md
 files/connect/proto/README.md

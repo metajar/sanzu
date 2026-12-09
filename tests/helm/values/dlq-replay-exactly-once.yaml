@@ -9,8 +9,6 @@ dlqReplay:
   includeLegacy: true
 clickhouse:
   shardsCount: 2
-images:
-  connect: ghcr.io/example/sanzu-connect:test
 connect:
   delivery: exactly-once
   sampleData: true

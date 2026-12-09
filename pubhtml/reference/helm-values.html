@@ -92,6 +92,7 @@
       <li><a href="../operate/monitoring.html">Monitoring and alerts</a></li>
       <li><a href="../operate/dashboards.html">Dashboards tour</a></li>
       <li><a href="../operate/enrichment-data.html">Refresh enrichment data</a></li>
+      <li><a href="../operate/enrichers.html">Enrichers</a></li>
       <li><a href="../operate/dlq-replay.html">Replay the DLQ</a></li>
       <li><a href="../operate/troubleshooting.html">Troubleshooting</a></li>
       <li><a href="../operate/security.html">Security model</a></li>
@@ -158,7 +159,7 @@
     <tr><td><code>images.clickhouse</code></td><td><code>clickhouse/clickhouse-server:26.8.55.16</code></td><td>ClickHouse server image.</td></tr>
     <tr><td><code>images.keeper</code></td><td><code>clickhouse/clickhouse-keeper:26.8.55.16</code></td><td>ClickHouse Keeper image (coordinates the replicas).</td></tr>
     <tr><td><code>images.goflow2</code></td><td><code>netsampler/goflow2:v2.2.7</code></td><td>goflow2 collector image.</td></tr>
-    <tr><td><code>images.connect</code></td><td><code>redpandadata/connect:4.121.0</code></td><td>Redpanda Connect image.</td></tr>
+    <tr><td><code>images.connect</code></td><td><code>ghcr.io/metajar/sanzu-connect</code></td><td>The Sanzu build of Redpanda Connect. Without a tag or digest, the chart's <code>appVersion</code> is appended. The stock image is refused.</td></tr>
     <tr><td><code>images.grafana</code></td><td><code>grafana/grafana:13.3.2</code></td><td>Grafana image.</td></tr>
     <tr><td><code>images.nodeExporter</code></td><td><code>prom/node-exporter:v1.13.1</code></td><td>node-exporter image for goflow2's <code>udp-metrics</code> sidecar (<code>goflow2.udpMetrics</code>).</td></tr>
     <tr><td><code>images.pullPolicy</code></td><td><code>IfNotPresent</code></td><td>Image pull policy.</td></tr>
@@ -345,6 +346,24 @@
 </table>
 </div>
 
+<h2 id="enrichers">enrichers</h2>
+<p>One block per <a href="../operate/enrichers.html">enricher</a>: <code>netbox_device</code>, <code>netbox_interface</code>, <code>customer</code>. Connect also gets <code>GOMEMLIMIT</code> and a volume for enricher snapshots.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
+  <tbody>
+    <tr><td><code>enrichers.&lt;name&gt;.enabled</code></td><td><code>false</code></td><td>Turn the enricher on.</td></tr>
+    <tr><td><code>enrichers.&lt;name&gt;.config</code></td><td><code>{}</code></td><td>Its configuration, for example <code>url</code>. Secrets are rejected here.</td></tr>
+    <tr><td><code>enrichers.&lt;name&gt;.secretRef</code></td><td><code>{}</code></td><td>Secret values, each as <code>{name, key}</code> of a Secret.</td></tr>
+    <tr><td><code>enrichers.&lt;name&gt;.settings</code></td><td><code>{}</code></td><td>Cache settings, for example <code>sync_interval</code>.</td></tr>
+    <tr><td><code>connect.goMemLimit</code></td><td><code>""</code></td><td><code>GOMEMLIMIT</code>; empty means 90&nbsp;% of the memory limit.</td></tr>
+    <tr><td><code>connect.extraCaSecrets</code></td><td><code>[]</code></td><td>Secrets with extra CA certificates for the sources.</td></tr>
+    <tr><td><code>connect.enrichSnapshots.sizeLimit</code></td><td><code>1Gi</code></td><td>Size of the snapshot <code>emptyDir</code>.</td></tr>
+    <tr><td><code>connect.enrichSnapshots.volume</code></td><td><code>{}</code></td><td>Another volume for the snapshots, so they survive a rescheduled pod.</td></tr>
+  </tbody>
+</table>
+</div>
+
 <h2 id="dlqreplay">dlqReplay</h2>
 <p>A one-off Job that inspects or re-sends the dead-letter topic. Leave <code>enabled</code> at <code>false</code> in the release and render the Job on its own with <code>helm template ... --show-only templates/connect/dlq-replay.yaml</code>: <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</p>
 <div class="table-wrap">
@@ -418,7 +437,7 @@
   <tbody>
     <tr><td><code>podSecurity.goflow2.runAsUser</code></td><td><code>100</code></td><td>User id the pod runs as (user flow of netsampler/goflow2). The <code>udp-metrics</code> sidecar runs as this user too.</td></tr>
     <tr><td><code>podSecurity.goflow2.runAsGroup</code></td><td><code>65533</code></td><td>Group id.</td></tr>
-    <tr><td><code>podSecurity.connect.runAsUser</code></td><td><code>10001</code></td><td>User id the pod runs as (user connect of redpandadata/connect).</td></tr>
+    <tr><td><code>podSecurity.connect.runAsUser</code></td><td><code>10001</code></td><td>User id the pod runs as.</td></tr>
     <tr><td><code>podSecurity.connect.runAsGroup</code></td><td><code>10001</code></td><td>Group id.</td></tr>
     <tr><td><code>podSecurity.grafana.runAsUser</code></td><td><code>472</code></td><td>User id the pod runs as (user grafana of grafana/grafana).</td></tr>
     <tr><td><code>podSecurity.grafana.runAsGroup</code></td><td><code>472</code></td><td>Group id.</td></tr>
@@ -449,6 +468,7 @@
     <li><a href="#backup">backup</a></li>
     <li><a href="#goflow2">goflow2</a></li>
     <li><a href="#connect">connect</a></li>
+    <li><a href="#enrichers">enrichers</a></li>
     <li><a href="#dlqreplay">dlqReplay</a></li>
     <li><a href="#grafana">grafana</a></li>
     <li><a href="#monitoring">monitoring</a></li>

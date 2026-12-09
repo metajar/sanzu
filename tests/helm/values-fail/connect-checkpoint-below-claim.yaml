@@ -1,7 +1,5 @@
 # A full INSERT (maxRows) plus the next block must fit under checkpointLimit.
 # expect: must be at least connect.sink.maxRows + connect.blocks.count
-images:
-  connect: ghcr.io/example/sanzu-connect:test
 connect:
   sampleData: true
   delivery: exactly-once

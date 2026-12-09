@@ -1,4 +1,4 @@
-# DLQ replay, exactly-once delivery (the default; needs the Sanzu build of Connect, like
+# DLQ replay, exactly-once delivery (the default, on the Sanzu build of Connect like
 # connect/pipeline.yaml; at-least-once uses replay-at-least-once.yaml, whose input and per-record
 # decisions are the same). flows-dlq -> sanzu.flows (rows ClickHouse rejected) or flows-raw (records
 # that failed to decode). Run it through replay.sh, which sets the REPLAY_* variables,
@@ -6,7 +6,7 @@
 # Kafka and ClickHouse env are those of connect/pipeline.yaml (CLICKHOUSE_URLS lists every replica).
 # An insert record goes through the sink in `rows` mode: the sink looks up the row by the flows-raw
 # partition and offset it carries (stored rows are found, not inserted twice), sends the rest with the
-# insert_deduplication_token "sanzu-dlq:" + sanzu_replay_of, retries after any error until ClickHouse
+# insert_deduplication_token "sanzu-dlq:" + sanzu_replay_of (metadata sanzu_replay_token), retries after any error until ClickHouse
 # acknowledges, routes the row to its shard itself (so no REPLAY_SHARDS here), and returns a row
 # ClickHouse rejects as bad data, which goes back to flows-dlq (redlq). Repeating a replay therefore
 # inserts nothing while the rows are in raw.
@@ -94,7 +94,10 @@ pipeline:
         }
         # The FIRST dead-lettering of this row: a re-DLQ'd copy keeps it, so the original and
         # every copy share one insert_deduplication_token.
-        meta sanzu_replay_of = @sanzu_replay_of.or("%v:%v:%v".format(@kafka_topic, @kafka_partition, @kafka_offset))
+        let replay_of = @sanzu_replay_of.or("%v:%v:%v".format(@kafka_topic, @kafka_partition, @kafka_offset))
+        meta sanzu_replay_of = $replay_of
+        # the token of the rows-mode insert, with the prefix at-least-once uses (replay-at-least-once.yaml)
+        meta sanzu_replay_token = "sanzu-dlq:" + $replay_of
         meta payload = content()
         meta report = {
           "action": $action, "class": $class, "partition": @kafka_partition, "offset": @kafka_offset
@@ -175,7 +178,7 @@ output:
                       topic: '${KAFKA_TOPIC_RAW:flows-raw}'
                       mode: rows
                       # the first dead-lettering of the row (see sanzu_replay_of above), as today
-                      token_meta: sanzu_replay_of
+                      token_meta: sanzu_replay_token
                   - stdout: {}
                     processors:
                       - mapping: 'root = @report'

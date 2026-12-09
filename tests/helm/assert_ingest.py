@@ -10,7 +10,7 @@ NS = "sanzu"
 BOOTSTRAP = f"{REL}-kafka-kafka-bootstrap.{NS}.svc:9093"
 KAFKA_CA = f"{REL}-kafka-cluster-ca-cert"
 EXPECT_REPLICAS = {"default": (3, 3), "ha": (4, 6)}
-EXACTLY_ONCE = {"exactly-once"}  # cases rendered with connect.delivery exactly-once (and the Sanzu image)
+AT_LEAST_ONCE = {"at-least-once"}  # cases rendered with connect.delivery at-least-once; every other case is exactly-once (the default)
 
 
 def container(dep, name):
@@ -178,9 +178,9 @@ def check_connect(docs, case):
         return
     t.eq(dep["spec"]["replicas"], EXPECT_REPLICAS.get(case, (3, 3))[1], f"{case}: connect replicas")
     c = container(dep, "connect")
-    eo = case in EXACTLY_ONCE
-    t.eq(c.get("image"), "ghcr.io/example/sanzu-connect:test" if eo else "redpandadata/connect:4.121.0",
-         f"{case}: connect image")
+    eo = case not in AT_LEAST_ONCE
+    # the Sanzu build, tagged with the chart's appVersion (the repo's VERSION)
+    t.eq(c.get("image"), "ghcr.io/metajar/sanzu-connect:" + lib.repo_file("VERSION").decode().strip(), f"{case}: connect image")
     cmd = (c.get("command") or []) + (c.get("args") or [])
     t.eq(cmd, ["run", "--chilled", "-r", "/connect/processors/*.yaml",
                "/connect/pipeline.yaml" if eo else "/connect/pipeline-at-least-once.yaml"],
@@ -198,17 +198,19 @@ def check_connect(docs, case):
         "CONNECT_THREADS": "-1",
     }
     if eo:
-        # exactly-once: blocks, rows per INSERT, checkpoint limit and the output's in-flight blocks
-        # (24 partitions x (ceil(60000 / 5000) + 1) = 312, the checkpoint limit being the default 60000)
-        plain.update({"CONNECT_CHECKPOINT_LIMIT": "60000", "CONNECT_INPUT_BATCH_COUNT": "5000",
-                      "CONNECT_INPUT_BATCH_PERIOD": "2s", "CONNECT_SINK_MAX_ROWS": "40000",
-                      "CONNECT_SINK_MAX_IN_FLIGHT": "312",
+        # exactly-once: blocks, rows per INSERT and checkpoint limit (the case "exactly-once" sets its own
+        # blocks and rows; the in-flight count is fixed inside the output, so there is no knob for it)
+        own = case == "exactly-once"
+        plain.update({"CONNECT_CHECKPOINT_LIMIT": "60000", "CONNECT_INPUT_BATCH_COUNT": "5000" if own else "10000",
+                      "CONNECT_INPUT_BATCH_PERIOD": "2s" if own else "5s",
+                      "CONNECT_SINK_MAX_ROWS": "40000" if own else "50000",
                       "CLICKHOUSE_URLS": f"https://clickhouse-{REL}.{NS}.svc:8443"})
+        t.ok("CONNECT_SINK_MAX_IN_FLIGHT" not in env, f"{case}: connect env has no CONNECT_SINK_MAX_IN_FLIGHT")
     else:
         # at-least-once keeps 0.1.x: input batching off, 20000 un-acked flows per partition
         plain.update({"CONNECT_CHECKPOINT_LIMIT": "20000",
                       "CONNECT_INPUT_BATCH_COUNT": "1", "CONNECT_INPUT_BATCH_PERIOD": "50ms"})
-        for k in ("CONNECT_SINK_MAX_ROWS", "CONNECT_SINK_MAX_IN_FLIGHT"):
+        for k in ("CONNECT_SINK_MAX_ROWS", "CONNECT_SINK_MAX_IN_FLIGHT", "CLICKHOUSE_URLS"):
             t.ok(k not in env, f"{case}: connect env has no {k} in at-least-once mode")
     for k, want in plain.items():
         t.eq(dig(env, k, "value"), want, f"{case}: connect env {k}")
@@ -235,7 +237,12 @@ def check_connect(docs, case):
     items = {i["path"]: i["key"] for i in dig(vol, "configMap", "items", default=[])}
     t.eq([m["mountPath"] for m in mount(c, "connect")], ["/connect"], f"{case}: connect tree mount")
     rels = ["connect/pipeline.yaml", "connect/pipeline-at-least-once.yaml"] + sorted(glob.glob("connect/processors/*.yaml", root_dir=lib.ROOT)) \
-        + sorted(glob.glob("connect/proto/*.proto", root_dir=lib.ROOT))
+        + sorted(glob.glob("connect/proto/*.proto", root_dir=lib.ROOT)) \
+        + sorted(glob.glob("connect/enrichers/*.yaml", root_dir=lib.ROOT))
+    # case "enrichers" rewrites the enabled YAMLs and adds the sample customers.csv (assert_enrichers.py)
+    if case == "enrichers":
+        rels = [r for r in rels if not r.startswith("connect/enrichers/")]
+        rels += ["connect/data/customers.csv"]
     data_files = sorted(p for p in glob.glob("connect/data/gen/**", root_dir=lib.ROOT, recursive=True)
                         if os.path.isfile(os.path.join(lib.ROOT, p)))
     use_data_volume = case == "ingest-options"
@@ -246,9 +253,10 @@ def check_connect(docs, case):
         key = items.get(r)
         if t.ok(key, f"{case}: {rel} mounted at /connect/{r}"):
             t.eq(cm_bytes(cm, key), lib.repo_file(rel), f"{case}: {rel} byte-identical in ConfigMap")
-    t.eq(len(items), len(rels), f"{case}: connect volume item count")
+    extra = len(glob.glob("connect/enrichers/*.yaml", root_dir=lib.ROOT)) if case == "enrichers" else 0
+    t.eq(len(items), len(rels) + extra, f"{case}: connect volume item count")
     nkeys = len(cm.get("data", {})) + len(cm.get("binaryData", {}))
-    t.eq(nkeys, len(rels), f"{case}: connect ConfigMap key count")
+    t.eq(nkeys, len(rels) + extra, f"{case}: connect ConfigMap key count")
     if use_data_volume:
         t.ok(not any(p.startswith("data/") for p in items), f"{case}: data/ left out of ConfigMap with dataVolume")
         t.eq([m["mountPath"] for m in mount(c, "data")], ["/connect/data"], f"{case}: dataVolume mount")

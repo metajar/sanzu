@@ -107,14 +107,22 @@ spec:
               value: {{ $v.blocks.period | quote }}
             - name: CONNECT_SINK_MAX_ROWS
               value: {{ $v.sink.maxRows | quote }}
-            - name: CONNECT_SINK_MAX_IN_FLIGHT
-              value: {{ include "sanzu.connect.sinkMaxInFlight" . | quote }}
             {{- else }}
             # at-least-once: input batching off, as in 0.1.x (add CONNECT_INPUT_BATCH_* to connect.env to turn it on)
             - name: CONNECT_INPUT_BATCH_COUNT
               value: "1"
             - name: CONNECT_INPUT_BATCH_PERIOD
               value: 50ms
+            {{- end }}
+            # Warm-start snapshots of the enrichers' tables (volume enrich-snapshots).
+            - name: SANZU_ENRICH_SNAPSHOT_DIR
+              value: /var/lib/sanzu-enrich
+            {{- with include "sanzu.connect.goMemLimit" $ }}
+            - name: GOMEMLIMIT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with include "sanzu.enrichers.secretEnv" $ }}
+            {{- . | trim | nindent 12 }}
             {{- end }}
             {{- with $v.env }}
             {{- toYaml . | nindent 12 }}
@@ -153,6 +161,8 @@ spec:
             - name: ca
               mountPath: /etc/sanzu/ca
               readOnly: true
+            - name: enrich-snapshots
+              mountPath: /var/lib/sanzu-enrich
       volumes:
         - name: tmp
           emptyDir:
@@ -166,6 +176,13 @@ spec:
         - name: data
           {{- toYaml . | nindent 10 }}
         {{- end }}
+        - name: enrich-snapshots
+          {{- if $v.enrichSnapshots.volume }}
+          {{- toYaml $v.enrichSnapshots.volume | nindent 10 }}
+          {{- else }}
+          emptyDir:
+            sizeLimit: {{ $v.enrichSnapshots.sizeLimit }}
+          {{- end }}
         - name: ca
           projected:
             sources:
@@ -179,3 +196,10 @@ spec:
                   items:
                     - key: ca.crt
                       path: clickhouse-ca.crt
+              {{- range $i, $ca := $v.extraCaSecrets }}
+              - secret:
+                  name: {{ required "connect.extraCaSecrets[].name is required" $ca.name | quote }}
+                  items:
+                    - key: {{ required "connect.extraCaSecrets[].key is required" $ca.key | quote }}
+                      path: source-ca-{{ $i }}.crt
+              {{- end }}

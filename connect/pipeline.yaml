@@ -1,9 +1,9 @@
 # Sanzu ETL, exactly-once delivery (the default): Kafka flows-raw -> decode -> normalize ->
 # enrich -> ClickHouse, each flows-raw record stored once in raw across Connect restarts,
-# rebalances and lost replies (docs/delivery.md). Needs the Sanzu build of Connect: the input
-# processor `sanzu_block` and the output `sanzu_clickhouse` are not in the stock image. The stock
-# image runs connect/pipeline-at-least-once.yaml (SANZU_DELIVERY=at-least-once, Helm
-# connect.delivery), which also is the rollback.
+# rebalances and lost replies (docs/delivery.md). Runs on the Sanzu build of Connect, which has the
+# input processor `sanzu_block` and the output `sanzu_clickhouse`. connect/pipeline-at-least-once.yaml
+# (SANZU_DELIVERY=at-least-once, Helm connect.delivery) is the fallback and the rollback, on the
+# same image.
 #
 # Run: sanzu-connect run -r "/connect/processors/*.yaml" /connect/pipeline.yaml
 # (Bento: SANZU_PROTOBUF_OPERATOR=to_json sanzu-bento -r "/connect/processors/*.yaml" -c /connect/pipeline.yaml)
@@ -33,9 +33,6 @@
 #   CONNECT_CHECKPOINT_LIMIT    60000  un-acked records per partition; at least CONNECT_SINK_MAX_ROWS
 #                        + CONNECT_INPUT_BATCH_COUNT, or a full claim cannot be held
 #   CONNECT_SINK_MAX_ROWS       50000  rows per INSERT
-#   CONNECT_SINK_MAX_IN_FLIGHT  256    blocks in the output at once: at least partitions x
-#                        (ceil(CONNECT_CHECKPOINT_LIMIT / CONNECT_INPUT_BATCH_COUNT) + 1), so that
-#                        blocks waiting for a predecessor can never occupy every slot
 #   CONNECT_THREADS      -1 = one per CPU (processing threads; Bento: SANZU_PROTOBUF_OPERATOR [decode; to_json])
 #
 # Row contract handed to the enrich_* resources (connect/processors/*.yaml): see
@@ -209,6 +206,8 @@ pipeline:
         - resource: enrich_interface
         - resource: enrich_geoip
         - resource: enrich_prefix
+        # Sanzu enrichers (connect/enrichers/*.yaml; does nothing while none is enabled).
+        - resource: enrich_plugins
     - label: dlq_restore
       switch:
         - check: errored()
@@ -246,7 +245,6 @@ output:
             mode: claims
             max_rows: ${CONNECT_SINK_MAX_ROWS:50000}
             min_insert_interval: '${CONNECT_INPUT_BATCH_PERIOD:5s}'
-            max_in_flight: ${CONNECT_SINK_MAX_IN_FLIGHT:256}
         - switch:
             cases:
               - check: errored()

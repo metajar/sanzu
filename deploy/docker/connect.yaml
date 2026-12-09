@@ -1,7 +1,7 @@
 # Redpanda Connect ETL: Kafka flows-raw -> ClickHouse sanzu.flows (DLQ: flows-dlq).
-# Pipeline: connect/pipeline.yaml (exactly-once) or connect/pipeline-at-least-once.yaml, picked by
+# Pipeline: connect/pipeline.yaml (exactly-once, the default) or connect/pipeline-at-least-once.yaml, picked by
 # SANZU_DELIVERY, + processor resources connect/processors/*.yaml. connect/pipeline-exactly-once.yaml is a
-# link to pipeline.yaml so that the file name follows the variable.
+# link to pipeline.yaml so that the file name follows the variable. Both run on the Sanzu build below.
 #
 # Connect starts after kafka-init has created the topics and clickhouse-migrate
 # has applied the schema. Compose rejects depends_on on services that are not
@@ -12,20 +12,26 @@
 # or through deploy/docker/compose.yaml (include list).
 services:
   connect:
-    # exactly-once needs the Sanzu build of Connect (SANZU_CONNECT_IMAGE); at-least-once runs on the
-    # stock image.
-    # TODO(U1b): default image -> the Sanzu build, SANZU_DELIVERY default -> exactly-once (two lines
-    # here, two in deploy/helm/sanzu/values.yaml), once the build contains sanzu_block / sanzu_clickhouse.
-    image: ${SANZU_CONNECT_IMAGE:-redpandadata/connect:4.121.0}
+    # The Sanzu build of Redpanda Connect 4.121.0 (enrichers/build/Dockerfile):
+    # connect/processors/enrich_plugins.yaml needs it. `make up` builds it.
+    image: sanzu-connect:${SANZU_VERSION:-dev}
+    build:
+      context: ../../enrichers
+      dockerfile: build/Dockerfile
+      target: connect
     # --chilled: a missing or corrupt enrichment data file (connect/data/gen/) is a
     # lint error; without it Connect would refuse to start and store nothing. With it,
     # only the affected processor degrades: it flags flows in enrich_missing and
     # counts sanzu_enrich_errors_total (docs/enrichment.md). Config errors are still
     # caught by `make test` (lint in Connect and Bento).
-    command: [ "run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-at-least-once}.yaml" ]
+    # Enrichers (docs/enrichers.md): their variables, generated from the enricher definitions.
+    extends:
+      file: connect-enrichers.yaml
+      service: enricher-env
+    command: [ "run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-exactly-once}.yaml" ]
     environment:
       KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
-      SANZU_DELIVERY: ${SANZU_DELIVERY:-at-least-once}
+      SANZU_DELIVERY: ${SANZU_DELIVERY:-exactly-once}
       # at-least-once reads the one URL, exactly-once every replica (a comma list: it asks them all
       # and fails over).
       CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse-01:8123}
@@ -45,11 +51,14 @@ services:
       CONNECT_INPUT_BATCH_COUNT:
       CONNECT_INPUT_BATCH_PERIOD:
       CONNECT_SINK_MAX_ROWS:
-      CONNECT_SINK_MAX_IN_FLIGHT:
       GEOIP_DB: ${GEOIP_DB:-}
       GEOIP_DB_EPOCH: ${GEOIP_DB_EPOCH:-}
+      # Enricher snapshots (volume below); empty = no snapshots.
+      SANZU_ENRICH_SNAPSHOT_DIR: ${SANZU_ENRICH_SNAPSHOT_DIR-/var/lib/sanzu-enrich}
     volumes:
       - ../../connect:/connect:ro
+      # enricher snapshots: a restarted Connect starts from the last full list
+      - enrich-snapshots:/var/lib/sanzu-enrich
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${CONNECT_HTTP_PORT:-4195}:4195"
     depends_on:
@@ -68,3 +77,6 @@ services:
       resources:
         limits:
           memory: 512M
+
+volumes:
+  enrich-snapshots:

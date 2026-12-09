@@ -1,8 +1,8 @@
 # Sanzu ETL, at-least-once delivery: Kafka flows-raw -> decode -> normalize -> enrich -> ClickHouse.
 #
 # This is the delivery mode of 0.1.x: SANZU_DELIVERY=at-least-once (Docker), connect.delivery
-# (Helm). It needs only the stock image and is the rollback from connect/pipeline.yaml, the
-# exactly-once default (docs/delivery.md). A block ClickHouse stored but Connect did not commit
+# (Helm). It runs on the same Sanzu image as connect/pipeline.yaml and is the fallback and the
+# rollback from it, the exactly-once default (docs/delivery.md). A block ClickHouse stored but Connect did not commit
 # (a crash, a lost reply, every consumer-group rebalance) is read again and stored again.
 # Keep the `pipeline:` section identical to connect/pipeline.yaml (tests/smoke_connect.sh compares
 # them): the two files differ only in input and output.
@@ -199,6 +199,8 @@ pipeline:
         - resource: enrich_interface
         - resource: enrich_geoip
         - resource: enrich_prefix
+        # Sanzu enrichers (connect/enrichers/*.yaml; does nothing while none is enabled).
+        - resource: enrich_plugins
     - label: dlq_restore
       switch:
         - check: errored()

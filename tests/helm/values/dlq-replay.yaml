@@ -11,3 +11,4 @@ clickhouse:
   shardsCount: 2
 connect:
   sampleData: true
+  delivery: at-least-once

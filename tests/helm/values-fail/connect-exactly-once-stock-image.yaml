@@ -1,5 +1,0 @@
-# Exactly-once needs the Sanzu build of Connect: the stock image has no sanzu_block / sanzu_clickhouse.
-# expect: needs the Sanzu build of Connect
-connect:
-  sampleData: true
-  delivery: exactly-once
