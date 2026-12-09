@@ -35,7 +35,7 @@ about 30 minutes after the hour ends, and **a rebuild from raw fixes it, after t
 `shutdown_timeout` is 45 s (an INSERT times out at 30 s and its identical retry follows), the output waits another `shutdown_grace` (15 s) for
 INSERTs still being retried, and the container's stop grace period is 60 s (compose `stop_grace_period`, Helm `terminationGracePeriodSeconds`).
 If the process is killed anyway (SIGKILL, or the grace ends) the raw part may have committed while its rollup pushes died with the query. The next owner
-then finds the rows stored that it did not send. If the part is younger than `identical_retry_timeout` (10 min) it reads the creating INSERT back
+then finds the rows stored that it did not send. If the part is younger than `identical_retry_timeout` (10 min) it first checks whether the creating INSERT's rollup parts are in `system.part_log` (same query id in each of `flows_1m_local`, `flows_5m_local`, `flows_1h_local`, option `rollup_tables`): then the pushes happened, nothing was short and nothing happens (`result="mv_ok"`, not counted; a log that has not flushed is asked again after 8 s and a missing entry is never taken as OK). Otherwise it reads the creating INSERT back
 from ClickHouse (token from `system.query_log`, row count from `system.part_log`, following merges), reads the rows of that INSERT (the rows with the original part's `_block_number`, which survives merges since migration 0205), requires them to be
 the INSERT's row count and rows it holds, and re-sends the identical INSERT: raw drops it, healthy rollups drop it, the starved rollup receives it
 (`sanzu_sink_rollup_heals_total{result="healed"}`). When it cannot recover the INSERT exactly (no log entry, a token that is not the sink's,
@@ -121,7 +121,7 @@ and CPU per row against at-least-once: [benchmarks/exactly-once.md](benchmarks/e
 | `sanzu_sink_rows_total{result}` | rows `inserted`, `already_stored` (duplicates prevented) or sent to the `dlq` |
 | `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `transient`, `config` |
 | `sanzu_sink_unverified_blocks_total`, `sanzu_sink_rollups_unverified_total` | the guarantee may have been broken for a block / a rollup could not be verified (critical) |
-| `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
+| `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total`, `sanzu_sink_settles_total` | races lost to another writer, offsets held by another identity, settle waits |
 | `sanzu_sink_errors_total{class}` | `config` errors alert at once |
 | `sanzu_sink_lookup_seconds`, `sanzu_sink_insert_seconds`, `sanzu_sink_insert_rows`, `sanzu_sink_detail_lookups_total` | lookup and INSERT cost |

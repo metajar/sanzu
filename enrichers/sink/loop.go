@@ -367,11 +367,12 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				var detailComplete bool
 				nhits := len(hits)
 				var young []string
+				seenAt := s.cfg.Now() // a part's age is judged at this moment: the heal's own waits must not age it out
 				if hits, vanished, detailComplete, young, err = s.confirm(ctx, ci, rem, hits, sent); err != nil {
 					return nil, err
 				}
 				if len(young) > 0 {
-					if err := s.healStored(ctx, ci, rem, young, healDone); err != nil {
+					if err := s.healStored(ctx, ci, rem, young, healDone, seenAt); err != nil {
 						return nil, err
 					}
 				}

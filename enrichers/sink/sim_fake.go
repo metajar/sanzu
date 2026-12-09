@@ -117,6 +117,8 @@ type fakeCH struct {
 	dropMV                   func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
 	noQueryLog               bool                          // part_log/query_log have no entry (PartOrigins incomplete)
 	originsErr               error                         // PartOrigins fails with this (a missing grant)
+	blockReused              bool                          // PartRows: the block number now holds another partition's rows
+	mvLogLag                 int                           // PartOrigins reports no rollup parts for this many calls (part_log not flushed yet)
 	preBlock                 bool                          // PartRows answers nothing: parts merged before migration 0205
 	mergedNames              bool                          // Detail reports a hit's part under a merged name ("m<id>")
 }
@@ -525,7 +527,9 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 						if f.mergedNames {
 							name = fmt.Sprintf("m%d", p.seq)
 						}
-						if p.mvDropped && now.Sub(p.created) >= 10*time.Minute {
+						// the documented residual: a part first seen older than identical_retry_timeout (the sink was
+						// away for that long) whose rollup push failed cannot be healed by an identical re-send
+						if (p.mvDropped || f.mvTouched[[2]int64{int64(row.p), row.o}]) && now.Sub(p.created) >= 10*time.Minute {
 							if f.staleDropped == nil {
 								f.staleDropped = map[[2]int64]bool{}
 							}
@@ -596,6 +600,11 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	defer func() {
+		if f.mvLogLag > 0 {
+			f.mvLogLag--
+		}
+	}()
 	if f.originsErr != nil {
 		return nil, false, f.originsErr
 	}
@@ -627,10 +636,21 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 			if len(hosts) > 0 && !contains(hosts, p.local) {
 				continue
 			}
-			out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Block: int64(p.seq), ViaMerge: f.mergedNames, Host: p.local, Rows: int64(len(p.rows)), Token: p.token, At: p.created})
+			out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Block: int64(p.seq), ViaMerge: f.mergedNames, MVOK: f.mvPushed(p) && f.mvLogLag <= 0, Host: p.local, Rows: int64(len(p.rows)), Token: p.token, At: p.created})
 		}
 	}
 	return out, complete, nil
+}
+
+// mvPushed: every rollup holds the part's token (its materialized views pushed completely).
+func (f *fakeCH) mvPushed(p *fpart) bool {
+	k := bkey{p.shard, p.day, p.token}
+	for j := 1; j <= f.cfg.rollups; j++ {
+		if !f.keeper[j].has[k] {
+			return false
+		}
+	}
+	return p.token != ""
 }
 
 // PartRows: the rows of the INSERT with this block number (the fake's per-shard sequence); with
@@ -647,6 +667,9 @@ func (f *fakeCH) PartRows(ctx context.Context, day int, partition int32, block i
 				answered = append(answered, r)
 			}
 		}
+	}
+	if f.blockReused {
+		return nil, answered, ErrBlockReused
 	}
 	if f.preBlock {
 		return nil, answered, nil

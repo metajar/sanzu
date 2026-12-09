@@ -103,6 +103,7 @@ func TestRestartAfterCancelledInsertCountsWhatItCannotHeal(t *testing.T) {
 	cases := []tc{
 		{"no log", func(f *fakeCH, _ *vclock) { f.noQueryLog = true }, 0, HealNoLog},
 		{"claim starts before this block", nil, 10, HealNotInClaim},
+		{"block number reused by another INSERT (partition emptied)", func(f *fakeCH, _ *vclock) { f.blockReused = true }, 0, HealRowSet},
 		{"merged before migration 0205 (no _block_number)", func(f *fakeCH, _ *vclock) { f.mergedNames = true; f.preBlock = true }, 0, HealMerged},
 	}
 	for _, c := range cases {
@@ -174,8 +175,8 @@ func healSkippedRows(t *testing.T, merged bool) {
 	if rawOver(f) != 0 {
 		t.Error("raw has duplicates")
 	}
-	if m.healCount(HealOK) != 2 || m.rollupsUnver.Load() != 0 {
-		t.Errorf("heals %d (the sender's part and row 14's part, a no-op), counted %d", m.healCount(HealOK), m.rollupsUnver.Load())
+	if m.healCount(HealOK) != 1 || m.healCount(HealMVOK) != 1 || m.rollupsUnver.Load() != 0 {
+		t.Errorf("heals %d (the sender's part), mv_ok %d (row 14's healthy part), counted %d", m.healCount(HealOK), m.healCount(HealMVOK), m.rollupsUnver.Load())
 	}
 }
 
@@ -234,5 +235,88 @@ func TestConfirmDoesNotMixSameNamedPartsOfOtherShards(t *testing.T) {
 	}
 	if confirmed[5] {
 		t.Error("row 5 confirmed by a part that is on one replica of its shard (young, not in Keeper) plus a same-named part of another shard")
+	}
+}
+
+// A restart that finds a stored part whose rollup parts are logged (its INSERT completed, only the
+// reply or the ack was lost): nothing was short: no re-send, no count, result mv_ok.
+func TestRestartAfterCompletedInsertIsMVOK(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 3})
+	s0, _ := newTestSink(t, f, clock, nil)
+	if _, err := s0.Write(context.Background(), testBlock(0, 0, 0, 39, t0)); err != nil {
+		t.Fatal(err)
+	}
+	s0.Close()
+	before := f.insertCalls
+	s2, m := newTestSink(t, f, clock, nil)
+	if _, err := s2.Write(context.Background(), testBlock(0, 1, 0, 99, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if m.healCount(HealMVOK) < 1 || m.healCount(HealOK) != 0 || m.rollupsUnver.Load() != 0 {
+		t.Errorf("mv_ok %d healed %d counted %d, want mv_ok>=1, 0, 0", m.healCount(HealMVOK), m.healCount(HealOK), m.rollupsUnver.Load())
+	}
+	if n := f.insertCalls - before; n != 1 { // only the 60 new rows
+		t.Errorf("%d INSERTs after the restart, want 1 (the unstored rest)", n)
+	}
+}
+
+// The log of the rollup parts has not flushed when the new owner looks: it asks once more after
+// HealLogWait, finds them, and stays quiet.
+func TestMVLogLagIsWaitedOutNotHealed(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 3})
+	s0, _ := newTestSink(t, f, clock, nil)
+	if _, err := s0.Write(context.Background(), testBlock(0, 0, 0, 39, t0)); err != nil {
+		t.Fatal(err)
+	}
+	s0.Close()
+	f.mvLogLag = 1 // the first PartOrigins answer lacks the rollup parts
+	s2, m := newTestSink(t, f, clock, nil)
+	if _, err := s2.Write(context.Background(), testBlock(0, 1, 0, 39, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if m.healCount(HealMVOK) != 1 || m.healCount(HealOK) != 0 || m.rollupsUnver.Load() != 0 {
+		t.Errorf("mv_ok %d healed %d counted %d, want 1, 0, 0", m.healCount(HealMVOK), m.healCount(HealOK), m.rollupsUnver.Load())
+	}
+}
+
+// A rollup log that never shows the parts is taken as missing, never as OK: the identical re-send is
+// harmless when nothing was short (everything deduplicates).
+func TestMVLogMissingIsTreatedAsMissing(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 3})
+	s0, _ := newTestSink(t, f, clock, nil)
+	if _, err := s0.Write(context.Background(), testBlock(0, 0, 0, 39, t0)); err != nil {
+		t.Fatal(err)
+	}
+	s0.Close()
+	f.mvLogLag = 1000
+	s2, m := newTestSink(t, f, clock, nil)
+	if _, err := s2.Write(context.Background(), testBlock(0, 1, 0, 39, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if m.healCount(HealMVOK) != 0 || m.healCount(HealOK) != 1 {
+		t.Errorf("mv_ok %d healed %d, want 0 and 1 (missing is not assumed OK)", m.healCount(HealMVOK), m.healCount(HealOK))
+	}
+}
+
+// A part first seen just inside identical_retry_timeout is healed even when the part_log wait of the
+// heal itself carries the clock past the timeout: the decision is made at the moment the part was seen
+// (property seeds 14017, 7545, 12718 counted nothing and healed nothing on this boundary).
+func TestHealDecidesAtTheTimeThePartWasSeen(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+	firstProcess(t, f, clock)
+	clock.Add(10*time.Minute - time.Second)
+	s2, m := newTestSink(t, f, clock, nil)
+	if _, err := s2.Write(context.Background(), testBlock(0, 1, 0, 99, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if miss, over := rollupRows(f, 0, 99); miss != 0 || over != 0 {
+		t.Errorf("rollup missing %d, over %d, want 0/0", miss, over)
+	}
+	if m.healCount(HealOK) != 1 || m.rollupsUnver.Load() != 0 {
+		t.Errorf("heals %d, counted %d, want 1, 0", m.healCount(HealOK), m.rollupsUnver.Load())
 	}
 }
