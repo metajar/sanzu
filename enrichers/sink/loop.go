@@ -381,8 +381,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 							}
 							continue
 						}
-						m.ForeignOffsets(vanished)
-						m.UnverifiedBlocks(1)
+						m.ForeignOffsets(vanished) // not sanzu_sink_unverified_blocks_total: that one pages as 'possible duplicate'
 						s.cfg.Log.Warn("a lookup hit stayed invisible with every replica answering and nothing queued: another row holds this identity (or its part is gone); the claim's own row is treated as not stored", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "offsets", vanished)
 						vanishSince = time.Time{}
 						vanished = 0
