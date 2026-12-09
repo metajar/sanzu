@@ -766,13 +766,13 @@ def fault_keeper_unknown(ds, info):
     SharedMergeTree's and do nothing here."""
     # armed as soon as Connect fetches: a 50k backlog drains in seconds. The INSERT that hits it hangs ~145 s
     # (Keeper operation timeout, measured) before the server answers 319.
-    start_backlog(ds)
-    since = server_time() - 2
     fps = ("replicated_merge_tree_commit_zk_fail_after_op",
            "replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault")
+    since = server_time() - 2
     try:
-        for f in fps:
+        for f in fps:  # armed before Connect starts: the first replicated commit (Connect's first INSERT) takes it
             eo_lib.failpoint(system_on, "clickhouse-01", f)
+        start_backlog(ds)
         info["stored_at_fault"] = wait_part_stored(ds)
         # the sink's INSERT carries max_execution_time=30 s (ch_http.go InsertTimeout), so the server kills the
         # hung INSERT with Code 159 (TIMEOUT_EXCEEDED) at 30 s, before the Keeper timeout would give 319
