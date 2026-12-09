@@ -119,18 +119,18 @@ func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut
 // time_received (3.4): present on >= 2 replicas, older than ConfirmAge, or
 // listed in Keeper.
 func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[int64]bool) (confirmed map[int64]bool, vanished, complete bool, err error) {
-	var offs []int64
+	var offs, times []int64
 	for _, it := range rem {
 		if hits[it.row.Offset] {
 			offs = append(offs, it.row.Offset)
+			times = append(times, it.row.Time)
 		}
 	}
-	sort.Slice(offs, func(a, b int) bool { return offs[a] < offs[b] })
 	var parts []PartHit
 	var answered []string
 	err = s.withRetry(ctx, ci.partition, "confirm", func(ctx context.Context) error {
 		var e error
-		parts, answered, e = s.be.Detail(ctx, LookupQuery{Partition: ci.partition, Day: ci.day, Shard: ci.shard, Offsets: offs})
+		parts, answered, e = s.be.Detail(ctx, LookupQuery{Partition: ci.partition, Day: ci.day, Shard: ci.shard, Offsets: offs, Times: times})
 		return e
 	})
 	if err != nil {
@@ -433,7 +433,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		case sendStale:
 			continue
 		case sendGaveUp:
-			unverified = true
+			unverified = !s.cfg.Variant.NoIdenticalRetry // the broken variant does not even notice
 		case sendDataErr:
 			if ci.plain {
 				return s.bisect(ctx, ci, rem, err)

@@ -207,6 +207,7 @@ type LookupQuery struct {
 	Day       int
 	Shard     int // the claim's shard (0-based); every shard is read
 	Offsets   []int64
+	Times     []int64 // Detail only: time_received of each offset (primary-key filter)
 }
 
 // LookupResult: Hits is a subset of Offsets; Answered lists the replicas that

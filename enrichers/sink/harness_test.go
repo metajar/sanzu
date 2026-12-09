@@ -408,13 +408,21 @@ func (h *harness) check() []string {
 }
 
 // runSeed runs one randomized scenario.
-func runSeed(seed int64, variant Variant) []string {
+func runSeed(seed int64, variant Variant) []string { return runSeedT(seed, variant, 20*time.Second) }
+
+func runSeedT(seed int64, variant Variant, timeout time.Duration) []string {
 	sc := randScenario(seed)
 	sc.variant = variant
+	if variant.NoConfirm {
+		sc.faults.p319 = 0.25 // unknown-outcome local parts are what confirmation is about
+	}
+	if variant.NoIdenticalRetry {
+		sc.faults.pMVFail = 0.3
+	}
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""
 	h.fake.logOn = dump
-	v := h.run(20 * time.Second)
+	v := h.run(timeout)
 	if dump && len(v) > 0 {
 		var b strings.Builder
 		fmt.Fprintf(&b, "%+v\n%v\n", sc, v)

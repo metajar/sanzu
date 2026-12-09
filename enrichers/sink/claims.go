@@ -67,10 +67,7 @@ func cutClaims(items []*item, o cutOpts) []*claim {
 			continue
 		}
 		d := Day(it.row.Time, o.loc)
-		if o.spanDays {
-			d = 0
-		}
-		if len(run) > 0 && (d != runDay || it.row.Partition != runPart || len(run) >= o.maxRows) {
+		if len(run) > 0 && ((d != runDay && !o.spanDays) || it.row.Partition != runPart || len(run) >= o.maxRows) {
 			flush()
 		}
 		if len(run) == 0 {

@@ -58,3 +58,63 @@ func TestPropertyExactlyOnce(t *testing.T) {
 		t.Error(f)
 	}
 }
+
+// TestBrokenVariantsFail: each knob removes one safeguard of the design; the
+// property test must catch every one of them.
+func TestBrokenVariantsFail(t *testing.T) {
+	n := seedCount(600, 2000)
+	variants := []struct {
+		name    string
+		v       Variant
+		n       int           // seeds (0: n)
+		timeout time.Duration // a hang counts as a violation
+	}{
+		{"no sequencing", Variant{NoSequencing: true}, 0, 3 * time.Second},
+		// the lookup of a claim reads one day, so rows of the other day are never seen: re-inserts forever
+		{"claim spanning two days", Variant{ClaimSpansDays: true}, 100, 700 * time.Millisecond},
+		{"retry from the loop instead of identical re-send", Variant{NoIdenticalRetry: true}, 0, 3 * time.Second},
+		{"verify only the last row", Variant{VerifyLastOnly: true}, 0, 3 * time.Second},
+		{"hits not confirmed", Variant{NoConfirm: true}, 0, 3 * time.Second},
+	}
+	for _, bv := range variants {
+		bv := bv
+		t.Run(bv.name, func(t *testing.T) {
+			var failed atomic.Int64
+			kinds := map[string]int{}
+			var mu sync.Mutex
+			var wg sync.WaitGroup
+			seeds := make(chan int64)
+			for g := 0; g < 8; g++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for seed := range seeds {
+						if v := runSeedT(seed, bv.v, bv.timeout); len(v) > 0 {
+							failed.Add(1)
+							k := v[0]
+							if len(k) > 14 {
+								k = k[:14]
+							}
+							mu.Lock()
+							kinds[k]++
+							mu.Unlock()
+						}
+					}
+				}()
+			}
+			n := n
+			if bv.n > 0 && bv.n < n {
+				n = bv.n
+			}
+			for i := 1; i <= n; i++ {
+				seeds <- int64(i)
+			}
+			close(seeds)
+			wg.Wait()
+			t.Logf("%q: %d of %d seeds violate the guarantee (first violation kinds: %v)", bv.name, failed.Load(), n, kinds)
+			if failed.Load() == 0 {
+				t.Fatalf("broken variant %q passed the property test: the test cannot see this safeguard", bv.name)
+			}
+		})
+	}
+}
