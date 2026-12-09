@@ -12,7 +12,9 @@ Inspect `flows-dlq` and re-send its records once the cause is fixed. The tool is
 | `decode` | the record as read from `flows-raw` | decode or normalize failed | produces it to `flows-raw` again (same key) |
 | `insert` | the JSON row (JSONEachRow, `sanzu.flows` columns) | ClickHouse rejected it with a data error | inserts it into `sanzu.flows` |
 
-Headers: `sanzu_error`, `sanzu_stage`, `sanzu_input_batch`, and on records that came back after
+Headers: `sanzu_error`, `sanzu_stage`, `sanzu_input_batch`, `sanzu_source`
+(`topic:partition:offset` of the `flows-raw` record, for the [provenance
+audit](schema.md#audit)), and on records that came back after
 a replay `sanzu_replay_run` (which run) and `sanzu_replay_of` (the first dead-lettering,
 `topic:partition:offset`). Records written by 0.1.0 have only `sanzu_error`: they count as
 `insert` if it names a ClickHouse error (`Code: N` or `(400)`), else `decode`. A 0.1.0 `insert`
@@ -137,6 +139,21 @@ makes a re-run with a fresh or reset group a no-op, **but only**:
 Outside those limits a second replay **duplicates insert rows**. **Decode re-produces are never
 deduplicated**: the same records sent twice are stored twice.
 
+## Provenance of replayed rows
+
+Raw rows name their `flows-raw` record ([schema.md](schema.md#provenance)). Replay keeps "the
+same `(kafka_partition, kafka_offset)` twice = the same flow twice":
+
+- **Insert records** are inserted as they are, so the row has the pair of its original record.
+  If it was in fact stored already (`--include-batched`, `--include-legacy`, or a repeat past
+  the safety net above), the audit reports it as a duplicate.
+- **Decode records** are produced to `flows-raw` again, so the row gets the pair of the new
+  record. The original offset stays without a row, and the audit counts it as `dead_lettered`
+  while the DLQ record exists. The row keeps its old `time_received`, so it can lie far from its
+  neighbours in offset order. Replaying a decode record twice gives two pairs: the audit cannot
+  see that duplicate.
+- Rows of insert records dead-lettered by 0.1.x have no provenance.
+
 ## Position of a group
 
 A run commits each record to its group once it has been dealt with, so an interrupted run
@@ -158,6 +175,13 @@ A run commits each record to its group once it has been dealt with, so an interr
 A data error from ClickHouse (same list as `connect/pipeline.yaml`) sends the record back to
 the DLQ. Anything else (ClickHouse down, timeouts, 5xx such as too many parts, wrong password)
 is retried until it succeeds; the run does not end meanwhile, and the errors are on stderr.
+
+**A field the table has no column for** (`Code: 117 ... Unknown field found while parsing`) is
+retried too, as in the pipeline, although other `Code: 117` errors are data errors. The run waits
+on that record, printing the error, and goes on once the column exists (apply the missing
+migration). If no migration will add the column (a misspelt field from a custom processor), stop
+the run with Ctrl-C: the record is not committed, so every run of that group that selects its
+class will wait on it again. Its class is `insert:117`, which it shares with other parse errors.
 
 ## Limits
 

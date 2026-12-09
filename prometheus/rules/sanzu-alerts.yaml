@@ -26,8 +26,23 @@ groups:
           description: "Connect has had more than 100000 unconsumed records on flows-raw for 10 minutes. Flows reach ClickHouse late; retention is 48 h."
 
       # M2, C7: goflow2 dropped received packets before decoding (its internal queue was full).
+      # goflow2 creates a labelled series on its first drop, so a burst that ends within one
+      # scrape gives a series born at its final value, which increase() does not see: a series
+      # that did not exist 5 minutes ago counts with its whole value instead, but only if this
+      # target was already scraped 5 minutes ago (after a Prometheus restart every series looks
+      # new, and old drops must not fire again).
       - alert: SanzuCollectorReceiveDrops
-        expr: sum by (instance) (increase(goflow2_flow_dropped_packets_total[5m])) > 0
+        expr: |-
+          sum by (instance) (
+            (
+              (
+                (goflow2_flow_dropped_packets_total unless goflow2_flow_dropped_packets_total offset 5m)
+                and on (instance) (up offset 5m)
+              ) + 0
+            )
+            or
+            increase(goflow2_flow_dropped_packets_total[5m])
+          ) > 0
         for: 1m
         labels:
           severity: warning
@@ -91,7 +106,7 @@ groups:
           severity: warning
         annotations:
           summary: "Enrichment data of processor {{ $labels.processor }} is {{ $value | humanizeDuration }} old"
-          description: "{{ if eq $labels.processor \"geoip\" }}The GeoIP database is more than 35 days old: a monthly refresh was missed. Fetch the current release (connect/data/geoip/fetch-dbip.sh), set GEOIP_DB_EPOCH and restart Connect.{{ else }}The {{ $labels.processor }} inventory has not been rebuilt in 90 days. Check it is current (new routers, interfaces, prefixes), then run make enrich-data, commit connect/data/gen and restart Connect; rebuilding an unchanged inventory also clears this.{{ end }}"
+          description: "{{ if eq $labels.processor \"geoip\" }}The GeoIP database is more than 35 days old: a monthly refresh was missed. Fetch the current release (connect/data/geoip/fetch-dbip.sh), set GEOIP_DB_EPOCH and recreate Connect: in Docker run make up (docker compose restart keeps the old environment); in Helm change connect.env with helm upgrade, and if only files in connect.dataVolume changed run kubectl rollout restart on the Connect deployment.{{ else }}The {{ $labels.processor }} inventory has not been rebuilt in 90 days. Check it is current (new routers, interfaces, prefixes), then run make enrich-data, commit connect/data/gen and restart Connect (Helm: helm upgrade rolls Connect for sampleData; with connect.dataVolume update the volume, then kubectl rollout restart); rebuilding an unchanged inventory also clears this.{{ end }}"
 
   # Per-exporter health from ClickHouse (scrape job clickhouse-exporters in
   # prometheus/prometheus.yaml). One target (clickhouse-01) runs the query on the
@@ -123,3 +138,26 @@ groups:
         annotations:
           summary: "{{ $value | humanizePercentage }} of bytes from exporter {{ $labels.exporter }} ({{ $labels.exporter_name }}) have no sampling rate"
           description: "Over the last 15 minutes more than 1% of the bytes reported by {{ $labels.exporter }} ({{ $labels.exporter_name }}) arrived with sampling_rate 0 and the exporter inventory has no rate for it, so dashboards under-count that traffic by the real sampling rate. Check that the router sends its sampler option table (Cisco: option sampler-table; refresh <= 60 s), or set its sampling_rate in connect/data/exporters.csv, run make enrich-data and restart Connect. Stored rows are not rescaled."
+
+  # Raw flows against the rollups, per closed hour (sanzu.rollup_reconcile, migration 0201;
+  # scrape job clickhouse-rollup-reconcile). The view already requires two checks 15 minutes
+  # apart to agree on a difference, so `for` only rides out a missed scrape.
+  - name: sanzu-rollups
+    rules:
+      - alert: SanzuRollupMismatch
+        expr: max by (rollup, replica) (sanzu_rollup_mismatch_hours) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} hour(s) of flows_{{ $labels.rollup }} on {{ $labels.replica }} disagree with the raw flows"
+          description: "On ClickHouse replica {{ $labels.replica }}, flows, bytes or packets in flows_{{ $labels.rollup }}_local differ from flows_local for {{ $value }} closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica, then run the provenance audit for each hour before rebuilding anything (docs/rollups.md, When SanzuRollupMismatch fires): if it reports duplicate rows, raw holds a block twice and the rollups that differ from raw are the correct ones (one rollup may be doubled along with raw), so rebuilding from raw would copy the duplicates; leave the hour and record it. Only with no duplicates reported, rebuild the differing rollup, deleting the hour first; re-inserting without the delete counts it twice."
+
+      - alert: SanzuRollupReconcileStale
+        expr: max by (replica) (sanzu_rollup_check_age_seconds) > 3600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No rollup reconciliation check on {{ $labels.replica }} for {{ $value | humanizeDuration }}"
+          description: "sanzu.rollup_reconcile_mv should write a check every 15 minutes, and has not for over an hour on {{ $labels.replica }}, so a raw/rollup difference there would go unnoticed. On that replica look at status and exception in system.view_refreshes (view rollup_reconcile_mv); SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv runs a check now. A very large age means no check has ever been recorded."

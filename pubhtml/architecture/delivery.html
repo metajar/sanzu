@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Delivery, retries and the DLQ · Sanzu</title>
 <meta name="description" content="Sanzu's delivery guarantee stage by stage: when offsets are committed, what is retried, what reaches flows-dlq, and where loss or duplicates can happen.">
-<meta name="sanzu:source" content="connect/pipeline.yaml deploy/helm/README.md tests/insert_dlq.sh docs/benchmarks/load-test-b.md CHANGELOG.md docs/dlq-replay.md goflow2/README.md prometheus/rules/sanzu-alerts.yaml">
+<meta name="sanzu:source" content="connect/pipeline.yaml deploy/helm/README.md tests/insert_dlq.sh docs/benchmarks/load-test-b.md CHANGELOG.md docs/dlq-replay.md goflow2/README.md prometheus/rules/sanzu-alerts.yaml docs/schema.md docs/benchmarks/insert-faults.md docs/rollups.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/architecture/delivery.html">
 <meta property="og:type" content="website">
@@ -134,7 +134,7 @@
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Architecture</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 5</dd></div>
   <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/<wbr>pipeline.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/tests/insert_dlq.sh">tests/<wbr>insert_dlq.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a></dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/<wbr>pipeline.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/tests/insert_dlq.sh">tests/<wbr>insert_dlq.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/CHANGELOG.md">CHANGELOG.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/rules/sanzu-alerts.yaml">prometheus/<wbr>rules/<wbr>sanzu-alerts.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/<wbr>benchmarks/<wbr>insert-faults.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
@@ -153,8 +153,20 @@
 <p>Exactly-once delivery was considered and left out: its cost is not justified for sampled data. The consequence is accepted openly. A crash can count a batch twice, which is tolerable for capacity and forensics and would not be for billing. Sanzu is not a billing system.</p>
 
 <h2 id="offsets-follow-the-acknowledgement">Offsets follow the acknowledgement</h2>
-<p>An <a href="../learn/glossary.html#offset">offset</a> is a consumer group's bookmark in a partition. Connect's <code>kafka_franz</code> input commits it only after the output has acknowledged the records (requirement E4). Until then, a restart reads them again.</p>
+<p>An <a href="../learn/glossary.html#offset">offset</a> is a consumer group's bookmark in a partition. Connect's <code>kafka_franz</code> input commits it only after the output has acknowledged the records (requirement E4). Until then, a restart reads them again. The fault-injection test checks exactly this, by killing Connect while ClickHouse has its inserts but cannot answer: the shipped pipeline stored every record of that fault, and a copy of the pipeline changed to commit early (<code>buffer: memory</code>) lost them — 150,000 of 150,000 in that run <span class="badge badge-measured">measured</span>.</p>
 <p>For that acknowledgement to mean something, ClickHouse must not say yes early. A <a href="../learn/glossary.html#distributed-table">Distributed table</a> can by default accept an insert, queue it locally and forward it later. The ClickHouse user Connect uses, <code>sanzu_ingest</code>, has <code>distributed_foreground_insert=1</code> in Docker and on Kubernetes. An acknowledgement therefore means the rows are on every target shard, and a row ClickHouse rejects fails the <code>INSERT</code> itself.</p>
+<p>The rest of the insert semantics are pinned in the same profile, identically in Docker (<code>users.d</code>) and in the Helm chart (the <code>ClickHouseInstallation</code>), so a server upgrade cannot change them: ClickHouse 26.2 changed three of these defaults, and a profile written for an earlier server silently inherited the new ones. <code>make smoke</code> reads the effective settings back with <code>getSetting()</code> as <code>sanzu_ingest</code> on both replicas, and the Helm render tests check the chart's copy.</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Setting</th><th>Pinned to</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr><td><code>async_insert</code></td><td><code>0</code></td><td>Every <code>INSERT</code> is its own block. With the 26.x default (<code>1</code>), concurrent <code>INSERT</code>s into the Distributed table are flushed together as one block with one hash, and a retried insert stored in another mix is stored again.</td></tr>
+    <tr><td><code>wait_for_async_insert</code></td><td><code>1</code></td><td>If a request does turn async insert on, its acknowledgement still waits for the flush.</td></tr>
+    <tr><td><code>deduplicate_insert</code> (with the older <code>insert_deduplicate</code>, <code>async_insert_deduplicate</code>)</td><td><code>enable</code> / <code>1</code></td><td>A block already inserted is dropped when the same block arrives again. Also <code>deduplicate_blocks_in_dependent_materialized_views=1</code>: the rollups drop it too.</td></tr>
+    <tr><td><code>input_format_skip_unknown_fields</code></td><td><code>0</code></td><td>A row with a field the table has no column for fails the <code>INSERT</code> instead of being stored with the value silently dropped. See <a href="#connect-newer-than-the-schema">Connect newer than the schema</a>.</td></tr>
+  </tbody>
+</table>
+</div>
 <p>Two settings bound how much is in flight:</p>
 <div class="table-wrap">
 <table>
@@ -166,6 +178,21 @@
   </tbody>
 </table>
 </div>
+
+<h2 id="what-a-resent-block-does">What a resent block does</h2>
+<p>ClickHouse can drop a resend that is byte-for-byte the block it already stored: it keeps the hashes of the last blocks inserted into a Replicated table (by default 10,000 blocks or one hour, and only within one shard). That is what <code>async_insert=0</code> and <code>deduplicate_insert=enable</code> buy. It is a narrow window, measured by fault injection on the Docker stack (<a href="../reference/benchmarks.html#insert-faults">Insert fault injection</a>):</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Resend shape</th><th>Stored twice?</th></tr></thead>
+  <tbody>
+    <tr><td>The same block sent again unchanged (a lost reply, Connect's own retry)</td><td>No: dropped as a duplicate <span class="badge badge-measured">measured</span></td></tr>
+    <tr><td>The same rows re-batched differently (Connect killed and redelivered)</td><td><strong>Yes</strong> <span class="badge badge-measured">measured</span></td></tr>
+    <tr><td>The batches of a Connect killed while ClickHouse was paused, redelivered</td><td>Almost nothing had been stored by the first attempt: 1 row per run, stored twice <span class="badge badge-measured">measured</span></td></tr>
+    <tr><td>Any resend after the hash has left the window</td><td><strong>Yes</strong> <span class="badge badge-measured">measured</span> (window expiry emulated, not waited for)</td></tr>
+  </tbody>
+</table>
+</div>
+<p>Delivery therefore stays at-least-once, as the PRD accepts. What is new is that the common case — Connect retries the same request after a lost or late reply — is deduplicated, where the 0.1.1 defaults were not. How often each case appears after a real crash, and what the duplicates look like per row: <a href="../reference/benchmarks.html#insert-faults">Insert fault injection</a>.</p>
 
 <h2 id="what-happens-when-an-insert-fails">What happens when an insert fails</h2>
 <p>The output is a chain, written so that one bad row never blocks the topic and an outage never fills the dead-letter topic.</p>
@@ -268,7 +295,7 @@
 
 <ol class="steps">
   <li><span class="step-title">Insert the batch</span><p>One <code>JSONEachRow</code> insert, with a 30 s timeout, retried <code>CONNECT_INSERT_RETRIES</code> times (default 3; 1 s apart, backing off to at most 10 s). An HTTP 400 is not retried: it will fail again.</p></li>
-  <li><span class="step-title">Sort the error</span><p>A <strong>data error</strong> is HTTP 400, or one of the ClickHouse exception codes listed in the pipeline for parse, type and constraint failures. Anything else is <strong>transient</strong>: connection refused, a timeout, or a 5xx such as too many parts or the memory limit.</p></li>
+  <li><span class="step-title">Sort the error</span><p>A <strong>data error</strong> is HTTP 400, or one of the ClickHouse exception codes listed in the pipeline for parse, type and constraint failures. Anything else is <strong>transient</strong>: connection refused, a timeout, or a 5xx such as too many parts or the memory limit. One parse error is treated as transient on purpose: <code>Code: 117 ... Unknown field found while parsing</code>, a row with a field the table has no column for, is held and retried until the migration that adds the column lands (see <a href="#connect-newer-than-the-schema">Connect newer than the schema</a>).</p></li>
   <li><span class="step-title">Split on a data error</span><p>Each row of the failed batch is inserted on its own, retried <code>CONNECT_ROW_RETRIES</code> times (default 1), with <code>async_insert=0</code> so ClickHouse cannot flush it together with a neighbor and fail both. The good rows are stored.</p></li>
   <li><span class="step-title">Dead-letter what is still rejected</span><p>A row that fails alone with a data error goes to <code>flows-dlq</code>.</p></li>
   <li><span class="step-title">Retry the rest forever</span><p>A transient failure, at either step, is rejected back to a <code>retry</code> output that starts the chain again, 1 to 10 s apart, with no limit. The offset stays uncommitted meanwhile.</p></li>
@@ -292,7 +319,7 @@
   </tbody>
 </table>
 </div>
-<p>Each record carries headers, named values stored with the message: <code>sanzu_error</code> (the error text), <code>sanzu_stage</code> and <code>sanzu_input_batch</code> (the value of <code>CONNECT_INPUT_BATCH_COUNT</code> when it was written). The last two are new in 0.1.1; records written by 0.1.0 have only <code>sanzu_error</code>. A replayed record that fails again also carries <code>sanzu_replay_run</code> and <code>sanzu_replay_of</code>.</p>
+<p>Each record carries headers, named values stored with the message: <code>sanzu_error</code> (the error text), <code>sanzu_stage</code> and <code>sanzu_input_batch</code> (the value of <code>CONNECT_INPUT_BATCH_COUNT</code> when it was written), and <code>sanzu_source</code> (<code>topic:partition:offset</code> of the <code>flows-raw</code> record the row came from, which the <a href="../reference/schema.html#provenance">provenance audit</a> uses). The middle two are new in 0.1.1; records written by 0.1.0 have only <code>sanzu_error</code>. A replayed record that fails again also carries <code>sanzu_replay_run</code> and <code>sanzu_replay_of</code>.</p>
 <p>What does <em>not</em> go there:</p>
 <ul>
   <li>Transient insert failures, however long they last.</li>
@@ -306,6 +333,14 @@
 <h3 id="upgrades-and-the-schema">Upgrades and the schema</h3>
 <p>On Kubernetes the database migrations are a <a href="../learn/glossary.html#helm-hook">Helm hook</a> Job. Since 0.1.1, on upgrade it runs <em>before</em> Helm applies any upgraded resource (<code>pre-upgrade</code>), so new Connect pods do not meet an old schema. If ClickHouse is unreachable or a migration fails, the upgrade fails and no resource is changed; migrations already applied stay applied. In 0.1.0 the Job ran after the upgrade, and rows written to a column that did not exist yet went to <code>flows-dlq</code>.</p>
 <p>On a first install the Job runs after the resources are created (<code>post-install</code>). Connect may start before the tables exist. Its inserts then fail with an unknown database or table, which is retried, not dead-lettered.</p>
+<p><strong>Docker:</strong> <code>make up</code> applies new migrations but does not restart a running Connect whose container definition did not change: run <code>docker compose -f deploy/docker/compose.yaml restart connect</code> (with <code>--env-file .env</code> if you use one) so it loads the new pipeline. Until every replica has it, the rows it stores lack what the new pipeline adds; for the provenance columns they read as the sentinel values (<a href="../reference/schema.html#provenance">Provenance</a>).</p>
+<h3 id="connect-newer-than-the-schema">Connect newer than the schema</h3>
+<p>A row carrying a field the table has no column for is <strong>held</strong>, never stored without the value and never dead-lettered. The profile's <code>input_format_skip_unknown_fields=0</code> makes ClickHouse reject the <code>INSERT</code> with <code>Code: 117 ... Unknown field found while parsing</code>, and the pipeline treats that one error as transient: it retries, commits no offset, and consumer lag rises. Measured on the Docker stack by dropping both provenance columns under a running Connect for about two minutes: nothing reached <code>flows-dlq</code>, no row was stored and no offset committed; lag rose from 336 to 9,120 records, and after the migration was re-applied all 9,696 held offsets were stored once each. Consequences:</p>
+<ul>
+  <li>Ingest of the affected batches stops until the column exists, also for a field no migration will ever add (a misspelt field from a custom processor). <code>flows-raw</code> retention (48 hours) is the deadline: records older than that are lost. <code>SanzuConnectOutputErrors</code> watches the failing output and <code>SanzuKafkaConsumerLagHigh</code> the backlog.</li>
+  <li>Any other ClickHouse user that Connect is pointed at needs the same setting: with the default <code>1</code>, the value is silently dropped.</li>
+  <li>A migration must add a column to <code>flows_local</code> before <code>flows</code>. With the column only on <code>flows</code>, ClickHouse answers <code>Code: 16</code>, a data error, and the rows go to <code>flows-dlq</code> (not stored, replayable as <code>insert:16</code>).</li>
+</ul>
 
 <h2 id="why-input-batching-is-off">Why input batching is off</h2>
 <p>Connect can group records from a partition into a batch <em>before</em> processing them (<code>CONNECT_INPUT_BATCH_COUNT</code>, default 1, which is off). It saves CPU, because each processor pays its overhead once per batch.</p>
@@ -322,7 +357,7 @@
 
 <h2 id="loss-ahead-of-kafka">Loss ahead of Kafka</h2>
 <h3 id="udp-before-goflow2">UDP, before goflow2</h3>
-<p>Nothing acknowledges a flow export. <code>goflow2_flow_dropped_packets_total</code> counts what goflow2 dropped from its own queue. The kernel also drops datagrams when a socket <a href="../learn/glossary.html#receive-buffer">receive buffer</a> is full, before goflow2 sees them. Since 0.1.1 a <a href="../learn/glossary.html#node-exporter">node-exporter</a> beside goflow2 exports that count, and the alert <code>SanzuCollectorUdpLoss</code> fires when more than 0.1% of arriving datagrams are dropped this way for 5 minutes. Loss on the network, on the host's interface, or on the way to the container or pod is still not counted. None of the lost flows can be recovered. What to do: <a href="../operate/troubleshooting.html#udp-loss">UDP datagrams are being lost</a>.</p>
+<p>Nothing acknowledges a flow export. <code>goflow2_flow_dropped_packets_total</code> counts what goflow2 dropped from its own decode queue, which is bounded at 1,500 packets per listener: a flood that overflows it drops the excess and counts it here instead of running the collector out of memory (goflow2's own default, a million queued packets of about 9 kB each, would: a decode-heavy flood OOM-killed the 256M container within a second in testing). The kernel also drops datagrams when a socket <a href="../learn/glossary.html#receive-buffer">receive buffer</a> is full, before goflow2 sees them. Since 0.1.1 a <a href="../learn/glossary.html#node-exporter">node-exporter</a> beside goflow2 exports that count, and the alert <code>SanzuCollectorUdpLoss</code> fires when more than 0.1% of arriving datagrams are dropped this way for 5 minutes. Loss on the network, on the host's interface, or on the way to the container or pod is still not counted. None of the lost flows can be recovered. What to do: <a href="../operate/troubleshooting.html#udp-loss">UDP datagrams are being lost</a>.</p>
 
 <h3 id="goflow2-to-kafka-acks-1">goflow2 to Kafka: acks=1</h3>
 <p>goflow2 v2.2.7 hard-codes its Kafka producer to <code>acks=1</code>: the partition leader confirms a record before the followers have it, and there is no flag to change that. On Kubernetes, with three brokers, a broker <em>crash</em> can lose the last few milliseconds of records. A graceful restart moves leadership first and does not. Those records had not been acknowledged to anything downstream.</p>
@@ -332,7 +367,10 @@
 <ul>
   <li>In the single-pod-kill run on a kind cluster, with hard kills, all 15,364 acknowledged test records were stored and 0.67% were duplicated by the killed consumers <span class="badge badge-measured">measured</span>.</li>
   <li>In load test run B2, with no failures, stored rows never exceeded produced records <span class="badge badge-measured">measured</span>.</li>
+  <li>On the Docker stack, with the commit deliberately held back while Connect kept inserting, a Connect kill left 2,354-52,051 duplicate rows per fault in the final runs (11,640-80,250 in an earlier series), 0 acknowledged records missing <span class="badge badge-measured">measured</span>. Every duplicated row carries the same <code>kafka_partition</code> and <code>kafka_offset</code> as its first copy, and the <a href="../reference/schema.html#provenance">provenance audit</a> counts exactly them. The numbers are large because the test holds the window open on purpose; they show the mechanism, not a typical rate.</li>
 </ul>
+<p>This crash-replay double counting is <strong>measured, not prevented</strong>: the raw table and all three rollups hold the same extra rows, so the rollup reconciliation cannot see it, and only the provenance audit does (while the raw rows are retained). Binding offsets to the write is a separate follow-up, not built.</p>
+<p>A ClickHouse SIGKILL mid-insert is the one case measured where raw and the rollups can <em>disagree</em>: in 7 of 20 repeated <code>ch-kill</code> runs of the current test (3 of 40 in an earlier series; the rate is not stable) raw held a block twice while one or two rollups held it once — and in the mixed cases one rollup was doubled along with raw, so a rollup that agrees with raw does not prove raw right. No acknowledged record was missing, and the result was identical on both replicas <span class="badge badge-measured">measured</span>. The <a href="../operate/monitoring.html#sanzurollupmismatch">rollup reconciliation</a> records it — in the measurements a forced refresh did; by the schedule a recent hour counts as mismatched about 30 minutes after it ends — and the audit counts the duplicates. There is no tested procedure to remove duplicate raw rows (the copies are identical in every column, so a <code>DELETE</code> by pair removes them all): before rebuilding a rollup from raw, run the provenance audit for the hour first, or the rebuild copies the duplicates into rollups that were right.</p>
 <p>Replaying the dead-letter topic can also duplicate rows if the same records are sent twice, for example with a new replay group: see <a href="../operate/dlq-replay.html#duplicates">the guarantee and its limits</a>.</p>
 <p>Related: <a href="kubernetes.html">High availability and backups</a> and <a href="../operate/troubleshooting.html">Troubleshooting</a>.</p>
 
@@ -351,11 +389,13 @@
   <ol>
     <li><a href="#the-guarantee-hop-by-hop">The guarantee, hop by hop</a></li>
     <li><a href="#offsets-follow-the-acknowledgement">Offsets follow the acknowledgement</a></li>
+    <li><a href="#what-a-resent-block-does">What a resent block does</a></li>
     <li><a href="#what-happens-when-an-insert-fails">What happens when an insert fails</a></li>
     <li><a href="#the-dead-letter-topic-e">The dead-letter topic E</a>
       <ol>
         <li><a href="#replaying-it">Replaying it</a></li>
         <li><a href="#upgrades-and-the-schema">Upgrades and the schema</a></li>
+        <li><a href="#connect-newer-than-the-schema">Connect newer than the schema</a></li>
       </ol>
     </li>
     <li><a href="#why-input-batching-is-off">Why input batching is off</a></li>

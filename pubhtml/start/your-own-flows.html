@@ -182,7 +182,7 @@
     <tr><td><code>goflow2_flow_process_sf_samples_total</code></td><td>sFlow samples</td></tr>
     <tr><td><code>goflow2_flow_decoder_error_total</code></td><td>Packets that could not be decoded</td></tr>
     <tr><td><code>goflow2_flow_process_nf_errors_total</code></td><td>NetFlow errors by cause, for example <code>template_not_found</code></td></tr>
-    <tr><td><code>goflow2_flow_dropped_packets_total</code></td><td>Packets goflow2 dropped from its own queue</td></tr>
+    <tr><td><code>goflow2_flow_dropped_packets_total</code></td><td>Packets goflow2 dropped from its own decode queue (bounded at 1,500 per listener)</td></tr>
   </tbody>
 </table>
 </div>
@@ -227,13 +227,12 @@
     <p>Keep the setting across reboots with a file in <code>/etc/sysctl.d/</code>. The size applies when a socket opens, so recreate goflow2 (leave out <code>--env-file .env</code> if you have no <code>./.env</code>):</p>
     <pre><code>docker compose --env-file .env -f deploy/docker/compose.yaml up -d --force-recreate goflow2</code></pre></li>
   <li><span class="step-title">With many exporters, open more sockets</span>
-    <p>Each socket has its own buffer. The goflow2 flag is <code>-listen=netflow://:2055?count=8,sflow://:6343?count=4</code>, in <code>deploy/docker/collector.yaml</code>. One exporter always lands on one socket.</p></li>
+    <p>Each socket has its own buffer. The goflow2 flag is <code>-listen=netflow://:2055?queue_size=1500&count=8,sflow://:6343?queue_size=1500&count=4</code>, in <code>deploy/docker/collector.yaml</code> (a custom <code>-listen</code> replaces the shipped one, so keep <code>queue_size</code> in it; the sockets share the listener's single queue, so <code>count</code> does not change the memory bound). One exporter always lands on one socket.</p></li>
 </ol>
 
-<div class="callout callout-warning">
-  <p class="callout-title">A hard flood can run goflow2 out of memory</p>
-  <p>Packets that goflow2 has read but not yet decoded wait in a queue in memory. By default it holds up to 1,000,000 packets per listener (<code>queue_size</code>), each with a 9000-byte buffer, far more than the 256M memory limit in Docker. A 3-second flood of about 600,000 packets a second got goflow2 killed for lack of memory there. This was also true in 0.1.0.</p>
-  <p>Adding <code>?queue_size=N</code> to a <code>-listen</code> address bounds the queue; budget about 9 kB times N for each listener. The excess is then dropped and counted in <code>goflow2_flow_dropped_packets_total</code> (alert <code>SanzuCollectorReceiveDrops</code>). The shipped configuration does not set it. See <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>.</p>
+<div class="callout callout-note">
+  <p class="callout-title">The decode queue is bounded, so a flood drops and counts instead of killing goflow2</p>
+  <p>Packets that goflow2 has read but not yet decoded wait in a queue in memory, capped at 1,500 packets per listener (<code>?queue_size=1500</code> on the shipped <code>-listen</code>; Helm value <code>goflow2.queueSize</code>). goflow2's own default is a million queued packets of about 9 kB each, far more than the 256M memory limit in Docker — a flood that decodes slower than it arrives OOM-killed an unbounded collector within a second (that was the state in 0.1.0 and 0.1.1). With the bound, whatever overflows is dropped and counted in <code>goflow2_flow_dropped_packets_total</code> (alert <code>SanzuCollectorReceiveDrops</code>): measured peak 51 % of the limit, no drops at 49,200 valid flows/s. Budget about 9.3 kB times N per listener to change it. See <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>, "Queue bound".</p>
 </div>
 
 </article>

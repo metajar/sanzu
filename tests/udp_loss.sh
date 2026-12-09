@@ -6,13 +6,29 @@
 #   2. the recording rules sanzu:collector_udp_rcvbuf_drops:rate1m and
 #      sanzu:collector_udp_loss:ratio_rate5m show the loss;
 #   3. goflow2 is still healthy and did not restart.
-# The datagrams are junk (not NetFlow): goflow2 logs and counts them as decode errors
-# (goflow2_flow_decoder_error_total), too briefly for SanzuCollectorDecodeErrors to fire.
-# The flood is a fixed number of datagrams on purpose: whatever goflow2 reads but has not yet
-# decoded waits in its in-memory queue (9000 bytes each), so an unbounded flood runs it out of
-# memory (goflow2/README.md, UDP loss). 8900-byte datagrams fill the socket buffer quickly.
+# Then a second, decode-heavy flood checks the collector's queue bound (goflow2/README.md,
+# "Queue bound"): paced so the queue overflows for 30 s, which OOM-kills an unbounded
+# goflow2 (goflow2's default queue is 1,000,000 packets x ~9 kB per listener; measured:
+# kernel oom-kill at 253 MB anon and a docker restart, RestartCount +1, within ~1 s). With
+# the shipped queue_size the collector must stay up and count the excess instead:
+#   4. goflow2_flow_dropped_packets_total rose (read from goflow2's own /metrics);
+#   5. the SanzuCollectorReceiveDrops expression
+#      (sum by (instance) (increase(goflow2_flow_dropped_packets_total[5m])) > 0, for: 1m,
+#      so the alert is pending, not firing yet) is > 0 in Prometheus;
+#   6. goflow2 is still healthy, did not restart and was not OOM-killed.
+# The first flood's datagrams are junk (not NetFlow): goflow2 logs and counts them as decode
+# errors (goflow2_flow_decoder_error_total), too briefly for SanzuCollectorDecodeErrors to
+# fire. The flood is a fixed number of datagrams on purpose: whatever goflow2 reads but has
+# not yet decoded waits in its in-memory queue (9000 bytes each), so an unbounded flood runs
+# it out of memory (goflow2/README.md, UDP loss). 8900-byte datagrams fill the socket buffer
+# quickly. The second flood's datagrams are NetFlow v9 with ~2200 tiny data flow sets whose
+# templates never arrive: decoding costs ~200 us - 1 ms per packet (goflow2 walks every flow
+# set; a template miss does not abort the packet) while the read loop keeps pulling packets
+# into the queue, so the queue fills on any host. Nothing is produced to Kafka (every packet
+# decode-errors; the error logs are muted by goflow2's batch muter).
 # Prints the load and the drops seen; on failure the reason, and exits non-zero.
-# Env: ENV_FILE (./.env), FLOOD_DATAGRAMS (12000), FLOOD_SENDERS (8).
+# Env: ENV_FILE (./.env), FLOOD_DATAGRAMS (12000), FLOOD_SENDERS (8),
+#      QUEUE_FLOOD_SENDERS (8), QUEUE_FLOOD_RATE (5000), QUEUE_FLOOD_SECONDS (30).
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -20,6 +36,9 @@ ENV_FILE="${ENV_FILE:-$ROOT/.env}"
 PY_IMAGE=python:3.13.18-alpine3.24
 DATAGRAMS=${FLOOD_DATAGRAMS:-12000}
 SENDERS=${FLOOD_SENDERS:-8}
+Q_SENDERS=${QUEUE_FLOOD_SENDERS:-8}
+Q_RATE=${QUEUE_FLOOD_RATE:-5000}
+Q_SECONDS=${QUEUE_FLOOD_SECONDS:-30}
 
 fail() { echo "udp_loss: FAIL: $*" >&2; exit 1; }
 
@@ -52,6 +71,7 @@ goflow2=$(compose ps -q goflow2)
 net=$(docker inspect -f '{{range $k, $_ := .NetworkSettings.Networks}}{{$k}}{{end}}' "$goflow2")
 state() { docker inspect -f '{{.State.StartedAt}} {{.State.Status}}' "$goflow2"; }
 started=$(state)
+restarts=$(docker inspect -f '{{.RestartCount}}' "$goflow2")
 
 # Two scrapes of the target, so the rate has a sample from before the flood.
 i=0
@@ -119,5 +139,86 @@ health=$(docker inspect -f '{{.State.Health.Status}}' "$goflow2")
 [ "$health" = healthy ] || fail "goflow2 is $health after the flood"
 [ "$(state)" = "$started" ] || fail "goflow2 restarted after the flood (was: $started; now: $(state))"
 
-echo "udp_loss: ok: kernel dropped $((after - before)) datagrams ($((attempt * DATAGRAMS)) sent in $attempt burst(s)); peak $rate drops/s (1m), loss ratio $ratio (5m); goflow2 healthy"
+# --- Queue bound (goflow2/README.md, "Queue bound") --------------------------------------
+# goflow2's own view of the drops, read from its /metrics (published ports and Prometheus
+# scrapes are not needed for this; the metric series restarts at 0 if the container restarts,
+# which the state checks below would catch anyway).
+qdrops() {
+    docker exec "$goflow2" wget -q -O- http://127.0.0.1:8080/metrics |
+        awk '/^goflow2_flow_dropped_packets_total/ {s += $NF} END {printf "%.0f", s + 0}'
+}
+qbefore=$(qdrops)
+
+# 8 senders x 5000 pps x 30 s: the arrival rate (40 kpps) is far above what the 2 decode
+# workers can drain (~2-10 kpps), so the queue stays full and drops for the whole 30 s -
+# long enough to span two Prometheus scrapes (15 s), which the alert expression needs to
+# see an increase. On an unbounded goflow2 the same flood OOM-kills it within ~1 s
+# (the queue grows at ~30 kpps and 28k queued packets already exceed the 256M limit).
+docker run --rm -i --network "$net" "$PY_IMAGE" python3 -I - "$Q_SENDERS" "$Q_RATE" "$Q_SECONDS" <<'PY'
+import multiprocessing, socket, struct, sys, time
+
+# 8900 B NetFlow v9 junk: 20-byte header + 2220 four-byte data flow sets (template id 257,
+# length 4), whose template never arrives. goflow2 walks every flow set and joins one error
+# per set: ~200 us - 1 ms of decode per packet, no flow produced.
+def packet(seq):
+    sets = struct.pack("!HH", 257, 4) * 2220  # 20 + 4*2220 = 8900
+    return struct.pack("!HHIIII", 9, 1, 1000, int(time.time()) & 0xFFFFFFFF, seq, 256) + sets
+
+def send(rate, seconds, seq0):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 * 1024 * 1024)
+    s.connect(("goflow2", 2055))
+    pkt = packet(seq0)
+    period = 1.0 / rate
+    end = time.monotonic() + seconds
+    nxt = time.monotonic()
+    while time.monotonic() < end:
+        for _ in range(50):
+            s.send(pkt)
+            nxt += period
+            if time.monotonic() >= end:
+                break
+        wait = nxt - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+
+senders, rate, seconds = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+procs = [multiprocessing.Process(target=send, args=(rate, seconds, i * 1000)) for i in range(senders)]
+for p in procs:
+    p.start()
+for p in procs:
+    p.join()
+sys.exit(any(p.exitcode for p in procs))
+PY
+
+# The drops happen while the flood runs; the counter is final once the senders exit. The
+# queue (queue_size packets) drains at decode speed, so goflow2 settles within seconds.
+i=0
+while :; do
+    qafter=$(qdrops)
+    gt "$qafter" "$qbefore" && break
+    i=$((i + 1))
+    [ "$i" -le 6 ] || fail "goflow2_flow_dropped_packets_total did not rise (${qafter:-no data}; the queue bound is missing from deploy/docker/collector.yaml?)"
+    sleep 3
+done
+
+# SanzuCollectorReceiveDrops' expression (its for: is 1m: the alert goes pending now and
+# fires only if the expression keeps being true; the increase window holds it for 5 minutes).
+i=0
+while :; do
+    qd=$(prom 'sum by (instance) (increase(goflow2_flow_dropped_packets_total[5m]))')
+    gt "$qd" 0 && break
+    i=$((i + 1))
+    [ "$i" -le 10 ] || fail "the SanzuCollectorReceiveDrops expression is not > 0 in Prometheus (increase: '${qd:-no data}')"
+    sleep 3
+done
+
+health=$(docker inspect -f '{{.State.Health.Status}}' "$goflow2")
+[ "$health" = healthy ] || fail "goflow2 is $health after the queue flood"
+[ "$(state)" = "$started" ] || fail "goflow2 restarted during the queue flood (was: $started; now: $(state)): the unbounded queue OOM-killed it"
+docker inspect -f '{{.State.OOMKilled}}' "$goflow2" | grep -qx false || fail "goflow2 was OOM-killed by the queue flood"
+[ "$(docker inspect -f '{{.RestartCount}}' "$goflow2")" = "$restarts" ] ||
+    fail "goflow2 restarted during the queue flood (RestartCount $restarts -> $(docker inspect -f '{{.RestartCount}}' "$goflow2"))"
+
+echo "udp_loss: ok: kernel dropped $((after - before)) datagrams ($((attempt * DATAGRAMS)) sent in $attempt burst(s)); peak $rate drops/s (1m), loss ratio $ratio (5m); queue flood: $((Q_SENDERS * Q_RATE * Q_SECONDS)) decode-heavy datagrams over ${Q_SECONDS}s -> $((qafter - qbefore)) dropped from the queue, SanzuCollectorReceiveDrops expression $qd > 0 in Prometheus; goflow2 healthy, no restart, no OOM kill"
 echo "udp_loss: load after: $(uptime)"

@@ -154,6 +154,8 @@
 <dl class="defs">
   <dt><code>sanzu_error</code></dt>
   <dd>The error text.</dd>
+  <dt><code>sanzu_source</code></dt>
+  <dd><code>topic:partition:offset</code> of the <code>flows-raw</code> record the row came from, which the <a href="../reference/schema.html#provenance">provenance audit</a> uses to tell dead-lettered offsets from missing ones.</dd>
   <dt><code>sanzu_input_batch</code></dt>
   <dd>The value of <code>CONNECT_INPUT_BATCH_COUNT</code> when the record was written. Above 1, input batching was on.</dd>
   <dt><code>sanzu_replay_run</code>, <code>sanzu_replay_of</code></dt>
@@ -281,6 +283,14 @@ kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay</code></
 
 <h2 id="failures-during-a-run">Failures during a run</h2>
 <p>A data error from ClickHouse, by the same test as <code>connect/pipeline.yaml</code>, sends the record back to <code>flows-dlq</code>. Anything else (ClickHouse down, a timeout, a server error such as too many parts, a wrong password) is retried until it succeeds. The run does not end meanwhile, and the errors are on standard error.</p>
+<p>One parse error is retried like a transient failure, as in the pipeline: <code>Code: 117 ... Unknown field found while parsing</code>, a row with a field the table has no column for. The run waits on that record, printing the error, and goes on once the column exists (apply the missing migration). If no migration will add the column (a misspelt field from a custom processor), stop the run with Ctrl-C: the record is not committed, so every run of that group that selects its class waits on it again. Its class is <code>insert:117</code>, shared with other parse errors.</p>
+<h3 id="provenance-of-replayed-rows">Provenance of replayed rows</h3>
+<p>Raw rows name the <code>flows-raw</code> record they came from, and replay keeps the invariant that the same pair twice is the same flow twice:</p>
+<ul>
+  <li><strong>Insert records</strong> are inserted as they are, so the row keeps the pair of its original record. If it was in fact already stored (<code>--include-batched</code>, <code>--include-legacy</code>, or a repeat past the safety net), the audit reports it as a duplicate.</li>
+  <li><strong>Decode records</strong> are produced to <code>flows-raw</code> again, so the row gets the pair of the new record; the original offset stays without a row and counts as <code>dead_lettered</code> while the DLQ record exists. The row keeps its old <code>time_received</code>, so it can lie far from its neighbours in offset order. Replaying a decode record twice gives two pairs: the audit cannot see that duplicate.</li>
+  <li>Rows of insert records dead-lettered by 0.1.x have no provenance.</li>
+</ul>
 
 <h2 id="limits">Limits</h2>
 <ul>
@@ -327,7 +337,11 @@ docker compose -f deploy/docker/compose.yaml exec kafka /opt/kafka/bin/kafka-con
       </ol>
     </li>
     <li><a href="#the-position-of-a-group">The position of a group</a></li>
-    <li><a href="#failures-during-a-run">Failures during a run</a></li>
+    <li><a href="#failures-during-a-run">Failures during a run</a>
+      <ol>
+        <li><a href="#provenance-of-replayed-rows">Provenance of replayed rows</a></li>
+      </ol>
+    </li>
     <li><a href="#limits">Limits</a></li>
     <li><a href="#reading-records-by-hand">Reading records by hand</a></li>
     <li><a href="#how-it-is-tested">How it is tested</a></li>

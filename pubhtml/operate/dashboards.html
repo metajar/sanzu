@@ -297,6 +297,7 @@
     <tr><td>Failed inserts and replication delay</td><td>No failures; delay near 0.</td></tr>
     <tr><td>Enrichment misses/s and miss ratio</td><td>Low for the data you maintain.</td></tr>
     <tr><td>Enrichment data age</td><td>Under 35 days for GeoIP, 90 for the others.</td></tr>
+    <tr><td>Provenance: raw flows by Kafka offset (collapsed)</td><td>0 duplicate rows. Expand the row to run it: it scans <code>sanzu.flows</code>, so it queries only while open.</td></tr>
   </tbody>
 </table>
 </div>
@@ -311,6 +312,14 @@
 
 <h3 id="renamed-topics-on-kubernetes">Renamed topics on Kubernetes</h3>
 <p>The dashboard files name the default Kafka topics <code>flows-raw</code> and <code>flows-dlq</code> and the group <code>sanzu-connect</code>. Since 0.1.1, the Helm chart puts your <code>kafka.topics.*.name</code> and <code>kafka.connectGroup</code> values into the dashboard ConfigMaps it renders. With the default names the content is unchanged.</p>
+
+<h3 id="provenance-raw-flows-by-kafka-offset">Provenance: raw flows by Kafka offset</h3>
+<p>The last row is collapsed on purpose: its panels scan <code>sanzu.flows</code>, so they run only when you expand the row. Every raw row names the <code>flows-raw</code> record it came from (<code>kafka_partition</code>, <code>kafka_offset</code>), so the same pair stored twice is the same flow stored twice.</p>
+<ul>
+  <li><strong>Duplicate rows by Kafka offset</strong> is exact: rows beyond the first of a pair, by <code>time_received</code>. Rows without provenance are left out; duplicates made before Kafka have two different offsets and are not counted.</li>
+  <li><strong>Kafka offsets without a stored row</strong> is a quick count that does not separate dead-lettered, still-pending and truly unexplained offsets (its description lists what it includes).</li>
+</ul>
+<p>What neither panel can see: anything before Kafka (UDP loss, the collector's <code>acks=1</code> producer), offsets before the first or after the last stored row of a partition (a window reaching the newest row is extended to the committed offset when Kafka is read), partitions with no stored row, rows past the 15-day raw retention — and a clean count of missing offsets does not prove nothing was lost. The tool with the full split: <a href="../reference/schema.html#provenance">Schema columns, Provenance</a>.</p>
 
 </article>
 <!-- site:pagefoot -->
@@ -342,6 +351,7 @@
       <ol>
         <li><a href="#udp-drops-before-goflow2">UDP drops before goflow2</a></li>
         <li><a href="#renamed-topics-on-kubernetes">Renamed topics on Kubernetes</a></li>
+        <li><a href="#provenance-raw-flows-by-kafka-offset">Provenance: raw flows by Kafka offset</a></li>
       </ol>
     </li>
   </ol>

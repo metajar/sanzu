@@ -1,0 +1,21 @@
+{
+  "type": "IPFIX",
+  "time_received_ns": "1764892800000000000",
+  "sampling_rate": "1000",
+  "sampler_address": "wKgBAQ==",
+  "time_flow_start_ns": "1764892790000000000",
+  "time_flow_end_ns": "1764892799000000000",
+  "bytes": "1500",
+  "packets": "1",
+  "src_addr": "xjNkBw==",
+  "dst_addr": "ChQCAw==",
+  "etype": 2048,
+  "proto": 6,
+  "src_port": 443,
+  "dst_port": 51234,
+  "in_if": 3,
+  "out_if": 7,
+  "forwarding_status": 64,
+  "tcp_flags": 24,
+  "src_as": 64500
+}

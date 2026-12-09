@@ -136,6 +136,8 @@ awk -v state="$tmp/state" -v counts="$tmp/counts" -v broken="$tmp/broken" -v dry
     }
     next
   }
+  # transient (retried until the column exists), unlike other 117s: the user must see it
+  /Code: 117\. DB::Exception: Unknown field found while parsing/ { print > "/dev/stderr"; fflush("/dev/stderr"); next }
   # a DATA error: the record is reported as redlq and keeps the full text in sanzu_error
   /msg="HTTP request to .*Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)[^0-9]/ { next }
   /Failed to connect to (redpanda|kafka_franz)|AUTHORIZATION_FAILED/ { print > broken }
