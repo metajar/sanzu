@@ -288,6 +288,7 @@ func (h *harness) run(timeout time.Duration) []string {
 	deadline := time.Now().Add(timeout)
 	for !h.allCommitted() {
 		if time.Now().After(deadline) {
+			h.stop()
 			return []string{"TIMEOUT: not every partition committed"}
 		}
 		// a partition whose owner finished before the last reassignment may need a fresh consumer
@@ -309,6 +310,7 @@ func (h *harness) run(timeout time.Duration) []string {
 	select {
 	case <-done:
 	case <-time.After(timeout):
+		h.stop()
 		return []string{"TIMEOUT: writes did not finish"}
 	}
 	for _, w := range h.writers {
@@ -459,3 +461,10 @@ func (e *evHandler) Handle(_ context.Context, r slog.Record) error {
 }
 func (e *evHandler) WithAttrs([]slog.Attr) slog.Handler { return e }
 func (e *evHandler) WithGroup(string) slog.Handler      { return e }
+
+// stop cancels every sink so that a hung scenario does not keep spinning.
+func (h *harness) stop() {
+	for _, w := range h.writers {
+		w.sink.Close()
+	}
+}
