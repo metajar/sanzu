@@ -39,12 +39,12 @@ then finds the rows stored that it did not send. If the part is younger than `id
 from ClickHouse (token from `system.query_log`, row count from `system.part_log`, following merges), reads the rows of that INSERT (the rows with the original part's `_block_number`, which survives merges since migration 0205), requires them to be
 the INSERT's row count and rows it holds, and re-sends the identical INSERT: raw drops it, healthy rollups drop it, the starved rollup receives it
 (`sanzu_sink_rollup_heals_total{result="healed"}`). When it cannot recover the INSERT exactly (no log entry, a token that is not the sink's,
-the part was merged before migration 0205, rows that do not match) it only counts it (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_rollup_heals_total{result}` with the reason, and a WARN). It never sends a
+the part was merged before migration 0205, rows that do not match, including a block number reused after `TRUNCATE` or `DROP PARTITION`) it only counts it (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_rollup_heals_total{result}` with the reason, and a WARN). It never sends a
 subset under the original token and never a fresh token for stored rows. Needs `system.part_log` and `system.query_log` enabled (ClickHouse
 defaults; the chart and compose keep them), their columns granted to `sanzu_ingest`, `deduplicate_blocks_in_dependent_materialized_views = 1` in its profile and
-`replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual, rollups short:** (i) Connect stays down for longer than 10 min after a hard stop during an unknown INSERT (uncounted: nobody is there to heal);
+`replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual, rollups short:** (i) Connect stays down for longer than 10 min after a hard stop during an unknown INSERT: a part the new process first sees older than `identical_retry_timeout` is neither healed nor counted;
 (ii) the heal cannot prove the row set (counted, see the metrics). The rollup reconciliation reports both, and a rebuild from raw fixes them after the provenance audit shows raw is clean.
-Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion.
+Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion; a heal read that fails is retried and after 3 failures counted as `no_log`.
 
 The test evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md). At the time of writing that page holds the
 at-least-once baseline (where duplicates do occur); the exactly-once fault matrix is added there when its results are on the branch, and the
