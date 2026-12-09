@@ -302,6 +302,7 @@
     <tr><td><code>goflow2.service.netflowPort</code></td><td><code>2055</code></td><td>UDP port for NetFlow and IPFIX.</td></tr>
     <tr><td><code>goflow2.service.sflowPort</code></td><td><code>6343</code></td><td>UDP port for sFlow.</td></tr>
     <tr><td><code>goflow2.flushFreq</code></td><td><code>1s</code></td><td>How often goflow2 flushes records to Kafka (<code>-transport.kafka.flushfreq</code>).</td></tr>
+    <tr><td><code>goflow2.queueSize</code></td><td><code>1500</code></td><td>Bound of goflow2's in-memory queue of packets read but not yet decoded, per listener (<code>?queue_size=</code> on the shipped <code>-listen</code>): goflow2's own default of 1,000,000 packets x ~9 kB would OOM-kill a flooded pod. With the bound, the excess is dropped and counted in <code>goflow2_flow_dropped_packets_total</code> (alert <code>SanzuCollectorReceiveDrops</code>). Worst-case live heap 2 x N x ~9.3 kB; a custom <code>-listen</code> in <code>goflow2.extraArgs</code> replaces the shipped one, so repeat <code>queue_size</code> there. Sizing and measurements: <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>, "Queue bound".</td></tr>
     <tr><td><code>goflow2.resources.requests.cpu</code></td><td><code>500m</code></td><td>CPU request per pod.</td></tr>
     <tr><td><code>goflow2.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
     <tr><td><code>goflow2.resources.limits.memory</code></td><td><code>512Mi</code></td><td>Memory limit.</td></tr>
