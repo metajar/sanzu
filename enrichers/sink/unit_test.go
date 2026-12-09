@@ -541,3 +541,21 @@ func TestShardOfIsDistributedMapping(t *testing.T) {
 		t.Error("nil weights is shard 0")
 	}
 }
+
+func TestExporterOf(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"exporter_address":"10.0.0.8","x":1}`:       "::ffff:10.0.0.8",
+		`{"a":1, "exporter_address" : "2001:db8::1"}`: "2001:db8::1",
+		`{"exporter_address":"::ffff:10.0.0.8"}`:      "::ffff:10.0.0.8",
+		`{"exporter_address":""}`:                     "",
+		`{"exporter_address":"fe80::1%eth0"}`:         "",
+		`{"exporter_address":"not an ip"}`:            "",
+		`{"exporter_address":10}`:                     "",
+		`{"exporter_address":"10.0.0.\u0038"}`:        "",
+		`{"x":1}`:                                     "",
+	} {
+		if got := ExporterOf([]byte(body)); got != want {
+			t.Errorf("%s: %q want %q", body, got, want)
+		}
+	}
+}

@@ -76,6 +76,7 @@ func TestBrokenVariantsFail(t *testing.T) {
 		{"retry from the loop instead of identical re-send", Variant{NoIdenticalRetry: true}, 0, 3 * time.Second},
 		{"verify only the last row", Variant{VerifyLastOnly: true}, 0, 3 * time.Second},
 		{"hits not confirmed", Variant{NoConfirm: true}, 0, 3 * time.Second},
+		{"no settle before a new token", Variant{NoSettle: true}, 0, 3 * time.Second},
 	}
 	for _, bv := range variants {
 		bv := bv
@@ -117,5 +118,19 @@ func TestBrokenVariantsFail(t *testing.T) {
 				t.Fatalf("broken variant %q passed the property test: the test cannot see this safeguard", bv.name)
 			}
 		})
+	}
+}
+
+// Fixed regression seeds: scenarios that once exposed a core bug (4749: confirm asked the detail
+// query only for the lookup's hits, so a part that committed in between was seen for some rows
+// only; 1894: hits on two replicas that both hold an uncommitted local part). The scenario
+// is deterministic in its faults; thread interleaving is not, so each runs several times.
+func TestRegressionSeeds(t *testing.T) {
+	for _, seed := range []int64{4749, 1894, 29937} {
+		for i := 0; i < 20; i++ {
+			if v := RunSimulation(seed, Variant{}, 20*time.Second, nil); len(v) > 0 {
+				t.Fatalf("seed %d run %d: %v", seed, i, v)
+			}
+		}
 	}
 }

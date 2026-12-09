@@ -22,7 +22,7 @@ type countMetrics struct {
 	inserted, already, dlq                     atomic.Int64
 	claimsLost, unverifiedBlocks, rollupsUnver atomic.Int64
 	errs                                       [3]atomic.Int64
-	detail                                     atomic.Int64
+	detail, settles                            atomic.Int64
 }
 
 func (m *countMetrics) Rows(r string, n int) {
@@ -44,6 +44,7 @@ func (m *countMetrics) ReplicaSkipped(string, int)              {}
 func (m *countMetrics) LookupSeconds(float64)                   {}
 func (m *countMetrics) InsertSeconds(float64)                   {}
 func (m *countMetrics) LookupRowsRead(int64)                    {}
+func (m *countMetrics) Settles(n int)                           { m.settles.Add(int64(n)) }
 func (m *countMetrics) DetailLookups(n int)                     { m.detail.Add(int64(n)) }
 func (m *countMetrics) InsertRows(int)                          {}
 func (m *countMetrics) Inserts(int)                             {}
@@ -139,7 +140,7 @@ func randScenario(seed int64) scenario {
 		pMVLong: r.Float64() * 0.01, p319: r.Float64() * 0.12, pLookupErr: r.Float64() * 0.1,
 		pDown: r.Float64() * 0.01, downMax: 20 * time.Minute,
 		lagMax: time.Duration(r.Intn(60)) * time.Second, delayMax: time.Duration(r.Intn(3)) * time.Second * time.Duration(r.Intn(2)),
-		rollups: 2,
+		rollups: 2, pActivate: r.Float64() * 0.3, activateMax: time.Duration(1+r.Intn(8)) * time.Second,
 	}
 	if r.Intn(3) == 0 {
 		sc.badRows = 1 + r.Intn(3)
@@ -184,7 +185,7 @@ func newHarness(sc scenario) *harness {
 		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: 60 * time.Minute, MaxInFlight: 4,
 			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.clock.Sleep,
-			Metrics: m, Variant: sc.variant, ReportInterval: -1}
+			Metrics: m, Variant: sc.variant, ReportInterval: -1, Settle: 10 * time.Second}
 		if os.Getenv("SINK_DUMP") != "" {
 			cfg.Log = slog.New(&evHandler{f: h.fake, id: i})
 		}
@@ -311,11 +312,19 @@ func (h *harness) allCommitted() bool {
 	return true
 }
 
+// randN draws from the scenario's generator under the harness lock: the fake's tick hook
+// (maybeReassign) runs on sink goroutines and draws from it too.
+func (h *harness) randN(n int) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.rng.Intn(n)
+}
+
 // run executes the scenario and returns the violations of the guarantee.
 func (h *harness) run(timeout time.Duration) []string {
 	h.fake.onTick = h.maybeReassign
 	for p := 0; p < h.sc.partitions; p++ {
-		h.assign(int32(p), h.rng.Intn(h.sc.writers))
+		h.assign(int32(p), h.randN(h.sc.writers))
 	}
 	deadline := time.Now().Add(timeout)
 	for !h.allCommitted() {
@@ -333,7 +342,7 @@ func (h *harness) run(timeout time.Duration) []string {
 		}
 		h.mu.Unlock()
 		for _, p := range stuck {
-			h.assign(p, h.rng.Intn(h.sc.writers))
+			h.assign(p, h.randN(h.sc.writers))
 		}
 		time.Sleep(200 * time.Microsecond)
 	}

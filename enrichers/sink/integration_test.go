@@ -40,9 +40,9 @@ func TestHTTPBackendAgainstClickHouse(t *testing.T) {
 	ctx := context.Background()
 	exec(t, b, "CREATE DATABASE IF NOT EXISTS scratch_u1 ON CLUSTER sanzu")
 	t.Cleanup(func() { exec(t, b, "DROP DATABASE IF EXISTS scratch_u1 ON CLUSTER sanzu SYNC") })
-	exec(t, b, `CREATE TABLE scratch_u1.t_local ON CLUSTER sanzu (time_received DateTime, kafka_partition UInt16, kafka_offset UInt64, v String)
+	exec(t, b, `CREATE TABLE scratch_u1.t_local ON CLUSTER sanzu (time_received DateTime, exporter_address IPv6, kafka_partition UInt16, kafka_offset UInt64, v String)
 		ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/scratch_u1/t_local', '{replica}')
-		PARTITION BY toYYYYMMDD(time_received) ORDER BY (toStartOfFiveMinute(time_received), kafka_partition, kafka_offset)
+		PARTITION BY toYYYYMMDD(time_received) ORDER BY (toStartOfFiveMinute(time_received), exporter_address, kafka_partition, kafka_offset)
 		SETTINGS replicated_deduplication_window = 100000`)
 	exec(t, b, "CREATE TABLE scratch_u1.t ON CLUSTER sanzu AS scratch_u1.t_local ENGINE = Distributed('{cluster}', scratch_u1, t_local, cityHash64(kafka_partition, kafka_offset))")
 
@@ -57,7 +57,7 @@ func TestHTTPBackendAgainstClickHouse(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second).Unix()
 	mk := func(o int64) *Row {
-		return &Row{Partition: 4, Offset: o, Time: now, Body: []byte(fmt.Sprintf(`{"time_received":%d,"kafka_partition":4,"kafka_offset":%d,"v":"x"}`, now, o))}
+		return &Row{Partition: 4, Offset: o, Time: now, Exporter: "::ffff:10.0.0.8", Body: []byte(fmt.Sprintf(`{"time_received":%d,"exporter_address":"10.0.0.8","kafka_partition":4,"kafka_offset":%d,"v":"x"}`, now, o))}
 	}
 	day := Day(now, time.UTC)
 	tok := Token("scratch", 4, 100, now, 1, 0)
@@ -89,7 +89,7 @@ func TestHTTPBackendAgainstClickHouse(t *testing.T) {
 	if fmt.Sprint(res.Hits) != "[100 101 102]" || len(res.Answered) != 2 {
 		t.Fatalf("lookup: %+v (row 103 must be missing: the token claimed the position)", res)
 	}
-	parts, ans, err := b.Detail(ctx, LookupQuery{Partition: 4, Day: day, Offsets: []int64{100, 101}, Times: []int64{now, now}})
+	parts, ans, err := b.Detail(ctx, LookupQuery{Partition: 4, Day: day, Offsets: []int64{100, 101}, Times: []int64{now, now}, Exporters: []string{ExporterOf([]byte(`{"exporter_address":"10.0.0.8"}`))}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestHTTPBackendAgainstClickHouse(t *testing.T) {
 	if err != nil || fmt.Sprint(bres.Hits) != "[100 102]" {
 		t.Fatalf("50000-offset lookup: %v %v", bres.Hits, err)
 	}
-	bparts, _, err := b.Detail(ctx, LookupQuery{Partition: 4, Day: day, Offsets: big, Times: times})
+	bparts, _, err := b.Detail(ctx, LookupQuery{Partition: 4, Day: day, Offsets: big, Times: times, Exporters: []string{"::ffff:10.0.0.8"}})
 	if err != nil {
 		t.Fatalf("50000-offset detail: %v", err)
 	}

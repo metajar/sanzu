@@ -1,5 +1,10 @@
 package sink
 
+import (
+	"bytes"
+	"net/netip"
+)
+
 // ShardOf returns the 0-based shard of a record: the Distributed table's own
 // mapping of its sharding key kafka_partition + kafka_offset (UInt64), i.e. the
 // key modulo the total weight, walked through the cumulative shard weights of
@@ -35,4 +40,33 @@ func UniformWeights(n int) []int {
 		w[i] = 1
 	}
 	return w
+}
+
+var exporterKey = []byte(`"exporter_address"`)
+
+// ExporterOf reads exporter_address from a JSON row and returns it as the IPv6 literal ClickHouse
+// stores (an IPv4 address in its ::ffff: form), or "" when the field is missing, not a plain
+// string, or not an IP address: the caller then does not filter by exporter.
+func ExporterOf(body []byte) string {
+	i := bytes.Index(body, exporterKey)
+	if i < 0 {
+		return ""
+	}
+	rest := bytes.TrimLeft(body[i+len(exporterKey):], " \t")
+	if len(rest) == 0 || rest[0] != ':' {
+		return ""
+	}
+	rest = bytes.TrimLeft(rest[1:], " \t")
+	if len(rest) == 0 || rest[0] != '"' {
+		return ""
+	}
+	end := bytes.IndexByte(rest[1:], '"')
+	if end < 0 || bytes.IndexByte(rest[1:1+end], '\\') >= 0 {
+		return ""
+	}
+	a, err := netip.ParseAddr(string(rest[1 : 1+end]))
+	if err != nil || a.Zone() != "" {
+		return ""
+	}
+	return netip.AddrFrom16(a.As16()).String()
 }

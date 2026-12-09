@@ -32,31 +32,34 @@ func (c *vclock) Sleep(ctx context.Context, d time.Duration) error {
 }
 
 type faultCfg struct {
-	pErrBefore float64 // INSERT fails before any effect
-	pLostReply float64 // INSERT applied, reply lost
-	pMVFail    float64 // a rollup push fails after the raw commit
-	pMVLong    float64 // ... and keeps failing for ~100 attempts
-	p319       float64 // Keeper outcome unknown: local part, error 319
-	pLookupErr float64
-	pDown      float64 // per op: a replica goes down
-	downMax    time.Duration
-	lagMax     time.Duration // replication lag to the other replicas
-	delayMax   time.Duration // time between an INSERT's pre-check and its commit (zombie lateness)
-	window     int           // dedup window in blocks (0 = 100000)
-	rollups    int
+	pErrBefore  float64 // INSERT fails before any effect
+	pLostReply  float64 // INSERT applied, reply lost
+	pMVFail     float64 // a rollup push fails after the raw commit
+	pMVLong     float64 // ... and keeps failing for ~100 attempts
+	p319        float64 // Keeper outcome unknown: local part, error 319
+	pLookupErr  float64
+	pDown       float64 // per op: a replica goes down
+	downMax     time.Duration
+	lagMax      time.Duration // replication lag to the other replicas
+	delayMax    time.Duration // time between an INSERT's pre-check and its commit (zombie lateness)
+	pActivate   float64       // a commit whose part goes Active on its replica late (Keeper commit first)
+	activateMax time.Duration
+	window      int // dedup window in blocks (0 = 100000)
+	rollups     int
 }
 
 type fpart struct {
-	id        int
-	shard     int
-	day       int
-	token     string
-	rows      []frow
-	local     string
-	created   time.Time
-	visibleAt map[string]time.Time
-	inKeeper  bool
-	discardAt time.Time // zero: never
+	id          int
+	shard       int
+	day         int
+	token       string
+	rows        []frow
+	local       string
+	created     time.Time
+	visibleAt   map[string]time.Time
+	inKeeper    bool
+	discardAt   time.Time // zero: never
+	silentUntil time.Time // committed in Keeper, not Active anywhere and in no replica's queue yet
 }
 
 type frow struct {
@@ -334,11 +337,16 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 					f.trace[id] = append(f.trace[id], fmt.Sprintf("rawpart%d tok=%s nrows=%d unk=%v c319=%v", p.id, req.Token, len(req.Rows), unk, committed319))
 				}
 			}
+			var act time.Duration
+			if f.cfg.activateMax > 0 && r.Float64() < f.cfg.pActivate {
+				act = time.Duration(r.Int63n(int64(f.cfg.activateMax)))
+				p.silentUntil = now.Add(act)
+			}
 			for _, rr := range f.reps[req.Shard] {
 				if rr == rep {
-					p.visibleAt[rr] = now
+					p.visibleAt[rr] = now.Add(act)
 				} else {
-					p.visibleAt[rr] = now.Add(lag)
+					p.visibleAt[rr] = now.Add(act + lag)
 				}
 			}
 			if unk && !committed319 {
@@ -491,7 +499,7 @@ func (f *fakeCH) FetchesPending(ctx context.Context, day, shard int) (bool, erro
 		f.evlog = append(f.evlog, fmt.Sprintf("%s PENDING? day%d", now.Format("15:04:05.000"), day))
 	}
 	for _, p := range f.parts {
-		if p.day != day || p.shard != shard || !p.inKeeper || p.visibleAt == nil {
+		if p.day != day || p.shard != shard || !p.inKeeper || p.visibleAt == nil || now.Before(p.silentUntil) {
 			continue
 		}
 		for _, r := range f.reps[shard] {
