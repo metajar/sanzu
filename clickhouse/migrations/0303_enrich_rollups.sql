@@ -90,7 +90,7 @@ ALTER TABLE sanzu.flows_1h ON CLUSTER '{cluster}'
     ADD COLUMN IF NOT EXISTS in_if_nb_type LowCardinality(String),
     ADD COLUMN IF NOT EXISTS out_if_nb_type LowCardinality(String);
 
-SELECT throwIf(count() != (SELECT count() FROM system.clusters WHERE cluster = '{cluster}') * 3 * 7,
+SELECT throwIf(count() != (SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster')) * 3 * 7,
     'rollup columns are not yet on every replica: not replacing the materialized views')
 FROM clusterAllReplicas('{cluster}', system.columns)
 WHERE database = 'sanzu' AND table IN ('flows_1m_local', 'flows_5m_local', 'flows_1h_local')

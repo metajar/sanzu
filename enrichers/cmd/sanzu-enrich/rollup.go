@@ -169,7 +169,7 @@ SET distributed_ddl_task_timeout = 900;
 		quoted = append(quoted, "'"+c.name+"'")
 	}
 	fmt.Fprintf(&b, `
-SELECT throwIf(count() != (SELECT count() FROM system.clusters WHERE cluster = '{cluster}') * %d * %d,
+SELECT throwIf(count() != (SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster')) * %d * %d,
     'rollup columns are not yet on every replica: not replacing the materialized views')
 FROM clusterAllReplicas('{cluster}', system.columns)
 WHERE database = 'sanzu' AND table IN ('flows_1m_local', 'flows_5m_local', 'flows_1h_local')

@@ -179,6 +179,19 @@ dlq_before=$(dlq_count)
 say "A: NetBox up"
 send 1
 expect1 "A enriched" 1 "[]"
+# Outputs tagged `rollup` are keys of the three rollups: the enriched values are in flows_1m/5m/1h and
+# per key the rollups hold exactly what the raw rows hold (customer id and site are rollup keys).
+for t in 1m 5m 1h; do
+  end=$(($(date +%s) + TIMEOUT))
+  while :; do
+    got=$(q "SELECT sum(bytes), sum(flow_count) FROM sanzu.flows_$t WHERE src_customer_id = 'C-1003' AND exporter_nb_site = 'north' FORMAT TSV") ||
+      die "query flows_$t: $got"
+    want=$(q "SELECT sum(bytes), count() FROM sanzu.flows WHERE src_customer_id = 'C-1003' AND exporter_nb_site = 'north' FORMAT TSV")
+    [ -n "$got" ] && [ "$got" = "$want" ] && [ "${got%%	*}" -ge 424242 ] && break
+    [ "$(date +%s)" -lt "$end" ] || { fail "A: flows_$t holds '$got' for customer C-1003 at site north, raw has '$want'"; break; }
+    sleep 1
+  done
+done
 # SanzuEnricherDataStale compares each listed enricher's data age with this gauge: without it the
 # alert is silently dead. 5 = the sync_interval of the mounted test copy.
 metrics=$(curl -sf "http://localhost:$CONNECT_PORT/metrics") || die "reading Connect's metrics"
