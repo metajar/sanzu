@@ -1539,7 +1539,13 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     if fault == "connect-kill-ch-down" and info["window"]["committed_but_not_stored"]:
         bad.append("%s: offsets were committed for %d records ClickHouse did not have: a commit "
                    "before the ack" % (fault, info["window"]["committed_but_not_stored"]))
-    if fault == "keeper-stall" and not (note.get("server_inserts_finished_after_30s")
+    if fault == "keeper-stall" and MODE == "exactly-once":
+        # the sink's INSERT carries max_execution_time = 30 s: the server kills the stalled INSERT (Code 159) instead
+        # of finishing it late, so there is no lost reply here (lost-reply covers it); the proof is the sink's
+        # transient errors and the INSERTs the server ended with 159
+        if not sum((note.get("sink", {}).get("errors") or {}).values()):
+            bad.append("%s: the sink counted no failed INSERT (sanzu_sink_errors_total): the stall hit nothing" % fault)
+    elif fault == "keeper-stall" and not (note.get("server_inserts_finished_after_30s")
                                         and note["deduplicated_parts"]["clickhouse-01"]):
         bad.append("%s: no lost reply: needs an INSERT ClickHouse finished after Connect's 30 s "
                    "timeout and its resend deduplicated (late %s, deduplicated parts %d)"
