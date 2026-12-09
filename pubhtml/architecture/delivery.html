@@ -136,7 +136,7 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>Delivery, retries and the DLQ</h1>
-    <p class="lead">From Kafka to ClickHouse, delivery is at-least-once: a record is not skipped, but a failure can store it twice. Ahead of Kafka, records can be lost.</p>
+    <p class="lead">From Kafka to ClickHouse, released versions (0.1.x) deliver at-least-once: a record is not skipped, but a failure can store it twice. The unreleased exactly-once mode stores each record once in raw. Ahead of Kafka, records can be lost in both.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
@@ -155,11 +155,16 @@
   <tbody>
     <tr><td><span class="stream">1</span></td><td>Exporter → goflow2</td><td>None (UDP)</td><td>The network drops a datagram, the receiving socket buffer is full, or goflow2 lacks the template after a restart.</td></tr>
     <tr><td><span class="stream">2</span></td><td>goflow2 → Kafka</td><td>Acknowledged by the partition leader only (<code>acks=1</code>)</td><td>A broker crashes before the record is replicated.</td></tr>
-    <tr><td><span class="stream">3</span> <span class="stream">4</span></td><td>Kafka → Connect → ClickHouse</td><td>At-least-once</td><td>Connect dies or the group rebalances after an insert and before the commit (duplicate).</td></tr>
+    <tr><td><span class="stream">3</span> <span class="stream">4</span></td><td>Kafka → Connect → ClickHouse</td><td>At-least-once (0.1.x, and the <code>at-least-once</code> mode). Unreleased exactly-once mode: raw once, see <a href="#exactly-once-mode-unreleased">below</a></td><td>At-least-once: Connect dies or the group rebalances after an insert and before the commit (duplicate). Exactly-once: rollups after an in-ClickHouse write failure; the conditions below.</td></tr>
   </tbody>
 </table>
 </div>
-<p>Exactly-once delivery was considered and left out: its cost is not justified for sampled data. The consequence is accepted openly. A crash can count a batch twice, which is tolerable for capacity and forensics and would not be for billing. Sanzu is not a billing system.</p>
+<p>Release 0.1.x left exactly-once out, on cost, and accepted that a crash can count a batch twice: tolerable for capacity and forensics, not for billing. Sanzu is not a billing system. The unreleased exactly-once mode below removes that duplicate for raw; the rest of this page describes the at-least-once pipeline (the 0.1.x pipeline, kept as <code>connect.delivery: at-least-once</code>) unless a section says otherwise.</p>
+
+<h2 id="exactly-once-mode-unreleased">Exactly-once mode (unreleased)</h2>
+<p><strong>Unreleased.</strong> On the development branch, not in 0.1.1. The default mode there is exactly-once (<code>connect.delivery: exactly-once</code>, Docker <code>SANZU_DELIVERY</code>); both modes need the Sanzu build of Connect. <strong>Raw is exact:</strong> <code>flows_local</code> holds each <code>flows-raw</code> record once on every replica across a Connect kill, a lost INSERT reply, a replica crash, a rebalance and a replay while the row is still in raw. <strong>Rollups are exact except after an in-ClickHouse write failure:</strong> ClickHouse writes raw and then pushes to the three rollups, and the two steps are not one commit, so a failed push can leave the rollups short or different from each other (one failing push aborts all three). The reconciliation reports it and a rebuild from raw, after the provenance audit, fixes it.</p>
+<p>How: Connect cuts each partition into blocks with a gapless sequence and writes a partition's blocks in order. For each claim (rows of one day) it first asks ClickHouse which (partition, offset) pairs it already holds, through a projection that stores a bitmap of offsets, and inserts only the rest with a deterministic <code>insert_deduplication_token</code>. An INSERT whose outcome is unknown is sent again identically until acknowledged, which also repairs rollups after a failed push. Offsets are still committed only after the acknowledgement.</p>
+<p>Conditions: every Connect replica runs the same pipeline version; Kafka retention plus the longest lag stays inside the 15-day raw TTL (the chart checks <code>retentionHours</code> + 24 h); a block whose stored part sits on a replica that does not answer waits up to 60 minutes and may then be stored twice, counted; upgrades between modes or versions scale Connect to 0 first. Not covered: loss ahead of Kafka, duplicates produced upstream, manual INSERTs and a second DLQ replay of <code>decode</code> records. Fault-test results for this mode have not been published yet: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">insert-faults.md</a> holds the at-least-once baseline, and the full statement is <a href="https://github.com/metajar/sanzu/blob/main/docs/delivery.md">docs/delivery.md</a>.</p>
 
 <h2 id="offsets-follow-the-acknowledgement">Offsets follow the acknowledgement</h2>
 <p>An <a href="../learn/glossary.html#offset">offset</a> is a consumer group's bookmark in a partition. Connect's <code>kafka_franz</code> input commits it only after the output has acknowledged the records (requirement E4). Until then, a restart reads them again. The fault-injection test checks exactly this, by killing Connect while ClickHouse has its inserts but cannot answer: the shipped pipeline stored every record of that fault, and a copy of the pipeline changed to commit early (<code>buffer: memory</code>) lost them — 150,000 of 150,000 in that run <span class="badge badge-measured">measured</span>.</p>
@@ -189,6 +194,7 @@
 </div>
 
 <h2 id="what-a-resent-block-does">What a resent block does</h2>
+<p><em>At-least-once pipeline.</em> In exactly-once mode the sink looks rows up before inserting and does not depend on ClickHouse recognising a resent block (it still sends an identical token).</p>
 <p>ClickHouse can drop a resend that is byte-for-byte the block it already stored: it keeps the hashes of the last blocks inserted into a Replicated table (by default 10,000 blocks or one hour, and only within one shard). That is what <code>async_insert=0</code> and <code>deduplicate_insert=enable</code> buy. It is a narrow window, measured by fault injection on the Docker stack (<a href="../reference/benchmarks.html#insert-faults">Insert fault injection</a>):</p>
 <div class="table-wrap">
 <table>
@@ -352,6 +358,7 @@
 </ul>
 
 <h2 id="why-input-batching-is-off">Why input batching is off</h2>
+<p><em>At-least-once pipeline only.</em> In the unreleased exactly-once mode the Kafka input always cuts blocks (<code>connect.blocks.count</code>, <code>blocks.period</code>), a block is replayed whole, and a rejected row is bisected out of its block instead of sending the block to <code>flows-dlq</code>; <code>connect.pipeline.inputBatchCount</code> is removed there.</p>
 <p>Connect can group records from a partition into a batch <em>before</em> processing them (<code>CONNECT_INPUT_BATCH_COUNT</code>, default 1, which is off). It saves CPU, because each processor pays its overhead once per batch.</p>
 <div class="table-wrap">
 <table>
@@ -372,7 +379,7 @@
 <p>goflow2 v2.2.7 hard-codes its Kafka producer to <code>acks=1</code>: the partition leader confirms a record before the followers have it, and there is no flag to change that. On Kubernetes, with three brokers, a broker <em>crash</em> can lose the last few milliseconds of records. A graceful restart moves leadership first and does not. Those records had not been acknowledged to anything downstream.</p>
 
 <h2 id="where-duplicates-come-from">Where duplicates come from</h2>
-<p>A duplicate happens when rows are inserted and the offset commit does not follow: a Connect pod is killed, or the consumer group rebalances (for example when a replica is added or removed) and uncommitted batches are read again.</p>
+<p><em>This section describes the at-least-once pipeline (0.1.x; the exactly-once mode removes the duplicates in raw described here).</em> A duplicate happens when rows are inserted and the offset commit does not follow: a Connect pod is killed, or the consumer group rebalances (for example when a replica is added or removed) and uncommitted batches are read again.</p>
 <ul>
   <li>In the single-pod-kill run on a kind cluster, with hard kills, all 15,364 acknowledged test records were stored and 0.67% were duplicated by the killed consumers <span class="badge badge-measured">measured</span>.</li>
   <li>In load test run B2, with no failures, stored rows never exceeded produced records <span class="badge badge-measured">measured</span>.</li>
@@ -397,6 +404,7 @@
   <p class="toc-heading" id="toc-heading">On this sheet</p>
   <ol>
     <li><a href="#the-guarantee-hop-by-hop">The guarantee, hop by hop</a></li>
+    <li><a href="#exactly-once-mode-unreleased">Exactly-once mode (unreleased)</a></li>
     <li><a href="#offsets-follow-the-acknowledgement">Offsets follow the acknowledgement</a></li>
     <li><a href="#what-a-resent-block-does">What a resent block does</a></li>
     <li><a href="#what-happens-when-an-insert-fails">What happens when an insert fails</a></li>
