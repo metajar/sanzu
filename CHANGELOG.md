@@ -31,8 +31,8 @@ on a stack yet.
   `clickhouse.forensicsLimits` (default 600 s, 2 GB per query and 4 GB for all of them, 4 threads, 4 queries), `clickhouse.queryCache`
   (512 MiB per replica) and the Secret key `forensics-password`; rendered and asserted by `make test-helm`; not installed on a cluster yet.
 - **Dashboard query cache**: queries of the `grafana` user are cached in ClickHouse for 60 s, so a
-  dashboard answer can be up to 60 s old. That bound is read from the ClickHouse 26.8 source;
-  `make test-query-cache`, which checks it, has **not run yet**.
+  dashboard answer can be up to 60 s old. `make test-query-cache` checks that bound on a Docker stack
+  (largest observed age of a missed row 59.64 s in two consecutive passes; not run on Kubernetes).
 
 - **Enrichers** ([docs/enrichers.md](docs/enrichers.md)): add columns from sources outside the flow,
   through a Go SDK or a small HTTP protocol (`remote`), cached inside Connect. Three ship, all off by

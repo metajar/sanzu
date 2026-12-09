@@ -19,6 +19,7 @@ earlier run can answer) are dropped at the end. Prints a summary of what was mea
 with the problems. Ports come from .env (ENV_FILE).
 """
 import argparse
+import http.client
 import json
 import os
 import random
@@ -56,6 +57,9 @@ def ch(sql, user=DEFAULT, query_id=None, timeout=900, **settings):
             return True, r.read().decode().strip()
     except urllib.error.HTTPError as e:
         return False, e.read().decode().strip()
+    except http.client.IncompleteRead as e:
+        # An error after the response has started: its text ends a body that is then cut off.
+        return False, e.partial.decode(errors="replace").strip()
 
 
 def must(sql, user=DEFAULT, **kw):
@@ -65,12 +69,19 @@ def must(sql, user=DEFAULT, **kw):
     return out
 
 
-def log_rows(where, columns):
-    """Rows of system.query_log (finished or failed queries) on clickhouse-01, as JSON."""
-    must("SYSTEM FLUSH LOGS")
-    out = must(f"SELECT {columns} FROM system.query_log WHERE type != 'QueryStart' AND event_date >= yesterday() "
-               f"AND {where} ORDER BY event_time_microseconds FORMAT JSONEachRow")
-    return [json.loads(line) for line in out.splitlines()]
+def log_rows(where, columns, want=1):
+    """Rows of system.query_log (finished or failed queries) on clickhouse-01, as JSON. A client can
+    have its answer before the server has queued the finish row, so flush and read again until
+    `want` rows are there, for up to 20 s."""
+    deadline = time.monotonic() + 20
+    while True:
+        must("SYSTEM FLUSH LOGS")
+        out = must(f"SELECT {columns} FROM system.query_log WHERE type != 'QueryStart' AND event_date >= yesterday() "
+                   f"AND {where} ORDER BY event_time_microseconds FORMAT JSONEachRow")
+        rows = [json.loads(line) for line in out.splitlines()]
+        if len(rows) >= want or time.monotonic() > deadline:
+            return rows
+        time.sleep(0.5)
 
 
 # --- 1. settings and constraints -----------------------------------------------------------
@@ -173,7 +184,8 @@ def check_staleness(duration):
         errs.append(f"insert failed: {writer_error[0]}")
 
     hits = {r["query_id"]: int(r["hits"]) for r in log_rows(
-        f"query_id LIKE 'qc-{tag}-%'", "query_id, ProfileEvents['QueryCacheHits'] AS hits")}
+        f"query_id LIKE 'qc-{tag}-%'", "query_id, ProfileEvents['QueryCacheHits'] AS hits",
+        want=sum(len(rows) for rows in samples.values()))}
     for label, rows in samples.items():
         low_bad = high_bad = stale = 0
         max_stale = 0.0
@@ -243,7 +255,7 @@ def check_grafana_path():
     where = f"query LIKE '%toDateTime({frm})%' AND query NOT LIKE '%system.query_log%'"
     for _ in range(2):
         grafana_query("clickhouse", sql, frm, to)
-    rows = log_rows(where, PLUGIN_COLUMNS)
+    rows = log_rows(where, PLUGIN_COLUMNS, want=2)
     summary["grafana panel"] = rows
     if len(rows) != 2:
         errs.append(f"grafana panel: {len(rows)} queries in query_log, want 2")

@@ -1,9 +1,43 @@
 # Query lanes and the dashboard query cache (T14)
 
-**Status: not yet run on a stack.** Everything here comes from the configuration in this repository and
-from reading the sources of ClickHouse `v26.8.55.16-lts`, grafana-clickhouse-datasource `v4.25.0`
-(with clickhouse-go `v2.51.0` and sqlds `v5.6.0`) and Grafana `v13.3.2`. It is marked "from source, not
-yet observed" until `tests/query_cache.py` has run. No hit rate and no staleness have been measured.
+**Status: observed on a Docker stack (ClickHouse 26.8.55.16, one shard, two replicas).** The Helm
+chart's version has not been installed on a cluster. Statements marked "from source" come from the
+sources of ClickHouse `v26.8.55.16-lts`, grafana-clickhouse-datasource `v4.25.0` (with clickhouse-go
+`v2.51.0` and sqlds `v5.6.0`) and Grafana `v13.3.2` and were not observed.
+
+## Observed results
+
+`make test-query-cache`, two consecutive passes
+([output](results/20261209T230246Z-T14-query-cache.txt)). Staleness: rows inserted into a scratch table at random
+0.5-3 s intervals while `grafana` counted them for 200 s, once directly and once as a rollup-shaped
+query on a Distributed table (both gave the same figures):
+
+| | Pass 1 | Pass 2 |
+|---|---|---|
+| Queries per query shape | 396 | 396 |
+| Cache hits | 392 | 392 |
+| Answers that missed a completed insert | 386 | 390 |
+| Largest age of a missed row (TTL 60 s) | 59.64 s | 59.59 s |
+| Answers outside the bounds | 0 | 0 |
+
+Also observed in both passes:
+
+- a Traffic overview panel run twice through Grafana: a miss, then a cache hit;
+- the plugin sent `max_execution_time` 64 (dashboard datasource) and 594 (forensics datasource), and
+  the forensics query ran as `grafana_forensics` without the cache;
+- both users got the settings in the tables below, and every attempted raise or zeroing was refused;
+- forensics: an over-limit query got `MEMORY_LIMIT_EXCEEDED`; a time limit lowered per query to 2 s
+  got `TIMEOUT_EXCEEDED`; a large `GROUP BY` (spill threshold lowered per query to 100 MB) spilled to
+  disk; with four searches running the fifth got `TOO_MANY_SIMULTANEOUS_QUERIES` while a dashboard
+  query still ran.
+
+`make test-security`, `make test-dashboards` (raw-flow search through `clickhouse-forensics`) and the two
+pipeline-health queries with the cache off also passed
+([record](results/20261209T230246Z-T14-other-checks.txt)).
+
+Not observed: priority making forensics yield; the per-user memory total stopping a query; a
+`queryTimeout` above the limit being refused through Grafana; two Grafana users sharing an entry; more
+than one shard.
 
 ## Design
 
@@ -58,7 +92,7 @@ Server `<query_cache>` (`config.d/sanzu.xml`, per replica): 128 MiB, 1024 entrie
 entry. The server defaults are 1 GiB, 1024, 1 MiB and 30 M rows; 128 MiB is about 6 % of a 2 GB
 container. A result over a per-entry limit is not cached. The sizes are judgement, not measured.
 
-### Two things that differ from the first design (from source)
+### Two things that differ from the first design
 
 - **`priority` 0 is not "first".** In 26.8 a lower value is a higher priority, 1 is the highest, and 0
   (the default) means priorities are not used: such a query neither waits nor makes others wait
@@ -84,10 +118,10 @@ container. A result over a per-entry limit is not cached. The sizes are judgemen
 
 The plugin gives each query a context deadline of its datasource's `queryTimeout` (default 60 s,
 sqlds), and clickhouse-go then sends `max_execution_time = int(seconds left + 5)` with the query
-(`context.go`). So, from source, not yet observed:
+(`context.go`). So:
 
-- dashboard queries from Grafana run with 64 s, not the profile's 120 s (unchanged by this work);
-- forensics needs `queryTimeout: 590` (sends about 594 s). Left at the default it would stop at 64 s;
+- dashboard queries from Grafana run with 64 s (observed), not the profile's 120 s (unchanged by this work);
+- forensics needs `queryTimeout: 590` (observed: 594 s sent). Left at the default it would stop at 64 s;
   at 596 or more the value would exceed the constraint and **every** query would be refused.
   `tests/query_lanes_static.py` checks `queryTimeout + 5 <= 600`.
 
@@ -152,7 +186,7 @@ a dashboard whose refresh is shorter than 60 s.
 - `python3 tests/query_lanes_static.py` (no stack): profiles, constraints, users, grants, server cache
   section, datasources, `queryTimeout`, Docker env, datasource per dashboard.
 - `tests/security_docker.sh live`: grants and limits of `grafana_forensics`.
-- `python3 tests/query_cache.py` (stack, about 5 min; not yet run): settings and constraint refusals per
+- `python3 tests/query_cache.py` (stack, about 5 min): settings and constraint refusals per
   user; the staleness bound over 200 s on a scratch table, directly and through a Distributed
   rollup-shaped query; a panel twice through Grafana (second is a hit; records the settings the plugin
   sends); memory, time, concurrency limits and spill to disk for forensics.
