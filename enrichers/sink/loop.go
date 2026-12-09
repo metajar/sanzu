@@ -119,11 +119,16 @@ func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut
 // time_received (3.4): present on >= 2 replicas, older than ConfirmAge, or
 // listed in Keeper.
 func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[int64]bool) (confirmed map[int64]bool, vanished, complete bool, err error) {
+	// All of rem is asked, not only the hits: the detail answer is one snapshot, so that a
+	// part that committed between the lookup and now cannot be seen for some rows only
+	// (a claim would then start in the middle of it with another token).
 	var offs, times []int64
+	var hitOffs []int64
 	for _, it := range rem {
+		offs = append(offs, it.row.Offset)
+		times = append(times, it.row.Time)
 		if hits[it.row.Offset] {
-			offs = append(offs, it.row.Offset)
-			times = append(times, it.row.Time)
+			hitOffs = append(hitOffs, it.row.Offset)
 		}
 	}
 	var parts []PartHit
@@ -172,7 +177,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 	}
 	// A hit the detail query cannot find again: the part was dropped (an unknown-outcome local
 	// part), or its only holder went silent in between. Not knowing which, the caller waits.
-	for _, o := range offs {
+	for _, o := range hitOffs {
 		if !found[o] {
 			vanished = true
 		}

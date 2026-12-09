@@ -1,5 +1,10 @@
 package sink
 
+// Simulation support: a fake ClickHouse (sim_fake.go) and a multi-writer
+// scenario runner. Test-only in spirit, but exported (RunSimulation) so that the
+// Connect and Bento adapters, which live in other modules, can drive the same
+// property test through their own output component.
+
 import (
 	"context"
 	"fmt"
@@ -49,9 +54,28 @@ type kpart struct {
 	rows      []Row
 }
 
+// SimWriter is what a scenario drives: the core Sink, or an adapter around it.
+type SimWriter interface {
+	Write(ctx context.Context, blk Block) (Result, error)
+	Close()
+}
+
+// SimFactory builds one writer on the fake backend. cfg carries the virtual
+// clock, the metrics to feed (the scenario's counters) and the test variant;
+// adapters apply what they can and tee their metrics into cfg.Metrics.
+type SimFactory func(be Backend, cfg Config) (SimWriter, error)
+
+func coreFactory(be Backend, cfg Config) (SimWriter, error) {
+	s := New(cfg, be)
+	if err := s.Start(context.Background()); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
 type writer struct {
 	id      int
-	sink    *Sink
+	sink    SimWriter
 	metrics *countMetrics
 	mu      sync.Mutex
 	seq     map[int32]uint64
@@ -80,6 +104,7 @@ type scenario struct {
 	decodeBad   int
 	stepSecs    int64
 	maxRows     int
+	factory     SimFactory
 }
 
 type harness struct {
@@ -161,10 +186,15 @@ func newHarness(sc scenario) *harness {
 		if os.Getenv("SINK_DUMP") != "" {
 			cfg.Log = slog.New(&evHandler{f: h.fake, id: i})
 		}
-		w := &writer{id: i, sink: New(cfg, h.fake), metrics: m, seq: map[int32]uint64{}}
-		if err := w.sink.Start(context.Background()); err != nil {
+		mk := sc.factory
+		if mk == nil {
+			mk = coreFactory
+		}
+		sw, err := mk(h.fake, cfg)
+		if err != nil {
 			panic(err)
 		}
+		w := &writer{id: i, sink: sw, metrics: m, seq: map[int32]uint64{}}
 		h.writers = append(h.writers, w)
 	}
 	return h
@@ -410,11 +440,17 @@ func (h *harness) check() []string {
 }
 
 // runSeed runs one randomized scenario.
-func runSeed(seed int64, variant Variant) []string { return runSeedT(seed, variant, 20*time.Second) }
+func runSeed(seed int64, variant Variant) []string {
+	return RunSimulation(seed, variant, 20*time.Second, nil)
+}
 
-func runSeedT(seed int64, variant Variant, timeout time.Duration) []string {
+// RunSimulation runs the randomized multi-writer scenario of the given seed and
+// returns the violations of the exactly-once guarantee (empty: it held). A nil
+// factory drives the core Sink directly.
+func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory SimFactory) []string {
 	sc := randScenario(seed)
 	sc.variant = variant
+	sc.factory = factory
 	if variant.NoConfirm {
 		sc.faults.p319 = 0.25 // unknown-outcome local parts are what confirmation is about
 	}

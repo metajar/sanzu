@@ -89,7 +89,7 @@ func TestBrokenVariantsFail(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					for seed := range seeds {
-						if v := runSeedT(seed, bv.v, bv.timeout); len(v) > 0 {
+						if v := RunSimulation(seed, bv.v, bv.timeout, nil); len(v) > 0 {
 							failed.Add(1)
 							k := v[0]
 							if len(k) > 14 {
