@@ -145,7 +145,7 @@ func simFactory(be core.Backend, cfg core.Config) (core.SimWriter, error) {
 		c.Now, c.Sleep, c.ReportInterval, c.Variant, c.Log = cfg.Now, cfg.Sleep, cfg.ReportInterval, cfg.Variant, cfg.Log
 		c.MaxRows, c.MinInsertInterval, c.MaxInFlight = cfg.MaxRows, cfg.MinInsertInterval, cfg.MaxInFlight
 		c.IdenticalRetryTimeout, c.VisibilityTimeout = cfg.IdenticalRetryTimeout, cfg.VisibilityTimeout
-		c.BackoffInitial, c.BackoffMax, c.TopologyRefresh = cfg.BackoffInitial, cfg.BackoffMax, 0
+		c.BackoffInitial, c.BackoffMax, c.TopologyRefresh, c.Settle = cfg.BackoffInitial, cfg.BackoffMax, 0, cfg.Settle
 		c.Topic = cfg.Topic
 	}
 	metricsTee = cfg.Metrics

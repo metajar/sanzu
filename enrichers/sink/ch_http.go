@@ -433,9 +433,20 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 	params := b.lookupParams("")
 	// A range, not an IN list: a 50000-row claim's list would exceed max_query_size; rows of other
 	// claims inside the range are dropped below.
+	expFilter := ""
+	if len(q.Exporters) > 0 {
+		var el []string
+		for _, e := range q.Exporters {
+			el = append(el, "toIPv6("+sqlStr(e)+")")
+		}
+		expFilter = " AND exporter_address IN (" + strings.Join(el, ",") + ")"
+	}
+	// PREWHERE on the offset range: read that column first, then the others only for matching rows.
+	// time_received and exporter_address are the primary key's first two columns.
 	sql := fmt.Sprintf(`SELECT hostName() AS h, _part AS part, kafka_offset AS o, toUnixTimestamp(time_received) AS t `+
-		`FROM clusterAllReplicas(%s, %s) WHERE toYYYYMMDD(time_received) = %d%s AND kafka_partition = %d AND kafka_offset BETWEEN %d AND %d`,
-		sqlStr(cluster), b.tbl(b.cfg.LocalTable), q.Day, timeFilter, q.Partition, lo, hi)
+		`FROM clusterAllReplicas(%s, %s) PREWHERE kafka_offset BETWEEN %d AND %d `+
+		`WHERE toYYYYMMDD(time_received) = %d%s%s AND kafka_partition = %d`,
+		sqlStr(cluster), b.tbl(b.cfg.LocalTable), lo, hi, q.Day, timeFilter, expFilter, q.Partition)
 	rows, _, err := b.selectJSON(ctx, sql, params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return nil, nil, err
