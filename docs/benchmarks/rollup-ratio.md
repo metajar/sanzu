@@ -6,6 +6,16 @@ and of which key columns drive the row count. Everything here is a count (rows, 
 timing, so the numbers do not depend on host load. Scripts: `loadtest/study/dataset.sh`,
 `loadtest/study/rollup_ratio.py`. Related: [storage.md](storage.md) (bytes per flow, T9).
 
+> **Read this first: these numbers are an upper bound for this generator, not a forecast for real
+> traffic.** The zipf generator draws every dimension (exporter, interfaces, AS pair, countries, own
+> prefix, ...) **independently** per flow, which is the worst case for a rollup: the key space is
+> close to the product of the domains. Real traffic is strongly correlated (an interface pair sees a
+> limited set of AS pairs, a prefix sits in one country), so real rollups repeat keys far more. A
+> synthetic bounded-correlation model below (each interface sees at most K AS pairs; labelled
+> synthetic, not measured traffic) gives 0.38 rows per raw row at K = 10 and 0.77 at K = 100 for the
+> same 3 million flows, against 0.96 independent. Measure real flows (`rollup_ratio.py --source`) before
+> sizing.
+
 ## Findings
 
 1. **At zipf cardinalities the rollups barely aggregate.** One rollup bucket holding N flows has about
@@ -29,11 +39,21 @@ timing, so the numbers do not depend on host load. Scripts: `loadtest/study/data
 4. **Per-flow columns are what a rollup must not carry:** `src_port` +4.4 %, `dst_port` +4.3 %,
    `src_addr` +4.2 %, a /24 (v4) or /48 (v6) source prefix +3.9 % at N = 3M (run A; +2.6 to +6.9 % over
    the four runs), and the gap widens with N because the key space saturates and these columns keep
-   splitting groups.
-5. **The distinct-count settings matter less than the key structure**: 2,000 AS pairs instead of 20,000
+   splitting groups: at 50,000 flows/s `src_port` adds +4.4 % in a 1-minute bucket (N = 3M, measured),
+   +6.8 % in 5 minutes and +11 % in an hour (extrapolated). With correlated keys the same columns cost
+   far more (synthetic K = 10: +159 % at N = 3M), see the model section: whether a port or address in a
+   rollup is affordable depends entirely on how well the rest of the key already collapses.
+5. **Column-removal ranking at N = 3M, run A** (rows removed when dropped from the key; groups of columns
+   that are functions of each other are removed together): AS pair -60.4 %; interface indexes with their
+   attributes -26.4 %; countries -6.2 %; own-prefix attributes (src+dst) -3.3 %; `tcp_flags`, `ip_tos`,
+   `forwarding_status`, `proto`, `ip_version` together -0.2 % (in this generator `ip_tos` and
+   `forwarding_status` are constant and `tcp_flags` takes 2 values, so they cost nothing; real traffic
+   varies more in them: the correlated model shows -2 to -4 % for the header fields). Single-column rows are
+   in the per-dimension table.
+6. **The distinct-count settings matter less than the key structure**: 2,000 AS pairs instead of 20,000
    moves 1h/5m/1m at N = 3M from 0.957 to 0.934; 200,000 pairs to 0.971; 1M addresses (reaching the key
    only through country and `*_net_*`) to 0.971.
-6. **The model is checked against the tables.** A re-stamped insert of 999,394 raw rows into the real MVs,
+7. **The model is checked against the tables.** A re-stamped insert of 999,394 raw rows into the real MVs,
    after `OPTIMIZE ... FINAL`, produces exactly the predicted number of rows in all three rollups (1m
    994,995; 5m and 1h 980,633; differences 0).
 
@@ -71,11 +91,13 @@ One shared 16-vCPU / 31 GB host (load average 8 to 200 during the runs; irreleva
 compose stack of this worktree (slot 46), ClickHouse 26.8.55.16, two replicas, 1 shard, ClickHouse
 containers memory-limited to 1.8 GB. Study queries run on `clickhouse-01` over HTTP. Raw outputs:
 
-- `docs/benchmarks/results/20261209T140020Z-T8-flowsA.txt`
+- `docs/benchmarks/results/20261209T143643Z-T8-flowsA-v2.txt`
 - `docs/benchmarks/results/20261209T125930Z-T8-as2000.txt`
 - `docs/benchmarks/results/20261209T123908Z-T8-as200000.txt`
 - `docs/benchmarks/results/20261209T130316Z-T8-addrs1m.txt`
 - `docs/benchmarks/results/20261209T131344Z-T8-crosscheck.txt`
+- `docs/benchmarks/results/20261209T144043Z-T8-synthetic-correlated-k10.txt`
+- `docs/benchmarks/results/20261209T144440Z-T8-synthetic-correlated-k100.txt`
 
 ## Data
 
@@ -336,6 +358,19 @@ key at the largest N.
 | +dst_port | 500 | 1.0000 | 0.9995 | 0.9984 | +4.27 % |
 | +src_port | 20000 | 1.0000 | 0.9998 | 0.9993 | +4.37 % |
 
+### Candidate columns at the N of each tier (10,000 and 50,000 flows/s)
+
+Rows added by the column = groups(key + column) / groups(key) - 1 at N = flows/s x bucket seconds, from a power-law curve per column fitted to the measured N (measured up to N = 3,000,000). `(extrap.)` = beyond the data, an estimate.
+
+| added column | 1m @ 10k/s (N=6e5) | 5m @ 10k/s (N=3e6) | 1h @ 10k/s (N=4e7) | 1m @ 50k/s (N=3e6) | 5m @ 50k/s (N=2e7) | 1h @ 50k/s (N=2e8) |
+|---|---|---|---|---|---|---|
+| +src_port | +1.4 % | +4.4 % | +8.3 % (extrap.) | +4.4 % | +6.8 % (extrap.) | +11.0 % (extrap.) |
+| +dst_port | +1.3 % | +4.3 % | +8.1 % (extrap.) | +4.3 % | +6.6 % (extrap.) | +10.8 % (extrap.) |
+| +src_addr | +1.3 % | +4.2 % | +8.0 % (extrap.) | +4.2 % | +6.5 % (extrap.) | +10.6 % (extrap.) |
+| +dst_addr | +1.3 % | +4.2 % | +8.0 % (extrap.) | +4.2 % | +6.6 % (extrap.) | +10.7 % (extrap.) |
+| +src_prefix_24_48 | +1.3 % | +3.9 % | +7.4 % (extrap.) | +3.9 % | +6.1 % (extrap.) | +9.9 % (extrap.) |
+| +dst_prefix_24_48 | +1.3 % | +4.1 % | +7.7 % (extrap.) | +4.1 % | +6.4 % (extrap.) | +10.3 % (extrap.) |
+
 ### Per-dimension across the four runs (N = all rows of each run)
 
 | column group removed from the key | A: rows/raw row at N=all (change vs full key) | as2000: rows/raw row at N=all (change vs full key) | as200000: rows/raw row at N=all (change vs full key) | addrs1m: rows/raw row at N=all (change vs full key) |
@@ -370,14 +405,144 @@ key at the largest N.
 | +out_if_nb_description | 0.9575 (+0.00 %) | 0.9342 (+0.00 %) | 0.9713 (+0.00 %) | 0.9709 (+0.00 %) |
 | +out_if_nb_speed | 0.9575 (+0.00 %) | 0.9342 (+0.00 %) | 0.9713 (+0.00 %) | 0.9709 (+0.00 %) |
 | +out_if_nb_type | 0.9575 (+0.00 %) | 0.9342 (+0.00 %) | 0.9713 (+0.00 %) | 0.9709 (+0.00 %) |
-| +src_prefix_24_48 | 0.9952 (+3.94 %) | 0.9920 (+6.19 %) | 0.9969 (+2.64 %) | 0.9963 (+2.61 %) |
-| +dst_prefix_24_48 | 0.9969 (+4.11 %) | 0.9947 (+6.48 %) | 0.9981 (+2.76 %) | 0.9977 (+2.75 %) |
-| +src_addr | 0.9979 (+4.22 %) | 0.9965 (+6.67 %) | 0.9987 (+2.82 %) | 0.9989 (+2.88 %) |
-| +dst_addr | 0.9982 (+4.25 %) | 0.9970 (+6.72 %) | 0.9989 (+2.84 %) | 0.9990 (+2.89 %) |
-| +dst_port | 0.9984 (+4.27 %) | 0.9972 (+6.74 %) | 0.9990 (+2.85 %) | 0.9990 (+2.89 %) |
-| +src_port | 0.9993 (+4.37 %) | 0.9989 (+6.93 %) | 0.9996 (+2.91 %) | 0.9996 (+2.95 %) |
+| +src_prefix_24_48 | +6.1 % (extrap.) (+9.9 % (extrap.)) | 0.9920 (+6.19 %) | 0.9969 (+2.64 %) | 0.9963 (+2.61 %) |
+| +dst_prefix_24_48 | +6.4 % (extrap.) (+10.3 % (extrap.)) | 0.9947 (+6.48 %) | 0.9981 (+2.76 %) | 0.9977 (+2.75 %) |
+| +src_addr | +6.5 % (extrap.) (+10.6 % (extrap.)) | 0.9965 (+6.67 %) | 0.9987 (+2.82 %) | 0.9989 (+2.88 %) |
+| +dst_addr | +6.6 % (extrap.) (+10.7 % (extrap.)) | 0.9970 (+6.72 %) | 0.9989 (+2.84 %) | 0.9990 (+2.89 %) |
+| +dst_port | +6.6 % (extrap.) (+10.8 % (extrap.)) | 0.9972 (+6.74 %) | 0.9990 (+2.85 %) | 0.9990 (+2.89 %) |
+| +src_port | +6.8 % (extrap.) (+11.0 % (extrap.)) | 0.9989 (+6.93 %) | 0.9996 (+2.91 %) | 0.9996 (+2.95 %) |
 
 (The enricher columns exist only in run A; they are all empty in the others and therefore add nothing there.)
+
+### Per-tier N for 10,000 and 50,000 flows/s: what a candidate column adds, run A
+
+Address and port columns grow with N, so the cost depends on the tier and the rate. Per candidate a power
+law is fitted to its own measured `groups(N)` (measured to N = 3M); cells beyond are marked.
+
+Rows added by the column = groups(key + column) / groups(key) - 1 at N = flows/s x bucket seconds, from a power-law curve per column fitted to the measured N (measured up to N = 3,000,000). `(extrap.)` = beyond the data, an estimate.
+
+| added column | 1m @ 10k/s (N=6e5) | 5m @ 10k/s (N=3e6) | 1h @ 10k/s (N=4e7) | 1m @ 50k/s (N=3e6) | 5m @ 50k/s (N=2e7) | 1h @ 50k/s (N=2e8) |
+|---|---|---|---|---|---|---|
+| +src_port | +1.4 % | +4.4 % | +8.3 % (extrap.) | +4.4 % | +6.8 % (extrap.) | +11.0 % (extrap.) |
+| +dst_port | +1.3 % | +4.3 % | +8.1 % (extrap.) | +4.3 % | +6.6 % (extrap.) | +10.8 % (extrap.) |
+| +src_addr | +1.3 % | +4.2 % | +8.0 % (extrap.) | +4.2 % | +6.5 % (extrap.) | +10.6 % (extrap.) |
+| +dst_addr | +1.3 % | +4.2 % | +8.0 % (extrap.) | +4.2 % | +6.6 % (extrap.) | +10.7 % (extrap.) |
+| +src_prefix_24_48 | +1.3 % | +3.9 % | +7.4 % (extrap.) | +3.9 % | +6.1 % (extrap.) | +9.9 % (extrap.) |
+| +dst_prefix_24_48 | +1.3 % | +4.1 % | +7.7 % (extrap.) | +4.1 % | +6.4 % (extrap.) | +10.3 % (extrap.) |
+
+## Synthetic bounded-correlation model (not measured traffic)
+
+To see how much of the ratio is the generator's independence, `rollup_ratio.py --correlate K` rebuilds
+the scratch table with the AS pair and both countries replaced by functions of `(exporter_address,
+in_if_index, original pair id mod K)`: each (exporter, ingress interface) sees at most K distinct AS
+pairs, and the countries follow the pair. Everything else (prefixes, interfaces, header fields) is
+unchanged, so the model only bounds the AS/country part of the independence; the own-prefix attributes
+are still independent of interface and AS. It is a model, not data from a network.
+
+```sh
+python3 loadtest/study/rollup_ratio.py --source sanzu_study.enr_raw --label corr10 --correlate 10
+```
+
+**K = 10** groups(N):
+
+| N rows | chunks | groups (mean) | rows per raw row | min..max ratio over chunks | keys seen once (f1/N, first chunk) | local growth exponent f1/groups |
+|---|---|---|---|---|---|---|
+| 1,000 | 5 | 999 | 0.9992 | 0.9980..1.0000 | 1.0000 | 1.0000 |
+| 10,000 | 5 | 9,934 | 0.9934 | 0.9930..0.9938 | 0.9861 | 0.9931 |
+| 100,000 | 5 | 93,962 | 0.9396 | 0.9384..0.9410 | 0.8812 | 0.9391 |
+| 300,000 | 5 | 251,732 | 0.8391 | 0.8388..0.8396 | 0.7062 | 0.8419 |
+| 1,000,000 | 3 | 619,310 | 0.6193 | 0.6191..0.6195 | 0.3968 | 0.6408 |
+| 3,000,000 | 1 | 1,137,575 | 0.3792 | 0.3792..0.3792 | 0.1866 | 0.4920 |
+
+Rows per raw row (N = rate x bucket seconds; extrapolated cells marked):
+
+| flows/s | 1m: N | 1m rows/raw row | 5m: N | 5m rows/raw row | 1h: N | 1h rows/raw row |
+|---|---|---|---|---|---|---|
+| 1,000 | 6e4 | 0.9513 | 3e5 | 0.8391 | 4e6 | 0.3703 (extrap.) |
+| 10,000 | 6e5 | 0.7045 | 3e6 | 0.3792 | 4e7 | 0.1679 (extrap.) |
+| 50,000 | 3e6 | 0.3792 | 2e7 | 0.2268 (extrap.) | 2e8 | 0.0966 (extrap.) |
+| 200,000 | 1e7 | 0.2449 (extrap.) | 6e7 | 0.1409 (extrap.) | 7e8 | 0.0600 (extrap.) |
+
+Column groups removed (N = 3M):
+
+| column group removed | | N=1e5 | N=1e6 | N=all | change at N=all |
+|---|---|---|---|---|---|
+| (full key) | | 0.9384 | 0.6193 | 0.3792 | |
+| -{AS pair (src_as+dst_as)} | | 0.9374 | 0.6159 | 0.3766 | -0.69 % |
+| -{countries (src+dst)} | | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -{AS pair + countries} | | 0.6317 | 0.2053 | 0.1115 | -70.59 % |
+| -{own-prefix attrs src (net_name/site/role/tenant)} | | 0.8716 | 0.4025 | 0.1943 | -48.77 % |
+| -{own-prefix attrs src+dst} | | 0.7448 | 0.1809 | 0.0610 | -83.90 % |
+| -{all geo/AS/prefix (AS pair, countries, net_*)} | | 0.1821 | 0.0183 | 0.0061 | -98.39 % |
+| -{interface attrs (names, descriptions, boundary, speed)} | | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -{interface indexes + attrs} | | 0.7736 | 0.4173 | 0.2523 | -33.46 % |
+| -{exporter attrs (name/site/role)} | | 0.9384 | 0.6193 | 0.3792 | +0.00 % |
+| -{header fields (proto, tcp_flags, tos, fwd status, ip_version, flow_type, sampling_rate)} | | 0.9300 | 0.5977 | 0.3657 | -3.55 % |
+
+Candidate columns at the tier N (10k and 50k flows/s):
+
+Rows added by the column = groups(key + column) / groups(key) - 1 at N = flows/s x bucket seconds, from a power-law curve per column fitted to the measured N (measured up to N = 3,000,000). `(extrap.)` = beyond the data, an estimate.
+
+| added column | 1m @ 10k/s (N=6e5) | 5m @ 10k/s (N=3e6) | 1h @ 10k/s (N=4e7) | 1m @ 50k/s (N=3e6) | 5m @ 50k/s (N=2e7) | 1h @ 50k/s (N=2e8) |
+|---|---|---|---|---|---|---|
+| +src_port | +41.3 % | +159.1 % | +475.7 % (extrap.) | +159.1 % | +328.8 % (extrap.) | +889.4 % (extrap.) |
+| +dst_port | +40.4 % | +152.5 % | +448.5 % (extrap.) | +152.5 % | +312.1 % (extrap.) | +827.8 % (extrap.) |
+| +src_addr | +40.8 % | +155.7 % | +461.8 % (extrap.) | +155.7 % | +320.3 % (extrap.) | +857.8 % (extrap.) |
+| +dst_addr | +40.9 % | +156.1 % | +463.5 % (extrap.) | +156.1 % | +321.3 % (extrap.) | +861.8 % (extrap.) |
+| +src_prefix_24_48 | +39.8 % | +148.6 % | +432.9 % (extrap.) | +148.6 % | +302.4 % (extrap.) | +793.0 % (extrap.) |
+| +dst_prefix_24_48 | +40.3 % | +151.7 % | +445.6 % (extrap.) | +151.7 % | +310.3 % (extrap.) | +821.3 % (extrap.) |
+
+**K = 100** groups(N):
+
+| N rows | chunks | groups (mean) | rows per raw row | min..max ratio over chunks | keys seen once (f1/N, first chunk) | local growth exponent f1/groups |
+|---|---|---|---|---|---|---|
+| 1,000 | 5 | 1,000 | 0.9998 | 0.9990..1.0000 | 1.0000 | 1.0000 |
+| 10,000 | 5 | 9,985 | 0.9985 | 0.9983..0.9988 | 0.9977 | 0.9989 |
+| 100,000 | 5 | 98,696 | 0.9870 | 0.9865..0.9874 | 0.9746 | 0.9873 |
+| 300,000 | 5 | 288,976 | 0.9633 | 0.9628..0.9636 | 0.9302 | 0.9655 |
+| 1,000,000 | 3 | 896,735 | 0.8967 | 0.8963..0.8973 | 0.8148 | 0.9088 |
+| 3,000,000 | 1 | 2,322,758 | 0.7743 | 0.7743..0.7743 | 0.6319 | 0.8162 |
+
+| flows/s | 1m: N | 1m rows/raw row | 5m: N | 5m rows/raw row | 1h: N | 1h rows/raw row |
+|---|---|---|---|---|---|---|
+| 1,000 | 6e4 | 0.9895 | 3e5 | 0.9633 | 4e6 | 0.7724 (extrap.) |
+| 10,000 | 6e5 | 0.9244 | 3e6 | 0.7743 | 4e7 | 0.6217 (extrap.) |
+| 50,000 | 3e6 | 0.7743 | 2e7 | 0.6752 (extrap.) | 2e8 | 0.5342 (extrap.) |
+| 200,000 | 1e7 | 0.6895 (extrap.) | 6e7 | 0.5925 (extrap.) | 7e8 | 0.4687 (extrap.) |
+
+| column group removed | | N=1e5 | N=1e6 | N=all | change at N=all |
+|---|---|---|---|---|---|
+| (full key) | | 0.9870 | 0.8966 | 0.7743 | |
+| -{AS pair (src_as+dst_as)} | | 0.9856 | 0.8856 | 0.7530 | -2.74 % |
+| -{countries (src+dst)} | | 0.9870 | 0.8966 | 0.7743 | +0.00 % |
+| -{AS pair + countries} | | 0.6312 | 0.2054 | 0.1115 | -85.60 % |
+| -{own-prefix attrs src (net_name/site/role/tenant)} | | 0.9719 | 0.8062 | 0.6242 | -19.38 % |
+| -{own-prefix attrs src+dst} | | 0.9399 | 0.6626 | 0.4225 | -45.43 % |
+| -{all geo/AS/prefix (AS pair, countries, net_*)} | | 0.1820 | 0.0183 | 0.0061 | -99.21 % |
+| -{interface attrs (names, descriptions, boundary, speed)} | | 0.9870 | 0.8966 | 0.7743 | +0.00 % |
+| -{interface indexes + attrs} | | 0.9340 | 0.7280 | 0.5725 | -26.06 % |
+| -{exporter attrs (name/site/role)} | | 0.9870 | 0.8966 | 0.7743 | +0.00 % |
+| -{header fields (proto, tcp_flags, tos, fwd status, ip_version, flow_type, sampling_rate)} | | 0.9850 | 0.8859 | 0.7577 | -2.14 % |
+
+Rows added by the column = groups(key + column) / groups(key) - 1 at N = flows/s x bucket seconds, from a power-law curve per column fitted to the measured N (measured up to N = 3,000,000). `(extrap.)` = beyond the data, an estimate.
+
+| added column | 1m @ 10k/s (N=6e5) | 5m @ 10k/s (N=3e6) | 1h @ 10k/s (N=4e7) | 1m @ 50k/s (N=3e6) | 5m @ 50k/s (N=2e7) | 1h @ 50k/s (N=2e8) |
+|---|---|---|---|---|---|---|
+| +src_port | +8.1 % | +28.7 % | +59.7 % (extrap.) | +28.7 % | +47.3 % (extrap.) | +85.5 % (extrap.) |
+| +dst_port | +7.9 % | +27.9 % | +58.0 % (extrap.) | +27.9 % | +46.0 % (extrap.) | +82.9 % (extrap.) |
+| +src_addr | +8.0 % | +28.3 % | +58.8 % (extrap.) | +28.3 % | +46.6 % (extrap.) | +84.1 % (extrap.) |
+| +dst_addr | +8.0 % | +28.3 % | +59.0 % (extrap.) | +28.3 % | +46.7 % (extrap.) | +84.3 % (extrap.) |
+| +src_prefix_24_48 | +7.8 % | +27.5 % | +57.0 % (extrap.) | +27.5 % | +45.2 % (extrap.) | +81.3 % (extrap.) |
+| +dst_prefix_24_48 | +7.9 % | +27.8 % | +57.9 % (extrap.) | +27.8 % | +45.8 % (extrap.) | +82.6 % (extrap.) |
+
+Reading it: with at most 10 AS pairs per interface the 1h rollup at 10,000 flows/s would hold ~0.17 rows per
+raw row (extrapolated), the AS pair stops being the main driver (-0.7 % when removed, since the pair
+is now a function of the interface and a hash class of the flow), the own-prefix attributes become
+the largest (-84 %), and a port or address in the key would multiply the rows several times over
+(+159 % at N = 3M, +475 % for an hour at 10,000 flows/s, extrapolated). The conclusions "AS pair is the
+costly column" and "ports/addresses are cheap to add" are properties of the independent generator;
+under correlation they reverse. This is why the T-ENR rule (only functions of existing key columns or a
+tiny domain) and a prefix-talkers rollup both need numbers from a real network.
 
 ## Limits
 

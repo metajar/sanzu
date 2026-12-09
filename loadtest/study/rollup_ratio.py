@@ -173,8 +173,20 @@ def prepare(ch, a):
     ch.q("CREATE DATABASE IF NOT EXISTS sanzu_study")
     t = a.table
     ch.q("DROP TABLE IF EXISTS %s" % t)
-    ch.q("CREATE TABLE %s ENGINE = MergeTree ORDER BY r AS SELECT cityHash64(*) AS r, %s FROM %s WHERE %s"
-         % (t, ", ".join(dict.fromkeys(keep)), src, a.where),
+    sel = list(dict.fromkeys(keep))
+    inner = "SELECT * FROM %s WHERE %s" % (src, a.where)
+    if a.correlate:
+        # SYNTHETIC MODEL (not measured traffic): the AS pair and both countries become functions of
+        # (exporter, in_if_index, original pair id mod K): each interface sees at most K AS pairs.
+        inner = ("SELECT *, cityHash64(exporter_address, in_if_index, cityHash64(src_as, dst_as) %% %d) AS _h "
+                 "FROM %s WHERE %s" % (a.correlate, src, a.where))
+        repl = {"src_as": "toUInt32(4200000000 + _h %% 94967295)",
+                "dst_as": "toUInt32(4200000000 + cityHash64(_h) %% 94967295)",
+                "src_country": "concat('S', toString(_h %% 20))",
+                "dst_country": "concat('D', toString(cityHash64(_h) %% 20))"}
+        sel = [("%s AS %s" % (repl[c].replace("%%", "%"), c)) if c in repl else c for c in sel]
+    ch.q("CREATE TABLE %s ENGINE = MergeTree ORDER BY r AS SELECT cityHash64(*) AS r, %s FROM (%s)"
+         % (t, ", ".join(sel), inner),
          settings={"max_insert_threads": "4"})
     ch.q("ALTER TABLE %s ADD COLUMN th UInt8 DEFAULT 0" % t)
     med = ch.q("SELECT toUInt32(median(time_received)) FROM %s" % t)
@@ -359,6 +371,41 @@ def drop_future(ch, t0):
         ch.q("ALTER TABLE sanzu.%s DROP PARTITION %s" % (tbl, val), settings={"alter_sync": "2"})
 
 
+def cand_tier_table(ch, a, out, cols, total):
+    """Rows added by a candidate key column at the N of each tier for 10k and 50k flows/s (curve per candidate)."""
+    P = out.append
+    cand = candidates(cols)
+    names = [c for c in ("src_port", "dst_port", "src_addr", "dst_addr", "src_prefix_24_48", "dst_prefix_24_48") if c in cand]
+    grid = parse_grid(a.grid, total)
+    exprs = {"BASE": ", ".join(KEY)}
+    for c in names:
+        exprs["+" + c] = ", ".join(KEY) + ", " + cand[c]
+    pts = {k: [] for k in exprs}
+    for n in grid:
+        r = groups_batches(ch, a.table, exprs, n, 0)
+        for k in exprs:
+            pts[k].append((n, r[k]))
+    cv = {k: Curve(v) for k, v in pts.items()}
+    cells = [(t, r) for r in (10000, 50000) for t in BUCKETS]
+    P("### Candidate columns at the N of each tier (10,000 and 50,000 flows/s)")
+    P("")
+    P("Rows added by the column = groups(key + column) / groups(key) - 1 at N = flows/s x bucket seconds, "
+      "from a power-law curve per column fitted to the measured N (measured up to N = %s). `(extrap.)` = "
+      "beyond the data, an estimate." % "{:,}".format(grid[-1]))
+    P("")
+    P("| added column | " + " | ".join("%s @ %sk/s (N=%s)" % (t, r // 1000, sci(r * BUCKETS[t])) for t, r in cells) + " |")
+    P("|---|" + "---|" * len(cells))
+    for c in names:
+        row = []
+        for t, r in cells:
+            n = r * BUCKETS[t]
+            g1, h1 = cv["+" + c].at(n)
+            g0, _ = cv["BASE"].at(n)
+            row.append("%+.1f %%%s" % ((g1 / g0 - 1) * 100, " (extrap.)" if h1 == "EXTRAPOLATED" else ""))
+        P("| +%s | %s |" % (c, " | ".join(row)))
+    P("")
+
+
 def crosscheck(ch, a, out, cv_pts, total):
     P = out.append
     n = min(a.cross_n, total)
@@ -415,6 +462,9 @@ def main():
     ap.add_argument("--url", default="http://127.0.0.1:%s/" % env.get("CLICKHOUSE_HTTP_PORT", "8123"))
     ap.add_argument("--source", default="sanzu.flows_local", help="raw table to study")
     ap.add_argument("--where", default="1", help="filter applied when copying the source (e.g. drop stray rows)")
+    ap.add_argument("--correlate", type=int, default=0, metavar="K",
+                    help="synthetic bounded-correlation model: AS pair and countries become functions of "
+                         "(exporter, in_if_index, pair id mod K); use with a separate --label")
     ap.add_argument("--label", default="ratio", help="scratch table name sanzu_study.<label>_src")
     ap.add_argument("--grid", default="1e3,1e4,1e5,3e5,1e6,3e6,all")
     ap.add_argument("--reps", type=int, default=5, help="max disjoint chunks per N")
@@ -437,6 +487,7 @@ def main():
         pts, cols, total, grid = ratio_study(ch, a, out) if a.ratio else (None, *table_info(ch, a), None)
     if a.dims:
         dims_study(ch, a, out, cols, total, grid)
+        cand_tier_table(ch, a, out, cols, total)
     if a.crosscheck:
         if pts is None:
             cols_, total_ = table_info(ch, a)
