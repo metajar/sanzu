@@ -87,7 +87,7 @@ Each replica has only its own rows, so read all of them with `clusterAllReplicas
 
 ```sql
 SELECT replica, hour, `rollup`,
-       argMax(raw_flows - rollup_flows, check_time)     AS flows_diff,   -- positive: rollup is short
+       argMax(raw_flows - rollup_flows, check_time)     AS flows_diff,   -- positive: rollup is short, or raw has duplicates
        argMax(raw_bytes - rollup_bytes, check_time)     AS bytes_diff,   -- negative: rollup has too much
        argMax(raw_packets - rollup_packets, check_time) AS packets_diff,
        max(check_time) AS last_check
@@ -125,9 +125,9 @@ Estimate, not measured: at a steady 16,000 flows/s all 4 regularly checked hours
 
 1. List the hours with the query above. Note which replicas, which rollups and the sign of the difference.
 2. Rule out the passing cases: a replica that is catching up (`system.replication_queue`), or late data still arriving (consumer lag, a DLQ replay). Wait for them to finish and check again.
-3. Decide which side is wrong. **Rebuilding assumes the raw rows are right**, and it overwrites the rollup.
+3. Decide which side is wrong. **Rebuilding assumes the raw rows are right**, and it overwrites the rollup. First run the provenance audit for the hour ([schema.md](schema.md#audit)). If it reports duplicate rows and raw is above a rollup, raw holds a block twice and that rollup is right: do not rebuild it. That happened after ClickHouse was killed mid-insert ([benchmarks/insert-faults.md](benchmarks/insert-faults.md)), sometimes with one rollup doubled along with raw and the others right, so a rollup that agrees with raw is not proof that raw is right. Removing duplicate raw rows is not documented yet; leave such an hour as it is and record it. With no duplicate rows reported:
    - One or two rollups differ from raw and another agrees with raw: rebuild the ones that differ.
-   - All three rollups agree with each other and differ from raw: the raw table may be the wrong side (it lost or doubled a block). Do not rebuild until you know. Run the provenance audit for the hour ([schema.md](schema.md#audit)): duplicate rows there with raw above the rollups mean raw holds a block twice and the rollups are right. That happened after ClickHouse was killed mid-insert ([benchmarks/insert-faults.md](benchmarks/insert-faults.md)), and rebuilding would copy the duplicates into the rollups. Removing duplicate raw rows is not documented yet; leave the hour as it is and record it. Otherwise compare `flows_local` on the other replica, and check ClickHouse's logs around the hour for crashes and failed inserts.
+   - All three rollups agree with each other and differ from raw: the raw table may be the wrong side (it lost a block, or doubled one outside the audited window). Do not rebuild until you know. Compare `flows_local` on the other replica, and check ClickHouse's logs around the hour for crashes and failed inserts.
 4. Rebuild the hour (next section), then run `SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv` on every replica and check that the newest rows no longer differ. The alert clears after the next scrape.
 
 Record what happened: a mismatch means an insert went wrong somewhere.

@@ -7,6 +7,109 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+Accuracy guards: the collector's decode queue is bounded, Connect's ClickHouse insert settings are
+pinned and fault-tested, rollups are reconciled against raw flows, and every raw flow records the
+Kafka record it came from. Crash-replay double counting is now measured and detectable, but not
+prevented (see Known limitations below).
+
+### Added
+
+- **Rollup reconciliation**: every 15 minutes each ClickHouse replica compares flows, bytes and
+  packets of `flows_local` with `flows_1m`, `flows_5m` and `flows_1h` per closed hour (the last 3
+  closed hours, one rotating older hour, and hours still differing within 6 days) and records the
+  result in `sanzu.rollup_reconcile` (migration 0201, refreshable view
+  `sanzu.rollup_reconcile_mv`, kept 30 days). Alerts `SanzuRollupMismatch` (the two newest checks
+  show the same non-zero difference) and `SanzuRollupReconcileStale` (no check for 1 h), from the
+  new `clickhouse-rollup-reconcile` scrape (Docker, and an endpoint on the Helm ClickHouse
+  PodMonitor); `sanzu_metrics` may read `sanzu.rollup_reconcile`. docs/rollups.md: how to rebuild
+  a rollup hour from raw without double counting. `make test-rollups` checks that a deliberate
+  double count is recorded as a mismatch; promtool tests cover both alerts.
+- **Provenance**: every raw flow records the `flows-raw` record it came from (`kafka_partition`,
+  `kafka_offset`; migration 0200, about 1.8 bytes per row on load-test data; rows stored before it
+  read as 65535 / 2^64-1). `clickhouse/audit/provenance.py` reports duplicate rows and missing
+  offsets for a time window, and Pipeline health has a collapsed *Provenance* row. What the audit
+  can and cannot see (nothing before Kafka, window edges, expired data): docs/schema.md.
+- `flows-dlq` records carry a `sanzu_source` header (`topic:partition:offset` of the original record).
+- **Insert fault injection** (`make test-insert-faults`, docs/benchmarks/insert-faults.md): kills
+  and pauses Connect and ClickHouse mid-insert and drops the connection, then compares the
+  acknowledged marker IDs with the stored IDs, and expected flows/bytes/packets with raw and each
+  rollup; also replays after a lost reply, with different batch boundaries and outside the dedup
+  window, and runs the provenance audit and the reconciliation after each fault.
+- `make test-provenance` (stack: provenance per row, the audit finds injected duplicates and gaps,
+  a row with an unknown column is held, not dead-lettered) and `make audit-provenance ARGS=...`
+  (the audit on the running Docker stack). `make test` also runs `tests/provenance.py --static`.
+### Changed
+
+- goflow2: the collector's per-listener decode queue is bounded (`queue_size=1500`, Helm value
+  `goflow2.queueSize` with the same default) instead of goflow2 v2.2.7's 1,000,000 queued
+  packets x ~9 kB, which OOM-killed the 256M container under a decode-heavy UDP flood (measured:
+  kernel oom-kill at 253 MB anon). The excess is now dropped and counted in
+  `goflow2_flow_dropped_packets_total` (alert `SanzuCollectorReceiveDrops`). Measured: peak
+  137 MB = 47 % of the limit with both listeners flooded, no queue drops at 23,600 and 49,200
+  valid flows/s; the queue is per `-listen` URL, so `count` sockets share one bound. Sizing and
+  how to change it: goflow2/README.md, "Queue bound". `make test-udp-loss` now also proves the
+  bound: a 30 s, 40 kpps decode-heavy flood that OOM-kills an unbounded goflow2 leaves goflow2
+  running with the drops counted and the alert expression > 0 in Prometheus.
+- **ClickHouse insert settings pinned** in the `sanzu_ingest` profile (Docker users.d and the Helm
+  ClickHouseInstallation) instead of inherited from server defaults that ClickHouse 26.2 changed:
+  `async_insert=0`, `wait_for_async_insert=1`, `deduplicate_insert=enable` (plus the older
+  `insert_deduplicate=1`, `async_insert_deduplicate=1`),
+  `deduplicate_blocks_in_dependent_materialized_views=1`, `distributed_foreground_insert=1`,
+  `input_format_skip_unknown_fields=0`. Checked with `getSetting()` as `sanzu_ingest` by
+  `tests/smoke_clickhouse.sh` and in the Helm render tests.
+- A row with a field the table has no column for (Connect newer than the schema) is now held and
+  retried until the migration is applied, instead of being stored without the value
+  (`input_format_skip_unknown_fields=0` above; the pipeline and DLQ replay treat ClickHouse
+  `Code: 117 ... Unknown field` as transient). Lag rises meanwhile; `flows-raw` retention (48 h)
+  is the deadline. A column added to `flows` but not `flows_local` is still a data error and
+  dead-letters, so migrations add to `flows_local` first. See docs/schema.md "Upgrading".
+- Upgrade, Docker: after `make up`, restart Connect (`docker compose -f deploy/docker/compose.yaml
+  restart connect`) so it loads the new pipeline. Rows stored before then have no provenance.
+- With `async_insert=1` (the 26.x default) concurrent INSERTs into the Distributed table were flushed
+  as one block with one hash, so a retried batch was stored again; with `async_insert=0` an identical
+  resent block within the dedup window (10,000 blocks / 1 h, one shard) is dropped. A redelivery in
+  different batches is not deduplicated either way: delivery remains at-least-once.
+- `make smoke` also checks the effective insert settings of `sanzu_ingest` on both replicas, and
+  `tests/smoke_clickhouse.sh` removes its marker from raw and all three rollups.
+- `make check` now also runs `test-enrichment-degraded` (its help said "every" stack-free check).
+### Fixed
+
+- `SanzuCollectorReceiveDrops` missed drops that arrived in a series' first scrape or within one
+  scrape interval (a `increase()` over a newly born counter is 0); it now also fires on a series
+  born non-zero, but not on old counters seen again after a Prometheus restart. Rule tests for
+  both cases.
+- `SanzuEnrichmentDataStale`: a GeoIP change needs Connect recreated, not restarted (Docker keeps
+  the old environment).
+- Docs: the rollup backfill procedure could double count and wrote through the Distributed
+  tables; it now deletes before inserting. Onboarding no longer suggests re-rolling to fix
+  un-enriched rows (enrichment is fixed at ingest), and says how to roll Connect when the Helm
+  chart uses `connect.dataVolume`. A missing or wrong-type `GEOIP_DB` degrades Connect (every
+  flow flagged, errors counted; Bento refuses to start): connect/data/geoip/README.md claimed it
+  stopped Connect from becoming ready. README.md's intro no longer says "milestone 1" and counts
+  the five dashboards in folder Sanzu. deploy/helm/README.md and a values.yaml comment say
+  `prometheus/rules/*.yaml`. docs/schema.md: the example row matches the shipped sample data, and
+  the `sanzu_metrics` user is listed.
+- docs/rollups.md, `SanzuRollupMismatch`: before rebuilding a rollup from raw, run the provenance
+  audit; if raw holds duplicate rows, rebuilding would copy them into the rollups.
+### Known limitations
+
+- **Crash-replay double counting is not prevented.** If Connect dies (or loses ClickHouse's reply)
+  after ClickHouse stored a batch but before the Kafka offset is committed, the records are
+  redelivered; in different batch boundaries, or after the dedup window, they are stored again in
+  raw and all three rollups alike. Measured with `async_insert=0`: 11,640-80,250 duplicate rows per
+  `connect-kill` fault, 0 acknowledged IDs missing (docs/benchmarks/insert-faults.md). Reconciliation
+  cannot see this (all tables agree); the provenance audit counts it while raw rows are retained.
+  Prevention (binding offsets to the write) is a separate follow-up.
+- **A ClickHouse crash mid-insert can double a block in raw but not in (some) rollups**: 3 of 40
+  repeated `ch-kill` runs with `async_insert=0`, raw above the rollups, no ID missing. Reconciliation
+  reports it (`SanzuRollupMismatch`, about 30 minutes after the hour ends), the audit counts the
+  duplicates. Removing duplicate raw rows has no documented procedure yet. Why raw did not recognise
+  the resend is not established.
+- The provenance audit sees nothing before Kafka (UDP loss, goflow2's `acks=1` producer), and not
+  at a window's edges or past raw retention (docs/schema.md, Audit).
+- Tested on one shard only; a real dedup-window expiry was emulated
+  (`replicated_deduplication_window=0`), not waited for; the faults were not run on Kubernetes.
+
 ## [0.1.1] - 2026-12-08
 
 Resolves these 0.1.0 known limitations: no DLQ replay tool; migrations ran as a
