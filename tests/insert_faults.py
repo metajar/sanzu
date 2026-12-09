@@ -75,6 +75,8 @@ import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# the Makefile exports this (tag of the Sanzu Connect image); compose recreates Connect with it
+os.environ.setdefault("SANZU_VERSION", open(os.path.join(ROOT, "VERSION")).read().strip())
 sys.path.insert(0, os.path.join(ROOT, "loadtest"))
 import flowpb  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
