@@ -1523,6 +1523,10 @@ def after_fault(fault, meter):
             with open(os.path.join(d, "%s.connect.log" % fault), "wb") as f:
                 f.write(subprocess.run(["docker", "logs", container("connect")], capture_output=True).stdout)
                 f.write(subprocess.run(["docker", "logs", container("connect")], capture_output=True).stderr)
+            for name in list(CLONES):
+                r = subprocess.run(["docker", "logs", name], capture_output=True)
+                with open(os.path.join(d, "%s.%s.log" % (fault, name.rsplit("-", 1)[-1])), "wb") as f:
+                    f.write(r.stdout + r.stderr)
     except Exception as e:
         log("could not save Connect's log: %s" % e)
     steps = [
