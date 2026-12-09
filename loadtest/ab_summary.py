@@ -115,7 +115,7 @@ print("\n## fixed cost of lookup + Detail (absolute), per run: CPU-ms per claim 
 for t in (ta, tb):
     for i, (fn, r) in sorted(runs[t].items()):
         c = sink_split(r)
-        w = g(r, "exact.window_s") or ((g(r, "steady_window_s") or [0, 0])[1] - (g(r, "steady_window_s") or [0, 0])[0])
+        w = g(r, "exact.cpu_window.window_wall_s") or g(r, "exact.window_wall_s") or ((g(r, "steady_window_s") or [0, 0])[1] - (g(r, "steady_window_s") or [0, 0])[0])
         ins_s = g(r, "exact.sink_per_s.inserts")
         if not ins_s or not w:
             continue
