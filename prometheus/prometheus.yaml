@@ -114,6 +114,45 @@ scrape_configs:
     static_configs:
       - targets: ["clickhouse-01:8123", "clickhouse-02:8123"]
 
+  # Provenance duplicate check (sanzu.provenance_check, migration 0204; docs/delivery.md), for
+  # SanzuProvenanceDuplicates and SanzuProvenanceCheckStale. Every replica checks its own raw table
+  # and keeps its own result table, so every replica is scraped.
+  #   sanzu_provenance_duplicate_rows{replica}  rows beyond the first of one Kafka (partition, offset)
+  #     in flows_local, over the closed hours of the last 3 days, from each hour's newest check. 0
+  #     when exactly-once delivery holds. Always present.
+  #   sanzu_provenance_check_age_seconds{replica}  seconds since the newest check (a very large
+  #     value when there is none yet).
+  # Reads only the small result table, as sanzu_metrics (SELECT on sanzu.provenance_check).
+  - job_name: clickhouse-provenance
+    scrape_interval: 60s
+    scrape_timeout: 30s
+    metrics_path: /
+    basic_auth:
+      username: sanzu_metrics
+      password: sanzu_metrics
+    params:
+      query:
+        - >-
+          SELECT name, value, labels, help, type FROM (
+          SELECT 'sanzu_provenance_duplicate_rows' AS name, toFloat64(sum(d)) AS value,
+          map('replica', hostName()) AS labels,
+          'Rows beyond the first of one Kafka partition/offset in raw flows, closed hours of the last 3 days' AS help,
+          'gauge' AS type
+          FROM (
+          SELECT argMax(raw_rows - distinct_offsets, check_time) AS d
+          FROM sanzu.provenance_check WHERE hour >= now() - INTERVAL 3 DAY GROUP BY hour
+          )
+          UNION ALL
+          SELECT 'sanzu_provenance_check_age_seconds' AS name,
+          toFloat64(toUnixTimestamp(now()) - toUnixTimestamp(max(check_time))) AS value,
+          map('replica', hostName()) AS labels,
+          'Seconds since the newest provenance duplicate check on this replica' AS help,
+          'gauge' AS type
+          FROM sanzu.provenance_check
+          ) ORDER BY name FORMAT Prometheus
+    static_configs:
+      - targets: ["clickhouse-01:8123", "clickhouse-02:8123"]
+
   # Per-exporter health from the rollups, for the sanzu-exporters alerts:
   #   sanzu_exporter_last_flow_age_seconds{exporter, exporter_name}  now - newest rollup bucket
   #     with flows, per exporter seen in the last 7 days. From flows_1m (last hour: the minute

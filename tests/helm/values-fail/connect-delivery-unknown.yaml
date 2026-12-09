@@ -1,0 +1,4 @@
+# expect: value must be one of 'exactly-once', 'at-least-once'
+connect:
+  sampleData: true
+  delivery: sometimes

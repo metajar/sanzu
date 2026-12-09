@@ -1,0 +1,10 @@
+# Exactly-once delivery (connect.delivery, the default) with a block size and
+# period of its own.
+connect:
+  delivery: exactly-once
+  sampleData: true
+  blocks:
+    count: 5000
+    period: 2s
+  sink:
+    maxRows: 40000

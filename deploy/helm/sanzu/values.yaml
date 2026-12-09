@@ -216,7 +216,7 @@ connect:
   replicas: 3
   resources:
     # Sizing (docs/benchmarks/load-test-b.md#sizing, deploy/helm/README.md#sizing-and-scaling):
-    # the shipped pipeline (inputBatchCount 1 = off) does ~2,450 flows/s per Connect core
+    # the at-least-once pipeline (input batching off) does ~2,450 flows/s per Connect core
     # (~410 us CPU/flow, all four processors); with input batching on ~3,000-3,500. Plan Connect at
     # 70 % CPU at peak: cores = peak flows/s / 1,700, e.g. 10k -> 3 x 2 CPU; extrapolated (the
     # shipped config was measured up to ~19.6k): 30k -> 5 x 4, 50k -> 8 x 4. ~4 cores per
@@ -236,22 +236,42 @@ connect:
     maxReplicas: 12
     targetCPUUtilizationPercentage: 70
     scaleDownStabilizationSeconds: 600
-  # ClickHouse output (connect/pipeline.yaml): rows per INSERT, parallel INSERTs, retries of a
-  # batch INSERT before it is split into rows, retries of one row after a data error (a row
-  # that still fails goes to flows-dlq; transient failures are retried without limit).
+  # Delivery mode (docs/delivery.md; Docker: SANZU_DELIVERY). Both run on the Sanzu build of Connect
+  # (images.connect; the chart refuses the stock redpandadata/connect image).
+  #   exactly-once   connect/pipeline.yaml: every flows-raw record is stored once in raw, across Connect
+  #                  restarts, rebalances and lost replies.
+  #   at-least-once  connect/pipeline-at-least-once.yaml: the 0.1.x pipeline; a block ClickHouse stored
+  #                  but Connect did not commit is stored again. The fallback (and the rollback).
+  # Switching (either way) while Connect runs lets old and new pods write the same partitions and can
+  # store rows twice: scale Connect to 0 first (NOTES.txt).
+  delivery: exactly-once
+  # Blocks (exactly-once): the Kafka input cuts each partition into blocks of consecutive records, by
+  # count or after period, and the output writes a partition's blocks in order. An INSERT is at most
+  # sink.maxRows rows of one day. INSERT/s <= active partitions / period, so a short period costs
+  # ClickHouse parts and Keeper load; a long one adds latency (up to period). Ignored in at-least-once.
+  # (Replaces pipeline.inputBatchCount / inputBatchPeriod, which fail the render.)
+  blocks:
+    count: 10000
+    period: 5s
+  sink:
+    # Rows per INSERT (exactly-once).
+    maxRows: 50000
+  # ClickHouse output of the at-least-once pipeline (connect/pipeline-at-least-once.yaml): rows per
+  # INSERT, parallel INSERTs, retries of a batch INSERT before it is split into rows, retries of one row
+  # after a data error (a row that still fails goes to flows-dlq; transient failures are retried
+  # without limit). Not used by exactly-once.
   output:
     batchCount: 10000
     maxInFlight: 4
     insertRetries: 3
     rowRetries: 1
-  # Kafka input and processing (connect/pipeline.yaml): processing threads per replica
-  # (-1 = one per CPU), un-acked flows per partition, per-partition batch before processing.
-  # Load test B (docs/benchmarks/load-test-b.md) measured these.
+  # Kafka input and processing (connect/pipeline*.yaml): processing threads per replica
+  # (-1 = one per CPU) and un-acked flows per partition. checkpointLimit unset = the pipeline's own
+  # default: 60000 for exactly-once (at least sink.maxRows + blocks.count), 20000 for at-least-once.
+  # Load test B (docs/benchmarks/load-test-b.md) measured these for at-least-once.
   pipeline:
     threads: -1
-    checkpointLimit: 20000
-    inputBatchCount: 1  # 1 = off; >1 trades insert-DLQ precision for throughput (pipeline.yaml)
-    inputBatchPeriod: 50ms
+    # checkpointLimit: 60000
   # Extra env, e.g. GEOIP_DB (a combined DB from connect/data/tools/geoip_compile.py) and
   # GEOIP_DB_EPOCH for a real GeoIP DB; see docs/enrichment.md.
   env: []
@@ -330,11 +350,12 @@ dlqReplay:
   # Consumer group holding the replay position. The Connect KafkaUser may read every group
   # with this prefix; another prefix needs a helm upgrade.
   group: sanzu-dlq-replay
-  # Also insert rows written with connect.pipeline.inputBatchCount > 1. MAY DUPLICATE rows.
+  # Also insert rows written with input batching on (at-least-once with CONNECT_INPUT_BATCH_COUNT > 1
+  # in connect.env). MAY DUPLICATE rows. Exactly-once records are never affected.
   includeBatched: false
   # Also insert rows dead-lettered by 0.1.0 (records without header sanzu_stage). Skipped by default:
   # they cannot tell whether their input was batched. Set true only if that install never ran
-  # with connect.pipeline.inputBatchCount > 1.
+  # with input batching on.
   includeLegacy: false
   resources:
     requests: {cpu: 100m, memory: 256Mi}

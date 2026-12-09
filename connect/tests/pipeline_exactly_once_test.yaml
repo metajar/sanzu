@@ -1,0 +1,27 @@
+# The DLQ records of the exactly-once output (connect/pipeline.yaml): output.retry.output.fallback,
+# tier 2 = a switch on errored(). The pipeline: section is shared with at-least-once and tested in
+# pipeline_test.yaml. The sink itself (sanzu_clickhouse) is tested in enrichers/sink.
+tests:
+  - name: decode DLQ record keeps the processor's error and names the flows-raw record
+    target_processors: '../pipeline.yaml#/output/retry/output/fallback/1/switch/cases/0/output/processors'
+    input_batch:
+      - content: 'x'
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1234" }
+    output_batches:
+      - - metadata_equals:
+            sanzu_source: "flows-raw:7:1234"
+            sanzu_stage: decode
+            # an insert record is exactly the rejected row: nothing of a batch is in it
+            sanzu_input_batch: "1"
+
+  - name: insert DLQ record carries ClickHouse's error and names the flows-raw record
+    target_processors: '../pipeline.yaml#/output/retry/output/fallback/1/switch/cases/1/output/processors'
+    input_batch:
+      - content: '{}'
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1235", fallback_error: "Code: 469. DB::Exception: test_reject" }
+    output_batches:
+      - - metadata_equals:
+            sanzu_source: "flows-raw:7:1235"
+            sanzu_stage: insert
+            sanzu_input_batch: "1"
+            sanzu_error: "Code: 469. DB::Exception: test_reject"

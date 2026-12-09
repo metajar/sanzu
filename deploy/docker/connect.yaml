@@ -1,5 +1,7 @@
 # Redpanda Connect ETL: Kafka flows-raw -> ClickHouse sanzu.flows (DLQ: flows-dlq).
-# Pipeline: connect/pipeline.yaml + processor resources connect/processors/*.yaml.
+# Pipeline: connect/pipeline.yaml (exactly-once, the default) or connect/pipeline-at-least-once.yaml, picked by
+# SANZU_DELIVERY, + processor resources connect/processors/*.yaml. connect/pipeline-exactly-once.yaml is a
+# link to pipeline.yaml so that the file name follows the variable. Both run on the Sanzu build below.
 #
 # Connect starts after kafka-init has created the topics and clickhouse-migrate
 # has applied the schema. Compose rejects depends_on on services that are not
@@ -26,10 +28,14 @@ services:
     extends:
       file: connect-enrichers.yaml
       service: enricher-env
-    command: [ "run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml" ]
+    command: [ "run", "--chilled", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-exactly-once}.yaml" ]
     environment:
       KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+      SANZU_DELIVERY: ${SANZU_DELIVERY:-exactly-once}
+      # at-least-once reads the one URL, exactly-once every replica (a comma list: it asks them all
+      # and fails over).
       CLICKHOUSE_URL: ${CLICKHOUSE_URL:-http://clickhouse-01:8123}
+      CLICKHOUSE_URLS: ${CLICKHOUSE_URLS:-http://clickhouse-01:8123,http://clickhouse-02:8123}
       CLICKHOUSE_USER: ${CLICKHOUSE_USER:-sanzu_ingest}
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
       # ClickHouse output tuning (connect/pipeline.yaml; same defaults as the Helm chart).
@@ -38,9 +44,13 @@ services:
       CONNECT_INSERT_RETRIES: ${CONNECT_INSERT_RETRIES:-3}
       CONNECT_ROW_RETRIES: ${CONNECT_ROW_RETRIES:-1}
       CONNECT_THREADS: ${CONNECT_THREADS:--1}
-      CONNECT_CHECKPOINT_LIMIT: ${CONNECT_CHECKPOINT_LIMIT:-20000}
-      CONNECT_INPUT_BATCH_COUNT: ${CONNECT_INPUT_BATCH_COUNT:-1}
-      CONNECT_INPUT_BATCH_PERIOD: ${CONNECT_INPUT_BATCH_PERIOD:-50ms}
+      # Exactly-once knobs (connect/pipeline.yaml header). Left unset unless you set them, so that each
+      # pipeline file keeps its own default: exactly-once 10000 records / 5s per block and
+      # checkpoint_limit 60000; at-least-once input batching off (1 / 50ms) and checkpoint_limit 20000.
+      CONNECT_CHECKPOINT_LIMIT:
+      CONNECT_INPUT_BATCH_COUNT:
+      CONNECT_INPUT_BATCH_PERIOD:
+      CONNECT_SINK_MAX_ROWS:
       GEOIP_DB: ${GEOIP_DB:-}
       GEOIP_DB_EPOCH: ${GEOIP_DB_EPOCH:-}
       # Enricher snapshots (volume below); empty = no snapshots.
