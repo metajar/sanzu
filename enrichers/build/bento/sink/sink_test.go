@@ -358,3 +358,20 @@ func TestFailedRowsCarryTheClickHouseErrorText(t *testing.T) {
 		t.Errorf("good row stored %d times", n)
 	}
 }
+
+// A replayed record carries the DLQ topic's kafka_* metadata; the row's identity is in its JSON.
+func TestRowsModeUsesTheRowsOwnCoordinates(t *testing.T) {
+	sb := core.NewSimBackend()
+	o := rowsOutput(t, sb)
+	m := service.NewMessage([]byte(fmt.Sprintf(`{"time_received":%d,"kafka_partition":3,"kafka_offset":987,"bytes":1}`, sb.Now().Unix())))
+	m.MetaSet("kafka_topic", "flows-dlq")
+	m.MetaSet("kafka_partition", "0")
+	m.MetaSet("kafka_offset", "5")
+	m.MetaSet("tok", "sanzu-dlq:x-1")
+	if err := writeBounded(t, o, service.MessageBatch{m}); err != nil {
+		t.Fatal(err)
+	}
+	if sb.Stored(3, 987) != 1 || sb.Stored(0, 5) != 0 {
+		t.Fatalf("stored (3,987)=%d (0,5)=%d: the DLQ topic's coordinates must not be used", sb.Stored(3, 987), sb.Stored(0, 5))
+	}
+}
