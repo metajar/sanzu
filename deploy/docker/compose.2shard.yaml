@@ -1,0 +1,64 @@
+# 2 shards x 2 replicas for the exactly-once fault matrix (T5): `make test-eo-2shard`.
+#   docker compose --env-file .env -f deploy/docker/compose.yaml -f deploy/docker/compose.2shard.yaml up -d --wait
+# Adds clickhouse-03 and clickhouse-04 (shard 02), replaces the cluster definition on all four servers
+# (deploy/docker/2shard/remote-servers.xml), and points Connect at all four. Tests only: the shipped
+# topology stays 1 shard x 2 replicas. Start from an empty stack (`make down`): the migrations run
+# once, ON CLUSTER, over four servers.
+x-ch2: &ch2
+  image: clickhouse/clickhouse-server:26.8.55.16
+  restart: unless-stopped
+  depends_on:
+    clickhouse-keeper:
+      condition: service_healthy
+  environment:
+    CLICKHOUSE_SKIP_USER_SETUP: "1"
+  ulimits:
+    nofile:
+      soft: 262144
+      hard: 262144
+  mem_limit: 2g
+  healthcheck:
+    test: ["CMD", "clickhouse-client", "--query", "SELECT 1"]
+    interval: 3s
+    timeout: 5s
+    retries: 40
+    start_period: 10s
+
+services:
+  clickhouse-01:
+    volumes:
+      - ./2shard/remote-servers.xml:/etc/clickhouse-server/config.d/zz-remote-servers.xml:ro
+  clickhouse-02:
+    volumes:
+      - ./2shard/remote-servers.xml:/etc/clickhouse-server/config.d/zz-remote-servers.xml:ro
+  clickhouse-03:
+    <<: *ch2
+    hostname: clickhouse-03
+    volumes:
+      - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
+      - ./2shard/remote-servers.xml:/etc/clickhouse-server/config.d/zz-remote-servers.xml:ro
+      - ./2shard/macros-03.xml:/etc/clickhouse-server/config.d/macros.xml:ro
+      - ../../clickhouse/config/server/users.d/sanzu-users.xml:/etc/clickhouse-server/users.d/sanzu-users.xml:ro
+      - clickhouse-03-data:/var/lib/clickhouse
+  clickhouse-04:
+    <<: *ch2
+    hostname: clickhouse-04
+    volumes:
+      - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
+      - ./2shard/remote-servers.xml:/etc/clickhouse-server/config.d/zz-remote-servers.xml:ro
+      - ./2shard/macros-04.xml:/etc/clickhouse-server/config.d/macros.xml:ro
+      - ../../clickhouse/config/server/users.d/sanzu-users.xml:/etc/clickhouse-server/users.d/sanzu-users.xml:ro
+      - clickhouse-04-data:/var/lib/clickhouse
+  clickhouse-migrate:
+    depends_on:
+      clickhouse-03:
+        condition: service_healthy
+      clickhouse-04:
+        condition: service_healthy
+  connect:
+    environment:
+      CLICKHOUSE_URLS: http://clickhouse-01:8123,http://clickhouse-02:8123,http://clickhouse-03:8123,http://clickhouse-04:8123
+
+volumes:
+  clickhouse-03-data:
+  clickhouse-04-data:
