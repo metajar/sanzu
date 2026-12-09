@@ -54,9 +54,17 @@ Median of 5 interleaved repetitions, load 11-18.
 | `customer` | 31.5 | +1.7 |
 | all three | 38.7 | +8.9 (paired per repetition: 6.5 to 15.5) |
 
-Single repetitions differ by 2-3 µs, so read the one-enricher rows as "under 2 µs". All three
-together cost more than the three alone added up; we have not found out why. With the default (all
-off) the processor's cost is not distinguishable from zero.
+Single repetitions differ by 2-3 µs, so read the one-enricher rows as "under 2 µs". With the
+default (all off) the processor's cost is not distinguishable from zero.
+
+All three together cost more than the three alone added up. The extra cost is paid once per flow:
+the flow row is a Go map with 43 keys, and adding a 57th key doubles its table (a rehash and about
+4.9 KB of garbage per flow). The three shipped enrichers together add 19 columns, so they cross that
+line; any 14 added columns do. With the columns already present, the runtime costs 0.4 / 0.9 /
+0.5 µs per flow (device / interface / customer) and 2.2 µs for all three
+(`go test -run '^$' -bench . -cpu 4 ./perf/` in `enrichers/`; a second run at load 14 gave 0.4 /
+1.1 / 0.6 and 1.6 µs, and showed the allocation per flow jumping from 2,392 to 7,288 bytes at the
+14th added column).
 
 ## Hit path against a literal map
 

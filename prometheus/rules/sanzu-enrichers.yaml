@@ -37,9 +37,9 @@ groups:
           description: "In the last 30 minutes a full list of {{ $labels.processor }} was not applied: the source failed, or the list was empty, dropped more than max_delete_ratio of the entries or exceeded max_bytes. The previous table is still in use and ages. Connect's log says which (sync failed / sync rejected); for an intended mass deletion see enrichers/README.md."
 
       # Listed enrichers (only they export sync_interval_seconds): no accepted full list for
-      # 3 x their own sync_interval. Matched per replica; one alert per enricher.
+      # 3 x their sync_interval. One alert per enricher: the oldest replica against the interval.
       - alert: SanzuEnricherDataStale
-        expr: max by (processor) (sanzu_enrich_data_age_seconds > on (instance, processor) group_left () (3 * sanzu_enrich_sync_interval_seconds))
+        expr: max by (processor) (sanzu_enrich_data_age_seconds) > 3 * max by (processor) (sanzu_enrich_sync_interval_seconds)
         for: 5m
         labels:
           severity: warning

@@ -179,6 +179,13 @@ dlq_before=$(dlq_count)
 say "A: NetBox up"
 send 1
 expect1 "A enriched" 1 "[]"
+# SanzuEnricherDataStale compares each listed enricher's data age with this gauge: without it the
+# alert is silently dead. 5 = the sync_interval of the mounted test copy.
+metrics=$(curl -sf "http://localhost:$CONNECT_PORT/metrics") || die "reading Connect's metrics"
+for e in customer netbox_device netbox_interface; do
+  echo "$metrics" | grep -q "^sanzu_enrich_sync_interval_seconds{.*processor=\"$e\".*} 5\$" ||
+    fail "A: no sanzu_enrich_sync_interval_seconds of 5 for $e"
+done
 expect "A unknown interface is flagged netbox_interface; own range without customer is flagged customer" 1 2 \
   edge-2 north edge sanzu-demo '' '' 0 '[]' ge-0/0/0 peering-ix '' '' C-1005 'Umbrella Hosting' "['customer','netbox_interface']"
 expect "A unknown exporter; public addresses are not flagged customer" 1 3 \

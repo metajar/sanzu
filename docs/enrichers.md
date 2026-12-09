@@ -222,7 +222,7 @@ sanzu-enrich netbox_device coverage --clickhouse http://localhost:8123 --since 1
 All metrics carry `processor="<name>"` and the prefix `sanzu_enrich_`: `lookups_total`,
 `misses_total` (any flag), `errors_total`, `cache_hits_total`, `skipped_total`,
 `unavailable_total{reason}`, `stale_total`, `source_requests_total`, `source_latency_seconds`,
-`sync_rejected_total`, `list_lookup_mismatch_total`, `entries`, `bytes`, `data_age_seconds`,
+`sync_rejected_total`, `list_lookup_mismatch_total`, `entries`, `bytes`, `data_age_seconds`, `sync_interval_seconds` (listed only),
 `breaker_open`. Definitions: [enrichers/README.md](../enrichers/README.md#metrics). Connect's log
 names the ten most missed keys of each enricher every five minutes.
 

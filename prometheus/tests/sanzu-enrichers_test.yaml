@@ -75,7 +75,7 @@ tests:
       - eval_time: 40m
         alertname: SanzuEnricherSyncRejected
         exp_alerts: []
-  # Older than 3 x its own sync_interval: any enricher name, long and short intervals, per replica. No interval gauge (lookup only) never alerts.
+  # Older than 3 x its own sync_interval: any enricher name, long and short intervals, one stale replica of two is enough. No interval gauge (lookup only) never alerts.
   - interval: 1m
     input_series:
       - series: 'sanzu_enrich_data_age_seconds{processor="netbox_device", instance="a:4195"}'
