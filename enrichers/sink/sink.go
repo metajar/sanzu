@@ -84,6 +84,9 @@ func (s *Sink) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	for _, w := range topo.Warnings {
+		s.cfg.Log.Warn("sink: start-up check skipped", "detail", w)
+	}
 	if topo.Shards < 1 {
 		topo.Shards = 1
 	}

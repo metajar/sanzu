@@ -99,6 +99,18 @@
             "maxRows": {
               "type": "integer",
               "minimum": 1
+            },
+            "identicalRetryTimeout": {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m|h)$"
+            },
+            "visibilityTimeout": {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m|h)$"
+            },
+            "settle": {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m|h)$"
             }
           }
         },

@@ -107,6 +107,12 @@ spec:
               value: {{ $v.blocks.period | quote }}
             - name: CONNECT_SINK_MAX_ROWS
               value: {{ $v.sink.maxRows | quote }}
+            - name: CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT
+              value: {{ $v.sink.identicalRetryTimeout | quote }}
+            - name: CONNECT_SINK_VISIBILITY_TIMEOUT
+              value: {{ $v.sink.visibilityTimeout | quote }}
+            - name: CONNECT_SINK_SETTLE
+              value: {{ $v.sink.settle | quote }}
             {{- else }}
             # at-least-once: input batching off, as in 0.1.x (add CONNECT_INPUT_BATCH_* to connect.env to turn it on)
             - name: CONNECT_INPUT_BATCH_COUNT

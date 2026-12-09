@@ -33,6 +33,10 @@
 #   CONNECT_CHECKPOINT_LIMIT    60000  un-acked records per partition; at least CONNECT_SINK_MAX_ROWS
 #                        + CONNECT_INPUT_BATCH_COUNT, or a full claim cannot be held
 #   CONNECT_SINK_MAX_ROWS       50000  rows per INSERT
+#   CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT 10m  how long a block that may have reached ClickHouse is re-sent
+#                        identically before the sink looks it up under a new token
+#   CONNECT_SINK_VISIBILITY_TIMEOUT      60m  how long a block waits for a stored part that is not visible yet
+#   CONNECT_SINK_SETTLE                  10s  quiet time before a part counts as gone (new :v token)
 #   CONNECT_THREADS      -1 = one per CPU (processing threads; Bento: SANZU_PROTOBUF_OPERATOR [decode; to_json])
 #
 # Row contract handed to the enrich_* resources (connect/processors/*.yaml): see
@@ -224,6 +228,8 @@ pipeline:
 # `retry` repeats the whole output, 1 s to 10 s apart, forever, if producing to the DLQ fails: the
 # offset stays uncommitted, and a re-sent block is recognized (it has already been resolved).
 output:
+  # Caveat: `retry` stops reading new records of every partition while one of its transactions is being
+  # retried. The sink waits for predecessors and retries transients itself, so only a failing DLQ tier gets here.
   retry:
     max_retries: 0
     backoff:
@@ -245,6 +251,9 @@ output:
             mode: claims
             max_rows: ${CONNECT_SINK_MAX_ROWS:50000}
             min_insert_interval: '${CONNECT_INPUT_BATCH_PERIOD:5s}'
+            identical_retry_timeout: '${CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT:10m}'
+            visibility_timeout: '${CONNECT_SINK_VISIBILITY_TIMEOUT:60m}'
+            settle: '${CONNECT_SINK_SETTLE:10s}'
         - switch:
             cases:
               - check: errored()

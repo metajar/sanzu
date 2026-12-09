@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -204,7 +203,10 @@ func (o *output) WriteBatch(ctx context.Context, batch service.MessageBatch) err
 		}
 		for _, f := range oc.res.Failures {
 			if be == nil {
-				be = service.NewBatchError(batch, errors.New("some rows were not stored"))
+				// output_fallback copies this top-level text for a batch of <= 1 message and ignores
+				// the per-message errors: it must carry the first failed row's ClickHouse error
+				// (with its "code NNN"), which the DLQ classifier parses.
+				be = service.NewBatchError(batch, fmt.Errorf("some rows were not stored: %w", f.Err))
 			}
 			be.Failed(oc.g.idx[f.Index], f.Err)
 		}

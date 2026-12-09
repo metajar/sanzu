@@ -258,6 +258,8 @@ output:
       - output:
           # A rejected (TRANSIENT) row is retried here, 1s..10s apart, forever: the Kafka
           # offset stays uncommitted meanwhile, and recovery after an outage is quick.
+          # (`retry` stops reading new records while one of its transactions is being retried; here that
+          # is the point: a ClickHouse outage must not read ahead.)
           retry:
             max_retries: 0
             backoff:

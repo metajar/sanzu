@@ -295,27 +295,41 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	if _, err := b.FetchesPending(ctx, 19700101, 0); err != nil {
 		return topo, fmt.Errorf("sink: reading system.replication_queue as %s: %w", b.cfg.User, err)
 	}
+	// The remaining checks read settings; a user without those grants (ACCESS_DENIED) only gets a
+	// warning, so that a missing optional grant cannot keep the output from ever connecting.
+	denied := func(what string, err error) bool {
+		var ce *CHError
+		if errors.As(err, &ce) && ce.Code == 497 {
+			topo.Warnings = append(topo.Warnings, fmt.Sprintf("%s not checked: %v", what, err))
+			return true
+		}
+		return false
+	}
 	// replicated_deduplication_window on the local table
 	w, _, err := b.selectJSON(ctx, "SELECT engine_full FROM system.tables WHERE database = "+sqlStr(b.cfg.Database)+" AND name = "+sqlStr(b.cfg.LocalTable), url.Values{}, b.cfg.LookupTimeout)
-	if err != nil || len(w) != 1 {
+	if err != nil && !denied("replicated_deduplication_window", err) || err == nil && len(w) != 1 {
 		return topo, fmt.Errorf("sink: reading %s: %v", b.tbl(b.cfg.LocalTable), err)
 	}
-	window := int64(-1)
-	if m := windowRE.FindStringSubmatch(jstr(w[0], "engine_full")); m != nil {
-		window, _ = strconv.ParseInt(m[1], 10, 64)
-	} else {
-		d, _, err := b.selectJSON(ctx, "SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window'", url.Values{}, b.cfg.LookupTimeout)
-		if err != nil || len(d) != 1 {
-			return topo, fmt.Errorf("sink: reading the default replicated_deduplication_window: %v", err)
+	if err == nil {
+		window := int64(-1)
+		if m := windowRE.FindStringSubmatch(jstr(w[0], "engine_full")); m != nil {
+			window, _ = strconv.ParseInt(m[1], 10, 64)
+		} else {
+			d, _, err := b.selectJSON(ctx, "SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window'", url.Values{}, b.cfg.LookupTimeout)
+			if err != nil && !denied("replicated_deduplication_window", err) || err == nil && len(d) != 1 {
+				return topo, fmt.Errorf("sink: reading the default replicated_deduplication_window: %v", err)
+			}
+			if err == nil {
+				window = jint(d[0], "value")
+			}
 		}
-		window = jint(d[0], "value")
-	}
-	if window < int64(b.cfg.MinDedupWindow) {
-		return topo, fmt.Errorf("sink: replicated_deduplication_window of %s is %d, need >= %d (migration 0203)", b.tbl(b.cfg.LocalTable), window, b.cfg.MinDedupWindow)
+		if window >= 0 && window < int64(b.cfg.MinDedupWindow) {
+			return topo, fmt.Errorf("sink: replicated_deduplication_window of %s is %d, need >= %d (migration 0203)", b.tbl(b.cfg.LocalTable), window, b.cfg.MinDedupWindow)
+		}
 	}
 	// the profile must make a Distributed INSERT return after it reached the shard
 	d, _, err := b.selectJSON(ctx, "SELECT value FROM system.settings WHERE name = 'distributed_foreground_insert'", url.Values{}, b.cfg.LookupTimeout)
-	if err != nil || len(d) != 1 || jstr(d[0], "value") != "1" {
+	if err != nil && !denied("distributed_foreground_insert", err) || err == nil && (len(d) != 1 || jstr(d[0], "value") != "1") {
 		return topo, fmt.Errorf("sink: distributed_foreground_insert is not 1 for user %s (profile): %v", b.cfg.User, err)
 	}
 	return topo, nil
@@ -375,7 +389,7 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 		`SELECT hostName() AS h, groupBitmapState(kafka_offset) AS s FROM %s `+
 		`WHERE toYYYYMMDD(time_received) = %d AND kafka_partition = %d AND intDiv(kafka_offset, 1024) BETWEEN %d AND %d `+
 		`GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024) `+
-		`UNION ALL SELECT hostName() AS h, groupBitmapState(toUInt64(0)) AS s FROM system.one WHERE 0)) GROUP BY h ORDER BY h`,
+		`UNION ALL SELECT hostName() AS h, groupBitmapStateIf(toUInt64(0), 0) AS s)) GROUP BY h ORDER BY h`,
 		offsetsList(q.Offsets), sqlStr(cluster), b.tbl(b.cfg.LocalTable), q.Day, q.Partition, lo/1024, hi/1024)
 	rows, resp, err := b.selectJSON(ctx, sql, b.lookupParams(sql), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
@@ -462,12 +476,14 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 		hits = append(hits, h)
 		parts[h.Part] = true
 	}
-	// which replicas answered: ask the cheap way, one row each
-	arows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h FROM clusterAllReplicas(%s, system.one)`, sqlStr(cluster)), params, b.cfg.LookupTimeout+2*time.Second)
+	// Which replicas answered: system.replicas has one row per replica for the table (and gives
+	// each replica_path for the Keeper check below); no grant on system.one is needed.
+	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, replica_path FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, r := range arows {
+	for _, r := range rrows {
 		answered[jstr(r, "h")] = true
 	}
 	var ans []string
@@ -496,11 +512,6 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 		age[key{jstr(r, "h"), jstr(r, "name")}] = time.Duration(jint(r, "n")-jint(r, "m")) * time.Second
 	}
 	// Keeper: is the part listed under its replica's parts node?
-	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, replica_path FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,
-		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), params, b.cfg.LookupTimeout+2*time.Second)
-	if err != nil {
-		return nil, nil, err
-	}
 	inKeeper := map[key]bool{}
 	for _, r := range rrows {
 		h, path := jstr(r, "h"), jstr(r, "replica_path")
