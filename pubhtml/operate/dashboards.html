@@ -319,7 +319,7 @@
   <li><strong>Duplicate rows by Kafka offset</strong> is exact: rows beyond the first of a pair, by <code>time_received</code>. Rows without provenance are left out; duplicates made before Kafka have two different offsets and are not counted.</li>
   <li><strong>Kafka offsets without a stored row</strong> is a quick count that does not separate dead-lettered, still-pending and truly unexplained offsets (its description lists what it includes).</li>
 </ul>
-<p>What neither panel can see: anything before Kafka (UDP loss, the collector's <code>acks=1</code> producer), offsets at a window's edges, and rows past the 15-day raw retention. The exact tool is the provenance audit: <a href="../reference/schema.html#provenance">Schema columns, Provenance</a>.</p>
+<p>What neither panel can see: anything before Kafka (UDP loss, the collector's <code>acks=1</code> producer), offsets before the first or after the last stored row of a partition (a window reaching the newest row is extended to the committed offset when Kafka is read), partitions with no stored row, rows past the 15-day raw retention — and a clean count of missing offsets does not prove nothing was lost. The tool with the full split: <a href="../reference/schema.html#provenance">Schema columns, Provenance</a>.</p>
 
 </article>
 <!-- site:pagefoot -->
