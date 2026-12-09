@@ -76,6 +76,14 @@ SKETCH_BUCKET = "toStartOfInterval(time_received, INTERVAL greatest($__interval_
 SKETCH_DOC = os.path.join(ROOT, "docs", "benchmarks", "distinct-sketch.md")
 SKETCH_ERR_RE = r"Error string: `(estimated; RMSE [\d.]+ %, max [\d.]+ % over \d+ seeds)`"
 SKETCH_PRECISION_RE = r"Precision: P = (\d+)"
+# Raw address lookup (T11, docs/benchmarks/addr-lookup.md): the exact-address filter must be a plain
+# `<col> = <constant>` conjunct after Grafana substitutes the textbox, so the bloom_filter skip index of
+# migration 0212 can prune granules; the isIPAddressInRange clause (CIDR, text matching) stays as well.
+ADDR_INDEX_MIGRATION = os.path.join(ROOT, "clickhouse", "migrations", "0212_addr_index.sql")
+ADDR_FILTERS = [
+    ("src", "src_addr", "src_addr_bf"),
+    ("dst", "dst_addr", "dst_addr_bf"),
+]
 # Columns that exist only in sanzu.flows (not in the rollups): banned in dashboards 1-3.
 RAW_ONLY = ["src_addr", "dst_addr", "src_port", "dst_port",
             "time_flow_start", "time_flow_end", "enrich_missing"]
@@ -118,6 +126,22 @@ def sketch_doc():
         return None, None
     e, p = re.search(SKETCH_ERR_RE, text), re.search(SKETCH_PRECISION_RE, text)
     return (e.group(1) if e else None), (int(p.group(1)) if p else None)
+
+
+def check_addr_filter(t, where, errs):
+    """The raw-flows table panel: sargable exact-address conjunct per address filter, and its index exists."""
+    sql = norm(t["rawSql"])
+    try:
+        mig = open(ADDR_INDEX_MIGRATION).read()
+    except OSError:
+        mig = ""
+    for var, col, index in ADDR_FILTERS:
+        want = (f"(trimBoth(${{{var}:sqlstring}}) = '' OR position(trimBoth(${{{var}:sqlstring}}), '/') > 0 "
+                f"OR {col} = toIPv6OrDefault(trimBoth(${{{var}:sqlstring}})))")
+        if want not in sql:
+            errs.append(f"{where}: missing the index-friendly exact-address conjunct: AND {want}")
+        if not re.search(rf"ADD INDEX IF NOT EXISTS {index} {col} TYPE bloom_filter\(", mig):
+            errs.append(f"{where}: {os.path.relpath(ADDR_INDEX_MIGRATION, ROOT)} must add index {index} on {col}")
 
 
 def check_sketch_panel(p, t, where, errs):
@@ -292,6 +316,8 @@ def check_dashboard(path, errs, seen_uids):
             check_sql(t["rawSql"], where, raw, filter_vars, errs, sketch=is_sketch)
             if is_sketch:
                 check_sketch_panel(p, t, where, errs)
+            if raw and "isIPAddressInRange" in t["rawSql"]:
+                check_addr_filter(t, where, errs)
             if (d.get("uid"), p.get("title")) in UNKNOWN_SAMPLING_PANELS:
                 unknown_seen.add((d.get("uid"), p.get("title")))
                 if UNKNOWN_SAMPLING_SHARE not in t["rawSql"]:
