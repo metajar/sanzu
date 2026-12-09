@@ -1537,12 +1537,32 @@ def after_fault(fault, meter):
         ("clones", lambda: stop_clones(meter)),
         ("proxy", lambda: TOXI.down() if TOXI else None),
         ("connect", ensure_connect_default),
+        ("rollups", lambda: heal_rollups() if fault in ROLLUP_RESIDUE else None),
     ]
     for what, fn in steps:
         try:
             fn()
         except Exception as e:
             log("after %s: restoring %s: %s" % (fault, what, e))
+
+
+ROLLUP_RESIDUE = ("keeper-unknown", "ch-kill", "mv-fail-data", "replica-down-timeout", "midnight", "midnight-alt")
+
+
+def heal_rollups(hours=6):
+    """These faults can leave a rollup short of raw for the generator's rows of the same hour (the INSERT
+    that ended unknown or failed in a view committed raw only: rollups_unverified). The documented
+    rebuild-from-raw of docs/rollups.md for each hour and rollup that differs, so that the next fault
+    starts from agreeing tables."""
+    for table, col in (("flows_1m", "flow_count"), ("flows_5m", "flow_count"), ("flows_1h", "flow_count")):
+        diff = rows(
+            "SELECT toUnixTimestamp(h) FROM (SELECT toStartOfHour(time_received) h, count() c FROM sanzu.flows_local "
+            "WHERE time_received > now() - INTERVAL %d HOUR GROUP BY h) a LEFT JOIN (SELECT toStartOfHour(time_received) h, "
+            "sum(%s) c FROM sanzu.%s_local WHERE time_received > now() - INTERVAL %d HOUR GROUP BY h) b USING h "
+            "WHERE a.c != b.c" % (hours, col, table, hours))
+        for (h,) in diff:
+            log("healing %s for hour %s from raw (documented rebuild)" % (table, h))
+            rebuild_rollup(table, int(h))
 
 
 def ensure_connect_default():
