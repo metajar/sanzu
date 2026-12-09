@@ -259,12 +259,13 @@ kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay</code></
 <p>The exit status is non-zero for bad options, a Connect failure, or Kafka connection or authorization errors. <code>redlq</code> records do not fail the run, so read the summary.</p>
 
 <h2 id="exactly-once-mode">Exactly-once mode (unreleased)</h2>
-<p><strong>Unreleased.</strong> With <code>SANZU_DELIVERY=exactly-once</code> (Helm <code>connect.delivery</code>, the default on the development branch) an <code>insert</code> record goes through the same sink as the pipeline. The sink looks the row up by the partition and offset it carries and does not insert a row that is stored; the rest is sent with the token <code>sanzu-dlq:&lt;topic&gt;:&lt;partition&gt;:&lt;offset&gt;</code> and re-sent after any error until acknowledged. A row ClickHouse rejects as bad data goes back to <code>flows-dlq</code>.</p>
+<p><strong>Unreleased.</strong> With <code>SANZU_DELIVERY=exactly-once</code> (Helm <code>connect.delivery</code>, the default on the development branch) an <code>insert</code> record goes through the same sink as the pipeline. The sink looks the row up by the <code>flows-raw</code> partition and offset the row itself carries (its provenance, not the DLQ topic's own offset) and does not insert a row that is stored; the rest is sent with the token <code>sanzu-dlq:&lt;topic&gt;:&lt;partition&gt;:&lt;offset&gt;</code> and re-sent after any error until acknowledged. A row ClickHouse rejects as bad data goes back to <code>flows-dlq</code>.</p>
 <ul>
-  <li><strong>A second replay of insert records is a no-op while their rows are in raw</strong> (15 days): new group, reset group, or a repeat after a hard kill. It does not depend on the one-hour token window or on one shard. After the raw TTL a repeat stores them again.</li>
+  <li><strong>A row without provenance</strong> (no <code>kafka_*</code> in its JSON, or the 65535 sentinel) cannot be looked up: it is sent with its own token, so a second replay of it is protected only by ClickHouse's deduplication window, as in at-least-once mode.</li>
+  <li><strong>A second replay of insert records that carry provenance is a no-op while their rows are in raw</strong> (15 days): new group, reset group, or a repeat after a hard kill. It does not depend on the one-hour token window or on one shard. After the raw TTL a repeat stores them again.</li>
   <li><code>sanzu_input_batch</code> is always 1 for new records, so <code>--include-batched</code> has nothing to do; records written by 0.1.x can still carry a larger value (see the sections below).</li>
   <li><strong>Decode records are produced to <code>flows-raw</code> again and get new offsets</strong>, so replaying one twice stores its flow twice. This is outside the guarantee. The provenance audit cannot see it.</li>
-  <li>The replay rate in this mode has not been measured. Reconfirm this section after the DLQ rows-mode fix lands.</li>
+  <li>The replay rate in this mode has not been measured.</li>
 </ul>
 <p>Source: <a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/dlq-replay.md</a>. The sections below describe the at-least-once replay, which is also what 0.1.1 does.</p>
 

@@ -25,11 +25,11 @@ because the pipelines need the `sanzu_enrichers` processor). The other exit path
 **Rollups are exact except after an in-ClickHouse write failure.** `flows_1m`, `flows_5m` and `flows_1h` count a stored record once, with
 one exception that Sanzu cannot prevent: ClickHouse writes the raw rows and then pushes them to the three rollups through materialized views,
 and those two steps are not one atomic commit ([ClickHouse issue 104661](https://github.com/ClickHouse/ClickHouse/issues/104661)). If a
-push fails after the raw commit (a ClickHouse crash between the two, or a failure inside one rollup's view), the rollups can be short, or
-(when a failed push is followed by a block that overlaps it) differ from each other. One failing push aborts all three. The sink counts the cases it sees
-(`sanzu_sink_rollups_unverified_total`, `sanzu_sink_claims_lost_total`) but not all of them. The rollup reconciliation reports the difference
-about 30 minutes after the hour ends; the triage is in [the runbook](operations-runbook.md#sanzurollupmismatch) and [rollups](rollups.md).
-**Run the provenance audit before rebuilding**: a rebuild copies raw into the rollups, so it is right only when raw is.
+push fails after the raw commit (a ClickHouse crash between the two, or a failure inside one rollup's view), the rollups are **short**.
+If that failure is combined with a race at the same position between two writers, they can be **short or over**, and all three can be over by the same amount and agree
+with each other. One failing push aborts all three. The sink counts the cases it can see
+(`sanzu_sink_rollups_unverified_total`, `sanzu_sink_claims_lost_total`), not all of them. The rollup reconciliation reports the difference
+about 30 minutes after the hour ends, and **a rebuild from raw fixes it, after the provenance audit shows raw is clean** (a rebuild copies raw into the rollups, so it is right only when raw is). The triage is in [the runbook](operations-runbook.md#sanzurollupmismatch) and [rollups](rollups.md).
 
 The test evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md). At the time of writing that page holds the
 at-least-once baseline (where duplicates do occur); the exactly-once fault matrix is added there when its results are on the branch, and the

@@ -21,8 +21,10 @@ at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/deliv
   migration 0203, about 0.007 bytes per row) and inserts only the rest, one claim (rows of one day) per INSERT with a
   deterministic `insert_deduplication_token`; an unknown outcome is retried identically, which also heals rollups
   after a failed materialized-view push. Raw holds each record once across Connect kills, lost replies, replica
-  crashes, rebalances and replays while the row is in raw; rollups are exact except after an in-ClickHouse write
-  failure (reconciled, and fixed by a rebuild from raw after the provenance audit). Conditions and what is not
+  crashes, rebalances and replays while the row is in raw; rollups are exact except after an in-ClickHouse
+  materialized-view write failure (then short), or that combined with a same-position race (then short or over):
+  counted when the sink can see it, reported by the reconciliation, and fixed by a rebuild from raw after the
+  provenance audit shows raw is clean. Conditions and what is not
   covered: docs/delivery.md. The fault-test results for this mode go in docs/benchmarks/insert-faults.md; throughput
   and CPU against at-least-once in docs/benchmarks/exactly-once.md (not measured on a quiet host yet, so no figures here).
   - `connect/pipeline.yaml` is exactly-once; the 0.1.x pipeline is `connect/pipeline-at-least-once.yaml`. Both need the

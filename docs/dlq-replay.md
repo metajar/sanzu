@@ -93,13 +93,14 @@ each exactly once, and a second run must replay none.
 
 `SANZU_DELIVERY=exactly-once` (Helm `connect.delivery`, the default) makes `replay.sh` run `replay.yaml`. An `insert` record goes through the sink `sanzu_clickhouse` in its `rows` mode, the same code as the pipeline:
 
-- the sink first looks the row up by the `flows-raw` partition and offset it carries (the `prov_bm` projection, [schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)) and **does not insert a row that is stored**; the rest goes with the deduplication token `sanzu-dlq:<topic>:<partition>:<offset>` of the record's first dead-lettering and is re-sent after any error until ClickHouse acknowledges it;
+- the sink first looks the row up by the `flows-raw` partition and offset the row itself carries (`kafka_partition` and `kafka_offset` in its JSON: the provenance of the original record, not the DLQ topic's own partition and offset) (the `prov_bm` projection, [schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)) and **does not insert a row that is stored**; the rest goes with the deduplication token `sanzu-dlq:<topic>:<partition>:<offset>` of the record's first dead-lettering and is re-sent after any error until ClickHouse acknowledges it;
 - the sink sends the row to its shard itself, so `REPLAY_SHARDS` is not used;
 - a row ClickHouse rejects as bad data goes back to `flows-dlq` (`redlq`), as before.
 
 What follows for the guarantee:
 
-- **A second replay of insert records is a no-op while their rows are in raw** (15 days): new group, reset group, or the same run repeated after a hard kill. This does not depend on the 1-hour deduplication window or on one shard, which are the limits of the best-effort token below. After the raw TTL a repeat stores them again.
+- **A row without provenance** (no `kafka_*` in its JSON, or the 65535 sentinel; for example one stored before migration 0200) cannot be looked up: it takes the plain path with its own token (`sanzu-dlq:<topic>:<partition>:<offset>`), so a second replay of it is protected only by ClickHouse's deduplication window, as in at-least-once mode.
+- **A second replay of insert records that carry provenance is a no-op while their rows are in raw** (15 days): new group, reset group, or the same run repeated after a hard kill. This does not depend on the 1-hour deduplication window or on one shard, which are the limits of the best-effort token below. After the raw TTL a repeat stores them again.
 - **`sanzu_input_batch` is always 1.** An insert record is exactly the row that was rejected, never a row of a rejected batch, so `skipped_batched` does not occur and `--include-batched` has no work to do. Records written by 0.1.x can still carry a larger value, or none (`skipped_legacy`): handle them as in the at-least-once section.
 - **Decode records are still produced to `flows-raw` again and get new offsets**, so the rows they make are new records to the pipeline. Replaying a decode record twice stores its flow twice. This is the one duplicate of exactly-once mode that replay can create, and it is outside the guarantee ([delivery.md](delivery.md)). The provenance audit cannot see it.
 - Replay writes rows with their original `kafka_partition` and `kafka_offset`, so the audit and `SanzuProvenanceDuplicates` treat replayed rows like any others.
