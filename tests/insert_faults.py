@@ -463,6 +463,13 @@ def fault_ch_kill(ds, info):
     uuids = table_uuids()
     cid = container("clickhouse-01")
     info["stored_at_fault"] = wait_part_stored(ds)
+    # kill while an INSERT of Connect is on the server, so the kill hits one (INSERTs are short: killing at an
+    # arbitrary moment often lands between two of them)
+    deadline = time.time() + 20
+    while time.time() < deadline and not int(rows(
+            "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE 'INSERT INTO sanzu.flows%'"
+            " AND elapsed > 0.05")[0][0]):
+        time.sleep(0.05)
     run(["docker", "kill", cid])
     killed = time.time()
     # proof, when present, that the kill landed in the middle of an INSERT
