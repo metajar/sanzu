@@ -87,7 +87,7 @@ RECORDS = int(os.environ.get("RECORDS", "150000"))
 MODE = os.environ.get("SANZU_DELIVERY", "exactly-once")
 T2_FAULTS = ["retry-block", "ch-kill", "connect-kill", "connect-kill-ch-down", "stall",
              "keeper-stall", "keeper-stall-nodedup"]
-EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "midnight", "midnight-alt",
+EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "midnight", "midnight-alt", "sigterm-during-unknown-insert",
              "rebalance-join", "rebalance-leave-kill", "rebalance-leave-graceful", "rebalance-stall",
              "zombie-late", "replica-down-wait", "replica-down-timeout", "group-reset", "replay-late",
              "data-error-bisect", "dlq-replay-twice", "mv-race"]
@@ -805,6 +805,43 @@ def fault_keeper_unknown(ds, info):
                                 "inserts_with_code_159": exceptions_seen(159, since)}
 
 
+def fault_sigterm_unknown(ds, info, meter):
+    """Connect stops (SIGTERM, or SIGKILL with SIGTERM_FAULT_KILL=1) while an INSERT hangs on the Keeper failpoint
+    (raw committed in Keeper, the INSERT's outcome unknown), then restarts and drains. The INSERT's retry
+    dies with the process: the next owner's lookup finds the rows in raw and may settle them without an
+    INSERT, leaving the rollups short. Expected once the sink keeps its retry on a graceful stop or
+    heals/counts it on the next start: 0 short, or short == sanzu_sink_rollups_unverified_total."""
+    fps = ("replicated_merge_tree_commit_zk_fail_after_op",
+           "replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault")
+    hard = os.environ.get("SIGTERM_FAULT_KILL") == "1"
+    since = server_time() - 2
+    try:
+        for f in fps:
+            eo_lib.failpoint(system_on, "clickhouse-01", f)
+        start_backlog(ds)
+        wait("no INSERT is hung on the failpoint", lambda: int(rows(
+            "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE 'INSERT INTO sanzu.flows%' "
+            "AND elapsed > 3")[0][0]) > 0, 120, every=0.5)
+        info["stored_at_fault"] = wait_part_stored(ds)
+        t0 = time.time()
+        if hard:
+            run(["docker", "kill", "--signal", "KILL", container("connect")])
+        else:
+            run(["docker", "stop", "-t", "60", container("connect")], timeout=120)
+        info["window"] = {"stop": "SIGKILL" if hard else "SIGTERM", "stop_seconds": round(time.time() - t0, 1)}
+    finally:
+        for f in fps:
+            eo_lib.failpoint(system_on, "clickhouse-01", f, on=False)
+    # the hung INSERT ends by itself (30 s): wait for it, then restart Connect and drain
+    wait("an INSERT is still running", lambda: int(rows(
+        "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE 'INSERT INTO sanzu.flows%'"
+    )[0][0]) == 0, 120, every=1)
+    run(["docker", "start", container("connect")])
+    wait_healthy("connect")
+    info["evidence"] = lambda: {"inserts_with_code_159": exceptions_seen(159, since),
+                                "inserts_with_code_319": exceptions_seen(319, since)}
+
+
 def fault_mv_fail(ds, info, kind):
     """A rollup push fails after the raw part committed. transient: TOO_MANY_PARTS (252) on
     flows_5m_local (parts_to_throw_insert = 1); data: a CHECK constraint on it (469)."""
@@ -1178,7 +1215,7 @@ def reconcile_check(fault, before, part):
                                 % (fault, replica, table, recorded, check["differs"], measured))
             if row["equals_raw"]:
                 continue
-            short_ok = (fault == "mv-fail-data" and not STRICT_EO)
+            short_ok = (fault in ("mv-fail-data", "sigterm-during-unknown-insert") and not STRICT_EO)
             if short_ok and reported and any(measured):
                 over = [row[k] for k in ("extra_flows", "extra_bytes", "extra_packets")]
                 if max(over) > 0 or min(measured) < 0:
@@ -1266,6 +1303,8 @@ WINDOW_FAULTS = ("keeper-stall-nodedup", "replay-late")  # lower the dedup windo
 ALLOW = {
     "ch-kill": {"rollups_unverified"},  # a crash between the raw and the MV commit (#104661)
     "mv-fail-data": {"rollups_unverified", "rollup_short:all"},
+    # until the sink keeps its retry on a graceful stop: a recorded finding, not a pass (see heal_rollups)
+    "sigterm-during-unknown-insert": {"rollups_unverified", "rollup_short:all"},
     "replica-down-timeout": {"dups", "unverified_blocks"},
 }
 
@@ -1384,6 +1423,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
                  "keeper-stall-nodedup": lambda: pause_mid_stream(ds, info, "clickhouse-keeper", lambda: set_window(0)),
                  "lost-reply": lambda: fault_lost_reply(ds, info),
                  "keeper-unknown": lambda: fault_keeper_unknown(ds, info),
+                 "sigterm-during-unknown-insert": lambda: fault_sigterm_unknown(ds, info, meter),
                  "mv-fail-transient": lambda: fault_mv_fail(ds, info, "transient"),
                  "mv-fail-data": lambda: fault_mv_fail(ds, info, "data"),
                  "midnight": lambda: fault_midnight(ds, info, meter),
