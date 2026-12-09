@@ -469,32 +469,45 @@ def wait_part_stored(ds):
     return n
 
 
+KILL_ATTEMPTS = int(os.environ.get("KILL_ATTEMPTS", "3"))
+
+
 def fault_ch_kill(ds, info):
+    """SIGKILL of clickhouse-01 while an INSERT of Connect is on the server (up to KILL_ATTEMPTS kills; a kill
+    that lands between two INSERTs is a miss and is retried while the backlog lasts; the attempts are reported)."""
     start_backlog(ds)
     before = insert_errors()
     uuids = table_uuids()
     cid = container("clickhouse-01")
     info["stored_at_fault"] = wait_part_stored(ds)
-    # kill while an INSERT of Connect is on the server, so the kill hits one (INSERTs are short: killing at an
-    # arbitrary moment often lands between two of them)
-    deadline = time.time() + 20
-    while time.time() < deadline and not int(rows(
-            "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE 'INSERT INTO sanzu.flows%'"
-            " AND elapsed > 0.05")[0][0]):
-        time.sleep(0.05)
-    run(["docker", "kill", cid])
-    killed = time.time()
-    # proof, when present, that the kill landed in the middle of an INSERT
-    info["window"] = {"unfinished_insert_parts": unfinished_parts(cid, uuids)}
-    time.sleep(max(0, 8 - (time.time() - killed)))
-    run(["docker", "start", cid])
-    wait_healthy("clickhouse-01")
+    attempts, unfinished = [], 0
+    for attempt in range(1, KILL_ATTEMPTS + 1):
+        # kill while an INSERT of Connect is on the server, so the kill hits one (INSERTs are short: killing at an
+        # arbitrary moment often lands between two of them)
+        deadline = time.time() + 20
+        while time.time() < deadline and not int(rows(
+                "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
+                "'INSERT INTO sanzu.flows%' AND elapsed > 0.05")[0][0]):
+            time.sleep(0.05)
+        run(["docker", "kill", cid])
+        killed = time.time()
+        # proof, when present, that the kill landed in the middle of an INSERT
+        found = unfinished_parts(cid, uuids)
+        unfinished += found
+        time.sleep(max(0, 8 - (time.time() - killed)))
+        run(["docker", "start", cid])
+        wait_healthy("clickhouse-01")
+        hit = bool(found or insert_errors() - before)
+        attempts.append({"attempt": attempt, "unfinished_insert_parts": found, "hit": hit})
+        if hit or ds.stored() >= ds.n * 0.9:  # hit, or not enough backlog left for another kill
+            break
+    info["window"] = {"unfinished_insert_parts": unfinished, "kill_attempts": attempts}
     # batches Connect gave up on after its own retries; it then retries them forever
     errors = insert_errors() - before
     # the kill hit an INSERT when it left unfinished (tmp) parts, or when Connect counted a failed INSERT; the sink
     # fails over to clickhouse-02, so in exactly-once the unfinished parts are the usual evidence
     info["evidence"] = lambda: {"connect_failed_batches": errors or insert_errors() - before,
-                                "unfinished_insert_parts": info["window"]["unfinished_insert_parts"]}
+                                "unfinished_insert_parts": unfinished}
 
 
 def pause_mid_stream(ds, info, service, after_start=None):
