@@ -1503,6 +1503,15 @@ def claim_waiting_warnings(since):
 def after_fault(fault, meter):
     """Put the stack back, whatever the fault did: undo hooks, the window, extra Connects, Connect
     itself. Never raises."""
+    try:  # keep Connect's log of the fault: the steps below recreate the container
+        d = os.environ.get("EO_LOG_DIR")
+        if d:
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "%s.connect.log" % fault), "wb") as f:
+                f.write(subprocess.run(["docker", "logs", container("connect")], capture_output=True).stdout)
+                f.write(subprocess.run(["docker", "logs", container("connect")], capture_output=True).stderr)
+    except Exception as e:
+        log("could not save Connect's log: %s" % e)
     steps = [
         ("window", lambda: set_window(ORIGINAL_WINDOW) if fault in WINDOW_FAULTS else None),
         ("constraint", lambda: ch("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_bad_port")
