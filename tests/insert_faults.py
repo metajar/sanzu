@@ -695,8 +695,9 @@ def toxi():
 
 
 def via_proxy(t):
-    """Connect inserts through the proxy to clickhouse-01 (and straight to clickhouse-02)."""
-    return {"CLICKHOUSE_URLS": "%s,http://clickhouse-02:8123" % t.url}
+    """Connect inserts through the proxy to clickhouse-01 (clickhouse-02 gets the parts by replication)."""
+    # only the proxy: with a second URL the sink sends part of its INSERTs straight to clickhouse-02, past the toxic
+    return {"CLICKHOUSE_URLS": t.url}
 
 
 def server_time():
