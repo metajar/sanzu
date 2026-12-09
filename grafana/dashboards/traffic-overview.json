@@ -185,6 +185,26 @@
         "includeAll": false,
         "multi": false,
         "skipUrlSync": false
+      },
+      {
+        "type": "constant",
+        "name": "max_packet_bytes",
+        "label": "Largest packet size (bytes)",
+        "hide": 2,
+        "query": "1522",
+        "skipUrlSync": true,
+        "description": "S in the sampling-error bound for bytes. 1522 = Ethernet frame with VLAN tag; set 9216 on jumbo-frame networks.",
+        "current": {
+          "text": "1522",
+          "value": "1522"
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "1522",
+            "value": "1522"
+          }
+        ]
       }
     ]
   },
@@ -200,7 +220,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "fieldConfig": {
@@ -236,7 +256,7 @@
           "rawSql": "SELECT sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) AS bytes_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
         }
       ],
-      "description": "Bytes in the time range, scaled by sampling rate."
+      "description": "Bytes in the time range, scaled by sampling rate. Its sampling error is in the stat next to it."
     },
     {
       "id": 2,
@@ -247,9 +267,9 @@
         "uid": "clickhouse"
       },
       "gridPos": {
-        "x": 4,
+        "x": 5,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "fieldConfig": {
@@ -334,7 +354,7 @@
           "rawSql": "SELECT sum(packets * if(sampling_rate = 0, 1, sampling_rate)) AS packets_total\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
         }
       ],
-      "description": "Packets in the time range, scaled by sampling rate."
+      "description": "Packets in the time range, scaled by sampling rate. Its sampling error is in the stat next to it."
     },
     {
       "id": 4,
@@ -345,7 +365,7 @@
         "uid": "clickhouse"
       },
       "gridPos": {
-        "x": 11,
+        "x": 13,
         "y": 0,
         "w": 3,
         "h": 4
@@ -394,7 +414,7 @@
         "uid": "clickhouse"
       },
       "gridPos": {
-        "x": 14,
+        "x": 16,
         "y": 0,
         "w": 2,
         "h": 4
@@ -443,9 +463,9 @@
         "uid": "clickhouse"
       },
       "gridPos": {
-        "x": 16,
+        "x": 18,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "fieldConfig": {
@@ -511,9 +531,9 @@
         "uid": "clickhouse"
       },
       "gridPos": {
-        "x": 20,
+        "x": 21,
         "y": 0,
-        "w": 4,
+        "w": 3,
         "h": 4
       },
       "fieldConfig": {
@@ -958,6 +978,236 @@
           "format": 0,
           "queryType": "timeseries",
           "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest($__interval_s, ${res}) AS bps\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time, exporter\nORDER BY time"
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Total traffic error (±%, 95%)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 3,
+        "y": 0,
+        "w": 2,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT multiIf(count() = 0, '', max(if(sampling_rate = 0, 1, sampling_rate)) <= 1, 'unsampled', sumIf(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) / toFloat64(if(sampling_rate = 0, 1, sampling_rate)), sampling_rate > 1) < 50, 'too few samples', concat('±', toString(round(100 * 1.96 * sqrt(sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1) * ${max_packet_bytes})) / sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate))), 1 - toInt32(floor(log10(100 * 1.96 * sqrt(sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1) * ${max_packet_bytes})) / sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)))))))), ' %')) AS bytes_error\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
+        }
+      ],
+      "description": "Sampling error of Total traffic: ±% at 95 % confidence, an upper bound (assumes packets up to ${max_packet_bytes} bytes). Error columns: ±% at 95 % from random packet sampling only; 'too few samples' below 50 sampled packets, 'unsampled' when every rate is 1 or 0. Not covered: rate-0 rows, flow sampling, exporter or UDP loss, packets above ${max_packet_bytes} bytes, top-N cut-off ties. See docs/rollups.md 'Sampling error'."
+    },
+    {
+      "id": 16,
+      "type": "stat",
+      "title": "Total packets error (±%, 95%)",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 11,
+        "y": 0,
+        "w": 2,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT multiIf(count() = 0, '', max(if(sampling_rate = 0, 1, sampling_rate)) <= 1, 'unsampled', sumIf(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) / toFloat64(if(sampling_rate = 0, 1, sampling_rate)), sampling_rate > 1) < 50, 'too few samples', concat('±', toString(round(100 * 1.96 * sqrt(sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1))) / sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate))), 1 - toInt32(floor(log10(100 * 1.96 * sqrt(sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1))) / sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)))))))), ' %')) AS packets_error\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
+        }
+      ],
+      "description": "Sampling error of Total packets: ±% at 95 % confidence. Error columns: ±% at 95 % from random packet sampling only; 'too few samples' below 50 sampled packets, 'unsampled' when every rate is 1 or 0. Not covered: rate-0 rows, flow sampling, exporter or UDP loss, packets above ${max_packet_bytes} bytes, top-N cut-off ties. See docs/rollups.md 'Sampling error'."
+    },
+    {
+      "id": 17,
+      "type": "table",
+      "title": "Sampling error by exporter · ${boundary:text}",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Per exporter: scaled rates and their sampling error (±% at 95 %). Exporters sampling 1:1000 or more show the largest errors. A bytes error is an upper bound. Error columns: ±% at 95 % from random packet sampling only; 'too few samples' below 50 sampled packets, 'unsampled' when every rate is 1 or 0. Not covered: rate-0 rows, flow sampling, exporter or UDP loss, packets above ${max_packet_bytes} bytes, top-N cut-off ties. See docs/rollups.md 'Sampling error'.",
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "filterable": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "bits/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "packets/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "pps"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ]
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 1,
+          "queryType": "table",
+          "rawSql": "SELECT if(exporter_name = '', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), exporter_name) AS exporter,\n  8 * sum(bytes * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `bits/s`,\n  multiIf(count() = 0, '', max(if(sampling_rate = 0, 1, sampling_rate)) <= 1, 'unsampled', sumIf(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) / toFloat64(if(sampling_rate = 0, 1, sampling_rate)), sampling_rate > 1) < 50, 'too few samples', concat('±', toString(round(100 * 1.96 * sqrt(sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1) * ${max_packet_bytes})) / sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate))), 1 - toInt32(floor(log10(100 * 1.96 * sqrt(sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1) * ${max_packet_bytes})) / sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)))))))), ' %')) AS `±% bytes (95%)`,\n  sum(packets * if(sampling_rate = 0, 1, sampling_rate)) / greatest(toUnixTimestamp($__toTime) - toUnixTimestamp($__fromTime), 1) AS `packets/s`,\n  multiIf(count() = 0, '', max(if(sampling_rate = 0, 1, sampling_rate)) <= 1, 'unsampled', sumIf(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) / toFloat64(if(sampling_rate = 0, 1, sampling_rate)), sampling_rate > 1) < 50, 'too few samples', concat('±', toString(round(100 * 1.96 * sqrt(sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1))) / sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate))), 1 - toInt32(floor(log10(100 * 1.96 * sqrt(sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1))) / sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)))))))), ' %')) AS `±% packets (95%)`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY exporter\nORDER BY `bits/s` DESC\nLIMIT 50"
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "timeseries",
+      "title": "Sampling error per bucket (±%, total traffic) · ${boundary:text}",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "clickhouse"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 9
+      },
+      "description": "±% at 95 % of the total per time bucket. Short buckets hold fewer sampled packets, so the error is larger than in the totals; gaps are buckets that are unsampled or have too few samples. Error columns: ±% at 95 % from random packet sampling only; 'too few samples' below 50 sampled packets, 'unsampled' when every rate is 1 or 0. Not covered: rate-0 rows, flow sampling, exporter or UDP loss, packets above ${max_packet_bytes} bytes, top-N cut-off ties. See docs/rollups.md 'Sampling error'.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: %",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "clickhouse"
+          },
+          "editorType": "sql",
+          "pluginVersion": "4.25.0",
+          "format": 0,
+          "queryType": "timeseries",
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${res}) SECOND) AS time,\n  multiIf(max(if(sampling_rate = 0, 1, sampling_rate)) <= 1, NULL, sumIf(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) / toFloat64(if(sampling_rate = 0, 1, sampling_rate)), sampling_rate > 1) < 50, NULL, round(100 * 1.96 * sqrt(sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1) * ${max_packet_bytes})) / sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate))), 1 - toInt32(floor(log10(100 * 1.96 * sqrt(sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1) * ${max_packet_bytes})) / sum(toFloat64(bytes * if(sampling_rate = 0, 1, sampling_rate)))))))) AS `±% bytes (95%)`,\n  multiIf(max(if(sampling_rate = 0, 1, sampling_rate)) <= 1, NULL, sumIf(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) / toFloat64(if(sampling_rate = 0, 1, sampling_rate)), sampling_rate > 1) < 50, NULL, round(100 * 1.96 * sqrt(sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1))) / sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate))), 1 - toInt32(floor(log10(100 * 1.96 * sqrt(sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)) * (toFloat64(if(sampling_rate = 0, 1, sampling_rate)) - 1))) / sum(toFloat64(packets * if(sampling_rate = 0, 1, sampling_rate)))))))) AS `±% packets (95%)`\nFROM sanzu.${table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time\nORDER BY time"
         }
       ]
     }
