@@ -2167,14 +2167,10 @@ def main(definitions):
     # reconciliation checks, even if an hour boundary passes during the run
     HOUR = int(ch("SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE)) - 7200"))
     if os.environ.get("EO_KEEP_GENERATOR") != "1":
-        # The generator's records fill every 5-minute window of the hours it ran in (the earlier free windows
-        # were holes made by group resets that skipped them). With the generator STOPPED (compose stop
-        # generator flowgen, kept stopped for the whole matrix), the test records go into the newest CLOSED hour
-        # (the hours rollup_reconcile checks), in windows after the generator stopped: that needs the hour
-        # after the stop to have closed.
-        if int(ch("SELECT count() FROM sanzu.flows WHERE time_received >= now() - INTERVAL 2 MINUTE")) > 0:
-            raise Fail("the generator is running: stop it for the matrix (docker compose stop generator flowgen), "
-                       "its rows fill the windows the audit needs free; EO_KEEP_GENERATOR=1 keeps it")
+        # The generator's records fill every 5-minute window of the hours it ran in. The test records go into
+        # the newest CLOSED hour (the hours rollup_reconcile checks) and need 5-minute windows without any other
+        # row: a fresh stack (the hour before it started is empty), or a stack whose generator was stopped
+        # (docker compose stop generator flowgen) before the windows used. Otherwise free_boundary fails.
         HOUR = int(ch("SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE)) - 3600"))
     reconciled = reconcile()
     meter = eo_lib.Meter()
