@@ -506,8 +506,13 @@ def fault_connect_kill_ch_down(ds, info):
     run(["docker", "pause", server])
     try:
         run(["docker", "start", connect])
+        # On a loaded host Connect's HTTP server can take a while after a start (connection
+        # resets meanwhile); /ready itself may stay false while ClickHouse is paused, so wait
+        # for its metrics endpoint to answer, then give the fetch its own time.
+        wait("Connect's HTTP endpoint not up after start",
+             lambda: connect_metric("input_received", "flows_raw") >= 0, 120, every=0.5)
         wait("Connect fetched nothing with ClickHouse paused",
-             lambda: connect_metric("input_received", "flows_raw") >= min(ds.n, 10000), 60, every=0.2)
+             lambda: connect_metric("input_received", "flows_raw") >= min(ds.n, 10000), 120, every=0.2)
         time.sleep(COMMIT_WAIT_S)  # a commit that does not wait for the ack happens here
         window = {"fetched_at_kill": connect_metric("input_received", "flows_raw"),
                   "inserts_acked_at_kill": connect_metric("output_sent", "clickhouse"),
