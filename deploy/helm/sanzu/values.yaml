@@ -256,6 +256,13 @@ connect:
   sink:
     # Rows per INSERT (exactly-once).
     maxRows: 50000
+    # How long a block that may have reached ClickHouse is re-sent identically before the sink looks it
+    # up under a new token.
+    identicalRetryTimeout: 10m
+    # How long a block waits for a stored part that is not visible yet (a replica that is down).
+    visibilityTimeout: 60m
+    # Quiet time before a part counts as gone and the block is sent under a new token.
+    settle: 10s
   # ClickHouse output of the at-least-once pipeline (connect/pipeline-at-least-once.yaml): rows per
   # INSERT, parallel INSERTs, retries of a batch INSERT before it is split into rows, retries of one row
   # after a data error (a row that still fails goes to flows-dlq; transient failures are retried

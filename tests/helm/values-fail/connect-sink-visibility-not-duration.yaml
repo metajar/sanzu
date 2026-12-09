@@ -1,0 +1,6 @@
+# The sink timeouts are durations.
+# expect: /connect/sink/visibilityTimeout
+connect:
+  sampleData: true
+  sink:
+    visibilityTimeout: soon

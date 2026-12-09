@@ -51,6 +51,9 @@ services:
       CONNECT_INPUT_BATCH_COUNT:
       CONNECT_INPUT_BATCH_PERIOD:
       CONNECT_SINK_MAX_ROWS:
+      CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT:
+      CONNECT_SINK_VISIBILITY_TIMEOUT:
+      CONNECT_SINK_SETTLE:
       GEOIP_DB: ${GEOIP_DB:-}
       GEOIP_DB_EPOCH: ${GEOIP_DB_EPOCH:-}
       # Enricher snapshots (volume below); empty = no snapshots.

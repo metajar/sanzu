@@ -8,3 +8,6 @@ connect:
     period: 2s
   sink:
     maxRows: 40000
+    identicalRetryTimeout: 20m
+    visibilityTimeout: 90m
+    settle: 15s

@@ -204,13 +204,16 @@ def check_connect(docs, case):
         plain.update({"CONNECT_CHECKPOINT_LIMIT": "60000", "CONNECT_INPUT_BATCH_COUNT": "5000" if own else "10000",
                       "CONNECT_INPUT_BATCH_PERIOD": "2s" if own else "5s",
                       "CONNECT_SINK_MAX_ROWS": "40000" if own else "50000",
+                      "CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT": "20m" if own else "10m",
+                      "CONNECT_SINK_VISIBILITY_TIMEOUT": "90m" if own else "60m",
+                      "CONNECT_SINK_SETTLE": "15s" if own else "10s",
                       "CLICKHOUSE_URLS": f"https://clickhouse-{REL}.{NS}.svc:8443"})
         t.ok("CONNECT_SINK_MAX_IN_FLIGHT" not in env, f"{case}: connect env has no CONNECT_SINK_MAX_IN_FLIGHT")
     else:
         # at-least-once keeps 0.1.x: input batching off, 20000 un-acked flows per partition
         plain.update({"CONNECT_CHECKPOINT_LIMIT": "20000",
                       "CONNECT_INPUT_BATCH_COUNT": "1", "CONNECT_INPUT_BATCH_PERIOD": "50ms"})
-        for k in ("CONNECT_SINK_MAX_ROWS", "CONNECT_SINK_MAX_IN_FLIGHT", "CLICKHOUSE_URLS"):
+        for k in ("CONNECT_SINK_MAX_ROWS", "CONNECT_SINK_VISIBILITY_TIMEOUT", "CONNECT_SINK_IDENTICAL_RETRY_TIMEOUT", "CONNECT_SINK_SETTLE", "CONNECT_SINK_MAX_IN_FLIGHT", "CLICKHOUSE_URLS"):
             t.ok(k not in env, f"{case}: connect env has no {k} in at-least-once mode")
     for k, want in plain.items():
         t.eq(dig(env, k, "value"), want, f"{case}: connect env {k}")
