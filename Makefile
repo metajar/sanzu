@@ -40,6 +40,7 @@ test: ## Unit-level checks that need no running stack
 	tests/loadtest_static.sh
 	tests/site_check.sh
 	python3 tests/provenance.py --static
+	tests/migrations_mv_alter.sh
 
 check: ## Every test target that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check

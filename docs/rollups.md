@@ -43,7 +43,19 @@ Enricher outputs tagged `rollup` are key columns of `flows_1m`, `flows_5m` and `
 - A flow enriched while NetBox is unavailable, or before its first sync, carries `''` and forms its own rollup row for as long as that lasts (reasoned, not measured).
 - The [rebuild](#rebuild-a-rollup-from-raw) block selects these seven keys too, so a rebuilt hour keeps its split; `tests/rollups.sh` checks that the block's columns equal each rollup's.
 - Cost: in the bench fleet each of the seven adds +0.00 % to the rows of the 1m, 5m and 1h rollups, alone and together, on 3,000,000 flows. That holds because the bench customers line up with the `src_net_*` / `dst_net_*` prefixes; customers that share a prefix multiply its rows. Add a key only after `tests/enrichers_rollup_cardinality.sh` shows at most +5 % 1h rows on your data. INSERT CPU for 50,000 rows was about 2.7 CPU-seconds before and after (2.64 and 2.78 mean of 5 reps, in sequence on a loaded host); no cost is claimed or ruled out beyond that.
-- The migration is safe while Connect runs: targets get the columns and key first (`alter_sync = 2`), a check throws unless every replica has every new column (the views are then untouched), then `MODIFY QUERY` replaces each view. Removing a `rollup` tag later does not remove the key.
+- The migration orders its steps for a live cluster: targets get the columns and key first (`alter_sync = 2`), a check throws unless every replica has every new column (the views are then untouched), then `MODIFY QUERY` replaces each view and the view is renamed away and back (see [ALTER on an insert view](#alter-on-an-insert-view)). Stop Connect while it runs ([how](enrichers.md#outputs-as-rollup-keys)). Removing a `rollup` tag later does not remove the key.
+
+### ALTER on an insert view
+
+Never ALTER a materialized view that inserts into a rollup or another table (`MODIFY QUERY`, `MODIFY COMMENT`, `MODIFY SQL SECURITY`, `MODIFY DEFINER`, any `ALTER TABLE <view>`) without, right after it, renaming the view away and back in one statement, and with Connect stopped:
+
+```sql
+ALTER TABLE sanzu.flows_1m_mv ON CLUSTER '{cluster}' MODIFY QUERY ...;
+RENAME TABLE sanzu.flows_1m_mv TO sanzu.flows_1m_mv_NNNN, sanzu.flows_1m_mv_NNNN TO sanzu.flows_1m_mv
+    ON CLUSTER '{cluster}';
+```
+
+Why: the deduplication identity of a view's pushes includes the view, which ClickHouse 26.8 names by `database.table` after CREATE, ATTACH, RENAME or a server restart, but by UUID after any ALTER on it, until the next restart. A block re-sent across the two states (to another replica, or to the same one after a restart) is deduplicated in raw and stored again in the view's target. The rename puts the view back to the name form. The rename itself drops the view for about 0.2 ms, in which an INSERT skips it, hence Connect stopped. Refreshable views (`rollup_reconcile_mv`) do not push on INSERT and are exempt. `make test` runs `tests/migrations_mv_alter.sh`, which fails on a migration that ALTERs a non-refreshable view without the rename after it. Details and the minimal repro: [benchmarks/enricher-rollups.md](benchmarks/enricher-rollups.md#mv-dedup-after-alter).
 
 Measurements and the reasons for each choice: [benchmarks/enricher-rollups.md](benchmarks/enricher-rollups.md).
 

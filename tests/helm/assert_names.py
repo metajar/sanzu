@@ -150,7 +150,7 @@ for case in t.cases():
         t.ok(sql, p + "no migration SQL in any ConfigMap")
         for key, s in sql.items():
             code = re.sub(r"--[^\n]*", "", s)
-            for got in re.findall(r"ON\s+CLUSTER\s+(\S+)", code, re.I):
+            for got in re.findall(r"ON\s+CLUSTER\s+([^\s;]+)", code, re.I):
                 t.eq(got, "'{cluster}'", p + f"{key}: ON CLUSTER")
             for got in re.findall(r"Distributed\s*\(\s*([^,\s]+)", code, re.I):
                 t.eq(got, "'{cluster}'", p + f"{key}: Distributed cluster")
