@@ -386,6 +386,17 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
 
 <div class="callout callout-warning"><p class="callout-title">Demo credentials</p><p>These logins are for local testing. Do not expose the Docker stack on an untrusted network. Kubernetes uses TLS and generated passwords: <a href="../operate/security.html">Security model</a>.</p></div>
 
+<h2 id="exactly-once-schema">Exactly-once delivery: what it needs from the schema (unreleased)</h2>
+<p><strong>Unreleased.</strong> Migrations 0203 and 0204 belong to the exactly-once mode (<a href="../architecture/delivery.html#exactly-once-mode-unreleased">Delivery</a>).</p>
+<ul>
+  <li><strong>Projection <code>prov_bm</code></strong> on <code>flows_local</code>: per day, <code>kafka_partition</code> and <code>kafka_offset / 1024</code>, a bitmap of stored offsets. The sink asks it which offsets of a block are already stored. It adds about 0.007 bytes per row and answers a lookup in about 6-7 ms of ClickHouse CPU (measured while designing it, one replica); existing parts get it through a background materialization.</li>
+  <li><strong><code>replicated_deduplication_window = 100000</code></strong> on <code>flows_local</code> and the three rollup tables (default 10,000), so the one-hour limit binds rather than the block count.</li>
+  <li><strong>Sharding key of <code>sanzu.flows</code></strong> becomes <code>kafka_partition + kafka_offset</code> (was <code>rand()</code>): a record always reaches the shard that holds its token.</li>
+  <li><strong><code>sanzu.provenance_check</code></strong> (0204): a view refreshed every 15 minutes records raw rows and distinct offsets per closed hour; <code>SanzuProvenanceDuplicates</code> fires when an hour holds a row beyond the first of a pair.</li>
+  <li><code>sanzu_ingest</code> gains the grants the sink reads with (<code>REMOTE</code> and <code>SELECT</code> on several <code>system.*</code> tables).</li>
+</ul>
+<p><strong>Deleting raw rows.</strong> With the projection, ClickHouse 26.8 refuses the lightweight <code>DELETE FROM sanzu.flows_local</code> (Code 344). Use <code>ALTER TABLE sanzu.flows_local DELETE WHERE ... SETTINGS mutations_sync = 2</code>; the rollups hold no addresses, so rebuild the affected hours from raw if the deleted flows must leave the sums. Kafka still holds the records for 48 hours, so a replay stores them again. Run on a Docker stack on 2026-12-09; deletion by a rollup dimension, on several shards, and the audit's reaction were not tested. Full text: <a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/schema.md</a>.</p>
+
 <h2 id="changing-the-schema">Changing the schema</h2>
 <p><code>clickhouse/migrate.sh</code> applies the numbered files in <code>clickhouse/migrations/</code> in order, records each in <code>sanzu.schema_migrations</code> and never re-runs a recorded file. It stops if the server's <code>cluster</code> macro differs from its <code>CLUSTER</code> setting (default <code>sanzu</code>). Changes are additive. See <a href="../contributing/index.html">Source, tests and CI</a>.</p>
 <p>Two rules from the provenance work apply to any migration that adds a column:</p>
@@ -426,6 +437,7 @@ sum(packets * if(sampling_rate = 0, 1, sampling_rate))</code></pre>
     <li><a href="#querying">Querying</a></li>
     <li><a href="#example-row">Example row</a></li>
     <li><a href="#access">Access in the Docker stack</a></li>
+    <li><a href="#exactly-once-schema">Exactly-once delivery: what it needs from the schema (unreleased)</a></li>
     <li><a href="#changing-the-schema">Changing the schema</a></li>
   </ol>
 </aside>
