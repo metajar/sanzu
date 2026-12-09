@@ -117,13 +117,16 @@ Settings of exactly-once mode (ignored in at-least-once):
 
 | Value | Default | Meaning |
 |---|---|---|
-| `connect.blocks.count` | 10000 | The Kafka input cuts each partition into blocks of consecutive records, after this many records... |
+| `connect.blocks.count` | 1000 | The Kafka input cuts each partition into blocks of consecutive records, after this many records... |
 | `connect.blocks.period` | 5s | ...or this time. INSERT/s is at most active partitions / period: a short period costs ClickHouse parts and Keeper load, a long one adds up to that much latency before a row is queryable |
 | `connect.sink.maxRows` | 50000 | rows per INSERT (one INSERT is rows of one day) |
 | `connect.sink.identicalRetryTimeout` | 10m | how long a block that may have reached ClickHouse is re-sent identically before the sink looks it up under a new token. Giving up is counted (`sanzu_sink_rollups_unverified_total`) |
 | `connect.sink.visibilityTimeout` | 60m | how long a block waits for a stored part that is not visible on every replica (one is down). After it the sink proceeds and may store the block twice, counted (`sanzu_sink_unverified_blocks_total`) |
 | `connect.sink.settle` | 10s | quiet time before a part counts as gone and the block is sent under a new token |
-| `connect.pipeline.checkpointLimit` | unset = 60000 | un-acked records per partition (20000 in at-least-once) |
+| `connect.blocks.fetchMaxBytes` | 8MiB | largest Kafka fetch per partition; bounds the records read ahead of the output |
+| `connect.sink.maxInFlightRows` | -1 | rows held in memory by blocks waiting for their turn or for ClickHouse. -1 = derived: 40 % of the Go memory limit / 3 KB per held row (so the memory bound follows the container limit); 0 = no bound; else that many rows |
+| `connect.sink.claimConcurrency` | 1 | blocks of a partition prepared in parallel (experimental; 1 = off) |
+| `connect.pipeline.checkpointLimit` | unset = 20000 | un-acked records per partition (exactly-once: at least `sink.maxRows` + `blocks.count`) |
 
 `connect.pipeline.inputBatchCount` and `inputBatchPeriod` are **removed** (`connect.blocks.*` replaces them): setting either fails the render. The defaults above were set for the design and may change before release; read `values.yaml` for the current ones.
 
@@ -233,14 +236,8 @@ at the peak rate:
 The shipped configuration was measured on one 16-vCPU host up to 19,569 flows/s (Connect saturated)
 and kept up at 16,000 flows/s. Rows marked (extrapolated) apply the measured per-core rate to higher
 rates and are not measurements; check them with `make bench-loadtest` (or real traffic) before
-<<<<<<< HEAD
-relying on them. Keep the Connect memory limit at 3Gi.
+relying on them. Keep the Connect memory limit at 3Gi for at-least-once (exactly-once runs in 1Gi; `connect.sink.maxInFlightRows` bounds the rows it holds).
 The figures above are for the at-least-once pipeline (0.1.x). Exactly-once sizing (unreleased) is measured in [docs/benchmarks/exactly-once.md](../../docs/benchmarks/exactly-once.md); until then plan it as at-least-once. In at-least-once mode, turning on input batching (`CONNECT_INPUT_BATCH_COUNT` in `connect.env`) cuts Connect cores by about a quarter (3,260 instead of 2,440 flows/s per core) but sends a rejected row's whole input batch to `flows-dlq`.
-=======
-relying on them. Keep the Connect memory limit at 3Gi for at-least-once (the default; exactly-once defaults to 1Gi, `connect.sink.maxInFlightRows` bounds the rows it holds).
-Turning on input batching (`connect.pipeline.inputBatchCount: 2000`, `inputBatchPeriod: 200ms`)
-cuts Connect cores by about a quarter (3,260 instead of 2,440 flows/s per core) but sends a rejected row's whole input batch to `flows-dlq`.
->>>>>>> am/lead-exactly-once
 
 How to scale:
 
