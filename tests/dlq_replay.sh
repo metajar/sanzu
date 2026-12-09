@@ -152,6 +152,19 @@ injected() { [ "$(rows flows 443 "$T" 100)" -ge "$GOOD" ] && [ "$(dlq_count)" -g
 waitfor "good flows not stored or rejected ones not in flows-dlq" injected
 [ "$(dlq_count)" -eq $((dlq_before + BAD + D + 1)) ] || fail "flows-dlq got more records than injected"
 stored "$GOOD" 0 0 inject
+# the (kafka_partition, kafka_offset) each rejected row carries in its flows-dlq record: its ORIGINAL flows-raw
+# position. A replay must store the row under exactly this pair, not under the position of the DLQ record.
+kcat -t flows-dlq -C -e -q -o "s@$((START * 1000))" -f '%s\n' 2>/dev/null |
+  python3 -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        r = json.loads(line)
+    except ValueError:
+        continue
+    if r.get("src_port") == 31338 and "kafka_offset" in r:
+        print(r["kafka_partition"], r["kafka_offset"])' | sort >"$tmp/want_pairs"
+[ "$(wc -l <"$tmp/want_pairs")" -eq "$BAD" ] || fail "inject: found $(wc -l <"$tmp/want_pairs") rejected rows with their original kafka_partition/kafka_offset in flows-dlq, want $BAD"
 
 # 2. dry run
 groups() { kafka "kafka-consumer-groups.sh --bootstrap-server kafka:9092 --list" | sort; }
@@ -182,6 +195,13 @@ q "ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT dlq_replay_rej
 replay --group "$G-ins" --class insert:469
 expect "fixed, same group" "replayed=$BAD" redlq=0
 stored "$GOOD" "$BAD" 0 "fixed, same group"
+# every replayed row is in raw under its ORIGINAL flows-raw position (a replay that used the DLQ record's own
+# partition/offset would store it under another pair, or skip it as already stored)
+q "SELECT kafka_partition, kafka_offset FROM sanzu.flows WHERE src_port = 31338 AND exporter_address = toIPv6('::ffff:192.168.1.1')
+   AND time_received >= toDateTime($T_BAD) AND time_received < toDateTime($T_BAD + 100) ORDER BY 1, 2 FORMAT TSV" |
+  tr '\t' ' ' | sort >"$tmp/got_pairs" || fail "reading the replayed rows' provenance"
+cmp -s "$tmp/want_pairs" "$tmp/got_pairs" ||
+  fail "replayed rows are stored under other kafka_partition/kafka_offset than their flows-raw originals: want [$(tr '\n' ',' <"$tmp/want_pairs")] got [$(tr '\n' ',' <"$tmp/got_pairs")]"
 n=$(dlq_count)
 # originals + copies of the BAD rows again (same tokens: no duplicates), D + the garbage
 replay --group "$G-all"
