@@ -7,7 +7,7 @@ COMPOSE := docker compose $(ENV_FILE_ARG) -f $(COMPOSE_FILE_PATH)
 export SANZU_VERSION := $(shell cat VERSION)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers enrichers-gen up-enrichers test-enrichers-e2e lag-drill
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer enrichers-gen up-enrichers test-enrichers-e2e lag-drill
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -42,15 +42,18 @@ test-release: ## Release record is consistent: VERSION = chart version/appVersio
 connect-image: ## Build sanzu-connect:<VERSION>, Redpanda Connect with the Sanzu enrichers (enrichers/build/)
 	DOCKER_BUILDKIT=1 docker build --target connect -t sanzu-connect:$(SANZU_VERSION) -f enrichers/build/Dockerfile enrichers
 
-enrichers-gen: ## Write everything derived from the enricher definitions (needs Go; `sanzu-enrich gen`)
+enrichers-gen: ## Write everything derived from the enrichers: imports, YAML, migrations, docs, env, Compose, Helm values (needs Go)
 	cd enrichers && go run ./cmd/sanzu-enrich gen
-	python3 deploy/docker/gen_enrichers_env.py
 
-test-enrichers: ## Enricher checks without a stack: Go vet/test -race, licences, broken sources, hit-path gate
+test-enrichers: ## Enricher checks without a stack: Go vet/test -race, licences, broken sources, hit-path gate, a new enricher's Go checks
 	tests/enrichers_unit.sh
 	tests/enrichers_license.sh
 	tests/enrichers_degraded.sh
 	tests/enrichers_gate.sh
+	tests/enrichers_newcomer.sh quick
+
+test-enrichers-newcomer: ## make check of a throwaway copy with a newly scaffolded and generated enricher (~10 min)
+	tests/enrichers_newcomer.sh full
 
 test-enrichers-e2e: up ## Start the stack, then check the enrichers end to end with a NetBox test double: columns, flags, outage, snapshot, 0 DLQ
 	tests/enrichers_e2e.sh

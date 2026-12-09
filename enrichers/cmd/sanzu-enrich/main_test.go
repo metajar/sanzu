@@ -60,8 +60,23 @@ func throwaway(t *testing.T) string {
 		string(importsFile([]string{module + "/remote"}, true)))
 	write(t, filepath.Join(root, "clickhouse", "migrations", "0001_flows.sql"), "-- core\n")
 	write(t, filepath.Join(root, "clickhouse", "migrations", "0102_flows_1h.sql"), "-- core\n")
+	write(t, filepath.Join(root, helmValues), throwawayValues)
 	return root
 }
+
+// throwawayValues has a block for an enricher the copy does not have: kept.
+const throwawayValues = `image: {}
+# ---- Enrichers
+enrichers:
+  # gone, but a person removes its block
+  old_one:
+    enabled: true
+    settings: {}
+
+# ---- next
+dlqReplay:
+  enabled: false
+`
 
 func goRun(t *testing.T, root string, args ...string) (string, error) {
 	t.Helper()
@@ -154,6 +169,24 @@ func TestNewAndGenOnThrowawayCopy(t *testing.T) {
 		}
 	}
 
+	// Helm: a disabled block per new enricher, after the existing ones; the rest kept.
+	block := func(name, doc, config string) string {
+		return "  # " + doc + " (added by `sanzu-enrich gen`)\n  " + name + ":\n    enabled: false\n    config: {}" + config +
+			"\n    secretRef: {} # Secret per key: {name: s, key: k} of token\n    settings: {}\n"
+	}
+	wantValues := strings.Replace(throwawayValues, "    settings: {}\n", "    settings: {}\n"+
+		block("all_types", "Attributes from a JSON API", "    # keys: url")+
+		block("billing", "remote enricher billing", "")+
+		block("exporter_team", "Attributes from a JSON API", "    # keys: url"), 1)
+	if got := read(t, filepath.Join(root, helmValues)); got != wantValues {
+		t.Errorf("values.yaml:\n%s\nwant:\n%s", got, wantValues)
+	}
+	// Compose passes every variable of deploy/enrichers.env but the snapshot directory.
+	if got := read(t, filepath.Join(root, composeEnv)); !strings.Contains(got, "      SANZU_ENRICH_EXPORTER_TEAM_ENABLED:\n      SANZU_ENRICH_EXPORTER_TEAM_URL:\n      SANZU_ENRICH_EXPORTER_TEAM_TOKEN:\n") ||
+		strings.Contains(got, "SNAPSHOT_DIR") {
+		t.Errorf("%s:\n%s", composeEnv, got)
+	}
+
 	// The scaffolds compile and pass their own conformance tests.
 	if o, err := goRun(t, root, "test", "-count=1", "./exporter_team", "./all_types"); err != nil {
 		t.Fatalf("scaffold tests: %v\n%s", err, o)
@@ -177,6 +210,14 @@ func TestNewAndGenOnThrowawayCopy(t *testing.T) {
 	write(t, filepath.Join(root, "deploy", "enrichers.env"), "# old\n")
 	if o, err := check(); err == nil || !strings.Contains(o, "deploy/enrichers.env") {
 		t.Fatalf("stale env file: %v\n%s", err, o)
+	}
+	write(t, filepath.Join(root, composeEnv), "# old\n")
+	write(t, filepath.Join(root, helmValues), throwawayValues)
+	if o, err := check(); err == nil || !strings.Contains(o, composeEnv) || !strings.Contains(o, helmValues) {
+		t.Fatalf("stale compose and values: %v\n%s", err, o)
+	}
+	if o, err := goRun(t, root, "run", "./cmd/sanzu-enrich", "gen"); err != nil {
+		t.Fatalf("gen: %v\n%s", err, o)
 	}
 
 	// A new output gets a new migration; the applied ones are left alone.

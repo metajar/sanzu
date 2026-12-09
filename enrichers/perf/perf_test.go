@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -77,12 +79,30 @@ func runtimeWith(tb testing.TB, netbox string, enabled ...string) sdk.Runtime {
 		p := "SANZU_ENRICH_" + strings.ToUpper(name) + "_"
 		env[p+"ENABLED"], env[p+"URL"], env[p+"TOKEN"] = "true", netbox, "t"
 	}
-	rt, err := sdk.NewRuntime(sdk.RuntimeOptions{Dir: "../../connect/enrichers", Env: func(k string) string { return env[k] }})
+	rt, err := sdk.NewRuntime(sdk.RuntimeOptions{Dir: shippedConfig(tb), Env: func(k string) string { return env[k] }})
 	if err != nil {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() { _ = rt.Close(context.Background()) })
 	return rt
+}
+
+// shippedConfig copies the YAML of the three measured enrichers into a new
+// directory. Not all of connect/enrichers: this test links only these three, and
+// a new enricher's file there must not make it fail (an unknown name is an error).
+func shippedConfig(tb testing.TB) string {
+	tb.Helper()
+	dir := tb.TempDir()
+	for _, name := range three {
+		data, err := os.ReadFile(filepath.Join("..", "..", "connect", "enrichers", name+".yaml"))
+		if err != nil {
+			tb.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name+".yaml"), data, 0o644); err != nil {
+			tb.Fatal(err)
+		}
+	}
+	return dir
 }
 
 func cpuNanos() int64 {

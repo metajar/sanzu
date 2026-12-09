@@ -276,7 +276,8 @@ connect:
     volume: {}
 
 # ---------------------------------------------------------------- Enrichers (docs/enrichers.md)
-# One block per enricher of enrichers/manifest.json, all off by default.
+# One block per enricher of enrichers/manifest.json, all off by default (`make enrichers-gen` adds
+# a missing one; it never rewrites a block).
 #   enabled: true
 #   config:    {key: value}                      source settings (not secrets)
 #   secretRef: {token: {name: s, key: k}}        existing Secret; tokens never go in values

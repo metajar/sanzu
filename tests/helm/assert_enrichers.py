@@ -4,7 +4,7 @@
 Every manifest enricher has a values.yaml block (off). Off: its connect/enrichers YAML ships byte for
 byte, no token env. On (case "enrichers"): enabled/config/settings written into the YAML, tokens only
 as secretKeyRef, snapshot volume, extra CA; and the alert rule file becomes a PrometheusRule. The
-stale-data alert names no enricher, and deploy/docker/connect-enrichers.yaml is current. Values that must
+stale-data alert names no enricher, and deploy/docker/connect-enrichers.yaml has every variable. Values that must
 refuse to render are in values-fail/enricher-*.yaml; the stock image in stock-connect-image.yaml.
 """
 import json, os, re, subprocess, sys, tempfile
@@ -109,9 +109,10 @@ if t.ok(rule, "no data age rule"):
     t.ok("sanzu_enrich_sync_interval_seconds" in rule[1], f"data age rule ignores the sync interval: {rule[1]}")
     t.ok("{" not in rule[1] and not any(n in rule[1] for n in manifest), f"data age rule selects enrichers: {rule[1]}")
 
-# The compose fragment of enricher variables matches deploy/enrichers.env.
-gen = subprocess.run([sys.executable, os.path.join(lib.ROOT, "deploy/docker/gen_enrichers_env.py"), "--check"],
-                     capture_output=True, text=True)
-t.eq(gen.returncode, 0, "compose enricher variables: " + gen.stderr.strip())
+# Compose passes every variable of deploy/enrichers.env (both written by `sanzu-enrich gen`, whose
+# --check in test-enrichers compares them byte for byte; this needs no Go).
+env_names = re.findall(r"^(SANZU_ENRICH_\w+)=", lib.repo_file("deploy/enrichers.env").decode(), re.M)
+compose = re.findall(r"^      (SANZU_ENRICH_\w+):", lib.repo_file("deploy/docker/connect-enrichers.yaml").decode(), re.M)
+t.eq(compose, [n for n in env_names if n != "SANZU_ENRICH_SNAPSHOT_DIR"], "deploy/docker/connect-enrichers.yaml: run make enrichers-gen")
 
 t.done()

@@ -2,7 +2,8 @@ package main
 
 // gen derives every file that follows from the enrichers: the import lists of
 // the binaries, a first YAML per enricher, ClickHouse migrations, the schema
-// docs, the env list and the manifest. --check reports instead of writing.
+// docs, the env lists (deploy/enrichers.env, the Compose variables), a disabled
+// block per enricher in the Helm values and the manifest. --check reports instead of writing.
 
 import (
 	"bytes"
@@ -215,6 +216,9 @@ func (a *app) generate(args []string) error {
 		return err
 	}
 	if err := g.emit("deploy/enrichers.env", envFile(infos)); err != nil {
+		return err
+	}
+	if err := g.deployFiles(infos); err != nil {
 		return err
 	}
 	manifest, err := manifestFile(infos)
