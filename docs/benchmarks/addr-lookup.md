@@ -274,11 +274,11 @@ the two indexes. Variable descriptions tell the user that exact addresses are fa
   Real rare hosts have 1-3 rows; the index result for them is the same (one granule plus the false-positive floor).
 * The projection and bloom variants live in one table and are switched per query; real production would have
   one of them. Their sizes and INSERT costs were measured on separate tables as described above.
-* **Wall-clock p50/p95 under concurrency: pending quiet window.** Not measured. The command is
-  `python3 loadtest/study/addr_lookup.py conc --table big2 --clients 8 --queries 200`. The scratch stack and
-  its 102M-row tables were removed (`down -v`) before the lead's request to keep them, so a window needs the
-  table rebuilt first (about 15 minutes: `addr_lookup.py scale --table big2 --layout spread`, then
-  `prep --table big2 --no-prov`). Every decision above is made on CPU time, which does not need a quiet window.
+* **Wall-clock p50/p95 under concurrency: not measured.** The host is shared, and wave-b had no quiet window with
+  the 102M-row table loaded, so no wall-clock latency claim is made. To measure it, rebuild the table
+  (about 15 minutes: `addr_lookup.py scale --table big2 --layout spread`, then `prep --table big2 --no-prov`) and run
+  `python3 loadtest/study/addr_lookup.py conc --table big2 --clients 8 --queries 200` on a quiet host.
+  Every decision above rests on CPU time, which does not need a quiet window.
 
 ## Acceptance checks
 
