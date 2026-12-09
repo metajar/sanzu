@@ -1536,8 +1536,8 @@ def after_fault(fault, meter):
          if fault in BAD_FAULTS else None),
         ("clones", lambda: stop_clones(meter)),
         ("proxy", lambda: TOXI.down() if TOXI else None),
-        ("connect", ensure_connect_default),
         ("rollups", lambda: heal_rollups(fault, meter)),
+        ("connect", ensure_connect_default),
     ]
     for what, fn in steps:
         try:
@@ -1589,6 +1589,13 @@ def heal_rollups(fault="", meter=None, hours=6):
     in the final output), and only then healed with the documented rebuild-from-raw of docs/rollups.md, so
     the next fault starts from agreeing tables."""
     found = []
+    # live traffic moves the current hour between two reads: Connect stops first (the generator's records
+    # wait in Kafka), so that raw and the rollups are compared at rest, and the rebuild cannot race an INSERT
+    try:
+        run(["docker", "stop", "-t", "60", container("connect")], timeout=120)
+    except Exception as e:
+        log("heal: Connect did not stop: %s" % e)
+    time.sleep(3)
     for table in ("flows_1m", "flows_5m", "flows_1h"):
         diff = rows(
             "SELECT toUnixTimestamp(h), a.c, b.c FROM (SELECT toStartOfHour(time_received) h, count() c FROM "
