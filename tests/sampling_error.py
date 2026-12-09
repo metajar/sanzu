@@ -13,7 +13,9 @@ For a cell (any set of rows r, raw or rollup) with unscaled bytes b_r, packets k
     estimates   P = sum N_r k_r              B = sum N_r b_r
     variances   V_P = sum N_r (N_r - 1) k_r  V_B <= sum N_r (N_r - 1) S b_r   (S = max packet size)
     ±%  =  100 * 1.96 * sqrt(V) / estimate
-    n   =  sum of k_r over rows with N_r > 1;  n < N_MIN -> "too few samples";  all N_r <= 1 -> "unsampled"
+    n   =  sum of k_r over rows with N_r > 1;  n < N_MIN -> "too few samples"
+    all N_r <= 1 and some stored rate is 0 -> "unknown rate";  all N_r <= 1 otherwise -> "unsampled"
+    a shown ±% gets " (excl. unknown rate)" when the cell also holds rate-0 rows
 """
 import json
 import math
@@ -45,6 +47,10 @@ VAR_B = f"sum({SCB} * (toFloat64({NX}) - 1) * ${{max_packet_bytes}})"
 VAR_P = f"sum({SCP} * (toFloat64({NX}) - 1))"
 N_SAMPLED = f"sumIf({SCP} / toFloat64({NX}), sampling_rate > 1)"
 UNSAMPLED = f"max({NX}) <= 1"
+# Rate 0 means the rate was unknown, not 1:1. A cell of only rate 0 and 1 rows is not "unsampled"
+# (the value may be under-counted by the real N); a shown ±% leaves the rate-0 rows out.
+HAS_UNKNOWN = "min(sampling_rate) = 0"
+EXCL = " (excl. unknown rate)"
 PCT_B = f"100 * {Z} * sqrt({VAR_B}) / {EST_B}"
 PCT_P = f"100 * {Z} * sqrt({VAR_P}) / {EST_P}"
 
@@ -55,12 +61,13 @@ def sig2(x):
 
 def cell_text(pct):
     """Display string of a table or stat cell."""
-    return (f"multiIf(count() = 0, '', {UNSAMPLED}, 'unsampled', {N_SAMPLED} < {N_MIN}, 'too few samples', "
-            f"concat('±', toString({sig2(pct)}), ' %'))")
+    return (f"multiIf(count() = 0, '', {UNSAMPLED} AND {HAS_UNKNOWN}, 'unknown rate', {UNSAMPLED}, 'unsampled', "
+            f"{N_SAMPLED} < {N_MIN}, 'too few samples', "
+            f"concat('±', toString({sig2(pct)}), ' %', if({HAS_UNKNOWN}, '{EXCL}', '')))")
 
 
 def cell_num(pct):
-    """Number for a time series: NULL (a gap) when unsampled or too few samples."""
+    """Number for a time series: NULL (a gap) when unknown rate, unsampled or too few samples."""
     return f"multiIf({UNSAMPLED}, NULL, {N_SAMPLED} < {N_MIN}, NULL, {sig2(pct)})"
 
 
@@ -78,12 +85,14 @@ STAT_P = f"{cell_text(PCT_P)} AS packets_error"
 # The same formula in Python.
 def cell_error(rows, s=MAX_PACKET):
     """rows: (bytes, packets, sampling_rate). Returns (pct_bytes, pct_packets, state), state is
-    'unsampled', 'too few samples' or 'ok' (the percentages are None unless 'ok')."""
+    'unknown rate', 'unsampled', 'too few samples', 'ok' or 'ok excl' (shown, but the cell also holds
+    rate-0 rows; the percentages are None unless 'ok' or 'ok excl')."""
+    unknown = any(n == 0 for _, _, n in rows)
     rows = [(b, k, max(n, 1)) for b, k, n in rows]
     if not rows:
         return None, None, "empty"
     if all(n <= 1 for _, _, n in rows):
-        return None, None, "unsampled"
+        return None, None, "unknown rate" if unknown else "unsampled"
     n_samp = sum(k for _, k, n in rows if n > 1)
     if n_samp < N_MIN:
         return None, None, "too few samples"
@@ -91,7 +100,7 @@ def cell_error(rows, s=MAX_PACKET):
     est_p = sum(n * k for _, k, n in rows)
     var_b = sum(n * (n - 1) * s * b for b, _, n in rows)
     var_p = sum(n * (n - 1) * k for _, k, n in rows)
-    return 100 * Z * math.sqrt(var_b) / est_b, 100 * Z * math.sqrt(var_p) / est_p, "ok"
+    return 100 * Z * math.sqrt(var_b) / est_b, 100 * Z * math.sqrt(var_p) / est_p, "ok excl" if unknown else "ok"
 
 
 def decimals2(x):
@@ -329,9 +338,28 @@ def check_dashboards(errs):
 
 
 # --------------------------------------------------------------------------------------------
+def display_states(errs):
+    """Rate 0 is an unknown rate, never 'unsampled'; a shown ±% over rate-0 rows is marked."""
+    for name, rows, want in (
+            ("rate 0 + rate 1", [(1000, 2, 1), (500, 1, 0)], "unknown rate"),
+            ("rate 0 only", [(500, 1, 0)], "unknown rate"),
+            ("rate 1 only", [(1000, 2, 1), (500, 1, 1)], "unsampled"),
+            ("rate 0 + sampled", [(60000, 50, 100), (4000, 3, 0)], "ok excl"),
+            ("sampled only", [(60000, 50, 100), (5000, 4, 1)], "ok"),
+            ("rate 0 + few sampled", [(60000, 49, 100), (4000, 3, 0)], "too few samples")):
+        got = cell_error(rows)[2]
+        if got != want:
+            errs.append(f"display state for {name}: {got!r}, want {want!r}")
+    for frag in (f"{UNSAMPLED} AND {HAS_UNKNOWN}, 'unknown rate', {UNSAMPLED}, 'unsampled'",
+                 f"if({HAS_UNKNOWN}, '{EXCL}', '')"):
+        if frag not in cell_text(PCT_P):
+            errs.append(f"cell text lacks {frag[:60]}...")
+
+
 def static():
     errs = []
     t0 = time.time()
+    display_states(errs)
     monte_carlo(errs)
     systematic(errs)
     check_dashboards(errs)
@@ -351,7 +379,8 @@ RES = {"flows": 60, "flows_1m": 60, "flows_5m": 300, "flows_1h": 3600}
 CASES = {
     "mixed": [(10, 60000, 50, 100), (10, 30000, 25, 100), (11, 900000, 600, 1000),
               (12, 4000, 3, 0), (12, 5000, 4, 1), (13, 12000, 8, 1000)],
-    "unsampled": [(10, 1000, 2, 1), (10, 500, 1, 0)],
+    "unknown": [(10, 1000, 2, 1), (10, 500, 1, 0)],            # rate 0 among 1:1 rows: not "unsampled"
+    "unsampled": [(10, 1000, 2, 1), (10, 500, 1, 1)],
     "few": [(10, 30000, 30, 1000), (11, 9000, 19, 500)],      # n = 49: one short
     "edge": [(10, 45000, 50, 200)],                            # n = 50: shown
 }
@@ -407,7 +436,10 @@ def live():
 def expected(name):
     """(bytes text, packets text) the panels must show for one exporter case."""
     pb, pp, state = cell_error([(b, k, n) for _, b, k, n in CASES[name]])
-    return (sig2_text(pb), sig2_text(pp)) if state == "ok" else (state, state)
+    if state.startswith("ok"):
+        suffix = EXCL if state == "ok excl" else ""
+        return sig2_text(pb) + suffix, sig2_text(pp) + suffix
+    return state, state
 
 
 def live_checks(lv, bd, addr, marker, frm, to, h0, errs):
@@ -501,7 +533,7 @@ def live_checks(lv, bd, addr, marker, frm, to, h0, errs):
                 groups.setdefault((h0 + minute * 60) // width * width, []).append((b, k, n))
             for t0, rws in groups.items():
                 pb, pp, st = cell_error(rws)
-                want = (round(pb, decimals2(pb)), round(pp, decimals2(pp))) if st == "ok" else (None, None)
+                want = (round(pb, decimals2(pb)), round(pp, decimals2(pp))) if st.startswith("ok") else (None, None)
                 g = got.get(t0)
                 ok = g is not None and all(
                     (w is None and x is None) or (w is not None and x is not None and abs(x - w) <= 1e-6 * max(w, 1e-12))

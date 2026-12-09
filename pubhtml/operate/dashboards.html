@@ -245,7 +245,9 @@
 <h2 id="sampling-error">Sampling error</h2>
 <p>Routers usually look at one packet in N and the dashboards multiply by N, so a number such as 1.2 Gbit/s is an estimate. Next to it, Traffic overview and Top talkers show how far off it can be: <strong>±3.1 %</strong> means the true value is within 3.1 % of the one shown, with 95 % confidence. It gets smaller the more sampled packets a number rests on: a short time bucket, a small country or a 1:4096 exporter has a larger error than a long range of busy traffic.</p>
 <ul>
-  <li><strong>unsampled</strong>: every record in the cell is 1:1 or has no sampling rate, so there is no sampling error to state (it is not zero error from lost packets).</li>
+  <li><strong>unknown rate</strong>: the records in the cell have no sampling rate (and none is sampled at a known rate). Sanzu counts them as 1:1, so the value may be too low by the real rate, and no error is stated. Set the exporter's rate in <code>exporters.csv</code> to fix it.</li>
+  <li><strong>unsampled</strong>: every record in the cell is 1:1, so there is no sampling error to state (it is not zero error from lost packets).</li>
+  <li><strong>(excl. unknown rate)</strong> after a number: the cell also has records with no sampling rate, and the error covers only the sampled ones.</li>
   <li><strong>too few samples</strong>: fewer than 50 sampled packets, too few for an honest interval. No number is shown.</li>
   <li>Numbers have two significant digits.</li>
   <li>The bytes error is an upper bound: Sanzu does not store packet sizes, so it assumes the worst case (packets up to 1522 bytes). The packets error has no such assumption; with small packets such as DNS the real bytes error is a good deal smaller than the one shown. On a network with jumbo frames, change <code>max_packet_bytes</code> in the dashboard JSON to 9216.</li>

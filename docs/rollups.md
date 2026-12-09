@@ -47,7 +47,7 @@ The rollups have the same column names and types as `flows`, so dashboard SQL wo
 
 A `sampling_rate` of 0 means neither the flow nor the exporter inventory knew the rate. When goflow2 reports 0, `enrich_exporter` fills in the exporter's `sampling_rate` from `connect/data/exporters.csv` if it has one ([docs/enrichment.md](enrichment.md#exporter-sampling-rate)), so a 0 that reaches ClickHouse is a genuine unknown. Such flows carry `sampling` in `enrich_missing` in the raw `flows` table (the rollups do not keep `enrich_missing`). The Docker generator always sends 0 from exporters that are not in the inventory, so its flows are flagged.
 
-Rate 0 is still treated as 1 (unsampled). Every dashboard uses exactly:
+Rate 0 is still scaled as 1. Every dashboard uses exactly:
 
 ```sql
 sum(bytes   * if(sampling_rate = 0, 1, sampling_rate))
@@ -86,17 +86,21 @@ sum(toFloat64(packets * N) * (toFloat64(N) - 1))             -- V_P
 sumIf(toFloat64(packets * N) / toFloat64(N), sampling_rate > 1)          -- n
 -- display
 multiIf(count() = 0, '',
+        max(N) <= 1 AND min(sampling_rate) = 0, 'unknown rate',
         max(N) <= 1, 'unsampled',
         n < 50, 'too few samples',
-        concat('±', toString(round(p, 1 - toInt32(floor(log10(p))))), ' %'))   -- p = 100 * 1.96 * sqrt(V) / estimate
+        concat('±', toString(round(p, 1 - toInt32(floor(log10(p))))), ' %',   -- p = 100 * 1.96 * sqrt(V) / estimate
+               if(min(sampling_rate) = 0, ' (excl. unknown rate)', '')))
 ```
 
-The time series returns the rounded number, or NULL (a gap) where the text would be "unsampled" or "too few samples". The exact SQL is built in `tests/sampling_error.py` and checked against the dashboard JSON by `--static`.
+The time series returns the rounded number, or NULL (a gap) where the text would be "unknown rate", "unsampled" or "too few samples"; a bucket that mixes rate-0 rows with sampled rows shows the number without the marker. The exact SQL is built in `tests/sampling_error.py` and checked against the dashboard JSON by `--static`.
 
 ### Display rules
 
 - 2 significant digits, never more: `±0.42 %`, `±3.1 %`, `±27 %`.
-- All rows of the cell have `N ≤ 1`: **unsampled**. Never ±0.
+- All rows of the cell have `N ≤ 1` and at least one has `sampling_rate = 0`: **unknown rate**. The value may be under-counted by the real rate, so nothing about its precision is claimed.
+- All rows of the cell have `sampling_rate = 1`: **unsampled**. Never ±0.
+- A cell that mixes rate-0 rows with sampled rows shows the number with **(excl. unknown rate)** after it: the rate-0 rows add to the estimate but not to the variance, so the ±% describes the sampled part only.
 - Fewer than **n_min = 50** sampled packets (`n`, rows with `N > 1`) in the cell: **too few samples** instead of a number.
 - Rate-0 and rate-1 rows add to the estimates but not to the variance or to `n`.
 
@@ -113,7 +117,7 @@ Where the guarantee stops: it holds for cells whose *expected* sampled count is 
 
 The ±% covers random packet sampling only. It does not cover:
 
-- rows with rate 0 (unknown rate): counted as 1 and not part of the variance; the stat "Traffic with unknown sampling rate" flags them;
+- rows with rate 0 (unknown rate): counted as 1 and not part of the variance. The cell says "unknown rate" when it has no sampled rows, or "(excl. unknown rate)" after the number when it has; the stat "Traffic with unknown sampling rate" gives their share;
 - flow sampling (whole flows kept or dropped): a different variance, larger for few big flows;
 - exporter or UDP loss (see `SanzuExporterUnknownSamplingRate` and the UDP loss test);
 - packets larger than `max_packet_bytes`;
@@ -172,7 +176,7 @@ The test asserts packets coverage within 0.93 to 0.97 and bytes coverage at leas
 | 1:100 + 1:1000 | DNS-like 60-300 | 0.943–0.951 | 1.000–1.000 | 2.67–2.69 |
 | 1:100 + 1:1000 | uniform 40-1500 | 0.945–0.954 | 0.975–0.986 | 1.24–1.24 |
 
-`python3 tests/sampling_error.py --live` (`make test-sampling-error`, needs the stack) inserts rows with `flow_type = 'TEST-SAMPLING-...'`, mixed rates including 0 and 1, and runs the new panels' SQL against `flows`, `flows_1m`, `flows_5m` and `flows_1h`. It compares each ±% with the Python formula and checks the "unsampled" and "too few samples" cases.
+`python3 tests/sampling_error.py --live` (`make test-sampling-error`, needs the stack) inserts rows with `flow_type = 'TEST-SAMPLING-...'`, mixed rates including 0 and 1, and runs the new panels' SQL against `flows`, `flows_1m`, `flows_5m` and `flows_1h`. It compares each ±% with the Python formula and checks the "unknown rate" (rate 0 with rate 1), "unsampled" (rate 1 only), "(excl. unknown rate)" (rate 0 with sampled rows) and "too few samples" cases.
 
 ## Reconciliation: raw against the rollups
 
