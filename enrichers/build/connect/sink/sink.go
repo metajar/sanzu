@@ -65,6 +65,7 @@ func outputSpec() *service.ConfigSpec {
 		Field(service.NewStringEnumField("mode", "claims", "rows").Description("claims: sequenced claims. rows: DLQ replay, no sequencing, token per row from token_meta.").Default("claims")).
 		Field(service.NewStringField("token_meta").Description("rows mode: metadata key holding the per-row token.").Default("")).
 		Field(service.NewIntField("max_rows").Default(50000)).
+		Field(service.NewStringListField("rollup_tables").Description("Local rollup tables the materialized views of local_table push to. A stored part whose creating INSERT has a NewPart in each of them (system.part_log, same query id) was pushed completely: the heal leaves it alone (sanzu_sink_rollup_heals_total{result=\"mv_ok\"}). Empty: every stored young part is re-sent or counted.").Default([]any{"flows_1m_local", "flows_5m_local", "flows_1h_local"})).
 		Field(service.NewBoolField("heal_rollups").Description("Rows found stored that this process did not send, in a part younger than identical_retry_timeout, may be the raw half of an INSERT whose sender stopped before its rollup pushes finished. The sink then re-sends that INSERT identically (token read from system.query_log, row count from system.part_log, row set verified against raw) so that the rollups catch up; when it cannot recover the INSERT exactly it only counts it (sanzu_sink_rollup_heals_total{result}, sanzu_sink_rollups_unverified_total). Needs SELECT on system.part_log and system.query_log. false: never re-send, never count.").Default(true)).
 		Field(service.NewIntField("claim_concurrency").Description("Claims of one block (a block is cut at every day change, so a midnight with interleaved collector clocks gives many short ones) resolved at a time; 1 = one at a time. EXPERIMENTAL above 1: the property test (which covers the claim state machine) runs claims one at a time.").Default(1)).
 		Field(service.NewDurationField("min_insert_interval").Description("Minimum time between INSERTs of one partition.").Default("5s")).
@@ -129,11 +130,12 @@ func newOutput(conf *service.ParsedConfig, res *service.Resources) (service.Batc
 	}
 	mode := str("mode")
 	heal, _ := conf.FieldBool("heal_rollups")
+	rollups, _ := conf.FieldStringList("rollup_tables")
 	hc := core.HTTPConfig{URLs: flat, User: str("user"), Password: str("password"), TLS: tlsConf,
 		Database: str("database"), Table: str("table"), LocalTable: str("local_table"), Cluster: str("cluster"),
 		LookupTimeout: dur("lookup_timeout"), InsertTimeout: dur("insert_timeout"),
 		// a block must outlive the identical retry and the heal of a stored part (both within identical_retry_timeout)
-		MinDedupSeconds: int((2 * dur("identical_retry_timeout")).Seconds())}
+		MinDedupSeconds: int((2 * dur("identical_retry_timeout")).Seconds()), RollupTables: rollups}
 	be, err := newBackend(hc)
 	if err != nil {
 		return nil, none, 0, err

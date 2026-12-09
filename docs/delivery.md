@@ -35,16 +35,16 @@ about 30 minutes after the hour ends, and **a rebuild from raw fixes it, after t
 `shutdown_timeout` is 45 s (an INSERT times out at 30 s and its identical retry follows), the output waits another `shutdown_grace` (15 s) for
 INSERTs still being retried, and the container's stop grace period is 60 s (compose `stop_grace_period`, Helm `terminationGracePeriodSeconds`).
 If the process is killed anyway (SIGKILL, or the grace ends) the raw part may have committed while its rollup pushes died with the query. The next owner
-then finds the rows stored that it did not send. If the part is younger than `identical_retry_timeout` (10 min) it reads the creating INSERT back
+then finds the rows stored that it did not send. If the part is younger than `identical_retry_timeout` (10 min) it first checks whether the creating INSERT's rollup parts are in `system.part_log` (same query id in each of `flows_1m_local`, `flows_5m_local`, `flows_1h_local`, option `rollup_tables`): then the pushes happened, nothing was short and nothing happens (`result="mv_ok"`, not counted; a log that has not flushed is asked again after 8 s and a missing entry is never taken as OK). Otherwise it reads the creating INSERT back
 from ClickHouse (token from `system.query_log`, row count from `system.part_log`, following merges), reads the rows of that INSERT (the rows with the original part's `_block_number`, which survives merges since migration 0205), requires them to be
 the INSERT's row count and rows it holds, and re-sends the identical INSERT: raw drops it, healthy rollups drop it, the starved rollup receives it
 (`sanzu_sink_rollup_heals_total{result="healed"}`). When it cannot recover the INSERT exactly (no log entry, a token that is not the sink's,
-the part was merged before migration 0205, rows that do not match) it only counts it (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_rollup_heals_total{result}` with the reason, and a WARN). It never sends a
+the part was merged before migration 0205, rows that do not match, including a block number reused after `TRUNCATE` or `DROP PARTITION`) it only counts it (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_rollup_heals_total{result}` with the reason, and a WARN). It never sends a
 subset under the original token and never a fresh token for stored rows. Needs `system.part_log` and `system.query_log` enabled (ClickHouse
 defaults; the chart and compose keep them), their columns granted to `sanzu_ingest`, `deduplicate_blocks_in_dependent_materialized_views = 1` in its profile and
-`replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual, rollups short:** (i) Connect stays down for longer than 10 min after a hard stop during an unknown INSERT (uncounted: nobody is there to heal);
+`replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual, rollups short:** (i) Connect stays down for longer than 10 min after a hard stop during an unknown INSERT: a part the new process first sees older than `identical_retry_timeout` is neither healed nor counted;
 (ii) the heal cannot prove the row set (counted, see the metrics). The rollup reconciliation reports both, and a rebuild from raw fixes them after the provenance audit shows raw is clean.
-Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion.
+Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion; a heal read that fails is retried and after 3 failures counted as `no_log`.
 
 The test evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md). At the time of writing that page holds the
 at-least-once baseline (where duplicates do occur); the exactly-once fault matrix is added there when its results are on the branch, and the
@@ -66,6 +66,7 @@ guarantee above is limited to what that matrix covers. Topology: one shard, two 
    or the deduplication window in seconds is below twice `identical_retry_timeout`.
 6. Every materialized view on `flows_local` is part of the guarantee: new targets must be replicated tables with a
    `replicated_deduplication_window` of at least 100000, and a view must not fail on data raw accepts.
+7. Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (once wave-b's guard is merged).
 
 ### Out of scope
 
@@ -121,7 +122,7 @@ and CPU per row against at-least-once: [benchmarks/exactly-once.md](benchmarks/e
 | `sanzu_sink_rows_total{result}` | rows `inserted`, `already_stored` (duplicates prevented) or sent to the `dlq` |
 | `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `transient`, `config` |
 | `sanzu_sink_unverified_blocks_total`, `sanzu_sink_rollups_unverified_total` | the guarantee may have been broken for a block / a rollup could not be verified (critical) |
-| `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
+| `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total`, `sanzu_sink_settles_total` | races lost to another writer, offsets held by another identity, settle waits |
 | `sanzu_sink_errors_total{class}` | `config` errors alert at once |
 | `sanzu_sink_lookup_seconds`, `sanzu_sink_insert_seconds`, `sanzu_sink_insert_rows`, `sanzu_sink_detail_lookups_total` | lookup and INSERT cost |
