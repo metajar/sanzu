@@ -146,6 +146,23 @@ def cgroup_cpu():
     return out
 
 
+def cgroup_mem_peak():
+    """{service-instance: memory.peak bytes} (peak since the container started; the stack is fresh per run)."""
+    out = {}
+    ids = sh(["docker", "ps", "-q", "--no-trunc", "--filter", "label=com.docker.compose.project=" + PROJECT],
+             check=False).split()
+    for cid in ids:
+        name = sh(["docker", "inspect", "-f", "{{.Name}}", cid], check=False).strip().lstrip("/")
+        for path in ("/sys/fs/cgroup/system.slice/docker-%s.scope/memory.peak" % cid,
+                     "/sys/fs/cgroup/docker/%s/memory.peak" % cid):
+            try:
+                out[name[len(PROJECT) + 1:] if name.startswith(PROJECT + "-") else name] = int(open(path).read())
+                break
+            except (OSError, ValueError):
+                continue
+    return out
+
+
 def connect_metrics():
     """Scrape every Connect replica's /metrics: {replica: {sample name{labels}: value}} for the
     sanzu_sink_*, process and Go runtime series (Prometheus only reaches one replica)."""
@@ -416,6 +433,7 @@ def main():
         except Exception as e:  # the report must survive a failing query_log read
             exact["query_log_error"] = str(e)
     load_end = host_load()
+    mem_peak = cgroup_mem_peak()
     counts = list(part.values())
     mean = statistics.mean(counts) if counts else 0
     miss = {}
@@ -456,6 +474,8 @@ def main():
         "cpu_cores": cpu,
         "host_load_1m": {"start": load_start, "end": load_end},
         "connect_containers": connect_containers,
+        "mem_peak_bytes": mem_peak,
+        "connect_mem_peak_bytes_max": max([v for k, v in mem_peak.items() if k.startswith("connect")] or [0]),
         "containers_up_at_start_by_stack": others,
         "other_stacks_up": sum(1 for k in others if k != PROJECT and k.startswith("sanzu-")),
         "exact": exact,
@@ -502,6 +522,8 @@ def main():
     L.append("cpu cores         " + "  ".join("%s avg %.2f max %.2f" % (t, cpu[t]["avg"], cpu[t]["max"])
                                               for t in TIERS))
     L.append("connect image    " + "; ".join("%s %s" % (c["image_ref"], c["image_id"][:19]) for c in connect_containers))
+    L.append("memory.peak     " + "  ".join("%s %.0f MiB" % (k, v / 1048576.0) for k, v in sorted(mem_peak.items())
+                                              if k.split("-")[0] in ("connect", "clickhouse", "kafka")))
     L.append("host load 1m    start %s, end %s; containers up at start: %s" % (
         load_start, load_end, ", ".join("%s x%d" % kv for kv in sorted(others.items()))))
     if exact:

@@ -43,6 +43,7 @@ M = [
     ("lag avg", "lag_avg"),
     ("ttq p50 s", "time_to_queryable_s.p50"),
     ("ttq p99 s", "time_to_queryable_s.p99"),
+    ("connect peak mem bytes", "connect_mem_peak_bytes_max"),
     ("connect alloc B/row", "exact.connect_alloc_bytes_per_row"),
     ("loss %", "loss_pct"),
     ("duplicates", "duplicates"),
