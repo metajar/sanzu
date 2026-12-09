@@ -27,6 +27,12 @@ and has not been run. The sizing numbers are arithmetic on one measured number.
   space of the whole disk that counts.
 - Partitions are days and `ttl_only_drop_parts = 1`: a part moves, or is dropped, when its **newest**
   row is old enough. Expect up to about one day more than the nominal 3 hot and 15 total.
+- Exactly-once replays: a re-read Kafka batch makes the sink look up its offsets in `flows_local` (the
+  `prov_bm` projection, which works on either volume). With `flows-raw` kept 48 h (the default) replayed
+  rows are younger than the 3 hot days. If you keep `flows-raw` longer than 3 days, or replay older rows
+  from the DLQ (kept 168 h), those lookups read parts on `cold` and catch-up is slower. Moves keep part
+  names, so the rollup heal (which follows `system.part_log`) is not affected (exactly-once lead,
+  2026-12-09; not measured).
 
 ## Sizing
 
