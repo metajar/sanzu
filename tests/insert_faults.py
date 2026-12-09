@@ -99,7 +99,8 @@ SABOTAGE = os.environ.get("SABOTAGE", "")
 KEEP = os.environ.get("KEEP") == "1"
 ORIGINAL_WINDOW = None  # replicated_deduplication_window at the start of the run (None = unset)
 DATASETS = []  # every dataset produced by this run, for the final cleanup
-HOUR = 0  # start of the closed hour the records are stamped in
+HOUR = 0  # start of the hour the records are stamped in
+GENERATOR_STOPPED = []
 EXPORTERS = 12
 SHARDS = int(os.environ.get("SANZU_SHARDS", "1"))
 REPLICAS = ("clickhouse-01", "clickhouse-02") + (("clickhouse-03", "clickhouse-04") if SHARDS == 2 else ())
@@ -2165,6 +2166,14 @@ def main(definitions):
     # two hours back from the newest closed hour's end: stays among the 3 hours every
     # reconciliation checks, even if an hour boundary passes during the run
     HOUR = int(ch("SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE)) - 7200"))
+    if os.environ.get("EO_KEEP_GENERATOR") != "1":
+        # The generator's records fill every 5-minute window of the past hours (the earlier free windows were
+        # holes made by group resets that skipped them): the test records go into the CURRENT hour, after
+        # the generator is stopped, so that their windows hold no other row. It is started again at the end.
+        run(COMPOSE + ["stop", "-t", "20", "generator", "flowgen"], timeout=120)
+        GENERATOR_STOPPED.append(True)
+        HOUR = int(ch("SELECT toUnixTimestamp(toStartOfHour(now()))"))
+        time.sleep(3)
     reconciled = reconcile()
     meter = eo_lib.Meter()
     meter.add_source("connect", lambda: urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=4).read().decode())
@@ -2218,4 +2227,9 @@ if __name__ == "__main__":
             except (Fail, OSError, subprocess.TimeoutExpired) as e:
                 print("insert_faults: FAIL: %s" % e, file=sys.stderr)
                 status = 1
+        if GENERATOR_STOPPED:
+            try:
+                run(COMPOSE + ["start", "generator", "flowgen"], timeout=120)
+            except Exception as e:
+                print("insert_faults: could not start the generator again: %s" % e, file=sys.stderr)
     sys.exit(status)
