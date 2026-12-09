@@ -134,7 +134,7 @@ pipeline:
                       # is acked. The token is only a best-effort net for a repeat (a crash
                       # between the two): windowed, single-shard (docs/dlq-replay.md). Every
                       # setting it needs is pinned here, not left to server defaults.
-                      url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&input_format_skip_unknown_fields=1&distributed_foreground_insert=1&insert_deduplicate=1&deduplicate_blocks_in_dependent_materialized_views=1&insert_deduplication_token=${! ("sanzu-dlq:" + @sanzu_replay_of).escape_url_query() }${! @shard_param }'
+                      url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&distributed_foreground_insert=1&insert_deduplicate=1&deduplicate_blocks_in_dependent_materialized_views=1&insert_deduplication_token=${! ("sanzu-dlq:" + @sanzu_replay_of).escape_url_query() }${! @shard_param }'
                       verb: POST
                       headers:
                         Content-Type: application/x-ndjson
@@ -146,9 +146,11 @@ pipeline:
                   # inside it, so a transient error must never enter it: it stays flagged
                   # and `retry` repeats the INSERT.
                   - switch:
-                      # Same DATA-error test as connect/pipeline.yaml (&data_error).
+                      # Same DATA-error test as connect/pipeline.yaml (&data_error): an unknown
+                      # field (the schema is behind the row) is transient there and here.
                       - check: >-
-                          errored() && error().re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b")
+                          errored() && error().re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b") &&
+                          !error().re_match("Code: 117\\. DB::Exception: Unknown field found while parsing")
                         processors:
                           - catch:
                               - mapping: |

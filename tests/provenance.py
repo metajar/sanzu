@@ -13,7 +13,13 @@ between them). All have time_received about 6 h ago, so the audit window holds o
   6. the Pipeline health panel queries, run as user grafana, give the same counts;
   7. audit edge cases on a scratch table: pending and acknowledged-but-not-stored offsets,
      rows without provenance, a gap filled by an older time_received, block boundaries,
-     different flows sharing an offset.
+     different flows sharing an offset;
+  8. Connect newer than the schema (a second Connect on its own topics, with the real
+     pipeline plus one field the table lacks): nothing stored, nothing dead-lettered, offsets
+     uncommitted; with the column added every held row is stored with it and its offset, and
+     a row the constraint rejects goes to the DLQ. The DLQ replay waits the same way.
+Without a stack, `--static` checks that no INSERT overrides input_format_skip_unknown_fields
+and how pipeline.yaml and replay.yaml classify real ClickHouse errors.
 Step 5 makes raw and rollups differ, so on exit, passed or failed, every row of this run
 (it has its own exporter address) is deleted from flows_local and the three rollups, and
 the rollup reconciliation (migration 0201) is made to check the hour on both replicas: any
@@ -81,7 +87,9 @@ def q(sql, user="default", password=""):
 
 
 def sh(cmd, timeout=300):
-    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, cwd=ROOT)
+    # stdin closed: clickhouse-client would wait on an open pipe for more INSERT data
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout, cwd=ROOT,
+                       stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         raise Fail(f"{' '.join(cmd)[:200]}: exit {r.returncode}: {(r.stderr or r.stdout)[-600:]}")
     return r.stdout
@@ -91,10 +99,10 @@ def kafka(cmd):
     return sh(COMPOSE + ["exec", "-T", "kafka", "sh", "-c", f"KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/{cmd}"])
 
 
-def committed():
-    out = kafka("kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group sanzu-connect 2>/dev/null")
+def committed(group="sanzu-connect", topic="flows-raw"):
+    out = kafka(f"kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group {group} 2>/dev/null")
     return {int(f[2]): int(f[3]) for f in (line.split() for line in out.splitlines())
-            if len(f) > 3 and f[1] == "flows-raw" and f[2].isdigit() and f[3].isdigit()}
+            if len(f) > 3 and f[1] == topic and f[2].isdigit() and f[3].isdigit()}
 
 
 def waitfor(what, check, timeout=120):
@@ -132,13 +140,13 @@ def totals(res, what, **want):
     eq(got, want, what)
 
 
-def produce(tmp, burst):
+def produce(tmp, burst, topic="flows-raw"):
     """burst: [(partition, key, bytes)], one record each, in order."""
     script = []
     for part, key, payload in burst:
         with open(os.path.join(tmp, key), "wb") as f:
             f.write(payload)
-        script.append(f"kcat -b kafka:9092 -t flows-raw -P -p {part} -k {key} /w/{key}")
+        script.append(f"kcat -b kafka:9092 -t {topic} -P -p {part} -k {key} /w/{key}")
     os.chmod(tmp, 0o755)
     sh(["docker", "run", "--rm", "--network", NET, "-v", f"{tmp}:/w:ro", "--entrypoint", "sh", KCAT,
         "-ec", "\n".join(script)])
@@ -174,15 +182,159 @@ def panel(title, t_from, t_to, table="sanzu.flows"):
 
 
 def static_checks():
-    """Every INSERT of the pipeline and the replay tolerates a not-yet-migrated column: with
-    skip=0 ClickHouse answers Code 117, a DATA error, and good rows would be dead-lettered."""
+    """No INSERT overrides input_format_skip_unknown_fields: the sanzu_ingest profile sets it
+    to 0, so a row with a column the table lacks is held, never stored without the value."""
     for name, n in (("pipeline.yaml", 2), (os.path.join("dlq", "replay.yaml"), 1)):
         with open(os.path.join(ROOT, "connect", name)) as f:
             urls = re.findall(r"url: '[^\n]*INSERT%20INTO[^\n]*", f.read())
         eq(len(urls), n, f"INSERT URLs in connect/{name}")
         for u in urls:
-            if "&input_format_skip_unknown_fields=1" not in u:
-                raise Fail(f"connect/{name}: INSERT without input_format_skip_unknown_fields=1: {u[:120]}")
+            if "input_format_skip_unknown_fields" in u:
+                raise Fail(f"connect/{name}: INSERT sets input_format_skip_unknown_fields: {u[:160]}")
+
+
+# Error texts as ClickHouse 26.8 returns them through Connect: (DATA error?, text)
+PREFIX = ("http://clickhouse-01:8123/?query=xxxxx: HTTP request returned unexpected response code "
+          "(400): 400 Bad Request, Error: ")
+ERRORS = [
+    (False, PREFIX + "Code: 117. DB::Exception: Unknown field found while parsing JSONEachRow format: "
+                     "kafka_offset: (at row 1): While executing ParallelParsingBlockInputFormat. (INCORRECT_DATA)"),
+    (True, PREFIX + "Code: 117. DB::Exception: Cannot parse JSON object here: : (at row 2). (INCORRECT_DATA)"),
+    (True, PREFIX + "Code: 27. DB::Exception: Cannot parse input: expected '\"' before: 'x': (while reading "
+                    "the value of key bytes): (at row 1). (CANNOT_PARSE_INPUT_ASSERTION_FAILED)"),
+    # a value that quotes the message must not turn a bad row into one that is retried forever
+    (True, PREFIX + "Code: 27. DB::Exception: Cannot parse input near 'Unknown field found while parsing'"),
+    (True, PREFIX + "Code: 469. DB::Exception: Constraint `prov_reject` for table sanzu.flows_local is violated. "
+                    "(VIOLATED_CONSTRAINT)"),
+    (False, "Post \"http://clickhouse-01:8123/\": dial tcp: connect: connection refused"),
+]
+
+
+def classification():
+    """Run the DATA-error expressions of pipeline.yaml and replay.yaml on ERRORS."""
+    def expression(name, marker):
+        with open(os.path.join(ROOT, "connect", name)) as f:
+            lines = f.read().splitlines()
+        i = next(n for n, line in enumerate(lines) if line.strip() == marker)
+        out = []
+        for line in lines[i + 1:]:
+            if line.strip() in ("output:", "processors:"):
+                return " ".join(out)
+            out.append(line.strip())
+        raise Fail(f"connect/{name}: no end of the DATA-error check")
+
+    checks = {
+        "pipeline.yaml": expression("pipeline.yaml", "- check: &data_error >-").replace(
+            '@fallback_error.or("")', "this.e"),
+        os.path.join("dlq", "replay.yaml"): expression(os.path.join("dlq", "replay.yaml"), "- check: >-").replace(
+            "errored() && ", "").replace("error()", "this.e"),
+    }
+    for name, expr in checks.items():
+        r = subprocess.run(["docker", "run", "--rm", "-i", "redpandadata/connect:4.121.0", "blobl",
+                            f"root = {expr}"], input="".join(json.dumps({"e": e}) + "\n" for _, e in ERRORS),
+                           capture_output=True, text=True, timeout=120)
+        got = r.stdout.split()
+        if len(got) != len(ERRORS):
+            raise Fail(f"connect/{name}: could not evaluate {expr!r}: {r.stderr[-300:]}")
+        for (data, text), g in zip(ERRORS, got):
+            eq(g == "true", data, f"connect/{name}: DATA error? {text[len(PREFIX):][:90] or text[:90]}")
+
+
+def column(add):
+    """Add or drop the column the 'newer' Connect writes; Distributed last when adding and
+    first when dropping, so that it never has a column flows_local lacks."""
+    for table in (("flows_local", "flows") if add else ("flows", "flows_local")):
+        q(f"ALTER TABLE sanzu.{table} ON CLUSTER sanzu "
+          + ("ADD COLUMN IF NOT EXISTS upgrade_probe UInt8 DEFAULT 0" if add
+             else "DROP COLUMN IF EXISTS upgrade_probe"))
+
+
+def newer_schema(tmp, run):
+    skip = q("SELECT getSetting('input_format_skip_unknown_fields')", "sanzu_ingest")
+    if skip not in ("0", "false"):
+        raise Fail(f"user sanzu_ingest has input_format_skip_unknown_fields={skip}: its profile must set 0, "
+                   "or a column missing from the table is silently dropped")
+    start = int(time.time())
+    tag = f"upg{start}"
+    t = run["upgrade_time"]
+    exporter = run["exporter"].split(":")[-1]
+    connect = os.path.join(tmp, "newer")
+    shutil.copytree(os.path.join(ROOT, "connect"), connect)
+    path = os.path.join(connect, "pipeline.yaml")
+    with open(path) as f:
+        text, n = re.subn(r"^( +)root\.enrich_missing = \[\]$", r"\g<0>\n\1root.upgrade_probe = 1",
+                          f.read(), flags=re.M)
+    eq(n, 1, "place to add the new field in pipeline.yaml")
+    with open(path, "w") as f:
+        f.write(text)
+    sh(["chmod", "-R", "a+rX", tmp])
+    run["containers"] += [f"{tag}-connect", f"{tag}-replay"]
+    run["topics"] += [tag, f"{tag}-dlq"]
+    for topic in (tag, f"{tag}-dlq"):
+        kafka(f"kafka-topics.sh --bootstrap-server kafka:9092 --create --topic {topic} --partitions 1")
+    q(f"ALTER TABLE sanzu.flows_local ON CLUSTER sanzu ADD CONSTRAINT prov_reject CHECK src_port != {REJECT_PORT}")
+    records = [(0, f"{tag}-{i}", flow(i, t, REJECT_PORT if i == 3 else 443, exporter)) for i in range(4)]
+    produce(tmp, records, tag)
+    sh(["docker", "run", "-d", "--name", f"{tag}-connect", "--network", NET, "-v", f"{connect}:/connect:ro",
+        "-e", f"KAFKA_TOPIC_RAW={tag}", "-e", f"KAFKA_TOPIC_DLQ={tag}-dlq", "-e", f"KAFKA_CONSUMER_GROUP={tag}",
+        "redpandadata/connect:4.121.0", "run", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"])
+
+    def logs():
+        r = subprocess.run(["docker", "logs", f"{tag}-connect"], capture_output=True, text=True, errors="replace")
+        return r.stdout + r.stderr
+
+    def stored():
+        has = q("SELECT count() FROM system.columns WHERE database = 'sanzu' AND table = 'flows' "
+                "AND name = 'upgrade_probe'") == "1"
+        rows = q(f"SELECT dst_port - 42000, {'upgrade_probe' if has else 0}, kafka_partition, kafka_offset "
+                 f"FROM sanzu.flows WHERE exporter_address = toIPv6('{run['exporter']}') AND time_received >= "
+                 f"toDateTime({t}) AND time_received < toDateTime({t + 60}) ORDER BY dst_port, kafka_offset")
+        return [tuple(int(x) for x in line.split("\t")) for line in rows.splitlines()]
+
+    def dead():
+        out = kafka(f"kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic {tag}-dlq 2>/dev/null")
+        return sum(int(line.split(":")[2]) for line in out.split())
+
+    # held: retried, nothing stored, dead-lettered or committed
+    waitfor("the newer Connect never tried to insert", lambda: "Unknown field found" in logs(), 60)
+    time.sleep(20)  # several retries
+    eq(stored(), [], "rows stored while the table lacks the column")
+    eq(dead(), 0, "records in the DLQ while the table lacks the column")
+    eq(committed(tag, tag).get(0, 0), 0, "committed offset while the table lacks the column")
+    # migrated: the good rows are stored with the value; the bad row is still a bad row
+    column(add=True)
+    waitfor("held rows not stored after the column was added", lambda: len(stored()) >= 3 and dead() >= 1, 60)
+    waitfor("offsets not committed", lambda: committed(tag, tag).get(0, 0) >= 4, 60)
+    eq(stored(), [(i, 1, 0, i) for i in range(3)], "(flow, new column, partition, offset) after the migration")
+    eq(dead(), 1, "records in the DLQ after the migration")
+    sh(["docker", "rm", "-f", f"{tag}-connect"])
+
+    # the DLQ replay of a row with that column, while it is missing again: waits, same way
+    column(add=False)
+    q("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT prov_reject")
+    log = os.path.join(tmp, "replay.log")
+    with open(log, "w") as out:
+        replay = subprocess.Popen(
+            ["docker", "run", "--rm", "--name", f"{tag}-replay", "--network", NET, "-v",
+             f"{os.path.join(ROOT, 'connect')}:/connect:ro", "-e", f"KAFKA_TOPIC_DLQ={tag}-dlq", "--entrypoint",
+             "sh", "redpandadata/connect:4.121.0", "/connect/dlq/replay.sh", "--group", f"{tag}-replay",
+             "--idle", "8"], stdout=out, stderr=subprocess.STDOUT)
+
+    def replay_log():
+        with open(log, errors="replace") as f:
+            return f.read()
+
+    waitfor("the replay does not report the unknown field", lambda: "Unknown field found" in replay_log(), 60)
+    time.sleep(15)  # longer than --idle: a record being retried keeps the run going
+    eq((replay.poll(), len(stored()), dead()), (None, 3, 1),
+       "(replay exit status, rows stored, DLQ records) while the column is missing")
+    column(add=True)
+    replay.wait(timeout=90)
+    if replay.returncode != 0 or " replayed=1 redlq=0 " not in replay_log():
+        raise Fail(f"replay did not store the held row:\n{replay_log()[-800:]}")
+    got = stored()
+    eq([(r[0], r[2], r[3]) for r in got], [(i, 0, i) for i in range(4)], "after replay: (flow, partition, offset)")
+    eq(got[3][1], 1, "new column of the replayed row")
 
 
 def chx(replica, sql):
@@ -219,6 +371,12 @@ def reconciled(hours):
 
 def cleanup(run):
     """Remove every row of this run from raw and the rollups, then prove they agree."""
+    for name in run.get("containers", []):
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+    for topic in run.get("topics", []):
+        kafka(f"kafka-topics.sh --bootstrap-server kafka:9092 --delete --if-exists --topic {topic}")
+    if run.get("containers"):
+        column(add=False)
     q("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS prov_reject")
     if "exporter" not in run:
         return
@@ -251,7 +409,9 @@ def live(tmp, run):
     burst1 = [rec(0, i) for i in range(4)] + [
         rec(1, 8), rec(1, 9), (1, f"{tag}-garbage", b"not a goflow2 record"), rec(1, 10, REJECT_PORT)]
     burst2 = [rec(0, i) for i in range(4, 8)] + [rec(1, i) for i in range(11, 16)]
-    run.update(exporter=f"::ffff:{exporter}", hours=sorted({x - x % 3600 for x in (t, t + 15)}), ends={})
+    # step 8 uses the empty minute right after
+    run.update(exporter=f"::ffff:{exporter}", ends={}, containers=[], topics=[], upgrade_time=t + 60,
+               hours=sorted({x - x % 3600 for x in (t, t + 15, t + 60, t + 75)}))
     produce(tmp, burst1)
     time.sleep(5)  # generator records get offsets between the two bursts
     produce(tmp, burst2)
@@ -409,6 +569,14 @@ def edge_cases(tmp):
 
 
 def main():
+    if sys.argv[1:] == ["--static"]:
+        try:
+            static_checks()
+            classification()
+        except (Fail, OSError, subprocess.TimeoutExpired) as e:
+            print(f"provenance: FAIL: {e}", file=sys.stderr)
+            return 1
+        return 0
     tmp = tempfile.mkdtemp()
     run, rc = {}, 0
     errors = (Fail, OSError, subprocess.TimeoutExpired, ValueError, KeyError)
@@ -416,8 +584,10 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
         static_checks()
+        classification()
         edge_cases(tmp)
         live(tmp, run)
+        newer_schema(tmp, run)
     except errors as e:
         print(f"provenance: FAIL: {type(e).__name__}: {e}", file=sys.stderr)
         rc = 1

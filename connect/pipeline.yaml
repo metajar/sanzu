@@ -214,10 +214,13 @@ pipeline:
 # ClickHouse runs inserts with distributed_foreground_insert=1 (user sanzu_ingest,
 # Docker and Helm alike), so an ack means the rows are on every target shard and a
 # rejected row fails the INSERT itself.
-# input_format_skip_unknown_fields=1 (also the 26.8 default) is pinned on both INSERTs: a
-# Connect newer than the schema (a column not migrated yet) then stores the row without
-# that column. With 0 ClickHouse answers Code 117, a DATA error, and good rows would be
-# dead-lettered.
+# One exception: "Code: 117 ... Unknown field found while parsing" is TRANSIENT, not DATA.
+# It means a row has a field the table has no column for, i.e. this Connect is newer than
+# the schema. Such rows are held (retried, offsets uncommitted, lag rises) until the
+# migration is applied: never stored without the value, never dead-lettered. This needs
+# input_format_skip_unknown_fields=0, which the sanzu_ingest profile sets; no INSERT here
+# overrides it (with 1, ClickHouse silently drops the value). The same holds for a field
+# no migration will ever add (a custom processor's typo): ingest stops until it is fixed.
 output:
   switch:
     cases:
@@ -256,7 +259,7 @@ output:
               fallback:
                 - label: clickhouse
                   http_client:
-                    url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&input_format_skip_unknown_fields=1'
+                    url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow'
                     verb: POST
                     headers:
                       Content-Type: application/x-ndjson
@@ -278,13 +281,14 @@ output:
                 - switch:
                     cases:
                       - check: &data_error >-
-                          @fallback_error.or("").re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b")
+                          @fallback_error.or("").re_match("\\(400\\)|Code: (6|16|26|27|38|41|53|69|70|72|117|131|321|349|441|467|469|675|676)\\b") &&
+                          !@fallback_error.or("").re_match("Code: 117\\. DB::Exception: Unknown field found while parsing")
                         output:
                           label: clickhouse_row
                           http_client:
                             # async_insert=0: ClickHouse would otherwise flush concurrent single-row
                             # INSERTs together, and a bad row would fail its good neighbours too.
-                            url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0&input_format_skip_unknown_fields=1'
+                            url: '${CLICKHOUSE_URL:http://clickhouse-01:8123}/?query=INSERT%20INTO%20sanzu.flows%20FORMAT%20JSONEachRow&async_insert=0'
                             verb: POST
                             headers:
                               Content-Type: application/x-ndjson
