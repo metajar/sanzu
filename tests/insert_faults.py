@@ -88,7 +88,7 @@ T2_FAULTS = ["retry-block", "ch-kill", "connect-kill", "connect-kill-ch-down", "
 EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "midnight",
              "rebalance-join", "rebalance-leave-kill", "rebalance-leave-graceful", "rebalance-stall",
              "zombie-late", "replica-down-wait", "replica-down-timeout", "group-reset", "replay-late",
-             "data-error-bisect", "dlq-replay-twice"]
+             "data-error-bisect", "dlq-replay-twice", "mv-race"]
 ALL_FAULTS = T2_FAULTS + EO_FAULTS
 # at-least-once is the control: accuracy-guard's faults only
 FAULTS = os.environ.get("FAULTS", " ".join(T2_FAULTS if MODE == "at-least-once" else ALL_FAULTS)).split()
@@ -1330,6 +1330,8 @@ def judge_exactly_once(fault, ds, part, note, info):
 
 def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     """Run one fault and judge it. Returns the new reconciliation baseline, or None to stop the run."""
+    if fault == "mv-race":
+        return run_mv_race(fid, nonce, meter, reconciled, result, problems, report)
     t0 = time.time()
     n = 20000 if fault == "retry-block" else 10000 if fault in BAD_FAULTS else RECORDS
     ds = Dataset(nonce, fid, n, midnight=fault == "midnight", bad=(5000,) if fault in BAD_FAULTS else ())
@@ -1485,6 +1487,167 @@ def ensure_connect_default():
     elif st != "running":
         run(["docker", "start", cid])
     wait_healthy("connect")
+
+
+
+# ---------------------------------------------------------------- mv-race (design U1a finding 1)
+
+PROM_URL = "http://localhost:%s" % ENV.get("PROMETHEUS_PORT", "9090")
+MVRACE_WAIT = int(os.environ.get("MVRACE_WAIT", "1500"))  # how long to wait for the natural alert path
+
+
+def prom(query):
+    url = PROM_URL + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
+    with urllib.request.urlopen(url, timeout=10) as r:
+        return json.loads(r.read())["data"]["result"]
+
+
+def mismatch_hours(rollup):
+    """sanzu_rollup_mismatch_hours for `rollup`, per replica (Prometheus' latest sample)."""
+    return {s["metric"]["replica"]: float(s["value"][1])
+            for s in prom('sanzu_rollup_mismatch_hours{rollup="%s"}' % rollup)}
+
+
+def alert_state(name):
+    return sorted({s["metric"].get("alertstate") for s in prom('ALERTS{alertname="%s"}' % name)} - {None})
+
+
+def rollup_counts(ds):
+    """flow_count held for the dataset by raw and each rollup, per replica."""
+    out = {}
+    for r in REPLICAS:
+        out[r] = {"raw": int(rows("SELECT count() FROM %s WHERE %s" % (on(r, "flows"), ds.where))[0][0])}
+        for t in ROLLUPS:
+            out[r][t] = int(rows("SELECT sum(flow_count) FROM %s WHERE %s" % (on(r, t), ds.where))[0][0] or 0)
+    return out
+
+
+def rebuild_5m(hour):
+    """The rebuild-from-raw procedure of docs/rollups.md for flows_5m, one whole hour."""
+    system_on("clickhouse-01",
+              "SET deduplicate_insert = 'disable'",
+              "ALTER TABLE sanzu.flows_5m_local DELETE WHERE time_received >= toDateTime(%d) AND "
+              "time_received < toDateTime(%d) SETTINGS mutations_sync = 2" % (hour, hour + 3600),
+              "INSERT INTO sanzu.flows_5m_local SELECT toStartOfFiveMinute(time_received) AS time_received, "
+              "sampling_rate, flow_type, exporter_address, exporter_name, exporter_site, exporter_role, "
+              "in_if_index, out_if_index, in_if_name, in_if_description, in_if_boundary, out_if_name, "
+              "out_if_description, out_if_boundary, in_if_speed, out_if_speed, src_as, dst_as, src_country, "
+              "dst_country, src_net_name, src_net_site, src_net_role, src_net_tenant, dst_net_name, "
+              "dst_net_site, dst_net_role, dst_net_tenant, ip_version, proto, tcp_flags, ip_tos, "
+              "forwarding_status, sum(bytes) AS bytes, sum(packets) AS packets, count() AS flow_count "
+              "FROM (SELECT * FROM sanzu.flows_local WHERE time_received >= toDateTime(%d) AND "
+              "time_received < toDateTime(%d)) GROUP BY ALL" % (hour, hour + 3600))
+    sync_replicas()
+
+
+def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
+    """Writer A's INSERT (token T) commits raw, a rollup's MV push fails (data error) and is never
+    healed; writer B then sends T again with longer, different content: raw and the other rollups
+    drop it, but flows_5m has no block under T and takes B's rows; B's remainder follows under a new
+    token. flows_5m is then over by the remainder. Direct HTTP INSERTs with the sink's token format;
+    the sink is not involved (its counters stay 0)."""
+    t0 = time.time()
+    ds = Dataset(nonce, fid, 2000)
+    split = ds.n // 2
+    note, bad = {"sink_involved": False}, []
+    sink_before = meter.snapshot()[0]
+    first_offset = nonce % 10**9  # a made-up position: no real flows-raw record has it (no provenance columns)
+    token = "flows-raw:%d:%d:%d:s1" % (900 + fid, first_offset, ds.time_of(0))
+    token2 = "flows-raw:%d:%d:%d:s1" % (900 + fid, first_offset + split, ds.time_of(split))
+
+    def body(lo, hi):
+        return ("\n".join(json.dumps({
+            "time_received": ds.time_of(i), "exporter_address": ds.exp_text[i % EXPORTERS],
+            "src_addr": ipv6_text(ds.src(i)), "sampling_rate": 1000, "bytes": ds.bytes_of(i),
+            "packets": ds.packets_of(i)}) for i in range(lo, hi)) + "\n").encode()
+
+    def send(lo, hi, tok):
+        ch("INSERT INTO sanzu.flows FORMAT JSONEachRow", data=body(lo, hi), user="sanzu_ingest",
+           params="insert_deduplication_token=" + urllib.parse.quote(tok))
+
+    steps = {}
+    try:
+        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu ADD CONSTRAINT eo_mv_race CHECK flow_count < 0")
+        try:
+            send(0, split, token)  # A
+            steps["A_error"] = None
+        except Fail as e:
+            steps["A_error"] = str(e)[:200]
+    finally:
+        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_mv_race")
+    sync_replicas()
+    steps["after_A"] = rollup_counts(ds)
+    if "469" not in (steps["A_error"] or ""):
+        bad.append("mv-race: writer A's INSERT did not fail with the constraint error (469): %s" % steps["A_error"])
+    send(0, ds.n, token)  # B, same token, longer content
+    sync_replicas()
+    steps["after_B"] = rollup_counts(ds)
+    send(split, ds.n, token2)  # B's remainder under a new token
+    settle()
+    steps["after_remainder"] = rollup_counts(ds)
+    t_done = time.time()
+    final = steps["after_remainder"]["clickhouse-01"]
+    note["steps"] = steps
+    if steps["after_A"]["clickhouse-01"]["raw"] != split:
+        bad.append("mv-race: the failed INSERT left %d raw rows, want %d (an aborted INSERT proves nothing)"
+                   % (steps["after_A"]["clickhouse-01"]["raw"], split))
+    if final["raw"] != ds.n or final["flows_1m"] != ds.n or final["flows_1h"] != ds.n:
+        bad.append("mv-race: raw / flows_1m / flows_1h hold %s, want %d each" % (final, ds.n))
+    over = final["flows_5m"] - final["raw"]
+    note["flows_5m_over_by"] = over
+    if over != ds.n - split:
+        bad.append("mv-race: flows_5m is over raw by %d, expected the remainder (%d): the residual did "
+                   "not reproduce" % (over, ds.n - split))
+    part, found, _stored = measure("mv-race", ds)
+    bad += [b for b in found if "flows_5m" not in b]
+    # reconciliation: the natural path first (nothing forced), then forced
+    base = mismatch_hours("5m")
+    nat = None
+    end = t_done + MVRACE_WAIT
+    while time.time() < end:
+        got = mismatch_hours("5m")
+        if got and max(got.values()) > 0:
+            nat = round(time.time() - t_done)
+            break
+        time.sleep(15)
+    note["reconcile_mismatch_hours_before"] = base
+    note["natural_reconcile_seen_in_prometheus_after_s"] = nat
+    if nat is not None:
+        for _ in range(40):  # the alert has `for: 5m`
+            states = alert_state("SanzuRollupMismatch")
+            if "firing" in states:
+                note["alert_firing_after_s"] = round(time.time() - t_done)
+                break
+            time.sleep(15)
+        note["alert_states"] = alert_state("SanzuRollupMismatch")
+    t1 = time.time()
+    after = reconcile()
+    note["forced_reconcile_seconds"] = round(time.time() - t1, 1)
+    gaps = {r: gap(after[r]["5m"]) for r in REPLICAS}
+    note["rollup_reconcile_5m_raw_minus_rollup"] = gaps
+    if not all(after[r]["5m"]["differs"] and gaps[r][0] < 0 for r in REPLICAS):
+        bad.append("mv-race: rollup_reconcile does not report flows_5m as over raw on every replica: %s" % gaps)
+    if nat is None:
+        note["natural_reconcile_note"] = ("no mismatch in Prometheus within %d s of the last INSERT; the scheduled "
+                                          "refresh runs every 15 min" % MVRACE_WAIT)
+    note["sink"] = sink_delta(meter, sink_before)
+    # rebuild from raw
+    rebuild_5m(HOUR)
+    fixed = rollup_counts(ds)
+    note["after_rebuild"] = fixed
+    after2 = reconcile()
+    if any(fixed[r]["flows_5m"] != fixed[r]["raw"] for r in REPLICAS) or any(
+            after2[r]["5m"]["differs"] for r in REPLICAS):
+        bad.append("mv-race: after the rebuild flows_5m still differs from raw: %s / %s" % (fixed, after2))
+    note["seconds"] = round(time.time() - t0)
+    log("mv-race: %s" % json.dumps(note, default=str))
+    report["faults"]["mv-race"] = {"note": note, "rows": part}
+    result += part
+    problems += ["mv-race: " + b if not b.startswith("mv-race") else b for b in bad]
+    for t in TABLES:
+        delete_where("%s_local" % t, ds.where)
+    sync_replicas()
+    return reconcile()
 
 
 
