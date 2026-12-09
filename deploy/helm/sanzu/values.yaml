@@ -312,7 +312,7 @@ connect:
   # Private CA certificates (PEM) to trust besides the public ones, e.g. for an internal NetBox:
   #   extraCaSecrets: [{name: netbox-ca, key: ca.crt}]
   extraCaSecrets: []
-  # Go's soft memory limit (GOMEMLIMIT). Empty: 90 % of resources.limits.memory (Mi or Gi).
+  # Go's soft memory limit (GOMEMLIMIT). Empty: 80 % of the memory limit (Mi or Gi) in exactly-once, 90 % in at-least-once.
   goMemLimit: ""
   # The enrichers' warm-start snapshots (/var/lib/sanzu-enrich). Default: an emptyDir, which
   # survives a container restart but not a new pod. For that, give a volume source, e.g.
