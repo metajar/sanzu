@@ -117,7 +117,7 @@ spec:
         # and the original part's rows (part_log); columns only, no query text
         - GRANT SHOW COLUMNS ON system.part_log
         - GRANT SHOW COLUMNS ON system.query_log
-        - GRANT SELECT(database, table, partition_id, part_name, event_type, rows, query_id, event_time, merged_from) ON system.part_log
+        - GRANT SELECT(database, table, partition_id, part_name, event_type, rows, query_id, event_date, event_time, merged_from) ON system.part_log
         - GRANT SELECT(query_id, initial_query_id, type, event_date, Settings) ON system.query_log
       # Grafana.
       grafana/password:

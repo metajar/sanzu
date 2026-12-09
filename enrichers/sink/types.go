@@ -298,12 +298,13 @@ const (
 // PartOrigin is how a stored part was created, read from system.part_log (rows, time) and
 // system.query_log (the insert_deduplication_token of the creating INSERT).
 type PartOrigin struct {
-	Part   string    // the original (level 0) part name
-	Host   string    // the replica that created it (part names repeat across shards)
-	Merged bool      // the part is a merge result (Token empty): the rows of its INSERTs cannot be told apart any more
-	Rows   int64     // rows of the original part
-	Token  string    // "" when query_log has no token for it
-	At     time.Time // creation time
+	Part     string    // the original (level 0) part name
+	Host     string    // the replica that created it (part names repeat across shards)
+	Block    int64     // its block number (min = max of a level-0 part): persisted per row as _block_number once migration 0205 ran
+	ViaMerge bool      // reached through a merge: the stored part holding its rows is a merge result
+	Rows     int64     // rows of the original part
+	Token    string    // "" when query_log has no token for it
+	At       time.Time // creation time
 }
 
 // RawRow is a stored row's identity.
@@ -323,11 +324,12 @@ type Backend interface {
 	// PartOrigins traces the given parts (of the day partition) back through merges to the parts
 	// the INSERTs created and returns their rows and tokens. complete is false when part_log has no
 	// entry for some name (not flushed yet, disabled, expired) or query_log has none for a leaf.
-	PartOrigins(ctx context.Context, day int, parts []string) (origins []PartOrigin, complete bool, err error)
-	// PartRows returns the rows of the part with exactly this name (an INSERT's original part, as
-	// long as it has not been merged) for (day, partition), over the given replicas (the claim's shard: part names repeat across shards), and the
-	// replicas that answered. Empty: no such part (merged away, or dropped).
-	PartRows(ctx context.Context, day int, partition int32, part string, replicas []string) (rows []RawRow, answered []string, err error)
+	PartOrigins(ctx context.Context, day int, parts []string, hosts []string) (origins []PartOrigin, complete bool, err error)
+	// PartRows returns the rows of the INSERT that created the level-0 part with this block number
+	// (rows with _block_number = block in the day partition, over the given replicas: the claim's
+	// shard). _block_number is persisted per row from migration 0205 on, so it survives merges; a part
+	// merged before that returns something else and the caller's exact checks refuse it.
+	PartRows(ctx context.Context, day int, partition int32, block int64, replicas []string) (rows []RawRow, answered []string, err error)
 	// FetchesPending: a live replica has GET_PART entries for the day partition in
 	// system.replication_queue.
 	FetchesPending(ctx context.Context, day int, shard int) (bool, error)

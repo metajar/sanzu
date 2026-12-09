@@ -136,7 +136,7 @@ The render fails when:
 - `kafka partitions x (ceil(checkpointLimit / blocks.count) + 1)` exceeds 1024, the number of blocks the output holds at once (24 partitions with the defaults: 24 x (6 + 1) = 168);
 - `kafka.topics.flowsRaw.retentionHours` + 24 h is not below the 15-day raw TTL (360 h): a record still in Kafka after its raw row has expired would be stored again.
 
-**Switching the mode, and every upgrade to a version with a different pipeline: scale Connect to 0 first, then `helm upgrade`, then scale up** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; NOTES.txt prints it). **Do not switch the mode with a rolling update:** old and new pods would write the same partitions and can store rows twice. The rollback is `connect.delivery=at-least-once` with the same scale-to-0 first. Migrations 0203 and 0204 run in the pre-upgrade hook before the rollout, as the others do; the chart's ClickHouse settings and the `sanzu_ingest` grants the sink needs are in the same release.
+**Switching the mode, and every upgrade to a version with a different pipeline: scale Connect to 0 first, then `helm upgrade`, then scale up** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; NOTES.txt prints it). **Do not switch the mode with a rolling update:** old and new pods would write the same partitions and can store rows twice. The rollback is `connect.delivery=at-least-once` with the same scale-to-0 first. Migrations 0203, 0204 and 0205 run in the pre-upgrade hook before the rollout, as the others do; the chart's ClickHouse settings and the `sanzu_ingest` grants the sink needs are in the same release.
 
 ## Enrichers
 

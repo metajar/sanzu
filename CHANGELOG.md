@@ -35,7 +35,9 @@ at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/deliv
     limit at least `maxRows` + `blocks.count`, enough `max_in_flight`, `retentionHours` + 24 h below the 15-day raw TTL.
   - Migration 0203 raises `replicated_deduplication_window` to 100,000 on `flows_local` and the rollup tables and
     re-creates `sanzu.flows` with sharding key `kafka_partition + kafka_offset`; migration 0204 adds
-    `sanzu.provenance_check` (duplicate pairs per hour, refreshable view every 15 minutes, kept 30 days).
+    `sanzu.provenance_check` (duplicate pairs per hour, refreshable view every 15 minutes, kept 30 days); migration 0205
+    sets `enable_block_number_column = 1` on `flows_local` (`_block_number` persisted per row, +0.17 % compressed size) so the sink can
+    heal the rollups of a part an interrupted INSERT left short, even after the part was merged.
   - Metrics `sanzu_sink_*` and `sanzu_block_*`; alerts SanzuSinkPartitionBlocked, SanzuSinkUnverified,
     SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates, SanzuProvenanceCheckStale, each with a
     runbook entry; `SanzuRollupMismatch` has a new triage (audit first).
