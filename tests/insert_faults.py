@@ -757,15 +757,17 @@ def fault_keeper_unknown(ds, info):
     (once: Keeper has the block, the call reports a failure) + ..._when_recovering_from_hw_fault
     (regular: the recovery check fails too) = UNKNOWN_STATUS_OF_INSERT. The smt_* failpoints are
     SharedMergeTree's and do nothing here."""
+    # armed as soon as Connect fetches: a 50k backlog drains in seconds. The INSERT that hits it hangs ~145 s
+    # (Keeper operation timeout, measured) before the server answers 319.
     start_backlog(ds)
     since = server_time() - 2
-    info["stored_at_fault"] = wait_part_stored(ds)
     fps = ("replicated_merge_tree_commit_zk_fail_after_op",
            "replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault")
     try:
         for f in fps:
             eo_lib.failpoint(system_on, "clickhouse-01", f)
-        got = wait("no INSERT ended with Code 319", lambda: exceptions_seen(319, since), 300, every=5)
+        info["stored_at_fault"] = wait_part_stored(ds)
+        got = wait("no INSERT ended with Code 319", lambda: exceptions_seen(319, since), 420, every=5)
     finally:
         for f in fps:
             eo_lib.failpoint(system_on, "clickhouse-01", f, on=False)
