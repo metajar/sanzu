@@ -22,14 +22,20 @@ groups:
       - record: sanzu:connect_in_flows:rate1m
         expr: sum(rate(input_received{job="connect", label="flows_raw"}[1m]))
 
-      # Flows Connect handed to the ClickHouse output. output_sent counts the
-      # archived batches, not flows, so this reads the batch processor's input.
-      # The path follows the output layout in connect/pipeline.yaml.
+      # Flows Connect handed to the ClickHouse output. At-least-once mode: output_sent counts the
+      # archived batches, not flows, so this reads the batch processor's input (the path follows the
+      # output layout in connect/pipeline-at-least-once.yaml). Exactly-once mode: the sink counts
+      # rows itself, stored now (inserted) or found stored already (already_stored, the duplicates
+      # it prevented); rows it dead-letters are in sanzu:dlq_flows:rate1m. Only one mode runs, the
+      # other side is empty.
       - record: sanzu:connect_out_flows:rate1m
-        expr: sum(rate(processor_received{job="connect", path="root.output.switch.cases.1.output.retry.output.fallback.0.batching.processors.0"}[1m]))
+        expr: |
+          sum(rate(processor_received{job="connect", path="root.output.switch.cases.1.output.retry.output.fallback.0.batching.processors.0"}[1m]))
+          or
+          sum(rate(sanzu_sink_rows_total{job="connect", result=~"inserted|already_stored"}[1m]))
 
       # Flows Connect sent to the flows-dlq topic: decode failures (dlq) and rows ClickHouse
-      # rejected (insert_dlq). Neither DLQ output is batched.
+      # rejected (insert_dlq). Neither DLQ output is batched (both modes).
       - record: sanzu:dlq_flows:rate1m
         expr: sum(rate(output_sent{job="connect", label=~"dlq|insert_dlq"}[1m])) or vector(0)
 
