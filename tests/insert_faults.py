@@ -1905,7 +1905,8 @@ def audit(fault, ds, duplicates):
         # comparison of the run is the check for these faults)
         note["gaps_not_judged"] = {k: t[k] for k in ("missing", "unexplained")}
         t["missing"] = t["unexplained"] = 0
-    if t["missing"] or t["unexplained"] or t["conflicting_pairs"] or t["reused_offsets"]:
+    # 'missing' counts the dead-lettered records too (they are in the DLQ, not in raw): only the rest is a loss
+    if t["missing"] > t["dead_lettered"] or t["unexplained"] or t["conflicting_pairs"] or t["reused_offsets"]:
         problems.append("%s: provenance audit: %s" % (fault, t))
     if t["duplicate_rows"] != duplicates + others:
         problems.append("%s: provenance audit counts %d duplicate rows, the ID comparison %d (+%d of "
