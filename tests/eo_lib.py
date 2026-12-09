@@ -232,6 +232,7 @@ def summarize(total, gauge_max):
         "rollups_unverified": int(metric_sum(total, "sanzu_sink_rollups_unverified_total")),
         "detail_lookups": int(metric_sum(total, "sanzu_sink_detail_lookups_total")),
         "inserts": int(metric_sum(total, "sanzu_sink_inserts_total")),
+        "settles": int(metric_sum(total, "sanzu_sink_settles_total")),
         "blocked_visibility_max_s": int(max([v for k, v in gauge_max.items() if 'reason="visibility"' in k] or [0])),
         "blocked_predecessor_max_s": int(max([v for k, v in gauge_max.items() if 'reason="predecessor"' in k] or [0])),
         "errors": {k.split('class="')[1].rstrip('"}'): int(v) for k, v in total.items()

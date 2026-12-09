@@ -1267,15 +1267,15 @@ def provenance_check():
 
 
 def sink_table(report):
-    head = "%-13s %-24s %8s %8s %8s %6s %6s %6s %6s %8s %7s %s"
+    head = "%-13s %-24s %8s %8s %8s %6s %6s %6s %6s %8s %7s %7s %s"
     out = [head % ("mode", "fault", "inserted", "stored", "dlq", "lost", "unver", "rollU", "detail",
-                   "inserts", "visWait", "errors")]
+                   "inserts", "settles", "visWait", "errors")]
     for f, v in report["faults"].items():
         sk = v["note"].get("sink")
         if sk:
             out.append(head % (MODE, f, sk["inserted"], sk["already_stored"], sk["dlq"], sk["claims_lost"],
                                sk["unverified_blocks"], sk["rollups_unverified"], sk["detail_lookups"],
-                               sk["inserts"], sk["blocked_visibility_max_s"], sk["errors"] or "-"))
+                               sk["inserts"], sk["settles"], sk["blocked_visibility_max_s"], sk["errors"] or "-"))
     return "\n".join(out)
 
 
