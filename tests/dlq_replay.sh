@@ -298,7 +298,8 @@ kcat -t flows-dlq -P -H "sanzu_error=$err" -H sanzu_stage=insert /w/down-0.json 
   fail "producing to flows-dlq"
 n=$(dlq_count)
 compose stop clickhouse-01 >"$tmp/out" 2>&1 || fail "stopping clickhouse-01"
-timeout 180 make -s dlq-replay ARGS="--from $START --idle $IDLE --group $G-down" >"$tmp/down" 2>&1 &
+# only clickhouse-01 is listed: with both URLs the sink would fail over to clickhouse-02 and the replay would finish
+CLICKHOUSE_URLS=http://clickhouse-01:8123 timeout 180 make -s dlq-replay ARGS="--from $START --idle $IDLE --group $G-down" >"$tmp/down" 2>&1 &
 pid=$!
 sleep $((IDLE + 12))
 kill -0 "$pid" 2>/dev/null || { cp "$tmp/down" "$tmp/out"; fail "outage: the replay gave up while ClickHouse was down"; }
