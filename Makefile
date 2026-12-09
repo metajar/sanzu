@@ -44,6 +44,7 @@ connect-image: ## Build sanzu-connect:<VERSION>, Redpanda Connect with the Sanzu
 
 enrichers-gen: ## Write everything derived from the enricher definitions (needs Go; `sanzu-enrich gen`)
 	cd enrichers && go run ./cmd/sanzu-enrich gen
+	python3 deploy/docker/gen_enrichers_env.py
 
 test-enrichers: ## Enricher checks without a stack: Go vet/test -race, licences, broken sources, hit-path gate
 	tests/enrichers_unit.sh

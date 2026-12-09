@@ -175,7 +175,8 @@ to the dead letter queue.
 
 ### Docker
 
-The variables above go in `.env` or the shell; `deploy/docker/connect.yaml` passes them on. For your
+The variables above go in `.env` or the shell; compose passes them on (the list,
+`deploy/docker/connect-enrichers.yaml`, is generated). For your
 own NetBox:
 
 ```sh
@@ -235,7 +236,7 @@ names the ten most missed keys of each enricher every five minutes.
 | `SanzuEnricherUnavailable` | over 1 % of an enricher's flows are `:unavailable` for 10 min | `unavailable_total` by `reason`, Connect's log |
 | `SanzuEnricherBreakerOpen` | a lookup source has been failing for 5 min | the source |
 | `SanzuEnricherSyncRejected` | a list failed or was refused in the last 30 min (one failed request to the source is enough) | Connect's log: `sync failed` (source) or `sync rejected` (a real mass deletion? token rights) |
-| `SanzuEnricherDataStale` | no accepted list for 30 min (3 x the default `sync_interval`) | the source; edit the rule if you changed `sync_interval` or added a listed enricher |
+| `SanzuEnricherDataStale` | a listed enricher has had no accepted list for 3 x its `sync_interval` | the source |
 | `SanzuEnricherListLookupMismatch` | `List` and `Lookup` disagreed for a key | the enricher's code |
 | `SanzuEnricherSchemaMissing` | columns missing in ClickHouse (at once) | run the migrations, restart Connect |
 | `SanzuEnrichersNotRunning` | the whole processor could not be built | Connect's start-up log names the file |
@@ -283,7 +284,7 @@ cd .. && make enrichers-gen
 ```
 
 `gen` writes the import, `connect/enrichers/exporter_team.yaml`, the migration
-`clickhouse/migrations/0303_enrich_exporter_team.sql`, and the docs, variable list and manifest.
+`clickhouse/migrations/0303_enrich_exporter_team.sql`, the docs, manifest and variable lists.
 
 **4. Run it.** To try it, set in `connect/enrichers/exporter_team.yaml`:
 
@@ -320,10 +321,9 @@ it alone for 30 s. Meanwhile those flows are stored flagged `exporter_team:unava
 
 **5. Before you commit.** Put the `${SANZU_ENRICH_EXPORTER_TEAM_ENABLED:false}` and
 `${SANZU_ENRICH_EXPORTER_TEAM_URL:}` defaults back (with an enricher on in the file, `make test`
-fails: the pipeline tests expect it off). To deploy it, add its variables to `environment:` in
-`deploy/docker/connect.yaml` (`make test-enrichers-e2e` checks) and an `enrichers.exporter_team`
-block to `deploy/helm/sanzu/values.yaml` (`make test-helm` checks). If it is a listed enricher, add
-it to the `SanzuEnricherDataStale` alert.
+fails: the pipeline tests expect it off). Docker needs nothing more: `make enrichers-gen` added its
+variables to what compose passes to Connect. For Kubernetes, add an `enrichers.exporter_team` block
+to `deploy/helm/sanzu/values.yaml` (`make test-helm` checks). The alerts cover it as they are.
 
 Measured while writing this (16-core host, load 18-30, Docker images and Go modules already
 cached): scaffold 2 s, `go test -race` 6 s, `gen` 1 s, `make connect-image` 12 s, `make up` 30 s,

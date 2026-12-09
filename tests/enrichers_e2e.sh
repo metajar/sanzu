@@ -34,8 +34,10 @@ say() { [ "${E2E_VERBOSE:-0}" = 1 ] && echo "enrichers_e2e: $* ($(date +%T), loa
 # Every variable the enricher YAMLs and deploy/enrichers.env name reaches the Connect container.
 want_env=$({ grep -ho '\${SANZU_ENRICH_[A-Z0-9_]*' connect/enrichers/*.yaml | cut -c3-
              sed -n 's/^\(SANZU_ENRICH_[A-Z0-9_]*\)=.*/\1/p' deploy/enrichers.env; } | sort -u)
+have_env=$(docker compose -f deploy/docker/compose.yaml config --format json |
+  python3 -c 'import json, sys; print("\n".join(json.load(sys.stdin)["services"]["connect"]["environment"]))')
 for v in $want_env; do
-  grep -q "^      $v:" deploy/docker/connect.yaml || fail "deploy/docker/connect.yaml does not pass $v to Connect"
+  echo "$have_env" | grep -qx "$v" || fail "the Connect service does not accept $v (make enrichers-gen)"
 done
 
 envget() {
