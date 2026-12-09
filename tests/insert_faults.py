@@ -528,7 +528,7 @@ def fault_connect_kill(ds, info):
 def fault_connect_kill_ch_down(ds, info):
     """Kill Connect while ClickHouse has answered none of its INSERTs and Kafka is up."""
     connect, server = container("connect"), container("clickhouse-01")
-    run(["docker", "stop", connect])
+    run(["docker", "stop", "-t", "60", connect])
     ds.produce()
     run(["docker", "pause", server])
     try:
@@ -707,7 +707,7 @@ def exceptions_seen(code, since, replica="clickhouse-01"):
 def start_backlog(ds, after_start=None):  # noqa: F811 (replaces the T2 version: a hook after Connect is up)
     """Produce with Connect stopped, so the fault hits a Connect that is inserting flat out."""
     cid = container("connect")
-    run(["docker", "stop", cid])
+    run(["docker", "stop", "-t", "60", cid])
     ds.produce()
     run(["docker", "start", cid])
     wait_healthy("connect")
@@ -914,7 +914,7 @@ def fault_replica_down(ds, info, meter, timeout):
 def reset_group(ds, to="start"):
     """Stop Connect, reset the group's offsets (to the first record of the test, per partition;
     to='earliest': to the start of the topic), start Connect."""
-    run(["docker", "stop", "-t", "30", container("connect")])
+    run(["docker", "stop", "-t", "60", container("connect")])
     if to == "earliest":
         kafka_tool("kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group sanzu-connect "
                    "--topic flows-raw --reset-offsets --to-earliest --execute")
@@ -1692,7 +1692,7 @@ def sabotage(ds):
     elif SABOTAGE == "dup-raw":  # 5000 records twice in raw only: what a crashed server can leave
         views = ["sanzu.%s_mv" % t for t in ROLLUPS]
         connect = container("connect")
-        run(["docker", "stop", connect])  # nothing may be inserted while the views are detached
+        run(["docker", "stop", "-t", "60", connect])  # nothing may be inserted while the views are detached
         try:
             for v in views:
                 ch("DETACH TABLE %s" % v)
