@@ -705,8 +705,20 @@ def exceptions_seen(code, since, replica="clickhouse-01"):
         "AND event_time >= toDateTime(%d) AND query_kind = 'Insert'" % (replica, code, since))[0][0])
 
 
+def wait_lag_low(limit=5000):
+    """Precondition: Connect has caught up (a fault starts a catch-up of its own records only: exactly-once
+    Connect holds blocks in memory, and a leftover lag from an earlier fault OOM-killed it)."""
+    def lag():
+        ends, committed = end_offsets("flows-raw"), committed_offsets()
+        return sum(max(0, e - committed.get(p, 0)) for p, e in ends.items())
+
+    got = wait("consumer lag stays above %d" % limit, lambda: (lambda l: l if l < limit else None)(lag()), 900, every=5)
+    log("consumer lag before the fault: %s" % got)
+
+
 def start_backlog(ds, after_start=None):  # noqa: F811 (replaces the T2 version: a hook after Connect is up)
     """Produce with Connect stopped, so the fault hits a Connect that is inserting flat out."""
+    wait_lag_low()
     cid = container("connect")
     run(["docker", "stop", "-t", "60", cid])
     ds.produce()
