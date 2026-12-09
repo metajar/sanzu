@@ -723,7 +723,7 @@ def wait_lag_low(limit=5000):
     log("consumer lag before the fault: %s" % got)
 
 
-def start_backlog(ds, after_start=None):  # noqa: F811 (replaces the T2 version: a hook after Connect is up)
+def start_backlog(ds, after_start=None, on_ready=None):  # noqa: F811 (replaces the T2 version: a hook after Connect is up)
     """Produce with Connect stopped, so the fault hits a Connect that is inserting flat out."""
     wait_lag_low()
     cid = container("connect")
@@ -733,6 +733,8 @@ def start_backlog(ds, after_start=None):  # noqa: F811 (replaces the T2 version:
     wait_healthy("connect")
     wait("Connect /ready false", lambda: urllib.request.urlopen(CONNECT_URL + "/ready", timeout=5).status == 200,
          180, every=2)
+    if on_ready:  # before the first fetch: nothing has been inserted yet
+        on_ready()
     # /ready is true before the group has assigned partitions (a previous member's session may
     # have to expire first): wait for the first fetched record
     assert_sink_image()
@@ -748,10 +750,9 @@ def fault_lost_reply(ds, info):
     t = toxi()
     recreate_connect(via_proxy(t))
     # a 50k backlog drains in seconds: cut the replies as soon as Connect starts fetching, not after 15% is stored
-    t.toxic("latency", "downstream", latency=3000)  # slows every reply so the cut below still has INSERTs in flight
-    start_backlog(ds)
     since = server_time() - 2
-    t.toxic("limit_data", "downstream", bytes=0)
+    # the replies are cut from /ready on, before Connect fetches its first record: every INSERT commits unanswered
+    start_backlog(ds, on_ready=lambda: t.toxic("limit_data", "downstream", bytes=0))
     info["stored_at_fault"] = wait_part_stored(ds)
     time.sleep(LOST_REPLY_S)
     t.clear()
