@@ -610,34 +610,49 @@ func partBlocks(name string) (lo, hi int64, ok bool) {
 	return lo, hi, e1 == nil && e2 == nil && lo <= hi
 }
 
-// oldRefMargin is added to identical_retry_timeout for the reference part: block numbers are allocated at
-// commit, so a part with a lower block was committed before the reference part, give or take the time an
-// INSERT can spend between taking its block number and committing (bounded by the INSERT's timeouts).
+// oldRefMargin is added to identical_retry_timeout for the reference part. A block number is taken from Keeper
+// within the commit attempt of its part (a retried commit takes a new number), so a part with a lower block was
+// committed before the reference part, give or take one commit attempt, which the Keeper session bounds well
+// inside this margin.
 const oldRefMargin = 120 * time.Second
 
 // provablyOld reports whether a part with no creating event in the heal window is older than a retry could
-// be about. Block numbers of a partition are allocated in increasing order (Keeper), so they order parts
-// without any clock: the part is old when its highest block is not above the highest block of a part that
-// an INSERT created (NewPart, any replica of the shard) at least identical_retry_timeout + oldRefMargin ago.
-// Anything else (a higher block, an unparsable name, no such reference part in the last two days) is not
-// provably old. ref caches the reference block per call of PartOrigins (-2 not read, -1 none).
+// be about. Block numbers of a partition are allocated in increasing order (Keeper) while the INSERT runs, so
+// they order INSERTs without any clock: the part is old when its highest block is not above the highest block
+// of a part an INSERT created (NewPart, the claim's shard) at least identical_retry_timeout + oldRefMargin ago,
+// so its INSERT was sent before that. The reference counts only while the partition still holds an active part
+// at or above it on the shard (merges keep the highest block): a numbering that restarted (a re-created table)
+// has removed every such part. Measured on 26.8.55.16: DROP PARTITION and TRUNCATE do not restart it. Anything
+// else (a higher block, an unparsable name, no reference, no active part at or above it, no shard hosts) is not
+// provably old. ref caches the reference per call of PartOrigins (-2 not read, -1 none).
 func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, name, hostFilter string, healAge time.Duration, params url.Values, ref *int64) (bool, error) {
 	_, hi, ok := partBlocks(name)
-	if !ok {
+	if !ok || hostFilter == "" { // without the shard's hosts the blocks of another shard would be read
 		return false, nil
 	}
 	if *ref == -2 {
-		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT max(b) AS m, count() AS n FROM clusterAllReplicas(%s, view(`+
-			`SELECT toInt64OrNull(splitByChar('_', part_name)[3]) AS b FROM system.part_log WHERE database = %s AND table = %s `+
-			`AND partition_id = %s%s AND event_date >= today() - 2 AND event_type = 'NewPart' AND event_time <= now() - %d)) WHERE b IS NOT NULL`,
+		*ref = -1
+		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT max(hi) AS ref, count() AS n FROM clusterAllReplicas(%s, view(`+
+			`SELECT toInt64OrNull(splitByChar('_', part_name)[3]) AS hi FROM system.part_log WHERE database = %s AND table = %s `+
+			`AND partition_id = %s%s AND event_date >= today() - 2 AND event_type = 'NewPart' AND event_time <= now() - %d)) WHERE hi IS NOT NULL`,
 			sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), hostFilter,
 			int((healAge+oldRefMargin)/time.Second)), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return false, err
 		}
-		*ref = -1
-		if len(rows) == 1 && jint(rows[0], "n") > 0 {
-			*ref = jint(rows[0], "m")
+		if len(rows) != 1 || jint(rows[0], "n") == 0 {
+			return false, nil
+		}
+		r := jint(rows[0], "ref")
+		act, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT max(max_block_number) AS top, count() AS n FROM clusterAllReplicas(%s, view(`+
+			`SELECT max_block_number FROM system.parts WHERE database = %s AND table = %s AND partition_id = %s AND active%s))`,
+			sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), hostFilter),
+			params, b.cfg.LookupTimeout+2*time.Second)
+		if err != nil {
+			return false, err
+		}
+		if len(act) == 1 && jint(act[0], "n") > 0 && jint(act[0], "top") >= r {
+			*ref = r
 		}
 	}
 	return *ref >= 0 && hi <= *ref, nil
@@ -722,14 +737,11 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			created = created || e.typ == "NewPart" || e.typ == "MergeParts" || e.typ == "MutatePart"
 		}
 		if !created {
-			if !f.via {
-				complete = false // a requested part with no history in the window
-				continue
-			}
-			// A merge source with no creating event in the window. It is skipped only when it is provably
-			// older than anything a retry could be about; otherwise it is counted, never taken as old (its
-			// INSERT may be young but unlogged: the inserting replica crashed before its log flush or is
-			// down, a fetch is not logged yet, or the shard has one replica).
+			// A part (requested, a merge source or a mutation source) with no creating event in the window.
+			// It is skipped only when it is provably older than anything a retry could be about; otherwise
+			// it is counted, never taken as old (its INSERT may be young but unlogged: the inserting replica
+			// crashed before its log flush or is down, a fetch is not logged yet, or the shard has one
+			// replica). A replica that caught up or re-fetched a part sees old blocks: skipped, not counted.
 			old, err := b.provablyOld(ctx, cluster, day, f.name, hostFilter, healAge, params, &oldRef)
 			if err != nil {
 				return nil, false, err
