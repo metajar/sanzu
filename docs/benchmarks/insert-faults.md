@@ -46,7 +46,9 @@ Connect memory limit 1G = the shipped default, no overrides):
 | matrix C: sigterm x4, at-least-once control, sabotage | `sha256:d4c6e53ca0251aaf28c9f4363192cbbc794749a28d6ee61e3aa4b11f962e157e` | `e4557fc` | + `_block_number` persisted (0205) |
 | 2-shard `group-reset` stalls (`final10`, `final12`) | same `d4c6e53c…` | | unbounded heal retry still present |
 | 2-shard, lead head (`final15`, `final16`) | `sha256:833b76130ad3c8c09a951ce1a2fe11ab07ea9e7019c810a504c72c2a72cc2c13` | `572090a` | + U1d (565b47f: `mv_ok`, age at sight, block reuse, bounded heal reads) |
-| full `make test-eo-faults` (`20:58:31 start`) | `pending` | `pending` | |
+| rebalance sequence x2 (`final20`) | `sha256:5722c29ecf67d4cb26c065894d00e2d69b38fbe4e08c79296f99d29f53e5ab01` | `7252055` + `ch-kill` retry | lead d957e22: every sink INSERT is one block (parallel parsing off) |
+| full `make test-eo-faults` (`final22`, 00:11 start) | `sha256:3eee73929930c32e9ada824090b4864e0b0f5c19e1c67bc599382661728f6b6e` | `cd517ec` | same sources, rebuilt by `make up`; stopped at `group-reset` |
+| `final17-full` (full run before the fix) | `833b7613…` | `572090a` | **before d957e22** |
 
 ### What the harness checks (changes since the control)
 
@@ -236,9 +238,63 @@ Same faults, at-least-once pipeline: 0 missing everywhere, duplicates only where
 | at-least-once | retry-block | 1 | 20000 | 0 | 0 / 0 | +0 / +0 / +0 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 62 | 27 -> 9 |
 | at-least-once | stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 688 | 27 -> 9 |
 
-#### Full `make test-eo-faults`
+#### Full `make test-eo-faults` after the parallel-parsing fix (lead d957e22; 1 shard x 2 replicas)
 
-(pending)
+Image: the sequence runs (`final20`) used `sha256:5722c29ecf67d4cb26c065894d00e2d69b38fbe4e08c79296f99d29f53e5ab01`; the
+full run (`final22`) rebuilt on `make up` and ran `sha256:3eee73929930c32e9ada824090b4864e0b0f5c19e1c67bc599382661728f6b6e`
+(same sources: lead d957e22 plus this branch's harness commits; lead 41d27aa, which only reclassifies codes 164/452 as
+config errors, was not run). Harness commit of `final22`: `cd517ec`. Generator live, host load 5.5 -> 1.8 (-> 6.1 at the
+end). 24 faults ran in 5,591 s, then the run stopped on a failure at `group-reset`; `replay-late`, `data-error-bisect` and
+`dlq-replay-twice` did not run in it. `make test-eo-faults` therefore did **not** pass as one run; the failing faults were
+rerun alone (below). 0 missing in every row.
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | catch-up | 1 | 900000 | 0 | 0 / 0 | +0 / +0 / +0 | 909816 | 0 | 0 | 0 | 0 | 0 | - | 238 | 238 | 0 | 0 | 837 | 6 -> 2 |
+| exactly-once | ch-kill | 1 | 600000 | 0 | 0 / 0 | +0 / +0 / +0 | 607728 | 0 | 0 | 0 | 0 | 0 | - | 163 | 163 | 0 | 0 | 918 | 6 -> 2 |
+| exactly-once | connect-kill | 1 | 600000 | 0 | 0 / 0 | +0 / +0 / +0 | 616344 | 151918 | 0 | 0 | 0 | 0 | mv_ok 193 | 210 | 175 | 0 | 0 | 823 | 6 -> 2 |
+| exactly-once | connect-kill-ch-down | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 158168 | 0 | 0 | 0 | 0 | 0 | - | 88 | 88 | 0 | 0 | 819 | 6 -> 2 |
+| exactly-once | keeper-stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 156552 | 0 | 0 | 0 | 0 | 0 | - | 85 | 90 | 0 | 0 | 823 | 6 -> 2 |
+| exactly-once | keeper-stall-nodedup | 1 | 150000 | 0 | 548 / 548 | +1096 / +1096 / +1096 | 159320 | 0 | 0 | 0 | 0 | 0 | - | 94 | 102 | 0 | 0 | 841 | 6 -> 2 |
+| exactly-once | keeper-unknown | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 158104 | 0 | 0 | 0 | 0 | 0 | - | 107 | 108 | 0 | 0 | 823 | 6 -> 2 |
+| exactly-once | lost-reply | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 166800 | 40 | 0 | 0 | 0 | 0 | mv_ok 61 | 90 | 113 | 0 | 0 | 866 | 6 -> 2 |
+| exactly-once | midnight | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 173184 | 61327 | 0 | 0 | 0 | 0 | mv_ok 101 | 2002 | 1962 | 0 | 0 | 855 | 6 -> 2 |
+| exactly-once | midnight-alt | 1 | 200 | 0 | 0 / 0 | +0 / +0 / +0 | 6088 | 152 | 0 | 0 | 0 | 0 | mv_ok 4 | 123 | 119 | 0 | 0 | 35 | 6 -> 2 |
+| exactly-once | mv-fail-data | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 156800 | 0 | 0 | 0 | 0 | 23 | - | 89 | 89 | 0 | 0 | 824 | 6 -> 2 |
+| exactly-once | mv-fail-transient | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 152960 | 0 | 0 | 0 | 0 | 0 | - | 90 | 122 | 0 | 0 | 830 | 6 -> 2 |
+| exactly-once | mv-race | 1 | 2000 | 0 | 0 / 0 | +2000 / +2000 / +2000 | 125024 | 0 | 0 | 0 | 0 | 1 | - | 1812 | 1812 | 0 | 0 | - | 6 -> 2 |
+| exactly-once | rebalance-join | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 150064 | 3780 | 0 | 0 | 0 | 0 | mv_ok 57 | 69 | 64 | 0 | 0 | 844 | 6 -> 2 |
+| exactly-once | rebalance-leave-graceful | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 156584 | 852 | 0 | 0 | 0 | 0 | mv_ok 1 | 86 | 83 | 0 | 0 | 847 | 6 -> 2 |
+| exactly-once | rebalance-leave-kill | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 164560 | 12136 | 0 | 0 | 0 | 0 | mv_ok 7 | 103 | 101 | 0 | 0 | 839 | 6 -> 2 |
+| exactly-once | rebalance-stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 152896 | 14020 | 0 | 0 | 0 | 0 | mv_ok 44 | 78 | 72 | 0 | 0 | 848 | 6 -> 2 |
+| exactly-once | replica-down-timeout | 1 | 150000 | 0 | 96000 / 96000 | +192000 / +192000 / +192000 | 257400 | 11000 | 0 | 4 | 8 | 0 | mv_ok 16 | 108 | 112 | 0 | 0 | - | 6 -> 2 |
+| exactly-once | replica-down-wait | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 151264 | 4148 | 0 | 2 | 0 | 0 | mv_ok 3 | 104 | 103 | 0 | 0 | 616 | 6 -> 2 |
+| exactly-once | retry-block | 1 | 20000 | 0 | 0 / 0 | +0 / +0 / +0 | 1368 | 0 | 0 | 0 | 0 | 0 | - | 18 | 18 | 0 | 0 | 79 | 6 -> 2 |
+| exactly-once | retry-block-restart | 1 | 20000 | 0 | 0 / 0 | +0 / +0 / +0 | 6656 | 0 | 0 | 0 | 0 | 0 | - | 102 | 106 | 0 | 0 | 71 | 6 -> 2 |
+| exactly-once | sigterm-during-unknown-insert | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 137826 | 0 | 0 | 0 | 0 | 0 | - | 101 | 102 | 0 | 0 | 126 | 6 -> 2 |
+| exactly-once | stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 154864 | 0 | 0 | 0 | 0 | 0 | - | 91 | 91 | 0 | 0 | 826 | 6 -> 2 |
+| exactly-once | zombie-late | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 162832 | 25352 | 0 | 2 | 0 | 0 | mv_ok 11 | 96 | 90 | 0 | 0 | 858 | 6 -> 2 |
+
+Failures of the full run (`final22`) and what the reruns showed:
+
+| fault | failure in the full run | rerun alone |
+|---|---|---|
+| `stall` | "no INSERT failed or outlasted Connect's timeout": the pause of clickhouse-01 found nothing in flight there (the sink also writes to clickhouse-02) | missed again (`final23`); harness fixed to pause while an INSERT is on clickhouse-01; passes (`final24`: 1 failed INSERT, 3 deduplicated parts on clickhouse-02, 0 missing, 0 duplicates) |
+| `midnight` | Connect did not commit past the produced records within 180 s | passes (`final23`, 242 s, `already_stored` 69,193, 0 duplicates) |
+| `group-reset` | replay committed 150,000 of 150,000 but `already_stored` grew by 149,872 of 150,000 within 900 s | passes (`final23`, 98 s, rows identical before and after the reset, `already_stored` 150,472) |
+| `keeper-stall-nodedup` | **548 duplicate rows** on both replicas (rollups +548) | `final25`: **500 duplicate rows** again; `final26` (DEBUG, KEEP=1): passes, 0 duplicates. So 2 of 3 runs after the fix duplicate; every run before it (`final17-full`, matrix runs) had 0. Reported to the lead; not explained |
+| `replay-late`, `data-error-bisect`, `dlq-replay-twice` | not reached | pass (`final25`, 0 missing, 0 duplicates) |
+
+`keeper-stall-nodedup` sets `replicated_deduplication_window = 0` on purpose, which removes ClickHouse's protection for a
+re-sent block; the sink's own lookup is then the only guard, and a first INSERT that lands after the retry's lookup is stored
+twice. The duplicates are the same (partition, offset) rows, `claims_lost` 0, no `:v<n>` token. Whether the sink should
+cover this case is a decision for the sink's owner; the harness reports it and keeps failing the run.
+
+`ch-kill` in the full run: 1 kill attempt, hit (1 unfinished insert part). The kill is now retried up to 3 times when it
+lands between two INSERTs, and the attempts are reported.
+
+Rebalance sequence (join, leave-kill, leave-graceful, stall in one process, DEBUG, KEEP=1, fresh stack, `final20`): run 1 and
+run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in `rebalance-leave-graceful` (`final19`, below).
 
 
 ### Sabotage: every check fails when it should
@@ -303,6 +359,19 @@ failure lines (first lines of each):
    0 missing, 0 duplicates, rollups = raw. `connect-kill` needs 150,000 records: with 75,000-132,500 it repeatedly killed
    after everything was committed ("missed its window": a harness miss, not a sink failure; the 2-shard runs with 150,000
    hit).
+
+8. **Same dedup token, different row sets, both stored (fixed by lead d957e22).** `rebalance-stall` in the full run
+   (`final17-full`) and `rebalance-leave-graceful` in the sequence run `final19` (both **before the fix**) left 1,000
+   duplicate rows (same partition and offsets, on both replicas, rollups +1,000, `claims_lost` 0, no `:v<n>` token).
+   Evidence of `final19` (`CAPTURE/`): partition 17, offsets 14000-14999; two INSERTs started 10 ms apart, both with the
+   token `flows-raw:17:14000:1796850787:s1`, one of 1,000 rows (the join clone, block 214) and one of 11,000 rows (the
+   main Connect, offsets 14000-24999, block 215); neither was deduplicated. Root cause (lead, ClickHouse 26.8.55.16):
+   with `input_format_parallel_parsing=1` an HTTP INSERT body over 10 MiB (`min_chunk_bytes_for_parallel_parsing`) is
+   parsed in chunks and its dedup id is derived per chunk, so a same-token INSERT under 10 MiB gets a different id and both
+   are stored; identical re-sends still deduplicate. Fix: lead d957e22 sets `input_format_parallel_parsing=0`,
+   `max_insert_block_size=1048576` and `max_insert_block_size_bytes=0` on every sink INSERT, with a unit test and a live test
+   that fails without it. `rebalance-stall` alone x8 on the old image (`final18`) did not reproduce it: it needs an INSERT over 10 MiB racing a smaller one with the same token, which took the preceding rebalance faults in one process. After the fix the 4-fault rebalance sequence passed twice with 0 duplicates (`final20`).
+   Results of `final17-full` and `final19` are before the fix and are kept only as this evidence.
 
 ### What was not tested
 
