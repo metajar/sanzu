@@ -1,7 +1,8 @@
 # Query lanes and the dashboard query cache (T14)
 
 **Status: observed on a Docker stack (ClickHouse 26.8.55.16, one shard, two replicas).** The Helm
-chart's version has not been installed on a cluster. Statements marked "from source" come from the
+chart was installed on kind (single node, [results](results/20261210T012013Z-T13-helm-kind.txt)): both datasources answered as their
+ClickHouse users; the limits and the cache were not exercised there. Statements marked "from source" come from the
 sources of ClickHouse `v26.8.55.16-lts`, grafana-clickhouse-datasource `v4.25.0` (with clickhouse-go
 `v2.51.0` and sqlds `v5.6.0`) and Grafana `v13.3.2` and were not observed.
 
@@ -58,7 +59,8 @@ The Helm chart has the same two lanes with its own sizes (`clickhouse.grafanaLim
 `clickhouse.forensicsLimits`, `clickhouse.queryCache`, Secret key `forensics-password`; forensics memory 2 GB per query and
 `maxMemoryUsageForUser` 4 GB for all of them, which may not be below the per-query value; datasource
 `queryTimeout` = `forensicsLimits.maxExecutionTime` - 10; [chart README](../../deploy/helm/README.md#query-lanes)):
-rendered and asserted by `make test-helm`; not installed on a cluster yet.
+installed on kind, single node ([results](results/20261210T012013Z-T13-helm-kind.txt)); `existingSecret`, Helm 3 and several nodes
+were not tested.
 
 Dashboard profile `grafana`:
 

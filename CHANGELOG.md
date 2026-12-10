@@ -13,7 +13,7 @@ pinned and fault-tested, rollups are reconciled against raw flows, and every raw
 Kafka record it came from. Crash-replay double counting is now measured and detectable, but not
 prevented (see Known limitations below).
 Raw flows move to a cold disk after 3 days, and heavy searches get their own query lane; both are tested
-on a Docker stack, not on a Kubernetes cluster.
+on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Added
 
@@ -21,7 +21,9 @@ on a Docker stack, not on a Kubernetes cluster.
   raw flows stay 3 days on the ClickHouse data disk, then move to a `cold` disk (storage policy
   `sanzu_tiered`); deletion stays at 15 days. Docker and the Helm chart are wired; on Helm,
   `clickhouse.coldStorage.enabled` (default `false`: a directory of the data volume) chooses a second
-  volume. The chart is rendered and asserted by `make test-helm`; not installed on a cluster yet.
+  volume. On Helm: installed on kind (single node;
+  [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)): the upgrade from 0.1.1 lost no row in raw or
+  the rollups and a fresh install with the second volume worked; several nodes or shards, a real storage driver (`fsGroup`), Helm 3, `existingSecret`, switching `coldStorage` and moves by TTL over days were not tested.
   On a Docker stack `make test-tiered-retention` passes on a fresh stack
   ([results](docs/benchmarks/results/20261209T224047Z-T13-stack-tests.txt)) and so does the upgrade from a stack without `0213`/`0214`, with
   identical raw and rollup totals and no unfinished mutation ([results](docs/benchmarks/results/20261209T224047Z-T13-upgrade.txt)). Deletion at
@@ -31,7 +33,9 @@ on a Docker stack, not on a Kubernetes cluster.
   their own time (600 s), memory (800 MB per query, 1.2 GB for all of them), thread (4) and concurrency (4) limits (Docker values), used by
   Raw flow search. Dashboards run at a higher query priority. Helm:
   `clickhouse.forensicsLimits` (default 600 s, 2 GB per query and 4 GB for all of them, 4 threads, 4 queries), `clickhouse.queryCache`
-  (512 MiB per replica) and the Secret key `forensics-password`; rendered and asserted by `make test-helm`; not installed on a cluster yet.
+  (512 MiB per replica) and the Secret key `forensics-password`; installed on kind (single node;
+  [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)): both data sources answered as their users; the limits and the
+  cache were not exercised there.
 - **Dashboard query cache**: queries of the `grafana` user are cached in ClickHouse for 60 s, so a
   dashboard answer can be up to 60 s old. `make test-query-cache` checks that bound on a Docker stack
   (largest observed age of a missed row 59.64 s in two consecutive passes; not run on Kubernetes).
@@ -199,12 +203,17 @@ on a Docker stack, not on a Kubernetes cluster.
   `clickhouse-forensics` (Docker sets all of them; restart ClickHouse and Grafana, as `make up` does when
   the files changed). The `grafana` user's time and memory limits can no longer be lifted by setting
   them to 0.
-- **Upgrade, Helm** ([deploy/helm/README.md](deploy/helm/README.md#upgrading-an-existing-release); not
-  run on a cluster yet):
+- **Upgrade, Helm** (commands: [deploy/helm/README.md](deploy/helm/README.md#upgrading-an-existing-release);
+  run from 0.1.1 on kind, [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). In this order:
   - Add the key `forensics-password` to the ClickHouse users Secret **first** (with
     `clickhouse.auth.existingSecret`, to your own Secret).
-  - Then apply the new ClickHouseInstallation **before** `helm upgrade`: the migrations run in a
-    `pre-upgrade` hook against the deployed ClickHouse, and `0213` needs the storage policy there.
+  - Set `images.connect` to your copy of the Sanzu Connect image: 0.1.1 ran the stock image, which this
+    chart refuses.
+  - Apply the new ClickHouseInstallation **before** `helm upgrade` and wait until every replica has the
+    `sanzu_tiered` policy: the migrations run in a `pre-upgrade` hook against the deployed ClickHouse, and
+    `0213` needs the policy there.
+  - Stop Connect while migration `0303` runs, run `helm upgrade`, then restore Connect's replicas. Kafka
+    keeps the flows meanwhile (48 h by default).
   - Choose `clickhouse.coldStorage.enabled` **before parts reach the cold disk** (3 days after the
     upgrade; rows older than that go there at once): switching later mounts an empty directory over the
     old one and does not copy the files.
