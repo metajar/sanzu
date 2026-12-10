@@ -65,7 +65,8 @@ Connect memory limit 1G = the shipped default, no overrides):
   attempts; only a miss on the last attempt fails, and the attempts used are reported. A violation (missing,
   duplicate, uncounted short rollup) fails at once, on any attempt. The misses: `stall`/`ch-kill` hit no INSERT,
   `keeper-stall` no counted failed INSERT, `replica-down-*` no stored row above its committed offset at the kill,
-  `midnight` no kill between the first and last record. `lost-reply`: an INSERT in `system.processes`, replies cut,
+  `midnight` no kill between the first and last record, `connect-kill` no stored record with an uncommitted
+  offset at the kill, `rebalance-stall` no fetch by the second Connect under the stall. `lost-reply`: an INSERT in `system.processes`, replies cut,
   a deduplicated resend; `keeper-unknown`: an INSERT that ended with Code 159/319 and a resend or deduplicated
   part; `keeper-stall`: the sink counted a failed INSERT; `ch-kill`: unfinished INSERT parts or a counted failed
   INSERT; `connect-kill`: a stored record with an uncommitted offset; `replica-down-*`: a partition held with

@@ -618,11 +618,11 @@ def fault_connect_kill(ds, info):
         "stored_but_uncommitted": len(stored & uncommitted),
     }
     info["stored_uncommitted_ids"] = stored & uncommitted
-    if not stored & uncommitted:
-        raise Fail("connect-kill missed its window: no stored record with an uncommitted offset "
-                   "(%s)" % info["window"])
     run(["docker", "start", connect])
     wait_healthy("connect")
+    if not stored & uncommitted:  # after the restart, so that this attempt drains and is judged
+        raise Miss("connect-kill missed its window: no stored record with an uncommitted offset "
+                   "(%s)" % info["window"])
 
 
 def fault_connect_kill_ch_down(ds, info):
@@ -1064,7 +1064,11 @@ def fault_rebalance_stall(ds, info, meter):
         run(["docker", "pause", c])
     try:
         name, url = start_clone(meter, "join")
-        wait_clone_consuming(url)
+        try:
+            wait_clone_consuming(url)
+        except Fail as e:  # no rebalance under the stall: nothing to test (the clone stays: after_fault stops it)
+            raise Miss("the second Connect fetched nothing while ClickHouse was paused, so no rebalance happened: %s"
+                       % e)
         time.sleep(REBALANCE_STALL_S)
     finally:
         for c in cids:
