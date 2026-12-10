@@ -211,7 +211,7 @@
 <p>On each insert, materialized views fill three rollup tables, <code>flows_1m</code>, <code>flows_5m</code> and <code>flows_1h</code>. Retention: raw flows 15 days, rollups 7 days, 90 days and 365 days. Design: <a href="storage.html">Schema, rollups and retention</a>.</p>
 
 <h3 id="stream-5">Stream 5: ClickHouse to Grafana</h3>
-<p><span class="stream">5</span> Grafana reads with the read-only ClickHouse user <code>grafana</code> through the official ClickHouse data source (native protocol). Traffic overview, Top talkers, and Exporters and interfaces pick the raw table or a rollup from the selected time range; Raw flow search reads raw flows only. By default, Traffic overview and Top talkers count each packet once, where it enters the network. Tour: <a href="../operate/dashboards.html">Dashboards tour</a>.</p>
+<p><span class="stream">5</span> Grafana reads with the read-only ClickHouse user <code>grafana</code> through the official ClickHouse data source (native protocol). Traffic overview, Top talkers, and Exporters and interfaces pick the raw table or a rollup from the selected time range; Raw flow search reads raw flows only (unreleased: as a second user, <code>grafana_forensics</code>, with its own limits). By default, Traffic overview and Top talkers count each packet once, where it enters the network. Tour: <a href="../operate/dashboards.html">Dashboards tour</a>.</p>
 
 <h3 id="stream-e">Stream E: the dead-letter topic</h3>
 <p><span class="stream">E</span> Two kinds of record go to Kafka topic <code>flows-dlq</code>, each with Kafka headers (named values carried beside a record) that say what happened:</p>

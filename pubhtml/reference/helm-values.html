@@ -240,9 +240,22 @@
     <tr><td><code>clickhouse.keeper.resources.requests.memory</code></td><td><code>512Mi</code></td><td>Keeper memory request.</td></tr>
     <tr><td><code>clickhouse.keeper.resources.limits.memory</code></td><td><code>1Gi</code></td><td>Keeper memory limit.</td></tr>
     <tr><td><code>clickhouse.keeper.metricsPort</code></td><td><code>7000</code></td><td>Keeper Prometheus endpoint port (<code>/metrics</code>).</td></tr>
-    <tr><td><code>clickhouse.auth.existingSecret</code></td><td><code>""</code></td><td>Secret with keys <code>admin-password</code>, <code>ingest-password</code>, <code>grafana-password</code>, <code>metrics-password</code>. Empty: passwords are generated once and kept across upgrades.</td></tr>
-    <tr><td><code>clickhouse.grafanaLimits.maxExecutionTime</code></td><td><code>120</code></td><td>Seconds one query of the Grafana user may run. A Grafana editor cannot raise it.</td></tr>
+    <tr><td><code>clickhouse.auth.existingSecret</code></td><td><code>""</code></td><td>Secret with keys <code>admin-password</code>, <code>ingest-password</code>, <code>grafana-password</code>, <code>metrics-password</code> and (unreleased) <code>forensics-password</code>. Empty: passwords are generated once and kept across upgrades.</td></tr>
+    <tr><td><code>clickhouse.grafanaLimits.maxExecutionTime</code></td><td><code>120</code></td><td>Seconds one query of the Grafana user may run. A Grafana editor cannot raise it. Unreleased: at least 65 (the chart's schema refuses less), because by default Grafana's plugin asks for up to 65 seconds with each dashboard query (64 observed on the Docker stack).</td></tr>
     <tr><td><code>clickhouse.grafanaLimits.maxMemoryUsage</code></td><td><code>4000000000</code></td><td>Bytes of memory per Grafana query (the default server limit is 8Gi).</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxExecutionTime</code></td><td><code>600</code></td><td>Unreleased. Seconds one forensics query may run, at least 20. The data source's <code>queryTimeout</code> is this minus 10.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxMemoryUsage</code></td><td><code>2000000000</code></td><td>Unreleased. Bytes per forensics query; GROUP BY and ORDER BY spill to disk at half of it.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxMemoryUsageForUser</code></td><td><code>4000000000</code></td><td>Unreleased. Bytes for all running forensics queries together. The chart refuses to render if it is below <code>maxMemoryUsage</code>.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxThreads</code></td><td><code>4</code></td><td>Unreleased. Threads per forensics query.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxConcurrentQueries</code></td><td><code>4</code></td><td>Unreleased. Forensics queries at once, for all Grafana users together.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.priority</code></td><td><code>10</code></td><td>Unreleased. 2 or more; larger yields more. Dashboards are 1, the highest.</td></tr>
+    <tr><td><code>clickhouse.queryCache.maxSizeInBytes</code></td><td><code>536870912</code></td><td>Unreleased. Server query cache per replica; only dashboard queries use it.</td></tr>
+    <tr><td><code>clickhouse.queryCache.maxEntries</code></td><td><code>1024</code></td><td>Unreleased. Cached results kept.</td></tr>
+    <tr><td><code>clickhouse.queryCache.maxEntrySizeInBytes</code></td><td><code>8388608</code></td><td>Unreleased. A larger result is not cached.</td></tr>
+    <tr><td><code>clickhouse.queryCache.maxEntrySizeInRows</code></td><td><code>1000000</code></td><td>Unreleased. A result with more rows is not cached.</td></tr>
+    <tr><td><code>clickhouse.coldStorage.enabled</code></td><td><code>false</code></td><td>Unreleased. <code>true</code>: a second volume per replica for raw older than 3 days. <code>false</code>: a directory of the data volume. Choose before parts reach it.</td></tr>
+    <tr><td><code>clickhouse.coldStorage.size</code></td><td><code>500Gi</code></td><td>Unreleased. Size of the cold volume, when enabled.</td></tr>
+    <tr><td><code>clickhouse.coldStorage.storageClass</code></td><td><code>""</code></td><td>Unreleased. Its storage class; empty is the cluster's default.</td></tr>
     <tr><td><code>clickhouse.queryLogTTLDays</code></td><td><code>15</code></td><td>Days the query-text logs are kept. They hold the text of every query, including searched IPs; the default matches raw flows.</td></tr>
     <tr><td><code>clickhouse.tls.existingSecret</code></td><td><code>""</code></td><td>Secret with <code>tls.crt</code>, <code>tls.key</code>, <code>ca.crt</code>. Takes precedence when set.</td></tr>
     <tr><td><code>clickhouse.tls.certManager.issuerRef</code></td><td><code>{}</code></td><td>Set to render a cert-manager Certificate, for example <code>{kind: ClusterIssuer, name: internal-ca}</code>.</td></tr>

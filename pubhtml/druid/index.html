@@ -207,7 +207,7 @@
       <li>The speed difference is not verified.</li>
     </ul>
   </li>
-  <li><strong>Current-value lookups, analyst-owned cubes, query lanes and tiers, native Druid clients.</strong> Sanzu stamps attributes at processing time. Its dashboards are provisioned JSON: &ldquo;Edits made in the UI cannot be saved&rdquo; (<a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/dashboards/README.md</a>).</li>
+  <li><strong>Current-value lookups, analyst-owned cubes, service tiers, native Druid clients.</strong> (Two query lanes are unreleased.) Sanzu stamps attributes at processing time. Its dashboards are provisioned JSON: &ldquo;Edits made in the UI cannot be saved&rdquo; (<a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/dashboards/README.md</a>).</li>
 </ul>
 
 <h3 id="is-it-easier-to-run">Is it easier to run?</h3>
@@ -295,7 +295,7 @@
     <tr><th scope="row">Retention and tiering</th>
       <td>Load, drop and kill rules per tier and period; deep storage is the source of truth (https://druid.apache.org/docs/latest/operations/rule-configuration/). Segments with zero replicas can be queried through the MSQ engine's async SQL statements API, if &ldquo;at least one segment from the datasource is loaded onto a Historical&rdquo; or centralized schema is enabled (https://druid.apache.org/docs/latest/querying/query-deep-storage/).</td>
       <td>Polaris: precache and retention policies (https://docs.imply.io/polaris/data-lifecycle-management/).</td>
-      <td>Fixed TTLs: raw 15 days, 1m 7 days, 5m 90 days, 1h 365 days. No cold tier shipped. Backups are off by default, cover the 5m and 1h tables only, and restore needs the same shard count and empty tables.</td></tr>
+      <td>Fixed TTLs: raw 15 days, 1m 7 days, 5m 90 days, 1h 365 days. A cold disk for raw is unreleased. Backups are off by default, cover the 5m and 1h tables only, and restore needs the same shard count and empty tables.</td></tr>
     <tr><th scope="row">Query language</th>
       <td>Druid SQL and native JSON queries.</td>
       <td>Plus Pivot and the Polaris APIs.</td>

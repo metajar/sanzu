@@ -1,0 +1,31 @@
+<!-- Tiered storage for raw flows (migration 0213, docs/benchmarks/tiered-retention.md): recent parts
+     stay on the data disk, older ones move to the `cold` disk. Needed on every replica BEFORE 0213
+     runs and from then on: a server whose table names a missing policy does not load it. -->
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <!-- A local directory; mount other storage here to put the old parts elsewhere. -->
+            <cold>
+                <type>local</type>
+                <path>/var/lib/clickhouse-cold/</path>
+            </cold>
+        </disks>
+        <policies>
+            <sanzu_tiered>
+                <volumes>
+                    <!-- The hot volume. It must be called `default` and hold disk `default`: ClickHouse
+                         changes a table's storage_policy only if the new policy has every volume of
+                         the old one by name, with its disks. Listed first, so inserts go here. -->
+                    <default>
+                        <disk>default</disk>
+                    </default>
+                    <cold>
+                        <disk>cold</disk>
+                    </cold>
+                </volumes>
+                <!-- move_factor is left at ClickHouse's default (0.1): when the data disk has less
+                     than 10 % free, parts move to `cold` ahead of their TTL, which protects inserts. -->
+            </sanzu_tiered>
+        </policies>
+    </storage_configuration>
+</clickhouse>

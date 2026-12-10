@@ -191,7 +191,7 @@
   <li>Keep at least 3 replicas for availability.</li>
   <li>The chart defaults, 3 replicas with a 1 CPU request, suit about 5,000 flows/s.</li>
   <li>Kafka was not measured on Kubernetes. With 3 copies on Strimzi, expect about three times the disk and network writes.</li>
-  <li>This page gives no disk-size table. Unreleased (in the next release), the benchmark studies measure 38.6 bytes per raw flow and a worked table per replica for 1,000, 10,000 and 50,000 flows/s; its rollup rows are an <strong>upper bound for the independent-dimension zipf generator, not a forecast</strong>. See <a href="../reference/benchmarks.html#storage-and-rollup-ratio">Storage and rollup ratio</a>.</li>
+  <li>This page gives no disk-size table. Unreleased (in the next release), the benchmark studies measure 38.6 bytes per raw flow and a worked table per replica for 1,000, 10,000 and 50,000 flows/s; its rollup rows are an <strong>upper bound for the independent-dimension zipf generator, not a forecast</strong>. See <a href="../reference/benchmarks.html#storage-and-rollup-ratio">Storage and rollup ratio</a>. Raw flows then use two disks (3 days on the data disk, 12 on a cold one): <a href="../architecture/storage.html#hot-and-cold-disks">Hot and cold disks</a>.</li>
 </ul>
 <p>Check any extrapolated row with <code>make bench-loadtest</code> or real traffic before you rely on it.</p>
 

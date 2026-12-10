@@ -166,6 +166,7 @@
 
 <h2 id="data-sources-and-access">Data sources and access</h2>
 <p>Two data sources are provisioned: <code>clickhouse</code> (the flow database) and <code>prometheus</code> (health metrics). Grafana reads ClickHouse as the user <code>grafana</code>, which can only <code>SELECT</code> from the <code>sanzu</code> database, with caps on time and memory per query that cannot be raised. See <a href="security.html">Security model</a>.</p>
+<p><strong>Unreleased (in the next release).</strong> A third data source, <code>clickhouse-forensics</code> (user <code>grafana_forensics</code>), serves Raw flow search with longer, lower-priority queries; pick it in Explore for anything heavy. The other ClickHouse panels are cached for 60 seconds, so an answer can be up to 60 seconds old (Pipeline health, which refreshes every 30 seconds, does not use the cache). The cache's age limit was checked on a Docker stack (<code>make test-query-cache</code>), and on the Helm chart, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">installed on kind</a> (single node), both data sources answered; the cache and the limits were not exercised there.</p>
 
 <h2 id="settings-shared-by-the-traffic-dashboards">Settings shared by the traffic dashboards</h2>
 <h3 id="which-table-is-read">Which table is read</h3>
@@ -212,7 +213,7 @@
     <tr><td>Total traffic, Average bit rate, Total packets</td><td>Volume in the selected range, scaled.</td></tr>
     <tr><td>Flow records</td><td>How many records arrived (not scaled).</td></tr>
     <tr><td>Exporters</td><td>How many distinct routers reported. Ignores Count.</td></tr>
-    <tr><td>Distinct source addresses, Distinct destination addresses, and their per-bucket series (unreleased)</td><td>How many distinct addresses were seen, from sketch tables that reach back 90 days (5 minutes) or 365 days (1 hour). Each is an estimate and says so: <code>estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)</code>. They cover only flows stored since the migration. With sampling the value is a lower bound of the number of hosts, because only the addresses of stored flow records are counted.</td></tr>
+    <tr><td>Distinct source addresses, Distinct destination addresses, and their per-bucket series (unreleased)</td><td>How many distinct addresses were seen, from sketch tables that reach back 30 days (5 minutes) or 365 days (1 hour); a range that starts more than 30 days ago reads the hourly one, and whole buckets are counted. Each is an estimate and says so: <code>estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)</code>. They cover only flows stored since the migration. With sampling the value is a lower bound of the number of hosts, because only the addresses of stored flow records are counted.</td></tr>
     <tr><td>Traffic with unknown sampling rate</td><td>Share of reported bytes with rate 0. Ignores Count. 0 when every sampling rate is known; the Docker demo's NetFlow v5 <code>generator</code> keeps it above 0.</td></tr>
     <tr><td>Traffic not counted: unknown boundary</td><td>Share Count cannot place because the interface has no boundary. Left out of the other panels.</td></tr>
     <tr><td>Traffic (bits/s) and Packets/s by IP version</td><td>IPv4 against IPv6 over time.</td></tr>

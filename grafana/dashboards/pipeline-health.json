@@ -1364,7 +1364,7 @@
               "pluginVersion": "4.25.0",
               "format": 0,
               "queryType": "timeseries",
-              "rawSql": "SELECT time, sum(extra) AS \"duplicate rows\"\nFROM (\n  SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, 60) SECOND) AS time,\n         count() - groupBitmap(kafka_offset) AS extra\n  FROM sanzu.flows\n  WHERE $__timeFilter(time_received) AND kafka_partition != 65535\n  GROUP BY time, kafka_partition\n)\nGROUP BY time\nORDER BY time"
+              "rawSql": "SELECT time, sum(extra) AS \"duplicate rows\"\nFROM (\n  SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, 60) SECOND) AS time,\n         count() - groupBitmap(kafka_offset) AS extra\n  FROM sanzu.flows\n  WHERE $__timeFilter(time_received) AND kafka_partition != 65535\n  GROUP BY time, kafka_partition\n)\nGROUP BY time\nORDER BY time\nSETTINGS use_query_cache = 0"
             }
           ]
         },
@@ -1426,7 +1426,7 @@
               "pluginVersion": "4.25.0",
               "format": 1,
               "queryType": "table",
-              "rawSql": "SELECT if(count() = 0, NULL, sum(hi - lo + 1 - bitmapCardinality(bitmapSubsetInRange(stored, lo, hi + 1)))) AS \"offsets without a row\"\nFROM (\n  SELECT minIf(kafka_offset, inside) AS lo, maxIf(kafka_offset, inside) AS hi, countIf(inside) AS n,\n         groupBitmapState(kafka_offset) AS stored\n  FROM (\n    SELECT kafka_partition, kafka_offset,\n           time_received >= $__fromTime + INTERVAL 60 SECOND\n             AND time_received < least($__toTime, now() - INTERVAL 120 SECOND) AS inside\n    FROM sanzu.flows\n    WHERE time_received >= $__fromTime AND kafka_partition != 65535\n  )\n  GROUP BY kafka_partition\n  HAVING n > 0\n)"
+              "rawSql": "SELECT if(count() = 0, NULL, sum(hi - lo + 1 - bitmapCardinality(bitmapSubsetInRange(stored, lo, hi + 1)))) AS \"offsets without a row\"\nFROM (\n  SELECT minIf(kafka_offset, inside) AS lo, maxIf(kafka_offset, inside) AS hi, countIf(inside) AS n,\n         groupBitmapState(kafka_offset) AS stored\n  FROM (\n    SELECT kafka_partition, kafka_offset,\n           time_received >= $__fromTime + INTERVAL 60 SECOND\n             AND time_received < least($__toTime, now() - INTERVAL 120 SECOND) AS inside\n    FROM sanzu.flows\n    WHERE time_received >= $__fromTime AND kafka_partition != 65535\n  )\n  GROUP BY kafka_partition\n  HAVING n > 0\n)\nSETTINGS use_query_cache = 0"
             }
           ]
         }
