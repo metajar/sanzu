@@ -51,7 +51,8 @@ and bucket: rollups keep no IDs; the records span 4 minutes across a 5-minute bo
 difference than the tables show, when clickhouse/audit/provenance.py (run after each fault)
 reports missing or unexplained offsets or disagrees with the ID count, when something reached
 flows-dlq, when connect-kill-ch-down finds a committed offset whose record is not stored, when
-keeper-stall shows no late INSERT or no deduplicated resend, when a fault did not take effect, or (retry-block and
+keeper-stall shows no late INSERT or no deduplicated resend, when a fault did not take effect on any of its
+FAULT_ATTEMPTS (3) attempts (each miss is judged, then re-armed with a fresh backlog), or (retry-block and
 retry-block-restart only) on any duplicate.
 Duplicates caused by faults are reported, not failed.
 
@@ -121,6 +122,7 @@ RAW = "sanzu.flows_local" if SHARDS == 1 else "sanzu.flows"  # what a harness qu
 ROLLUPS = ("flows_1m", "flows_5m", "flows_1h")
 AUDIT = os.path.join(ROOT, "clickhouse", "audit", "provenance.py")
 FAULT_AT = 0.15  # fault once this share of the run is stored
+FAULT_ATTEMPTS = int(os.environ.get("FAULT_ATTEMPTS", "3"))  # attempts of a fault that misses (see Miss)
 BUCKET_SIZE = {"flows_1m": 60, "flows_5m": 300, "flows_1h": 3600}
 COMMIT_WAIT_S = 12  # more than two of Connect's 5 s commit periods, less than its 30 s timeout
 SERVICES = ("clickhouse-keeper", "kafka") + REPLICAS + ("connect",)
@@ -147,6 +149,12 @@ COMPOSE = ["docker", "compose"] + (["--env-file", ENV_PATH] if ENV_PATH else [])
 
 class Fail(Exception):
     pass
+
+
+class Miss(Fail):
+    """The fault did not take effect (its precondition did not hold, or it hit nothing): a timing miss of the harness,
+    not evidence. run_one judges the attempt's records as usual, then main re-arms the fault with a fresh backlog,
+    up to FAULT_ATTEMPTS attempts; only a miss on the last attempt fails the run."""
 
 
 def log(msg):
@@ -610,11 +618,11 @@ def fault_connect_kill(ds, info):
         "stored_but_uncommitted": len(stored & uncommitted),
     }
     info["stored_uncommitted_ids"] = stored & uncommitted
-    if not stored & uncommitted:
-        raise Fail("connect-kill missed its window: no stored record with an uncommitted offset "
-                   "(%s)" % info["window"])
     run(["docker", "start", connect])
     wait_healthy("connect")
+    if not stored & uncommitted:  # after the restart, so that this attempt drains and is judged
+        raise Miss("connect-kill missed its window: no stored record with an uncommitted offset "
+                   "(%s)" % info["window"])
 
 
 def fault_connect_kill_ch_down(ds, info):
@@ -1019,9 +1027,9 @@ def fault_midnight(ds, info, meter):
     time.sleep(2)
     stored = ds.stored()
     info["window"] = {"stored_at_kill": stored}
-    if not 0 < stored < ds.n and not ds.alternate:  # the 200-row case is a correctness check: no kill window needed
-        raise Fail("midnight missed its window: %d of %d records stored at the kill" % (stored, ds.n))
     recreate_connect({"CONNECT_INPUT_BATCH_COUNT": "3331", "CONNECT_INPUT_BATCH_PERIOD": "2s"})
+    if not 0 < stored < ds.n and not ds.alternate:  # the 200-row case is a correctness check: no kill window needed
+        raise Miss("midnight missed its window: %d of %d records stored at the kill" % (stored, ds.n))
     days = int(ch("SELECT uniqExact(toYYYYMMDD(time_received)) FROM %s WHERE %s" % (RAW, ds.where)))
     info["window"]["day_partitions_in_raw"] = days
     if days != 2 and not os.environ.get("SABOTAGE"):
@@ -1056,7 +1064,11 @@ def fault_rebalance_stall(ds, info, meter):
         run(["docker", "pause", c])
     try:
         name, url = start_clone(meter, "join")
-        wait_clone_consuming(url)
+        try:
+            wait_clone_consuming(url)
+        except Fail as e:  # no rebalance under the stall: nothing to test (the clone stays: after_fault stops it)
+            raise Miss("the second Connect fetched nothing while ClickHouse was paused, so no rebalance happened: %s"
+                       % e)
         time.sleep(REBALANCE_STALL_S)
     finally:
         for c in cids:
@@ -1134,10 +1146,15 @@ def fault_replica_down(ds, info, meter, timeout):
                                  "sanzu.flows_local) WHERE kafka_partition != 65535 GROUP BY _part, kafka_partition"):
             if part not in on02 and int(top) >= committed.get(int(p), 0):
                 pending += 1  # (part, partition) pairs
-        info["window"] = {"uncommitted_parts_only_on_clickhouse_01": pending, "committed_at_kill": committed}
+        stored = ds.stored()
+        info["window"] = {"uncommitted_parts_only_on_clickhouse_01": pending, "stored_at_kill": stored,
+                          "committed_at_kill": committed}
         if not pending:
-            raise Fail("precondition not met: no row stored on clickhouse-01 alone is above its committed offset "
-                       "(committed %s), so the restarted Connect has nothing to wait for" % committed)
+            # restart Connect (both replicas, clickhouse-01 up) so that this attempt's records drain and are judged
+            eo_lib.set_mode(run, COMPOSE, MODE, both)
+            raise Miss("precondition not met: no row stored on clickhouse-01 alone is above its committed offset "
+                       "(%d of %d records stored at the kill; committed %s), so the restarted Connect has nothing "
+                       "to wait for" % (stored, ds.n, committed))
         run(["docker", "stop", "-t", "30", server])
         # the restarted Connect has both replicas: it finds clickhouse-01 down and cannot see the rows on clickhouse-02
         if timeout:
@@ -1621,12 +1638,6 @@ def judge_exactly_once(fault, ds, part, note, info):
     bad = []
     allow = set() if STRICT_EO else ALLOW.get(fault, set())
     sk = note.get("sink", {})
-    if fault == "keeper-stall":
-        # the sink's INSERT carries max_execution_time = 30 s: the server kills the stalled INSERT (Code 159) instead
-        # of finishing it late, so there is no lost reply here (lost-reply covers it); the evidence is the sink's
-        # counted failed INSERTs
-        if not sum((sk.get("errors") or {}).values()):
-            bad.append("%s: the sink counted no failed INSERT (sanzu_sink_errors_total): the stall hit nothing" % fault)
     for r in part:
         if r["table"] == "flows":
             if r["duplicates"] and "dups" not in allow:
@@ -1684,23 +1695,29 @@ def judge_exactly_once(fault, ds, part, note, info):
         a1, a2 = info["replay_stored"]
         need.append((a1 == ds.n - 0 and a2 == a1, "dlq-replay-twice: rows stored after replay 1 / 2 = %s / %s, want %d / %d"
                      % (a1, a2, ds.n, ds.n)))
+    if note.get("missed"):  # the fault did not take effect: its evidence is absent by definition (see Miss)
+        need = []
     for ok, msg in need:
         if not ok:
             bad.append("%s: %s" % (fault, msg))
     return bad
 
 
-def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
-    """Run one fault and judge it. Returns the new reconciliation baseline, or None to stop the run."""
+def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, attempt=1, last=True):
+    """Run one attempt of a fault and judge it. Returns (the new reconciliation baseline, or None to stop the run;
+    why the attempt missed, or None). A miss is a problem only on the last attempt; a violation always is."""
     if fault == "mv-race":
-        return run_mv_race(fid, nonce, meter, reconciled, result, problems, report)
+        return run_mv_race(fid, nonce, meter, reconciled, result, problems, report), None
+    missed = None
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
          # stall: enough backlog left for another pause when the first one falls between two INSERTs
-         else 600000 if (fault in ("ch-kill", "connect-kill", "stall") and MODE == "exactly-once" and "RECORDS" not in os.environ)
+         # replica-down: stored rows must still be uncommitted at the kill; 150k drain before it on a warm stack
+         else 600000 if (fault in ("ch-kill", "connect-kill", "stall", "replica-down-wait", "replica-down-timeout")
+                         and MODE == "exactly-once" and "RECORDS" not in os.environ)
          else RECORDS)
     ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt", bad=(5000,) if fault in BAD_FAULTS else ())
     info = {"fault": fault}
@@ -1739,6 +1756,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
                  "replay-late": lambda: fault_replay_late(ds, info, meter),
                  "data-error-bisect": lambda: fault_data_error_bisect(ds, info),
                  "dlq-replay-twice": lambda: fault_dlq_replay_twice(ds, info)}[fault]()
+        except Miss as e:  # judged as usual (drain, count); re-armed by main
+            missed = str(e)
         except (Fail, OSError, subprocess.TimeoutExpired) as e:
             # stop here, but still report what the earlier faults found
             problems.append("%s: %s" % (fault, e))
@@ -1755,7 +1774,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     finally:
         after_fault(fault, meter)
     if stop:
-        return None
+        return None, None
     after = dedup_blocks()
     # the counter restarts with the server
     # parts ClickHouse dropped as duplicates: one deduplicated INSERT counts raw + 3 rollups
@@ -1764,12 +1783,12 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
         for r in REPLICAS if r in info.get("dedup_before", {})}}
     if fault not in RB:
         note["partitions"] = len(ds.partitions)
-        note["stored_at_fault"] = info["stored_at_fault"]
+        note["stored_at_fault"] = info.get("stored_at_fault")
     if "evidence" in info:
         evidence = info["evidence"]()
         note.update(evidence)
-        if not any(evidence.values()):
-            problems.append("%s: no INSERT failed or outlasted Connect's timeout, so the fault hit nothing" % fault)
+        if not any(evidence.values()) and not missed:
+            missed = "no INSERT failed or outlasted Connect's timeout, so the fault hit nothing"
     bad = []
     sabotage(ds)
     part, found, stored = measure(fault, ds)
@@ -1827,12 +1846,25 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
         note["claim_waiting_sample"] = info["claim_waiting"]["sample"]
     if MODE == "exactly-once":
         note["sink"] = sink_delta(meter, sink_before)
+        if fault == "keeper-stall" and not missed and not sum((note["sink"].get("errors") or {}).values()):
+            # the sink's INSERT carries max_execution_time = 30 s: the server kills the stalled INSERT (Code 159)
+            # instead of finishing it late, so there is no lost reply here (lost-reply covers it); the evidence is
+            # the sink's counted failed INSERTs
+            missed = "the sink counted no failed INSERT (sanzu_sink_errors_total): the stall hit nothing"
+        if missed:
+            note["missed"] = missed  # the judge skips the fault's own evidence, not the violations
         bad += judge_exactly_once(fault, ds, part, note, info)
-    log("%s: %s" % (fault, json.dumps(note, default=str)))
-    report["faults"][fault] = {"note": note, "rows": part}
-    result += part
+    note["attempt"] = attempt
+    if missed:
+        note["missed"] = missed
+        if last:
+            problems.append("%s: %s (attempt %d of %d)" % (fault, missed, attempt, FAULT_ATTEMPTS))
+    label = fault if attempt == 1 else "%s#%d" % (fault, attempt)
+    log("%s: %s" % (label, json.dumps(note, default=str)))
+    report["faults"][label] = {"note": note, "rows": part}
+    result += [dict(r, fault=label) for r in part]
     problems += bad
-    return reconciled
+    return reconciled, (missed if not bad else None)
 
 
 def connect_peak_mib():
@@ -2481,27 +2513,43 @@ def main(definitions):
     meter.add_source("connect", lambda: urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=4).read().decode())
     meter.start()
     dlq_before = sum(end_offsets("flows-dlq").values())
-    report = {"mode": MODE, "shards": SHARDS, "settings": settings, "records": RECORDS, "load_start": os.getloadavg(), "faults": {}}
+    report = {"mode": MODE, "shards": SHARDS, "settings": settings, "records": RECORDS, "load_start": os.getloadavg(), "faults": {},
+              "attempts": {}}
     result, problems = [], []
     t_start = time.time()
     try:
         for fid, fault in enumerate(ALL_FAULTS, 1):
             if fault not in FAULTS:
                 continue
-            reconciled = run_one(fid, fault, nonce, meter, reconciled, result, problems, report)
+            for attempt in range(1, FAULT_ATTEMPTS + 1):
+                # a fault that missed is re-armed with a fresh backlog (its own record IDs: fid + 64 per attempt)
+                reconciled, missed = run_one(fid + 64 * (attempt - 1), fault, nonce, meter, reconciled, result,
+                                             problems, report, attempt, attempt == FAULT_ATTEMPTS)
+                if reconciled is None:
+                    break
+                if missed:
+                    report["attempts"][fault] = attempt
+                if not KEEP and not SABOTAGE and DATASETS and (len(FAULTS) > 1 or missed):
+                    # one process runs many faults but a test hour has only 11 free 5-minute windows: delete this
+                    # attempt's rows (raw and rollups) now, so its windows are free again for the next one
+                    problems += ["%s: %s" % (fault, p) for p in delete_datasets()]
+                    DATASETS.clear()
+                    reconciled = reconcile()  # the baseline of the next fault's "grew by" check
+                if not missed:
+                    if attempt > 1:
+                        report["attempts"][fault] = attempt
+                        log("%s: took effect on attempt %d of %d" % (fault, attempt, FAULT_ATTEMPTS))
+                    break
+                if attempt < FAULT_ATTEMPTS:
+                    log("%s: attempt %d missed (%s): re-armed with a fresh backlog" % (fault, attempt, missed))
             if reconciled is None:
                 break
-            if not KEEP and not SABOTAGE and DATASETS and len(FAULTS) > 1:
-                # one process runs many faults but a test hour has only 11 free 5-minute windows: delete this
-                # fault's rows (raw and rollups) now, so its windows are free again for the next fault
-                problems += ["%s: %s" % (fault, p) for p in delete_datasets()]
-                DATASETS.clear()
-                reconciled = reconcile()  # the baseline of the next fault's "grew by" check
     finally:
         meter.close()
     report.update(load_end=os.getloadavg(), seconds=round(time.time() - t_start), problems=problems)
     print(table(result))
     print(sink_table(report))
+    log("attempts of re-armed faults: %s" % (", ".join("%s %d" % kv for kv in report["attempts"].items()) or "none"))
     log("%d s, load %.1f -> %.1f" % (report["seconds"], report["load_start"][0], report["load_end"][0]))
     if os.environ.get("REPORT_JSON"):
         with open(os.environ["REPORT_JSON"], "w") as f:
