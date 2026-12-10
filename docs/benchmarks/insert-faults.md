@@ -310,19 +310,39 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
 #### Verifier round 1 fixes (lead 68fe3db + harness 5b1958c)
 
 - **Image and changes.** Image `sha256:56f985fb45a99c8f1cc97aead99c40a2222ed38473ba8b8100742e1aabc40f68`, built from 68fe3db. Commit 5b1958c changes only the harness. Since the full run above, three things changed:
-  - The heal counts a young merge source that only a DownloadPart shows, instead of skipping it.
+  - The heal counts a young merge source that only a DownloadPart shows, instead of skipping it. (Replaced in round 2 by the block-number rule, below.)
   - `compose.2shard.yaml` mounts the cold storage on clickhouse-03/04.
   - `sigterm-during-unknown-insert` fails on a short rollup the sink did not count.
 - **`make test-eo-2shard` (2 shards x 2 replicas): passes again.** It could not start after migration 0213 until the cold storage was mounted.
   - `retry-block`, `connect-kill`, `rebalance-stall` and `group-reset` all had 0 missing, 0 duplicates and rollups = raw.
   - `rollups_unverified` was 0 throughout, and the heals were all `mv_ok`: 362, 112 and 780.
-- **`connect-kill` alone (1 x 2): 0 `rollups_unverified`.** 0 missing, 0 duplicates, 112 `mv_ok`, rollups = raw. The new DownloadPart rule raises no count without a crash.
+- **`connect-kill` alone (1 x 2): 0 `rollups_unverified`.** 0 missing, 0 duplicates, 112 `mv_ok`, rollups = raw. The DownloadPart rule (since replaced) raised no count without a crash.
 - **The same faults in one process, where the harness runs `ch-kill` first (two runs):**
   - `connect-kill` started 74 s after `ch-kill`'s SIGKILL of clickhouse-01 and counted `rollups_unverified` 11 and 19 (`no_log`, `not_in_claim`) with no rollup short.
   - The crash loses part_log rows that were not yet flushed, and the restarted replica fetches parts again. Heals that meet parts from those minutes cannot prove them, so they count them. That is the conservative count [delivery.md](../delivery.md) promises.
   - The harness now records how long ago ClickHouse was last killed. Within 12 minutes of a kill it accepts counted `rollups_unverified` when no rollup is short, and records it as `rollups_unverified_after_ch_crash`. `STRICT_EO=1` still fails it.
   - In the second run `ch-kill` hit on attempt 1 (2 unfinished insert parts). In the first, both kills landed between INSERTs (a miss).
 - **`sigterm-during-unknown-insert` (strict check):** 0 missing, 0 duplicates, no short rollup, `rollups_unverified` 0.
+
+#### Verifier round 2 fixes (lead d54c59b, 988daea)
+
+- **Change.** A part, merge source or mutation source with no creating event in part_log is skipped only when its block numbers
+  prove it older than `identical_retry_timeout`: its highest block is not above the highest block an INSERT on the same shard created
+  at least 12 minutes earlier, and the partition still holds an active part at or above that block. Anything else is counted
+  (`no_log`). This replaces the DownloadPart rule. Measured on 26.8: `DROP PARTITION` and `TRUNCATE` do not restart block numbering
+  (blocks 0-2, then 4-5 after DROP PARTITION, then 7-8 after TRUNCATE, then 10 after another DROP and 70 s).
+- **The 2x2 target** (`make test-eo-2shard`) was rerun by the verifier on 1bb7366: all four faults passed. The block-number rule ran only on 1 x 2.
+- **d54c59b, one process each (1 x 2):**
+  - `connect-kill` alone: 0 missing, 0 duplicates, `rollups_unverified` 0, 127 `mv_ok`, rollups = raw.
+  - `ch-kill` (hit on attempt 1), then `connect-kill` 83 s after the SIGKILL: 33 `no_log`, 405 `mv_ok`, rollups = raw (post-crash
+    counts, accepted by the crash rule). Then `sigterm-during-unknown-insert` 0 and `replica-down-wait` (catch-up, 410 s after the crash) 0 counted.
+- **988daea, one process (1 x 2), exit 2:**
+  - `ch-kill` missed: 2 kill attempts both landed between INSERTs. This is a harness miss, not a sink failure.
+  - `retry-block` passed.
+  - `connect-kill`, 49 s after the SIGKILL: 27 `no_log`, 403 `mv_ok`, rollups = raw.
+  - `sigterm-during-unknown-insert`: 0 counted.
+  - `replica-down-wait`, 342 s after the SIGKILL: 5 `no_log` on merged parts the killed replica had lost the log rows of. Rollups = raw.
+  - Every fault had 0 missing and 0 duplicates. The stack was under 12 minutes old, so no part was old enough to serve as a reference, and every part with no creating event counted, as designed.
 - **`mv-fail-data`:** 0 missing, every short rollup counted (`rollups_unverified` 24 and 18), raw complete.
 
 ### Sabotage: every check fails when it should

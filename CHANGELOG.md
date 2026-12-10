@@ -39,7 +39,9 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     `sanzu_sink_rollup_heals_total{result}` with a WARN. When the creating INSERT's rollup parts are all in `system.part_log`
     (`rollup_tables` option of the sink) the pushes happened and the result is `mv_ok`, nothing counted. A heal read that fails 3 times
     counts `no_log`; a block number reused after TRUNCATE or DROP PARTITION counts `rowset_mismatch`. A merged part heals exactly too (migration 0205,
-    `enable_block_number_column`); only parts merged before 0205, or whose rows were deleted, are counted. Needs `system.part_log` and `system.query_log` enabled and column grants for
+    `enable_block_number_column`); only parts merged before 0205, or whose rows were deleted, are counted. A part (or merge or mutation source) with no creating event in
+    the logs is skipped only when its block numbers prove it older than `identical_retry_timeout`, else counted (`no_log`); for about
+    12 minutes after a ClickHouse replica crash this can count with nothing short (lost log rows): the rollup reconciliation confirms. Needs `system.part_log` and `system.query_log` enabled and column grants for
     `sanzu_ingest` (users.xml, chi.yaml); without them the heal counts (`no_log`) and never blocks ingestion. Connect refuses to
     start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice
     `identical_retry_timeout`.
