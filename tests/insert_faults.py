@@ -519,24 +519,40 @@ def fault_ch_kill(ds, info):
                                 "unfinished_insert_parts": unfinished}
 
 
+STALL_ATTEMPTS = int(os.environ.get("STALL_ATTEMPTS", "3"))
+
+
 def pause_mid_stream(ds, info, service, after_start=None):
+    """Pause `service` for STALL_S while Connect inserts flat out. The fault hits when an INSERT fails or outlasts
+    Connect's timeout: on the server (query_log), or in Connect (a batch INSERT that failed: one Connect sent to the
+    paused server and gave up on). For clickhouse-01 a miss (the pause fell between two INSERTs and Connect sent
+    none there) is retried, up to STALL_ATTEMPTS pauses, while a fifth of the backlog is left; the attempts are
+    reported."""
     start_backlog(ds, after_start)
     since = int(float(ch("SELECT toUnixTimestamp(now())"))) - 2
+    before = insert_errors()
     info["stored_at_fault"] = wait_part_stored(ds)
     cid = container(service)
-    if service == "clickhouse-01":
-        # pause while an INSERT of Connect is on this server (the sink also writes to clickhouse-02, so a pause
-        # at an arbitrary moment often finds nothing in flight here)
-        deadline = time.time() + 30
-        while time.time() < deadline and not int(rows(
-                "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
-                "'INSERT INTO sanzu.flows%' AND elapsed > 0.05")[0][0]):
-            time.sleep(0.05)
-    run(["docker", "pause", cid])
-    time.sleep(STALL_S)
-    run(["docker", "unpause", cid])
-    wait_healthy(service, "clickhouse-01")
-    info["evidence"] = lambda: server_inserts(since)
+    attempts = []
+    for attempt in range(1, (STALL_ATTEMPTS if service == "clickhouse-01" else 1) + 1):
+        if service == "clickhouse-01":
+            # pause while an INSERT of Connect is on this server (the sink also writes to clickhouse-02, so a
+            # pause at an arbitrary moment often finds nothing in flight here)
+            deadline = time.time() + 30
+            while time.time() < deadline and not int(rows(
+                    "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
+                    "'INSERT INTO sanzu.flows%' AND elapsed > 0.05")[0][0]):
+                time.sleep(0.05)
+        run(["docker", "pause", cid])
+        time.sleep(STALL_S)
+        run(["docker", "unpause", cid])
+        wait_healthy(service, "clickhouse-01")
+        hit = any(server_inserts(since).values()) or insert_errors() - before > 0
+        attempts.append({"attempt": attempt, "hit": hit})
+        if hit or ds.stored() >= ds.n * 0.8:  # hit, or too little backlog left for another pause
+            break
+    info["window"] = {"stall_attempts": attempts}
+    info["evidence"] = lambda: dict(server_inserts(since), connect_failed_batches=insert_errors() - before)
 
 
 def fault_stall(ds, info):
@@ -1068,16 +1084,24 @@ def fault_replica_down(ds, info, meter, timeout):
     when clickhouse-01 is back and fetches resume it continues with no duplicate. timeout: the sink
     runs with CONNECT_SINK_VISIBILITY_TIMEOUT=20s and, after it, stores the block again (counted)."""
     server = container("clickhouse-01")
+    global CONNECT_OVERRIDDEN
+    both = {"CLICKHOUSE_URLS": "http://clickhouse-01:8123,http://clickhouse-02:8123"}
     sync_stop_fetches(True)
     try:
+        # The first Connect inserts into clickhouse-01 only, so every winner part is there alone. With both URLs
+        # the sink stays on whichever replica answered last; after an earlier fault that can be clickhouse-02, and
+        # then no part is missing on clickhouse-02 and nothing holds (the fault hit nothing).
+        recreate_connect({"CLICKHOUSE_URLS": "http://clickhouse-01:8123"})
         start_backlog(ds)
         info["stored_at_fault"] = wait_part_stored(ds)
         run(["docker", "kill", "--signal", "KILL", container("connect")])
         run(["docker", "stop", "-t", "30", server])
+        # the restarted Connect has both replicas: it finds clickhouse-01 down and cannot see the rows on clickhouse-02
         if timeout:
-            name, url = start_clone(meter, "vis", env={"CONNECT_SINK_VISIBILITY_TIMEOUT": "20s"})
+            name, url = start_clone(meter, "vis", env=dict(both, CONNECT_SINK_VISIBILITY_TIMEOUT="20s"))
         else:
-            run(["docker", "start", container("connect")])
+            eo_lib.set_mode(run, COMPOSE, MODE, both)
+            CONNECT_OVERRIDDEN = True  # ensure_connect_default recreates it with the stack's environment
             name, url = None, CONNECT_URL
         meter_wait = REPLICA_DOWN_HOLD_S
         wait("no partition held for visibility", lambda: eo_lib.metric_sum(
