@@ -1921,7 +1921,7 @@ def rebuild_rollup(table, hour):
               "SET deduplicate_insert = 'disable'",
               "ALTER TABLE sanzu.%s_local DELETE WHERE time_received >= toDateTime(%d) AND "
               "time_received < toDateTime(%d) SETTINGS mutations_sync = 2" % (table, hour, hour + 3600),
-              "INSERT INTO sanzu.%s_local SELECT %s(time_received) AS time_received, "
+              "INSERT INTO sanzu.%s_local (time_received, sampling_rate, flow_type, exporter_address, exporter_name, exporter_site, exporter_role, in_if_index, out_if_index, in_if_name, in_if_description, in_if_boundary, out_if_name, out_if_description, out_if_boundary, in_if_speed, out_if_speed, src_as, dst_as, src_country, dst_country, src_net_name, src_net_site, src_net_role, src_net_tenant, dst_net_name, dst_net_site, dst_net_role, dst_net_tenant, ip_version, proto, tcp_flags, ip_tos, forwarding_status, bytes, packets, flow_count) SELECT %s(time_received) AS time_received, "
               "sampling_rate, flow_type, exporter_address, exporter_name, exporter_site, exporter_role, "
               "in_if_index, out_if_index, in_if_name, in_if_description, in_if_boundary, out_if_name, "
               "out_if_description, out_if_boundary, in_if_speed, out_if_speed, src_as, dst_as, src_country, "
