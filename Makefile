@@ -12,7 +12,7 @@ endif
 export SANZU_VERSION
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-sampling-error test-distinct-sketch test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance test-exactly-once-schema audit-provenance lag-drill
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-sampling-error test-distinct-sketch test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer test-sink-property enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance test-exactly-once-schema audit-provenance lag-drill
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -62,6 +62,9 @@ test-enrichers: ## Enricher checks without a stack: Go vet/test -race, licences,
 	tests/enrichers_degraded.sh
 	tests/enrichers_gate.sh
 	tests/enrichers_newcomer.sh quick
+
+test-sink-property: ## The exactly-once sink's property tests at full size under -race, no time budget (~30-60 min)
+	tests/sink_property.sh
 
 test-enrichers-newcomer: ## make check of a throwaway copy with a newly scaffolded and generated enricher (~10 min)
 	tests/enrichers_newcomer.sh full

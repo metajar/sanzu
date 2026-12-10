@@ -607,6 +607,102 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	return v
 }
 
+// SeedRun is the outcome of RunSeeds.
+type SeedRun struct {
+	Ran, Failed int
+	First       []string      // the first failures (up to 3)
+	Hung        int64         // a seed that did not return within the hang limit (0: none)
+	Capped      bool          // the wall-clock budget stopped the seeding before n
+	Took        time.Duration // wall time
+}
+
+// RunSeeds runs seeds 1..n of `run` on `workers` goroutines. It starts no new seed once `budget` has
+// passed (0: no budget), so a slow or loaded host runs fewer seeds instead of overrunning go test's
+// timeout. A seed that has not returned after `hang` is stuck (every scenario has a deadline of its
+// own, after which it reports TIMEOUT): RunSeeds then returns at once, naming it, without waiting
+// for it.
+func RunSeeds(n, workers int, budget, hang time.Duration, run func(seed int64) []string) SeedRun {
+	var mu sync.Mutex
+	var r SeedRun
+	start := time.Now()
+	seeds := make(chan int64)
+	hung := make(chan int64, workers)
+	var wg sync.WaitGroup
+	for g := 0; g < workers; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for seed := range seeds {
+				out := make(chan []string, 1)
+				go func() { out <- run(seed) }()
+				select {
+				case v := <-out:
+					mu.Lock()
+					r.Ran++
+					if len(v) > 0 {
+						r.Failed++
+						if len(r.First) < 3 {
+							r.First = append(r.First, fmt.Sprintf("seed %d: %v", seed, v))
+						}
+					}
+					mu.Unlock()
+				case <-time.After(hang):
+					hung <- seed
+					return
+				}
+			}
+		}()
+	}
+	var stuck int64
+feed:
+	for i := 1; i <= n; i++ {
+		if budget > 0 && time.Since(start) > budget {
+			mu.Lock()
+			r.Capped = true
+			mu.Unlock()
+			break
+		}
+		select {
+		case seeds <- int64(i):
+		case stuck = <-hung:
+			break feed
+		}
+	}
+	close(seeds)
+	if stuck == 0 {
+		all := make(chan struct{})
+		go func() { wg.Wait(); close(all) }()
+		select {
+		case <-all:
+		case stuck = <-hung:
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	out := r
+	out.First = append([]string(nil), r.First...)
+	out.Hung = stuck
+	out.Took = time.Since(start)
+	return out
+}
+
+// SeedBudget is the wall-clock budget of a property test: SINK_BUDGET (a Go duration, "0" for none),
+// else def.
+func SeedBudget(def time.Duration) time.Duration {
+	if v := os.Getenv("SINK_BUDGET"); v != "" {
+		if v == "0" {
+			return 0
+		}
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
+		}
+	}
+	return def
+}
+
+// SeedHang: a seed still running after this is stuck (its scenario deadline is 20 s, twice).
+const SeedHang = 3 * time.Minute
+
 // evHandler writes the core's debug log into the fake's event log.
 type evHandler struct {
 	f  *fakeCH

@@ -1,7 +1,6 @@
 package sink
 
 import (
-	"fmt"
 	"os"
 	"strconv"
 	"sync"
@@ -26,36 +25,18 @@ func seedCount(short, long int) int {
 // in raw exactly once on every replica, rollups are exact or counted short.
 func TestPropertyExactlyOnce(t *testing.T) {
 	n := seedCount(2000, 6000)
-	var failed atomic.Int64
-	var wg sync.WaitGroup
-	seeds := make(chan int64)
-	var mu sync.Mutex
-	var first []string
-	for g := 0; g < 8; g++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for seed := range seeds {
-				if v := runSeed(seed, Variant{}); len(v) > 0 {
-					failed.Add(1)
-					mu.Lock()
-					if len(first) < 3 {
-						first = append(first, fmt.Sprintf("seed %d: %v", seed, v))
-					}
-					mu.Unlock()
-				}
-			}
-		}()
-	}
-	start := time.Now()
-	for i := 1; i <= n; i++ {
-		seeds <- int64(i)
-	}
-	close(seeds)
-	wg.Wait()
+	// at most 4 min of seeding (SINK_BUDGET), so the package stays inside go test's 10 min default on
+	// any host; the full run: make test-sink-property
+	r := RunSeeds(n, 8, SeedBudget(4*time.Minute), SeedHang, func(seed int64) []string { return runSeed(seed, Variant{}) })
 	t.Logf("rollup deviations explained by MV failure: %d (heals %d, counted %d)", SimMVExplained.Load(), SimHealed.Load(), SimHealCounted.Load())
-	t.Logf("%d seeds in %s, %d failed", n, time.Since(start).Round(time.Millisecond), failed.Load())
-	for _, f := range first {
+	t.Logf("%d of %d seeds in %s (budget reached: %v), %d failed", r.Ran, n, r.Took.Round(time.Millisecond), r.Capped, r.Failed)
+	if r.Hung != 0 {
+		t.Fatalf("seed %d did not return within %s: stuck (its scenario deadline is 20 s)", r.Hung, SeedHang)
+	}
+	if r.Ran < min(n, 40) {
+		t.Errorf("only %d seeds ran within the budget", r.Ran)
+	}
+	for _, f := range r.First {
 		t.Error(f)
 	}
 }
@@ -135,5 +116,34 @@ func TestRegressionSeeds(t *testing.T) {
 				t.Fatalf("seed %d run %d: %v", seed, i, v)
 			}
 		}
+	}
+}
+
+// RunSeeds stops seeding at the budget, names a stuck seed without waiting for it, counts failures.
+func TestRunSeedsBudgetHangAndFailures(t *testing.T) {
+	r := RunSeeds(1000, 4, 100*time.Millisecond, time.Minute, func(int64) []string { time.Sleep(10 * time.Millisecond); return nil })
+	if !r.Capped || r.Ran == 0 || r.Ran >= 1000 || r.Hung != 0 {
+		t.Errorf("budget: %+v", r)
+	}
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	start := time.Now()
+	r = RunSeeds(50, 2, 0, 200*time.Millisecond, func(seed int64) []string {
+		if seed == 3 {
+			<-release
+		}
+		return nil
+	})
+	if r.Hung != 3 || time.Since(start) > 5*time.Second {
+		t.Errorf("hang: %+v after %s", r, time.Since(start))
+	}
+	r = RunSeeds(5, 2, 0, time.Minute, func(seed int64) []string {
+		if seed == 2 {
+			return []string{"bad"}
+		}
+		return nil
+	})
+	if r.Ran != 5 || r.Failed != 1 || len(r.First) != 1 || r.Capped || r.Hung != 0 {
+		t.Errorf("failures: %+v", r)
 	}
 }
