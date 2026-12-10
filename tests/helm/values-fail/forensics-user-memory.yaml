@@ -1,0 +1,7 @@
+# The total for all forensics queries cannot be below the limit of one.
+# expect: maxMemoryUsageForUser (1000000000) must be at least maxMemoryUsage (2000000000)
+connect:
+  sampleData: true
+clickhouse:
+  forensicsLimits:
+    maxMemoryUsageForUser: 1000000000

@@ -14,6 +14,10 @@
 #      SANZU_KIND_NAME    cluster name (default sanzu-helm-e2e-<random>)
 #      SANZU_KIND_UPGRADE=0  skip the upgrade phase
 #      SANZU_KIND_REPLAY=0   skip the DLQ replay Job phase
+#      SANZU_KIND_FROM=v0.1.1 instead of the phases above: install that ref, upgrade it to this tree by
+#                             the steps in deploy/helm/README.md, check data and tiered storage
+#      SANZU_KIND_COLD=1      instead: fresh install with coldStorage.enabled, check tiered storage
+#                             (both: tests/helm/kind/storage_check.sh)
 set -Eeuo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -196,6 +200,11 @@ wait_for "S3 bucket" 120 kubectl -n sanzu-e2e-s3 exec deploy/s3 -- sh -c \
 kubectl create namespace "$NS" >/dev/null
 k create secret generic sanzu-e2e-backup-s3 \
     --from-literal=access-key-id="$s3_key" --from-literal=secret-access-key="$s3_secret" >/dev/null
+
+if [ -n "${SANZU_KIND_FROM:-}" ] || [ "${SANZU_KIND_COLD:-}" = 1 ]; then
+    . tests/helm/kind/storage_check.sh
+    exit 0
+fi
 
 # ------------------------------------------------------------------------------- chart
 phase "helm install"

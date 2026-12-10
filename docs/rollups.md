@@ -18,7 +18,9 @@ For each rollup `R` in `1m`, `5m`, `1h`:
 | `flows_5m` | `toStartOfFiveMinute` | `toYYYYMMDD(time_received)` | 90 days |
 | `flows_1h` | `toStartOfHour` | `toYYYYMM(time_received)` | 365 days |
 
-`sanzu.flows` keeps raw rows for 15 days.
+`sanzu.flows` keeps raw rows for 15 days, the first 3 on the data disk and the rest on the cold disk
+(migration `0213`, [tiered retention](benchmarks/tiered-retention.md); moves and upgrade tested on a Docker stack,
+[results](benchmarks/results/20261209T224047Z-T13-stack-tests.txt)).
 
 ### How rows get there
 
@@ -64,6 +66,9 @@ Measurements and the reasons for each choice: [benchmarks/enricher-rollups.md](b
 - Always `sum()` the measures and `GROUP BY` what you need. SummingMergeTree collapses rows with equal keys only when parts merge, and merges happen in the background, so one key can be in several unmerged rows.
 - Flow counts: `count()` on `flows`, `sum(flow_count)` on a rollup.
 - Rates: divide by the bucket width, never less than the table resolution (60, 300 or 3600 s).
+- Freshness: queries of the `grafana` user are cached in ClickHouse for 60 s, so a panel may lag newly
+  inserted rows by up to 60 s on top of the ingest delay (bound read from the ClickHouse 26.8 source, not
+  yet tested on a stack; [query lanes](benchmarks/query-lanes.md)).
 
 ### Sampling rate
 
@@ -232,15 +237,20 @@ Worked per replica with the generator's keys, **upper bound for the independent-
 
 On these keys the 1h rollup kept a year is the largest table, about 8x the raw table kept for 15 days; on real, correlated traffic expect less. Before compaction slack; marks and index files add about 1-2 % and are not counted.
 
+Of the raw column, 3 days (up to about 4, parts move whole) are on the data disk and the other 12 on the
+cold disk: at 10,000 flows/s about 100 GB and 400 GB per replica (arithmetic on the 38.6 bytes;
+[tiered retention](benchmarks/tiered-retention.md#sizing)). The 5m column is the `flows_5m` rollup, still
+kept 90 days.
+
 The default column codecs are kept (**no migration 0210**). The rule, fixed before measuring, was at least 15 % off the size of `flows_local` with at most +5 % dashboard query CPU and +10 % INSERT CPU. Four candidates reach 15 % (-15.1 % to -27.0 %), but each raises the CPU of the dashboard query set by 10 to 36 % (median of 9 paired reps on a loaded host, load average 11 to 21) and INSERT CPU by 3 to 16 %. The one change that costs no query CPU, `ZSTD(3)` on the three IPv6 columns, saves 11.5 % with INSERT CPU +9 %. Where disk is the constraint, start from those codecs and measure. Not measured: background merge CPU, cold-cache wall-clock. Details: [benchmarks/storage.md](benchmarks/storage.md).
 
 ### Disk of the sketch tables
 
-The [sketch tables](#distinct-addresses-beyond-15-days-sketch-tables) have one row per (bucket, exporter, interface pair, boundary pair), so their row count follows the key population (16,341 rows per bucket for the 260 exporters of the dataset, saturated from 300,000 flows per bucket), not the flow rate. Measured bytes per raw flow covered: 12.2 at 300,000 flows per bucket, falling to 10.4 at 3,000,000. Extrapolated per replica: at 10,000 flows/s about 9.0 GB/day (5m, 0.81 TB kept 90 days) and up to 9.0 GB/day (1h, up to 3.3 TB kept 365 days); at 50,000 flows/s up to 45 GB/day for 5m (up to 4.0 TB) and up to 9.6 GB/day for 1h (up to 3.5 TB). Per day the bytes cap at 116 GB for 5m and 9.6 GB for 1h whatever the rate. These are upper bounds for the independent-dimension zipf generator and its 100,000-address population, not forecasts; more exporters or interfaces mean proportionally more rows.
+The [sketch tables](#distinct-addresses-beyond-15-days-sketch-tables) have one row per (bucket, exporter, interface pair, boundary pair), so their row count follows the key population (16,341 rows per bucket for the 260 exporters of the dataset, saturated from 300,000 flows per bucket), not the flow rate. Measured bytes per raw flow covered: 12.2 at 300,000 flows per bucket, falling to 10.4 at 3,000,000. Extrapolated per replica: at 10,000 flows/s about 9.0 GB/day (5m, 0.27 TB kept 30 days) and up to 9.0 GB/day (1h, up to 3.3 TB kept 365 days); at 50,000 flows/s up to 45 GB/day for 5m (up to 1.35 TB) and up to 9.6 GB/day for 1h (up to 3.5 TB). Per day the bytes cap at 116 GB for 5m and 9.6 GB for 1h whatever the rate. These are upper bounds for the independent-dimension zipf generator and its 100,000-address population, not forecasts; more exporters or interfaces mean proportionally more rows.
 
 ## Distinct addresses beyond 15 days: sketch tables
 
-The rollups carry no addresses, so "how many distinct source or destination addresses in the last 30 days" cannot come from them, and raw keeps 15 days. `sanzu.flows_distinct_5m` (90 days) and `sanzu.flows_distinct_1h` (365 days) answer it. They are `ReplicatedAggregatingMergeTree` tables (`_local` plus a Distributed table, like the rollups), filled by materialized views on `flows_local` from migration `0211_distinct_sketch.sql` on, with one `uniqCombined64(14)` state of `src_addr` and one of `dst_addr` per time bucket, exporter, interface pair and boundary pair. There is no backfill: states cannot be rebuilt from the rollups.
+The rollups carry no addresses, so "how many distinct source or destination addresses in the last 30 days" cannot come from them, and raw keeps 15 days. `sanzu.flows_distinct_5m` (30 days; migration `0214`, 90 before) and `sanzu.flows_distinct_1h` (365 days) answer it. They are `ReplicatedAggregatingMergeTree` tables (`_local` plus a Distributed table, like the rollups), filled by materialized views on `flows_local` from migration `0211_distinct_sketch.sql` on, with one `uniqCombined64(14)` state of `src_addr` and one of `dst_addr` per time bucket, exporter, interface pair and boundary pair. There is no backfill: states cannot be rebuilt from the rollups.
 
 `uniqCombined64Merge(14)` over any set of rows estimates the distinct addresses. Measured against `uniqExact` over 40 seeds and the shared zipf dataset, the RMSE is at most 1.0 % and the maximum error 2.9 % (from the zipf dataset; 2.58 % over the seeds; single sketches and merged states of 288 x 5 min and 720 x 1 h, cardinalities from 1,000 to 1,000,000; below about 1,000 addresses per row the count is exact). The Traffic overview panels ("Distinct source addresses", "Distinct destination addresses", "Distinct source / destination addresses per bucket") carry the label
 
@@ -248,7 +258,7 @@ The rollups carry no addresses, so "how many distinct source or destination addr
 estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)
 ```
 
-in title, description and legend, and read `flows_distinct_5m` for ranges up to 90 days, else `flows_distinct_1h`. Precision 14 passed the pick rule by a thin margin (worst RMSE 0.963 %); 40 seeds put about +-11 % of relative uncertainty on an RMSE, so other or more seeds could land above 1.0 % (the measurement itself is deterministic), and the rule would then pick precision 17.
+in title, description and legend, and read `flows_distinct_5m` for ranges that start within the last 30 days, else `flows_distinct_1h`, over every whole bucket that overlaps the range (so up to 5 minutes or an hour outside it). Precision 14 passed the pick rule by a thin margin (worst RMSE 0.963 %); 40 seeds put about +-11 % of relative uncertainty on an RMSE, so other or more seeds could land above 1.0 % (the measurement itself is deterministic), and the rule would then pick precision 17.
 
 - With sampling, the addresses are those of stored flow records, so the value is a lower bound of the number of hosts.
 - A row with large cardinalities costs about 2 x 12.3 KB at precision 14 (two states). Sketch bytes follow the number of (bucket, exporter, interface pair, boundary pair) keys, not the flow rate. Against the dataset's 260 exporters the key population was 16,341 rows per bucket (see [Disk of the sketch tables](#disk-of-the-sketch-tables)); a real fleet's was not measured.

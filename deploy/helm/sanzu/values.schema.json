@@ -1,8 +1,56 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Sanzu chart values (only the enrichers block is constrained; templates check it against enrichers/manifest.json)",
+  "title": "Sanzu chart values (only the enrichers block, which templates check against enrichers/manifest.json, and clickhouse's coldStorage, grafanaLimits, forensicsLimits and queryCache are constrained)",
   "type": "object",
   "properties": {
+    "clickhouse": {
+      "type": "object",
+      "properties": {
+        "grafanaLimits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxExecutionTime", "maxMemoryUsage"],
+          "properties": {
+            "maxExecutionTime": {"type": "integer", "minimum": 65},
+            "maxMemoryUsage": {"type": "integer", "minimum": 1}
+          }
+        },
+        "forensicsLimits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxExecutionTime", "maxMemoryUsage", "maxMemoryUsageForUser", "maxThreads", "maxConcurrentQueries", "priority"],
+          "properties": {
+            "maxExecutionTime": {"type": "integer", "minimum": 20},
+            "maxMemoryUsage": {"type": "integer", "minimum": 2},
+            "maxMemoryUsageForUser": {"type": "integer", "minimum": 1},
+            "maxThreads": {"type": "integer", "minimum": 1},
+            "maxConcurrentQueries": {"type": "integer", "minimum": 1},
+            "priority": {"type": "integer", "minimum": 2}
+          }
+        },
+        "queryCache": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["maxSizeInBytes", "maxEntries", "maxEntrySizeInBytes", "maxEntrySizeInRows"],
+          "properties": {
+            "maxSizeInBytes": {"type": "integer", "minimum": 0},
+            "maxEntries": {"type": "integer", "minimum": 0},
+            "maxEntrySizeInBytes": {"type": "integer", "minimum": 0},
+            "maxEntrySizeInRows": {"type": "integer", "minimum": 0}
+          }
+        },
+        "coldStorage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "size"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "size": {"type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?([KMGTPE]i?)?$"},
+            "storageClass": {"type": "string"}
+          }
+        }
+      }
+    },
     "enrichers": {
       "type": "object",
       "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},

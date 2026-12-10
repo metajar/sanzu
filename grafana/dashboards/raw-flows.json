@@ -29,7 +29,7 @@
         "type": "query",
         "datasource": {
           "type": "grafana-clickhouse-datasource",
-          "uid": "clickhouse"
+          "uid": "clickhouse-forensics"
         },
         "query": "SELECT 'flows'",
         "definition": "SELECT 'flows'",
@@ -86,7 +86,7 @@
         "type": "query",
         "datasource": {
           "type": "grafana-clickhouse-datasource",
-          "uid": "clickhouse"
+          "uid": "clickhouse-forensics"
         },
         "query": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), '${table}' = 'flows_5m', greatest(300, ${export_interval}), '${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
         "definition": "SELECT multiIf('${table}' = 'flows_1m', greatest(60, ${export_interval}), '${table}' = 'flows_5m', greatest(300, ${export_interval}), '${table}' = 'flows_1h', greatest(3600, ${export_interval}), ${export_interval})",
@@ -105,7 +105,7 @@
         "type": "query",
         "datasource": {
           "type": "grafana-clickhouse-datasource",
-          "uid": "clickhouse"
+          "uid": "clickhouse-forensics"
         },
         "query": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
         "definition": "SELECT if('${table}' = 'flows', 'count()', 'sum(flow_count)')",
@@ -213,7 +213,7 @@
       "title": "Flows (newest first, max 1000)",
       "datasource": {
         "type": "grafana-clickhouse-datasource",
-        "uid": "clickhouse"
+        "uid": "clickhouse-forensics"
       },
       "gridPos": {
         "x": 0,
@@ -266,7 +266,7 @@
           "refId": "A",
           "datasource": {
             "type": "grafana-clickhouse-datasource",
-            "uid": "clickhouse"
+            "uid": "clickhouse-forensics"
           },
           "editorType": "sql",
           "pluginVersion": "4.25.0",

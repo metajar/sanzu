@@ -29,8 +29,8 @@ challenges.
 | R6 | Sampling uncertainty, packet counts only | T6 (re-scoped) | open | S | Makes estimate error visible where the model holds |
 | R7 | Distinct-count sketch tables | T10 | unreleased (migration 0211, `docs/benchmarks/distinct-sketch.md`; label `estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)`) | M | New metric; approximate, labelled with measured RMSE |
 | R8 | Address index on raw (benchmarked) | T11 | unreleased (bloom_filter, migration 0212, `docs/benchmarks/addr-lookup.md`; equality only, p50/p95 under concurrency not measured) | M | None; performance |
-| R9 | Tiered and longer raw retention | T9 + T13 | open | M | None; retention |
-| R10 | Query lanes and dashboard cache | T14 | open | S–M | Cache staleness bounded by TTL |
+| R9 | Tiered and longer raw retention | T9 + T13 | unreleased (migration 0213: 3 days hot then `cold` disk, total still 15 days; longer raw is an operator setting; Docker and Helm; Docker stack and upgrade tests pass; Helm installed on kind, single node, including the upgrade from 0.1.1; `docs/benchmarks/tiered-retention.md`) | M | None; retention |
+| R10 | Query lanes and dashboard cache | T14 | unreleased (`grafana_forensics` lane, 60 s query cache for dashboards; Docker and Helm; Docker stack tests pass; Helm installed on kind, single node, limits and cache not exercised there; `docs/benchmarks/query-lanes.md`) | S–M | Cache staleness bounded by TTL |
 | R11 | Realistic-cardinality generator, rollup ratio, bytes per flow | T7, T8 | unreleased (generator; `docs/benchmarks/rollup-ratio.md`: 0.93-0.97 rollup rows per raw row at 3M zipf flows; `docs/benchmarks/storage.md`: 38.6 B per raw flow; upper bounds for independent dimensions, not forecasts) | M | None; it makes sizing claims sourceable |
 | R12 | "Current name" overlay | first study, table row 12 | open | S | Druid-style current labels next to the stamped ones |
 | R13 | Prefix talkers rollup | T12 | evaluated, not kept (about 21 % of raw bytes per day against a 5 % threshold, `docs/benchmarks/prefix-talkers.md`) | M | Exact sums at prefix level past 15 days |

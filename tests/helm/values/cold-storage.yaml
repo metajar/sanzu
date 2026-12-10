@@ -1,0 +1,8 @@
+# Tiered raw storage with a second volume per replica for disk `cold`.
+connect:
+  sampleData: true
+clickhouse:
+  coldStorage:
+    enabled: true
+    size: 4Ti
+    storageClass: cold-hdd

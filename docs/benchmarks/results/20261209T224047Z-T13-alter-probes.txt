@@ -1,0 +1,18 @@
+# 9a857bb, ClickHouse 26.8.55.16, Docker (docker compose -f deploy/docker/clickhouse.yaml); output of 20261209T224047Z-T13-alter-probes.py
+p_plain after MODIFY TTL ("[('20261025_0_0_1_1',0),('20261204_0_0_0_1',2)]", "[('(MATERIALIZE TTL)',1,[])]")
+p_plain 60 s after DELETE clickhouse-01 ("[('20261025_0_0_1_1',0),('20261204_0_0_0_2',1)]", "[('(MATERIALIZE TTL)',1,[]),('(DELETE WHERE k = 1)',0,['20261025_0_0_0_1'])]") 1	0
+p_plain 60 s after DELETE clickhouse-02 ("[('20261025_0_0_1_1',0),('20261204_0_0_0_2',1)]", "[('(MATERIALIZE TTL)',1,[]),('(DELETE WHERE k = 1)',0,['20261025_0_0_0_1'])]") 1	0
+p_recalc after MODIFY TTL ("[('20261025_0_0_1_1',0),('20261204_0_0_0_1',2)]", "[('(MATERIALIZE TTL)',1,[])]")
+p_recalc 60 s after DELETE clickhouse-01 ("[('20261204_0_0_0_2',1)]", "[('(MATERIALIZE TTL)',1,[]),('(DELETE WHERE k = 1)',1,[])]") 1	0
+p_recalc 60 s after DELETE clickhouse-02 ("[('20261204_0_0_0_2',1)]", "[('(MATERIALIZE TTL)',1,[]),('(DELETE WHERE k = 1)',1,[])]") 1	0
+p_ops seeded: [('20261204_0_0_0','Wide','default','2026-12-19 22:43:56',[])]
+p_ops after 0213 form: mutations [] [('20261204_0_0_0','Wide','default','2026-12-19 22:43:56',[])]
+p_ops MODIFY TTL to 30 d: events [('MutationAllPartColumns',6)] -> [('MutationAllPartColumns',6),('MutationSomePartColumns',1)] mutations [('0000000000',1)] [('20261204_0_0_0_1','Wide','cold','2027-01-03 22:43:56',['2026-12-07 22:43:56'])]
+p_default seeded: [('20261204_0_0_0','Wide','default','2026-12-19 22:44:39',[])]
+p_default after 0213 form: mutations [] [('20261204_0_0_0','Wide','default','2026-12-19 22:44:39',[])]
+p_default MODIFY TTL to 30 d: events [('MutationAllPartColumns',6),('MutationSomePartColumns',1)] -> [('MutationAllPartColumns',7),('MutationSomePartColumns',1)] mutations [('0000000000',1)] [('20261204_0_0_0_1','Wide','cold','2027-01-03 22:44:39',['2026-12-07 22:44:39'])]
+ERR clickhouse-01 Received exception from server (version 26.8.55):
+Code: 36. DB::Exception: Received from localhost:9000. DB::Exception: New storage policy `default` shall contain volumes of the old storage policy `sanzu_tiered`. (BAD_ARGUMENTS)
+(query: ALTER TABLE sanzu.p_ops MODIFY SETTING storage_policy = 'default')
+
+rc=0

@@ -48,8 +48,11 @@ services:
     volumes:
       - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
       - ../../clickhouse/config/server/macros/clickhouse-01.xml:/etc/clickhouse-server/config.d/macros.xml:ro
+      - ../../clickhouse/config/server/config.d/storage.xml:/etc/clickhouse-server/config.d/storage.xml:ro
       - ../../clickhouse/config/server/users.d/sanzu-users.xml:/etc/clickhouse-server/users.d/sanzu-users.xml:ro
       - clickhouse-01-data:/var/lib/clickhouse
+      # Disk `cold` of the sanzu_tiered storage policy (config.d/storage.xml, migration 0213).
+      - clickhouse-01-cold:/var/lib/clickhouse-cold
 
   clickhouse-02:
     <<: *clickhouse-server
@@ -57,8 +60,11 @@ services:
     volumes:
       - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
       - ../../clickhouse/config/server/macros/clickhouse-02.xml:/etc/clickhouse-server/config.d/macros.xml:ro
+      - ../../clickhouse/config/server/config.d/storage.xml:/etc/clickhouse-server/config.d/storage.xml:ro
       - ../../clickhouse/config/server/users.d/sanzu-users.xml:/etc/clickhouse-server/users.d/sanzu-users.xml:ro
       - clickhouse-02-data:/var/lib/clickhouse
+      # Disk `cold` of the sanzu_tiered storage policy (config.d/storage.xml, migration 0213).
+      - clickhouse-02-cold:/var/lib/clickhouse-cold
 
   # One-shot: applies clickhouse/migrations/NNNN_*.sql cluster-wide, then exits 0.
   clickhouse-migrate:
@@ -97,4 +103,6 @@ services:
 volumes:
   clickhouse-keeper-data:
   clickhouse-01-data:
+  clickhouse-01-cold:
   clickhouse-02-data:
+  clickhouse-02-cold:

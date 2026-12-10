@@ -126,8 +126,8 @@
           "type": "grafana-clickhouse-datasource",
           "uid": "clickhouse"
         },
-        "query": "SELECT if(toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_distinct_5m', 'flows_distinct_1h')",
-        "definition": "SELECT if(toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 90*86400, 'flows_distinct_5m', 'flows_distinct_1h')",
+        "query": "SELECT if(toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 30*86400, 'flows_distinct_5m', 'flows_distinct_1h')",
+        "definition": "SELECT if(toUnixTimestamp(now()) - toUnixTimestamp($__fromTime) <= 30*86400, 'flows_distinct_5m', 'flows_distinct_1h')",
         "hide": 2,
         "refresh": 2,
         "includeAll": false,
@@ -1263,7 +1263,7 @@
         "w": 4,
         "h": 6
       },
-      "description": "Distinct source addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
+      "description": "Distinct source addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (30 days) or per hour (365 days) in sanzu.flows_distinct_5m / flows_distinct_1h: the 5-minute table when the range starts within the last 30 days, else the hourly one. The value covers every whole bucket that overlaps the range, so it can include addresses seen just before or after it (up to 5 minutes, or up to an hour on the hourly table). estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
       "fieldConfig": {
         "defaults": {
           "unit": "short"
@@ -1294,7 +1294,7 @@
           "pluginVersion": "4.25.0",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT uniqCombined64Merge(14)(src_addrs) AS estimated\nFROM sanzu.${sketch_table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
+          "rawSql": "SELECT uniqCombined64Merge(14)(src_addrs) AS estimated\nFROM sanzu.${sketch_table}\nWHERE time_received >= toStartOfInterval($__fromTime, INTERVAL ${sketch_res} SECOND) AND time_received <= $__toTime\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
         }
       ]
     },
@@ -1312,7 +1312,7 @@
         "w": 4,
         "h": 6
       },
-      "description": "Distinct destination addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
+      "description": "Distinct destination addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (30 days) or per hour (365 days) in sanzu.flows_distinct_5m / flows_distinct_1h: the 5-minute table when the range starts within the last 30 days, else the hourly one. The value covers every whole bucket that overlaps the range, so it can include addresses seen just before or after it (up to 5 minutes, or up to an hour on the hourly table). estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
       "fieldConfig": {
         "defaults": {
           "unit": "short"
@@ -1343,7 +1343,7 @@
           "pluginVersion": "4.25.0",
           "format": 1,
           "queryType": "table",
-          "rawSql": "SELECT uniqCombined64Merge(14)(dst_addrs) AS estimated\nFROM sanzu.${sketch_table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
+          "rawSql": "SELECT uniqCombined64Merge(14)(dst_addrs) AS estimated\nFROM sanzu.${sketch_table}\nWHERE time_received >= toStartOfInterval($__fromTime, INTERVAL ${sketch_res} SECOND) AND time_received <= $__toTime\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)"
         }
       ]
     },
@@ -1361,7 +1361,7 @@
         "w": 16,
         "h": 6
       },
-      "description": "Distinct source / destination addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (ranges up to 90 days) or per hour (longer) in sanzu.flows_distinct_5m / flows_distinct_1h. estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
+      "description": "Distinct source / destination addresses in the time range, merged from uniqCombined64(14) sketches kept per 5 minutes (30 days) or per hour (365 days) in sanzu.flows_distinct_5m / flows_distinct_1h: the 5-minute table when the range starts within the last 30 days, else the hourly one. The value covers every whole bucket that overlaps the range, so it can include addresses seen just before or after it (up to 5 minutes, or up to an hour on the hourly table). estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data): measured against uniqExact on synthetic and zipf data, see docs/benchmarks/distinct-sketch.md. Estimates, not counts. Addresses are those of the stored flow records: on sampled traffic an address seen only in unsampled packets is missed, so the value is a lower bound of the true number of hosts. Sketches exist only for flows received after migration 0211, and are not covered by the rollup reconciliation. Follows the Exporter and Count filters.",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -1400,7 +1400,7 @@
           "pluginVersion": "4.25.0",
           "format": 0,
           "queryType": "timeseries",
-          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${sketch_res}) SECOND) AS time,\n  uniqCombined64Merge(14)(src_addrs) AS `source addresses (estimated)`,\n  uniqCombined64Merge(14)(dst_addrs) AS `destination addresses (estimated)`\nFROM sanzu.${sketch_table}\nWHERE $__timeFilter(time_received)\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time\nORDER BY time"
+          "rawSql": "SELECT toStartOfInterval(time_received, INTERVAL greatest($__interval_s, ${sketch_res}) SECOND) AS time,\n  uniqCombined64Merge(14)(src_addrs) AS `source addresses (estimated)`,\n  uniqCombined64Merge(14)(dst_addrs) AS `destination addresses (estimated)`\nFROM sanzu.${sketch_table}\nWHERE time_received >= toStartOfInterval($__fromTime, INTERVAL ${sketch_res} SECOND) AND time_received <= $__toTime\n  AND ('__all__' IN (${exporter:singlequote}) OR toString(exporter_address) IN (${exporter:singlequote})) AND multiIf('${boundary}' = 'in', in_if_boundary = 'external', '${boundary}' = 'out', out_if_boundary = 'external', '${boundary}' = 'edge', in_if_boundary = 'external' OR out_if_boundary = 'external', 1)\nGROUP BY time\nORDER BY time"
         }
       ]
     }

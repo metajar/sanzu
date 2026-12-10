@@ -32,7 +32,7 @@ helm install sanzu deploy/helm/sanzu -n sanzu --create-namespace -f my-values.ya
 
 `my-values.yaml` must choose the enrichment data, or the chart refuses to render ("connect: no enrichment data"): see [Enrichment data](#enrichment-data). For a throwaway demo, `--set connect.sampleData=true` is enough.
 
-Use `--timeout 20m` on install and upgrade. Schema migrations run in a Helm hook Job, which applies only new migration files.
+Use `--timeout 20m` on install and upgrade. Do not upgrade with `--reuse-values`: it leaves out the defaults of new values and the chart fails to render; pass your values file (or `--reset-then-reuse-values`). Schema migrations run in a Helm hook Job, which applies only new migration files.
 
 ### Migrations and upgrades
 
@@ -41,7 +41,8 @@ Use `--timeout 20m` on install and upgrade. Schema migrations run in a Helm hook
 - **Adding shards or replicas**: on upgrade the Job only waits for the hosts already in the cluster. The new ones are created after it, and the Altinity operator copies the schema to them.
 - **Failed upgrade**: if ClickHouse is unreachable or a migration fails, the upgrade fails and no resource is changed (migrations already applied stay applied). Read `kubectl -n sanzu logs job/sanzu-clickhouse-migrate --all-containers`, fix the cause, run `helm upgrade` again. The Job gives up after `migrations.activeDeadlineSeconds` (1200).
 - **Failed first install**: before retrying with `helm upgrade`, wait until `kubectl -n sanzu get chi` shows `Completed`: the upgrade does not wait for replicas the cluster does not list yet.
-- **Rollback**: `helm rollback` runs no migrations; the schema stays at the newer version.
+- **Rollback**: `helm rollback` runs no migrations; the schema stays at the newer version. Never roll back to a chart revision without [tiered raw storage](#tiered-raw-storage) once migration `0213` has run: ClickHouse cannot load `sanzu.flows_local` without the storage policy.
+- **Upgrading from a chart without tiered raw storage** needs manual steps before `helm upgrade`: see [Upgrading an existing release](#upgrading-an-existing-release).
 - **Uninstall**: hook resources stay. Remove them with `kubectl -n sanzu delete job/sanzu-clickhouse-migrate configmap/sanzu-clickhouse-migrations-hook`.
 - **GitOps** (tools that render with `helm template`): `.Release.IsUpgrade` is never set there, so the Job always uses the install wait (full shard x replica count), which can hold a scale-out until the new replicas exist. Untested.
 
@@ -59,13 +60,13 @@ The chart contains no copies of repo files. `deploy/helm/sanzu/files/` holds onl
 
 | Symlink | Repo dir | Becomes |
 |---|---|---|
-| `files/clickhouse` | `clickhouse/` | migrations ConfigMap (`migrations/*.sql`, `migrate.sh`) for the hook Job |
+| `files/clickhouse` | `clickhouse/` | migrations ConfigMap (`migrations/*.sql`, `migrate.sh`) for the hook Job; `config/server/config.d/storage.xml` in the ClickHouseInstallation |
 | `files/connect` | `connect/` | Connect ConfigMap mounted at `/connect` (`pipeline.yaml`, `processors/*.yaml`, `proto/*.proto`, `data/gen/**` as binary, only with `connect.sampleData`) |
 | `files/goflow2` | `goflow2/` | `mapping.yaml` |
 | `files/grafana` | `grafana/` | provisioning tree, one ConfigMap per dashboard |
 | `files/prometheus` | `prometheus/` | one PrometheusRule per `rules/*.yaml`; the `clickhouse-tables` scrape query from `prometheus.yaml` |
 
-Helm follows symlinks when it loads a chart, and `helm package` stores their contents, so a packaged chart is self-contained. `.helmignore` leaves out what pods don't read: tests, data sources and builders, the Docker ClickHouse config. Pods see the same paths as the Docker bind mounts. A ConfigMap key cannot contain `/`, so `a/b.yaml` is stored as key `a__b.yaml` and the volume's `items` map it back. Every pod template has a checksum of its files, so changing the pipeline, a processor or its data rolls Connect. That restart is how enrichment data refreshes (see `docs/enrichment.md`). `make test-helm` fails if `files/` contains anything other than symlinks into the repo, and checks that each mounted file is byte-identical to the repo file.
+Helm follows symlinks when it loads a chart, and `helm package` stores their contents, so a packaged chart is self-contained. `.helmignore` leaves out what pods don't read: tests, data sources and builders, and the Docker ClickHouse config except `config.d/storage.xml`, which the ClickHouseInstallation renders as it is. Pods see the same paths as the Docker bind mounts. A ConfigMap key cannot contain `/`, so `a/b.yaml` is stored as key `a__b.yaml` and the volume's `items` map it back. Every pod template has a checksum of its files, so changing the pipeline, a processor or its data rolls Connect. That restart is how enrichment data refreshes (see `docs/enrichment.md`). `make test-helm` fails if `files/` contains anything other than symlinks into the repo, and checks that each mounted file is byte-identical to the repo file.
 
 What lands with no chart change: new migrations, processor files and generated data under `connect/data/gen/`, new dashboards in `grafana/dashboards/`, and alert rule files in `prometheus/rules/*.yaml` or `*.yml` (Prometheus rule-file format; each becomes a PrometheusRule when `monitoring.prometheusRules.enabled`).
 
@@ -147,11 +148,95 @@ Where it comes from, measured on the Docker stack with the NetBox test double (p
 
 The table itself is smaller: 252-277 heap bytes per interface entry (`sanzu_enrich_bytes` estimates 242-258). The rest is the re-sync. Each enricher is also capped at `max_bytes` (256 MiB of table, about a million entries): a larger list is refused (alert `SanzuEnricherSyncRejected`), so raise `settings.max_bytes` and the memory together. Lookup-only enrichers hold only the keys seen, under the same cap.
 
+## Query lanes
+
+Two ClickHouse users with the same grants, one Grafana datasource each (design, reasons and limits of it: [docs/benchmarks/query-lanes.md](../../docs/benchmarks/query-lanes.md)). A lane is a choice of datasource, not an access boundary.
+
+| Lane | User, datasource | Limits | Chart default |
+|---|---|---|---|
+| Dashboards | `grafana`, **ClickHouse** (default) | `clickhouse.grafanaLimits`; priority 1; query cache, 60 s TTL | 120 s, 4 GB per query |
+| Forensics | `grafana_forensics`, **ClickHouse (forensics)** (Raw flows, Explore when picked) | `clickhouse.forensicsLimits`; spills at half its memory; no query cache | 600 s, 2 GB per query and 4 GB for all of them together, 4 threads, 4 queries at once, priority 10 |
+
+- A dashboard answer can be up to 60 s old.
+- `grafanaLimits.maxExecutionTime` must be at least 65 s: Grafana's plugin asks for up to that with each query, and ClickHouse refuses a query that asks for more than the limit (observed on Docker: the plugin sent 64 s, docs/benchmarks/results/20261209T230246Z-T14-query-cache.txt; the refusal through Grafana is from source, not yet observed).
+- `forensicsLimits.maxMemoryUsageForUser` caps the memory of all running searches on a replica, so that they leave room for inserts. A search that would pass it fails, also one under its own limit. It must be at least `maxMemoryUsage` (the chart refuses less).
+- The server's cache memory is `clickhouse.queryCache.*` (512 MiB per replica by default).
+- The datasource's `queryTimeout` follows `forensicsLimits.maxExecutionTime` (minus 10 s); it is the one line of the provisioning files the chart changes.
+- The sizes are judgement for the default 8Gi pod, not measured. Installed on kind: both datasources answered as their ClickHouse users; the limits and the cache were not exercised there (Docker: query-lanes.md).
+
+## Tiered raw storage
+
+Raw flows (`sanzu.flows`) stay 3 days on the ClickHouse data disk, then move to the disk `cold` at `/var/lib/clickhouse-cold`, and are deleted after 15 days (migration `0213`; behaviour, sizing and how to change the days: [docs/benchmarks/tiered-retention.md](../../docs/benchmarks/tiered-retention.md)). The chart ships the repo's `storage.xml` and mounts something writable at that path in every ClickHouse pod:
+
+| `clickhouse.coldStorage.enabled` | `/var/lib/clickhouse-cold` is | Volumes per replica |
+|---|---|---|
+| `false` (default) | the directory `sanzu-cold` of the data volume (a `subPath` mount) | `data` (`clickhouse.storage`) |
+| `true` | its own volume, `clickhouse.coldStorage.size` / `.storageClass` | `data` and `cold` |
+
+The default is `false` so that a plain install works with one storage class and no size to choose for a second volume. The schema and the migrations are the same either way.
+
+With `false`:
+
+- `storage.size` has to hold hot and cold raw (all 15 days), as before `0213`.
+- Moving saves no space, but costs I/O: ClickHouse copies each raw part once, at 3 days, on the same filesystem.
+- `system.disks` shows `default` and `cold` with the same free space; do not add them up. Below 10 % free, ClickHouse's `move_factor` copies raw parts to `cold` early, which frees nothing.
+
+With `true`, size the volumes per replica from the table in [tiered-retention.md](../../docs/benchmarks/tiered-retention.md#sizing): at 10,000 flows/s about 100 GB of hot raw (plus rollups and free space) on `data` and 400 GB on `cold` (arithmetic from one measured bytes-per-flow number, not a bound). An empty `coldStorage.storageClass` means the cluster's default class, not `storage.storageClass`.
+
+**Choose before parts reach the cold disk** (3 days after the install or the upgrade; late or replayed rows older than 3 days go there at once). Switching either way mounts an empty directory over the old one and does not copy the files. Switch only if this returns nothing:
+
+```sql
+SELECT hostName(), count() FROM clusterAllReplicas('sanzu', system.parts) WHERE disk_name = 'cold' GROUP BY 1;
+```
+
+Moving a release that has parts there is not supported and not tested.
+
+### Upgrading an existing release
+
+From a release without tiered raw storage (0.1.1 and earlier), three things have to happen before `helm upgrade`:
+
+- The migrations run in a `pre-upgrade` hook, against the ClickHouse that is already deployed, and `0213` needs the storage policy there: apply the new ClickHouseInstallation first.
+- It names the Secret key `forensics-password` ([Query lanes](#query-lanes)), which the old release does not have: add that before. `helm upgrade` keeps the value. With `clickhouse.auth.existingSecret`, add the key to your own Secret (or to whatever manages it); that is needed on any upgrade to this chart.
+- Connect must be stopped while the rollup migration `0303` runs ([why](../../docs/enrichers.md#outputs-as-rollup-keys)). Kafka keeps the flows meanwhile (48 h by default).
+
+Also set `images.connect` to your copy of the [Sanzu Connect image](#connect-image) in `values.yaml` (0.1.1 ran the stock image, which this chart refuses), and `clickhouse.coldStorage` if you want the second volume. The commands are for release `sanzu` in namespace `sanzu` with the default 1 shard x 2 replicas:
+
+```sh
+helm get values sanzu -n sanzu -o yaml > values.yaml
+# Now edit values.yaml: images.connect, and clickhouse.coldStorage if wanted.
+
+S=sanzu-clickhouse-users   # or your clickhouse.auth.existingSecret
+[ -n "$(kubectl -n sanzu get secret $S -o jsonpath='{.data.forensics-password}')" ] ||
+  kubectl -n sanzu patch secret $S --type merge -p "{\"stringData\":{\"forensics-password\":\"$(openssl rand -hex 16)\"}}"
+
+helm template sanzu deploy/helm/sanzu -n sanzu -f values.yaml --show-only templates/clickhouse/chi.yaml \
+  | kubectl apply -n sanzu -f -
+# The operator restarts the replicas one at a time. Wait until every one (shards x replicas) has the policy.
+REPLICAS=2
+PW=$(kubectl -n sanzu get secret $S -o jsonpath='{.data.admin-password}' | base64 -d)
+until [ "$(kubectl -n sanzu exec chi-sanzu-sanzu-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password "$PW" \
+    -q "SELECT count() FROM clusterAllReplicas('sanzu', system.storage_policies) WHERE policy_name = 'sanzu_tiered' AND volume_name = 'cold'")" = "$REPLICAS" ]; do
+  sleep 10
+done
+kubectl -n sanzu wait chi/sanzu --for=jsonpath='{.status.status}'=Completed --timeout=15m
+
+N=$(kubectl -n sanzu get deployment sanzu-connect -o jsonpath='{.spec.replicas}')
+kubectl -n sanzu scale deployment/sanzu-connect --replicas=0
+kubectl -n sanzu wait --for=delete pod -l app.kubernetes.io/instance=sanzu,app.kubernetes.io/component=connect --timeout=180s
+helm upgrade sanzu deploy/helm/sanzu -n sanzu -f values.yaml --timeout 20m
+kubectl -n sanzu scale deployment/sanzu-connect --replicas="$N"   # or the new connect.replicas, if you changed it
+kubectl -n sanzu rollout status deployment/sanzu-connect --timeout=10m
+```
+
+Without the ClickHouseInstallation applied first, the migration Job waits, says that the policy is missing, and fails the upgrade after `migrations.waitTimeoutSeconds` with nothing applied. If `helm upgrade` fails, fix the cause and run it again; leave Connect stopped meanwhile (Kafka's retention is the deadline). Parts stored before the upgrade stay on the data disk until they expire.
+
+**Installed on kind** ([results](../../docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt); `SANZU_KIND_FROM=v0.1.1` or `SANZU_KIND_COLD=1` `tests/helm_kind.sh` repeats it): the upgrade from 0.1.1 by the commands above, with `coldStorage.enabled: false`, lost no row in raw or the rollups, and a fresh install with `true` works. In both, parts moved to `cold` and back, and the totals held after deleting both ClickHouse pods at once. `kubectl apply` warns that the ClickHouseInstallation lacks the `last-applied-configuration` annotation; that is expected. Not tested: a real storage driver (kind's volumes are world-writable, so `fsGroup` was not exercised; the pods run as uid/gid 101 with `fsGroup` 101, and on a driver that ignores it and gives a root-owned volume ClickHouse will not start), several nodes or shards, Helm 3, switching `coldStorage` on a running release, and moves by TTL over days.
+
 ## Security (PRD X1)
 
 - **Kafka**: one listener, `tls` on 9093, with SCRAM-SHA-512 and `simple` authorization; there is no plaintext listener. KafkaUsers `<release>-goflow2` (Write flows-raw) and `<release>-connect` (Read flows-raw, group sanzu-connect; Write flows-dlq; for the [DLQ replay](#replaying-the-dead-letter-topic) Job also Write flows-raw, Read flows-dlq and Read on groups prefixed `dlqReplay.group`, default `sanzu-dlq-replay`). Topic and group names as configured, see [Names](#names). Clients trust the Strimzi cluster CA.
-- **ClickHouse**: clients use HTTPS 8443 or native TLS 9440. Users are `sanzu_admin` (migrations, backups), `sanzu_ingest` (Connect: INSERT/SELECT on `sanzu.*`) `grafana` (readonly=2, SELECT on `sanzu.*`, per-query time and memory capped by `clickhouse.grafanaLimits` with constraints) and `sanzu_metrics` (Prometheus `clickhouse-tables` and `clickhouse-exporters` scrapes: SELECT on `system.parts`, plus SELECT on only the `flows_1m`/`flows_1h` columns the exporters query reads, and on `sanzu.rollup_reconcile` for the `clickhouse-rollup-reconcile` scrape; no raw flows). The query-text logs (`system.query_log`, `query_thread_log`, `query_views_log`) expire after `clickhouse.queryLogTTLDays` (15, as raw flows). Their passwords are in Secret `<release>-clickhouse-users`, generated once and kept on upgrade; bring your own with `clickhouse.auth.existingSecret` (keys `admin-password`, `ingest-password`, `grafana-password`, `metrics-password`). Plaintext 8123/9000/9009 stay open only for the operator and the replicas themselves; a NetworkPolicy enforces that (`clickhouse.networkPolicy`). The certificate comes from `clickhouse.tls.existingSecret`, or a cert-manager `Certificate` (`clickhouse.tls.certManager.issuerRef`), or else a self-signed CA that Helm generates and keeps. Set `clickhouse.tls.interserver: true` to encrypt replica-to-replica traffic too.
-- **Grafana**: connects as the read-only `grafana` user over TLS. SSO goes through `grafana.env` / `grafana.envFromSecrets`, for example:
+- **ClickHouse**: clients use HTTPS 8443 or native TLS 9440. Users are `sanzu_admin` (migrations, backups), `sanzu_ingest` (Connect: INSERT/SELECT on `sanzu.*`), `grafana` and `grafana_forensics` (both readonly=2, SELECT on `sanzu.*`, limits held by constraints: [Query lanes](#query-lanes)) and `sanzu_metrics` (Prometheus `clickhouse-tables` and `clickhouse-exporters` scrapes: SELECT on `system.parts`, plus SELECT on only the `flows_1m`/`flows_1h` columns the exporters query reads, and on `sanzu.rollup_reconcile` for the `clickhouse-rollup-reconcile` scrape; no raw flows). The query-text logs (`system.query_log`, `query_thread_log`, `query_views_log`) expire after `clickhouse.queryLogTTLDays` (15, as raw flows). Their passwords are in Secret `<release>-clickhouse-users`, generated once and kept on upgrade; bring your own with `clickhouse.auth.existingSecret` (keys `admin-password`, `ingest-password`, `grafana-password`, `forensics-password`, `metrics-password`). Plaintext 8123/9000/9009 stay open only for the operator and the replicas themselves; a NetworkPolicy enforces that (`clickhouse.networkPolicy`). The certificate comes from `clickhouse.tls.existingSecret`, or a cert-manager `Certificate` (`clickhouse.tls.certManager.issuerRef`), or else a self-signed CA that Helm generates and keeps. Set `clickhouse.tls.interserver: true` to encrypt replica-to-replica traffic too.
+- **Grafana**: connects as the read-only `grafana` and `grafana_forensics` users over TLS. SSO goes through `grafana.env` / `grafana.envFromSecrets`, for example:
   ```yaml
   grafana:
     env:
@@ -166,7 +251,7 @@ The table itself is smaller: 252-277 heap bytes per interface entry (`sanzu_enri
       GF_AUTH_DISABLE_LOGIN_FORM: "true"
     envFromSecrets: [grafana-oauth]   # holds GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET
   ```
-  Without a `GF_AUTH_*` key in `grafana.env`, the install notes warn that only the local admin login is configured. To use an existing Grafana instead, set `grafana.enabled: false`. The dashboard ConfigMaps still render with label `grafana_dashboard: "1"` for the Grafana sidecar; provision the datasource there from `grafana/provisioning/datasources/clickhouse.yaml` with the `SANZU_CLICKHOUSE_*` variables.
+  Without a `GF_AUTH_*` key in `grafana.env`, the install notes warn that only the local admin login is configured. To use an existing Grafana instead, set `grafana.enabled: false`. The dashboard ConfigMaps still render with label `grafana_dashboard: "1"` for the Grafana sidecar; provision both datasources there from `grafana/provisioning/datasources/clickhouse.yaml` with the `SANZU_CLICKHOUSE_*` variables (`SANZU_CLICKHOUSE_FORENSICS_USER` = `grafana_forensics` and `_PASSWORD` from `forensics-password`), and keep its `queryTimeout` at `clickhouse.forensicsLimits.maxExecutionTime` - 10.
 - **Pod security**: every pod the chart renders (goflow2 with its `udp-metrics` sidecar, Connect, Grafana, the ClickHouse and Keeper pod templates, the migration Job, the backup CronJob, and the Strimzi broker, entity-operator and Kafka-exporter pods) meets Pod Security Standard `restricted`, so the chart installs into a namespace labelled `pod-security.kubernetes.io/enforce: restricted`. That means non-root, seccomp `RuntimeDefault`, no privilege escalation and all capabilities dropped. Our own pods also set `automountServiceAccountToken: false`, since none of them call the Kubernetes API. The Strimzi entity operator keeps its token because it does call the API. goflow2, its `udp-metrics` sidecar, Connect, Grafana and the clickhouse-client Jobs run with a read-only root filesystem and an emptyDir on `/tmp`; Grafana writes only `/var/lib/grafana`, its data volume, which also holds the plugins it installs at start. ClickHouse and Keeper keep a writable root because their entrypoint and server write under `/etc` (users.d, preprocessed configs). Strimzi pods keep Strimzi's own root filesystem setting. The uids come from the pinned images (goflow2 100:65533, Connect 10001, Grafana 472, ClickHouse/Keeper 101). Override them in `podSecurity` only if you also change the image. `tests/helm/assert_podsecurity.py` checks all of this for every values case.
 
 ### Who searched for which address (owner decision open)
@@ -331,6 +416,8 @@ When it fires:
 make test-helm   # no cluster, ~10 s: helm lint --strict, render every tests/helm/values/*.yaml case,
                  # kubeconform -strict (k8s 1.35 + Strimzi/Altinity/prometheus-operator/cert-manager CRDs),
                  # tests/helm/assert_*.py contract checks; part of the default suite
+SANZU_KIND_FROM=v0.1.1 tests/helm_kind.sh   # slow: the upgrade from 0.1.1 by the README's commands
+SANZU_KIND_COLD=1 tests/helm_kind.sh        # slow: fresh install with coldStorage.enabled
 make helm-kind   # slow, needs Docker: kind cluster, operators, chart, generator, single-pod kills,
                  # acked-data and backup checks, cluster deleted afterwards; not in the default suite
 ```

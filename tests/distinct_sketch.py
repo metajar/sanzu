@@ -9,8 +9,15 @@ read from docs/benchmarks/distinct-sketch.md (3 x the measured worst RMSE):
   - the sketch rows exist on BOTH replicas' local tables (the MV fires on the replica that took the
     insert; the replicated target copies the part) and each replica's merge is within the bound;
   - the sketches are keyed by the boundary columns (a second interface pair is a separate row);
-  - the reconciliation view (sanzu.rollup_reconcile) does not read the new tables.
+  - the reconciliation view (sanzu.rollup_reconcile) does not read the new tables;
+  - the 5m sketch table keeps 30 days and the 1h one 365 on both replicas (migration 0214);
+  - the dashboard's time filter on a 1-minute window returns the whole bucket around it, not nothing.
 Rows are removed afterwards. Quiet on success.
+
+Upgrade of the 90-day table (by hand, docs/benchmarks/tiered-retention.md): `--upgrade-seed` on a stack
+without 0214 stores sketch rows 45 and 5 days old; after the upgrade `--upgrade-verify` checks that the
+45-day-old rows are gone, the 5-day-old and all 1h rows are still there, removes them and checks that
+this DELETE, a later mutation of both tables, finishes.
 """
 import json
 import os
@@ -21,6 +28,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from dashboards_static import SKETCH_5M_DAYS, SKETCH_FILTER
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DOC = os.path.join(ROOT, "docs", "benchmarks", "distinct-sketch.md")
@@ -62,7 +71,68 @@ def doc_numbers():
     return int(p.group(1)), float(m.group(1)), float(m.group(2)), int(m.group(3))
 
 
+UPGRADE_EXPORTER = "2001:db8:d1:214::1"
+
+
+def upgrade_counts(table):
+    """{replica: [rows 45 days old, rows 5 days old]} of the upgrade exporter."""
+    cluster = ch("SELECT getMacro('cluster')")
+    out = ch(f"SELECT hostName(), countIf(time_received < now() - INTERVAL 40 DAY), "
+             f"countIf(time_received >= now() - INTERVAL 40 DAY) FROM clusterAllReplicas('{cluster}', sanzu.{table}) "
+             f"WHERE exporter_address = toIPv6('{UPGRADE_EXPORTER}') GROUP BY 1 ORDER BY 1 FORMAT TSV")
+    return {h: [int(a), int(b)] for h, a, b in (line.split("\t") for line in out.splitlines())}
+
+
+def upgrade(seed):
+    ttl = ch("SELECT engine_full FROM system.tables WHERE database = 'sanzu' AND name = 'flows_distinct_5m_local'")
+    tables = ("flows_distinct_5m_local", "flows_distinct_1h_local")
+    if seed:
+        if "toIntervalDay(90)" not in ttl:
+            raise RuntimeError(f"--upgrade-seed needs a stack without 0214, the TTL is already: {ttl}")
+        for t in tables:
+            for days in (45, 5):
+                ch(f"INSERT INTO sanzu.{t} SELECT toStartOfHour(now() - INTERVAL {days} DAY), "
+                   f"toIPv6('{UPGRADE_EXPORTER}'), 1, 2, 'external', 'internal', "
+                   f"uniqCombined64State(14)(toIPv6('2001:db8::1')), uniqCombined64State(14)(toIPv6('2001:db8::2'))")
+            ch(f"SYSTEM SYNC REPLICA sanzu.{t}")
+    elif f"toIntervalDay({SKETCH_5M_DAYS})" not in ttl:
+        raise RuntimeError(f"--upgrade-verify: 0214 has not run, the TTL is: {ttl}")
+    deadline = time.time() + 120
+    while True:
+        got = {t: upgrade_counts(t) for t in tables}
+        want = {t: [0 if t == tables[0] and not seed else 1, 1] for t in tables}
+        if all(len(got[t]) == 2 and all(v == want[t] for v in got[t].values()) for t in tables):
+            break
+        if time.time() > deadline:
+            raise RuntimeError(f"rows [45 days old, 5 days old] per replica: got {got}, want {want} on both")
+        time.sleep(2)
+    if not seed:
+        for t in tables:
+            ch(f"ALTER TABLE sanzu.{t} DELETE WHERE exporter_address = toIPv6('{UPGRADE_EXPORTER}')")
+        cluster = ch("SELECT getMacro('cluster')")
+        deadline = time.time() + 120
+        while True:
+            left = ch(f"SELECT hostName(), table, mutation_id, parts_to_do_names FROM clusterAllReplicas('{cluster}', "
+                      f"system.mutations) WHERE database = 'sanzu' AND table IN {tables} AND NOT is_done FORMAT TSV")
+            if not left:
+                break
+            if time.time() > deadline:
+                raise RuntimeError(f"mutations of the sketch tables still unfinished after 120 s:\n{left}")
+            time.sleep(2)
+    print(f"distinct_sketch: upgrade {'seeded' if seed else 'ok'}: {got}")
+
+
 def main():
+    if sys.argv[1:] in (["--upgrade-seed"], ["--upgrade-verify"]):
+        try:
+            upgrade(sys.argv[1] == "--upgrade-seed")
+        except (RuntimeError, OSError, ValueError) as e:
+            print(f"distinct_sketch: FAIL: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if sys.argv[1:]:
+        print(__doc__)
+        return 0 if sys.argv[1] in ("-h", "--help") else 2
     errs = []
     p, rmse, _, _ = doc_numbers()
     bound = 3 * rmse
@@ -160,6 +230,20 @@ def main():
                      f"toIPv6('{exporter}') AND in_if_index = 0 AND in_if_boundary = ''"))
         if est != len(edge_src):
             errs.append(f"edge rows (::, IPv4-mapped, zero ports, empty strings): {est} distinct srcs, want {len(edge_src)}")
+        # retention (0214) on both replicas
+        for tbl, days in (("flows_distinct_5m_local", SKETCH_5M_DAYS), ("flows_distinct_1h_local", 365)):
+            out = ch(f"SELECT hostName(), position(engine_full, 'TTL time_received + toIntervalDay({days}) ') > 0 "
+                     f"FROM clusterAllReplicas('{cluster}', system.tables) WHERE database = 'sanzu' AND name = '{tbl}' "
+                     f"ORDER BY 1 FORMAT TSV")
+            if [line.split("\t")[1] for line in out.splitlines()] != ["1", "1"]:
+                errs.append(f"{tbl}: TTL is not {days} days on both replicas: {out!r}")
+        # the dashboard's filter on a 1-minute window inside bucket 0: the whole 5m bucket / the whole hour
+        for tbl, res, want in (("flows_distinct_5m", 300, N_SRC), ("flows_distinct_1h", 3600, 2 * N_SRC - OVERLAP)):
+            cond = (SKETCH_FILTER.replace("${sketch_res}", str(res))
+                    .replace("$__fromTime", f"toDateTime({t5[0] + 60})").replace("$__toTime", f"toDateTime({t5[0] + 120})"))
+            est = int(ch(f"SELECT uniqCombined64Merge({p})(src_addrs) FROM sanzu.{tbl} WHERE {cond} "
+                         f"AND exporter_address = toIPv6('{exporter}') AND in_if_index = 1"))
+            check(f"1-minute window on {tbl}", est, want)
         # reconciliation does not read the sketch tables
         defs = ch("SELECT groupConcat(' ')(create_table_query) FROM system.tables WHERE database = 'sanzu' "
                   "AND name LIKE '%reconcile%'")

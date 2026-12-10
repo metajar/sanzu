@@ -363,3 +363,51 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 **Panels.** *Decoded vs appended to Kafka*, *Shortfall into Kafka*.
 
 **Act.** Fix Kafka reachability or the broker problem; restart goflow2 if its producer is stuck.
+
+## ClickHouse disks
+
+Raw flows use two disks: `default` (the data directory: raw from the last 3 days, and all other tables)
+and `cold` (`/var/lib/clickhouse-cold`, raw older than 3 days). No alert watches either; check
+
+```sql
+SELECT name, free_space, total_space FROM system.disks;
+```
+
+Below 10 % free on `default`, ClickHouse moves raw parts to `cold` early (`move_factor` default; from
+ClickHouse's documentation of the setting, not tested).
+
+**Before changing the TTL of any Sanzu table** (`flows_local`, the rollups, the sketch tables), first set
+on that table:
+
+```sql
+ALTER TABLE sanzu.<table>_local ON CLUSTER '{cluster}'
+    MODIFY SETTING materialize_ttl_recalculate_only = 1;
+```
+
+Without it, on ClickHouse 26.8.55.16, a `MATERIALIZE TTL` that drops expired parts inside the mutation
+left every later mutation of the table unfinished (observed,
+[probes](benchmarks/results/20261209T224047Z-T13-alter-probes.txt)); whether a restart clears that was not
+tried. On `flows_local` the setting also stops every existing part being rewritten (observed). Then follow
+[tiered retention, "Changing hot days or raw retention"](benchmarks/tiered-retention.md#changing-hot-days-or-raw-retention),
+and keep the query-log TTL equal to raw retention. The moves and the
+upgrade were run on a Docker stack ([results](benchmarks/results/20261209T224047Z-T13-stack-tests.txt),
+[upgrade](benchmarks/results/20261209T224047Z-T13-upgrade.txt)); a full data disk was not. The Helm chart was installed on kind (single
+node, moves forced, [results](benchmarks/results/20261210T012013Z-T13-helm-kind.txt)).
+
+## Query lanes
+
+Dashboards query as `grafana`; raw-flow and ad-hoc searches as `grafana_forensics` (data source
+**ClickHouse (forensics)**). Pick that data source in Explore for anything heavy. The limits below are the
+Docker values; on Kubernetes they are `clickhouse.forensicsLimits` ([chart README](../deploy/helm/README.md#query-lanes);
+installed on kind, single node, [results](benchmarks/results/20261210T012013Z-T13-helm-kind.txt):
+both data sources answered; the limits and the cache were not exercised there). The cache age bound and the limits were checked on a
+Docker stack ([query lanes](benchmarks/query-lanes.md), "Observed results", which also lists what was not).
+
+- A dashboard answer may be up to 60 s old (query cache). To check against current data, run the query
+  with the forensics data source, or add `SETTINGS use_query_cache = 0`.
+- `TOO_MANY_SIMULTANEOUS_QUERIES` for `grafana_forensics`: four searches are already running (the limit
+  covers all Grafana users). Wait, or find them in `system.processes` and `KILL QUERY`.
+- Raising the forensics time limit: on Docker, change `max_execution_time` and its constraint in the
+  profile, and the data source's `queryTimeout`, which must stay at least 5 s lower or every query is
+  refused. On Helm, change only `clickhouse.forensicsLimits.maxExecutionTime`: the chart sets
+  `queryTimeout` to that value minus 10.

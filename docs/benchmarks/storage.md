@@ -448,6 +448,8 @@ between N = 100k and 3M, because each row holds more flows' addresses but small 
 (marked) with: rows per bucket 16,341 (saturated), bytes per row = min(10.4 bytes x flows per row, 24.6 KB
 = 2 states x 12.3 KB at P = 14):
 
+*Note 2026-12-09: migration `0214` keeps the 5m **sketch** 30 days, not 90, so its totals below are about three times what is now stored (0.27 TB at 10,000 flows/s, <= 1.35 TB at 50,000; arithmetic, [tiered-retention.md](tiered-retention.md#5-minute-sketch-retention)). The measured values stand; the `flows_5m` rollup is still kept 90 days.*
+
 | tier (retention) | flows/s | N per bucket | flows per sketch row | bytes per raw flow | bytes/day per replica | retained |
 |---|---|---|---|---|---|---|
 | 5m (90 d) | 1,000 | 3.0e5 | 18 | 12.2 (measured) | 1.1 GB | 95 GB |

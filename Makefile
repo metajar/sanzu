@@ -41,6 +41,8 @@ test: ## Unit-level checks that need no running stack
 	tests/site_check.sh
 	python3 tests/provenance.py --static
 	tests/migrations_mv_alter.sh
+	python3 tests/retention_static.py
+	python3 tests/query_lanes_static.py
 
 check: ## Every test target that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check
@@ -130,6 +132,12 @@ test-sampling-error: up ## Start the stack, then check the sampling error (±% a
 
 test-distinct-sketch: up ## Start the stack, then check the distinct-address sketch tables (flows_distinct_5m/1h) against uniqExact on both replicas (docs/benchmarks/distinct-sketch.md)
 	python3 tests/distinct_sketch.py
+
+test-tiered-retention: up ## Start the stack, then check raw flows move hot -> cold (sanzu_tiered, migration 0213) with raw = rollups before and after every move (docs/benchmarks/tiered-retention.md)
+	python3 tests/tiered_retention.py
+
+test-query-cache: up ## Start the stack, then check the query lanes (grafana / grafana_forensics limits and constraints) and that a cached dashboard answer is never older than the 60 s TTL (docs/benchmarks/query-lanes.md)
+	python3 tests/query_cache.py
 
 test-monitoring: ## Check Prometheus targets, tier series and dashboard panels (needs a running stack; does not start it)
 	python3 tests/monitoring.py

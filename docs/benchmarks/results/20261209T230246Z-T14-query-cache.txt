@@ -1,0 +1,195 @@
+make test-query-cache, two consecutive passing runs, Docker stack (ClickHouse 26.8.55.16), 20261209T230246Z
+
+== pass 1: rc=0
+python3 tests/query_cache.py
+{
+ "count": {
+  "queries": 396,
+  "cache_hits": 392,
+  "stale_answers": 386,
+  "max_staleness_s": 59.64,
+  "ttl_s": 60,
+  "violations": 0,
+  "inserts": 107
+ },
+ "rollup on Distributed": {
+  "queries": 396,
+  "cache_hits": 392,
+  "stale_answers": 386,
+  "max_staleness_s": 59.64,
+  "ttl_s": 60,
+  "violations": 0,
+  "inserts": 107
+ },
+ "grafana panel": [
+  {
+   "user": "grafana",
+   "hits": 0,
+   "misses": 1,
+   "max_execution_time": "64",
+   "use_query_cache": "1",
+   "query_cache_ttl": "60",
+   "changed_settings": [
+    "database",
+    "enable_producing_buckets_out_of_order_in_aggregation",
+    "max_execution_time",
+    "max_memory_usage",
+    "priority",
+    "query_cache_nondeterministic_function_handling",
+    "query_cache_share_between_users",
+    "query_cache_system_table_handling",
+    "query_cache_ttl",
+    "readonly",
+    "use_query_cache"
+   ]
+  },
+  {
+   "user": "grafana",
+   "hits": 1,
+   "misses": 0,
+   "max_execution_time": "64",
+   "use_query_cache": "1",
+   "query_cache_ttl": "60",
+   "changed_settings": [
+    "database",
+    "enable_producing_buckets_out_of_order_in_aggregation",
+    "max_execution_time",
+    "max_memory_usage",
+    "priority",
+    "query_cache_nondeterministic_function_handling",
+    "query_cache_share_between_users",
+    "query_cache_system_table_handling",
+    "query_cache_ttl",
+    "readonly",
+    "use_query_cache"
+   ]
+  }
+ ],
+ "forensics datasource": [
+  {
+   "user": "grafana_forensics",
+   "hits": 0,
+   "misses": 0,
+   "max_execution_time": "594",
+   "use_query_cache": "0",
+   "query_cache_ttl": "",
+   "changed_settings": [
+    "database",
+    "enable_producing_buckets_out_of_order_in_aggregation",
+    "max_bytes_before_external_group_by",
+    "max_bytes_before_external_sort",
+    "max_concurrent_queries_for_user",
+    "max_execution_time",
+    "max_memory_usage",
+    "max_memory_usage_for_user",
+    "max_threads",
+    "priority",
+    "readonly",
+    "use_query_cache"
+   ]
+  }
+ ],
+ "spill": [
+  {
+   "parts": 10,
+   "memory_usage": 138085405
+  }
+ ]
+}
+
+== pass 2: rc=0
+python3 tests/query_cache.py
+{
+ "count": {
+  "queries": 396,
+  "cache_hits": 392,
+  "stale_answers": 390,
+  "max_staleness_s": 59.59,
+  "ttl_s": 60,
+  "violations": 0,
+  "inserts": 121
+ },
+ "rollup on Distributed": {
+  "queries": 396,
+  "cache_hits": 392,
+  "stale_answers": 390,
+  "max_staleness_s": 59.59,
+  "ttl_s": 60,
+  "violations": 0,
+  "inserts": 121
+ },
+ "grafana panel": [
+  {
+   "user": "grafana",
+   "hits": 0,
+   "misses": 1,
+   "max_execution_time": "64",
+   "use_query_cache": "1",
+   "query_cache_ttl": "60",
+   "changed_settings": [
+    "database",
+    "enable_producing_buckets_out_of_order_in_aggregation",
+    "max_execution_time",
+    "max_memory_usage",
+    "priority",
+    "query_cache_nondeterministic_function_handling",
+    "query_cache_share_between_users",
+    "query_cache_system_table_handling",
+    "query_cache_ttl",
+    "readonly",
+    "use_query_cache"
+   ]
+  },
+  {
+   "user": "grafana",
+   "hits": 1,
+   "misses": 0,
+   "max_execution_time": "64",
+   "use_query_cache": "1",
+   "query_cache_ttl": "60",
+   "changed_settings": [
+    "database",
+    "enable_producing_buckets_out_of_order_in_aggregation",
+    "max_execution_time",
+    "max_memory_usage",
+    "priority",
+    "query_cache_nondeterministic_function_handling",
+    "query_cache_share_between_users",
+    "query_cache_system_table_handling",
+    "query_cache_ttl",
+    "readonly",
+    "use_query_cache"
+   ]
+  }
+ ],
+ "forensics datasource": [
+  {
+   "user": "grafana_forensics",
+   "hits": 0,
+   "misses": 0,
+   "max_execution_time": "594",
+   "use_query_cache": "0",
+   "query_cache_ttl": "",
+   "changed_settings": [
+    "database",
+    "enable_producing_buckets_out_of_order_in_aggregation",
+    "max_bytes_before_external_group_by",
+    "max_bytes_before_external_sort",
+    "max_concurrent_queries_for_user",
+    "max_execution_time",
+    "max_memory_usage",
+    "max_memory_usage_for_user",
+    "max_threads",
+    "priority",
+    "readonly",
+    "use_query_cache"
+   ]
+  }
+ ],
+ "spill": [
+  {
+   "parts": 10,
+   "memory_usage": 138085405
+  }
+ ]
+}

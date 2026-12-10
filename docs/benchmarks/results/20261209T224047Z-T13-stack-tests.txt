@@ -1,0 +1,16 @@
+# 9a857bb, Docker stack, fresh stack, each target then make down at the end
+$ make test-tiered-retention -> rc=0
+python3 tests/tiered_retention.py
+tiered_retention: ok (400 rows; now-4d disks right after insert: {'clickhouse-01': ['cold'], 'clickhouse-02': ['cold']}; right after the move to hot: {'clickhouse-01': ['default'], 'clickhouse-02': ['default']})
+$ make test-distinct-sketch -> rc=0
+python3 tests/distinct_sketch.py
+distinct_sketch: ok (P=14, bound 3 x 1.0 % = 3.00 %)
+$ make test-dashboards -> rc=0
+python3 tests/dashboards.py
+# clickhouse-01: server version; unfinished mutations
+26.8.55.16
+0
+# clickhouse-02: server version; unfinished mutations
+26.8.55.16
+0
+make down rc=0

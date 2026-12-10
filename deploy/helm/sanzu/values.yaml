@@ -85,9 +85,20 @@ clickhouse:
   cluster: sanzu
   shardsCount: 1
   replicasCount: 2
+  # Data volume of each replica: everything but the raw flows older than 3 days (see coldStorage).
   storage:
     size: 500Gi
     storageClass: ""
+  # Raw flows move to disk `cold` (/var/lib/clickhouse-cold) after 3 days and are deleted after 15
+  # (migration 0213). enabled: false (default): that path is a directory on the data volume, so one
+  # volume and one storage class are enough and storage.size holds all 15 days, as before 0213.
+  # enabled: true: each replica gets a second volume for it, e.g. on cheaper storage.
+  # Choose before parts reach the cold disk: changing it later hides them (deploy/helm/README.md,
+  # "Tiered raw storage"). size and storageClass are used only when enabled.
+  coldStorage:
+    enabled: false
+    size: 500Gi
+    storageClass: ""   # "" = the cluster's default class (not storage.storageClass)
   resources:
     requests: {cpu: "2", memory: 8Gi}
     limits: {memory: 8Gi}
@@ -102,16 +113,43 @@ clickhouse:
     # Keeper Prometheus endpoint (/metrics).
     metricsPort: 7000
   # Users. Passwords come from existingSecret (keys admin-password, ingest-password,
-  # grafana-password) or are generated once and kept across upgrades.
+  # grafana-password, ...) or are generated once and kept across upgrades.
   auth:
-    # Secret with keys admin-password, ingest-password, grafana-password, metrics-password
-    # (metrics-password: user sanzu_metrics, Prometheus' table-row scrape). Empty: generated once.
+    # Secret with keys admin-password, ingest-password, grafana-password, forensics-password,
+    # metrics-password (forensics-password: user grafana_forensics, the datasource "ClickHouse
+    # (forensics)"; metrics-password: user sanzu_metrics, Prometheus' table-row scrape).
+    # Empty: generated once.
     existingSecret: ""
-  # Limits for every query of the Grafana reader (profile grafana): ClickHouse constraints stop a
-  # Grafana Editor raising them per query, so one dashboard cannot starve inserts.
+  # Two query lanes (docs/benchmarks/query-lanes.md): dashboards (user grafana) and ad-hoc search
+  # (user grafana_forensics). ClickHouse constraints stop a Grafana Editor raising these per query.
+  # Dashboard lane (profile grafana), per query.
   grafanaLimits:
-    maxExecutionTime: 120     # seconds
+    # Seconds, at least 65: Grafana's plugin asks for up to 65 with each query by default, and
+    # ClickHouse refuses a value above this limit (observed on Docker: it sent 64; the refusal
+    # through Grafana is from source, not yet observed).
+    maxExecutionTime: 120
     maxMemoryUsage: 4000000000  # bytes per query (the default server limit is 8Gi)
+  # Forensics lane (profile forensics): the Raw flows dashboard and Explore when picked. The
+  # defaults are judgement for the default 8Gi pod, not measured; raise them with the pod.
+  forensicsLimits:
+    # Seconds, at least 20. The datasource's queryTimeout is set to this minus 10.
+    maxExecutionTime: 600
+    # Bytes per query; GROUP BY and ORDER BY spill to disk at half of it.
+    maxMemoryUsage: 2000000000
+    # Bytes for all running forensics queries together, per replica; at least maxMemoryUsage. A
+    # query that would pass it fails. Under half of the default 8Gi pod, so that searches leave
+    # memory for inserts (without it 4 queries x 2 GB could take about all of it).
+    maxMemoryUsageForUser: 4000000000
+    maxThreads: 4              # per query
+    maxConcurrentQueries: 4    # for all Grafana users together; the next one fails
+    priority: 10               # 2 or more: larger yields more; dashboards are 1 (highest)
+  # Server query cache, per replica; only the dashboard lane uses it (results are served for up to
+  # 60 s). A result over a per-entry limit is not cached. Judgement, not measured.
+  queryCache:
+    maxSizeInBytes: 536870912       # 512 MiB, about 6 % of the default pod
+    maxEntries: 1024
+    maxEntrySizeInBytes: 8388608    # 8 MiB
+    maxEntrySizeInRows: 1000000
   # system.query_log / query_thread_log / query_views_log keep the text of every query (the IPs a
   # user searched for): keep them as long as raw flows (sanzu.flows TTL, PRD X3).
   queryLogTTLDays: 15
