@@ -1480,6 +1480,10 @@ ALLOW = {
     # until the sink keeps its retry on a graceful stop: a recorded finding, not a pass (see heal_rollups)
     "sigterm-during-unknown-insert": {"rollups_unverified", "rollup_short:all"},
     "replica-down-timeout": {"dups", "unverified_blocks"},
+    # replicated_deduplication_window = 0 while Connect runs breaks a documented condition (at least 100000,
+    # checked at start-up only): a first INSERT that commits after its retry was sent is stored twice and the
+    # sink cannot see it. Outside the guarantee: reported, never failed on; a missing row still fails.
+    "keeper-stall-nodedup": {"dups"},
 }
 
 

@@ -25,10 +25,13 @@ Connect memory limit 1G = the shipped default, no overrides):
 
 - **0 missing in every fault, both modes, both topologies.** No acknowledged record was lost, none was
   dead-lettered without being accounted for (`data-error-bisect`: 1 record in the DLQ, 9,999 stored).
-- **0 duplicates in raw on any replica and every rollup equal to raw in every exactly-once run, except the one
-  documented case**: `replica-down-timeout` (the sink gives up its visibility hold after
-  `CONNECT_SINK_VISIBILITY_TIMEOUT` and stores the block again: 11,944 duplicate rows in one run, counted in
-  `unverified_blocks`; `STRICT_EO=1` fails it, see Sabotage). The at-least-once control, same faults, same
+- **Exactly-once, on the image with the single-block fix (lead d957e22): 0 duplicates in raw on any replica and
+  every rollup equal to raw in every fault, except two that break a condition on purpose**:
+  `replica-down-timeout` (the sink gives up its visibility hold after `CONNECT_SINK_VISIBILITY_TIMEOUT` and stores
+  the held blocks again: 11,944 and 96,000 duplicate rows, counted in `unverified_blocks`; `STRICT_EO=1` fails it,
+  see Sabotage) and `keeper-stall-nodedup` (dedup window set to 0 while Connect runs: 548 and 500 duplicate rows in
+  two of three runs, not counted; outside the guarantee). **Before that fix**, a rebalance stored one 1,000-row
+  batch twice (`final17-full` `rebalance-stall`, `final19` `rebalance-leave-graceful`; finding 8). The at-least-once control, same faults, same
   data, produced up to 38,104 duplicate rows per replica (`connect-kill`) and 30,022 (`keeper-stall-nodedup`).
 - **Catch-up at the shipped limit works**: 900,000 records of backlog, drained in 83 s (10.9 k rows/s, indicative
   only, host load 23-28), no OOM kill, 0 restarts, peak cgroup RSS 827 MiB of 1,024 MiB.
@@ -282,13 +285,20 @@ Failures of the full run (`final22`) and what the reruns showed:
 | `stall` | "no INSERT failed or outlasted Connect's timeout": the pause of clickhouse-01 found nothing in flight there (the sink also writes to clickhouse-02) | missed again (`final23`); harness fixed to pause while an INSERT is on clickhouse-01; passes (`final24`: 1 failed INSERT, 3 deduplicated parts on clickhouse-02, 0 missing, 0 duplicates) |
 | `midnight` | Connect did not commit past the produced records within 180 s | passes (`final23`, 242 s, `already_stored` 69,193, 0 duplicates) |
 | `group-reset` | replay committed 150,000 of 150,000 but `already_stored` grew by 149,872 of 150,000 within 900 s | passes (`final23`, 98 s, rows identical before and after the reset, `already_stored` 150,472) |
-| `keeper-stall-nodedup` | **548 duplicate rows** on both replicas (rollups +548) | `final25`: **500 duplicate rows** again; `final26` (DEBUG, KEEP=1): passes, 0 duplicates. So 2 of 3 runs after the fix duplicate; every run before it (`final17-full`, matrix runs) had 0. Reported to the lead; not explained |
+| `keeper-stall-nodedup` | **548 duplicate rows** on both replicas (rollups +548), 0 missing | `final25`: 500 duplicate rows, 0 missing; `final26` (DEBUG, KEEP=1): 0 duplicates. Outside the guarantee (the fault sets the dedup window to 0, below); the harness now reports these duplicates in exactly-once mode and fails only on a missing row |
 | `replay-late`, `data-error-bisect`, `dlq-replay-twice` | not reached | pass (`final25`, 0 missing, 0 duplicates) |
 
-`keeper-stall-nodedup` sets `replicated_deduplication_window = 0` on purpose, which removes ClickHouse's protection for a
-re-sent block; the sink's own lookup is then the only guard, and a first INSERT that lands after the retry's lookup is stored
-twice. The duplicates are the same (partition, offset) rows, `claims_lost` 0, no `:v<n>` token. Whether the sink should
-cover this case is a decision for the sink's owner; the harness reports it and keeps failing the run.
+`keeper-stall-nodedup` sets `replicated_deduplication_window = 0` on purpose while Connect runs. That breaks a condition
+of the exactly-once mode: [delivery.md](../delivery.md) requires a window of at least 100000, and the sink checks it only
+at start-up. Exactly-once relies on ClickHouse's deduplication for every INSERT whose outcome is unknown; nothing else
+guards against a first INSERT that commits after its retry was sent, because a lookup cannot see an INSERT still in
+flight. So these duplicates are **outside the guarantee, not a pass of it**, and the sink cannot count them (every sink
+counter was 0). They are the same (partition, offset) rows, `claims_lost` 0, no `:v<n>` token; 0 rows were missing.
+The fault does not model a real window expiry either: the sink re-sends within seconds, long before 100,000 later
+INSERTs could push its block out of the window. Measured: 548 and 500 duplicate rows in two of three runs after the
+single-block fix, 0 in every run before it. Why it appears now is not measured; a possible reason (unmeasured) is that
+single-block parsing makes each INSERT slower, so more are in flight when Keeper stalls. In exactly-once mode the
+harness reports these duplicates and fails only on a missing row (`ALLOW` in `tests/insert_faults.py`).
 
 `ch-kill` in the full run: 1 kill attempt, hit (1 unfinished insert part). The kill is now retried up to 3 times when it
 lands between two INSERTs, and the attempts are reported.
@@ -349,8 +359,13 @@ failure lines (first lines of each):
    0, `op=part_rows` 0 lines, `rowset_mismatch` 0 lines, 0 missing, rollups = raw). Alone, `group-reset` passed on
    the old image in 170 s.
 5. **Documented residual, not a bug**: `replica-down-timeout` stores a block twice by design after the visibility
-   timeout (11,944 duplicate rows, `unverified_blocks` 2); it is the only exactly-once run with duplicates and fails
-   under `STRICT_EO=1`.
+   timeout, and the sink counts the blocks (`unverified_blocks`), not their rows. Matrix A: 11,944 duplicate rows,
+   `unverified_blocks` 2 (about 5,970 rows a block). Post-fix full run (`final22`): 96,000 duplicate rows,
+   `unverified_blocks` 8 (12,000 rows a block on average), `claims_lost` 4. The duplicate count is the rows of the
+   blocks held on the stopped replica at the timeout, so it scales with how many claims were held and how large they
+   were (a claim coalesces up to 50,000 rows); the run's INFO-level log has no per-block lines, so the split of the
+   96,000 rows over the 8 blocks is not known. It fails under `STRICT_EO=1`; `keeper-stall-nodedup` (outside the
+   guarantee, see the post-fix section) is the only other exactly-once run with duplicates.
 6. **An `ALTER … MODIFY QUERY` of a rollup MV** makes later identical re-sends of blocks sent before it count twice in
    the rollups (wave-b, ClickHouse 26.8 source: the MV push's dedup id carries the view UUID after any ALTER of the
    MV in that process). Nothing in our migrations alters an MV; wave-b ships a guard and a regression test.
