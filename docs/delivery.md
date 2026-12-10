@@ -123,8 +123,10 @@ partitions for the session timeout. The stop time at the final defaults has not 
 ### Cost
 
 ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT per claim, at most
-active partitions / `blocks.period` INSERTs per second. The extra storage for `prov_bm` is about 0.007 bytes per row. Measured throughput
-and CPU per row against at-least-once: [benchmarks/exactly-once.md](benchmarks/exactly-once.md) (the quiet-window runs; not quoted here until they exist).
+active partitions / `blocks.period` INSERTs per second. The extra storage for `prov_bm` is about 0.007 bytes per row. Measured against at-least-once
+([benchmarks/exactly-once.md](benchmarks/exactly-once.md), unreleased, one shard): at 8,000 flows/s the same throughput, about 40 % less
+Connect CPU and about twice the ClickHouse CPU per row (about +5 % across Connect, ClickHouse and Keeper); at a 50,000 flows/s target
+both modes stop at about 18,000 rows/s, limited by Connect CPU.
 
 ## Metrics and alerts
 
