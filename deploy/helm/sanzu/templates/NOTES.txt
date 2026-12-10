@@ -4,6 +4,24 @@ Kafka (Strimzi):       {{ include "sanzu.kafkaBootstrap" . }}  (TLS + SCRAM-SHA-
 ClickHouse (Altinity): https://{{ include "sanzu.clickhouseHost" . }}:8443, native TLS :9440
 Migrations run as a post-install/pre-upgrade hook Job; use --timeout 20m on install and upgrade.
 
+Delivery: {{ include "sanzu.connect.delivery" . }} (connect.delivery).
+{{- if eq (include "sanzu.connect.delivery" .) "exactly-once" }}
+
+##############################################################################
+EXACTLY-ONCE UPGRADE: scale Connect to 0 BEFORE any helm upgrade that changes
+the Connect image, the pipeline or the schema, and before a change of delivery
+mode in either direction (including the first switch to exactly-once):
+  kubectl -n {{ .Release.Namespace }} scale deploy/{{ include "sanzu.fullname" . }}-connect --replicas=0
+  helm upgrade ... (Connect comes back at connect.replicas, or the autoscaler)
+Old and new pods reading the same partitions during a rolling update can store
+rows twice (the sink fences zombie writers only against pods of its own kind).
+Rollback: connect.delivery=at-least-once, with the same scale-to-0 first.
+Watch: alerts SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkConfigError
+and SanzuProvenanceDuplicates; sanzu_sink_rows_total{result="already_stored"}
+counts the duplicates the sink prevented.
+##############################################################################
+{{- end }}
+
 Check progress:
   kubectl -n {{ .Release.Namespace }} get kafka,kafkanodepool,kafkatopic,kafkauser,chi,chk,pods
 {{- if and .Values.connect.sampleData (not .Values.connect.dataVolume) }}

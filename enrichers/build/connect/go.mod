@@ -4,8 +4,11 @@ go 1.27.4
 
 replace github.com/metajar/sanzu/enrichers => ../..
 
+replace github.com/metajar/sanzu/enrichers/sink => ../../sink
+
 require (
 	github.com/metajar/sanzu/enrichers v0.0.0
+	github.com/metajar/sanzu/enrichers/sink v0.0.0
 	github.com/redpanda-data/benthos/v4 v4.85.0
 	github.com/redpanda-data/connect/v4 v4.121.0
 )

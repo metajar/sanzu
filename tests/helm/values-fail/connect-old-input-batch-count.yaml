@@ -1,0 +1,6 @@
+# The old key fails, naming the new one (in either delivery mode).
+# expect: connect.pipeline.inputBatchCount was replaced by connect.blocks.count
+connect:
+  sampleData: true
+  pipeline:
+    inputBatchCount: 2000

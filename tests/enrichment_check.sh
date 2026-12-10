@@ -62,10 +62,13 @@ for file in $names; do
   grep -Eq "^[[:space:]]*- resource: enrich_${name}[[:space:]]*$" "$pl" ||
     fail "connect/pipeline.yaml has no '- resource: enrich_$name' line"
   sed -E -i "/^[[:space:]]*- resource: enrich_${name}[[:space:]]*$/d" "$pl"
+  # both delivery files carry the same pipeline: section; the lint below reads the at-least-once one,
+  # the unit tests read pipeline.yaml
+  sed -E -i "/^[[:space:]]*- resource: enrich_${name}[[:space:]]*$/d" "$dir/pipeline-at-least-once.yaml"
   rm -f "$dir/processors/$file.yaml" "$dir/tests/enrich_${name}_test.yaml" \
     "$dir/tests/harness/$name.yaml" "$dir/tests/pipeline_test.yaml"
 
-  files="/connect/pipeline.yaml"
+  files="/connect/pipeline-at-least-once.yaml"
   for f in "$dir"/processors/*.yaml; do
     [ -e "$f" ] && files="$files /connect/processors/$(basename "$f")"
   done

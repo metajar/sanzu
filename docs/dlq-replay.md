@@ -1,11 +1,13 @@
 # DLQ replay
 
 Inspect `flows-dlq` and re-send its records once the cause is fixed. The tool is
-`connect/dlq/` (`replay.sh` + `replay.yaml`), run in the pinned Connect image.
+`connect/dlq/` (`replay.sh` with `replay.yaml`, or `replay-at-least-once.yaml` in at-least-once mode), run in the Sanzu Connect image.
+
+**Unreleased:** in exactly-once delivery mode (the default of the unreleased chart and Docker stack, [delivery.md](delivery.md)) replay goes through the same ClickHouse sink as the pipeline and is repeatable: [Exactly-once mode](#exactly-once-mode-unreleased). Everything below that is not under that heading describes at-least-once mode, which is what 0.1.x ships.
 
 ## What is in the DLQ
 
-`connect/pipeline.yaml` writes two kinds of record:
+`connect/pipeline.yaml` (and `pipeline-at-least-once.yaml`) write two kinds of record:
 
 | `sanzu_stage` | Payload | Why it is there | Replay does |
 |---|---|---|---|
@@ -87,6 +89,24 @@ not offered: the pod needs the user's Secrets, two CAs and the tool's files.
 every 5th flow for a while, then a dry run must count them and write nothing, a replay must store
 each exactly once, and a second run must replay none.
 
+## Exactly-once mode (unreleased)
+
+`SANZU_DELIVERY=exactly-once` (Helm `connect.delivery`, the default) makes `replay.sh` run `replay.yaml`. An `insert` record goes through the sink `sanzu_clickhouse` in its `rows` mode, the same code as the pipeline:
+
+- the sink first looks the row up by the `flows-raw` partition and offset the row itself carries (`kafka_partition` and `kafka_offset` in its JSON: the provenance of the original record, not the DLQ topic's own partition and offset) (the `prov_bm` projection, [schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)) and **does not insert a row that is stored**; the rest goes with the deduplication token `sanzu-dlq:<topic>:<partition>:<offset>` of the record's first dead-lettering and is re-sent after any error until ClickHouse acknowledges it;
+- the sink sends the row to its shard itself, so `REPLAY_SHARDS` is not used;
+- a row ClickHouse rejects as bad data goes back to `flows-dlq` (`redlq`), as before.
+
+What follows for the guarantee:
+
+- **A row without provenance** (no `kafka_*` in its JSON, or the 65535 sentinel; for example one stored before migration 0200) cannot be looked up: it takes the plain path with its own token (`sanzu-dlq:<topic>:<partition>:<offset>`), so a second replay of it is protected only by ClickHouse's deduplication window, as in at-least-once mode.
+- **A second replay of insert records that carry provenance is a no-op while their rows are in raw** (15 days): new group, reset group, or the same run repeated after a hard kill. This does not depend on the 1-hour deduplication window or on one shard, which are the limits of the best-effort token below. After the raw TTL a repeat stores them again.
+- **`sanzu_input_batch` is always 1.** An insert record is exactly the row that was rejected, never a row of a rejected batch, so `skipped_batched` does not occur and `--include-batched` has no work to do. Records written by 0.1.x can still carry a larger value, or none (`skipped_legacy`): handle them as in the at-least-once section.
+- **Decode records are still produced to `flows-raw` again and get new offsets**, so the rows they make are new records to the pipeline. Replaying a decode record twice stores its flow twice. This is the one duplicate of exactly-once mode that replay can create, and it is outside the guarantee ([delivery.md](delivery.md)). The provenance audit cannot see it.
+- Replay writes rows with their original `kafka_partition` and `kafka_offset`, so the audit and `SanzuProvenanceDuplicates` treat replayed rows like any others.
+
+Rate: the sink looks the row up before it inserts, so a replay of one-row records costs a lookup and an INSERT per record. A figure measured for that path is not available at the time of writing.
+
 ## Duplicates: the guarantee and its limits
 
 **Guarantee: each DLQ record is replayed once per consumer group, except the records of the last
@@ -123,15 +143,15 @@ Which records are safe to send at all:
 commit (up to about a second of work) sends those records again. Each INSERT therefore carries
 `insert_deduplication_token=sanzu-dlq:<topic>:<partition>:<offset>` of the record's *first*
 dead-lettering (a `redlq` copy keeps it), with `async_insert=0`, `insert_deduplicate=1` and
-`deduplicate_blocks_in_dependent_materialized_views=1` (rollups) set on the request. It also
+`deduplicate_blocks_in_dependent_materialized_views=1` (rollups) set on the request. (At-least-once mode; exactly-once mode looks the row up first.) It also
 makes a re-run with a fresh or reset group a no-op, **but only**:
 
 - **within the dedup window**: ClickHouse 26.8 defaults keep a token for **1 hour**
   (`replicated_deduplication_window_seconds`) and for at most the last 10,000 inserted blocks
   of the table (`replicated_deduplication_window`), live inserts included, so on a busy cluster
   much less than an hour;
-- **on a single-shard cluster**. `sanzu.flows` places rows with `rand()` and a shard knows only
-  its own tokens. With more than one shard, assume a repeat duplicates. (The tool also pins a
+- **on a single-shard cluster**. Before migration 0203 `sanzu.flows` places rows with `rand()` and a shard knows only
+  its own tokens (0203, unreleased, shards by `kafka_partition + kafka_offset`, but this mode does not use that). With more than one shard, assume a repeat duplicates. (The tool also pins a
   token to one shard, `insert_shard_id` from `REPLAY_SHARDS`, which Helm sets from
   `clickhouse.shardsCount`. That narrows the risk but is not tested on a real multi-shard
   cluster, and changing the shard count moves the pins.)
@@ -191,7 +211,7 @@ class will wait on it again. Its class is `insert:117`, which it shares with oth
   for ClickHouse to merge. For a very large DLQ, consider loading the rows in bulk by hand.
 - Recreating the DLQ topic restarts offsets, so new records can reuse tokens still remembered:
   such a row would be silently dropped. Wait out the window before replaying after that.
-- The pipeline itself is at-least-once: if it dead-lettered a row twice, replay inserts it twice.
+- In at-least-once mode the pipeline itself is at-least-once: if it dead-lettered a row twice, replay inserts it twice.
 - Dry runs read partitions 0-255; a real run supports up to 63 DLQ partitions.
 
 ## Reading records by hand

@@ -49,6 +49,27 @@ for s in $settings; do
         fail "cannot read system.settings_profile_elements"
     [ "$got" = 2 ] || fail "$name is not set in profile sanzu_ingest on both replicas (found on $got)"
 done
+
+# 0b. The exactly-once sink (sanzu_clickhouse) runs as sanzu_ingest and reads clusterAllReplicas and
+#     system tables (clusters, macros, replicas, parts, merge_tree_settings, replication_queue,
+#     zookeeper need a grant; the sink only warns without merge_tree_settings; one, settings, tables need none) to find rows already stored. Code 497 "READ ON REMOTE" without the grants
+#     (clickhouse/config/server/users.d/sanzu-users.xml). Run it with each replica as the initiator.
+ingest_sql="SELECT count() FROM clusterAllReplicas('{cluster}', sanzu.flows_local) WHERE 0;
+SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster');
+SELECT count() FROM clusterAllReplicas('{cluster}', system.replicas) WHERE 0;
+SELECT count() FROM system.replicas;
+SELECT count() FROM system.parts;
+SELECT count() FROM system.merge_tree_settings;
+SELECT count() FROM system.settings;
+SELECT count() FROM system.tables;
+SELECT count() FROM system.one;
+SELECT count() FROM system.replication_queue;
+SELECT count() FROM system.zookeeper WHERE path = '/'"
+for r in clickhouse-01 clickhouse-02; do
+    out=$(docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE_PATH" exec -T "$r" \
+          clickhouse-client --user sanzu_ingest --multiquery --query "$ingest_sql" 2>&1) ||
+        fail "sink queries as sanzu_ingest on $r: $out"
+done
 [ "${1:-}" != settings ] || exit 0
 
 # 1. Tables exist on both replicas.

@@ -1,0 +1,344 @@
+// Package sink is the Connect-free core of the exactly-once ClickHouse output:
+// per-partition sequencing of blocks, claim cutting, the lookup/insert loop,
+// bisect on data errors and the ClickHouse HTTP client. See
+// .orchestrator/plans/exactly-once-design.md section 3.
+package sink
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+)
+
+// NoProvenance is the kafka_partition value of rows that carry no provenance.
+const NoProvenance int32 = -1
+
+// Row is one message of a block.
+type Row struct {
+	Partition int32 // NoProvenance if the row has no kafka_partition
+	Offset    int64
+	Time      int64  // time_received, unix seconds
+	Exporter  string // exporter_address as an IPv6 literal (ExporterOf); "" when absent or unparsable
+	Body      []byte // one JSONEachRow line
+	Token     string // rows mode: per-row token (token_meta)
+	Err       error  // decode failure: never inserted, returned in Result
+}
+
+// HasProvenance reports whether the row can be claimed.
+func (r *Row) HasProvenance() bool { return r.Partition != NoProvenance }
+
+// Block is the output's unit: the messages of one input batch (one partition,
+// consecutive offsets), stamped with sanzu_seq by the input processor.
+type Block struct {
+	Topic     string
+	Partition int32
+	Seq       uint64 // 0: not sequenced (unit tests, retries of resolved blocks)
+	Rows      []Row
+}
+
+// RowFailure is a row that must go to the next fallback tier.
+type RowFailure struct {
+	Index  int // index into Block.Rows
+	Err    error
+	Decode bool // true: the message was already errored on input (never sent to ClickHouse)
+}
+
+// Result of Write: the failures; every other row is stored (inserted now or
+// already stored). Write only returns an error on shutdown.
+type Result struct{ Failures []RowFailure }
+
+// Variant holds test-only knobs that break one property each. Production code
+// never sets them.
+type Variant struct {
+	NoSequencing     bool // process blocks in arrival order
+	ClaimSpansDays   bool // do not cut claims at day boundaries
+	NoIdenticalRetry bool // after an INSERT error go back to the lookup instead of re-sending identically
+	VerifyLastOnly   bool // look up only the last row of a claim
+	NoConfirm        bool // trust every lookup hit
+	NoSettle         bool // take a new token as soon as no progress is seen once
+	NoHeal           bool // never heal (or count) the rollups of stored parts this process did not send
+}
+
+// Config of the sink core (the adapters fill it from the YAML).
+type Config struct {
+	Topic string
+	Mode  string // "claims" (default) | "rows"
+
+	MaxRows int
+	// ClaimConcurrency: claims of one group (a block cut at every day change: a midnight with
+	// interleaved collector clocks gives hundreds of short ones) are resolved this many at a time.
+	// EXPERIMENTAL above 1: the property harness resolves claims one at a time, so interleavings of
+	// the :v re-claim, settle and foreign-identity logic across claims of one day are not covered.
+	// Default 1 (one at a time).
+	ClaimConcurrency      int
+	MinInsertInterval     time.Duration
+	IdenticalRetryTimeout time.Duration
+	VisibilityTimeout     time.Duration
+	MaxInFlight           int
+	BackoffInitial        time.Duration
+	BackoffMax            time.Duration
+	MaxLookupAge          time.Duration // redo a lookup older than this before a new INSERT (30 s)
+	ConfirmAge            time.Duration // a part older than this counts as committed (10 min)
+	// Settle: before a winner's part is declared gone (new :v token), no progress must hold across
+	// lookups at least this far apart (10 s default; negative disables). A Keeper commit can precede
+	// the part going Active on its replica, and the other replicas may not have queued it yet.
+	Settle time.Duration
+	// NoHeal switches off the heal of rollups left short by an unknown INSERT (loop.go healStored): rows
+	// found stored that this process did not send are then only counted (default: heal).
+	NoHeal bool
+	// HealLogWait: how long to wait for part_log / query_log to flush before a heal gives up and
+	// counts (8 s: ClickHouse flushes system logs every 7.5 s).
+	HealLogWait time.Duration
+	// CloseGrace: Close waits this long for the groups being written to finish before it cancels them
+	// (0: cancel at once). The process exits after Close, so the container's stop grace period must
+	// cover the engine's shutdown_timeout plus this.
+	CloseGrace          time.Duration
+	PredecessorWatchdog time.Duration // 5 min: how long a partition may wait for a block seq that never reached the sink
+	// OnFatal is called once, when the watchdog expires: the process should exit so that it is
+	// restarted (unacknowledged offsets are re-read and deduplicated). Nil: only Healthy() and the log.
+	OnFatal         func(reason string)
+	ReportInterval  time.Duration // gauge refresh (1 s); negative disables the reporter (tests with a virtual clock)
+	TopologyRefresh time.Duration // 60 s; 0 disables
+
+	Now   func() time.Time
+	Sleep func(ctx context.Context, d time.Duration) error
+
+	Log     *slog.Logger
+	Metrics Metrics
+
+	Variant Variant
+}
+
+func (c *Config) defaults() {
+	if c.Mode == "" {
+		c.Mode = "claims"
+	}
+	if c.ClaimConcurrency <= 0 {
+		c.ClaimConcurrency = 1
+	}
+	if c.MaxRows <= 0 {
+		c.MaxRows = 50000
+	}
+	if c.MaxInFlight <= 0 {
+		c.MaxInFlight = 8
+	}
+	if c.BackoffInitial <= 0 {
+		c.BackoffInitial = time.Second
+	}
+	if c.BackoffMax <= 0 {
+		c.BackoffMax = 10 * time.Second
+	}
+	if c.IdenticalRetryTimeout <= 0 {
+		c.IdenticalRetryTimeout = 10 * time.Minute
+	}
+	if c.VisibilityTimeout <= 0 {
+		c.VisibilityTimeout = 60 * time.Minute
+	}
+	if c.MaxLookupAge <= 0 {
+		c.MaxLookupAge = 30 * time.Second
+	}
+	if c.Settle == 0 {
+		c.Settle = 10 * time.Second
+	}
+	if c.HealLogWait <= 0 {
+		c.HealLogWait = 8 * time.Second
+	}
+	if c.ConfirmAge <= 0 {
+		c.ConfirmAge = 10 * time.Minute
+	}
+	if c.PredecessorWatchdog <= 0 {
+		c.PredecessorWatchdog = 5 * time.Minute
+	}
+	if c.ReportInterval == 0 {
+		c.ReportInterval = time.Second
+	}
+	if c.Now == nil {
+		c.Now = time.Now
+	}
+	if c.Sleep == nil {
+		c.Sleep = realSleep
+	}
+	if c.Log == nil {
+		c.Log = slog.New(slog.DiscardHandler)
+	}
+	if c.Metrics == nil {
+		c.Metrics = NopMetrics{}
+	}
+}
+
+func realSleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Metrics is implemented by the adapters (names in the plan: sanzu_sink_*).
+type Metrics interface {
+	Rows(result string, n int) // inserted | already_stored | dlq
+	PartitionBlocked(partition int32, reason string, seconds float64)
+	ClaimsLost(n int)
+	UnverifiedBlocks(n int)
+	RollupsUnverified(n int)
+	Errors(class string, n int)
+	ReplicaSkipped(replica string, n int)
+	LookupSeconds(s float64)
+	InsertSeconds(s float64)
+	LookupRowsRead(n int64)
+	Settles(n int)
+	// ForeignOffsets counts lookup hits that stayed invisible to the detail query although every
+	// replica answered and nothing was queued: another row holds the identity, or a part is gone.
+	ForeignOffsets(n int)
+	DetailLookups(n int)
+	InsertRows(n int)
+	Inserts(n int)
+	// RollupHeals counts the outcome of a heal attempt for rows found stored that this process did not
+	// send: HealOK, or the reason it was only counted (Heal* constants).
+	RollupHeals(result string, n int)
+}
+
+// NopMetrics discards everything.
+type NopMetrics struct{}
+
+func (NopMetrics) Rows(string, int)                        {}
+func (NopMetrics) PartitionBlocked(int32, string, float64) {}
+func (NopMetrics) ClaimsLost(int)                          {}
+func (NopMetrics) UnverifiedBlocks(int)                    {}
+func (NopMetrics) RollupsUnverified(int)                   {}
+func (NopMetrics) Errors(string, int)                      {}
+func (NopMetrics) ReplicaSkipped(string, int)              {}
+func (NopMetrics) LookupSeconds(float64)                   {}
+func (NopMetrics) InsertSeconds(float64)                   {}
+func (NopMetrics) LookupRowsRead(int64)                    {}
+func (NopMetrics) Settles(int)                             {}
+func (NopMetrics) ForeignOffsets(int)                      {}
+func (NopMetrics) DetailLookups(int)                       {}
+func (NopMetrics) InsertRows(int)                          {}
+func (NopMetrics) Inserts(int)                             {}
+func (NopMetrics) RollupHeals(string, int)                 {}
+
+// Blocked reasons.
+const (
+	ReasonPredecessor = "predecessor"
+	ReasonVisibility  = "visibility"
+	ReasonTransient   = "transient"
+	ReasonConfig      = "config"
+)
+
+// Topology is what the start-up checks learned from the cluster.
+type Topology struct {
+	Shards             int
+	Weights            []int      // per shard: system.clusters shard_weight (nil: all 1)
+	Replicas           [][]string // per shard (0-based): the replica names Lookup reports in Answered
+	Timezone           string     // server time zone (toYYYYMMDD uses it)
+	DedupWindowSeconds int        // replicated_deduplication_window_seconds of the local table (-1: unknown)
+	Warnings           []string   // start-up checks that could not run (missing optional grants)
+}
+
+// InsertRequest is one INSERT: the claim's rows, identical on every retry.
+type InsertRequest struct {
+	Rows      []*Row
+	Token     string // "" = none (rows without provenance)
+	Shard     int    // 0-based; ShardID is sent only when Shards > 1
+	Partition int32
+	Day       int
+	// dropMV: test only (the fake): the raw part commits and the rollup pushes die with the query,
+	// as when the sender is stopped and the INSERT is cancelled.
+	dropMV bool
+}
+
+// LookupQuery asks which of Offsets of (Partition, Day) are stored.
+type LookupQuery struct {
+	Partition int32
+	Day       int
+	Shard     int // the claim's shard (0-based); every shard is read
+	Offsets   []int64
+	Times     []int64 // Detail only: time_received of each offset (primary-key filter)
+	// Exporters (Detail only): the distinct exporter_address values of the rows (IPv6 literals), the
+	// second primary-key column. nil: no filter (some row had none).
+	Exporters []string
+}
+
+// LookupResult: Hits is a subset of Offsets; Answered lists the replicas that
+// answered (compare with Topology.Replicas to find silent ones).
+type LookupResult struct {
+	Hits     []int64
+	Answered []string
+	RowsRead int64
+}
+
+// PartHit is one stored row's part, for hit confirmation.
+type PartHit struct {
+	Offset   int64
+	Time     int64
+	Part     string
+	Replica  string
+	Age      time.Duration // age of the part on that replica
+	InKeeper bool          // listed under <replica_path>/parts in Keeper
+}
+
+// Heal results (RollupHeals).
+const (
+	HealOK         = "healed"
+	HealMVOK       = "mv_ok"           // the INSERT's rollup parts exist: nothing was short, nothing to heal
+	HealNoLog      = "no_log"          // part_log / query_log has no entry (disabled, TTL, not flushed)
+	HealForeign    = "foreign_token"   // the INSERT's token is not one of this sink's claim tokens
+	HealNotInClaim = "not_in_claim"    // the original part's rows are not all rows of this resolve
+	HealMerged     = "merged"          // the original part is merged away: its rows are no longer identifiable
+	HealRowSet     = "rowset_mismatch" // the original part's rows are not what the token and row count say
+	HealFailed     = "insert_failed"   // the identical re-send failed (data error, or gave up)
+)
+
+// PartOrigin is how a stored part was created, read from system.part_log (rows, time) and
+// system.query_log (the insert_deduplication_token of the creating INSERT).
+type PartOrigin struct {
+	Part     string    // the original (level 0) part name
+	Host     string    // the replica that created it (part names repeat across shards)
+	Block    int64     // its block number (min = max of a level-0 part): persisted per row as _block_number once migration 0205 ran
+	MVOK     bool      // every rollup table has a NewPart with this INSERT's query id on the shard: its materialized views pushed
+	ViaMerge bool      // reached through a merge: the stored part holding its rows is a merge result
+	Rows     int64     // rows of the original part
+	Token    string    // "" when query_log has no token for it
+	At       time.Time // creation time
+}
+
+// ErrBlockReused: PartRows found a block number holding another partition's rows. Block numbers
+// restart when a partition was emptied (TRUNCATE, DROP PARTITION), so an old leaf's number can belong to
+// a newer INSERT: the heal cannot use it and counts.
+var ErrBlockReused = errors.New("sink: block number reused by another INSERT")
+
+// RawRow is a stored row's identity.
+type RawRow struct{ Offset, Time int64 }
+
+// Backend is the ClickHouse side. The HTTP implementation is NewHTTPBackend;
+// tests use a fake.
+type Backend interface {
+	// Check runs the start-up checks and returns the topology.
+	Check(ctx context.Context) (Topology, error)
+	Insert(ctx context.Context, req InsertRequest) error
+	Lookup(ctx context.Context, q LookupQuery) (LookupResult, error)
+	// Detail returns the part-level facts of the given offsets (rows only
+	// matching q.Day / q.Partition), for hit confirmation.
+	// It also returns the replicas that answered.
+	Detail(ctx context.Context, q LookupQuery) (parts []PartHit, answered []string, err error)
+	// PartOrigins traces the given parts (of the day partition) back through merges to the parts
+	// the INSERTs created and returns their rows and tokens. complete is false when part_log has no
+	// entry for some name (not flushed yet, disabled, expired) or query_log has none for a leaf.
+	PartOrigins(ctx context.Context, day int, parts []string, hosts []string) (origins []PartOrigin, complete bool, err error)
+	// PartRows returns the rows of the INSERT that created the level-0 part with this block number
+	// (rows with _block_number = block in the day partition, over the given replicas: the claim's
+	// shard). _block_number is persisted per row from migration 0205 on, so it survives merges; a part
+	// merged before that returns something else and the caller's exact checks refuse it.
+	PartRows(ctx context.Context, day int, partition int32, block int64, replicas []string) (rows []RawRow, answered []string, err error)
+	// FetchesPending: a live replica has GET_PART entries for the day partition in
+	// system.replication_queue.
+	FetchesPending(ctx context.Context, day int, shard int) (bool, error)
+}

@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Sanzu chart values (only the enrichers block, which templates check against enrichers/manifest.json, and clickhouse's coldStorage, grafanaLimits, forensicsLimits and queryCache are constrained)",
+  "title": "Sanzu chart values (constrained: the enrichers block, which templates check against enrichers/manifest.json; the exactly-once delivery keys; clickhouse's coldStorage, grafanaLimits, forensicsLimits and queryCache; every other key is left to the templates)",
   "type": "object",
   "properties": {
     "clickhouse": {
@@ -53,33 +53,128 @@
     },
     "enrichers": {
       "type": "object",
-      "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]*$"
+      },
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "enabled": {"type": "boolean"},
+          "enabled": {
+            "type": "boolean"
+          },
           "config": {
             "type": "object",
-            "propertyNames": {"not": {"pattern": "(?i)(token|password|passwd|secret|api_?key|authorization|credential)"}},
-            "additionalProperties": {"type": ["string", "number", "boolean", "array"]}
+            "propertyNames": {
+              "not": {
+                "pattern": "(?i)(token|password|passwd|secret|api_?key|authorization|credential)"
+              }
+            },
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "array"
+              ]
+            }
           },
           "secretRef": {
             "type": "object",
             "additionalProperties": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["name", "key"],
+              "required": [
+                "name",
+                "key"
+              ],
               "properties": {
-                "name": {"type": "string", "minLength": 1},
-                "key": {"type": "string", "minLength": 1}
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1
+                }
               }
             }
           },
           "settings": {
             "type": "object",
-            "propertyNames": {"not": {"pattern": "(?i)(token|password|secret)"}},
-            "additionalProperties": {"type": ["string", "number", "boolean"]}
+            "propertyNames": {
+              "not": {
+                "pattern": "(?i)(token|password|secret)"
+              }
+            },
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "connect": {
+      "type": "object",
+      "properties": {
+        "delivery": {
+          "description": "both deliveries need the Sanzu build of Connect in images.connect (enrich_plugins)",
+          "enum": [
+            "exactly-once",
+            "at-least-once"
+          ]
+        },
+        "blocks": {
+          "type": "object",
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "period": {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m)$"
+            }
+          }
+        },
+        "sink": {
+          "type": "object",
+          "properties": {
+            "maxRows": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "identicalRetryTimeout": {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m|h)$"
+            },
+            "visibilityTimeout": {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m|h)$"
+            },
+            "settle": {
+              "type": "string",
+              "pattern": "^[0-9]+(\\.[0-9]+)?(ms|s|m|h)$"
+            }
+          }
+        },
+        "pipeline": {
+          "type": "object",
+          "properties": {
+            "threads": {
+              "type": "integer"
+            },
+            "checkpointLimit": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1
+            }
           }
         }
       }

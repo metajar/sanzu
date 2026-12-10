@@ -121,10 +121,10 @@ for case, n in HOSTS.items():
 
 # A first install starts Connect before the tables exist: UNKNOWN_TABLE (60) and UNKNOWN_DATABASE
 # (81) must stay transient (retried), not data errors (flows-dlq).
-pipeline = lib.repo_file("connect/pipeline.yaml").decode()
+pipeline = lib.repo_file("connect/pipeline-at-least-once.yaml").decode()  # exactly-once classifies in the sink (enrichers/sink)
 codes = re.findall(r"Code: \(([0-9|]+)\)", pipeline)
-if t.ok(codes, "connect/pipeline.yaml: data_error code list not found"):
+if t.ok(codes, "connect/pipeline-at-least-once.yaml: data_error code list not found"):
     for c in codes:
-        t.ok(not {"60", "81"} & set(c.split("|")), f"pipeline.yaml treats code 60/81 as a data error: {c}")
+        t.ok(not {"60", "81"} & set(c.split("|")), f"pipeline-at-least-once.yaml treats code 60/81 as a data error: {c}")
 
 t.done()

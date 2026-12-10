@@ -19,7 +19,8 @@ between them). All have time_received about 6 h ago, so the audit window holds o
      uncommitted; with the column added every held row is stored with it and its offset, and
      a row the constraint rejects goes to the DLQ. The DLQ replay waits the same way.
 Without a stack, `--static` checks that no INSERT overrides input_format_skip_unknown_fields
-and how pipeline.yaml and replay.yaml classify real ClickHouse errors.
+and how pipeline-at-least-once.yaml and replay-at-least-once.yaml classify real ClickHouse errors
+(exactly-once classifies in the sink, enrichers/sink).
 Step 5 makes raw and rollups differ, so on exit, passed or failed, every row of this run
 (it has its own exporter address) is deleted from flows_local and the three rollups, and
 the rollup reconciliation (migration 0201) is made to check the hour on both replicas: any
@@ -72,6 +73,12 @@ def env(name, default):
 
 URL = f"http://localhost:{env('CLICKHOUSE_HTTP_PORT', '8123')}/"
 NET = env("COMPOSE_PROJECT_NAME", "docker") + "_default"
+# Compose names the Connect image sanzu-connect:${SANZU_VERSION:-dev}; `make` exports the version, a direct run
+# of this script must do the same or a restart of Connect below would use another (stale) image.
+try:
+    os.environ.setdefault("SANZU_VERSION", open(os.path.join(ROOT, "VERSION")).read().strip())
+except OSError:
+    pass
 COMPOSE = ["docker", "compose"] + (["--env-file", ENV_FILE] if os.path.exists(ENV_FILE) else []) + [
     "-f", os.path.join(ROOT, "deploy", "docker", "compose.yaml")]
 
@@ -108,6 +115,19 @@ def sh(cmd, timeout=300):
 
 def kafka(cmd):
     return sh(COMPOSE + ["exec", "-T", "kafka", "sh", "-c", f"KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/{cmd}"])
+
+
+def delivery():
+    """The delivery mode Connect runs in: exactly-once or at-least-once."""
+    out = sh(COMPOSE + ["exec", "-T", "connect", "printenv", "SANZU_DELIVERY"]).strip()
+    return out or "exactly-once"
+
+
+def already_stored():
+    """sanzu_sink_rows_total{result="already_stored"} of Connect (exactly-once): rows the sink found in raw."""
+    out = sh(COMPOSE + ["exec", "-T", "connect", "wget", "-qO-", "http://127.0.0.1:4195/metrics"])
+    return sum(int(float(line.rsplit(" ", 1)[1])) for line in out.splitlines()
+               if line.startswith("sanzu_sink_rows_total{") and 'result="already_stored"' in line)
 
 
 def committed(group="sanzu-connect", topic="flows-raw"):
@@ -195,7 +215,9 @@ def panel(title, t_from, t_to, table="sanzu.flows"):
 def static_checks():
     """No INSERT overrides input_format_skip_unknown_fields: the sanzu_ingest profile sets it
     to 0, so a row with a column the table lacks is held, never stored without the value."""
-    for name, n in (("pipeline.yaml", 2), (os.path.join("dlq", "replay.yaml"), 1)):
+    # exactly-once inserts through the sink, which sets its own (pinned) parameters: no URLs in its files
+    for name, n in (("pipeline-at-least-once.yaml", 2), (os.path.join("dlq", "replay-at-least-once.yaml"), 1),
+                    ("pipeline.yaml", 0), (os.path.join("dlq", "replay.yaml"), 0)):
         with open(os.path.join(ROOT, "connect", name)) as f:
             urls = re.findall(r"url: '[^\n]*INSERT%20INTO[^\n]*", f.read())
         eq(len(urls), n, f"INSERT URLs in connect/{name}")
@@ -222,7 +244,7 @@ ERRORS = [
 
 
 def classification():
-    """Run the DATA-error expressions of pipeline.yaml and replay.yaml on ERRORS."""
+    """Run the DATA-error expressions of pipeline-at-least-once.yaml and replay.yaml on ERRORS."""
     def expression(name, marker):
         with open(os.path.join(ROOT, "connect", name)) as f:
             lines = f.read().splitlines()
@@ -235,9 +257,11 @@ def classification():
         raise Fail(f"connect/{name}: no end of the DATA-error check")
 
     checks = {
-        "pipeline.yaml": expression("pipeline.yaml", "- check: &data_error >-").replace(
+        # exactly-once classifies in the sink (enrichers/sink, its unit tests): this is the stock-image pipeline
+        "pipeline-at-least-once.yaml": expression("pipeline-at-least-once.yaml", "- check: &data_error >-").replace(
             '@fallback_error.or("")', "this.e"),
-        os.path.join("dlq", "replay.yaml"): expression(os.path.join("dlq", "replay.yaml"), "- check: >-").replace(
+        os.path.join("dlq", "replay-at-least-once.yaml"):
+            expression(os.path.join("dlq", "replay-at-least-once.yaml"), "- check: >-").replace(
             "errored() && ", "").replace("error()", "this.e"),
     }
     for name, expr in checks.items():
@@ -271,11 +295,11 @@ def newer_schema(tmp, run):
     exporter = run["exporter"].split(":")[-1]
     connect = os.path.join(tmp, "newer")
     shutil.copytree(os.path.join(ROOT, "connect"), connect)
-    path = os.path.join(connect, "pipeline.yaml")
+    path = os.path.join(connect, "pipeline-at-least-once.yaml")
     with open(path) as f:
         text, n = re.subn(r"^( +)root\.enrich_missing = \[\]$", r"\g<0>\n\1root.upgrade_probe = 1",
                           f.read(), flags=re.M)
-    eq(n, 1, "place to add the new field in pipeline.yaml")
+    eq(n, 1, "place to add the new field in pipeline-at-least-once.yaml")
     with open(path, "w") as f:
         f.write(text)
     sh(["chmod", "-R", "a+rX", tmp])
@@ -288,7 +312,7 @@ def newer_schema(tmp, run):
     produce(tmp, records, tag)
     sh(["docker", "run", "-d", "--name", f"{tag}-connect", "--network", NET, "-v", f"{connect}:/connect:ro",
         "-e", f"KAFKA_TOPIC_RAW={tag}", "-e", f"KAFKA_TOPIC_DLQ={tag}-dlq", "-e", f"KAFKA_CONSUMER_GROUP={tag}",
-        connect_image(), "run", "-r", "/connect/processors/*.yaml", "/connect/pipeline.yaml"])
+        connect_image(), "run", "-r", "/connect/processors/*.yaml", "/connect/pipeline-at-least-once.yaml"])
 
     def logs():
         r = subprocess.run(["docker", "logs", f"{tag}-connect"], capture_output=True, text=True, errors="replace")
@@ -475,6 +499,7 @@ def live(tmp, run):
     eq([(e["partition"], e["offset"], e["rows"], e["same_record"]) for e in res["duplicate_examples"]],
        [(*pair[9], 2, True), (*pair[11], 2, True)], "duplicated pairs")
     # ... and a real redelivery of the last three records of partition 0
+    eo = delivery() == "exactly-once"
     sh(COMPOSE + ["stop", "connect"])
     try:
         def rewound():
@@ -485,22 +510,33 @@ def live(tmp, run):
     finally:
         sh(COMPOSE + ["up", "-d", "--no-deps", "--wait", "connect"])
     waitfor("rewound records not consumed again", lambda: committed().get(0, 0) >= ends[0])
-    waitfor("redelivered rows not stored", lambda: len(stored()) >= 21)
+    if eo:
+        # exactly-once: the redelivered rows are found in raw and not stored again (the 2 duplicates above
+        # were inserted by hand); the sink counts them as already stored
+        waitfor("redelivered rows not counted as already stored", lambda: already_stored() >= 3)  # Connect restarted: its counters start at 0
+        time.sleep(10)  # a late duplicate would land now
+        eq(len(stored()), 18, "rows stored after the redelivery (16 + 2 inserted by hand, none from the redelivery)")
+        dup, per_part = 2, {"1": 2}
+    else:
+        waitfor("redelivered rows not stored", lambda: len(stored()) >= 21)
+        dup, per_part = 5, {"0": 3, "1": 2}
     res = audit(*window, "--docker", rc=1)
-    totals(res, "after redelivery", duplicate_rows=5, duplicate_pairs=5, conflicting_pairs=0, unexplained=0)
-    eq({p: d["extra_rows"] for p, d in res["duplicates"].items()}, {"0": 3, "1": 2}, "duplicates per partition")
+    totals(res, "after redelivery", duplicate_rows=dup, duplicate_pairs=dup, conflicting_pairs=0, unexplained=0)
+    eq({p: d["extra_rows"] for p, d in res["duplicates"].items()}, per_part, "duplicates per partition")
 
     # 5. gaps: delete two neighbouring rows inside partition 1
-    q(f"DELETE FROM sanzu.flows_local ON CLUSTER sanzu WHERE {mine} AND dst_port IN (42012, 42013)")
+    # a lightweight DELETE is refused on a table with a projection (prov_bm, 0203): use a mutation
+    q(f"ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DELETE WHERE {mine} AND dst_port IN (42012, 42013) "
+      "SETTINGS mutations_sync = 2")
     res = audit(*window, "--docker", rc=1)
-    totals(res, "after delete", duplicate_rows=5, missing=3, dead_lettered=1, unexplained=2)
+    totals(res, "after delete", duplicate_rows=dup, missing=3, dead_lettered=1, unexplained=2)
     eq(res["partitions"]["1"]["examples"], [[pair[12][1], pair[13][1]]], "unexplained offsets")
     eq(res["partitions"]["0"]["missing"], 0, "partition 0 missing (generator records in between)")
     totals(audit(*window, rc=1), "without Kafka", missing=3, dead_lettered=None, unexplained=3)
     totals(audit(*window, "--docker", rc=1, user="grafana"), "as read-only user grafana", unexplained=2)
 
     # 6. dashboard panels (the gap panel leaves out the first 60 s and last 2 min of its range)
-    eq(panel("Duplicate rows by Kafka offset", *window), 5, "duplicate panel")
+    eq(panel("Duplicate rows by Kafka offset", *window), dup, "duplicate panel")
     eq(panel("Kafka offsets without a stored row", t - 60, t + 180), 3, "gap panel")
 
 

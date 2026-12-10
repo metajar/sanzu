@@ -1,0 +1,302 @@
+package sink
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// claimToken is a parsed Token(): topic:partition:firstOffset:firstTime:s<shards>[:v<n>].
+type claimToken struct {
+	topic     string
+	partition int32
+	offset    int64
+	time      int64
+	shards    int
+	v         int
+}
+
+func parseClaimToken(tok string) (claimToken, bool) {
+	f := strings.Split(tok, ":")
+	var ct claimToken
+	if n := len(f); n > 0 && len(f[n-1]) > 1 && f[n-1][0] == 'v' {
+		v, err := strconv.Atoi(f[n-1][1:])
+		if err != nil || v < 1 {
+			return ct, false
+		}
+		ct.v = v
+		f = f[:n-1]
+	}
+	if len(f) < 5 || len(f[len(f)-1]) < 2 || f[len(f)-1][0] != 's' {
+		return ct, false
+	}
+	n := len(f)
+	sh, e1 := strconv.Atoi(f[n-1][1:])
+	t, e2 := strconv.ParseInt(f[n-2], 10, 64)
+	o, e3 := strconv.ParseInt(f[n-3], 10, 64)
+	p, e4 := strconv.ParseInt(f[n-4], 10, 32)
+	if e1 != nil || e2 != nil || e3 != nil || e4 != nil || sh < 1 {
+		return ct, false
+	}
+	ct.topic = strings.Join(f[:n-4], ":")
+	ct.partition, ct.offset, ct.time, ct.shards = int32(p), o, t, sh
+	return ct, true
+}
+
+// healCount records a heal attempt that ended in a count: the rollups of these rows may be short.
+func (s *Sink) healCount(ci claimInfo, result, detail string, o PartOrigin) {
+	s.cfg.Metrics.RollupHeals(result, 1)
+	s.cfg.Metrics.RollupsUnverified(1)
+	s.cfg.Log.Warn("rows found stored that this process did not send; their rollups may be short and could not be healed",
+		"reason", result, "detail", detail, "partition", ci.partition, "day", ci.day, "part", o.Part, "rows", o.Rows, "token", o.Token)
+}
+
+// healStored: rem holds rows that are already stored although this resolve did not send them, in
+// parts younger than IdenticalRetryTimeout (parts). Such a part may be the raw half of an INSERT whose
+// outcome was unknown when its sender stopped (the raw part committed, the materialized view pushes
+// died with the query): the rollups are short and nobody would insert again. The heal re-sends that
+// INSERT identically, which raw drops (its dedup block exists), the healthy rollups drop (derived
+// tokens), and the starved rollup receives.
+//
+// It is exact or it counts. Exact means: the token of the creating INSERT is read from query_log (not
+// guessed), the original part's row count from part_log, and the claim's rows are the rows of that very
+// part, read by its name (so a sender that skipped rows stored earlier is reproduced, not guessed).
+// All of them must be rows this resolve holds. A merged-away part cannot be read this way: counted
+// ("merged"). A subset is never sent, nor a fresh token.
+func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts []string, done map[string]bool, seenAt time.Time) error {
+	if s.cfg.NoHeal || ci.plain || s.cfg.Mode != "claims" || len(parts) == 0 {
+		return nil
+	}
+	sort.Strings(parts)
+	var origins []PartOrigin
+	var complete bool
+	for attempt := 0; ; attempt++ {
+		denied, err := s.healQuery(ctx, ci, "part_log", func(ctx context.Context) error {
+			var e error
+			origins, complete, e = s.be.PartOrigins(ctx, ci.day, parts, myHostsOf(s.topology(), ci.shard))
+			return e
+		})
+		if err != nil {
+			return err
+		}
+		if denied {
+			s.healCount(ci, HealNoLog, "system.part_log / system.query_log not readable for the sink's user (grants)", PartOrigin{Part: strings.Join(parts, ",")})
+			return nil
+		}
+		// settled: every young origin has its rollup parts logged. A missing one may only be a log that
+		// has not flushed yet: ask once more after HealLogWait, then take it as missing (never assume OK).
+		settled := complete
+		if settled {
+			nowT := seenAt
+			for _, o := range origins {
+				if o.MVOK || nowT.Sub(o.At) > s.cfg.IdenticalRetryTimeout {
+					continue
+				}
+				if ct, ok := parseClaimToken(o.Token); !o.ViaMerge || (ok && ct.topic == s.cfg.Topic && ct.partition == ci.partition) {
+					settled = false
+				}
+			}
+		}
+		if settled || attempt >= 1 {
+			break
+		}
+		if err := s.sleep(ctx, s.cfg.HealLogWait); err != nil { // the system logs flush every few seconds
+			return err
+		}
+	}
+	if !complete {
+		s.healCount(ci, HealNoLog, "part_log or query_log has no entry for a part", PartOrigin{Part: strings.Join(parts, ",")})
+	}
+	now := seenAt
+	topoNow := s.topology()
+	var myHosts []string
+	if ci.shard < len(topoNow.Replicas) {
+		myHosts = topoNow.Replicas[ci.shard]
+	}
+	for _, o := range origins {
+		if len(myHosts) > 0 && o.Host != "" && !contains(myHosts, o.Host) {
+			continue // the same part name on another shard: not a part of this claim's shard
+		}
+		if o.MVOK && !o.ViaMerge {
+			if now.Sub(o.At) <= s.cfg.IdenticalRetryTimeout && !done["mv:"+o.Part+o.Host] {
+				done["mv:"+o.Part+o.Host] = true
+				s.cfg.Metrics.RollupHeals(HealMVOK, 1) // the INSERT's materialized views pushed: nothing was short
+			}
+			continue
+		}
+		if o.Token == "" {
+			continue // counted above, or a leaf of a merge whose pushes are logged
+		}
+		if now.Sub(o.At) > s.cfg.IdenticalRetryTimeout || done[o.Token] {
+			continue // old: the normal replay of an old claim; nothing to heal
+		}
+		done[o.Token] = true
+		ct, ok := parseClaimToken(o.Token)
+		topo := s.topology()
+		if o.MVOK && ok && ct.topic == s.cfg.Topic && ct.partition == ci.partition && ct.shards == topo.Shards {
+			s.cfg.Metrics.RollupHeals(HealMVOK, 1) // one of this partition's INSERTs inside a merge result: its pushes are logged
+			continue
+		}
+		if o.ViaMerge && (!ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards) {
+			continue // one of the many INSERTs inside a merge result, not this claim's
+		}
+		if !ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards {
+			s.healCount(ci, HealForeign, "token is not this sink's claim token", o)
+			continue
+		}
+		// Membership is proved in the original part itself: its rows, read by its name (it must not have
+		// been merged, which hides which rows an INSERT carried), are the claim's rows. The sender's claim
+		// may have skipped rows that were stored already, so the claim is not "the next o.Rows rows".
+		var shardHosts []string
+		if ci.shard < len(topo.Replicas) {
+			shardHosts = topo.Replicas[ci.shard]
+		}
+		var prows []RawRow
+		var answered []string
+		reused := false
+		denied, err := s.healQuery(ctx, ci, "part_rows", func(ctx context.Context) error {
+			var e error
+			prows, answered, e = s.be.PartRows(ctx, ci.day, ci.partition, o.Block, shardHosts)
+			if errors.Is(e, ErrBlockReused) {
+				reused = true
+				return nil
+			}
+			return e
+		})
+		if err != nil {
+			return err
+		}
+		if denied {
+			s.healCount(ci, HealNoLog, "the original part's rows are not readable for the sink's user", o)
+			continue
+		}
+		if reused {
+			// a young INSERT of this partition whose pushes are not logged, but its block number holds another
+			// partition's rows (numbers reused after the partition was emptied, or an identity the logs cannot
+			// prove): it cannot be healed, and a skip would leave a possible shortfall uncounted
+			s.healCount(ci, HealRowSet, "the block number holds another partition's rows: the INSERT's rows cannot be identified", o)
+			continue
+		}
+		if o.ViaMerge {
+			// inside a merge result: only the INSERTs that hold rows of this resolve are its business
+			mine := false
+			for _, r := range prows {
+				for _, it := range rem {
+					if it.row.Offset == r.Offset && it.row.Time == r.Time {
+						mine = true
+					}
+				}
+			}
+			if !mine && int64(len(prows)) == o.Rows {
+				// an INSERT of this partition whose pushes are not logged, but none of its rows is in this
+				// resolve (acknowledged earlier): this resolve cannot re-send it, and nobody else will look
+				s.healCount(ci, HealNotInClaim, "an INSERT inside the merge result holds no row of this claim and its rollup parts are not logged", o)
+				continue
+			}
+		}
+		if int64(len(prows)) != o.Rows && o.ViaMerge {
+			// the rows of that INSERT cannot be told apart in the merge result (merged before migration 0205)
+			s.healCount(ci, HealMerged, "the stored part is a merge result without _block_number: the INSERT's rows cannot be identified", o)
+			continue
+		}
+		if !s.allAnswered(ci, answered) || int64(len(prows)) != o.Rows {
+			s.healCount(ci, HealRowSet, "the original part's rows are not what part_log says (a replica did not answer, or the row count differs)", o)
+			continue
+		}
+		held := make(map[RawRow]*item, len(rem))
+		for _, it := range rem {
+			held[RawRow{it.row.Offset, it.row.Time}] = it
+		}
+		var cand []*item
+		allHeld := true
+		for _, r := range prows {
+			it := held[r]
+			if it == nil {
+				allHeld = false
+				break
+			}
+			cand = append(cand, it)
+		}
+		if !allHeld {
+			s.healCount(ci, HealNotInClaim, "the original part holds rows this claim does not hold", o)
+			continue
+		}
+		sort.Slice(cand, func(a, b int) bool { return cand[a].row.Offset < cand[b].row.Offset }) // the claim's order
+		// the token's first row is the part's first row
+		if cand[0].row.Offset != ct.offset || cand[0].row.Time != ct.time {
+			s.healCount(ci, HealRowSet, "the token's first row is not the original part's first row", o)
+			continue
+		}
+		lo := cand[0].row.Offset
+		req := InsertRequest{Rows: rowsOf(cand), Token: o.Token, Shard: ci.shard, Partition: ci.partition, Day: ci.day}
+		s.cfg.Log.Info("healing rollups: re-sending the identical INSERT of a stored part", "partition", ci.partition, "day", ci.day, "part", o.Part,
+			"rows", len(cand), "first", lo, "token", o.Token)
+		out, err := s.sendIdentical(ctx, ci, req, s.cfg.Now())
+		if err != nil && out != sendDataErr && out != sendGaveUp {
+			return err
+		}
+		if out != sendOK {
+			s.healCount(ci, HealFailed, "the identical re-send did not succeed", o)
+			continue
+		}
+		s.cfg.Metrics.RollupHeals(HealOK, 1)
+	}
+	return nil
+}
+
+// healQuery runs a heal's read. Transient failures are retried like any other query; a config error
+// (a missing grant) only disables this heal: the heal is a repair, it must not block ingestion.
+func (s *Sink) healQuery(ctx context.Context, ci claimInfo, what string, f func(ctx context.Context) error) (denied bool, err error) {
+	failures := 0
+	err = s.withRetry(ctx, ci.partition, what, func(ctx context.Context) error {
+		e := f(ctx)
+		if e == nil {
+			return nil
+		}
+		failures++
+		// a grant that is missing, or a read that keeps failing, only gives up this heal (counted): the
+		// repair of a rollup must never hold the ingestion of its partition
+		if Classify(e) == ClassConfig || failures >= 3 {
+			denied = true
+			return nil
+		}
+		return e
+	})
+	return denied, err
+}
+
+func myHostsOf(t Topology, shard int) []string {
+	if shard < len(t.Replicas) {
+		return t.Replicas[shard]
+	}
+	return nil
+}
+
+func contains(l []string, x string) bool {
+	for _, v := range l {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Sink) allAnswered(ci claimInfo, answered []string) bool {
+	topo := s.topology()
+	if ci.shard >= len(topo.Replicas) {
+		return true
+	}
+	got := map[string]bool{}
+	for _, a := range answered {
+		got[a] = true
+	}
+	for _, r := range topo.Replicas[ci.shard] {
+		if !got[r] {
+			return false
+		}
+	}
+	return true
+}

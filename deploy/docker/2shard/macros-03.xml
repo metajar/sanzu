@@ -1,0 +1,8 @@
+<!-- Macros for replica clickhouse-03 (shard 02) in the 2-shard test topology. -->
+<clickhouse>
+    <macros>
+        <cluster>sanzu</cluster>
+        <shard>02</shard>
+        <replica>clickhouse-03</replica>
+    </macros>
+</clickhouse>

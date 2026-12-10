@@ -1,0 +1,6 @@
+# expect: connect.pipeline.inputBatchPeriod was replaced by connect.blocks.period
+connect:
+  sampleData: true
+  delivery: exactly-once
+  pipeline:
+    inputBatchPeriod: 200ms

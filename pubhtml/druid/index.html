@@ -198,7 +198,7 @@
 
 <h3 id="what-you-mainly-lose">What you mainly lose</h3>
 <ul>
-  <li><strong>Exactly-once publication from Kafka.</strong> Druid commits segments and Kafka offsets in one metadata transaction (https://druid.apache.org/docs/latest/design/storage/). Sanzu is at-least-once. After a consumer crash, or any consumer-group rebalance, uncommitted batches are re-read and can be stored twice, in raw and in every rollup. See <a href="#double-counting">Double counting today</a>.</li>
+  <li><strong>Exactly-once publication from Kafka.</strong> Druid commits segments and Kafka offsets in one metadata transaction (https://druid.apache.org/docs/latest/design/storage/). Sanzu 0.1.1 is at-least-once (an unreleased exactly-once mode stores raw once: <a href="../architecture/delivery.html#exactly-once-mode-unreleased">Delivery</a>). After a consumer crash, or any consumer-group rebalance, uncommitted batches are re-read and can be stored twice, in raw and in every rollup. See <a href="#double-counting">Double counting today</a>.</li>
   <li><strong>Long raw history.</strong> Sanzu keeps source and destination addresses and ports for 15 days, in raw only. The 90-day and 365-day rollups have none (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>). Druid can keep raw-grain segments in deep storage and query them, with conditions (https://druid.apache.org/docs/latest/querying/query-deep-storage/).</li>
   <li><strong>Off-key filtering by index.</strong>
     <ul>

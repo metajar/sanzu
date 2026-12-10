@@ -254,16 +254,18 @@ connect:
   replicas: 3
   resources:
     # Sizing (docs/benchmarks/load-test-b.md#sizing, deploy/helm/README.md#sizing-and-scaling):
-    # the shipped pipeline (inputBatchCount 1 = off) does ~2,450 flows/s per Connect core
+    # the at-least-once pipeline (input batching off) does ~2,450 flows/s per Connect core
     # (~410 us CPU/flow, all four processors); with input batching on ~3,000-3,500. Plan Connect at
     # 70 % CPU at peak: cores = peak flows/s / 1,700, e.g. 10k -> 3 x 2 CPU; extrapolated (the
     # shipped config was measured up to ~19.6k): 30k -> 5 x 4, 50k -> 8 x 4. ~4 cores per
     # replica measured; keep >= 3 replicas. These defaults (3 x 1 CPU)
     # suit ~5,000 flows/s. Scale with `replicas` or `autoscaling` below; more than 24 replicas need
     # more flows-raw partitions (kafka.topics.flowsRaw.partitions). In-flight flows are held as
-    # structured rows, so 1Gi made Go's GC thrash at high rates: keep the 3Gi limit.
+    # structured rows, so 1Gi made Go's GC thrash at high rates: keep the 3Gi limit. Exactly-once holds
+    # rows serialized (about 2 KB each) and bounds them (sink.maxInFlightRows): 1Gi.
     requests: {cpu: "1", memory: 1Gi}
-    limits: {memory: 3Gi}
+    # limits.memory unset = 1Gi for exactly-once, 3Gi for at-least-once (set it to override either).
+    limits: {}
   # CPU-based HorizontalPodAutoscaler (templates/connect/hpa.yaml). When enabled it owns the
   # replica count (connect.replicas is then ignored). Utilisation is measured against
   # resources.requests.cpu, so set requests to the cores one replica should use at the target.
@@ -274,22 +276,56 @@ connect:
     maxReplicas: 12
     targetCPUUtilizationPercentage: 70
     scaleDownStabilizationSeconds: 600
-  # ClickHouse output (connect/pipeline.yaml): rows per INSERT, parallel INSERTs, retries of a
-  # batch INSERT before it is split into rows, retries of one row after a data error (a row
-  # that still fails goes to flows-dlq; transient failures are retried without limit).
+  # Delivery mode (docs/delivery.md; Docker: SANZU_DELIVERY). Both run on the Sanzu build of Connect
+  # (images.connect; the chart refuses the stock redpandadata/connect image).
+  #   exactly-once   connect/pipeline.yaml: every flows-raw record is stored once in raw, across Connect
+  #                  restarts, rebalances and lost replies.
+  #   at-least-once  connect/pipeline-at-least-once.yaml: the 0.1.x pipeline; a block ClickHouse stored
+  #                  but Connect did not commit is stored again. The fallback (and the rollback).
+  # Switching (either way) while Connect runs lets old and new pods write the same partitions and can
+  # store rows twice: scale Connect to 0 first (NOTES.txt).
+  delivery: exactly-once
+  # Blocks (exactly-once): the Kafka input cuts each partition into blocks of consecutive records, by
+  # count or after period, and the output writes a partition's blocks in order. An INSERT is at most
+  # sink.maxRows rows of one day. INSERT/s <= active partitions / period, so a short period costs
+  # ClickHouse parts and Keeper load; a long one adds latency (up to period). Ignored in at-least-once.
+  # (Replaces pipeline.inputBatchCount / inputBatchPeriod, which fail the render.)
+  blocks:
+    count: 1000
+    period: 5s
+    # Largest fetch per partition from Kafka (bounds the records read ahead of the output).
+    fetchMaxBytes: 8MiB
+  sink:
+    # Rows per INSERT (exactly-once).
+    maxRows: 50000
+    # How long a block that may have reached ClickHouse is re-sent identically before the sink looks it
+    # up under a new token.
+    identicalRetryTimeout: 10m
+    # How long a block waits for a stored part that is not visible yet (a replica that is down).
+    visibilityTimeout: 60m
+    # Quiet time before a part counts as gone and the block is sent under a new token.
+    settle: 10s
+    # Rows held in memory by blocks waiting for their turn or for ClickHouse: -1 = derived (40 % of the Go
+    # memory limit / 3 KB per held row), 0 = no bound, else the number of rows.
+    maxInFlightRows: -1
+    # Claims of one block resolved in parallel (a block splits into claims at day changes and max_rows; experimental; 1 = off).
+    claimConcurrency: 1
+  # ClickHouse output of the at-least-once pipeline (connect/pipeline-at-least-once.yaml): rows per
+  # INSERT, parallel INSERTs, retries of a batch INSERT before it is split into rows, retries of one row
+  # after a data error (a row that still fails goes to flows-dlq; transient failures are retried
+  # without limit). Not used by exactly-once.
   output:
     batchCount: 10000
     maxInFlight: 4
     insertRetries: 3
     rowRetries: 1
-  # Kafka input and processing (connect/pipeline.yaml): processing threads per replica
-  # (-1 = one per CPU), un-acked flows per partition, per-partition batch before processing.
-  # Load test B (docs/benchmarks/load-test-b.md) measured these.
+  # Kafka input and processing (connect/pipeline*.yaml): processing threads per replica
+  # (-1 = one per CPU) and un-acked flows per partition. checkpointLimit unset = the pipeline's own
+  # default: 20000 (exactly-once: at least sink.maxRows + blocks.count).
+  # Load test B (docs/benchmarks/load-test-b.md) measured these for at-least-once.
   pipeline:
     threads: -1
-    checkpointLimit: 20000
-    inputBatchCount: 1  # 1 = off; >1 trades insert-DLQ precision for throughput (pipeline.yaml)
-    inputBatchPeriod: 50ms
+    # checkpointLimit: 20000
   # Extra env, e.g. GEOIP_DB (a combined DB from connect/data/tools/geoip_compile.py) and
   # GEOIP_DB_EPOCH for a real GeoIP DB; see docs/enrichment.md.
   env: []
@@ -314,7 +350,7 @@ connect:
   # Private CA certificates (PEM) to trust besides the public ones, e.g. for an internal NetBox:
   #   extraCaSecrets: [{name: netbox-ca, key: ca.crt}]
   extraCaSecrets: []
-  # Go's soft memory limit (GOMEMLIMIT). Empty: 90 % of resources.limits.memory (Mi or Gi).
+  # Go's soft memory limit (GOMEMLIMIT). Empty: 80 % of the memory limit (Mi or Gi) in exactly-once, 90 % in at-least-once.
   goMemLimit: ""
   # The enrichers' warm-start snapshots (/var/lib/sanzu-enrich). Default: an emptyDir, which
   # survives a container restart but not a new pod. For that, give a volume source, e.g.
@@ -368,11 +404,12 @@ dlqReplay:
   # Consumer group holding the replay position. The Connect KafkaUser may read every group
   # with this prefix; another prefix needs a helm upgrade.
   group: sanzu-dlq-replay
-  # Also insert rows written with connect.pipeline.inputBatchCount > 1. MAY DUPLICATE rows.
+  # Also insert rows written with input batching on (at-least-once with CONNECT_INPUT_BATCH_COUNT > 1
+  # in connect.env). MAY DUPLICATE rows. Exactly-once records are never affected.
   includeBatched: false
   # Also insert rows dead-lettered by 0.1.0 (records without header sanzu_stage). Skipped by default:
   # they cannot tell whether their input was batched. Set true only if that install never ran
-  # with connect.pipeline.inputBatchCount > 1.
+  # with input batching on.
   includeLegacy: false
   resources:
     requests: {cpu: 100m, memory: 256Mi}

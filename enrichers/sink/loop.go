@@ -1,0 +1,682 @@
+package sink
+
+import (
+	"context"
+	"errors"
+	"sort"
+	"time"
+)
+
+type claimInfo struct {
+	partition int32
+	day       int
+	shard     int
+	plain     bool
+}
+
+type failure struct {
+	it  *item
+	err error
+}
+
+type lookupOut struct {
+	hits     map[int64]bool
+	complete bool
+	at       time.Time
+}
+
+type sendOutcome int
+
+const (
+	sendOK sendOutcome = iota
+	sendGaveUp
+	sendDataErr
+	sendStale
+)
+
+// withRetry runs f until it succeeds, with backoff, forever (only shutdown ends it).
+func (s *Sink) withRetry(ctx context.Context, p int32, what string, f func(ctx context.Context) error) error {
+	b := s.cfg.BackoffInitial
+	for {
+		rel, err := s.slot(ctx)
+		if err != nil {
+			return err
+		}
+		err = f(ctx)
+		rel()
+		if err == nil {
+			s.clearBlocked(p)
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		s.noteErr(p, what, err)
+		if err := s.sleep(ctx, b); err != nil {
+			return err
+		}
+		if b *= 2; b > s.cfg.BackoffMax {
+			b = s.cfg.BackoffMax
+		}
+	}
+}
+
+func sortedOffsets(items []*item) []int64 {
+	offs := make([]int64, len(items))
+	for i, it := range items {
+		offs[i] = it.row.Offset
+	}
+	sort.Slice(offs, func(a, b int) bool { return offs[a] < offs[b] })
+	return offs
+}
+
+// lookup asks which rows of rem are stored (design 3.4) and whether every
+// replica of the claim's shard answered.
+func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut, error) {
+	offs := sortedOffsets(rem)
+	last := offs[len(offs)-1]
+	if s.cfg.Variant.VerifyLastOnly {
+		offs = []int64{last}
+	}
+	var res LookupResult
+	err := s.withRetry(ctx, ci.partition, "lookup", func(ctx context.Context) error {
+		t0 := s.cfg.Now()
+		var e error
+		res, e = s.be.Lookup(ctx, LookupQuery{Partition: ci.partition, Day: ci.day, Shard: ci.shard, Offsets: offs})
+		s.cfg.Metrics.LookupSeconds(s.cfg.Now().Sub(t0).Seconds())
+		return e
+	})
+	if err != nil {
+		return lookupOut{}, err
+	}
+	s.cfg.Metrics.LookupRowsRead(res.RowsRead)
+	out := lookupOut{hits: map[int64]bool{}, at: s.cfg.Now(), complete: true}
+	for _, o := range res.Hits {
+		out.hits[o] = true
+	}
+	if s.cfg.Variant.VerifyLastOnly && out.hits[last] {
+		for _, it := range rem {
+			out.hits[it.row.Offset] = true
+		}
+	}
+	answered := map[string]bool{}
+	for _, r := range res.Answered {
+		answered[r] = true
+	}
+	topo := s.topology()
+	if ci.shard < len(topo.Replicas) {
+		for _, r := range topo.Replicas[ci.shard] {
+			if !answered[r] {
+				out.complete = false
+				s.cfg.Metrics.ReplicaSkipped(r, 1)
+			}
+		}
+	}
+	return out, nil
+}
+
+// confirm keeps only the hits that are committed parts with a matching
+// time_received (3.4): present on >= 2 replicas, older than ConfirmAge, or
+// listed in Keeper.
+func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[int64]bool, sent map[int64]bool) (confirmed map[int64]bool, vanished int, complete bool, young []string, err error) {
+	// All of rem is asked, not only the hits: the detail answer is one snapshot, so that a
+	// part that committed between the lookup and now cannot be seen for some rows only
+	// (a claim would then start in the middle of it with another token).
+	var offs, times []int64
+	var hitOffs []int64
+	for _, it := range rem {
+		offs = append(offs, it.row.Offset)
+		times = append(times, it.row.Time)
+		if hits[it.row.Offset] {
+			hitOffs = append(hitOffs, it.row.Offset)
+		}
+	}
+	// The exporter is part of a row's identity (it is in the row's own JSON), so filtering the
+	// primary key's second column by the claim's exporters cannot drop a stored copy of a claim row.
+	// Any row without a usable exporter switches the filter off.
+	exporters := distinctExporters(rem)
+	var parts []PartHit
+	var answered []string
+	s.cfg.Metrics.DetailLookups(1)
+	err = s.withRetry(ctx, ci.partition, "confirm", func(ctx context.Context) error {
+		var e error
+		parts, answered, e = s.be.Detail(ctx, LookupQuery{Partition: ci.partition, Day: ci.day, Shard: ci.shard, Offsets: offs, Times: times, Exporters: exporters})
+		return e
+	})
+	if err != nil {
+		return nil, 0, false, nil, err
+	}
+	// Part names repeat per shard (20261209_0_0_0 exists on every shard), so only the claim's own
+	// shard's replicas may count: a same-named part elsewhere is another part, and must neither make a
+	// part look present on two replicas nor stand in for a part that vanished.
+	var shardHosts []string
+	if topo := s.topology(); ci.shard < len(topo.Replicas) {
+		shardHosts = topo.Replicas[ci.shard]
+	}
+	if len(shardHosts) > 0 {
+		mine := parts[:0:0]
+		for _, ph := range parts {
+			if contains(shardHosts, ph.Replica) {
+				mine = append(mine, ph)
+			}
+		}
+		parts = mine
+	}
+	complete = true
+	ans := map[string]bool{}
+	for _, r := range answered {
+		ans[r] = true
+	}
+	if topo := s.topology(); ci.shard < len(topo.Replicas) {
+		for _, r := range topo.Replicas[ci.shard] {
+			if !ans[r] {
+				complete = false
+			}
+		}
+	}
+	replicas := map[string]map[string]bool{} // part -> replicas holding it
+	for _, ph := range parts {
+		if replicas[ph.Part] == nil {
+			replicas[ph.Part] = map[string]bool{}
+		}
+		replicas[ph.Part][ph.Replica] = true
+	}
+	wantTime := map[int64]int64{}
+	for _, it := range rem {
+		wantTime[it.row.Offset] = it.row.Time
+	}
+	out := map[int64]bool{}
+	youngSet := map[string]bool{}
+	found := map[int64]bool{}
+	for _, ph := range parts {
+		found[ph.Offset] = true
+		if ph.Time != wantTime[ph.Offset] {
+			continue
+		}
+		if len(replicas[ph.Part]) >= 2 || ph.Age >= s.cfg.ConfirmAge || ph.InKeeper {
+			out[ph.Offset] = true
+			if !sent[ph.Offset] && ph.Age < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] &&
+				(len(shardHosts) == 0 || contains(shardHosts, ph.Replica)) { // part names repeat across shards
+				youngSet[ph.Part] = true
+				young = append(young, ph.Part)
+			}
+		}
+	}
+	// A hit the detail query cannot find again: the part was dropped (an unknown-outcome local
+	// part), or its only holder went silent in between. Not knowing which, the caller waits.
+	for _, o := range hitOffs {
+		if !found[o] {
+			vanished++
+		}
+	}
+	return out, vanished, complete, young, nil
+}
+
+func (s *Sink) tokenFor(ci claimInfo, rem []*item, v int) string {
+	if ci.plain {
+		if s.cfg.Mode == "rows" && len(rem) == 1 {
+			return rem[0].row.Token // "" unless the row has its own token
+		}
+		return ""
+	}
+	f := rem[0].row
+	if s.cfg.Mode == "rows" && f.Token != "" {
+		t := f.Token
+		if v > 0 {
+			t += ":v" + itoa(v)
+		}
+		return t
+	}
+	return Token(s.cfg.Topic, ci.partition, f.Offset, f.Time, s.topology().Shards, v)
+}
+
+func itoa(v int) string {
+	b := [20]byte{}
+	i := len(b)
+	for {
+		i--
+		b[i] = byte('0' + v%10)
+		v /= 10
+		if v == 0 {
+			break
+		}
+	}
+	return string(b[i:])
+}
+
+// sendIdentical re-sends the same INSERT until it returns OK. It gives up after
+// IdenticalRetryTimeout (ClickHouse must still hold the dedup block for the
+// identical retry to heal a rollup) and returns the data error for bad rows.
+func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertRequest, lookedUpAt time.Time) (sendOutcome, error) {
+	start := s.cfg.Now()
+	b := s.cfg.BackoffInitial
+	first := true
+	for {
+		rel, err := s.slot(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if first && !lookedUpAt.IsZero() && s.cfg.Now().Sub(lookedUpAt) > s.cfg.MaxLookupAge {
+			rel()
+			return sendStale, nil // the lookup is too old for a new INSERT (waited for a slot)
+		}
+		first = false
+		t0 := s.cfg.Now()
+		err = s.be.Insert(ctx, req)
+		rel()
+		s.cfg.Metrics.Inserts(1)
+		s.cfg.Metrics.InsertSeconds(s.cfg.Now().Sub(t0).Seconds())
+		s.cfg.Metrics.InsertRows(len(req.Rows))
+		if err == nil {
+			s.clearBlocked(ci.partition)
+			return sendOK, nil
+		}
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		if Classify(err) == ClassData {
+			s.noteErr(ci.partition, "insert", err)
+			return sendDataErr, err
+		}
+		s.noteErr(ci.partition, "insert", err)
+		if s.cfg.Variant.NoIdenticalRetry {
+			return sendGaveUp, err
+		}
+		if s.cfg.Now().Sub(start) >= s.cfg.IdenticalRetryTimeout {
+			return sendGaveUp, err
+		}
+		if err := s.sleep(ctx, b); err != nil {
+			return 0, err
+		}
+		if b *= 2; b > s.cfg.BackoffMax {
+			b = s.cfg.BackoffMax
+		}
+	}
+}
+
+func (s *Sink) fetchesPending(ctx context.Context, ci claimInfo) (bool, error) {
+	var pend bool
+	err := s.withRetry(ctx, ci.partition, "replication_queue", func(ctx context.Context) error {
+		var e error
+		pend, e = s.be.FetchesPending(ctx, ci.day, ci.shard)
+		return e
+	})
+	return pend, err
+}
+
+func without(items []*item, drop map[int64]bool) []*item {
+	out := items[:0:0]
+	for _, it := range items {
+		if !drop[it.row.Offset] {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// resolve runs the loop of design 3.3 for one claim: afterwards every row is
+// stored or returned as a failure.
+func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]failure, error) {
+	rem := items
+	m := s.cfg.Metrics
+	var (
+		ownOK       bool // an INSERT of this claim returned OK
+		sent        = map[int64]bool{}
+		lastSentN   int // len(rem) at the last OK INSERT, until its effect was checked
+		v           int // token suffix counter
+		holdSince   time.Time
+		holdB       = s.cfg.BackoffInitial
+		pendClear   bool      // the replication queue was found empty just before the next lookup
+		unverified  bool      // gave up an identical retry: a rollup may be short if rows turn out stored
+		settleSince time.Time // no progress, queue empty and complete since then (zero: not settling)
+		vanishSince time.Time // a hit has been invisible with a complete view since (zero: none)
+		freshOK     bool      // an INSERT under a fresh :v token returned OK
+		waitSince   time.Time // the claim has been holding or settling since (zero: not waiting)
+		lastWarn    time.Time
+		healDone    = map[string]bool{} // tokens whose heal was attempted in this resolve
+	)
+	// warnWait logs a claim that has been holding or settling for more than 30 s (counted from its
+	// first wait): once, then at most every 5 min.
+	warnWait := func(reason string) {
+		now := s.cfg.Now()
+		if waitSince.IsZero() {
+			waitSince = now
+		}
+		if now.Sub(waitSince) < 30*time.Second || !lastWarn.IsZero() && now.Sub(lastWarn) < 5*time.Minute {
+			return
+		}
+		lastWarn = now
+		s.cfg.Log.Warn("claim is waiting", "reason", reason, "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset,
+			"rows", len(rem), "token", s.tokenFor(ci, rem, v), "waiting", now.Sub(waitSince).Round(time.Second))
+	}
+	for len(rem) > 0 {
+		var lk lookupOut
+		if !ci.plain {
+			var err error
+			lk, err = s.lookup(ctx, ci, rem)
+			if err != nil {
+				return nil, err
+			}
+			hits := lk.hits
+			s.cfg.Log.Debug("lookup", "p", ci.partition, "first", rem[0].row.Offset, "n", len(rem), "hits", len(hits), "complete", lk.complete, "ownOK", ownOK)
+			// No fast path for hits seen on >= 2 replicas: after two unknown-outcome INSERTs on two
+			// replicas each holds its own uncommitted local part of the same token (design 2.2;
+			// property test seed 1894 loses rows when such hits are trusted).
+			if len(hits) > 0 && !s.cfg.Variant.NoConfirm {
+				var vanished int
+				var detailComplete bool
+				nhits := len(hits)
+				var young []string
+				seenAt := s.cfg.Now() // a part's age is judged at this moment: the heal's own waits must not age it out
+				if hits, vanished, detailComplete, young, err = s.confirm(ctx, ci, rem, hits, sent); err != nil {
+					return nil, err
+				}
+				if len(young) > 0 {
+					if err := s.healStored(ctx, ci, rem, young, healDone, seenAt); err != nil {
+						return nil, err
+					}
+				}
+				if len(hits) < nhits && !detailComplete {
+					// "not stored" rests on a view without a silent replica: treat like an
+					// incomplete lookup (a committed part may sit only there)
+					lk.complete = false
+				}
+				s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(hits), "vanished", vanished)
+				if vanished == 0 {
+					vanishSince = time.Time{}
+				}
+				if vanished > 0 {
+					warnWait("a row the lookup reports could not be found again (replica went silent, part dropped, or another row has this identity)")
+					// With every replica answering and nothing queued for the day partition, a hit the
+					// detail query cannot find is gone (a dropped local part) or was never this row (a
+					// different row with the same identity: another time_received or exporter). Waiting
+					// the visibility timeout for it would wedge the partition; after a settle the
+					// claim goes on and the rows are stored under their own token.
+					silent := !lk.complete || !detailComplete
+					pend := false
+					if !silent {
+						var perr error
+						if pend, perr = s.fetchesPending(ctx, ci); perr != nil {
+							return nil, perr
+						}
+					}
+					if !silent && !pend && s.cfg.Settle > 0 && !s.cfg.Variant.NoSettle {
+						if vanishSince.IsZero() {
+							vanishSince = lk.at
+							m.Settles(1)
+						}
+						if wait := s.cfg.Settle - lk.at.Sub(vanishSince); wait > 0 {
+							if err := s.sleep(ctx, wait); err != nil {
+								return nil, err
+							}
+							continue
+						}
+						m.ForeignOffsets(vanished) // not sanzu_sink_unverified_blocks_total: that one pages as 'possible duplicate'
+						s.cfg.Log.Warn("a lookup hit stayed invisible with every replica answering and nothing queued: another row holds this identity (or its part is gone); the claim's own row is treated as not stored", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "offsets", vanished)
+						vanishSince = time.Time{}
+						vanished = 0
+					}
+				}
+				if vanished > 0 {
+					if holdSince.IsZero() {
+						holdSince = s.cfg.Now()
+					}
+					if s.cfg.Now().Sub(holdSince) < s.cfg.VisibilityTimeout {
+						s.setBlocked(ci.partition, ReasonVisibility)
+						if err := s.sleep(ctx, holdB); err != nil {
+							return nil, err
+						}
+						if holdB *= 2; holdB > s.cfg.BackoffMax {
+							holdB = s.cfg.BackoffMax
+						}
+						continue // look up again: the hit is either gone for good or its holder is silent
+					}
+					m.UnverifiedBlocks(1)
+					holdSince = time.Time{}
+					holdB = s.cfg.BackoffInitial
+				}
+			}
+			if len(hits) > 0 {
+				ins, already := 0, 0
+				for _, it := range rem {
+					if hits[it.row.Offset] {
+						if sent[it.row.Offset] {
+							ins++
+						} else {
+							already++
+						}
+					}
+				}
+				m.Rows("inserted", ins)
+				m.Rows("already_stored", already)
+				if unverified {
+					m.RollupsUnverified(1)
+					unverified = false
+				}
+				if len(hits) > 0 {
+					// Progress: the claim now starts at a new first offset, i.e. under a new token. The
+					// :v counter and the fresh-OK evidence belong to the old position.
+					v, freshOK = 0, false
+				}
+				rem = without(rem, hits)
+				holdSince = time.Time{}
+			}
+			if len(rem) == 0 {
+				break
+			}
+			noProgress := ownOK && lastSentN > 0 && len(rem) >= lastSentN
+			if !noProgress {
+				settleSince = time.Time{}
+			}
+			if ownOK && lastSentN > 0 && !noProgress {
+				m.ClaimsLost(1) // a shorter winner took the token
+				lastSentN = 0
+			}
+			if noProgress || !lk.complete {
+				// Either our OK INSERT stored nothing we can see (a winner took the token), or a
+				// replica did not answer: a committed part may sit only on a silent replica, and
+				// a claim with another first offset would store its rows again. A live replica
+				// with GET_PART entries for the day partition says such a part exists. The queue
+				// is read BEFORE the lookup that is acted on (a part that was pending when we
+				// asked is visible, or still pending, by the time of the next lookup).
+				pend := false
+				if pendClear {
+					pendClear = false
+				} else {
+					var err error
+					if pend, err = s.fetchesPending(ctx, ci); err != nil {
+						return nil, err
+					}
+					if !pend {
+						pendClear = true
+						continue // look up again, now that nothing is pending
+					}
+				}
+				if pend || noProgress && !lk.complete {
+					settleSince = time.Time{}
+					warnWait("visibility: replicas missing or parts still being fetched")
+					if holdSince.IsZero() {
+						holdSince = s.cfg.Now()
+					}
+					if s.cfg.Now().Sub(holdSince) < s.cfg.VisibilityTimeout {
+						s.setBlocked(ci.partition, ReasonVisibility)
+						if err := s.sleep(ctx, holdB); err != nil {
+							return nil, err
+						}
+						if holdB *= 2; holdB > s.cfg.BackoffMax {
+							holdB = s.cfg.BackoffMax
+						}
+						continue // lastSentN is kept: the no-progress verdict is re-evaluated
+					}
+					m.UnverifiedBlocks(1)
+					s.cfg.Log.Error("claim unverified after visibility timeout: possible duplicate", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset)
+					holdSince = time.Time{}
+					holdB = s.cfg.BackoffInitial
+					if noProgress {
+						v++
+					}
+				} else if noProgress {
+					// The winner's part is not visible and nothing is queued. Not yet proof that it is
+					// gone: it may be committed in Keeper but not Active on its replica, with the other
+					// replicas not having queued it. Require the verdict to hold across lookups at
+					// least Settle apart.
+					if s.cfg.Settle > 0 && !s.cfg.Variant.NoSettle {
+						if settleSince.IsZero() {
+							settleSince = lk.at
+							m.Settles(1)
+						}
+						// measured between lookups (lk.at), not by the clock: a stall between the check and
+						// the first lookup must not count as a verdict that held
+						wait := s.cfg.Settle - lk.at.Sub(settleSince)
+						s.cfg.Log.Debug("settle", "p", ci.partition, "first", rem[0].row.Offset, "wait", wait)
+						if wait > 0 {
+							warnWait("settle: own INSERT acknowledged but the rows are not visible (token reused, or the row's identity differs from the one looked up)")
+							if err := s.sleep(ctx, wait); err != nil {
+								return nil, err
+							}
+							pendClear = false
+							continue // lastSentN is kept: lookup and queue check again
+						}
+						settleSince = time.Time{}
+					}
+					if freshOK {
+						// An INSERT under a fresh :v token returned OK and, after a settle, the rows are
+						// still entirely invisible. OK under a token nobody used proves the rows are in a
+						// committed part (a concurrent writer with the same :v<n> would at least show its
+						// first row), so it is the lookup that cannot find them (their JSON identity
+						// differs from the one claimed). Inserting again would only add duplicates.
+						m.UnverifiedBlocks(1)
+						s.cfg.Log.Error("claim not visible after repeated OK inserts: giving up re-inserting, rows treated as stored; check that the rows carry their own kafka_partition/kafka_offset",
+							"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "versions", v)
+						rem = nil
+						break
+					}
+					m.ClaimsLost(1)
+					v++
+				}
+			}
+			lastSentN = 0
+		}
+
+		req := InsertRequest{Rows: rowsOf(rem), Token: s.tokenFor(ci, rem, v), Shard: ci.shard, Partition: ci.partition, Day: ci.day}
+		s.cfg.Log.Debug("send", "p", ci.partition, "token", req.Token, "n", len(rem), "first", rem[0].row.Offset, "last", rem[len(rem)-1].row.Offset)
+		out, err := s.sendIdentical(ctx, ci, req, lk.at)
+		if err != nil && out != sendDataErr && out != sendGaveUp {
+			return nil, err
+		}
+		switch out {
+		case sendOK:
+			ownOK = true
+			// evidence for exactly this rem: an OK under a :v token (overwritten by every OK, cleared
+			// when rem shrinks)
+			freshOK = v > 0
+			for _, it := range rem {
+				sent[it.row.Offset] = true
+			}
+			if ci.plain {
+				m.Rows("inserted", len(rem))
+				rem = nil
+			} else {
+				lastSentN = len(rem)
+			}
+		case sendStale:
+			continue
+		case sendGaveUp:
+			unverified = !s.cfg.Variant.NoIdenticalRetry // the broken variant does not even notice
+		case sendDataErr:
+			if ci.plain {
+				return s.bisect(ctx, ci, rem, err)
+			}
+			// a data error may come from a materialized view after the raw part committed
+			lk, lerr := s.lookupComplete(ctx, ci, rem)
+			if lerr != nil {
+				return nil, lerr
+			}
+			stored := lk.hits
+			if len(stored) > 0 && !s.cfg.Variant.NoConfirm {
+				var cerr error
+				if stored, _, _, _, cerr = s.confirm(ctx, ci, rem, stored, nil); cerr != nil {
+					return nil, cerr
+				}
+			}
+			if len(stored) > 0 {
+				m.RollupsUnverified(1)
+				m.Rows("inserted", len(stored))
+				rem = without(rem, stored)
+				continue
+			}
+			// the halves go through this loop again, with its lookups and holds
+			return s.bisect(ctx, ci, rem, err)
+		}
+	}
+	return nil, nil
+}
+
+func rowsOf(items []*item) []*Row {
+	rs := make([]*Row, len(items))
+	for i, it := range items {
+		rs[i] = it.row
+	}
+	return rs
+}
+
+// lookupComplete looks up until every replica of the shard answers (bounded by
+// the visibility timeout) so that "nothing stored" is trustworthy.
+func (s *Sink) lookupComplete(ctx context.Context, ci claimInfo, rem []*item) (lookupOut, error) {
+	start := s.cfg.Now()
+	b := s.cfg.BackoffInitial
+	for {
+		lk, err := s.lookup(ctx, ci, rem)
+		if err != nil {
+			return lk, err
+		}
+		if len(lk.hits) > 0 || lk.complete || s.cfg.Now().Sub(start) >= s.cfg.VisibilityTimeout {
+			return lk, nil
+		}
+		s.setBlocked(ci.partition, ReasonVisibility)
+		if err := s.sleep(ctx, b); err != nil {
+			return lk, err
+		}
+		if b *= 2; b > s.cfg.BackoffMax {
+			b = s.cfg.BackoffMax
+		}
+	}
+}
+
+// bisect splits a claim that ClickHouse rejected for its data (nothing of it is
+// stored) until the single bad rows are left (about 2*log2(n) INSERTs per bad row).
+func (s *Sink) bisect(ctx context.Context, ci claimInfo, rem []*item, cause error) ([]failure, error) {
+	if len(rem) == 1 {
+		s.cfg.Metrics.Rows("dlq", 1)
+		return []failure{{it: rem[0], err: cause}}, nil
+	}
+	mid := len(rem) / 2
+	f1, err := s.resolve(ctx, ci, rem[:mid])
+	if err != nil {
+		return nil, err
+	}
+	f2, err := s.resolve(ctx, ci, rem[mid:])
+	if err != nil {
+		return nil, err
+	}
+	return append(f1, f2...), nil
+}
+
+var errShutdown = errors.New("sink: shutting down")
+
+func distinctExporters(rem []*item) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, it := range rem {
+		e := it.row.Exporter
+		if e == "" {
+			return nil
+		}
+		if !seen[e] {
+			seen[e] = true
+			out = append(out, e)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

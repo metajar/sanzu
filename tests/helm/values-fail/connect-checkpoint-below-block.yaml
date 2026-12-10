@@ -1,0 +1,9 @@
+# A block (blocks.count records of one partition) must fit under checkpointLimit.
+# expect: must be at least connect.blocks.count
+connect:
+  sampleData: true
+  delivery: exactly-once
+  blocks:
+    count: 1000
+  pipeline:
+    checkpointLimit: 500

@@ -261,7 +261,7 @@
       <li>Restart Connect.</li>
     </ol>
   </li>
-  <li><strong>The restart rebalances the consumer group, so uncommitted batches are re-read and can be stored twice.</strong> Refresh at a quiet time, and expect possible duplicates until prevention ships. The size of this window on a graceful restart is not measured. An enricher that syncs a list needs no restart to pick up a change at its source.</li>
+  <li><strong>The restart rebalances the consumer group, so uncommitted batches are re-read and can be stored twice.</strong> Refresh at a quiet time, and expect possible duplicates in 0.1.1 and in at-least-once mode (the unreleased exactly-once mode does not store a re-read batch twice in raw). The size of this window on a graceful restart is not measured. An enricher that syncs a list needs no restart to pick up a change at its source.</li>
   <li>Enrichers do not repair stored rows. <code>:unavailable</code> rows stay as they are (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</li>
   <li>On Kubernetes, supply a real data volume. The sample GeoIP database is synthetic.</li>
 </ul>

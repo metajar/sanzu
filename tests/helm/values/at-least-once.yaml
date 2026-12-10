@@ -1,0 +1,4 @@
+# The fallback delivery (connect.delivery): the 0.1.x pipeline, on the same Sanzu image.
+connect:
+  delivery: at-least-once
+  sampleData: true

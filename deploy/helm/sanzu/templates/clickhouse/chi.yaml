@@ -150,8 +150,24 @@ spec:
       sanzu_ingest/networks/ip: ["::/0"]
       sanzu_ingest/profile: sanzu_ingest
       sanzu_ingest/quota: default
+      # Same grants as clickhouse/config/server/users.d/sanzu-users.xml: the exactly-once sink
+      # (sanzu_clickhouse) reads clusterAllReplicas and four system tables.
       sanzu_ingest/grants/query:
         - GRANT INSERT, SELECT ON sanzu.*
+        - GRANT REMOTE ON *.*
+        - GRANT SELECT ON system.clusters
+        - GRANT SELECT ON system.macros
+        - GRANT SELECT ON system.merge_tree_settings
+        - GRANT SELECT ON system.parts
+        - GRANT SELECT ON system.replicas
+        - GRANT SELECT ON system.replication_queue
+        - GRANT SELECT ON system.zookeeper
+        # the heal of rollups after an unknown INSERT: the creating INSERT's token (query_log Settings)
+        # and the original part's rows (part_log); columns only, no query text
+        - GRANT SHOW COLUMNS ON system.part_log
+        - GRANT SHOW COLUMNS ON system.query_log
+        - GRANT SELECT(database, table, partition_id, part_name, event_type, rows, query_id, event_date, event_time, merged_from) ON system.part_log
+        - GRANT SELECT(query_id, initial_query_id, type, event_date, Settings) ON system.query_log
       # Grafana.
       grafana/password:
         valueFrom:
@@ -189,6 +205,7 @@ spec:
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local
         - GRANT SELECT ON sanzu.rollup_reconcile
+        - GRANT SELECT ON sanzu.provenance_check
     files:
       # Storage policy sanzu_tiered, the repo file as it is (Docker mounts the same one).
       config.d/sanzu-storage.xml: |

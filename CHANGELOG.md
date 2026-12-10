@@ -10,13 +10,60 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 Operations monitoring (Kafka lag in records and time, retention headroom, 23 operations alerts and the
 "Sanzu operations" dashboard) and accuracy guards: the collector's decode queue is bounded, Connect's ClickHouse insert settings are
 pinned and fault-tested, rollups are reconciled against raw flows, and every raw flow records the
-Kafka record it came from. Crash-replay double counting is now measured and detectable, but not
-prevented (see Known limitations below).
+Kafka record it came from. Delivery into ClickHouse is exactly-once for raw flows by default; the 0.1.x
+at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/delivery.md)).
 Raw flows move to a cold disk after 3 days, and heavy searches get their own query lane; both are tested
 on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Added
 
+- **Exactly-once delivery into raw** ([docs/delivery.md](docs/delivery.md)), the new default
+  (`connect.delivery: exactly-once`, Docker `SANZU_DELIVERY`). Connect cuts each partition into blocks with a
+  gapless sequence, looks up which (partition, offset) pairs ClickHouse already holds (projection `prov_bm`,
+  migration 0203, about 0.007 bytes per row) and inserts only the rest, one claim (rows of one day) per INSERT with a
+  deterministic `insert_deduplication_token`; an unknown outcome is retried identically, which also heals rollups
+  after a failed materialized-view push. Raw holds each record once across Connect kills, lost replies, replica
+  crashes, rebalances and replays while the row is in raw; rollups are exact except after an in-ClickHouse
+  materialized-view write failure (then short), or that combined with a same-position race (then short or over):
+  counted when the sink can see it, reported by the reconciliation, and fixed by a rebuild from raw after the
+  provenance audit shows raw is clean. Conditions and what is not
+  covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode; throughput
+  and CPU against at-least-once in docs/benchmarks/exactly-once.md: at 8,000 flows/s both modes keep up, exactly-once uses about 40 %
+  less Connect CPU and about twice the ClickHouse CPU per row (about +5 % in total); at a 50,000 flows/s target both stop at
+  about 18,000 rows/s (Connect CPU). The single-block INSERT makes a 50,000-row INSERT about 28 % slower and halves its memory.
+  - A stop of Connect during an INSERT of unknown outcome no longer leaves the rollups short uncounted. A graceful stop keeps
+    the identical retry (`shutdown_timeout` 45 s; compose `stop_grace_period` and Helm `terminationGracePeriodSeconds` 60 s).
+    After a hard stop the next owner heals: for rows stored in a part younger than `identical_retry_timeout` that it did not
+    send, it recovers the original token from `system.query_log` (via `system.part_log`) and re-sends the identical INSERT
+    when it can prove the exact row set; otherwise it counts `sanzu_sink_rollups_unverified_total` and
+    `sanzu_sink_rollup_heals_total{result}` with a WARN. When the creating INSERT's rollup parts are all in `system.part_log`
+    (`rollup_tables` option of the sink) the pushes happened and the result is `mv_ok`, nothing counted. A heal read that fails 3 times
+    counts `no_log`; a block number used twice (a re-created table) counts `rowset_mismatch`. A merged part heals exactly too (migration 0205,
+    `enable_block_number_column`); only parts merged before 0205, or whose rows were deleted, are counted. A part (or merge or mutation source) with no creating event in
+    the logs is skipped only when Keeper's deduplication records prove it older than `identical_retry_timeout`, else counted (`no_log`); for about
+    12 minutes after a ClickHouse replica crash this can count with nothing short (lost log rows): the rollup reconciliation confirms. Needs `system.part_log` and `system.query_log` enabled and column grants for
+    `sanzu_ingest` (users.xml, chi.yaml); without them the heal counts (`no_log`) and never blocks ingestion. Connect refuses to
+    start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice
+    `identical_retry_timeout`.
+  - Every sink INSERT is parsed as one block (`input_format_parallel_parsing=0`, `max_insert_block_size=1048576`,
+    `max_insert_block_size_bytes=0`, set per query): on ClickHouse 26.8 an HTTP INSERT body over 10 MiB is parsed in chunks
+    with a per-chunk deduplication id, which would let two writers' same-token INSERTs with different rows both be stored.
+  - `connect/pipeline.yaml` is exactly-once; the 0.1.x pipeline is `connect/pipeline-at-least-once.yaml`. Both need the
+    Sanzu Connect image.
+  - New Helm values `connect.delivery`, `connect.blocks.{count,period,fetchMaxBytes}`,
+    `connect.sink.{maxRows,identicalRetryTimeout,visibilityTimeout,settle,maxInFlightRows,claimConcurrency}`;
+    `connect.pipeline.inputBatchCount` and `inputBatchPeriod` are removed and fail the render. Render checks: checkpoint
+    limit at least `maxRows` + `blocks.count`, enough `max_in_flight`, `retentionHours` + 24 h below the 15-day raw TTL.
+  - Migration 0203 raises `replicated_deduplication_window` to 100,000 on `flows_local` and the rollup tables and
+    re-creates `sanzu.flows` with sharding key `kafka_partition + kafka_offset`; migration 0204 adds
+    `sanzu.provenance_check` (duplicate pairs per hour, refreshable view every 15 minutes, kept 30 days); migration 0205
+    sets `enable_block_number_column = 1` on `flows_local` (`_block_number` persisted per row, +0.17 % compressed size) so the sink can
+    heal the rollups of a part an interrupted INSERT left short, even after the part was merged.
+  - Metrics `sanzu_sink_*` and `sanzu_block_*`; alerts SanzuSinkPartitionBlocked, SanzuSinkUnverified,
+    SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates, SanzuProvenanceCheckStale, each with a
+    runbook entry; `SanzuRollupMismatch` has a new triage (audit first).
+  - docs: [schema](docs/schema.md) (what exactly-once needs, deleting raw rows with `ALTER TABLE ... DELETE`),
+    [DLQ replay](docs/dlq-replay.md), [rollups](docs/rollups.md), Helm README.
 - **Tiered raw retention** (migration `0213`, [docs/benchmarks/tiered-retention.md](docs/benchmarks/tiered-retention.md)):
   raw flows stay 3 days on the ClickHouse data disk, then move to a `cold` disk (storage policy
   `sanzu_tiered`); deletion stays at 15 days. Docker and the Helm chart are wired; on Helm,
@@ -186,6 +233,14 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Changed
 
+- **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
+  image, the pipeline or the schema, and before a mode change in either direction (`kubectl scale deploy/<release>-connect --replicas=0`,
+  then `helm upgrade`; Docker `make up` recreates its one Connect). Old and new pods writing the same partitions can
+  store rows twice, so there is no rolling mode switch. Rollback: `connect.delivery: at-least-once`, also with Connect
+  scaled to 0. Exactly-once runs in a 1 GiB Connect memory limit (at-least-once keeps 3 GiB); the in-flight row
+  budget is derived from the limit. `checkpoint_limit` defaults to 20,000.
+- `sanzu_ingest` may read the cluster for the lookups (`REMOTE`, `system.clusters`, `system.replication_queue`,
+  `system.zookeeper`); the Distributed `flows` table's sharding key changes (migration 0203).
 - **Upgrade, tiered raw retention (`0213`):** every replica needs `config.d/storage.xml` and its own
   storage at `/var/lib/clickhouse-cold` **before** the migration runs (Docker: `make up` does both).
   **One way:** afterwards the table cannot return to the `default` storage policy, and every replica (and
@@ -249,7 +304,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 - With `async_insert=1` (the 26.x default) concurrent INSERTs into the Distributed table were flushed
   as one block with one hash, so a retried batch was stored again; with `async_insert=0` an identical
   resent block within the dedup window (10,000 blocks / 1 h, one shard) is dropped. A redelivery in
-  different batches is not deduplicated either way: delivery remains at-least-once.
+  different batches is not deduplicated by ClickHouse either way: the at-least-once pipeline still
+  duplicates then; exactly-once mode looks the rows up first and does not.
 - `make smoke` also checks the effective insert settings of `sanzu_ingest` on both replicas, and
   `tests/smoke_clickhouse.sh` removes its marker from raw and all three rollups.
 - `make check` now also runs `test-enrichment-degraded` (its help said "every" stack-free check).
@@ -305,31 +361,35 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Known limitations
 
-- **Crash-replay double counting is not prevented.** If Connect dies (or loses ClickHouse's reply)
-  after ClickHouse stored a batch but before the Kafka offset is committed, the records are
-  redelivered; in different batch boundaries, or after the dedup window, they are stored again in
-  raw and all three rollups alike. Measured with `async_insert=0`: 2,354-52,051 duplicate rows per
-  `connect-kill` fault in the two final runs, 0 acknowledged IDs missing (docs/benchmarks/insert-faults.md). Reconciliation
-  cannot see this (all tables agree); the provenance audit counts it while raw rows are retained.
-  Prevention (binding offsets to the write) is a separate follow-up.
-- **A ClickHouse crash mid-insert can double a block in raw but not in (some) rollups**: 7 of 20
-  repeated `ch-kill` runs with `async_insert=0` on the final test (3 of 40 in an earlier series; the
-  rate is not stable), raw above the rollups, no ID missing. Any rollup may be doubled along with raw
-  while the others are right. Reconciliation
-  reports it (`SanzuRollupMismatch`, about 30 minutes after the hour ends), the audit counts the
-  duplicates. Removing duplicate raw rows has no documented procedure yet. Why raw did not recognise
-  the resend is not established.
+- **At-least-once mode still double counts after a crash.** In `connect.delivery: at-least-once` (the 0.1.x
+  pipeline), if Connect dies or loses ClickHouse's reply after ClickHouse stored a batch but before the offset is
+  committed, the records are stored again in raw and all three rollups alike (measured with `async_insert=0`:
+  2,354-52,051 duplicate rows per `connect-kill` fault in the two final runs, 0 IDs missing;
+  docs/benchmarks/insert-faults.md). Exactly-once mode is the default and looks rows up before inserting.
+- **A rollup can differ from raw after an in-ClickHouse write failure** (a ClickHouse crash between the raw
+  commit and the materialized-view pushes, or one view failing: one failing push aborts all three). In
+  at-least-once mode this showed as raw above some rollups in 7 of 20 repeated `ch-kill` runs (3 of 40 in an earlier
+  series; the rate is not stable). Reconciliation reports it (`SanzuRollupMismatch`, about 30 minutes after the hour
+  ends). In exactly-once mode an identical retry heals it where it completes, and after a hard stop the next owner heals it
+  when it can prove the row set; otherwise the sink counts it (`sanzu_sink_rollups_unverified_total`) when it can. Rollups stay
+  short only if Connect is down for more than 10 minutes after a hard stop during an unknown INSERT, or the heal cannot prove
+  the row set (counted). Triage: run the provenance audit first; 0 duplicate pairs and
+  nothing missing means raw is right, rebuild all three rollups from raw (docs/rollups.md). It can be one rollup, two
+  or all three.
 - The provenance audit sees nothing before Kafka (UDP loss, goflow2's `acks=1` producer), nor at a
   window's edges, in a partition with no stored row, or past raw retention, so a clean audit does not
   prove that nothing was lost: it reported 0 missing for a deliberate 150,000-record loss with
   nothing stored around it (docs/schema.md, Audit).
-- **Less Connect headroom at 16,000 flows/s**: load test B run B on this branch failed once (14,844
-  rows/s) and passed once by 12 rows/s, with consumer lag far above 0.1.1's run B2; roughly 9 % more
-  Connect CPU per row. The provenance fields measured +1.7 % in an isolated micro-benchmark; the
-  rest is not attributed, pending a paired A/B on a quiet host (docs/benchmarks/load-test-b.md,
-  re-run after accuracy-guard). The sizing figures are still 0.1.1's.
-- Tested on one shard only; a real dedup-window expiry was emulated
-  (`replicated_deduplication_window=0`), not waited for; the faults were not run on Kubernetes.
+- **Connect CPU per row, 0.1.1 against the accuracy-guard build**: an earlier note here gave about 9 % more
+  Connect CPU per row at 16,000 flows/s. That figure came from starved runs and is withdrawn. At 8,000 flows/s under shared load
+  (1-minute load 54-66 on 16 cores), 2 valid pairs gave -2.3 % and +4.7 % Connect CPU per row; no ~9 % gap is
+  visible and two pairs are too few to bound it (docs/benchmarks/load-test-b.md). The sizing figures are still 0.1.1's
+  and describe the at-least-once pipeline; exactly-once is measured in docs/benchmarks/exactly-once.md (8,000 and
+  50,000 flows/s pairs, one shard).
+- The full exactly-once fault matrix ran on one shard x two replicas; on two shards x two replicas a subset ran
+  (docs/benchmarks/insert-faults.md#exactly-once-mode). A real dedup-window expiry was emulated
+  (`replicated_deduplication_window=0`), not waited for; the faults were not run on Kubernetes (the Helm upgrade from
+  0.1.1 was, without faults).
 
 ## [0.1.1] - 2026-12-08
 

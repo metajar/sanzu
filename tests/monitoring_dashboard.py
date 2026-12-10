@@ -16,7 +16,7 @@ provenance.
 
 --live (stack running; never starts or stops it): the provenance panels run through Grafana
 without error and return a value. Every Prometheus panel expression, with
-$__rate_interval set to 1m, is run through the Prometheus HTTP API and must return at least
+$__rate_interval set to 1m and $__range to 1h, is run through the Prometheus HTTP API and must return at least
 one series, except enrichment panels (sanzu_enrich_*), which may be empty until the
 enrichment processors are deployed. Retries for up to WAIT seconds (default 120).
 Quiet on success; prints problems and exits 1 otherwise. Env: ENV_FILE (./.env), WAIT.
@@ -49,11 +49,16 @@ CLICKHOUSE_PANELS = {
 }
 UID = "sanzu-pipeline-health"
 NO_QUERY = {"row", "text"}
-OPTIONAL = "sanzu_enrich_"  # enrichment series: may be absent until enrichment lands
+OPTIONAL = ("sanzu_enrich_", "sanzu_sink_")  # enrichment series: may be absent until enrichment lands; sink series: exactly-once mode only
 # panel title -> expressions it must query
 REQUIRED = {
     "UDP drops before goflow2 (kernel receive buffer)": {
         "sanzu:collector_udp_rcvbuf_drops:rate1m", "sanzu:collector_udp_loss:ratio_rate5m"},
+    # exactly-once delivery (the sanzu_sink_* series exist only in that mode)
+    "Duplicates prevented": {
+        'sum(increase(sanzu_sink_rows_total{job="connect", result="already_stored"}[$__range])) or vector(0)'},
+    "Blocked partitions": {
+        'max by (partition, reason) (sanzu_sink_partition_blocked_seconds{job="connect"}) > 0'},
 }
 
 
@@ -212,7 +217,7 @@ def live(d):
     for p, t in targets(d):
         if p.get("title") in CLICKHOUSE_PANELS:
             continue
-        expr = t["expr"].replace("$__rate_interval", "1m").replace("${__rate_interval}", "1m")
+        expr = t["expr"].replace("$__rate_interval", "1m").replace("${__rate_interval}", "1m").replace("$__range", "1h")
         url = f"{prom}/api/v1/query?" + urllib.parse.urlencode({"query": expr})
         try:
             with urllib.request.urlopen(url, timeout=10) as r:
@@ -222,7 +227,7 @@ def live(d):
             continue
         if body.get("status") != "success":
             errs.append(f"panel {p['title']!r} {t['refId']}: {body}")
-        elif not body["data"]["result"] and OPTIONAL not in expr:
+        elif not body["data"]["result"] and not any(o in expr for o in OPTIONAL):
             errs.append(f"panel {p['title']!r} {t['refId']}: no data for {expr}")
     return errs
 

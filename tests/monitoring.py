@@ -80,7 +80,9 @@ SERIES = [
     ("Connect input count",
      'input_received{job="connect", label="flows_raw"}', 1, False),
     ("Connect output count (flows to ClickHouse)",
-     'processor_received{job="connect", path="root.output.switch.cases.1.output.retry.output.fallback.0.batching.processors.0"}', 1, False),
+     # at-least-once mode counts a processor's input, exactly-once mode the sink's rows
+     'processor_received{job="connect", path="root.output.switch.cases.1.output.retry.output.fallback.0.batching.processors.0"}'
+     ' or sanzu_sink_rows_total{job="connect", result="inserted"}', 1, False),
     ("Connect output count (batches sent)",
      'output_sent{job="connect", label="clickhouse"}', 1, False),
     ("ClickHouse inserted rows",
