@@ -19,7 +19,8 @@ For each rollup `R` in `1m`, `5m`, `1h`:
 | `flows_1h` | `toStartOfHour` | `toYYYYMM(time_received)` | 365 days |
 
 `sanzu.flows` keeps raw rows for 15 days, the first 3 on the data disk and the rest on the cold disk
-(migration `0213`, [tiered retention](benchmarks/tiered-retention.md); not yet run on a stack).
+(migration `0213`, [tiered retention](benchmarks/tiered-retention.md); moves and upgrade tested on a Docker stack,
+[results](benchmarks/results/20261209T224047Z-T13-stack-tests.txt)).
 
 ### How rows get there
 

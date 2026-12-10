@@ -125,7 +125,7 @@ else 1h). Title, panel description and legend carry the error string above;
 precision to equal `Precision: P =` above. The description also says what a sampled-flow address count means:
 addresses are those of stored flow records, so with sampling the value is a lower bound of the number of hosts.
 
-*2026-12-09: with `0214` the panels read the 5m table only when the range **starts** within the last 30 days, and filter whole buckets instead of `$__timeFilter` ([tiered-retention.md](tiered-retention.md#5-minute-sketch-retention); not yet run on a stack).*
+*2026-12-09: with `0214` the panels read the 5m table only when the range **starts** within the last 30 days, and filter whole buckets instead of `$__timeFilter` ([tiered-retention.md](tiered-retention.md#5-minute-sketch-retention); passes on a Docker stack, [results](results/20261209T224047Z-T13-stack-tests.txt)).*
 
 ## Limits
 
