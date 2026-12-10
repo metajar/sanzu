@@ -610,52 +610,76 @@ func partBlocks(name string) (lo, hi int64, ok bool) {
 	return lo, hi, e1 == nil && e2 == nil && lo <= hi
 }
 
-// oldRefMargin is added to identical_retry_timeout for the reference part. A block number is taken from Keeper
-// within the commit attempt of its part (a retried commit takes a new number), so a part with a lower block was
-// committed before the reference part, give or take one commit attempt, which the Keeper session bounds well
-// inside this margin.
+// oldRefMargin is added to identical_retry_timeout when a part's age is decided from Keeper: it covers clock
+// differences between Keeper and the ClickHouse server.
 const oldRefMargin = 120 * time.Second
 
+// recentCommits is what Keeper's deduplication records say about the INSERTs a shard committed recently.
+type recentCommits struct {
+	loaded  bool
+	covered bool       // the records provably include every INSERT committed in the period (none evicted)
+	young   [][2]int64 // block ranges of the parts committed in the period
+}
+
 // provablyOld reports whether a part with no creating event in the heal window is older than a retry could
-// be about. Block numbers of a partition are allocated in increasing order (Keeper) while the INSERT runs, so
-// they order INSERTs without any clock: the part is old when its highest block is not above the highest block
-// of a part an INSERT created (NewPart, the claim's shard) at least identical_retry_timeout + oldRefMargin ago,
-// so its INSERT was sent before that. The reference counts only while the partition still holds an active part
-// at or above it on the shard (merges keep the highest block): a numbering that restarted (a re-created table)
-// has removed every such part. Measured on 26.8.55.16: DROP PARTITION and TRUNCATE do not restart it. Anything
-// else (a higher block, an unparsable name, no reference, no active part at or above it, no shard hosts) is not
-// provably old. ref caches the reference per call of PartOrigins (-2 not read, -1 none).
-func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, name, hostFilter string, healAge time.Duration, params url.Values, ref *int64) (bool, error) {
-	_, hi, ok := partBlocks(name)
-	if !ok || hostFilter == "" { // without the shard's hosts the blocks of another shard would be read
+// be about. Every INSERT into a replicated table with deduplication commits a deduplication record in Keeper
+// in the same transaction as the part: its value is the part's name and its ctime the commit time, and a
+// ClickHouse crash cannot lose it (unlike part_log). Records are evicted oldest first (by count, by age). So
+// when the oldest record of the shard is older than identical_retry_timeout + oldRefMargin, the records hold
+// every INSERT committed since, and a part none of whose blocks belongs to one of those INSERTs is older:
+// skipped. Anything else (a block of a recent INSERT, an unparsable name, records that do not reach back that
+// far: a young table or a window too small, no shard hosts, no zookeeper_path) is not provably old: counted.
+// Assumes every INSERT into the table deduplicates (exactly-once mode; the sink checks it at start-up).
+func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, name, hostFilter string, healAge time.Duration, params url.Values, rc *recentCommits) (bool, error) {
+	lo, hi, ok := partBlocks(name)
+	if !ok || hostFilter == "" { // without the shard's hosts another shard's Keeper path could be read
 		return false, nil
 	}
-	if *ref == -2 {
-		*ref = -1
-		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT max(hi) AS ref, count() AS n FROM clusterAllReplicas(%s, view(`+
-			`SELECT toInt64OrNull(splitByChar('_', part_name)[3]) AS hi FROM system.part_log WHERE database = %s AND table = %s `+
-			`AND partition_id = %s%s AND event_date >= today() - 2 AND event_type = 'NewPart' AND event_time <= now() - %d)) WHERE hi IS NOT NULL`,
-			sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), hostFilter,
-			int((healAge+oldRefMargin)/time.Second)), params, b.cfg.LookupTimeout+2*time.Second)
+	if !rc.loaded {
+		rc.loaded = true
+		zp, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT DISTINCT zookeeper_path AS p FROM clusterAllReplicas(%s, view(`+
+			`SELECT zookeeper_path FROM system.replicas WHERE database = %s AND table = %s%s))`,
+			sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), hostFilter), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return false, err
 		}
-		if len(rows) != 1 || jint(rows[0], "n") == 0 {
+		if len(zp) != 1 || jstr(zp[0], "p") == "" {
 			return false, nil
 		}
-		r := jint(rows[0], "ref")
-		act, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT max(max_block_number) AS top, count() AS n FROM clusterAllReplicas(%s, view(`+
-			`SELECT max_block_number FROM system.parts WHERE database = %s AND table = %s AND partition_id = %s AND active%s))`,
-			sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), hostFilter),
+		path := jstr(zp[0], "p")
+		period := int((healAge + oldRefMargin) / time.Second)
+		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT count() AS n, max(dateDiff('second', ctime, now())) AS oldest, `+
+			`groupArrayIf(value, ctime > now() - %d AND startsWith(name, %s)) AS young FROM system.zookeeper WHERE path IN (%s, %s)`,
+			period, sqlStr(strconv.Itoa(day)+"_"), sqlStr(path+"/deduplication_hashes"), sqlStr(path+"/blocks")),
 			params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return false, err
 		}
-		if len(act) == 1 && jint(act[0], "n") > 0 && jint(act[0], "top") >= r {
-			*ref = r
+		if len(rows) != 1 || jint(rows[0], "n") == 0 || jint(rows[0], "oldest") < int64(period) {
+			return false, nil
+		}
+		var young []string
+		if err := json.Unmarshal(rows[0]["young"], &young); err != nil {
+			return false, nil
+		}
+		for _, y := range young {
+			l, h, ok := partBlocks(y)
+			if !ok {
+				return false, nil // a record we cannot place: nothing is provably old
+			}
+			rc.young = append(rc.young, [2]int64{l, h})
+		}
+		rc.covered = true
+	}
+	if !rc.covered {
+		return false, nil
+	}
+	for _, y := range rc.young {
+		if y[0] <= hi && lo <= y[1] {
+			return false, nil
 		}
 	}
-	return *ref >= 0 && hi <= *ref, nil
+	return true, nil
 }
 
 // PartOrigins traces parts back through merges to the parts INSERTs created (system.part_log:
@@ -689,7 +713,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	}
 	var leaves []leaf
 	complete := true
-	oldRef := int64(-2) // see provablyOld: -2 = not read yet
+	var recent recentCommits // see provablyOld
 	// One query for the window a retry could be about: every part event of the day partition younger than
 	// that (plus a margin), on the claim's shard. The chain of merges is hundreds of levels deep under
 	// load, so it is followed here, not one query per level.
@@ -741,8 +765,8 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			// It is skipped only when it is provably older than anything a retry could be about; otherwise
 			// it is counted, never taken as old (its INSERT may be young but unlogged: the inserting replica
 			// crashed before its log flush or is down, a fetch is not logged yet, or the shard has one
-			// replica). A replica that caught up or re-fetched a part sees old blocks: skipped, not counted.
-			old, err := b.provablyOld(ctx, cluster, day, f.name, hostFilter, healAge, params, &oldRef)
+			// replica). A replica that caught up or re-fetched an old part: skipped, not counted.
+			old, err := b.provablyOld(ctx, cluster, day, f.name, hostFilter, healAge, params, &recent)
 			if err != nil {
 				return nil, false, err
 			}
