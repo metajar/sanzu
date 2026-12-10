@@ -1,0 +1,135 @@
+T13/T14 Helm on kind (U3b). Correctness only; no performance numbers.
+Tree: c181b37 (am/lead-wave-c) plus tests/helm/kind/storage_check.sh and the upgrade
+steps of deploy/helm/README.md as committed with this file. One kind node (kindest/node v1.35.8), Helm
+4.3.2, Strimzi 1.3.1, Altinity operator 0.27.4, ClickHouse 26.8.55.16, 1 shard x 2 replicas,
+tests/helm/kind-values.yaml.
+
+1) make helm-kind (existing test, unchanged at that point): PASS
+[00:28:18 + 900s] summary (cluster sanzu-u3b-e2e):
+  kind cluster                    32s
+  load images                     52s
+  operators                       35s
+  S3 (SeaweedFS)                  18s
+  helm install                   125s
+  wait for tiers                   5s
+  generator rows                   9s
+  grafana                          2s
+  marker producer                 26s
+  kill phase                     302s
+  drain                           36s
+  assertions                       1s
+  backup                           5s
+  upgrade                         36s
+  dlq replay                     216s
+  query-text log TTL 15 days on: chi-sanzu-sanzu-0-0-0/query_log chi-sanzu-sanzu-0-0-0/query_thread_log chi-sanzu-sanzu-0-0-0/query_views_log chi-sanzu-sanzu-0-1-0/query_log chi-sanzu-sanzu-0-1-0/query_thread_log chi-sanzu-sanzu-0-1-0/query_views_log
+  grafana: datasource clickhouse OK (TLS 9440), query count() = 168, 6/6 dashboards in folder Sanzu, INSERT as grafana refused (Code: 497)
+  sanzu_metrics: clickhouse-exporters query OK (1 exporter series), sanzu.flows refused (Code: 497)
+  markers acked by Kafka: 17181 delivery reports, 17181 distinct ids (highest id 17181)
+  markers in ClickHouse: rows 17206, distinct 17181, acked ids missing 0, duplicate ratio 0.0015
+  flows-dlq: 0 records
+  generator rows: 168 before kills, 1080 received after the last kill
+  marker partitions: acked ids span 24/24 flows-raw partitions, stored ids 24/24
+  tier       mode     pod                           recov   acked  stored missing  note
+  goflow2    graceful sanzu-goflow2-5b677d8cc5-lr6ss     5s     276     276       0  ids 1168-1443 
+  connect    graceful sanzu-connect-8699bb8b-tgf6m     6s     287     287       0  ids 2207-2493 
+  connect    crash    sanzu-connect-8699bb8b-4bllh     7s     310     310       0  ids 3256-3565 exit 137
+  kafka      graceful sanzu-kafka-dual-0              33s    1667    1667       0  ids 4341-6007 leads 8/24 flows-raw partitions
+  kafka      crash    sanzu-kafka-dual-1              27s     843     843       0  ids 6781-7623 leads 11/24 flows-raw partitions; exit 137
+  clickhouse graceful chi-sanzu-sanzu-0-1-0           47s    2406    2406       0  ids 8364-10769 94 ingest INSERTs in last 30s
+  clickhouse crash    chi-sanzu-sanzu-0-0-0           17s     849     849       0  ids 11578-12426 104 ingest INSERTs in last 30s; exit 137
+  keeper     graceful chk-sanzu-keeper-keeper-0-2-0    10s     487     487       0  ids 13229-13715 
+  keeper     crash    chk-sanzu-keeper-keeper-0-1-0     8s     436     436       0  ids 14488-14923 exit 137
+  backup 20261210T002402Z: sanzu.flows_5m_local in .backup metadata and objects
+  backup 20261210T002402Z: sanzu.flows_1h_local in .backup metadata and objects
+  backup 20261210T002402Z: 81 entries under s3://sanzu-backups/20261210T002402Z
+  upgrade: migrate Job completed 2026-12-10T00:24:15Z, first of 2 new Connect pods created 2026-12-10T00:24:15Z
+  upgrade: flows-dlq end offset 0 -> 0, 712 rows with upgrade_probe = 1
+  dlq replay Job: 96 rejected rows on flows-dlq, dry run wrote nothing, replay stored 96, second run replayed 0
+  total                          900s
+[00:28:18 + 900s] PASS
+
+2) SANZU_KIND_FROM=v0.1.1 tests/helm_kind.sh : PASS
+Installs the v0.1.1 chart, stores data, then runs the shell block of deploy/helm/README.md "Upgrading an
+existing release" as written (only addition: images.connect in values.yaml, as the README tells the
+operator to). coldStorage.enabled=false.
+[01:12:31 + 688s] summary (cluster sanzu-u3b-up):
+  kind cluster                    28s
+  load images                     71s
+  operators                       34s
+  S3 (SeaweedFS)                  24s
+  install v0.1.1                 133s
+  data on v0.1.1                 105s
+  upgrade by the README          185s
+  after the upgrade               35s
+  cold disk                       11s
+  pod restarts                    61s
+  grafana datasources              1s
+  installed v0.1.1 (32d325a); migrations: 4 applied
+  v0.1.1 chi-sanzu-sanzu-0-0-0: mounts /var/lib/clickhouse 
+  v0.1.1 chi-sanzu-sanzu-0-1-0: mounts /var/lib/clickhouse 
+  before the upgrade: 3232 markers acked and stored; ::ffff:10.244.0.33 1920 flows 947796 bytes; ::ffff:192.0.2.77 3232 flows 4848000 bytes; ::ffff:192.0.2.88 3000 flows 4498500 bytes; 
+  the README's upgrade block ran to the end
+  schema_migrations: all 15 files recorded, among them 0213_raw_tiered.sql 0214_distinct_5m_ttl.sql 
+  PVCs unchanged by the upgrade: data-chi-sanzu-sanzu-0-0-0=dd8e726d-2188-45e3-ba48-e02135bb1d6d data-chi-sanzu-sanzu-0-1-0=3b024f0e-3d28-4f6e-aff6-18474daed537 
+  rows stored before the upgrade: raw and rollup totals unchanged on every replica
+  during the upgrade: 9811 markers acked, 0 missing; raw = rollups on both replicas; ::ffff:192.0.2.78 9811 flows 14716500 bytes; 
+  rows inserted after the upgrade with time_received 6 days old landed on cold on both replicas
+  chi-sanzu-sanzu-0-0-0 mounts: /var/lib/clickhouse /dev/sda2 ext4;/var/lib/clickhouse-cold /dev/sda2 ext4;/var/lib/clickhouse 0:0 777;/var/lib/clickhouse-cold 0:0 777;uid=101(clickhouse) gid=101(clickhouse) groups=101(clickhouse);
+  chi-sanzu-sanzu-0-1-0 mounts: /var/lib/clickhouse /dev/sda2 ext4;/var/lib/clickhouse-cold /dev/sda2 ext4;/var/lib/clickhouse 0:0 777;/var/lib/clickhouse-cold 0:0 777;uid=101(clickhouse) gid=101(clickhouse) groups=101(clickhouse);
+  chi-sanzu-sanzu-0-0-0: 4 active raw parts on cold (4 part directories under /var/lib/clickhouse-cold)
+  chi-sanzu-sanzu-0-1-0: 4 active raw parts on cold (4 part directories under /var/lib/clickhouse-cold)
+  all raw parts on cold: raw and rollup totals unchanged on every replica
+  chi-sanzu-sanzu-0-0-0 parts moved back to the data disk: raw and rollup totals unchanged on every replica
+  after deleting one replica pod (parts on cold): raw and rollup totals unchanged on every replica
+  after deleting both replica pods at once: raw and rollup totals unchanged on every replica
+  grafana datasource clickhouse: healthy, currentUser() = grafana, count() = 18463
+  grafana datasource clickhouse-forensics: healthy, currentUser() = grafana_forensics, count() = 18463
+[01:12:31 + 688s] PASS
+kubectl apply of the new ClickHouseInstallation printed the warning about the missing
+last-applied-configuration annotation; helm upgrade (Helm 4.3.2) then succeeded.
+
+3) SANZU_KIND_COLD=1 tests/helm_kind.sh : PASS (fresh install, coldStorage.enabled=true)
+[01:19:49 + 420s] summary (cluster sanzu-u3b-cold):
+  kind cluster                    29s
+  load images                     54s
+  operators                       35s
+  S3 (SeaweedFS)                  17s
+  fresh install, coldStorage.enabled   222s
+  cold disk                        9s
+  pod restarts                    53s
+  grafana datasources              1s
+  schema_migrations: all 15 files recorded, among them 0213_raw_tiered.sql 0214_distinct_5m_ttl.sql 
+  PVCs: cold-chi-sanzu-sanzu-0-0-0:1Gi cold-chi-sanzu-sanzu-0-1-0:1Gi data-chi-sanzu-sanzu-0-0-0:2Gi data-chi-sanzu-sanzu-0-1-0:2Gi data-chk-sanzu-keeper-keeper-0-0-0:1Gi data-chk-sanzu-keeper-keeper-0-1-0:1Gi data-chk-sanzu-keeper-keeper-0-2-0:1Gi data-sanzu-kafka-dual-0:2Gi data-sanzu-kafka-dual-1:2Gi data-sanzu-kafka-dual-2:2Gi 
+  2557 markers acked, 0 missing
+  chi-sanzu-sanzu-0-0-0 mounts: /var/lib/clickhouse /dev/sda2 ext4;/var/lib/clickhouse-cold /dev/sda2 ext4;/var/lib/clickhouse 0:0 777;/var/lib/clickhouse-cold 0:0 777;uid=101(clickhouse) gid=101(clickhouse) groups=101(clickhouse);
+  chi-sanzu-sanzu-0-1-0 mounts: /var/lib/clickhouse /dev/sda2 ext4;/var/lib/clickhouse-cold /dev/sda2 ext4;/var/lib/clickhouse 0:0 777;/var/lib/clickhouse-cold 0:0 777;uid=101(clickhouse) gid=101(clickhouse) groups=101(clickhouse);
+  chi-sanzu-sanzu-0-0-0: 5 active raw parts on cold (5 part directories under /var/lib/clickhouse-cold)
+  chi-sanzu-sanzu-0-1-0: 5 active raw parts on cold (5 part directories under /var/lib/clickhouse-cold)
+  all raw parts on cold: raw and rollup totals unchanged on every replica
+  chi-sanzu-sanzu-0-0-0 parts moved back to the data disk: raw and rollup totals unchanged on every replica
+  after deleting one replica pod (parts on cold): raw and rollup totals unchanged on every replica
+  after deleting both replica pods at once: raw and rollup totals unchanged on every replica
+  grafana datasource clickhouse: healthy, currentUser() = grafana, count() = 5557
+  grafana datasource clickhouse-forensics: healthy, currentUser() = grafana_forensics, count() = 5557
+[01:19:49 + 420s] PASS
+
+How the checks work
+- "totals unchanged": flows, bytes, packets per exporter from flows_local, flows_1m_local, flows_5m_local
+  and flows_1h_local on each replica, compared line by line with the earlier snapshot.
+- Persistence: both replica pods are deleted at the same time, so rows cannot be re-fetched from a peer.
+- Cold disk: every raw partition moved with ALTER ... MOVE PARTITION ID ... TO VOLUME 'cold' on each
+  replica; one replica's moved back, the other's left on cold across the pod deletions.
+
+Two earlier runs of 2) failed on bugs in the new test script, not in the chart: an escaped quote in the
+exporter list, and a helper used before helm_kind.sh defines it. In the second one every check up to the
+pod restarts had passed.
+
+Not tested
+- fsGroup: kind's volumes are root-owned mode 777, so write access of uid 101 comes from the mode, not
+  from fsGroup. A CSI driver with other defaults was not tried.
+- More than one node or shard; Helm 3; clickhouse.auth.existingSecret; connect.autoscaling.
+- Upgrade without applying the ClickHouseInstallation first (only the Job's script against a fake client,
+  tests/helm/assert_migrations.py).
+- Changing coldStorage.enabled on a running release.
+- Moves started by the TTL on aging parts (moves here were forced; rows inserted already 6 days old did go
+  straight to cold), a full disk, the query limits and the query cache.
