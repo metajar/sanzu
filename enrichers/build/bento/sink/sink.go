@@ -181,10 +181,14 @@ func (o *output) watchSignals() {
 	o.sigOnce.Do(func() {
 		ch := make(chan os.Signal, 1)
 		signal.Notify(ch, syscall.SIGTERM, syscall.SIGINT)
-		o.sigStop = func() { signal.Stop(ch) }
+		done := make(chan struct{})
+		var stop sync.Once // Close may run more than once
+		o.sigStop = func() { stop.Do(func() { signal.Stop(ch); close(done) }) }
 		go func() {
-			if _, ok := <-ch; ok {
+			select {
+			case <-ch:
 				o.sink.Drain()
+			case <-done: // closed: the watcher goes too (signal.Stop does not close ch)
 			}
 		}()
 	})

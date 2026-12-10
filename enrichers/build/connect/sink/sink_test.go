@@ -201,8 +201,8 @@ func TestPropertyThroughTheAdapter(t *testing.T) {
 	n := 300
 	if v := os.Getenv("SINK_SEEDS"); v != "" {
 		n, _ = strconv.Atoi(v)
-	} else if !testing.Short() {
-		n = 1500
+	} else if !testing.Short() && !raceDetector {
+		n = 1500 // under -race: 300 (1500 take ~16 min there, past the 10 min default timeout)
 	}
 	var failed atomic.Int64
 	var mu sync.Mutex
