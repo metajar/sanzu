@@ -25,7 +25,7 @@ at-least-once pipeline stays as a selectable mode ([docs/delivery.md](docs/deliv
   materialized-view write failure (then short), or that combined with a same-position race (then short or over):
   counted when the sink can see it, reported by the reconciliation, and fixed by a rebuild from raw after the
   provenance audit shows raw is clean. Conditions and what is not
-  covered: docs/delivery.md. The fault-test results for this mode go in docs/benchmarks/insert-faults.md; throughput
+  covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode; throughput
   and CPU against at-least-once in docs/benchmarks/exactly-once.md (not measured on a quiet host yet, so no figures here).
   - A stop of Connect during an INSERT of unknown outcome no longer leaves the rollups short uncounted. A graceful stop keeps
     the identical retry (`shutdown_timeout` 45 s; compose `stop_grace_period` and Helm `terminationGracePeriodSeconds` 60 s).

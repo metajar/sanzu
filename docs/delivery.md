@@ -46,9 +46,10 @@ defaults; the chart and compose keep them), their columns granted to `sanzu_inge
 (ii) the heal cannot prove the row set (counted, see the metrics). The rollup reconciliation reports both, and a rebuild from raw fixes them after the provenance audit shows raw is clean.
 Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion; a heal read that fails is retried and after 3 failures counted as `no_log`.
 
-The test evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md). At the time of writing that page holds the
-at-least-once baseline (where duplicates do occur); the exactly-once fault matrix is added there when its results are on the branch, and the
-guarantee above is limited to what that matrix covers. Topology: one shard, two replicas. Two shards: not claimed here.
+The fault evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md#exactly-once-mode), and the
+guarantee above is limited to what that matrix covers. Topology: the full matrix ran on one shard x two replicas, on the image with
+the single-block INSERT. On two shards x two replicas, `rebalance-stall`, `group-reset`, `connect-kill` and `sigterm-during-unknown-insert`
+passed (0 missing, 0 duplicates) on an image from before that change; they were not rerun after it.
 
 ### Conditions
 
@@ -66,7 +67,11 @@ guarantee above is limited to what that matrix covers. Topology: one shard, two 
    or the deduplication window in seconds is below twice `identical_retry_timeout`.
 6. Every materialized view on `flows_local` is part of the guarantee: new targets must be replicated tables with a
    `replicated_deduplication_window` of at least 100000, and a view must not fail on data raw accepts.
-7. Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
+7. `replicated_deduplication_window` on `flows_local` and the rollups stays at 100000 or more while Connect runs; the sink checks it only at
+   start-up. Lowered at runtime (to 0 in the `keeper-stall-nodedup` fault), a first INSERT that commits after its retry was sent is stored
+   next to it, and the sink cannot count it: 548 and 500 duplicate rows in two of three runs
+   ([insert-faults](benchmarks/insert-faults.md#exactly-once-mode)).
+8. Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
 
 ### Out of scope
 
