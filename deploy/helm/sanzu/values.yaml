@@ -125,7 +125,8 @@ clickhouse:
   # Dashboard lane (profile grafana), per query.
   grafanaLimits:
     # Seconds, at least 65: Grafana's plugin asks for up to 65 with each query by default, and
-    # ClickHouse refuses a value above this limit (from source, not yet observed).
+    # ClickHouse refuses a value above this limit (observed on Docker: it sent 64; the refusal
+    # through Grafana is from source, not yet observed).
     maxExecutionTime: 120
     maxMemoryUsage: 4000000000  # bytes per query (the default server limit is 8Gi)
   # Forensics lane (profile forensics): the Raw flows dashboard and Explore when picked. The
