@@ -1556,7 +1556,7 @@ def judge_exactly_once(fault, ds, part, note, info):
         bad.append("%s: sanzu_sink_unverified_blocks_total = %d" % (fault, sk["unverified_blocks"]))
     if sk.get("rollups_unverified") and "rollups_unverified" not in allow:
         since = note.get("since_ch_crash_s")
-        short = [d for d in note.get("reconcile", {}).get("divergence", ()) if min(d["raw_minus_rollup"]) > 0]
+        short = [d for d in note.get("reconcile", {}).get("divergence", ()) if max(d["raw_minus_rollup"]) > 0]
         if since is not None and since < CH_CRASH_SHADOW_S and not short and not STRICT_EO:
             # counted, never silent: heals of parts from the crash's minutes cannot be proved (lost part_log
             # rows, re-fetched parts); the rollups agree with raw, so this is the conservative count
@@ -1569,7 +1569,7 @@ def judge_exactly_once(fault, ds, part, note, info):
     if fault == "sigterm-during-unknown-insert":
         # a short rollup is tolerated only when the sink counted it (docstring of fault_sigterm_unknown:
         # 0 short, or short == counted): an uncounted shortfall is the silent case the heal must never leave
-        short = [d for d in note.get("reconcile", {}).get("divergence", ()) if min(d["raw_minus_rollup"]) > 0]
+        short = [d for d in note.get("reconcile", {}).get("divergence", ()) if max(d["raw_minus_rollup"]) > 0]
         need.append((not short or sk.get("rollups_unverified", 0) > 0,
                      "a rollup is short (%s) and sanzu_sink_rollups_unverified_total is 0: the shortfall was neither "
                      "healed nor counted" % ", ".join("%s on %s" % (d["table"], d["replica"]) for d in short)))
