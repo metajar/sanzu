@@ -515,6 +515,14 @@ def pause_mid_stream(ds, info, service, after_start=None):
     since = int(float(ch("SELECT toUnixTimestamp(now())"))) - 2
     info["stored_at_fault"] = wait_part_stored(ds)
     cid = container(service)
+    if service == "clickhouse-01":
+        # pause while an INSERT of Connect is on this server (the sink also writes to clickhouse-02, so a pause
+        # at an arbitrary moment often finds nothing in flight here)
+        deadline = time.time() + 30
+        while time.time() < deadline and not int(rows(
+                "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
+                "'INSERT INTO sanzu.flows%' AND elapsed > 0.05")[0][0]):
+            time.sleep(0.05)
     run(["docker", "pause", cid])
     time.sleep(STALL_S)
     run(["docker", "unpause", cid])
