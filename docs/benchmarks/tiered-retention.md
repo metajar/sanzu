@@ -110,8 +110,8 @@ would keep their old delete time and vanish at 15 days although the table says 3
 `materialize_ttl_recalculate_only = 1` before changing its TTL. They have `ttl_only_drop_parts = 1`, and
 without the setting ClickHouse 26.8.55.16 empties expired parts inside the mutation, after which every later
 mutation of that table (an `ALTER ... DELETE` of one address, say) stays unfinished
-([results](results/20261209T224047Z-T13-alter-probes.txt): `p_plain` against `p_recalc`). Whether a server restart clears
-such a stuck mutation was not tried.
+([results](results/20261209T224047Z-T13-alter-probes.txt): `p_plain` against `p_recalc`). In one try, a server restart cleared such a
+stuck mutation ([SQL repro](results/20261209T225124Z-T13-ttl-mutation-repro.sql); one replica only).
 
 - **Extending**: add cold capacity first (table above).
 - **Shortening** deletes data for good, soon after the mutation.
