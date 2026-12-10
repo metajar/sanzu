@@ -1,13 +1,392 @@
 # Insert fault injection: loss and duplicates
 
-Measured 2026-12-08 and 2026-12-09 on the Docker stack (ClickHouse 26.8.55.16, 1 shard x 2 replicas, Redpanda
-Connect 4.121.0, Kafka 4.4.0), `make test-insert-faults` (`tests/insert_faults.py`).
+Measured 2026-12-08 and 2026-12-09 on the Docker stack (ClickHouse 26.8.55.16, 1 shard x 2 replicas, and 2 shards x 2
+replicas where stated, Redpanda Connect 4.121.0, Kafka 4.4.0) with `tests/insert_faults.py`: the exactly-once
+delivery mode first (`make test-eo-faults`, `make test-eo-2shard`), then the at-least-once control that measured the
+original loss and duplicates (`make test-insert-faults`).
 
 Host: 16 CPUs, 30 GiB, shared with other test stacks while measuring. 1-minute load average during
-the fault runs is given per run below. The tables of the seven faults are from the test at commit
-`96675f3`; sections that use older runs say which commit.
+the fault runs is given per run below. The sections after "Exactly-once mode" are the at-least-once control's
+original report (the seven-fault tables are from the test at commit `96675f3`; sections that use older runs say which
+commit); the control was re-run on the final image and its table is under Results.
 
-## What this adds
+## Exactly-once mode
+
+`SANZU_DELIVERY=exactly-once` (the Sanzu Connect pipeline with the `sanzu_block` processor and the
+`sanzu_clickhouse` output: claims, dedup tokens `<topic>:<partition>:<first offset>:<first row's time>:s<number of shards>[:v<n>]` (`:v<n>` = the counter of a fresh token after a lost claim; `parseClaimToken` in `enrichers/sink/heal.go`), the
+`prov_bm` lookup before every INSERT, identical retry of an unknown-outcome INSERT, visibility hold,
+predecessor watchdog, heal of a part whose rollup pushes may not have run; design in
+`docs/delivery.md`). `make test-eo-faults` runs `tests/insert_faults.py` against it, `make test-insert-faults`
+runs the same harness against the at-least-once pipeline as the control, and `make test-eo-2shard` runs four
+faults on 2 shards x 2 replicas. Every result table has a `mode` column.
+
+**Verdict, on the runs listed below** (Docker, ClickHouse 26.8.55.16, Redpanda Connect 4.121.0, Kafka 4.4.0,
+Connect memory limit 1G = the shipped default, no overrides):
+
+- **0 missing in every fault, both modes, both topologies.** No acknowledged record was lost, none was
+  dead-lettered without being accounted for (`data-error-bisect`: 1 record in the DLQ, 9,999 stored).
+- **0 duplicates in raw on any replica and every rollup equal to raw in every exactly-once run, except the one
+  documented case**: `replica-down-timeout` (the sink gives up its visibility hold after
+  `CONNECT_SINK_VISIBILITY_TIMEOUT` and stores the block again: 11,944 duplicate rows in one run, counted in
+  `unverified_blocks`; `STRICT_EO=1` fails it, see Sabotage). The at-least-once control, same faults, same
+  data, produced up to 38,104 duplicate rows per replica (`connect-kill`) and 30,022 (`keeper-stall-nodedup`).
+- **Catch-up at the shipped limit works**: 900,000 records of backlog, drained in 83 s (10.9 k rows/s, indicative
+  only, host load 23-28), no OOM kill, 0 restarts, peak cgroup RSS 827 MiB of 1,024 MiB.
+- **Four problems were found and fixed during this work** (see Findings): an out-of-memory
+  kill at 512M, SIGTERM without leaving the group, a rollup shortfall after stopping Connect during an
+  unknown-outcome INSERT, and an unbounded heal retry that stalled `group-reset` on 2 shards.
+- **Not tested**: see "What was not tested".
+
+### Images and commits
+
+| Runs | Connect image | Branch commit | What it contains |
+|---|---|---|---|
+| single-shard matrix A (`final/`) | `sha256:5b889ced9ada1440d0073831879150ff9b53e46bf43555916dd78b1c106e7b02` | `608fbf9` | U2 final defaults (checkpoint 20000, input count 1000, derived in-flight budget, 1G), U1 sink before the restart fix |
+| matrix B: `keeper-stall`, `keeper-unknown`, `ch-kill`, `sigterm` (graceful, kill) | `sha256:a41372b239d4ba154b38b80abd4da9890dedc39d35bf2858a277f3d8f148d54a` | `57d6703` | + U1 restart fix (graceful stop keeps the retry; heal via part_log/query_log) |
+| matrix C: sigterm x4, at-least-once control, sabotage | `sha256:d4c6e53ca0251aaf28c9f4363192cbbc794749a28d6ee61e3aa4b11f962e157e` | `e4557fc` | + `_block_number` persisted (0205) |
+| 2-shard `group-reset` stalls (`final10`, `final12`) | same `d4c6e53c…` | | unbounded heal retry still present |
+| 2-shard, lead head (`final15`, `final16`) | `sha256:833b76130ad3c8c09a951ce1a2fe11ab07ea9e7019c810a504c72c2a72cc2c13` | `572090a` | + U1d (565b47f: `mv_ok`, age at sight, block reuse, bounded heal reads) |
+| rebalance sequence x2 (`final20`) | `sha256:5722c29ecf67d4cb26c065894d00e2d69b38fbe4e08c79296f99d29f53e5ab01` | `7252055` + `ch-kill` retry | lead d957e22: every sink INSERT is one block (parallel parsing off) |
+| full `make test-eo-faults` (`final22`, 00:11 start) | `sha256:3eee73929930c32e9ada824090b4864e0b0f5c19e1c67bc599382661728f6b6e` | `cd517ec` | same sources, rebuilt by `make up`; stopped at `group-reset` |
+| `final17-full` (full run before the fix) | `833b7613…` | `572090a` | **before d957e22** |
+
+### What the harness checks (changes since the control)
+
+- **Preconditions before every fault** (printed in the log): the consumer group `sanzu-connect` is `Stable` with
+  exactly one member; lag < 5,000 (the group is reset to the latest offset between faults; leftover lag started a
+  catch-up that OOM-killed Connect at 512M and later hid faults); the running Connect image lists
+  `sanzu_clickhouse` and `sanzu_block` (image tags are global on the Docker host: each stack uses a private
+  `SANZU_VERSION`); `replicated_deduplication_window` = 100,000. Connect gets 60 s to stop.
+- **Evidence of hit**: a fault that hit nothing fails. `lost-reply`: an INSERT in `system.processes`, replies cut,
+  a deduplicated resend; `keeper-unknown`: an INSERT that ended with Code 159/319 and a resend or deduplicated
+  part; `keeper-stall`: the sink counted a failed INSERT; `ch-kill`: unfinished INSERT parts or a counted failed
+  INSERT; `connect-kill`: a stored record with an uncommitted offset; `replica-down-*`: a partition held with
+  `reason=visibility`; `group-reset`/`replay-late`: `already_stored` at least the replayed records.
+- **Midnight datasets** `midnight` (rising `time_received`, +-2 s skew, one day crossing per partition, Connect
+  killed mid-run and restarted with other block boundaries, 2 day partitions required) and `midnight-alt` (200 rows,
+  the day alternating on every record = the worst case). The provenance audit's gap counts are **not judged** for
+  them (the generator's offsets between the test records are dated now, outside the audited window); missing,
+  duplicates and unexplained still are.
+- **Dead-lettered records are accounted for**: `missing > dead_lettered` fails, not `missing`.
+- **Interleaved days in one partition cost one INSERT per run** (one claim = one day partition, design 3.2):
+  `midnight-alt` made 93 INSERTs for 200 rows.
+- **Rollup shortfalls are findings, never silent**: after a fault the harness compares raw with each rollup for the
+  last 6 hours at rest (Connect stopped), records the difference per hour and rollup, the differing minutes, the
+  parts near them (`part_log`), every INSERT with the same `insert_deduplication_token` and the sink counters in
+  `$EO_LOG_DIR/rollup-findings.jsonl` and as a `FINDING:` line, and only then rebuilds the hour from raw
+  (`docs/rollups.md`: `SET deduplicate_insert = 'disable'`, `ALTER TABLE … DELETE … SETTINGS mutations_sync = 2`,
+  `INSERT … SELECT … GROUP BY ALL`; a lightweight DELETE is refused on `flows_local` since migration 0203).
+  The test hour is the newest **closed** hour (the 15-minute `rollup_reconcile_mv` never looks at the current
+  hour) and its 5-minute windows must hold no other rows, so the matrix runs on a fresh stack. Live traffic ran
+  (generator-1/2 and flowgen) in every run in the tables; it is in other hours, which is why `duplicate_rows_other_traffic`
+  is reported separately.
+- **Between faults** the group is reset to the latest offsets (`kafka-consumer-groups --reset-offsets --to-latest`)
+  after a wait for lag < 2,000.
+- **Failpoints** (`SYSTEM ENABLE FAILPOINT`, ClickHouse 26.8.55.16): the ones that apply to a **ReplicatedMergeTree**
+  table are `replicated_merge_tree_commit_zk_fail_after_op` (once) and
+  `replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault` (regular); enable both on clickhouse-01 and
+  disable them afterwards. The `smt_*` failpoints belong to SharedMergeTree and do nothing here. An unprofiled
+  INSERT then hangs about 143 s and ends with Code 319 `UNKNOWN_STATUS_OF_INSERT` with the part **committed in
+  Keeper**. The sink's INSERT carries `max_execution_time = 30 s` (`enrichers/sink/ch_http.go`, `InsertTimeout`), so
+  through the sink the hung INSERT ends at about 33 s with **Code 159 (TIMEOUT_EXCEEDED, HTTP 408, transient)**;
+  Code 319 cannot occur through the sink at its defaults. The "once" failpoint can be consumed by another
+  replicated commit, so `keeper-unknown` re-arms it (at most every 25 s) until an INSERT of the sink hangs on it.
+- **toxiproxy** (`eo_lib.Toxi`) in front of ClickHouse for `lost-reply`: a latency toxic until the first INSERT is on
+  the server, then `limit_data bytes=0` downstream: the INSERT commits, the reply never arrives. The proxy must be
+  Connect's **only** ClickHouse URL (a second URL sends part of the INSERTs past it); the sink's lookups before an
+  INSERT use the same URL.
+
+### Faults added for exactly-once and what they prove
+
+| Fault | What happens | What it proves |
+|---|---|---|
+| `lost-reply` | replies of clickhouse-01 cut after an INSERT is on the server | the identical resend is dropped by Keeper (`deduplicated_parts` > 0): 0 duplicates |
+| `keeper-unknown` | Keeper failpoints: the block is in Keeper, the INSERT's outcome unknown | the sink's retry of an unknown-outcome INSERT stores nothing twice |
+| `keeper-stall` | Keeper paused 40 s | the sink's 30 s timeout kills the stalled INSERT (159, no late finish) and the retry succeeds; counted failed INSERTs are the evidence |
+| `mv-fail-transient` | `parts_to_throw_insert = 1` on one rollup: Code 252 | the retry (same token) succeeds; raw and rollups agree |
+| `mv-fail-data` | CHECK constraint on `flows_5m_local`: Code 469 after raw committed | raw complete; all three rollups short (the failed push aborts the others); counted in `sanzu_sink_rollups_unverified_total`; reconciliation reports it; rebuild from raw heals it |
+| `midnight`, `midnight-alt` | see above | claims across day partitions, replay with other block boundaries |
+| `rebalance-join`, `rebalance-leave-kill`, `rebalance-leave-graceful`, `rebalance-stall` | a second Connect joins / leaves (SIGKILL, SIGTERM) / both pause | cooperative-sticky hand-over: ownership, claims lost counted, no duplicate |
+| `zombie-late` | a Connect whose replies are delayed writes after its partition moved | a late writer cannot duplicate |
+| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold; after `CONNECT_SINK_VISIBILITY_TIMEOUT` the block is stored again and counted (`unverified_blocks`) |
+| `group-reset` | offsets reset to each partition's **first test record** (`GROUP_RESET_TO=start`, not the topic start; `earliest` is the topic start) | every replayed row `already_stored`, raw and rollups unchanged |
+| `replay-late` | window 0 + a second consumer replays | `already_stored` >= 1, 0 duplicates |
+| `data-error-bisect` | one record violates a CHECK constraint | the block bisects: 9,999 stored, 1 in the DLQ, `unexplained` 0 |
+| `dlq-replay-twice` | the DLQ record is replayed twice | stored once |
+| `sigterm-during-unknown-insert` | an INSERT hangs on the Keeper failpoint (armed before Connect starts); Connect is stopped (SIGTERM, or SIGKILL with `SIGTERM_FAULT_KILL=1`) while it hangs; restart; drain | raw 0 missing / 0 duplicates; rollups equal raw; heals/counts match the difference (see table) |
+| `catch-up` | 900,000-record backlog, Connect started at the shipped limit | no OOM kill, 0 restarts, peak RSS, drain rate, 0 missing / 0 duplicates |
+| `mv-race` | writer A's INSERT (token T) commits raw, an MV push fails and is never healed; writer B sends T with longer content | rollups end over raw (the sink is not involved); the reconciliation reports it; rebuild heals it |
+| `mv-modify-query` (retry-block after `ALTER … MODIFY QUERY` of the three MVs) | | cancelled: wave-b found the cause (an MV push's dedup id carries the view UUID after any ALTER of the MV in that process); covered by wave-b's regression test; with the ALTER alone my re-sends (all sent after it) deduplicate |
+
+### Results
+
+#### Exactly-once, 1 shard x 2 replicas, matrix A (image `5b889ced…`, each fault its own process, generator live)
+
+Records are 100,000 per fault (900,000 for `catch-up`, 10,000 for the bisect faults, 20,000 for `retry-block`, 200 for `midnight-alt`). "extra" is rollup minus what was produced; "dups" are rows in raw beyond one per ID. "load" is the 1-minute load average at the start and end. Rates and peak RSS are indicative (host shared).
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | catch-up | 1 | 900000 | 0 | 0 / 0 | +0 / +0 / +0 | 912456 | 0 | 0 | 0 | 0 | 0 | - | 295 | 295 | 0 | 0 | 827 | 28 -> 23 |
+| exactly-once | connect-kill | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 109242 | 350 | 0 | 0 | 0 | 0 | - | 82 | 80 | 0 | 0 | 114 | 22 -> 29 |
+| exactly-once | connect-kill-ch-down | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 111488 | 0 | 0 | 0 | 0 | 0 | - | 67 | 67 | 0 | 0 | 820 | 31 -> 21 |
+| exactly-once | data-error-bisect | 1 | 9999 | 0 | 0 / 0 | +0 / +0 / +0 | 21583 | 64 | 1 | 0 | 0 | 0 | - | 63 | 79 | 0 | 0 | 257 | 19 -> 11 |
+| exactly-once | dlq-replay-twice | 1 | 10000 | 0 | 0 / 0 | +0 / +0 / +0 | 16143 | 0 | 1 | 0 | 0 | 0 | - | 100 | 112 | 0 | 0 | 257 | 12 -> 10 |
+| exactly-once | group-reset | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 113352 | 104408 | 0 | 0 | 0 | 0 | - | 113 | 81 | 0 | 0 | 814 | 7 -> 12 |
+| exactly-once | keeper-stall-nodedup | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 105976 | 0 | 0 | 0 | 0 | 0 | - | 73 | 81 | 0 | 0 | 828 | 18 -> 9 |
+| exactly-once | lost-reply | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 111608 | 40 | 0 | 0 | 0 | 0 | - | 66 | 93 | 0 | 0 | 826 | 10 -> 36 |
+| exactly-once | midnight | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 116333 | 20908 | 0 | 0 | 0 | 0 | - | 1305 | 1249 | 0 | 0 | 811 | 15 -> 9 |
+| exactly-once | midnight-alt | 1 | 200 | 0 | 0 / 0 | +0 / +0 / +0 | 2488 | 0 | 0 | 0 | 0 | 0 | - | 93 | 93 | 0 | 0 | 33 | 8 -> 6 |
+| exactly-once | mv-fail-data | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 104304 | 0 | 0 | 0 | 0 | 19 | - | 68 | 68 | 0 | 0 | 822 | 10 -> 14 |
+| exactly-once | mv-fail-transient | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 104760 | 0 | 0 | 0 | 0 | 0 | - | 73 | 107 | 0 | 0 | 826 | 4 -> 10 |
+| exactly-once | rebalance-join | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 102384 | 1473 | 0 | 0 | 0 | 0 | - | 76 | 68 | 0 | 0 | 825 | 5 -> 8 |
+| exactly-once | rebalance-leave-graceful | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 103120 | 501 | 0 | 0 | 0 | 0 | - | 70 | 68 | 0 | 0 | 820 | 7 -> 11 |
+| exactly-once | rebalance-leave-kill | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 114728 | 17481 | 0 | 0 | 0 | 0 | - | 92 | 83 | 0 | 0 | 822 | 7 -> 6 |
+| exactly-once | rebalance-stall | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 103941 | 88 | 0 | 1 | 0 | 0 | - | 63 | 61 | 0 | 0 | 821 | 11 -> 12 |
+| exactly-once | replay-late | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 106176 | 1477 | 0 | 0 | 0 | 0 | - | 88 | 84 | 0 | 0 | - | 13 -> 25 |
+| exactly-once | replica-down-timeout | 1 | 100000 | 0 | 11944 / 11944 | +23888 / +23888 / +23888 | 110648 | 0 | 0 | 2 | 2 | 0 | - | 84 | 86 | 0 | 0 | - | 9 -> 7 |
+| exactly-once | replica-down-wait | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 109104 | 0 | 0 | 2 | 0 | 0 | - | 133 | 134 | 0 | 0 | 230 | 8 -> 9 |
+| exactly-once | retry-block | 1 | 20000 | 0 | 0 / 0 | +0 / +0 / +0 | 1728 | 0 | 0 | 0 | 0 | 0 | - | 20 | 20 | 0 | 0 | 69 | 23 -> 21 |
+| exactly-once | stall | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 107520 | 0 | 0 | 0 | 0 | 0 | - | 87 | 88 | 0 | 0 | 795 | 23 -> 30 |
+| exactly-once | zombie-late | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 118344 | 22127 | 0 | 0 | 0 | 0 | - | 80 | 75 | 0 | 0 | 783 | 11 -> 6 |
+
+#### Matrix B (image `a41372b2…`): `keeper-unknown`, `keeper-stall`
+
+The two faults whose harness checks were rewritten after matrix A (hit evidence).
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | keeper-stall | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 107392 | 0 | 0 | 0 | 0 | 0 | - | 76 | 83 | 0 | 0 | 815 | 14 -> 33 |
+| exactly-once | keeper-unknown | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 110384 | 0 | 0 | 0 | 0 | 0 | - | 145 | 146 | 0 | 0 | 814 | 12 -> 7 |
+
+#### `ch-kill`, the 3 runs that hit an INSERT with 600,000 records (image `a41372b2…`, one fault per process)
+
+Of 10 repetitions 4 hit (the 4th, `final3/02`, also kept 0 missing/0 duplicates and failed only the old evidence check); the 6 misses killed ClickHouse between two INSERTs and are not counted.
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | ch-kill | 3 | 600000 | 0 | 0 / 0 | +0 / +0 / +0 | 1826274 | 0 | 0 | 0 | 0 | 0 | - | 477 | 477 | 0 | 0 | 912 | 15 -> 17 |
+
+#### `sigterm-during-unknown-insert`, SIGTERM variant, 1 shard (image `d4c6e53c…`)
+
+Graceful stop during a hung INSERT. The sink keeps the retry: no heals, no counts.
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | sigterm-during-unknown-insert | 2 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 186838 | 0 | 0 | 0 | 0 | 0 | - | 118 | 120 | 0 | 0 | 88 | 10 -> 7 |
+
+#### `sigterm-during-unknown-insert`, SIGKILL variant, 1 shard (image `d4c6e53c…`, before U1d)
+
+The counts here are false counts (see Findings 3): every rollup still equals raw.
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | sigterm-during-unknown-insert | 2 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 286344 | 128344 | 0 | 0 | 0 | 91 | healed 10, merged 63, not_in_claim 28 | 524 | 493 | 0 | 0 | 788 | 7 -> 12 |
+
+#### 2 shards x 2 replicas, image `d4c6e53c…` (before U1d)
+
+`sigterm-during-unknown-insert`, one run each (SIGTERM, SIGKILL), 75,000 records.
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | sigterm-during-unknown-insert | 1 | 75000 | 0 | 0 / 0 | +0 / +0 / +0 | 75110 | 0 | 0 | 0 | 0 | 0 | - | 138 | 141 | 0 | 0 | 89 | 14 -> 11 |
+
+#### 2 shards x 2 replicas, SIGKILL (image `d4c6e53c…`)
+
+
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | sigterm-during-unknown-insert | 1 | 75000 | 0 | 0 / 0 | +0 / +0 / +0 | 85840 | 11942 | 0 | 0 | 0 | 15 | healed 12, merged 11, not_in_claim 4 | 168 | 164 | 0 | 0 | 367 | 12 -> 11 |
+
+#### 2 shards x 2 replicas, lead head (image `833b7613…`, commit `572090a`, generator live)
+
+`rebalance-stall` + `group-reset` in one process (150,000 records; the pair that stalled before the fix); `sigterm-during-unknown-insert` SIGKILL and SIGTERM (100,000); `connect-kill` twice (150,000).
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | group-reset | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 161780 | 151704 | 0 | 0 | 0 | 0 | mv_ok 629 | 305 | 244 | 0 | 0 | 807 | 12 -> 9 |
+| exactly-once | rebalance-stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 155088 | 25676 | 0 | 0 | 0 | 0 | mv_ok 44 | 206 | 190 | 0 | 0 | 823 | 12 -> 9 |
+| exactly-once | sigterm-during-unknown-insert | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 101926 | 8333 | 0 | 0 | 0 | 0 | mv_ok 30 | 200 | 192 | 0 | 0 | 419 | 15 -> 20 |
+
+#### 2 shards, lead head: SIGTERM and connect-kill
+
+
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | sigterm-during-unknown-insert | 1 | 100000 | 0 | 0 / 0 | +0 / +0 / +0 | 98682 | 0 | 0 | 0 | 0 | 0 | - | 163 | 164 | 0 | 0 | 95 | 17 -> 11 |
+
+#### 2 shards, lead head: `connect-kill` (2 runs)
+
+
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | connect-kill | 2 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 324432 | 37453 | 0 | 0 | 0 | 0 | mv_ok 993 | 502 | 456 | 0 | 0 | 468 | 10 -> 19 |
+
+#### At-least-once control (`make test-insert-faults`, image `d4c6e53c…`, 1 shard)
+
+Same faults, at-least-once pipeline: 0 missing everywhere, duplicates only where expected; the sink counters are 0 (no sink).
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| at-least-once | ch-kill | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 849 | 27 -> 9 |
+| at-least-once | connect-kill | 1 | 150000 | 0 | 38104 / 38104 | +76208 / +76208 / +76208 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 427 | 27 -> 9 |
+| at-least-once | connect-kill-ch-down | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 472 | 27 -> 9 |
+| at-least-once | keeper-stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 730 | 27 -> 9 |
+| at-least-once | keeper-stall-nodedup | 1 | 150000 | 0 | 30022 / 30022 | +60044 / +60044 / +60044 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 773 | 27 -> 9 |
+| at-least-once | retry-block | 1 | 20000 | 0 | 0 / 0 | +0 / +0 / +0 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 62 | 27 -> 9 |
+| at-least-once | stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 0 | 0 | 0 | 0 | 0 | 0 | - | 0 | 0 | 0 | 0 | 688 | 27 -> 9 |
+
+#### Full `make test-eo-faults` after the parallel-parsing fix (lead d957e22; 1 shard x 2 replicas)
+
+Image: the sequence runs (`final20`) used `sha256:5722c29ecf67d4cb26c065894d00e2d69b38fbe4e08c79296f99d29f53e5ab01`; the
+full run (`final22`) rebuilt on `make up` and ran `sha256:3eee73929930c32e9ada824090b4864e0b0f5c19e1c67bc599382661728f6b6e`
+(same sources: lead d957e22 plus this branch's harness commits; lead 41d27aa, which only reclassifies codes 164/452 as
+config errors, was not run). Harness commit of `final22`: `cd517ec`. Generator live, host load 5.5 -> 1.8 (-> 6.1 at the
+end). 24 faults ran in 5,591 s, then the run stopped on a failure at `group-reset`; `replay-late`, `data-error-bisect` and
+`dlq-replay-twice` did not run in it. `make test-eo-faults` therefore did **not** pass as one run; the failing faults were
+rerun alone (below). 0 missing in every row.
+
+| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| exactly-once | catch-up | 1 | 900000 | 0 | 0 / 0 | +0 / +0 / +0 | 909816 | 0 | 0 | 0 | 0 | 0 | - | 238 | 238 | 0 | 0 | 837 | 6 -> 2 |
+| exactly-once | ch-kill | 1 | 600000 | 0 | 0 / 0 | +0 / +0 / +0 | 607728 | 0 | 0 | 0 | 0 | 0 | - | 163 | 163 | 0 | 0 | 918 | 6 -> 2 |
+| exactly-once | connect-kill | 1 | 600000 | 0 | 0 / 0 | +0 / +0 / +0 | 616344 | 151918 | 0 | 0 | 0 | 0 | mv_ok 193 | 210 | 175 | 0 | 0 | 823 | 6 -> 2 |
+| exactly-once | connect-kill-ch-down | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 158168 | 0 | 0 | 0 | 0 | 0 | - | 88 | 88 | 0 | 0 | 819 | 6 -> 2 |
+| exactly-once | keeper-stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 156552 | 0 | 0 | 0 | 0 | 0 | - | 85 | 90 | 0 | 0 | 823 | 6 -> 2 |
+| exactly-once | keeper-stall-nodedup | 1 | 150000 | 0 | 548 / 548 | +1096 / +1096 / +1096 | 159320 | 0 | 0 | 0 | 0 | 0 | - | 94 | 102 | 0 | 0 | 841 | 6 -> 2 |
+| exactly-once | keeper-unknown | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 158104 | 0 | 0 | 0 | 0 | 0 | - | 107 | 108 | 0 | 0 | 823 | 6 -> 2 |
+| exactly-once | lost-reply | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 166800 | 40 | 0 | 0 | 0 | 0 | mv_ok 61 | 90 | 113 | 0 | 0 | 866 | 6 -> 2 |
+| exactly-once | midnight | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 173184 | 61327 | 0 | 0 | 0 | 0 | mv_ok 101 | 2002 | 1962 | 0 | 0 | 855 | 6 -> 2 |
+| exactly-once | midnight-alt | 1 | 200 | 0 | 0 / 0 | +0 / +0 / +0 | 6088 | 152 | 0 | 0 | 0 | 0 | mv_ok 4 | 123 | 119 | 0 | 0 | 35 | 6 -> 2 |
+| exactly-once | mv-fail-data | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 156800 | 0 | 0 | 0 | 0 | 23 | - | 89 | 89 | 0 | 0 | 824 | 6 -> 2 |
+| exactly-once | mv-fail-transient | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 152960 | 0 | 0 | 0 | 0 | 0 | - | 90 | 122 | 0 | 0 | 830 | 6 -> 2 |
+| exactly-once | mv-race | 1 | 2000 | 0 | 0 / 0 | +2000 / +2000 / +2000 | 125024 | 0 | 0 | 0 | 0 | 1 | - | 1812 | 1812 | 0 | 0 | - | 6 -> 2 |
+| exactly-once | rebalance-join | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 150064 | 3780 | 0 | 0 | 0 | 0 | mv_ok 57 | 69 | 64 | 0 | 0 | 844 | 6 -> 2 |
+| exactly-once | rebalance-leave-graceful | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 156584 | 852 | 0 | 0 | 0 | 0 | mv_ok 1 | 86 | 83 | 0 | 0 | 847 | 6 -> 2 |
+| exactly-once | rebalance-leave-kill | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 164560 | 12136 | 0 | 0 | 0 | 0 | mv_ok 7 | 103 | 101 | 0 | 0 | 839 | 6 -> 2 |
+| exactly-once | rebalance-stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 152896 | 14020 | 0 | 0 | 0 | 0 | mv_ok 44 | 78 | 72 | 0 | 0 | 848 | 6 -> 2 |
+| exactly-once | replica-down-timeout | 1 | 150000 | 0 | 96000 / 96000 | +192000 / +192000 / +192000 | 257400 | 11000 | 0 | 4 | 8 | 0 | mv_ok 16 | 108 | 112 | 0 | 0 | - | 6 -> 2 |
+| exactly-once | replica-down-wait | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 151264 | 4148 | 0 | 2 | 0 | 0 | mv_ok 3 | 104 | 103 | 0 | 0 | 616 | 6 -> 2 |
+| exactly-once | retry-block | 1 | 20000 | 0 | 0 / 0 | +0 / +0 / +0 | 1368 | 0 | 0 | 0 | 0 | 0 | - | 18 | 18 | 0 | 0 | 79 | 6 -> 2 |
+| exactly-once | retry-block-restart | 1 | 20000 | 0 | 0 / 0 | +0 / +0 / +0 | 6656 | 0 | 0 | 0 | 0 | 0 | - | 102 | 106 | 0 | 0 | 71 | 6 -> 2 |
+| exactly-once | sigterm-during-unknown-insert | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 137826 | 0 | 0 | 0 | 0 | 0 | - | 101 | 102 | 0 | 0 | 126 | 6 -> 2 |
+| exactly-once | stall | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 154864 | 0 | 0 | 0 | 0 | 0 | - | 91 | 91 | 0 | 0 | 826 | 6 -> 2 |
+| exactly-once | zombie-late | 1 | 150000 | 0 | 0 / 0 | +0 / +0 / +0 | 162832 | 25352 | 0 | 2 | 0 | 0 | mv_ok 11 | 96 | 90 | 0 | 0 | 858 | 6 -> 2 |
+
+Failures of the full run (`final22`) and what the reruns showed:
+
+| fault | failure in the full run | rerun alone |
+|---|---|---|
+| `stall` | "no INSERT failed or outlasted Connect's timeout": the pause of clickhouse-01 found nothing in flight there (the sink also writes to clickhouse-02) | missed again (`final23`); harness fixed to pause while an INSERT is on clickhouse-01; passes (`final24`: 1 failed INSERT, 3 deduplicated parts on clickhouse-02, 0 missing, 0 duplicates) |
+| `midnight` | Connect did not commit past the produced records within 180 s | passes (`final23`, 242 s, `already_stored` 69,193, 0 duplicates) |
+| `group-reset` | replay committed 150,000 of 150,000 but `already_stored` grew by 149,872 of 150,000 within 900 s | passes (`final23`, 98 s, rows identical before and after the reset, `already_stored` 150,472) |
+| `keeper-stall-nodedup` | **548 duplicate rows** on both replicas (rollups +548) | `final25`: **500 duplicate rows** again; `final26` (DEBUG, KEEP=1): passes, 0 duplicates. So 2 of 3 runs after the fix duplicate; every run before it (`final17-full`, matrix runs) had 0. Reported to the lead; not explained |
+| `replay-late`, `data-error-bisect`, `dlq-replay-twice` | not reached | pass (`final25`, 0 missing, 0 duplicates) |
+
+`keeper-stall-nodedup` sets `replicated_deduplication_window = 0` on purpose, which removes ClickHouse's protection for a
+re-sent block; the sink's own lookup is then the only guard, and a first INSERT that lands after the retry's lookup is stored
+twice. The duplicates are the same (partition, offset) rows, `claims_lost` 0, no `:v<n>` token. Whether the sink should
+cover this case is a decision for the sink's owner; the harness reports it and keeps failing the run.
+
+`ch-kill` in the full run: 1 kill attempt, hit (1 unfinished insert part). The kill is now retried up to 3 times when it
+lands between two INSERTs, and the attempts are reported.
+
+Rebalance sequence (join, leave-kill, leave-graceful, stall in one process, DEBUG, KEEP=1, fresh stack, `final20`): run 1 and
+run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in `rebalance-leave-graceful` (`final19`, below).
+
+
+### Sabotage: every check fails when it should
+
+`SABOTAGE=<variant> SANZU_DELIVERY=exactly-once FAULTS=mv-fail-transient RECORDS=20000 python3 tests/insert_faults.py`
+on a fresh stack (each sabotaged run leaves its rows in its own 5-minute window). Every run exited 1, with these
+failure lines (first lines of each):
+
+- `lose-raw` (exit 1): `mv-fail-transient: 20 acknowledged IDs missing from flows_local on clickhouse-01` (+10 more)
+- `alter-raw` (exit 1): `mv-fail-transient: 21 IDs with other bytes/packets/time_received than their record in flows_local on clickhouse-01` (+7 more)
+- `swap-raw` (exit 1): `mv-fail-transient: 1 acknowledged IDs missing from flows_local on clickhouse-01` (+10 more)
+- `wrong-offset` (exit 1): `mv-fail-transient: 24 IDs whose kafka_partition/kafka_offset is not their record's in flows_local on clickhouse-01` (+2 more)
+- `lose-rollup` (exit 1): `mv-fail-transient: flows_5m on clickhouse-01 differs from flows_local on clickhouse-01 (rollup 18333 flows, raw 20000)` (+1 more)
+- `extra-rollup` (exit 1): `mv-fail-transient: flows_1m on clickhouse-01 differs from flows_local on clickhouse-01 (rollup 20001 flows, raw 20000)` (+3 more)
+- `shift-rollup` (exit 1): `mv-fail-transient: flows_1m on clickhouse-01 differs from flows_local on clickhouse-01 (rollup 19583 flows, raw 20000)` (+1 more)
+- `dup-raw` (exit 1): `mv-fail-transient: provenance_check (0204) duplicate_rows {'clickhouse-01': 5000, 'clickhouse-02': 5000}, want only other traffic (0)` (+10 more)
+
+`STRICT_EO=1` removes the excusals:
+
+- `STRICT_EO=1 FAULTS=mv-fail-data` (exit 1): `mv-fail-data: sanzu_sink_rollups_unverified_total = 15`
+- `STRICT_EO=1 FAULTS=replica-down-timeout` (exit 1): `replica-down-timeout: exactly-once: 8596 duplicate rows in raw on clickhouse-01` (+10 more)
+
+### Findings
+
+1. **OOM kill at the old 512M limit** (early matrix, 150k backlog): the then defaults held more in flight than
+   512M. Fixed by U2's derived in-flight budget and the 1G default; the catch-up fault at the shipped 1G is the
+   evidence (827 MiB peak, 0 restarts).
+2. **SIGTERM without leaving the group** (U1): a graceful stop did not send LeaveGroup, so the next member waited for
+   the session to expire; fixed in U1.
+3. **Rollups short after stopping Connect during an unknown-outcome INSERT** (`sigterm-during-unknown-insert`,
+   earlier image): the stopped sender's identical retry died with the process; the next owner's lookup found the
+   rows in raw and settled them as `already_stored` without an INSERT, leaving the rollups short and uncounted
+   (a 752-flow shortfall was recorded per hour and rollup in `rollup-findings.jsonl` and localized to this cause
+   before it was healed). Fixed by U1 (graceful stop keeps the retry; the next owner heals via
+   `part_log`/`query_log`; migration 0205 for merged parts). **After the fix**: SIGTERM 0 heals and 0 counts
+   (the retry is kept); SIGKILL heals the rollups and the counts equal the rollup difference. The counts on images
+   before U1d (image `d4c6e53c…`: `rollups_unverified` 22 and 69 in the two SIGKILL runs of one stack, with `not_in_claim` 14 in each) were
+   **false counts** (rollups already equalled raw): the heal did not look at the part_log of the creating
+   INSERT; fixed in 565b47f (`mv_ok`). On the lead head, 2 shards x 2 replicas, 100k rows: SIGKILL 30 heals, all
+   `mv_ok`, 0 counted, 8,333 rows found already stored, all 12 rollups equal to raw; SIGTERM 0 heals.
+4. **Stall of `group-reset` on 2 shards, found twice and fixed** (2 of 2 runs of `rebalance-stall` then
+   `group-reset` on `d4c6e53c`, `final10` and `final12`): partitions stopped being consumed (`final10`, in the
+   first drain of `group-reset`'s own backlog: 4 partitions whose lag grew only with live traffic; `final12`, in the replay:
+   8 partitions at exactly 20,000 records of lag = the checkpoint size, for 35 minutes) while the others drained; no
+   `claim is waiting`, no ERROR, no OOM; a single group member throughout. Cause (the lead, from my Connect log): the
+   heal's `PartRows` got `block N holds rows of kafka partition X, expected Y`, classified it as transient and retried
+   it every 10 s without limit; that held the partition's resolve, so its checkpoint was never acknowledged
+   (834 `op=part_rows` WARN lines in `final12`'s `group-reset` log, 84 in `final10`'s). Fixed in 565b47f (a
+   reused block number is `ErrBlockReused`: a merge leaf is skipped, any other part is counted as
+   `rowset_mismatch`; every heal read gives up after 3 failures and counts `no_log`). Evidence: the same pair on the lead
+   head (`final15`, 253 s, `group-reset` 148 s, 151,704 rows `already_stored`, heals `mv_ok` 44 and 629, `rollups_unverified`
+   0, `op=part_rows` 0 lines, `rowset_mismatch` 0 lines, 0 missing, rollups = raw). Alone, `group-reset` passed on
+   the old image in 170 s.
+5. **Documented residual, not a bug**: `replica-down-timeout` stores a block twice by design after the visibility
+   timeout (11,944 duplicate rows, `unverified_blocks` 2); it is the only exactly-once run with duplicates and fails
+   under `STRICT_EO=1`.
+6. **An `ALTER … MODIFY QUERY` of a rollup MV** makes later identical re-sends of blocks sent before it count twice in
+   the rollups (wave-b, ClickHouse 26.8 source: the MV push's dedup id carries the view UUID after any ALTER of the
+   MV in that process). Nothing in our migrations alters an MV; wave-b ships a guard and a regression test.
+7. **`ch-kill` hit rate**: with 600,000 records, 4 of 10 runs killed ClickHouse with an INSERT on the server (unfinished
+   parts left behind); the other 6 killed between two INSERTs and are not counted as passes. All four hits kept
+   0 missing, 0 duplicates, rollups = raw. `connect-kill` needs 150,000 records: with 75,000-132,500 it repeatedly killed
+   after everything was committed ("missed its window": a harness miss, not a sink failure; the 2-shard runs with 150,000
+   hit).
+
+8. **Same dedup token, different row sets, both stored (fixed by lead d957e22).** `rebalance-stall` in the full run
+   (`final17-full`) and `rebalance-leave-graceful` in the sequence run `final19` (both **before the fix**) left 1,000
+   duplicate rows (same partition and offsets, on both replicas, rollups +1,000, `claims_lost` 0, no `:v<n>` token).
+   Evidence of `final19` (`CAPTURE/`): partition 17, offsets 14000-14999; two INSERTs started 10 ms apart, both with the
+   token `flows-raw:17:14000:1796850787:s1`, one of 1,000 rows (the join clone, block 214) and one of 11,000 rows (the
+   main Connect, offsets 14000-24999, block 215); neither was deduplicated. Root cause (lead, ClickHouse 26.8.55.16):
+   with `input_format_parallel_parsing=1` an HTTP INSERT body over 10 MiB (`min_chunk_bytes_for_parallel_parsing`) is
+   parsed in chunks and its dedup id is derived per chunk, so a same-token INSERT under 10 MiB gets a different id and both
+   are stored; identical re-sends still deduplicate. Fix: lead d957e22 sets `input_format_parallel_parsing=0`,
+   `max_insert_block_size=1048576` and `max_insert_block_size_bytes=0` on every sink INSERT, with a unit test and a live test
+   that fails without it. `rebalance-stall` alone x8 on the old image (`final18`) did not reproduce it: it needs an INSERT over 10 MiB racing a smaller one with the same token, which took the preceding rebalance faults in one process. After the fix the 4-fault rebalance sequence passed twice with 0 duplicates (`final20`).
+   Results of `final17-full` and `final19` are before the fix and are kept only as this evidence.
+
+### What was not tested
+
+- Kubernetes: all runs are Docker.
+- A `ch-kill` that hits the gap between the raw part and the rollup pushes of an INSERT on a replica that **then** loses
+  its disk (the sink's heal covers rows of a part still on the replica).
+- 3 or more shards; shard counts other than 2x2; a sharding key other than `kafka_partition`+`kafka_offset`.
+- Code 319 through the sink (impossible at the 30 s INSERT timeout, see failpoints); a real Keeper outage longer
+  than the 5-minute predecessor watchdog.
+- Rates and peak RSS under host load 100+: the early runs were taken then and are not quoted; the numbers in the
+  tables are from loads of 5-30 and are indicative.
+- Real expiry of the deduplication window (3,600 s) was emulated (`replay-late` sets the window to 0), not waited for.
+
+
+## What this adds (at-least-once control)
 
 The Kubernetes hard-kill run ([deploy/helm/README.md](../../deploy/helm/README.md), 2026-12-05)
 already measured 15,364 markers acknowledged with `acks=all`, 0 missing and 0.67 % duplicates after
@@ -39,7 +418,8 @@ In these runs (Docker, one shard):
 - **With `async_insert=1`** (the server default since 26.2, and what Sanzu 0.1.1 ran) the same
   INSERT sent again was also stored again when ClickHouse flushed it together with other inserts.
 
-Delivery is not exactly-once.
+**In the at-least-once pipeline (the control) delivery is not exactly-once**; the exactly-once mode above is what
+removes the duplicates.
 
 ## Method
 
@@ -381,7 +761,15 @@ host.
 ## Reproduce
 
 ```sh
-make test-insert-faults                          # all seven faults; duration in the run table above
+make test-eo-faults                              # exactly-once, every fault, on a FRESH stack (~2.5 h; one process)
+make test-eo-2shard                              # 2 shards x 2 replicas: retry-block connect-kill rebalance-stall group-reset (~25 min)
+FAULTS="sigterm-during-unknown-insert" SIGTERM_FAULT_KILL=1 SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py  # SIGKILL variant
+FAULTS=catch-up SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py   # 900,000-record backlog at the shipped 1G
+python3 tests/eo_tables.py report1.json report2.json   # markdown tables from REPORT_JSON files (several files of one fault = reps)
+# sabotage and STRICT_EO proofs of the exactly-once checks (each must exit 1), on a fresh stack:
+SABOTAGE=lose-raw SANZU_DELIVERY=exactly-once FAULTS=mv-fail-transient RECORDS=20000 python3 tests/insert_faults.py
+STRICT_EO=1 SANZU_DELIVERY=exactly-once FAULTS=replica-down-timeout python3 tests/insert_faults.py
+make test-insert-faults                          # the at-least-once control: all seven faults; duration in the run table above
 FAULTS="retry-block stall" python3 tests/insert_faults.py   # a subset, on a running stack
 REPORT_JSON=/tmp/faults.json python3 tests/insert_faults.py # machine-readable results
 
