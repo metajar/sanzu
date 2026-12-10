@@ -524,13 +524,22 @@ STALL_ATTEMPTS = int(os.environ.get("STALL_ATTEMPTS", "3"))
 
 def pause_mid_stream(ds, info, service, after_start=None):
     """Pause `service` for STALL_S while Connect inserts flat out. The fault hits when an INSERT fails or outlasts
-    Connect's timeout: on the server (query_log), or in Connect (a batch INSERT that failed: one Connect sent to the
-    paused server and gave up on). For clickhouse-01 a miss (the pause fell between two INSERTs and Connect sent
-    none there) is retried, up to STALL_ATTEMPTS pauses, while a fifth of the backlog is left; the attempts are
-    reported."""
+    Connect's timeout on the server (query_log). At-least-once also counts Connect's failed batch INSERTs for a
+    clickhouse-01 pause: that output only talks to clickhouse-01. (Exactly-once's error counter is no evidence: an
+    INSERT to the paused server fails over to clickhouse-02 inside the same call, and lookups count there too.)
+    For clickhouse-01 a miss (the pause fell between two INSERTs) is retried, up to STALL_ATTEMPTS pauses, while a
+    fifth of the backlog is left; the attempts are reported."""
     start_backlog(ds, after_start)
     since = int(float(ch("SELECT toUnixTimestamp(now())"))) - 2
     before = insert_errors()
+    connect_evidence = MODE == "at-least-once" and service == "clickhouse-01"
+
+    def evidence():
+        e = server_inserts(since)
+        if connect_evidence:
+            e["connect_failed_batches"] = max(0, insert_errors() - before)  # a restarted Connect starts at 0
+        return e
+
     info["stored_at_fault"] = wait_part_stored(ds)
     cid = container(service)
     attempts = []
@@ -547,12 +556,12 @@ def pause_mid_stream(ds, info, service, after_start=None):
         time.sleep(STALL_S)
         run(["docker", "unpause", cid])
         wait_healthy(service, "clickhouse-01")
-        hit = any(server_inserts(since).values()) or insert_errors() - before > 0
+        hit = any(evidence().values())
         attempts.append({"attempt": attempt, "hit": hit})
         if hit or ds.stored() >= ds.n * 0.8:  # hit, or too little backlog left for another pause
             break
     info["window"] = {"stall_attempts": attempts}
-    info["evidence"] = lambda: dict(server_inserts(since), connect_failed_batches=insert_errors() - before)
+    info["evidence"] = evidence
 
 
 def fault_stall(ds, info):
@@ -1084,24 +1093,31 @@ def fault_replica_down(ds, info, meter, timeout):
     when clickhouse-01 is back and fetches resume it continues with no duplicate. timeout: the sink
     runs with CONNECT_SINK_VISIBILITY_TIMEOUT=20s and, after it, stores the block again (counted)."""
     server = container("clickhouse-01")
-    global CONNECT_OVERRIDDEN
     both = {"CLICKHOUSE_URLS": "http://clickhouse-01:8123,http://clickhouse-02:8123"}
     sync_stop_fetches(True)
     try:
-        # The first Connect inserts into clickhouse-01 only, so every winner part is there alone. With both URLs
-        # the sink stays on whichever replica answered last; after an earlier fault that can be clickhouse-02, and
-        # then no part is missing on clickhouse-02 and nothing holds (the fault hit nothing).
+        # The first Connect inserts into clickhouse-01 only, so every winner part is there alone (with both URLs
+        # the sink moves to clickhouse-02 after any transport error to clickhouse-01, and then its parts are on
+        # clickhouse-02 too and nothing holds).
         recreate_connect({"CLICKHOUSE_URLS": "http://clickhouse-01:8123"})
         start_backlog(ds)
         info["stored_at_fault"] = wait_part_stored(ds)
         run(["docker", "kill", "--signal", "KILL", container("connect")])
+        # precondition: parts of this run that clickhouse-02 does not have (else nothing can hold: say so now)
+        only01 = int(rows(
+            "SELECT count() FROM remote('clickhouse-01', system.parts) WHERE database = 'sanzu' AND table = 'flows_local' "
+            "AND active AND modification_time >= now() - 600 AND name NOT IN (SELECT name FROM remote('clickhouse-02', "
+            "system.parts) WHERE database = 'sanzu' AND table = 'flows_local')")[0][0])
+        info["parts_only_on_clickhouse_01"] = only01
+        if not only01:
+            raise Fail("precondition not met: no part of the run is on clickhouse-01 alone (fetches on clickhouse-02 "
+                       "stopped), so the restarted Connect has nothing to wait for")
         run(["docker", "stop", "-t", "30", server])
         # the restarted Connect has both replicas: it finds clickhouse-01 down and cannot see the rows on clickhouse-02
         if timeout:
             name, url = start_clone(meter, "vis", env=dict(both, CONNECT_SINK_VISIBILITY_TIMEOUT="20s"))
         else:
-            eo_lib.set_mode(run, COMPOSE, MODE, both)
-            CONNECT_OVERRIDDEN = True  # ensure_connect_default recreates it with the stack's environment
+            eo_lib.set_mode(run, COMPOSE, MODE, both)  # still overridden: ensure_connect_default restores it
             name, url = None, CONNECT_URL
         meter_wait = REPLICA_DOWN_HOLD_S
         wait("no partition held for visibility", lambda: eo_lib.metric_sum(
@@ -1637,7 +1653,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
-         else 600000 if (fault in ("ch-kill", "connect-kill") and MODE == "exactly-once" and "RECORDS" not in os.environ)
+         # stall: enough backlog left for another pause when the first one falls between two INSERTs
+         else 600000 if (fault in ("ch-kill", "connect-kill", "stall") and MODE == "exactly-once" and "RECORDS" not in os.environ)
          else RECORDS)
     ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt", bad=(5000,) if fault in BAD_FAULTS else ())
     info = {"fault": fault}
