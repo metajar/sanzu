@@ -472,6 +472,13 @@ def wait_part_stored(ds):
 KILL_ATTEMPTS = int(os.environ.get("KILL_ATTEMPTS", "3"))
 
 
+# when clickhouse-01 was last SIGKILLed in this process: a crash loses part_log rows not yet flushed and the
+# restarted replica fetches parts again, so for the heal's window (identical_retry_timeout 10 min + its 120 s
+# margin) a later fault's heal may meet young parts it cannot prove and count them (rollups_unverified)
+CH_CRASHED_AT = 0.0
+CH_CRASH_SHADOW_S = 720
+
+
 def fault_ch_kill(ds, info):
     """SIGKILL of clickhouse-01 while an INSERT of Connect is on the server (up to KILL_ATTEMPTS kills; a kill
     that lands between two INSERTs is a miss and is retried while the backlog lasts; the attempts are reported)."""
@@ -491,6 +498,8 @@ def fault_ch_kill(ds, info):
             time.sleep(0.05)
         run(["docker", "kill", cid])
         killed = time.time()
+        global CH_CRASHED_AT
+        CH_CRASHED_AT = killed
         # proof, when present, that the kill landed in the middle of an INSERT
         found = unfinished_parts(cid, uuids)
         unfinished += found
@@ -1546,7 +1555,14 @@ def judge_exactly_once(fault, ds, part, note, info):
     if sk.get("unverified_blocks") and "unverified_blocks" not in allow:
         bad.append("%s: sanzu_sink_unverified_blocks_total = %d" % (fault, sk["unverified_blocks"]))
     if sk.get("rollups_unverified") and "rollups_unverified" not in allow:
-        bad.append("%s: sanzu_sink_rollups_unverified_total = %d" % (fault, sk["rollups_unverified"]))
+        since = note.get("since_ch_crash_s")
+        short = [d for d in note.get("reconcile", {}).get("divergence", ()) if min(d["raw_minus_rollup"]) > 0]
+        if since is not None and since < CH_CRASH_SHADOW_S and not short and not STRICT_EO:
+            # counted, never silent: heals of parts from the crash's minutes cannot be proved (lost part_log
+            # rows, re-fetched parts); the rollups agree with raw, so this is the conservative count
+            note["rollups_unverified_after_ch_crash"] = {"count": sk["rollups_unverified"], "crash_s_before_fault": since}
+        else:
+            bad.append("%s: sanzu_sink_rollups_unverified_total = %d" % (fault, sk["rollups_unverified"]))
     need = []  # (condition, message): the fault must have produced this evidence
     if fault == "mv-fail-data":
         need.append((sk.get("rollups_unverified", 0) > 0, "no sanzu_sink_rollups_unverified_total: the data-class MV failure was not counted"))
@@ -1593,6 +1609,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
     if fault == "mv-race":
         return run_mv_race(fid, nonce, meter, reconciled, result, problems, report)
     t0 = time.time()
+    since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
@@ -1715,6 +1732,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report):
         bad += ["%s: %s on %s differs from raw" % (fault, r["table"], r["replica"])
                 for r in part if r.get("equals_raw") is False]
     note["seconds"] = round(time.time() - t0)
+    if since_ch_crash is not None:
+        note["since_ch_crash_s"] = since_ch_crash
     note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
     note["claim_waiting_warnings"] = info.get("claim_waiting", {}).get("count")
     if info.get("claim_waiting", {}).get("sample"):
