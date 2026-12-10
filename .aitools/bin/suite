@@ -4,7 +4,7 @@
 Prints one line per failing target (with the last lines of its output) and a one-line summary.
 Exit 0 only if every target passed. Use --verbose to stream all output.
 """
-import argparse, re, subprocess, sys, time
+import argparse, os, re, subprocess, sys, time
 
 def run(target, verbose):
     p = subprocess.run(["make", target], stdout=None if verbose else subprocess.PIPE,
@@ -27,7 +27,14 @@ def main():
         rc, out = run(t, a.verbose)
         if rc:
             failed.append(t)
-            print(f"FAIL {t} (exit {rc})\n" + "\n".join(out.splitlines()[-a.tail:]))
+            os.makedirs(".ci-logs/suite", exist_ok=True)
+            log = os.path.join(".ci-logs/suite", f"{t}.log")
+            with open(log, "w") as f:
+                f.write(out)
+            # Show the failure lines first (they are often far from the end), then the tail.
+            hits = [l for l in out.splitlines() if re.search(r"FAIL|panic|precondition|Error \d|missing [1-9]", l)][:10]
+            print(f"FAIL {t} (exit {rc}); full output: {os.path.abspath(log)}\n"
+                  + "\n".join(hits + ["..."] + out.splitlines()[-a.tail:]))
     rc, _ = run("down", a.verbose)
     if rc:
         failed.append("down")
