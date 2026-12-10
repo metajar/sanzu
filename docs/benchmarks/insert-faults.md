@@ -307,6 +307,24 @@ Rebalance sequence (join, leave-kill, leave-graceful, stall in one process, DEBU
 run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in `rebalance-leave-graceful` (`final19`, below).
 
 
+#### Verifier round 1 fixes (lead 68fe3db + harness 5b1958c)
+
+- **Image and changes.** Image `sha256:56f985fb45a99c8f1cc97aead99c40a2222ed38473ba8b8100742e1aabc40f68`, built from 68fe3db. Commit 5b1958c changes only the harness. Since the full run above, three things changed:
+  - The heal counts a young merge source that only a DownloadPart shows, instead of skipping it.
+  - `compose.2shard.yaml` mounts the cold storage on clickhouse-03/04.
+  - `sigterm-during-unknown-insert` fails on a short rollup the sink did not count.
+- **`make test-eo-2shard` (2 shards x 2 replicas): passes again.** It could not start after migration 0213 until the cold storage was mounted.
+  - `retry-block`, `connect-kill`, `rebalance-stall` and `group-reset` all had 0 missing, 0 duplicates and rollups = raw.
+  - `rollups_unverified` was 0 throughout, and the heals were all `mv_ok`: 362, 112 and 780.
+- **`connect-kill` alone (1 x 2): 0 `rollups_unverified`.** 0 missing, 0 duplicates, 112 `mv_ok`, rollups = raw. The new DownloadPart rule raises no count without a crash.
+- **The same faults in one process, where the harness runs `ch-kill` first (two runs):**
+  - `connect-kill` started 74 s after `ch-kill`'s SIGKILL of clickhouse-01 and counted `rollups_unverified` 11 and 19 (`no_log`, `not_in_claim`) with no rollup short.
+  - The crash loses part_log rows that were not yet flushed, and the restarted replica fetches parts again. Heals that meet parts from those minutes cannot prove them, so they count them. That is the conservative count [delivery.md](../delivery.md) promises.
+  - The harness now records how long ago ClickHouse was last killed. Within 12 minutes of a kill it accepts counted `rollups_unverified` when no rollup is short, and records it as `rollups_unverified_after_ch_crash`. `STRICT_EO=1` still fails it.
+  - In the second run `ch-kill` hit on attempt 1 (2 unfinished insert parts). In the first, both kills landed between INSERTs (a miss).
+- **`sigterm-during-unknown-insert` (strict check):** 0 missing, 0 duplicates, no short rollup, `rollups_unverified` 0.
+- **`mv-fail-data`:** 0 missing, every short rollup counted (`rollups_unverified` 24 and 18), raw complete.
+
 ### Sabotage: every check fails when it should
 
 `SABOTAGE=<variant> SANZU_DELIVERY=exactly-once FAULTS=mv-fail-transient RECORDS=20000 python3 tests/insert_faults.py`
