@@ -1119,7 +1119,10 @@ def fault_replica_down(ds, info, meter, timeout):
             wait("inserts did not stop with Kafka paused", settled, 40, every=0.3)
             run(["docker", "kill", "--signal", "KILL", connect])
         finally:
-            run(["docker", "unpause", kafka])
+            try:
+                run(["docker", "unpause", kafka])
+            except Exception as e:  # already unpaused: say so, keep the original error if any
+                log("replica-down: kafka was not paused any more at the unpause (%s): %s" % (state(kafka), str(e)[-120:]))
         wait_healthy("kafka")
         # precondition: rows stored on clickhouse-01 alone (fetches on clickhouse-02 stopped) above the committed
         # offset of their partition; else nothing can hold, and the fault says so instead of waiting
@@ -1128,9 +1131,9 @@ def fault_replica_down(ds, info, meter, timeout):
                                    "AND table = 'flows_local'")}
         pending = 0
         for part, p, top in rows("SELECT _part, kafka_partition, max(kafka_offset) FROM remote('clickhouse-01', "
-                                 "sanzu.flows_local) GROUP BY _part, kafka_partition"):
+                                 "sanzu.flows_local) WHERE kafka_partition != 65535 GROUP BY _part, kafka_partition"):
             if part not in on02 and int(top) >= committed.get(int(p), 0):
-                pending += 1
+                pending += 1  # (part, partition) pairs
         info["window"] = {"uncommitted_parts_only_on_clickhouse_01": pending, "committed_at_kill": committed}
         if not pending:
             raise Fail("precondition not met: no row stored on clickhouse-01 alone is above its committed offset "
@@ -1148,7 +1151,7 @@ def fault_replica_down(ds, info, meter, timeout):
         def held():
             try:
                 m = eo_lib.parse_metrics(urllib.request.urlopen(url + "/metrics", timeout=5).read().decode())
-            except OSError as e:  # Connect starting: not an answer yet
+            except Exception as e:  # Connect starting (reset, refused, incomplete read): not an answer yet
                 last["error"] = str(e)
                 return False
             last.pop("error", None)
@@ -1158,9 +1161,12 @@ def fault_replica_down(ds, info, meter, timeout):
         try:
             wait("no partition held for visibility", held, 300, every=2)
         except Fail:
-            cid = name or container("connect")
-            st = run(["docker", "inspect", "-f", "{{.State.Status}} restarts={{.RestartCount}} exit={{.State.ExitCode}} "
-                      "started={{.State.StartedAt}}", cid]).decode().strip()
+            try:
+                cid = name or container("connect")
+                st = run(["docker", "inspect", "-f", "{{.State.Status}} restarts={{.RestartCount}} exit={{.State.ExitCode}} "
+                          "started={{.State.StartedAt}}", cid]).decode().strip()
+            except Exception as e:
+                st = "state unknown (%s)" % str(e)[-120:]
             raise Fail("no partition held for visibility within 300 s (%d uncommitted parts only on clickhouse-01); "
                        "Connect %s; last /metrics: %s" % (pending, st, last))
         time.sleep(meter_wait)

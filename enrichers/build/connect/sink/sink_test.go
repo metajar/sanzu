@@ -210,7 +210,7 @@ func TestPropertyThroughTheAdapter(t *testing.T) {
 	})
 	t.Logf("%d of %d seeds through the adapter in %s (budget reached: %v), %d failed", r.Ran, n, r.Took.Round(time.Second), r.Capped, r.Failed)
 	if r.Hung != 0 {
-		t.Fatalf("seed %d did not return within %s: stuck (its scenario deadline is 20 s)", r.Hung, core.SeedHang)
+		t.Fatalf("seed %d did not return within %s: stuck (a scenario's worst case is about 100 s)", r.Hung, core.SeedHang)
 	}
 	if r.Ran < min(n, 40) {
 		t.Errorf("only %d seeds ran within the budget", r.Ran)

@@ -13,6 +13,9 @@ docker run --rm -v "$root:/repo:ro" -v sanzu-go-cache:/cache \
   "$img" sh -euc '
     for m in sink build/connect build/bento; do
       cd "/repo/enrichers/$m"
-      go test -race -count=1 -timeout 120m -v -run "TestProperty|TestBrokenVariantsFail" ./... | grep -E "^(=== RUN|--- |ok|FAIL|PASS)|seeds"
+      rc=0
+      go test -race -count=1 -timeout 120m -v -run "TestProperty|TestBrokenVariantsFail" ./... > /tmp/out 2>&1 || rc=$?
+      grep -E "^(=== RUN|--- |ok|FAIL|PASS|panic)|seeds" /tmp/out || true
+      [ "$rc" -eq 0 ] || { tail -40 /tmp/out; echo "sink_property: FAIL: enrichers/$m" >&2; exit 1; }
     done'
 echo "sink_property: OK"

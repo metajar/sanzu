@@ -654,17 +654,22 @@ func RunSeeds(n, workers int, budget, hang time.Duration, run func(seed int64) [
 		}()
 	}
 	var stuck int64
+	var over <-chan time.Time // nil: no budget
+	if budget > 0 {
+		t := time.NewTimer(budget)
+		defer t.Stop()
+		over = t.C
+	}
 feed:
 	for i := 1; i <= n; i++ {
-		if budget > 0 && time.Since(start) > budget {
-			mu.Lock()
-			r.Capped = true
-			mu.Unlock()
-			break
-		}
 		select {
 		case seeds <- int64(i):
 		case stuck = <-hung:
+			break feed
+		case <-over:
+			mu.Lock()
+			r.Capped = true
+			mu.Unlock()
 			break feed
 		}
 	}
@@ -700,7 +705,8 @@ func SeedBudget(def time.Duration) time.Duration {
 	return def
 }
 
-// SeedHang: a seed still running after this is stuck (its scenario deadline is 20 s, twice).
+// SeedHang: a seed still running after this is stuck. A scenario's worst case is about 100 s: its 20 s
+// deadline twice, then the stop of up to 4 writers whose close grace is 15 s each.
 const SeedHang = 3 * time.Minute
 
 // evHandler writes the core's debug log into the fake's event log.

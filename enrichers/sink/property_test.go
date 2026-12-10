@@ -31,7 +31,7 @@ func TestPropertyExactlyOnce(t *testing.T) {
 	t.Logf("rollup deviations explained by MV failure: %d (heals %d, counted %d)", SimMVExplained.Load(), SimHealed.Load(), SimHealCounted.Load())
 	t.Logf("%d of %d seeds in %s (budget reached: %v), %d failed", r.Ran, n, r.Took.Round(time.Millisecond), r.Capped, r.Failed)
 	if r.Hung != 0 {
-		t.Fatalf("seed %d did not return within %s: stuck (its scenario deadline is 20 s)", r.Hung, SeedHang)
+		t.Fatalf("seed %d did not return within %s: stuck (a scenario's worst case is about 100 s)", r.Hung, SeedHang)
 	}
 	if r.Ran < min(n, 40) {
 		t.Errorf("only %d seeds ran within the budget", r.Ran)
@@ -92,12 +92,17 @@ func TestBrokenVariantsFail(t *testing.T) {
 			if bv.n > 0 && bv.n < n {
 				n = bv.n
 			}
-			for i := 1; i <= n; i++ {
+			// one violation is all this test needs: stop seeding at the first (and after 2 min), so the
+			// package stays inside go test's 10 min default under -race
+			end := time.Now().Add(SeedBudget(2 * time.Minute))
+			sent := 0
+			for i := 1; i <= n && failed.Load() == 0 && (SeedBudget(1) == 0 || time.Now().Before(end)); i++ {
 				seeds <- int64(i)
+				sent++
 			}
 			close(seeds)
 			wg.Wait()
-			t.Logf("%q: %d of %d seeds violate the guarantee (first violation kinds: %v)", bv.name, failed.Load(), n, kinds)
+			t.Logf("%q: %d of %d seeds sent violate the guarantee (first violation kinds: %v)", bv.name, failed.Load(), sent, kinds)
 			if failed.Load() == 0 {
 				t.Fatalf("broken variant %q passed the property test: the test cannot see this safeguard", bv.name)
 			}
