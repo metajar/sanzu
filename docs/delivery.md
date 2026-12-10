@@ -46,10 +46,17 @@ the part was merged before migration 0205, rows that do not match, including a b
 subset under the original token and never a fresh token for stored rows. Needs `system.part_log` and `system.query_log` enabled (ClickHouse
 defaults; the chart and compose keep them), their columns granted to `sanzu_ingest`, `deduplicate_blocks_in_dependent_materialized_views = 1` in its profile and
 `replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual, rollups short:** (i) Connect stays down for longer than 10 min after a hard stop during an unknown INSERT: a part the new process first sees older than `identical_retry_timeout`, or a part with no log entry that Keeper shows older, is neither healed nor counted;
-(ii) the heal cannot prove the row set (counted, see the metrics). The rollup reconciliation reports both, and a rebuild from raw fixes them after the provenance audit shows raw is clean.
-**Counted without a shortfall:** after a ClickHouse replica crashes, it has lost the log rows it had not flushed, so a heal that meets parts
-committed in the last 12 minutes (`identical_retry_timeout` + 2 min) before the crash cannot prove their pushes and counts them (`SanzuSinkUnverified`,
-`kind="rollups"`, which then stays up to 30 minutes), even when the rollups are right. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
+(ii) the heal cannot prove the row set (counted, see the metrics);
+(iii) every ClickHouse URL Connect uses is unreachable for more than about 2 minutes while a heal is pending: the heal decides a part's
+age when its query finally runs, not when it first saw the part, so a part 10-12 minutes old by then, which was younger than
+`identical_retry_timeout` when seen, can be skipped as old;
+(iv) Keeper's deduplication records hide a young INSERT while looking complete: only when count eviction reaches into the last 12
+minutes, i.e. more than about 139 INSERTs/s per shard (window 100,000), and a heal reads between two batches of a cleanup, or when
+legacy `/blocks` records from an instance migrated from a ClickHouse older than 26.8 keep the oldest record old forever. The rollup reconciliation reports all of them, and a rebuild from raw fixes them after the provenance audit shows raw is clean.
+**Counted without a shortfall:** for about 12 minutes after a ClickHouse replica crash (`identical_retry_timeout` + 2 min; the alert then
+stays up to 30 minutes), a heal that meets parts committed shortly before the crash, whose log rows the crash lost, cannot prove their
+pushes and counts them (`SanzuSinkUnverified`, `kind="rollups"`), even when the rollups are right. A count later than that is not explained
+by the crash. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
 Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion; a heal read that fails is retried and after 3 failures counted as `no_log`.
 
 The fault evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md#exactly-once-mode), and the
@@ -57,7 +64,8 @@ guarantee above is limited to what that matrix covers. Topology: the full matrix
 the single-block INSERT. On two shards x two replicas (`make test-eo-2shard`), `retry-block`, `connect-kill`, `rebalance-stall` and `group-reset`
 passed on that image (0 missing, 0 duplicates, rollups = raw; run on 68fe3db, rerun by the verifier on 1bb7366);
 `sigterm-during-unknown-insert` ran on two shards only before that change. The heal's age rule for parts with no log entry (Keeper's
-deduplication records, d278311) ran under faults on one shard x two replicas only.
+deduplication records, d278311) ran under faults on one shard x two replicas, and on two shards x two replicas without a ClickHouse
+crash (verifier, 3b0a7da).
 
 ### Conditions
 

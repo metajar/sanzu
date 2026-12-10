@@ -425,7 +425,8 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 **After a ClickHouse crash: counted, often not short.** A crashed replica loses the part_log and query_log rows it had not flushed.
 For about 12 minutes afterwards (`identical_retry_timeout` + 2 min; the alert then stays up to 30 minutes) a heal that meets parts committed shortly before the crash cannot prove their rollup pushes and counts them
 (`no_log`, `not_in_claim`), and `SanzuSinkUnverified` (`kind="rollups"`) fires, even when the rollups are right (measured in the fault
-tests: 11 and 19 counted, 0 rows short, right after a SIGKILL of a replica). The sink cannot tell these apart from a real shortfall;
+tests on d278311: 1 and 0 counted, 0 rows short, by `connect-kill` 80 and 53 s after a SIGKILL of a replica; 11 and 19 under the
+earlier rule of 68fe3db). The sink cannot tell these apart from a real shortfall;
 the reconciliation can. **Confirm:** wait until `SanzuRollupMismatch` has evaluated the hours concerned (about 30 minutes after each
 hour ends), or run `SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv` on every replica and read the newest rows of `sanzu.rollup_reconcile`
 for those hours. No difference: nothing was short, nothing to do. A difference: follow `SanzuRollupMismatch`. A replica that

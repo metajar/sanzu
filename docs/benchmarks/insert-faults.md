@@ -371,8 +371,8 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
     - `replica-down-wait`: 0 counted, 1 `mv_ok`.
     - Every Connect stop was a harness kill. No OOM. Connect's peak memory was 853 MiB of its 1 GiB limit.
   - All runs: 0 missing, 0 duplicates, rollups = raw.
-  - Run 1's restart loop did not recur in runs 2 and 3. Its cause is unknown: an OOM kill under `restart: unless-stopped`
-    fits the silent restarts and the 853 MiB peak, but was not observed.
+  - Run 1's restart loop did not recur in runs 2 and 3. It was not an OOM kill: the host's kernel log (`journalctl -k`, which
+    covers that period) has no OOM kill on Dec 10 (verifier round 3). Its cause is unknown.
 - **`mv-fail-data`:** 0 missing, every short rollup counted (`rollups_unverified` 24 and 18), raw complete.
 
 ### Sabotage: every check fails when it should
