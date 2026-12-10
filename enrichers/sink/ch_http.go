@@ -599,6 +599,50 @@ func (b *HTTPBackend) FetchesPending(ctx context.Context, day int, shard int) (b
 
 const maxHealLeaves = 2000 // INSERTs inside one merge result looked at; more: counted, not healed
 
+// partBlocks returns the block numbers of a part name <partition>_<min>_<max>_<level>[_<mutation>].
+func partBlocks(name string) (lo, hi int64, ok bool) {
+	f := strings.Split(name, "_")
+	if len(f) != 4 && len(f) != 5 {
+		return 0, 0, false
+	}
+	lo, e1 := strconv.ParseInt(f[1], 10, 64)
+	hi, e2 := strconv.ParseInt(f[2], 10, 64)
+	return lo, hi, e1 == nil && e2 == nil && lo <= hi
+}
+
+// oldRefMargin is added to identical_retry_timeout for the reference part: block numbers are allocated at
+// commit, so a part with a lower block was committed before the reference part, give or take the time an
+// INSERT can spend between taking its block number and committing (bounded by the INSERT's timeouts).
+const oldRefMargin = 120 * time.Second
+
+// provablyOld reports whether a part with no creating event in the heal window is older than a retry could
+// be about. Block numbers of a partition are allocated in increasing order (Keeper), so they order parts
+// without any clock: the part is old when its highest block is not above the highest block of a part that
+// an INSERT created (NewPart, any replica of the shard) at least identical_retry_timeout + oldRefMargin ago.
+// Anything else (a higher block, an unparsable name, no such reference part in the last two days) is not
+// provably old. ref caches the reference block per call of PartOrigins (-2 not read, -1 none).
+func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, name, hostFilter string, healAge time.Duration, params url.Values, ref *int64) (bool, error) {
+	_, hi, ok := partBlocks(name)
+	if !ok {
+		return false, nil
+	}
+	if *ref == -2 {
+		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT max(b) AS m, count() AS n FROM clusterAllReplicas(%s, view(`+
+			`SELECT toInt64OrNull(splitByChar('_', part_name)[3]) AS b FROM system.part_log WHERE database = %s AND table = %s `+
+			`AND partition_id = %s%s AND event_date >= today() - 2 AND event_type = 'NewPart' AND event_time <= now() - %d)) WHERE b IS NOT NULL`,
+			sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), hostFilter,
+			int((healAge+oldRefMargin)/time.Second)), params, b.cfg.LookupTimeout+2*time.Second)
+		if err != nil {
+			return false, err
+		}
+		*ref = -1
+		if len(rows) == 1 && jint(rows[0], "n") > 0 {
+			*ref = jint(rows[0], "m")
+		}
+	}
+	return *ref >= 0 && hi <= *ref, nil
+}
+
 // PartOrigins traces parts back through merges to the parts INSERTs created (system.part_log:
 // MergeParts.merged_from, NewPart.rows) and reads each creating INSERT's insert_deduplication_token
 // from system.query_log (the row of the part's query_id; a secondary query forwarded by a Distributed
@@ -630,6 +674,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	}
 	var leaves []leaf
 	complete := true
+	oldRef := int64(-2) // see provablyOld: -2 = not read yet
 	// One query for the window a retry could be about: every part event of the day partition younger than
 	// that (plus a margin), on the claim's shard. The chain of merges is hundreds of levels deep under
 	// load, so it is followed here, not one query per level.
@@ -637,22 +682,20 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		typ, qid, host string
 		rows           int64
 		at             time.Time
-		age            time.Duration // by the server's clock
 		from           []string
 	}
 	window := int(healAge/time.Second) + 120
-	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, part_name, event_type, rows, query_id, at, age, merged_from FROM clusterAllReplicas(%s, view(`+
-		`SELECT hostName() AS h, part_name, event_type, rows, query_id, toUnixTimestamp(event_time) AS at, `+
-		`dateDiff('second', event_time, now()) AS age, merged_from `+
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, part_name, event_type, rows, query_id, at, merged_from FROM clusterAllReplicas(%s, view(`+
+		`SELECT hostName() AS h, part_name, event_type, rows, query_id, toUnixTimestamp(event_time) AS at, merged_from `+
 		`FROM system.part_log WHERE database = %s AND table = %s AND partition_id = %s%s `+
-		`AND event_date >= today() - 1 AND event_time >= now() - %d AND event_type IN ('NewPart', 'MergeParts', 'MutatePart', 'DownloadPart')))`,
+		`AND event_date >= today() - 1 AND event_time >= now() - %d AND event_type IN ('NewPart', 'MergeParts', 'MutatePart')))`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), hostFilter, window), params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return nil, false, err
 	}
 	byName := map[string][]ev{}
 	for _, r := range rows {
-		e := ev{typ: jstr(r, "event_type"), qid: jstr(r, "query_id"), host: jstr(r, "h"), rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0), age: time.Duration(jint(r, "age")) * time.Second}
+		e := ev{typ: jstr(r, "event_type"), qid: jstr(r, "query_id"), host: jstr(r, "h"), rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0)}
 		_ = json.Unmarshal(r["merged_from"], &e.from)
 		n := jstr(r, "part_name")
 		byName[n] = append(byName[n], e)
@@ -674,25 +717,24 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 		seen[f.name] = true
 		evs := byName[f.name]
-		created, fetchedYoung := false, false
+		created := false
 		for _, e := range evs {
-			switch e.typ {
-			case "NewPart", "MergeParts", "MutatePart":
-				created = true
-			case "DownloadPart":
-				if e.age <= healAge {
-					fetchedYoung = true
-				}
-			}
+			created = created || e.typ == "NewPart" || e.typ == "MergeParts" || e.typ == "MutatePart"
 		}
 		if !created {
-			// No creating event in the window. A requested part: its history is missing. A merge source
-			// that a replica fetched within identical_retry_timeout is young, but the INSERT that made it
-			// is not logged (the inserting replica crashed before its part_log flush, or is down): it
-			// cannot be healed or cleared, so it is counted, never taken as old. A source with no event
-			// at all, or fetched only earlier (the window's margin covers replication lag), is older than
-			// anything a retry could be about.
-			if !f.via || fetchedYoung {
+			if !f.via {
+				complete = false // a requested part with no history in the window
+				continue
+			}
+			// A merge source with no creating event in the window. It is skipped only when it is provably
+			// older than anything a retry could be about; otherwise it is counted, never taken as old (its
+			// INSERT may be young but unlogged: the inserting replica crashed before its log flush or is
+			// down, a fetch is not logged yet, or the shard has one replica).
+			old, err := b.provablyOld(ctx, cluster, day, f.name, hostFilter, healAge, params, &oldRef)
+			if err != nil {
+				return nil, false, err
+			}
+			if !old {
 				complete = false
 			}
 			continue

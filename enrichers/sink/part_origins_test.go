@@ -10,38 +10,42 @@ import (
 	"testing"
 )
 
-// partLogServer answers PartOrigins' part_log query with the given events and every other query with no
-// rows, and records whether the part_log query asked for DownloadPart events.
-func partLogServer(t *testing.T, events []map[string]any, askedDownload *bool) *httptest.Server {
+// partLogServer is a fake ClickHouse for PartOrigins: it answers the part_log walk with events, the reference
+// query (highest block an INSERT created at least identical_retry_timeout + margin ago) with refBlock (< 0:
+// no such part), and the token lookup with a token for every logged NewPart.
+func partLogServer(t *testing.T, events []map[string]any, refBlock int64) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		q := string(body) + r.URL.Query().Get("query")
-		if strings.Contains(q, "system.part_log") && strings.Contains(q, "merged_from") {
-			if askedDownload != nil {
-				*askedDownload = strings.Contains(q, "'DownloadPart'")
-			}
-			for _, e := range events {
-				b, _ := json.Marshal(e)
-				w.Write(append(b, '\n'))
-			}
-			return
+		write := func(v any) {
+			b, _ := json.Marshal(v)
+			w.Write(append(b, '\n'))
 		}
-		if strings.Contains(q, "system.query_log") && strings.Contains(q, "initial_query_id") {
-			for _, e := range events { // every logged INSERT carries its token
+		switch {
+		case strings.Contains(q, "system.part_log") && strings.Contains(q, "merged_from"):
+			for _, e := range events {
+				write(e)
+			}
+		case strings.Contains(q, "system.part_log") && strings.Contains(q, "toInt64OrNull"):
+			if refBlock >= 0 {
+				write(map[string]any{"m": refBlock, "n": 1})
+			} else {
+				write(map[string]any{"m": 0, "n": 0})
+			}
+		case strings.Contains(q, "system.query_log") && strings.Contains(q, "initial_query_id"):
+			for _, e := range events {
 				if id, _ := e["query_id"].(string); id != "" && e["event_type"] == "NewPart" {
-					b, _ := json.Marshal(map[string]string{"query_id": id, "initial_query_id": id, "tok": "flows-raw:3:" + id + ":1:s1"})
-					w.Write(append(b, '\n'))
+					write(map[string]string{"query_id": id, "initial_query_id": id, "tok": "flows-raw:3:" + id + ":1:s1"})
 				}
 			}
 		}
 	}))
 }
 
-func partOrigins(t *testing.T, events []map[string]any, names []string) ([]PartOrigin, bool, bool) {
+func partOrigins(t *testing.T, events []map[string]any, refBlock int64, names []string) ([]PartOrigin, bool) {
 	t.Helper()
-	var asked bool
-	srv := partLogServer(t, events, &asked)
+	srv := partLogServer(t, events, refBlock)
 	defer srv.Close()
 	b, err := NewHTTPBackend(HTTPConfig{URLs: []string{srv.URL}, User: "u", Database: "d", Table: "t", LocalTable: "t_local", Cluster: "c", MinDedupSeconds: 1200})
 	if err != nil {
@@ -51,44 +55,111 @@ func partOrigins(t *testing.T, events []map[string]any, names []string) ([]PartO
 	if err != nil {
 		t.Fatal(err)
 	}
-	return o, complete, asked
+	return o, complete
 }
 
-// A young merge source whose creating INSERT is not in part_log (the inserting replica crashed before its
-// log flush, or is down) has only a DownloadPart on the other replica. It must not be taken as older than
-// the window: the heal cannot identify the INSERT, so PartOrigins reports the history incomplete and the
-// heal counts it (no_log). Before the fix the source was skipped and complete stayed true: nothing healed,
-// nothing counted (verifier finding 2).
-func TestMergeSourceOnlyDownloadedIsCountedNotSkipped(t *testing.T) {
-	events := []map[string]any{
-		{"h": "ch-02", "part_name": "20261210_10_11_1", "event_type": "MergeParts", "rows": 2000, "query_id": "", "at": 1765000000, "age": 30, "merged_from": []string{"20261210_10_10_0", "20261210_11_11_0"}},
-		{"h": "ch-02", "part_name": "20261210_10_10_0", "event_type": "DownloadPart", "rows": 1000, "query_id": "", "at": 1765000000, "age": 40, "merged_from": []string{}},
-		{"h": "ch-02", "part_name": "20261210_11_11_0", "event_type": "DownloadPart", "rows": 1000, "query_id": "", "at": 1765000000, "age": 40, "merged_from": []string{}},
+func ev(host, part, typ, qid string, rows int64, from ...string) map[string]any {
+	if from == nil {
+		from = []string{}
 	}
-	_, complete, asked := partOrigins(t, events, []string{"20261210_10_11_1"})
-	if !asked {
-		t.Error("the part_log query does not read DownloadPart events")
+	return map[string]any{"h": host, "part_name": part, "event_type": typ, "rows": rows, "query_id": qid, "at": 1765000000, "merged_from": from}
+}
+
+func origParts(o []PartOrigin) []string {
+	var p []string
+	for _, x := range o {
+		p = append(p, x.Part)
 	}
-	if complete {
-		t.Fatal("a young merge source with only a DownloadPart was taken as old: complete = true, so the heal neither heals nor counts it")
+	return p
+}
+
+// A merge source with no creating event in the window must be counted unless its block numbers prove it older
+// than identical_retry_timeout. Before the fix it was taken as old and skipped: complete = true without that
+// INSERT, so the heal neither healed nor counted it (verifier rounds 1 and 2). One case each:
+func TestYoungMergeSourceWithoutCreatingEventIsCounted(t *testing.T) {
+	cases := []struct {
+		name   string
+		events []map[string]any
+		ref    int64
+		part   string
+	}{
+		// the verifier's reproduction: the inserting replica crashed right after committing 11_11_0, before its
+		// log flush; after its restart it merged 10 and 11 (logged); the other replica never fetched 11
+		{"crashed before the fetch, merged after the restart", []map[string]any{
+			ev("ch-01", "20261210_10_11_1", "MergeParts", "", 2000, "20261210_10_10_0", "20261210_11_11_0"),
+			ev("ch-01", "20261210_10_10_0", "NewPart", "q10", 1000),
+			ev("ch-02", "20261210_10_10_0", "DownloadPart", "", 1000),
+		}, 9, "20261210_10_11_1"},
+		// the other replica fetched 13_13_0 and merged it, but its DownloadPart row is not flushed yet, and the
+		// inserting replica's NewPart was lost in a crash
+		{"fetch not logged yet", []map[string]any{
+			ev("ch-02", "20261210_12_13_1", "MergeParts", "", 2000, "20261210_12_12_0", "20261210_13_13_0"),
+			ev("ch-01", "20261210_12_12_0", "NewPart", "q12", 1000),
+		}, 11, "20261210_12_13_1"},
+		// a shard with one replica: nobody fetches, the crashed replica's NewPart is lost
+		{"single replica", []map[string]any{
+			ev("ch-01", "20261210_20_21_1", "MergeParts", "", 2000, "20261210_20_20_0", "20261210_21_21_0"),
+			ev("ch-01", "20261210_20_20_0", "NewPart", "q20", 1000),
+		}, 19, "20261210_20_21_1"},
+		// no part of the partition was created long enough ago to compare with: age unknown, so counted
+		{"no reference part", []map[string]any{
+			ev("ch-01", "20261210_0_1_1", "MergeParts", "", 2000, "20261210_0_0_0", "20261210_1_1_0"),
+			ev("ch-01", "20261210_0_0_0", "NewPart", "q0", 1000),
+		}, -1, "20261210_0_1_1"},
+		// a merge source whose name is not a part name cannot be ordered: counted
+		{"unparsable source name", []map[string]any{
+			ev("ch-01", "20261210_30_31_1", "MergeParts", "", 2000, "20261210_30_30_0", "weird"),
+			ev("ch-01", "20261210_30_30_0", "NewPart", "q30", 1000),
+		}, 100, "20261210_30_31_1"},
+		// a source a replica fetched recently whose INSERT is not logged (round 1's case): still counted
+		{"downloaded only, young block", []map[string]any{
+			ev("ch-02", "20261210_40_41_1", "MergeParts", "", 2000, "20261210_40_40_0", "20261210_41_41_0"),
+			ev("ch-02", "20261210_40_40_0", "DownloadPart", "", 1000),
+			ev("ch-02", "20261210_41_41_0", "DownloadPart", "", 1000),
+		}, 39, "20261210_40_41_1"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, complete := partOrigins(t, c.events, c.ref, []string{c.part}); complete {
+				t.Fatal("a merge source of unknown or young age was skipped: complete = true, so the heal neither heals nor counts it")
+			}
+		})
 	}
 }
 
-// A source fetched only before identical_retry_timeout, or with no event at all, is older than anything a
-// retry could be about: it stays skipped, so a merge with an old part does not raise a false count.
-func TestOldMergeSourceStaysSkipped(t *testing.T) {
+// A source whose highest block is not above the reference part's (an INSERT created at least
+// identical_retry_timeout + margin ago) is older than anything a retry could be about: skipped, no count.
+// This also covers a replica that catches up, is added, or re-fetches a broken part: its fetch is young but
+// the part's blocks are old, so nothing is counted (verifier round 2, finding 3).
+func TestProvablyOldMergeSourceStaysSkipped(t *testing.T) {
 	events := []map[string]any{
-		{"h": "ch-02", "part_name": "20261210_1_11_2", "event_type": "MergeParts", "rows": 2000, "query_id": "", "at": 1765000000, "age": 30, "merged_from": []string{"20261210_1_9_1", "20261210_10_10_0", "20261210_11_11_0"}},
-		// 20261210_1_9_1: no event in the window at all
-		{"h": "ch-02", "part_name": "20261210_10_10_0", "event_type": "DownloadPart", "rows": 1000, "query_id": "", "at": 1765000000, "age": 650, "merged_from": []string{}},
-		{"h": "ch-01", "part_name": "20261210_11_11_0", "event_type": "NewPart", "rows": 1000, "query_id": "q11", "at": 1765000000, "age": 40, "merged_from": []string{}},
-		{"h": "ch-02", "part_name": "20261210_11_11_0", "event_type": "DownloadPart", "rows": 1000, "query_id": "", "at": 1765000000, "age": 39, "merged_from": []string{}},
+		ev("ch-02", "20261210_1_11_2", "MergeParts", "", 3000, "20261210_1_9_1", "20261210_10_10_0", "20261210_11_11_0"),
+		// 1_9_1: no event in the window at all; 10_10_0: re-fetched by a replica that caught up
+		ev("ch-02", "20261210_10_10_0", "DownloadPart", "", 1000),
+		ev("ch-01", "20261210_11_11_0", "NewPart", "q11", 1000),
 	}
-	o, complete, _ := partOrigins(t, events, []string{"20261210_1_11_2"})
+	o, complete := partOrigins(t, events, 10, []string{"20261210_1_11_2"})
 	if !complete {
-		t.Fatal("an old source (no event, or fetched before identical_retry_timeout) made the history incomplete")
+		t.Fatal("sources at or below the reference block made the history incomplete (a false count)")
 	}
-	if len(o) != 1 || o[0].Part != "20261210_11_11_0" {
-		t.Fatalf("origins %+v, want the one logged INSERT 20261210_11_11_0", o)
+	if p := origParts(o); len(p) != 1 || p[0] != "20261210_11_11_0" {
+		t.Fatalf("origins %v, want the one logged INSERT 20261210_11_11_0", p)
+	}
+}
+
+func TestPartBlocks(t *testing.T) {
+	for name, want := range map[string][2]int64{
+		"20261210_10_11_1":      {10, 11},
+		"20261210_0_233_19_186": {0, 233},
+	} {
+		lo, hi, ok := partBlocks(name)
+		if !ok || lo != want[0] || hi != want[1] {
+			t.Errorf("%s: %d %d %v", name, lo, hi, ok)
+		}
+	}
+	for _, name := range []string{"weird", "20261210_x_1_0", "20261210_5_4_0", "a_b"} {
+		if _, _, ok := partBlocks(name); ok {
+			t.Errorf("%s parsed", name)
+		}
 	}
 }
