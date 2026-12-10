@@ -30,7 +30,11 @@ def main():
                 slots[path] = int(n)
     if top not in slots:
         used = set(slots.values())
-        slots[top] = next(n for n in range(1, 60) if n not in used)
+        # Slots 1..99: the highest port is 9092 + 100*99 = 18992, below the ephemeral range.
+        free = [n for n in range(1, 100) if n not in used]
+        if not free:
+            sys.exit("setup-worktree: all 99 slots are taken; remove finished worktrees (git worktree remove) to free some")
+        slots[top] = free[0]
     with open(reg, "w") as f:
         f.writelines(f"{n} {p}\n" for p, n in sorted(slots.items(), key=lambda x: x[1]))
     slot = slots[top]
