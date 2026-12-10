@@ -39,7 +39,7 @@ check=""
 # shellcheck disable=SC2016  # expanded in the container
 [ "$mode" = quick ] && check='
     go run ./cmd/sanzu-enrich gen --check
-    for m in . build/connect build/bento; do (cd "/repo/enrichers/$m" && go vet ./... && go test ./...); done'
+    for m in . build/connect build/bento; do (cd "/repo/enrichers/$m" && go vet ./... && go test -short ./...); done'
 # Files written in the container are handed back to this user, so that the copy can be removed.
 docker run --rm -v "$copy:/repo" -v sanzu-go-cache:/cache \
   -e GOMODCACHE=/cache/mod -e GOCACHE=/cache/build -e GOTOOLCHAIN=local -e GOFLAGS=-buildvcs=false \

@@ -1102,16 +1102,42 @@ def fault_replica_down(ds, info, meter, timeout):
         recreate_connect({"CLICKHOUSE_URLS": "http://clickhouse-01:8123"})
         start_backlog(ds)
         info["stored_at_fault"] = wait_part_stored(ds)
-        run(["docker", "kill", "--signal", "KILL", container("connect")])
-        # precondition: parts of this run that clickhouse-02 does not have (else nothing can hold: say so now)
-        only01 = int(rows(
-            "SELECT count() FROM remote('clickhouse-01', system.parts) WHERE database = 'sanzu' AND table = 'flows_local' "
-            "AND active AND modification_time >= now() - 600 AND name NOT IN (SELECT name FROM remote('clickhouse-02', "
-            "system.parts) WHERE database = 'sanzu' AND table = 'flows_local')")[0][0])
-        info["parts_only_on_clickhouse_01"] = only01
-        if not only01:
-            raise Fail("precondition not met: no part of the run is on clickhouse-01 alone (fetches on clickhouse-02 "
-                       "stopped), so the restarted Connect has nothing to wait for")
+        # A partition holds only for rows that are stored but not committed in Kafka (the restarted Connect
+        # replays them). Pause Kafka so that no offset can be committed, let Connect insert what it fetched,
+        # then kill it (as connect-kill does): a kill at an arbitrary moment can land right after a commit.
+        kafka, connect = container("kafka"), container("connect")
+        run(["docker", "pause", kafka])
+        seen = [-1, time.time()]
+
+        def settled():
+            n = ds.stored()
+            if n != seen[0]:
+                seen[0], seen[1] = n, time.time()
+            return time.time() - seen[1] >= 3
+
+        try:
+            wait("inserts did not stop with Kafka paused", settled, 40, every=0.3)
+            run(["docker", "kill", "--signal", "KILL", connect])
+        finally:
+            try:
+                run(["docker", "unpause", kafka])
+            except Exception as e:  # already unpaused: say so, keep the original error if any
+                log("replica-down: kafka was not paused any more at the unpause (%s): %s" % (state(kafka), str(e)[-120:]))
+        wait_healthy("kafka")
+        # precondition: rows stored on clickhouse-01 alone (fetches on clickhouse-02 stopped) above the committed
+        # offset of their partition; else nothing can hold, and the fault says so instead of waiting
+        committed = wait("cannot read committed offsets", committed_offsets, 60)
+        on02 = {r[0] for r in rows("SELECT name FROM remote('clickhouse-02', system.parts) WHERE database = 'sanzu' "
+                                   "AND table = 'flows_local'")}
+        pending = 0
+        for part, p, top in rows("SELECT _part, kafka_partition, max(kafka_offset) FROM remote('clickhouse-01', "
+                                 "sanzu.flows_local) WHERE kafka_partition != 65535 GROUP BY _part, kafka_partition"):
+            if part not in on02 and int(top) >= committed.get(int(p), 0):
+                pending += 1  # (part, partition) pairs
+        info["window"] = {"uncommitted_parts_only_on_clickhouse_01": pending, "committed_at_kill": committed}
+        if not pending:
+            raise Fail("precondition not met: no row stored on clickhouse-01 alone is above its committed offset "
+                       "(committed %s), so the restarted Connect has nothing to wait for" % committed)
         run(["docker", "stop", "-t", "30", server])
         # the restarted Connect has both replicas: it finds clickhouse-01 down and cannot see the rows on clickhouse-02
         if timeout:
@@ -1120,9 +1146,29 @@ def fault_replica_down(ds, info, meter, timeout):
             eo_lib.set_mode(run, COMPOSE, MODE, both)  # still overridden: ensure_connect_default restores it
             name, url = None, CONNECT_URL
         meter_wait = REPLICA_DOWN_HOLD_S
-        wait("no partition held for visibility", lambda: eo_lib.metric_sum(
-            eo_lib.parse_metrics(urllib.request.urlopen(url + "/metrics", timeout=5).read().decode()),
-            "sanzu_sink_partition_blocked_seconds", reason="visibility") > 0, 300, every=2)
+        last = {}
+
+        def held():
+            try:
+                m = eo_lib.parse_metrics(urllib.request.urlopen(url + "/metrics", timeout=5).read().decode())
+            except Exception as e:  # Connect starting (reset, refused, incomplete read): not an answer yet
+                last["error"] = str(e)
+                return False
+            last.pop("error", None)
+            last["blocked"] = {k: v for k, v in m.items() if k.startswith("sanzu_sink_partition_blocked_seconds")}
+            return eo_lib.metric_sum(m, "sanzu_sink_partition_blocked_seconds", reason="visibility") > 0
+
+        try:
+            wait("no partition held for visibility", held, 300, every=2)
+        except Fail:
+            try:
+                cid = name or container("connect")
+                st = run(["docker", "inspect", "-f", "{{.State.Status}} restarts={{.RestartCount}} exit={{.State.ExitCode}} "
+                          "started={{.State.StartedAt}}", cid]).decode().strip()
+            except Exception as e:
+                st = "state unknown (%s)" % str(e)[-120:]
+            raise Fail("no partition held for visibility within 300 s (%d uncommitted parts only on clickhouse-01); "
+                       "Connect %s; last /metrics: %s" % (pending, st, last))
         time.sleep(meter_wait)
         if timeout:
             wait("visibility_timeout did not count an unverified block", lambda: eo_lib.metric_sum(

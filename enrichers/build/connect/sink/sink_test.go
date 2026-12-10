@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -201,37 +200,22 @@ func TestPropertyThroughTheAdapter(t *testing.T) {
 	n := 300
 	if v := os.Getenv("SINK_SEEDS"); v != "" {
 		n, _ = strconv.Atoi(v)
-	} else if !testing.Short() && !raceDetector {
-		n = 1500 // under -race: 300 (1500 take ~16 min there, past the 10 min default timeout)
+	} else if !testing.Short() && (!raceDetector || os.Getenv("SINK_FULL_UNDER_RACE") != "") {
+		n = 1500 // under -race: 300 (1500 take ~16 min there), except in make test-sink-property
 	}
-	var failed atomic.Int64
-	var mu sync.Mutex
-	var first []string
-	var wg sync.WaitGroup
-	seeds := make(chan int64)
-	for g := 0; g < 8; g++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for seed := range seeds {
-				if v := core.RunSimulation(seed, core.Variant{}, 20*time.Second, simFactory); len(v) > 0 {
-					failed.Add(1)
-					mu.Lock()
-					if len(first) < 3 {
-						first = append(first, fmt.Sprintf("seed %d: %v", seed, v))
-					}
-					mu.Unlock()
-				}
-			}
-		}()
+	// at most 4 min of seeding (SINK_BUDGET), so the package stays inside go test's 10 min default on
+	// any host; the full run: make test-sink-property
+	r := core.RunSeeds(n, 8, core.SeedBudget(4*time.Minute), core.SeedHang, func(seed int64) []string {
+		return core.RunSimulation(seed, core.Variant{}, 20*time.Second, simFactory)
+	})
+	t.Logf("%d of %d seeds through the adapter in %s (budget reached: %v), %d failed", r.Ran, n, r.Took.Round(time.Second), r.Capped, r.Failed)
+	if r.Hung != 0 {
+		t.Fatalf("seed %d did not return within %s: stuck (a scenario's worst case is about 100 s)", r.Hung, core.SeedHang)
 	}
-	for i := 1; i <= n; i++ {
-		seeds <- int64(i)
+	if r.Ran < min(n, 40) {
+		t.Errorf("only %d seeds ran within the budget", r.Ran)
 	}
-	close(seeds)
-	wg.Wait()
-	t.Logf("%d seeds through the adapter, %d failed", n, failed.Load())
-	for _, f := range first {
+	for _, f := range r.First {
 		t.Error(f)
 	}
 }
