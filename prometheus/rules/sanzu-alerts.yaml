@@ -212,7 +212,7 @@ groups:
           kind: rollups
         annotations:
           summary: "Connect {{ $labels.instance }} could not confirm the rollups of {{ $value }} insert(s)"
-          description: "An INSERT stored rows in raw, but the sink could not repeat it identically until it was acknowledged, so a rollup (flows_1m, flows_5m, flows_1h) may be short of rows raw holds. SanzuRollupMismatch reports it within about 30 minutes; a rebuild from raw is then exact (docs/rollups.md). Within about 12 minutes after a ClickHouse replica crash this also fires when nothing is short (the crash lost the log rows the sink checks): confirm with the rollup reconciliation before acting (docs/operations-runbook.md, Rollup heals and unverified rollups)."
+          description: "An INSERT stored rows in raw, but the sink could not repeat it identically until it was acknowledged, so a rollup (flows_1m, flows_5m, flows_1h) may be short of rows raw holds. SanzuRollupMismatch reports it within about 30 minutes; a rebuild from raw is then exact (docs/rollups.md). For about 12 minutes after a ClickHouse replica crash (and 30 minutes more while this window holds the counts) this also fires when nothing is short (the crash lost the log rows the sink checks): confirm with the rollup reconciliation before acting (docs/operations-runbook.md, Rollup heals and unverified rollups)."
 
       # Another row already holds a flows-raw (partition, offset) in raw: the lookup finds the identity but the
       # claim's own row is not there (a topic recreated the same day, or manual inserts reusing provenance).

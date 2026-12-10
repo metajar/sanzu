@@ -324,14 +324,27 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
   - In the second run `ch-kill` hit on attempt 1 (2 unfinished insert parts). In the first, both kills landed between INSERTs (a miss).
 - **`sigterm-during-unknown-insert` (strict check):** 0 missing, 0 duplicates, no short rollup, `rollups_unverified` 0.
 
-#### Verifier round 2 fixes (lead d54c59b, 988daea)
+#### Verifier round 2 fixes (lead d54c59b, 988daea, d278311)
 
-- **Change.** A part, merge source or mutation source with no creating event in part_log is skipped only when its block numbers
-  prove it older than `identical_retry_timeout`: its highest block is not above the highest block an INSERT on the same shard created
-  at least 12 minutes earlier, and the partition still holds an active part at or above that block. Anything else is counted
-  (`no_log`). This replaces the DownloadPart rule. Measured on 26.8: `DROP PARTITION` and `TRUNCATE` do not restart block numbering
-  (blocks 0-2, then 4-5 after DROP PARTITION, then 7-8 after TRUNCATE, then 10 after another DROP and 70 s).
-- **The 2x2 target** (`make test-eo-2shard`) was rerun by the verifier on 1bb7366: all four faults passed. The block-number rule ran only on 1 x 2.
+- **Change (final, d278311).** For a part, merge source or mutation source with no creating event in part_log, the heal
+  reads the shard's Keeper deduplication records. The part is skipped only when the records reach back
+  `identical_retry_timeout` + 2 min and none from that period names a part sharing one of its block numbers. Anything else is
+  counted (`no_log`). This replaces the DownloadPart rule (round 1) and the part_log block reference (d54c59b, 988daea).
+- **Why not the part_log reference.** It assumed block numbers commit in order within 2 minutes. On the d54c59b fault run,
+  part_log showed `20261210_270_270_0` and `20261210_111_111_0` logged more than 2 minutes after parts with blocks 294 and
+  438 (stalled commits during the faults). A low block can commit late, and if its replica then crashes before the log flush,
+  the reference would call it old. A re-created table restarting its numbering could also leave the reference stale.
+- **Keeper's records, measured on 26.8 (ReplicatedMergeTree, `/clickhouse/tables/{shard}/default/bn`):**
+  - They are under `<zookeeper_path>/deduplication_hashes` (`blocks` is empty).
+  - Each record's value is the part name and its `ctime` the commit time. A repeated token adds none.
+  - `sanzu_ingest` reads them (`system.replicas`, `system.zookeeper` grants).
+  - Eviction order was not measured: the cleanup thread did not run within 2 minutes. The rule relies on the window
+    (`replicated_deduplication_window_seconds` at least 20 min, a start-up check; count window 100,000) and on its own coverage
+    check (the oldest record at least 12 minutes old).
+- **Block numbering, same table, as `default` user.** `INSERT` x3 gave blocks 0-2; `ALTER TABLE ... DROP PARTITION`, then 2
+  INSERTs, gave 4-5; `TRUNCATE TABLE ... SYNC`, then 2 INSERTs, gave 7-8; another DROP PARTITION and 70 s, then 1 INSERT, gave 10.
+  Numbering did not restart. The rule no longer depends on this.
+- **The 2x2 target** (`make test-eo-2shard`) was rerun by the verifier on 1bb7366: all four faults passed. The round-2 heal changes ran only on 1 x 2.
 - **d54c59b, one process each (1 x 2):**
   - `connect-kill` alone: 0 missing, 0 duplicates, `rollups_unverified` 0, 127 `mv_ok`, rollups = raw.
   - `ch-kill` (hit on attempt 1), then `connect-kill` 83 s after the SIGKILL: 33 `no_log`, 405 `mv_ok`, rollups = raw (post-crash
@@ -342,7 +355,24 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
   - `connect-kill`, 49 s after the SIGKILL: 27 `no_log`, 403 `mv_ok`, rollups = raw.
   - `sigterm-during-unknown-insert`: 0 counted.
   - `replica-down-wait`, 342 s after the SIGKILL: 5 `no_log` on merged parts the killed replica had lost the log rows of. Rollups = raw.
-  - Every fault had 0 missing and 0 duplicates. The stack was under 12 minutes old, so no part was old enough to serve as a reference, and every part with no creating event counted, as designed.
+  - Every fault had 0 missing and 0 duplicates. The stack was under 12 minutes old, so there was no reference, and every part with no creating event counted, as designed. The skip path did not run.
+- **d278311 (Keeper records), warm stack.** Three runs, 1 x 2. In each, Connect ingested for 14 minutes before the faults, so the
+  records reached back past 12 minutes (845 records, oldest 14 min, at the first run's start).
+  - **Run 1** (`ch-kill`, `connect-kill`, `sigterm-during-unknown-insert`, `replica-down-wait`):
+    - `ch-kill` hit on attempt 1.
+    - `connect-kill`, 80 s after the SIGKILL: 1 `no_log`, 90 `mv_ok`. The same fault counted 33 and 27 under the part_log reference.
+    - `sigterm-during-unknown-insert`: 0 counted.
+    - `replica-down-wait` failed in setup: Connect restarted 11 times in 8 minutes with no error logged, so its `/metrics`
+      reset for 300 s. 0 missing, 0 duplicates, reconcile 0.
+  - **Run 2** (`replica-down-wait`, `connect-kill`), with Docker events: exit 0. 0 counted. Every Connect stop was a harness kill; no OOM.
+  - **Run 3** (run 1's order again, with Docker events and memory sampled every 3 s), exit 2 only because `ch-kill` missed (2 attempts between INSERTs):
+    - `connect-kill`, 53 s after the SIGKILL: 0 counted, 417 `mv_ok`.
+    - `sigterm-during-unknown-insert`: 0 counted.
+    - `replica-down-wait`: 0 counted, 1 `mv_ok`.
+    - Every Connect stop was a harness kill. No OOM. Connect's peak memory was 853 MiB of its 1 GiB limit.
+  - All runs: 0 missing, 0 duplicates, rollups = raw.
+  - Run 1's restart loop did not recur in runs 2 and 3. Its cause is unknown: an OOM kill under `restart: unless-stopped`
+    fits the silent restarts and the 853 MiB peak, but was not observed.
 - **`mv-fail-data`:** 0 missing, every short rollup counted (`rollups_unverified` 24 and 18), raw complete.
 
 ### Sabotage: every check fails when it should

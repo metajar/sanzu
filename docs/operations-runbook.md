@@ -412,10 +412,10 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 |---|---|---|
 | `mv_ok` | the creating INSERT's rollup parts are all in `system.part_log` (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`, option `rollup_tables`): the pushes happened, nothing was short | exact; nothing counted |
 | `healed` | the identical INSERT was re-sent; the starved rollup received it | exact |
-| `no_log` | `system.query_log` / `system.part_log` has no entry, is disabled, or `sanzu_ingest` cannot read it (a read that fails is retried, and counted as `no_log` after 3 failures). Also a part (or a merge or mutation source) that no replica logged creating and whose block numbers do not prove it older than 10 minutes (no part of the partition is old enough to compare with in its first 12 minutes, so there every such part counts): its INSERT may be young but unlogged (the inserting replica crashed before its log flush, or is down) | may be short, counted |
+| `no_log` | `system.query_log` / `system.part_log` has no entry, is disabled, or `sanzu_ingest` cannot read it (a read that fails is retried, and counted as `no_log` after 3 failures). Also a part (or a merge or mutation source) that no replica logged creating and that Keeper's deduplication records do not prove older than 10 minutes (one of its blocks belongs to an INSERT committed in the last 12 minutes, or the records do not reach back 12 minutes, as for a new table): its INSERT may be young but unlogged (the inserting replica crashed before its log flush, or is down) | may be short, counted |
 | `merged` | the part was merged before migration 0205 (a merged part heals exactly through `_block_number` since then), or its rows were deleted | may be short, counted |
 | `not_in_claim` | the original INSERT held rows the new owner does not hold (rows already acknowledged); counted, never sent | may be short, counted |
-| `foreign_token`, `rowset_mismatch` | the token is not the sink's, or the rows are not exactly the INSERT's (a block number reused after `TRUNCATE` or `DROP PARTITION` counts here) | may be short, counted |
+| `foreign_token`, `rowset_mismatch` | the token is not the sink's, or the rows are not exactly the INSERT's (a block number used twice, as after a re-created table, counts here) | may be short, counted |
 | `insert_failed` | the re-send failed | may be short, counted |
 
 **Impact on accuracy.** Raw is right in every case. Only the rows of a counted case can be missing from `flows_1m`, `flows_5m`, `flows_1h`. It is also uncounted if Connect stays down for more than 10 minutes after the hard stop.
@@ -423,14 +423,14 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 **Check.** `rate(sanzu_sink_rollup_heals_total[1h])` by `result`; `mv_ok` and `healed` are fine. For any other result, `SanzuRollupMismatch` reports the affected hours about 30 minutes after the hour ends. For `no_log`: `SELECT count() FROM system.query_log` and `system.part_log` as `sanzu_ingest` (both tables must exist, be enabled, and be granted to it by column, `event_date` of `part_log` included: `users.xml`, or `chi.yaml` in the chart).
 
 **After a ClickHouse crash: counted, often not short.** A crashed replica loses the part_log and query_log rows it had not flushed.
-For about 12 minutes afterwards a heal that meets parts from the crash's minutes cannot prove their rollup pushes and counts them
+For about 12 minutes afterwards (`identical_retry_timeout` + 2 min; the alert then stays up to 30 minutes) a heal that meets parts committed shortly before the crash cannot prove their rollup pushes and counts them
 (`no_log`, `not_in_claim`), and `SanzuSinkUnverified` (`kind="rollups"`) fires, even when the rollups are right (measured in the fault
 tests: 11 and 19 counted, 0 rows short, right after a SIGKILL of a replica). The sink cannot tell these apart from a real shortfall;
 the reconciliation can. **Confirm:** wait until `SanzuRollupMismatch` has evaluated the hours concerned (about 30 minutes after each
 hour ends), or run `SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv` on every replica and read the newest rows of `sanzu.rollup_reconcile`
-for those hours. No difference: nothing was short, nothing to do. A difference: follow `SanzuRollupMismatch`. A replica that only
-restarts, catches up after downtime, is added, or re-fetches a broken part does not count: the parts it fetches are old by their block
-numbers.
+for those hours. No difference: nothing was short, nothing to do. A difference: follow `SanzuRollupMismatch`. A replica that
+catches up after downtime, is added, or re-fetches a broken part does not count when the parts it fetches were committed more than 12
+minutes ago (Keeper's deduplication records show it); unit-tested; under faults, `connect-kill` right after a ClickHouse SIGKILL counted 0 and 1 where the earlier rule counted 27 and 33 (benchmarks/insert-faults.md).
 
 **Act.** `mv_ok`: nothing; it is normal, and a high `mv_ok` count after a hard kill is expected. `healed`: nothing. `not_in_claim`: check the reconciliation (`SanzuRollupMismatch`); if it reports a difference for the hour, run the provenance audit and rebuild the hour from raw. Anything else: wait for `SanzuRollupMismatch`, run the provenance audit ([schema.md](schema.md#audit)); if raw is clean, [rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours. For `no_log`, fix the logs or grants first, or every hard stop leaves a counted gap. A stop must be graceful where possible: Connect's `shutdown_timeout` is 45 s and the stop grace period 60 s (compose `stop_grace_period`, Helm `terminationGracePeriodSeconds`); do not shorten them. Connect refuses to start (config error) if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice `identicalRetryTimeout`.
 

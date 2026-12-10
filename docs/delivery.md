@@ -38,25 +38,26 @@ If the process is killed anyway (SIGKILL, or the grace ends) the raw part may ha
 then finds the rows stored that it did not send. If the part is younger than `identical_retry_timeout` (10 min) it first checks whether the creating INSERT's rollup parts are in `system.part_log` (same query id in each of `flows_1m_local`, `flows_5m_local`, `flows_1h_local`, option `rollup_tables`): then the pushes happened, nothing was short and nothing happens (`result="mv_ok"`, not counted; a log that has not flushed is asked again after 8 s and a missing entry is never taken as OK). Otherwise it reads the creating INSERT back
 from ClickHouse (token from `system.query_log`, row count from `system.part_log`, following merges), reads the rows of that INSERT (the rows with the original part's `_block_number`, which survives merges since migration 0205), requires them to be
 the INSERT's row count and rows it holds, and re-sends the identical INSERT: raw drops it, healthy rollups drop it, the starved rollup receives it
-(`sanzu_sink_rollup_heals_total{result="healed"}`). Following merges and mutations, a part with no creating event in the logs is skipped only when its block numbers prove it older than
-`identical_retry_timeout` (not above the highest block an INSERT on the same shard created at least 12 minutes earlier, while the partition
-still holds an active part at or above that block); a part of unknown age is counted (`no_log`), never taken as old. When it cannot recover the INSERT exactly (no log entry, a token that is not the sink's,
-the part was merged before migration 0205, rows that do not match, including a block number reused after `TRUNCATE` or `DROP PARTITION`) it only counts it (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_rollup_heals_total{result}` with the reason, and a WARN). It never sends a
+(`sanzu_sink_rollup_heals_total{result="healed"}`). Following merges and mutations, a part with no creating event in the logs is skipped only when Keeper proves it older than
+`identical_retry_timeout`: every deduplicated INSERT commits a deduplication record (the part's name, the commit time) in the same Keeper
+transaction as its part, which a ClickHouse crash cannot lose; the part is old when those records reach back 12 minutes and none from the
+last 12 minutes names a part sharing one of its block numbers. A part of unknown age is counted (`no_log`), never taken as old. When it cannot recover the INSERT exactly (no log entry, a token that is not the sink's,
+the part was merged before migration 0205, rows that do not match, including a block number used twice, as after a re-created table) it only counts it (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_rollup_heals_total{result}` with the reason, and a WARN). It never sends a
 subset under the original token and never a fresh token for stored rows. Needs `system.part_log` and `system.query_log` enabled (ClickHouse
 defaults; the chart and compose keep them), their columns granted to `sanzu_ingest`, `deduplicate_blocks_in_dependent_materialized_views = 1` in its profile and
-`replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual, rollups short:** (i) Connect stays down for longer than 10 min after a hard stop during an unknown INSERT: a part the new process first sees older than `identical_retry_timeout`, or a merged part's source whose block numbers show it older, is neither healed nor counted;
+`replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual, rollups short:** (i) Connect stays down for longer than 10 min after a hard stop during an unknown INSERT: a part the new process first sees older than `identical_retry_timeout`, or a part with no log entry that Keeper shows older, is neither healed nor counted;
 (ii) the heal cannot prove the row set (counted, see the metrics). The rollup reconciliation reports both, and a rebuild from raw fixes them after the provenance audit shows raw is clean.
-**Counted without a shortfall:** after a ClickHouse replica crashes, it has lost the log rows it had not flushed, so for about 12 minutes a heal
-that meets parts from the crash's minutes cannot prove their pushes and counts them (`SanzuSinkUnverified`, `kind="rollups"`), even when
-the rollups are right. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
+**Counted without a shortfall:** after a ClickHouse replica crashes, it has lost the log rows it had not flushed, so a heal that meets parts
+committed in the last 12 minutes (`identical_retry_timeout` + 2 min) before the crash cannot prove their pushes and counts them (`SanzuSinkUnverified`,
+`kind="rollups"`, which then stays up to 30 minutes), even when the rollups are right. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
 Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion; a heal read that fails is retried and after 3 failures counted as `no_log`.
 
 The fault evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md#exactly-once-mode), and the
 guarantee above is limited to what that matrix covers. Topology: the full matrix ran on one shard x two replicas, on the image with
 the single-block INSERT. On two shards x two replicas (`make test-eo-2shard`), `retry-block`, `connect-kill`, `rebalance-stall` and `group-reset`
 passed on that image (0 missing, 0 duplicates, rollups = raw; run on 68fe3db, rerun by the verifier on 1bb7366);
-`sigterm-during-unknown-insert` ran on two shards only before that change. The heal's block-number rule (988daea, below) ran
-under faults on one shard x two replicas only.
+`sigterm-during-unknown-insert` ran on two shards only before that change. The heal's age rule for parts with no log entry (Keeper's
+deduplication records, d278311) ran under faults on one shard x two replicas only.
 
 ### Conditions
 
