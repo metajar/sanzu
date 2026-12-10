@@ -60,7 +60,12 @@ Connect memory limit 1G = the shipped default, no overrides):
   catch-up that OOM-killed Connect at 512M and later hid faults); the running Connect image lists
   `sanzu_clickhouse` and `sanzu_block` (image tags are global on the Docker host: each stack uses a private
   `SANZU_VERSION`); `replicated_deduplication_window` = 100,000. Connect gets 60 s to stop.
-- **Evidence of hit**: a fault that hit nothing fails. `lost-reply`: an INSERT in `system.processes`, replies cut,
+- **Evidence of hit**: a fault that misses (its precondition does not hold, or it hits nothing: a harness timing
+  miss, not evidence) is judged as usual and then re-armed with a fresh backlog, up to `FAULT_ATTEMPTS` (3)
+  attempts; only a miss on the last attempt fails, and the attempts used are reported. A violation (missing,
+  duplicate, uncounted short rollup) fails at once, on any attempt. The misses: `stall`/`ch-kill` hit no INSERT,
+  `keeper-stall` no counted failed INSERT, `replica-down-*` no stored row above its committed offset at the kill,
+  `midnight` no kill between the first and last record. `lost-reply`: an INSERT in `system.processes`, replies cut,
   a deduplicated resend; `keeper-unknown`: an INSERT that ended with Code 159/319 and a resend or deduplicated
   part; `keeper-stall`: the sink counted a failed INSERT; `ch-kill`: unfinished INSERT parts or a counted failed
   INSERT; `connect-kill`: a stored record with an uncommitted offset; `replica-down-*`: a partition held with
