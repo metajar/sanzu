@@ -310,14 +310,15 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 <p>If a <em>first install</em> failed, wait until <code>kubectl -n sanzu get chi</code> shows <code>Completed</code> before you retry with <code>helm upgrade</code>: the upgrade does not wait for replicas the cluster does not list yet.</p>
 
 <h3 id="upgrading-to-the-next-release">Upgrading to the next release</h3>
-<p>Unreleased: tiered raw storage and query lanes need steps <em>before</em> <code>helm upgrade</code>. They are rendered and checked by <code>make test-helm</code> and have not been run on a cluster. The commands are in the <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">chart README</a>, &ldquo;Upgrading an existing release&rdquo;.</p>
+<p>Unreleased: from 0.1.1 and earlier, tiered raw storage and query lanes need steps around <code>helm upgrade</code>. Run the commands in the <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#upgrading-an-existing-release">chart README, &ldquo;Upgrading an existing release&rdquo;</a>; the order is:</p>
 <ol>
   <li>Add the key <code>forensics-password</code> to the ClickHouse users Secret (your own Secret with <code>clickhouse.auth.existingSecret</code>).</li>
-  <li>Choose <code>clickhouse.coldStorage.enabled</code> now. Once parts are on the cold disk (3 days later, or at once for older rows), switching hides them: the new mount is empty and nothing is copied.</li>
-  <li>Apply the new ClickHouseInstallation: the migrations run before the upgrade, against the deployed ClickHouse, and need its new storage policy.</li>
-  <li>Run <code>helm upgrade</code> with your values file. <code>--reuse-values</code> fails to render, because it leaves out the new defaults.</li>
+  <li>In your values file set <code>images.connect</code> to your copy of the Sanzu Connect image (0.1.1 ran the stock image, which this chart refuses), and choose <code>clickhouse.coldStorage.enabled</code>. Once parts are on the cold disk (3 days later, or at once for older rows), switching hides them: the new mount is empty and nothing is copied.</li>
+  <li>Apply the new ClickHouseInstallation and wait until every replica has the <code>sanzu_tiered</code> storage policy: the migrations run before the upgrade, against the deployed ClickHouse, and need it.</li>
+  <li>Stop Connect while migration <code>0303</code> runs. Kafka keeps the flows meanwhile (48 hours by default).</li>
+  <li>Run <code>helm upgrade</code> with your values file (<code>--reuse-values</code> fails to render, because it leaves out the new defaults), then restore Connect's replicas.</li>
 </ol>
-<p>The 5-minute distinct-address sketches older than 30 days are deleted by the upgrade.</p>
+<p>The 5-minute distinct-address sketches older than 30 days are deleted by the upgrade. The upgrade from 0.1.1 was <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">run on kind</a> (single node, Helm 4) with no row lost; several nodes, a real storage driver, Helm 3 and <code>existingSecret</code> were not tested.</p>
 
 <h3 id="upgrading-from-0-1-0">Upgrading from 0.1.0</h3>
 <ul>

@@ -391,14 +391,16 @@ tried. On `flows_local` the setting also stops every existing part being rewritt
 [tiered retention, "Changing hot days or raw retention"](benchmarks/tiered-retention.md#changing-hot-days-or-raw-retention),
 and keep the query-log TTL equal to raw retention. The moves and the
 upgrade were run on a Docker stack ([results](benchmarks/results/20261209T224047Z-T13-stack-tests.txt),
-[upgrade](benchmarks/results/20261209T224047Z-T13-upgrade.txt)); a full data disk and Kubernetes were not.
+[upgrade](benchmarks/results/20261209T224047Z-T13-upgrade.txt)); a full data disk was not. The Helm chart was installed on kind (single
+node, moves forced, [results](benchmarks/results/20261210T012013Z-T13-helm-kind.txt)).
 
 ## Query lanes
 
 Dashboards query as `grafana`; raw-flow and ad-hoc searches as `grafana_forensics` (data source
 **ClickHouse (forensics)**). Pick that data source in Explore for anything heavy. The limits below are the
 Docker values; on Kubernetes they are `clickhouse.forensicsLimits` ([chart README](../deploy/helm/README.md#query-lanes);
-rendered and asserted by `make test-helm`; not installed on a cluster yet). The cache age bound and the limits were checked on a
+installed on kind, single node, [results](benchmarks/results/20261210T012013Z-T13-helm-kind.txt):
+both data sources answered; the limits and the cache were not exercised there). The cache age bound and the limits were checked on a
 Docker stack ([query lanes](benchmarks/query-lanes.md), "Observed results", which also lists what was not).
 
 - A dashboard answer may be up to 60 s old (query cache). To check against current data, run the query

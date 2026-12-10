@@ -4,11 +4,13 @@ Raw flows (`sanzu.flows_local`) keep **3 days on the data disk, then move to a `
 deleted after 15 days** (migration `0213_raw_tiered.sql`, storage policy `sanzu_tiered` in
 `clickhouse/config/server/config.d/storage.xml`). Total raw retention is unchanged (PRD S5/X3). Rollups
 and sketch tables stay on the data disk. Docker and the Helm chart are wired
-([chart README](../../deploy/helm/README.md#tiered-raw-storage): `clickhouse.coldStorage`, upgrade order; rendered and asserted by `make test-helm`; not installed on a cluster yet).
+([chart README](../../deploy/helm/README.md#tiered-raw-storage): `clickhouse.coldStorage`, upgrade order; installed on kind, single node: [results](results/20261210T012013Z-T13-helm-kind.txt)).
 
 **Status (2026-12-09): run on the Docker stack** (ClickHouse 26.8.55.16): the stack tests on a fresh stack and
-the upgrade from a stack without 0213/0214 pass ([Tests](#tests)). Not run: a Helm install, a full data disk,
-`move_factor`, deletion at day 15, and anything about speed. The sizing numbers are arithmetic on one measured
+the upgrade from a stack without 0213/0214 pass ([Tests](#tests)). The Helm chart was installed on kind (single node,
+[results](results/20261210T012013Z-T13-helm-kind.txt)): upgrade from 0.1.1 with no row lost, a fresh install with `coldStorage.enabled`, forced
+moves and the deletion of both ClickHouse pods with totals unchanged. Not run: several nodes or shards, a real storage driver (`fsGroup`), Helm 3, `existingSecret`, switching `coldStorage` and moves by TTL over days,
+a full data disk, `move_factor`, deletion at day 15, and anything about speed. The sizing numbers are arithmetic on one measured
 number. [What the ALTERs do](#what-the-alters-do) says which claims were observed and which are source reading.
 
 ## The policy
