@@ -38,8 +38,11 @@ services:
       - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
       - ./2shard/remote-servers.xml:/etc/clickhouse-server/config.d/zz-remote-servers.xml:ro
       - ./2shard/macros-03.xml:/etc/clickhouse-server/config.d/macros.xml:ro
+      - ../../clickhouse/config/server/config.d/storage.xml:/etc/clickhouse-server/config.d/storage.xml:ro
       - ../../clickhouse/config/server/users.d/sanzu-users.xml:/etc/clickhouse-server/users.d/sanzu-users.xml:ro
       - clickhouse-03-data:/var/lib/clickhouse
+      # Disk `cold` of the sanzu_tiered storage policy (config.d/storage.xml, migration 0213), as for 01/02.
+      - clickhouse-03-cold:/var/lib/clickhouse-cold
   clickhouse-04:
     <<: *ch2
     hostname: clickhouse-04
@@ -47,8 +50,11 @@ services:
       - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
       - ./2shard/remote-servers.xml:/etc/clickhouse-server/config.d/zz-remote-servers.xml:ro
       - ./2shard/macros-04.xml:/etc/clickhouse-server/config.d/macros.xml:ro
+      - ../../clickhouse/config/server/config.d/storage.xml:/etc/clickhouse-server/config.d/storage.xml:ro
       - ../../clickhouse/config/server/users.d/sanzu-users.xml:/etc/clickhouse-server/users.d/sanzu-users.xml:ro
       - clickhouse-04-data:/var/lib/clickhouse
+      # Disk `cold` of the sanzu_tiered storage policy (config.d/storage.xml, migration 0213), as for 01/02.
+      - clickhouse-04-cold:/var/lib/clickhouse-cold
   clickhouse-migrate:
     depends_on:
       clickhouse-03:
@@ -61,4 +67,6 @@ services:
 
 volumes:
   clickhouse-03-data:
+  clickhouse-03-cold:
   clickhouse-04-data:
+  clickhouse-04-cold:

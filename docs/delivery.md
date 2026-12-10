@@ -54,8 +54,9 @@ passed (0 missing, 0 duplicates) on an image from before that change; they were 
 ### Conditions
 
 1. Every Connect replica runs the same pipeline version in exactly-once mode against the same schema (dead-letter decisions must agree).
-   When an upgrade or migration changes what is dead-lettered, scale Connect to 0 first. In a rolling update from an older version,
-   duplicates are possible.
+   Scale Connect to 0 before any upgrade that changes the Connect image, the pipeline or the schema, and before a
+   change of delivery mode in either direction. Old and new pods writing the same partitions during a rolling update can store
+   rows twice.
 2. Raw retention must outlast Kafka retention plus the longest consumer lag. The chart checks `retentionHours` + 24 h against the 15-day raw TTL
    (360 h). If a replayed row has already expired from raw, it is stored again and counted again in `flows_1h` (365 days). Rows with
    `time_received` = 0 land in 1970 and expire at once; replays of them always re-insert.

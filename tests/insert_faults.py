@@ -1477,7 +1477,8 @@ WINDOW_FAULTS = ("keeper-stall-nodedup", "replay-late")  # lower the dedup windo
 ALLOW = {
     "ch-kill": {"rollups_unverified"},  # a crash between the raw and the MV commit (#104661)
     "mv-fail-data": {"rollups_unverified", "rollup_short:all"},
-    # until the sink keeps its retry on a graceful stop: a recorded finding, not a pass (see heal_rollups)
+    # a hard stop during an unknown INSERT may leave the rollups short: allowed only when counted
+    # (judge_exactly_once requires rollups_unverified > 0 for any short rollup)
     "sigterm-during-unknown-insert": {"rollups_unverified", "rollup_short:all"},
     "replica-down-timeout": {"dups", "unverified_blocks"},
     # replicated_deduplication_window = 0 while Connect runs breaks a documented condition (at least 100000,
@@ -1549,6 +1550,13 @@ def judge_exactly_once(fault, ds, part, note, info):
     need = []  # (condition, message): the fault must have produced this evidence
     if fault == "mv-fail-data":
         need.append((sk.get("rollups_unverified", 0) > 0, "no sanzu_sink_rollups_unverified_total: the data-class MV failure was not counted"))
+    if fault == "sigterm-during-unknown-insert":
+        # a short rollup is tolerated only when the sink counted it (docstring of fault_sigterm_unknown:
+        # 0 short, or short == counted): an uncounted shortfall is the silent case the heal must never leave
+        short = [d for d in note.get("reconcile", {}).get("divergence", ()) if min(d["raw_minus_rollup"]) > 0]
+        need.append((not short or sk.get("rollups_unverified", 0) > 0,
+                     "a rollup is short (%s) and sanzu_sink_rollups_unverified_total is 0: the shortfall was neither "
+                     "healed nor counted" % ", ".join("%s on %s" % (d["table"], d["replica"]) for d in short)))
     if fault == "mv-fail-transient":
         need.append((sk.get("rollups_unverified", 0) == 0, "transient MV failure left rollups_unverified > 0"))
     if fault == "replica-down-wait":

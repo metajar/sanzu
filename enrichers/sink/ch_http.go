@@ -637,20 +637,22 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		typ, qid, host string
 		rows           int64
 		at             time.Time
+		age            time.Duration // by the server's clock
 		from           []string
 	}
 	window := int(healAge/time.Second) + 120
-	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, part_name, event_type, rows, query_id, at, merged_from FROM clusterAllReplicas(%s, view(`+
-		`SELECT hostName() AS h, part_name, event_type, rows, query_id, toUnixTimestamp(event_time) AS at, merged_from `+
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, part_name, event_type, rows, query_id, at, age, merged_from FROM clusterAllReplicas(%s, view(`+
+		`SELECT hostName() AS h, part_name, event_type, rows, query_id, toUnixTimestamp(event_time) AS at, `+
+		`dateDiff('second', event_time, now()) AS age, merged_from `+
 		`FROM system.part_log WHERE database = %s AND table = %s AND partition_id = %s%s `+
-		`AND event_date >= today() - 1 AND event_time >= now() - %d AND event_type IN ('NewPart', 'MergeParts', 'MutatePart')))`,
+		`AND event_date >= today() - 1 AND event_time >= now() - %d AND event_type IN ('NewPart', 'MergeParts', 'MutatePart', 'DownloadPart')))`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), hostFilter, window), params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return nil, false, err
 	}
 	byName := map[string][]ev{}
 	for _, r := range rows {
-		e := ev{typ: jstr(r, "event_type"), qid: jstr(r, "query_id"), host: jstr(r, "h"), rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0)}
+		e := ev{typ: jstr(r, "event_type"), qid: jstr(r, "query_id"), host: jstr(r, "h"), rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0), age: time.Duration(jint(r, "age")) * time.Second}
 		_ = json.Unmarshal(r["merged_from"], &e.from)
 		n := jstr(r, "part_name")
 		byName[n] = append(byName[n], e)
@@ -672,11 +674,28 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 		seen[f.name] = true
 		evs := byName[f.name]
-		if len(evs) == 0 {
-			if !f.via {
-				complete = false // a requested part with no event in the window
+		created, fetchedYoung := false, false
+		for _, e := range evs {
+			switch e.typ {
+			case "NewPart", "MergeParts", "MutatePart":
+				created = true
+			case "DownloadPart":
+				if e.age <= healAge {
+					fetchedYoung = true
+				}
 			}
-			continue // a source older than the window: nothing a retry could be about
+		}
+		if !created {
+			// No creating event in the window. A requested part: its history is missing. A merge source
+			// that a replica fetched within identical_retry_timeout is young, but the INSERT that made it
+			// is not logged (the inserting replica crashed before its part_log flush, or is down): it
+			// cannot be healed or cleared, so it is counted, never taken as old. A source with no event
+			// at all, or fetched only earlier (the window's margin covers replication lag), is older than
+			// anything a retry could be about.
+			if !f.via || fetchedYoung {
+				complete = false
+			}
+			continue
 		}
 		for _, e := range evs {
 			switch e.typ {

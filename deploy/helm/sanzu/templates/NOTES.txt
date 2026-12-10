@@ -8,10 +8,9 @@ Delivery: {{ include "sanzu.connect.delivery" . }} (connect.delivery).
 {{- if eq (include "sanzu.connect.delivery" .) "exactly-once" }}
 
 ##############################################################################
-EXACTLY-ONCE UPGRADE: scale Connect to 0 BEFORE the helm upgrade that switches
-this release to exactly-once (from at-least-once or from a chart older than
-this one), and again before any later upgrade that changes the pipeline or the
-schema:
+EXACTLY-ONCE UPGRADE: scale Connect to 0 BEFORE any helm upgrade that changes
+the Connect image, the pipeline or the schema, and before a change of delivery
+mode in either direction (including the first switch to exactly-once):
   kubectl -n {{ .Release.Namespace }} scale deploy/{{ include "sanzu.fullname" . }}-connect --replicas=0
   helm upgrade ... (Connect comes back at connect.replicas, or the autoscaler)
 Old and new pods reading the same partitions during a rolling update can store

@@ -231,7 +231,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Changed
 
-- **Upgrade to exactly-once: scale Connect to 0 first** (`kubectl scale deploy/<release>-connect --replicas=0`,
+- **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
+  image, the pipeline or the schema, and before a mode change in either direction (`kubectl scale deploy/<release>-connect --replicas=0`,
   then `helm upgrade`; Docker `make up` recreates its one Connect). Old and new pods writing the same partitions can
   store rows twice, so there is no rolling mode switch. Rollback: `connect.delivery: at-least-once`, also with Connect
   scaled to 0. Exactly-once runs in a 1 GiB Connect memory limit (at-least-once keeps 3 GiB); the in-flight row
@@ -381,9 +382,12 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   Connect CPU per row at 16,000 flows/s. That figure came from starved runs and is withdrawn. At 8,000 flows/s under shared load
   (1-minute load 54-66 on 16 cores), 2 valid pairs gave -2.3 % and +4.7 % Connect CPU per row; no ~9 % gap is
   visible and two pairs are too few to bound it (docs/benchmarks/load-test-b.md). The sizing figures are still 0.1.1's
-  and describe the at-least-once pipeline; exactly-once sizing is in docs/benchmarks/exactly-once.md once measured.
-- Tested on one shard only (exactly-once with two shards is not claimed); a real dedup-window expiry was emulated
-  (`replicated_deduplication_window=0`), not waited for; the faults were not run on Kubernetes.
+  and describe the at-least-once pipeline; exactly-once is measured in docs/benchmarks/exactly-once.md (8,000 and
+  50,000 flows/s pairs, one shard).
+- The full exactly-once fault matrix ran on one shard x two replicas; on two shards x two replicas a subset ran
+  (docs/benchmarks/insert-faults.md#exactly-once-mode). A real dedup-window expiry was emulated
+  (`replicated_deduplication_window=0`), not waited for; the faults were not run on Kubernetes (the Helm upgrade from
+  0.1.1 was, without faults).
 
 ## [0.1.1] - 2026-12-08
 
