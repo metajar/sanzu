@@ -162,7 +162,7 @@ Two ClickHouse users with the same grants, one Grafana datasource each (design, 
 - `forensicsLimits.maxMemoryUsageForUser` caps the memory of all running searches on a replica, so that they leave room for inserts. A search that would pass it fails, also one under its own limit. It must be at least `maxMemoryUsage` (the chart refuses less).
 - The server's cache memory is `clickhouse.queryCache.*` (512 MiB per replica by default).
 - The datasource's `queryTimeout` follows `forensicsLimits.maxExecutionTime` (minus 10 s); it is the one line of the provisioning files the chart changes.
-- The sizes are judgement for the default 8Gi pod, not measured. `make test-helm` checks what is rendered; neither the lanes nor the cache have run on a ClickHouse server yet.
+- The sizes are judgement for the default 8Gi pod, not measured. Installed on kind: both datasources answered as their ClickHouse users; the limits and the cache were not exercised there (Docker: query-lanes.md).
 
 ## Tiered raw storage
 
@@ -193,26 +193,44 @@ Moving a release that has parts there is not supported and not tested.
 
 ### Upgrading an existing release
 
-The migrations run in a `pre-upgrade` hook, against the ClickHouse that is already deployed, and `0213` needs the storage policy there. So apply the new ClickHouseInstallation first, with your values (set `clickhouse.coldStorage` now if you want the second volume).
+From a release without tiered raw storage (0.1.1 and earlier), three things have to happen before `helm upgrade`:
 
-It also names the Secret key `forensics-password` ([Query lanes](#query-lanes)), which an older release does not have, so add that first. `helm upgrade` keeps the value. With `clickhouse.auth.existingSecret`, add the key to your own Secret (or to whatever manages it); that is needed on any upgrade to this chart.
+- The migrations run in a `pre-upgrade` hook, against the ClickHouse that is already deployed, and `0213` needs the storage policy there: apply the new ClickHouseInstallation first.
+- It names the Secret key `forensics-password` ([Query lanes](#query-lanes)), which the old release does not have: add that before. `helm upgrade` keeps the value. With `clickhouse.auth.existingSecret`, add the key to your own Secret (or to whatever manages it); that is needed on any upgrade to this chart.
+- Connect must be stopped while the rollup migration `0303` runs ([why](../../docs/enrichers.md#outputs-as-rollup-keys)). Kafka keeps the flows meanwhile (48 h by default).
+
+Also set `images.connect` to your copy of the [Sanzu Connect image](#connect-image) in `values.yaml` (0.1.1 ran the stock image, which this chart refuses), and `clickhouse.coldStorage` if you want the second volume. The commands are for release `sanzu` in namespace `sanzu` with the default 1 shard x 2 replicas:
 
 ```sh
+helm get values sanzu -n sanzu -o yaml > values.yaml
+# Now edit values.yaml: images.connect, and clickhouse.coldStorage if wanted.
+
 S=sanzu-clickhouse-users   # or your clickhouse.auth.existingSecret
 [ -n "$(kubectl -n sanzu get secret $S -o jsonpath='{.data.forensics-password}')" ] ||
   kubectl -n sanzu patch secret $S --type merge -p "{\"stringData\":{\"forensics-password\":\"$(openssl rand -hex 16)\"}}"
-helm get values sanzu -n sanzu -o yaml > values.yaml
+
 helm template sanzu deploy/helm/sanzu -n sanzu -f values.yaml --show-only templates/clickhouse/chi.yaml \
   | kubectl apply -n sanzu -f -
-# The operator restarts the replicas one at a time. Repeat until every replica is listed:
-kubectl -n sanzu exec -it chi-sanzu-sanzu-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --ask-password \
-  --query "SELECT hostName() FROM clusterAllReplicas('sanzu', system.storage_policies) WHERE policy_name = 'sanzu_tiered' AND volume_name = 'cold'"
+# The operator restarts the replicas one at a time. Wait until every one (shards x replicas) has the policy.
+REPLICAS=2
+PW=$(kubectl -n sanzu get secret $S -o jsonpath='{.data.admin-password}' | base64 -d)
+until [ "$(kubectl -n sanzu exec chi-sanzu-sanzu-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password "$PW" \
+    -q "SELECT count() FROM clusterAllReplicas('sanzu', system.storage_policies) WHERE policy_name = 'sanzu_tiered' AND volume_name = 'cold'")" = "$REPLICAS" ]; do
+  sleep 10
+done
+kubectl -n sanzu wait chi/sanzu --for=jsonpath='{.status.status}'=Completed --timeout=15m
+
+N=$(kubectl -n sanzu get deployment sanzu-connect -o jsonpath='{.spec.replicas}')
+kubectl -n sanzu scale deployment/sanzu-connect --replicas=0
+kubectl -n sanzu wait --for=delete pod -l app.kubernetes.io/instance=sanzu,app.kubernetes.io/component=connect --timeout=180s
 helm upgrade sanzu deploy/helm/sanzu -n sanzu -f values.yaml --timeout 20m
+kubectl -n sanzu scale deployment/sanzu-connect --replicas="$N"   # or the new connect.replicas, if you changed it
+kubectl -n sanzu rollout status deployment/sanzu-connect --timeout=10m
 ```
 
-Without the ClickHouseInstallation applied first, the migration Job waits, says that the policy is missing, and fails the upgrade after `migrations.waitTimeoutSeconds` with nothing applied. Parts stored before the upgrade stay on the data disk until they expire.
+Without the ClickHouseInstallation applied first, the migration Job waits, says that the policy is missing, and fails the upgrade after `migrations.waitTimeoutSeconds` with nothing applied. If `helm upgrade` fails, fix the cause and run it again; leave Connect stopped meanwhile (Kafka's retention is the deadline). Parts stored before the upgrade stay on the data disk until they expire.
 
-**Not tested on a cluster:** this chart wiring (the mounts, the `subPath` directory's write permission, the second volume, this upgrade) is rendered and asserted by `make test-helm` only. The pods run as uid/gid 101 with `fsGroup` 101, which should make both volumes writable; on a storage driver that ignores `fsGroup` and gives a root-owned volume, ClickHouse will not start. The tiering itself has not run on any ClickHouse server yet (see the doc's status line).
+**Installed on kind** ([results](../../docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt); `SANZU_KIND_FROM=v0.1.1` or `SANZU_KIND_COLD=1` `tests/helm_kind.sh` repeats it): the upgrade from 0.1.1 by the commands above, with `coldStorage.enabled: false`, lost no row in raw or the rollups, and a fresh install with `true` works. In both, parts moved to `cold` and back, and the totals held after deleting both ClickHouse pods at once. `kubectl apply` warns that the ClickHouseInstallation lacks the `last-applied-configuration` annotation; that is expected. Not tested: a real storage driver (kind's volumes are world-writable, so `fsGroup` was not exercised; the pods run as uid/gid 101 with `fsGroup` 101, and on a driver that ignores it and gives a root-owned volume ClickHouse will not start), several nodes or shards, Helm 3, switching `coldStorage` on a running release, and moves by TTL over days.
 
 ## Security (PRD X1)
 
@@ -398,6 +416,8 @@ When it fires:
 make test-helm   # no cluster, ~10 s: helm lint --strict, render every tests/helm/values/*.yaml case,
                  # kubeconform -strict (k8s 1.35 + Strimzi/Altinity/prometheus-operator/cert-manager CRDs),
                  # tests/helm/assert_*.py contract checks; part of the default suite
+SANZU_KIND_FROM=v0.1.1 tests/helm_kind.sh   # slow: the upgrade from 0.1.1 by the README's commands
+SANZU_KIND_COLD=1 tests/helm_kind.sh        # slow: fresh install with coldStorage.enabled
 make helm-kind   # slow, needs Docker: kind cluster, operators, chart, generator, single-pod kills,
                  # acked-data and backup checks, cluster deleted afterwards; not in the default suite
 ```
