@@ -1,0 +1,71 @@
+20:04:44 ===== experiment drain =====
+20:04:45 image: ghcr.io/metajar/sanzu-connect:rc-5f04c01
+20:04:45 nodes: k8s-cp-1       Ready   control-plane   5h17m   v1.37.3+k3s1 | k8s-worker-1   Ready   worker          5h14m   v1.37.3+k3s1 | k8s-worker-2   Ready   worker          5h14m   v1.37.3+k3s1 | 
+20:04:46 waiting[preflight]: not ready: none; ClickHouse pods ready 4/4
+20:04:52 preflight ok: 3 nodes Ready, ClickHouse 2 shards x 2 replicas, 2 Connect pods
+20:04:53 generators paused: sanzu-k3s-gen-1, sanzu-k3s-gen-2
+20:04:58 settle[start]: kafka end offsets 442040, lag 320, still for 2s, replica queues/readonly none, replicas answering 4
+20:05:06 settle[start]: kafka end offsets 442056, lag 64, still for 2s, replica queues/readonly none, replicas answering 4
+20:05:13 settle[start]: kafka end offsets 442056, lag 0, still for 9s, replica queues/readonly none, replicas answering 4
+20:05:51 quiesced after 58s; START COUNTS
+20:05:59   Kafka end offsets 442056 {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 442056, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0, 16: 0, 17: 0, 18: 0, 19: 0, 20: 0, 21: 0, 22: 0, 23: 0}, committed {0: -1, 1: -1, 2: -1, 3: -1, 4: -1, 5: -1, 6: -1, 7: -1, 8: -1, 9: -1, 10: 442056, 11: -1, 12: -1, 13: -1, 14: -1, 15: -1, 16: -1, 17: -1, 18: -1, 19: -1, 20: -1, 21: -1, 22: -1, 23: -1}
+20:05:59   raw rows per replica {'0-0': 221028, '0-1': 221028, '1-0': 221028, '1-1': 221028}
+20:05:59   rollup sums per replica {'0-0': {'flows_1m': 221028, 'flows_5m': 221028, 'flows_1h': 221028}, '0-1': {'flows_1m': 221028, 'flows_5m': 221028, 'flows_1h': 221028}, '1-0': {'flows_1m': 221028, 'flows_5m': 221028, 'flows_1h': 221028}, '1-1': {'flows_1m': 221028, 'flows_5m': 221028, 'flows_1h': 221028}}
+20:05:59   goflow2 counters {'sanzu-goflow2-685884c4b7-5k6jl': 0, 'sanzu-goflow2-685884c4b7-hxb85': 442152.0}
+20:05:59   Connect pods {'sanzu-connect-74974f78d8-nhsjm': {'uid': '26bcaf86-c612-4005-9e58-2450abc01dd2', 'node': 'k8s-cp-1', 'restarts': 0, 'ready': True}, 'sanzu-connect-74974f78d8-vxjqt': {'uid': 'c4e0c440-40de-42ea-9cec-313d94deeac9', 'node': 'k8s-worker-1', 'restarts': 0, 'ready': True}}
+20:05:59 generators running: sanzu-k3s-gen-1, sanzu-k3s-gen-2
+20:05:59 traffic for 90s before the fault
+20:07:31 FAULT drain: k8s-worker-1 hosts 9 Sanzu pods ({'k8s-worker-1': 9, 'k8s-cp-1': 5, 'k8s-worker-2': 3}): ['chi-sanzu-sanzu-0-0-0', 'chi-sanzu-sanzu-1-1-0', 'chk-sanzu-keeper-keeper-0-1-0', 'sanzu-connect-74974f78d8-vxjqt', 'sanzu-goflow2-685884c4b7-hxb85', 'sanzu-grafana-7747f55c7b-b68mv', 'sanzu-kafka-dual-1', 'sanzu-kafka-entity-operator-655cd8b657-p9l2m', 'sanzu-kafka-kafka-exporter-8769b99f8-pxbck']
+20:07:31 PDBs: chi-sanzu-sanzu               N/A   1     1     5h9m | chk-sanzu-keeper-keeper       N/A   1     1     5h9m | sanzu-connect                 N/A   1     1     5h9m | sanzu-goflow2                 N/A   1     1     5h9m | sanzu-kafka-entity-operator   N/A   1     1     5h8m | sanzu-kafka-kafka             2     N/A   1     5h9m | sanzu-kafka-kafka-exporter    N/A   1     1     5h8m | 
+20:07:31 running: kubectl drain k8s-worker-1 --ignore-daemonsets --delete-emptydir-data --timeout=300s
+20:11:31 drain still running after the hold of 240s: stopping it and uncordoning
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 drain| evicting pod sanzu/chi-sanzu-sanzu-1-1-0
+20:11:31 drain| error when evicting pods/"chi-sanzu-sanzu-1-1-0" -n "sanzu" (will retry after 5s): Cannot evict pod as it would violate the pod's disruption budget.
+20:11:31 uncordon k8s-worker-1: schedulable=True
+20:11:32 waiting[recovery after drain]: not ready: chi-sanzu-sanzu-0-0-0, chk-sanzu-keeper-keeper-0-1-0, sanzu-kafka-dual-1; ClickHouse pods ready 3/4
+20:11:40 waiting[recovery after drain]: not ready: chi-sanzu-sanzu-0-0-0, sanzu-kafka-dual-1; ClickHouse pods ready 3/4
+20:11:44 waiting[recovery after drain]: not ready: sanzu-kafka-dual-1; ClickHouse pods ready 4/4
+20:13:13 waiting[recovery after drain]: not ready: none; ClickHouse pods ready 4/4
+20:13:14 RECOVERED: every pod Ready 345s after the fault started
+20:13:14 traffic for 120s after recovery
+
+RUN FAILED: generator container sanzu-k3s-gen-1 not found (docker ps | grep sanzu-k3s-gen)
+summary so far: {}

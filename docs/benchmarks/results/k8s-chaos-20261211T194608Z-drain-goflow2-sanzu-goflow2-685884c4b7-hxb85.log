@@ -1,0 +1,2 @@
+2026-12-11T12:49:05.288595923-07:00 time=2026-12-11T19:49:05.287Z level=ERROR msg="transport error" error="kafka transport kafka: Failed to produce message to topic flows-raw: dial tcp 10.42.2.47:9093: i/o timeout"
+=== 19:46:59 attach sanzu-goflow2-685884c4b7-hxb85

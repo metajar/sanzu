@@ -1,0 +1,4 @@
+2026-12-11T12:48:37.523959354-07:00 time=2026-12-11T19:48:37.522Z level=INFO msg="starting GoFlow2"
+2026-12-11T12:48:37.523999744-07:00 time=2026-12-11T19:48:37.523Z level=INFO msg="starting collection" scheme=netflow hostname="" port=2055 count=1 workers=2 blocking=false queue_size=1500
+2026-12-11T12:48:37.525259209-07:00 time=2026-12-11T19:48:37.524Z level=INFO msg="starting collection" scheme=sflow hostname="" port=6343 count=1 workers=2 blocking=false queue_size=1500
+=== 19:48:42 attach sanzu-goflow2-685884c4b7-5k6jl

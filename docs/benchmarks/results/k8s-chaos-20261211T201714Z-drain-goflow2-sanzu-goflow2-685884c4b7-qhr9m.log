@@ -1,0 +1,6 @@
+2026-12-11T13:19:50.388566555-07:00 time=2026-12-11T20:19:50.385Z level=INFO msg="transporter closed"
+2026-12-11T13:19:50.398034855-07:00 time=2026-12-11T20:19:50.396Z level=INFO msg="closed HTTP server" http=:8080
+2026-12-11T13:19:50.388566555-07:00 time=2026-12-11T20:19:50.385Z level=INFO msg="transporter closed"
+2026-12-11T13:19:50.398034855-07:00 time=2026-12-11T20:19:50.396Z level=INFO msg="closed HTTP server" http=:8080
+=== 20:18:14 attach sanzu-goflow2-685884c4b7-qhr9m
+=== 20:19:53 attach sanzu-goflow2-685884c4b7-qhr9m
