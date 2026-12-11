@@ -102,8 +102,20 @@ clickhouse:
   resources:
     requests: {cpu: "2", memory: 8Gi}
     limits: {memory: 8Gi}
+  # Pod anti-affinity of the ClickHouse pods. preferred (default): soft, pods share a node when
+  # there are fewer nodes than pods. required: one ClickHouse pod per node (per topologyKey
+  # domain), which needs at least shardsCount x replicasCount schedulable nodes; surplus pods stay
+  # Pending. Required is what lets a node drain finish on node-pinned local storage: the operator's
+  # PodDisruptionBudget (maxUnavailable 1) cannot be held by a pod that cannot reschedule
+  # (deploy/helm/README.md, "Production checklist", High availability).
+  antiAffinity: preferred
+  # Spreading domain: kubernetes.io/hostname (default) or e.g. topology.kubernetes.io/zone.
+  topologyKey: kubernetes.io/hostname
   keeper:
     replicas: 3
+    # Same two keys for the Keeper pods; required needs at least `replicas` nodes.
+    antiAffinity: preferred
+    topologyKey: kubernetes.io/hostname
     storage:
       size: 10Gi
       storageClass: ""
