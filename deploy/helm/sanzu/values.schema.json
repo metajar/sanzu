@@ -3,6 +3,34 @@
   "title": "Sanzu chart values (constrained: the enrichers block, which templates check against enrichers/manifest.json; the exactly-once delivery keys; clickhouse's coldStorage, grafanaLimits, forensicsLimits and queryCache; every other key is left to the templates)",
   "type": "object",
   "properties": {
+    "grafana": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "object",
+          "properties": {
+            "nodePort": {"type": "integer", "minimum": 30000, "maximum": 32767}
+          }
+        },
+        "ingress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "className": {"type": "string"},
+            "annotations": {"type": "object"},
+            "host": {"type": "string"},
+            "path": {"type": "string", "pattern": "^/"},
+            "pathType": {"enum": ["Prefix", "Exact", "ImplementationSpecific"]},
+            "tls": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"secretName": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
     "clickhouse": {
       "type": "object",
       "properties": {

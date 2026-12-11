@@ -426,6 +426,22 @@ grafana:
     type: ClusterIP
     port: 3000
     annotations: {}
+    # Fixed node port (30000-32767) so the URL survives upgrades; only rendered for type
+    # NodePort/LoadBalancer, and refused with ClusterIP. Unset: Kubernetes picks one.
+    # nodePort: 32304
+  # Optional Ingress (networking.k8s.io/v1) to the Grafana Service; works with className traefik and
+  # no annotations. host is required when enabled. With host set and no GF_SERVER_ROOT_URL in env,
+  # GF_SERVER_ROOT_URL becomes https://<host>/ (http:// without tls.secretName). tls block only
+  # with tls.secretName (a kubernetes.io/tls Secret in this namespace). See README "Grafana access".
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    path: /
+    pathType: Prefix
+    tls:
+      secretName: ""
   # SSO: put GF_AUTH_* settings here (generic OAuth or auth proxy), secrets via envFromSecrets.
   # Merged over the chart's env (analytics off, SANZU_CLICKHOUSE_* for the datasource).
   # Generic OAuth example (client secret from a Secret named in envFromSecrets):

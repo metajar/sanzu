@@ -1,0 +1,7 @@
+# expect: nodePort
+grafana:
+  service:
+    type: NodePort
+    nodePort: 8080
+connect:
+  sampleData: true

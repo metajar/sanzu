@@ -1,0 +1,12 @@
+# Grafana Ingress without TLS, own GF_SERVER_ROOT_URL kept, custom path/annotations.
+grafana:
+  env:
+    GF_SERVER_ROOT_URL: https://front.example.com/grafana/
+  ingress:
+    enabled: true
+    host: grafana.example.com
+    path: /grafana
+    pathType: ImplementationSpecific
+    annotations: {x.example/y: "1"}
+connect:
+  sampleData: true
