@@ -61,6 +61,24 @@ for c in $cases; do
         | sed -n '/^NOTES:/,$p' > "$render/$c.notes" || err "helm install --dry-run ($c)"
 done
 
+# 2b. the documented example values (deploy/helm/examples/): lint, render, validate (no assertions)
+for v in deploy/helm/examples/*.yaml; do
+    [ -f "$v" ] || continue
+    c="example-$(basename "$v" .yaml)"
+    if ! out=$(helm lint --strict "$chart" -f "$v" --namespace sanzu 2>&1); then
+        err "helm lint ($v):"; echo "$out" | grep -v 'found symbolic link' >&2; continue
+    fi
+    if ! helm template sanzu "$chart" -f "$v" --namespace sanzu > "$render/$c.yaml.example" 2> "$render/$c.err"; then
+        err "helm template ($v):"; grep -v 'found symbolic link' "$render/$c.err" >&2; continue
+    fi
+    if ! out=$(kubeconform -strict -summary=false -kubernetes-version "$KUBE_VERSION" \
+            -cache "$cache/kubeconform" -schema-location default \
+            -schema-location "$cache/crds/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json" \
+            "$render/$c.yaml.example" 2>&1); then
+        err "kubeconform ($v):"; echo "$out" >&2
+    fi
+done
+
 # 3. values that must refuse to render
 for v in tests/helm/values-fail/*.yaml; do
     [ -f "$v" ] || continue

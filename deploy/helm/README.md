@@ -427,7 +427,7 @@ A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.y
 - `connect.sampleData: true`: flows are enriched with the repo's **sample** data only ([Enrichment data](#enrichment-data)).
 - Not production sizing: the sizes fit three lab nodes, not a target rate ([Sizing and scaling](#sizing-and-scaling)).
 
-The example values file is not part of `make test-helm`'s render checks (they cover `tests/helm/values/` only); if you edit it, render it yourself with `helm template`.
+`make test-helm` lints, renders and validates the example values (no assertions beyond that).
 
 ## High availability (milestone 5)
 
