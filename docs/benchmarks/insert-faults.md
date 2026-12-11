@@ -405,6 +405,14 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
       (an unreadable partition is a per-partition fetch error, also logged and retried) therefore log at ERROR and never end
       the input. The Docker stack uses no SASL, so a credential or ACL change cannot be tried there; the equivalent that
       applies, the group deleted while Connect runs, is in the repro plan below.
+    - **A crash on a malformed record.** prod-perf's fuzzing found that a malformed `flows-raw` record can SIGSEGV Connect inside
+      the protobuf decoder (hyperpb). That is a Go runtime fatal error: it prints `fatal error` / `unexpected fault address`
+      / `SIGSEGV` and a stack to stderr only, with no structured or `sanzu_exit` line, exits 2, and repeats on the same offset
+      after every restart. It is a candidate here only weakly: in run 1 the input was the goflow2 generator alone, which
+      encodes valid records. Evidence that would tell: a `fatal error`/`SIGSEGV` block in the container's log (`docker logs`
+      keeps the output of every run of the container), exit code 2 in `docker inspect`, and a consumer-group offset that did
+      not move between restarts (`kafka-consumer-groups.sh --describe`: the same CURRENT-OFFSET on the partition whose
+      LOG-END-OFFSET is ahead). A SIGKILL with no log leaves exit 137, a runtime fatal error exit 2.
     - **Not excluded:** a SIGKILL with no kernel OOM line (a docker restart policy restarts it after `docker kill` too, and
       `RestartCount` counts those; `freeze_kill_connect` is such a kill), a runtime fatal error that goes to stderr only
       (concurrent map access, stack overflow), or a harness action that stops Connect that I could not find. The harness read
