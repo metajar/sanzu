@@ -122,6 +122,7 @@ def check_goflow2(docs, case):
                 "-transport.kafka.metadata.refresh=1m", "-transport.kafka.buffer.messages=100000"]
     for a in producer:
         t.ok(a in args, f"{case}: goflow2 producer arg {a}")
+    t.eq(sorted(a for a in args if a.startswith("-transport.kafka.") and args.count(a) > 1), [], f"{case}: no goflow2 transport flag twice")
     if case == "default":
         dflags = [l.strip()[2:] for l in docker.splitlines() if l.strip().startswith("- -transport.kafka.")]
         t.ok(all(a in dflags for a in producer), f"{case}: goflow2 producer flags match Docker ({dflags})")
