@@ -398,6 +398,13 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
       off and polls again. A deleted or reset consumer group is handled by franz-go as a rebalance. The sink output returns
       `ErrTypeClosed`/`ErrEndOfInput` nowhere, and a Connect error is retried. So the input-closed exit is a candidate that
       the source does not support.
+    - **Group errors, lost group, auth (franz-go 1.22.2, `consumer_group.go` `manageFailWait`).** Any group-management error
+      other than a cancelled context is treated as a lost group: `onLost` runs, a `ErrGroupSession` error is injected into
+      the poll (Connect logs it at ERROR as "Kafka poll error"), "group manage loop errored" is logged at ERROR, and the
+      loop retries with a backoff, forever. A deleted or reset group, a broker restart, and an authorization or TLS failure
+      (an unreadable partition is a per-partition fetch error, also logged and retried) therefore log at ERROR and never end
+      the input. The Docker stack uses no SASL, so a credential or ACL change cannot be tried there; the equivalent that
+      applies, the group deleted while Connect runs, is in the repro plan below.
     - **Not excluded:** a SIGKILL with no kernel OOM line (a docker restart policy restarts it after `docker kill` too, and
       `RestartCount` counts those; `freeze_kill_connect` is such a kill), a runtime fatal error that goes to stderr only
       (concurrent map access, stack overflow), or a harness action that stops Connect that I could not find. The harness read
