@@ -37,6 +37,7 @@ test: ## Unit-level checks that need no running stack
 	@if [ -f tests/dashboards_static.py ]; then python3 tests/dashboards_static.py; fi
 	python3 tests/sampling_error.py --static
 	python3 generator/flowgen.py --selftest
+	python3 tests/eo_lib.py --selftest
 	tests/loadtest_static.sh
 	tests/site_check.sh
 	python3 tests/provenance.py --static
