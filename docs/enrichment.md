@@ -138,7 +138,7 @@ On the golden records 11 of 2,044 fall back (6 `decode`, 5 `value`; all of them 
 
 ## Adding, replacing or removing a processor
 
-Processors are independent (N1). Each owns its resource file, its data, its unit test (`connect/tests/enrich_<name>_test.yaml`, which runs against `connect/tests/harness/<name>.yaml`, the resource alone) and its columns. `tests/enrichment_check.sh` proves this. For each processor in turn, in a temp copy of `connect/`, it deletes the processor's `resource:` line, file, test and harness. Then the pipeline must still lint, the other processors' tests must pass, and every fixture record must still produce an unerrored 43-column row.
+Processors are independent (N1). Each owns its resource file, its data, its unit test (`connect/tests/enrich_<name>_test.yaml`, which runs against `connect/tests/harness/<name>.yaml`, the resource alone) and its columns. `tests/enrichment_check.sh` proves this. For each processor in turn, in a temp copy of `connect/`, it deletes the processor's `resource:` line, file, test and harness. Then the pipeline must still lint, the other processors' tests must pass, and every fixture record must still produce an unerrored 43-column row. The differential test in `enrichers/build/connect/golden` (`removed/<name>`) checks the same in both [pipeline forms](#pipeline-forms): same rows and metrics, nothing flagged or filled for the removed processor.
 
 **Add** a processor `<name>`:
 1. Write `connect/processors/<name>.yaml` with one `processor_resources` entry labelled `enrich_<name>`. Start it with a header comment (N5) that gives the columns filled, data source, key, miss rule, refresh and metrics.
@@ -157,7 +157,7 @@ Processors are independent (N1). Each owns its resource file, its data, its unit
 **Replace:** keep the label and columns, swap the file body or the data, and update the unit test.
 
 **Remove:**
-1. Delete the `resource:` line, the processor file, its test and harness, and its builder and data.
+1. Delete the processor file, its `- resource: enrich_<name>` line in `flow_bloblang` (`connect/processors/flow.yaml`), its test and harness, and its builder and data. The native form runs a processor only while its `enrich_<name>` resource exists, so this removes it from both [pipeline forms](#pipeline-forms). For `enrich_plugins`, also delete its line under `flow_native` and write `plugins: []`.
 2. Its columns keep their defaults. Never drop columns (PRD S9).
 3. Update the exact expectations in `connect/tests/pipeline_test.yaml`.
 

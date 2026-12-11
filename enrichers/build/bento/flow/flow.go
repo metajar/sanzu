@@ -191,6 +191,11 @@ func (p *proc) snapshot(ctx context.Context) *data {
 		if cur != nil && (cur.mode[i] != modeBroken || !changed(cur.stamps[i], files)) {
 			continue
 		}
+		if cur == nil && !hasResource(p.res, "enrich_"+procNames[i]) {
+			next.mode[i] = modeAbsent // fixed by the config: never looked at again
+			log.Infof("%s: no resource enrich_%s, %s enrichment off (as in the Bloblang form)", ProcessorName, procNames[i], procNames[i])
+			continue
+		}
 		st := stamps(files) // before reading: a change during it is seen next time
 		// Data the native path reads (the generated files, exactly) builds the core too, so the
 		// core is built only when it does not: to tell a broken file (the core fails: flag and

@@ -16,3 +16,8 @@ import (
 func probeCore(ctx context.Context, res *service.Resources, name string) error {
 	return res.AccessProcessor(ctx, name, func(*service.ResourceProcessor) {})
 }
+
+// hasResource reports whether the processor resource `name` (an enrich_<name> guard) exists in
+// the config: a removed processor (its file and `resource:` line deleted) is removed from the
+// native form too.
+func hasResource(res *service.Resources, name string) bool { return res.HasProcessor(name) }

@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -247,8 +248,8 @@ func newPipelineAt(t testing.TB, threads, mode, root string, sink func(out)) (se
 	}
 	files, _ := filepath.Glob(filepath.Join(root, "processors", "*.yaml"))
 	sort.Strings(files)
-	if len(files) < 5 {
-		t.Fatalf("expected the processor resources, found %v", files)
+	if !slices.Contains(files, filepath.Join(root, "processors", "flow.yaml")) {
+		t.Fatalf("expected the processor resources (flow.yaml), found %v", files)
 	}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
@@ -417,9 +418,31 @@ func TestGolden(t *testing.T) {
 				refMetrics = metrics
 			} else {
 				checkNative(t, ins, outs, refMetrics, metrics)
+				checkCoverage(t, ins)
 			}
 			checkGolden(t, mode, ins, outs, want)
 		})
+	}
+}
+
+// nGenerated: the first records of testdata/flows-raw.jsonl are gen_testdata.py's traffic mix
+// (N_POOL), the rest its hand-made edge cases.
+const nGenerated = 2000
+
+// checkCoverage: the native form handles at least 99.9 % of the generated records itself, so
+// that handing records to flow_bloblang cannot hide a native path that does little. The
+// fallback counter does not say which records it counted, so the generated records run alone.
+func checkCoverage(t *testing.T, ins []input) {
+	t.Helper()
+	_, m := run(t, "native", ins[:nGenerated], 250, true)
+	fb := fallbacks(m)
+	total := 0
+	for _, n := range fb {
+		total += n
+	}
+	t.Logf("native: %d of the %d generated records handed to flow_bloblang %v", total, nGenerated, fb)
+	if total > nGenerated/1000 {
+		t.Errorf("native form handed %d of the %d generated records to flow_bloblang (%v), want <= 0.1 %% (%d)", total, nGenerated, fb, nGenerated/1000)
 	}
 }
 

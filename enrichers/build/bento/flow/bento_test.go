@@ -15,6 +15,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -272,4 +273,49 @@ func TestBentoForms(t *testing.T) {
 		t.Errorf("only %d rows (want the golden ones and many mutated ones)", rows)
 	}
 	t.Logf("%d records (%d rows) equal in Bento's two forms", len(raws), rows)
+
+	// enrich_prefix removed (its file and `resource:` line): sanzu_flow finds no such resource
+	// (hasResource, through Bento's manager) and leaves prefix out, as the Bloblang form does.
+	t.Run("removed_prefix", func(t *testing.T) {
+		rm := t.TempDir()
+		for _, d := range []string{"proto", "enrichers", "data"} {
+			target, _ := os.Readlink(filepath.Join(root, d))
+			if target == "" {
+				target = filepath.Join(root, d)
+			}
+			if err := os.Symlink(target, filepath.Join(rm, d)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		src, _ := filepath.Abs(filepath.Join(repo, "connect", "processors"))
+		if err := os.Mkdir(filepath.Join(rm, "processors"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		es, _ := os.ReadDir(src)
+		for _, e := range es {
+			if e.Name() == "prefix.yaml" {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(src, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.Name() == "flow.yaml" {
+				b = regexp.MustCompile(`(?m)^[ \t]*- resource: enrich_prefix[ \t]*\n`).ReplaceAll(b, nil)
+			}
+			if err := os.WriteFile(filepath.Join(rm, "processors", e.Name()), b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ref := runBento(t, "bloblang", rm, msgs[:1])
+		got := runBento(t, "native", rm, msgs[:1])
+		for i := range ref {
+			if !bytes.Equal(ref[i].body, got[i].body) || ref[i].err != got[i].err {
+				t.Fatalf("record %d differs:\n  bloblang %s\n  native   %s", i, ref[i].body, got[i].body)
+			}
+			if bytes.Contains(got[i].body, []byte(`"prefix"`)) {
+				t.Fatalf("record %d still flagged prefix: %s", i, got[i].body)
+			}
+		}
+	})
 }

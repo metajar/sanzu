@@ -621,6 +621,36 @@ func goldenRaw(t testing.TB) []rawIn {
 // --- scenarios -----------------------------------------------------------------------------
 
 // copyRoot makes a /connect tree whose data/gen is a writable copy of the fleet data.
+// ownProcessors replaces root/processors (a link to the checkout's connect/processors) with a
+// copy, for a test that edits or deletes processor files.
+func ownProcessors(t testing.TB, root string) {
+	t.Helper()
+	dir := filepath.Join(root, "processors")
+	src, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dir); err != nil { // the link only
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range es {
+		b, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, e.Name()), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func copyRoot(t testing.TB) (root, gen string) {
 	root = connectRoot(t, repoRoot(t))
 	gen = t.TempDir()
@@ -758,6 +788,43 @@ func TestDifferential(t *testing.T) {
 			})
 		}
 	})
+	// A processor removed (N1, docs/enrichment.md "Remove"): its file and its `resource:` lines
+	// deleted. Both forms leave its columns as normalize wrote them, flag nothing for it and
+	// count nothing; the other processors are unchanged.
+	for _, name := range []string{"exporter", "interface", "geoip", "prefix", "plugins"} {
+		t.Run("removed/"+name, func(t *testing.T) {
+			root, _ := copyRoot(t)
+			ownProcessors(t, root) // processors/ is a link to the checkout: never edit through it
+			file := name
+			if name == "plugins" {
+				file = "enrich_plugins"
+			}
+			if err := os.Remove(filepath.Join(root, "processors", file+".yaml")); err != nil {
+				t.Fatal(err)
+			}
+			edit(t, filepath.Join(root, "processors", "flow.yaml"), func(s string) string {
+				out := regexp.MustCompile(`(?m)^[ \t]*- resource: enrich_`+name+`[ \t]*\n`).ReplaceAllString(s, "")
+				if out == s {
+					t.Fatalf("flow.yaml has no resource: enrich_%s line", name)
+				}
+				if name == "plugins" { // an empty list must be written out (flow.yaml says so)
+					out = strings.Replace(out, "      plugins:\n", "      plugins: []\n", 1)
+				}
+				return out
+			})
+			ins := append(append([]rawIn(nil), all[:400]...), gen[len(gen)-200:]...)
+			if fb := compareForms(t, root, ins, 100); fb["data_file"] > 0 {
+				t.Errorf("native handed the flows over: %v", fb)
+			}
+			outs, _ := runRaw(t, "native", root, ins, 100)
+			for _, o := range outs {
+				if bytes.Contains(o.Body, []byte(`"`+name+`"`)) {
+					t.Fatalf("a row still names %s: %s", name, o.Body)
+				}
+			}
+		})
+	}
+
 	// Without the Bloblang form's cost: with the slowest broken file, the native form takes
 	// about as long as with healthy data (pipeline start-up dominates both runs).
 	t.Run("degraded_speed/prefixes.mmdb", func(t *testing.T) {
