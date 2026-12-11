@@ -9,6 +9,7 @@ replace github.com/metajar/sanzu/enrichers/sink => ../../sink
 require (
 	github.com/metajar/sanzu/enrichers v0.0.0
 	github.com/metajar/sanzu/enrichers/sink v0.0.0
+	github.com/oschwald/geoip2-golang v1.9.0
 	github.com/warpstreamlabs/bento v1.23.0
 )
 
@@ -96,7 +97,6 @@ require (
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nsf/jsondiff v0.0.0-20230430225905-43f6cf3098c1 // indirect
 	github.com/oklog/ulid/v2 v2.1.1 // indirect
-	github.com/oschwald/geoip2-golang v1.9.0 // indirect
 	github.com/oschwald/maxminddb-golang v1.11.0 // indirect
 	github.com/parquet-go/bitpack v1.0.0 // indirect
 	github.com/parquet-go/jsonlite v1.5.0 // indirect

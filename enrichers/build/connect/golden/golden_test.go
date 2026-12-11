@@ -44,6 +44,7 @@ import (
 	_ "github.com/redpanda-data/connect/v4/public/components/pure/extended"
 
 	_ "github.com/metajar/sanzu/enrichers/build/connect/engine"
+	_ "github.com/metajar/sanzu/enrichers/build/connect/flow"
 	_ "github.com/metajar/sanzu/enrichers/build/connect/sink"
 	_ "github.com/metajar/sanzu/enrichers/customer"
 	_ "github.com/metajar/sanzu/enrichers/netbox"
@@ -69,7 +70,8 @@ type out struct {
 	Err     string
 	// metadata the output reads
 	Partition, Offset, Key, SanzuRaw *string
-	hasMeta                          bool
+	// all metadata, sorted "key=type:value" lines (the differential test compares it)
+	Meta string
 }
 
 func repoRoot(t testing.TB) string {
@@ -143,12 +145,20 @@ func pipelineSection(t testing.TB, cfg string) string {
 	return ""
 }
 
-// run feeds the inputs through the real pipeline in batches of `batch` (consecutive records)
-// and returns every output message in the order received. withMeta=false leaves out the
-// kafka_* metadata (the unit-test path).
-func run(t *testing.T, ins []input, batch int, withMeta bool) []out {
+// The two forms of the pipeline's hot path (connect/processors/flow.yaml, CONNECT_PIPELINE).
+var modes = []string{"bloblang", "native"}
+
+// noLint builds the pipeline without config linting, as Connect runs with --chilled (a broken
+// data file is then a runtime error of its enrich_* core, not a start-up error).
+var noLint bool
+
+// run feeds the inputs through the real pipeline (CONNECT_PIPELINE=mode) in batches of `batch`
+// (consecutive records) and returns every output message in the order received, and the
+// sanzu_enrich_* / sanzu_flow_* metric calls. withMeta=false leaves out the kafka_* metadata
+// (the unit-test path).
+func run(t *testing.T, mode string, ins []input, batch int, withMeta bool) ([]out, map[string]seriesRec) {
 	var got []out
-	send, stop := newPipeline(t, "1", func(o out) { got = append(got, o) })
+	send, stop, m := newPipeline(t, "1", mode, func(o out) { got = append(got, o) })
 	for next := 0; next < len(ins); {
 		end := min(next+batch, len(ins))
 		if err := send(batchOf(ins[next:end], withMeta)); err != nil {
@@ -157,7 +167,7 @@ func run(t *testing.T, ins []input, batch int, withMeta bool) []out {
 		next = end
 	}
 	stop()
-	return got
+	return got, m.snapshot()
 }
 
 // batchOf makes one input batch, with the metadata kafka_franz sets unless withMeta is false.
@@ -176,12 +186,18 @@ func batchOf(ins []input, withMeta bool) service.MessageBatch {
 	return mb
 }
 
-// newPipeline builds the real pipeline (CONNECT_THREADS=threads) and starts it. send blocks until
-// the batch has gone through the whole pipeline and out; sink (may be nil) sees every output
-// message, from one goroutine at a time per thread (the test uses one thread). stop drains it.
-func newPipeline(t testing.TB, threads string, sink func(out)) (send func(service.MessageBatch) error, stop func()) {
+// newPipeline builds the real pipeline (CONNECT_THREADS=threads, CONNECT_PIPELINE=mode) and
+// starts it. send blocks until the batch has gone through the whole pipeline and out; sink (may
+// be nil) sees every output message, from one goroutine at a time per thread (the test uses one
+// thread). stop drains it. m records the enrich and fallback metrics.
+func newPipeline(t testing.TB, threads, mode string, sink func(out)) (send func(service.MessageBatch) error, stop func(), m *capture) {
+	return newPipelineAt(t, threads, mode, connectRoot(t, repoRoot(t)), sink)
+}
+
+// newPipelineAt is newPipeline with the /connect tree at root (connectRoot or a copy of it).
+func newPipelineAt(t testing.TB, threads, mode, root string, sink func(out)) (send func(service.MessageBatch) error, stop func(), m *capture) {
 	repo := repoRoot(t)
-	root := connectRoot(t, repo)
+	t.Setenv("CONNECT_PIPELINE", mode)
 	t.Setenv("SANZU_PROTOBUF_OPERATOR", "decode")
 	t.Setenv("CONNECT_THREADS", threads) // golden: 1 thread, output order = input order
 	for _, e := range []string{"SANZU_ENRICH_CUSTOMER_ENABLED", "SANZU_ENRICH_NETBOX_DEVICE_ENABLED", "SANZU_ENRICH_NETBOX_INTERFACE_ENABLED"} {
@@ -194,6 +210,9 @@ func newPipeline(t testing.TB, threads string, sink func(out)) (send func(servic
 		t.Fatal(err)
 	}
 	sb := service.NewStreamBuilder()
+	if noLint {
+		sb.DisableLinting()
+	}
 	// StreamBuilder brokers the producer/consumer funcs with the config's input and output, and
 	// the default ones are stdin/stdout: pin them to an idle inproc input and a drop output.
 	if err := sb.SetYAML("input:\n  inproc: golden_unused\noutput:\n  drop: {}\n" + rewrite(pipelineSection(t, string(cfg)))); err != nil {
@@ -202,7 +221,10 @@ func newPipeline(t testing.TB, threads string, sink func(out)) (send func(servic
 	if err := sb.SetLoggerYAML(`level: NONE`); err != nil {
 		t.Fatal(err)
 	}
-	files, _ := filepath.Glob(filepath.Join(repo, "connect", "processors", "*.yaml"))
+	if err := sb.SetMetricsYAML(`golden_capture: {}`); err != nil {
+		t.Fatal(err)
+	}
+	files, _ := filepath.Glob(filepath.Join(root, "processors", "*.yaml"))
 	sort.Strings(files)
 	if len(files) < 5 {
 		t.Fatalf("expected the processor resources, found %v", files)
@@ -255,6 +277,16 @@ func newPipeline(t testing.TB, threads string, sink func(out)) (send func(servic
 				}
 				o.SanzuRaw = &h
 			}
+			var meta []string
+			_ = m.MetaWalkMut(func(k string, v any) error {
+				if b, ok := v.([]byte); ok {
+					v = hex.EncodeToString(b)
+				}
+				meta = append(meta, fmt.Sprintf("%s=%T:%v", k, v, v))
+				return nil
+			})
+			sort.Strings(meta)
+			o.Meta = strings.Join(meta, "\n")
 			sink(o)
 		}
 		return nil
@@ -264,6 +296,10 @@ func newPipeline(t testing.TB, threads string, sink func(out)) (send func(servic
 	stream, err := sb.Build()
 	if err != nil {
 		t.Fatalf("build: %v", err)
+	}
+	m = takeCapture()
+	if m == nil {
+		t.Fatal("the golden_capture metrics exporter was not built")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	errc := make(chan error, 1)
@@ -278,7 +314,7 @@ func newPipeline(t testing.TB, threads string, sink func(out)) (send func(servic
 			t.Fatalf("run: %v", err)
 		}
 	}
-	return send, stop
+	return send, stop, m
 }
 
 func jstr(s string) string { b, _ := json.Marshal(s); return string(b) }
@@ -350,7 +386,50 @@ func TestGolden(t *testing.T) {
 		want[false][c], want[true][c] = true, true
 	}
 
-	outs := run(t, ins, 250, true)
+	// The reference (CONNECT_PIPELINE=bloblang) first: the native form must give the same bytes,
+	// the same metric calls, and handle the records itself.
+	var refMetrics map[string]seriesRec
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
+			outs, metrics := run(t, mode, ins, 250, true)
+			if mode == "bloblang" {
+				refMetrics = metrics
+			} else {
+				checkNative(t, ins, outs, refMetrics, metrics)
+			}
+			checkGolden(t, mode, ins, outs, want)
+		})
+	}
+}
+
+// checkNative: the native form ran its records itself (sanzu_flow_fallback_total) and made the
+// same enrich metric calls as the Bloblang form.
+func checkNative(t *testing.T, ins []input, outs []out, ref, got map[string]seriesRec) {
+	t.Helper()
+	fb := fallbacks(got)
+	errored, total := 0, 0
+	for _, o := range outs {
+		if o.Errored {
+			errored++
+		}
+	}
+	for _, n := range fb {
+		total += n
+	}
+	t.Logf("native: %d records, %d handed to flow_bloblang %v (%d errored there)", len(ins), total, fb, errored)
+	// the generated part of the input (the first 2,000 records) and the hand-made rows that do
+	// not error are handled natively, within 0.1 %
+	if total-errored > len(ins)/1000 {
+		t.Errorf("native form handed %d non-failing records to flow_bloblang (%v), allowed %d", total-errored, fb, len(ins)/1000)
+	}
+	if ref != nil {
+		if d := diffMetrics(ref, got, 5); len(d) > 0 {
+			t.Errorf("enrich metrics differ between the two forms:\n  %s", strings.Join(d, "\n  "))
+		}
+	}
+}
+
+func checkGolden(t *testing.T, mode string, ins []input, outs []out, want map[bool]map[string]bool) {
 	if len(outs) != len(ins) {
 		t.Fatalf("%d records in, %d messages out", len(ins), len(outs))
 	}
@@ -401,7 +480,7 @@ func TestGolden(t *testing.T) {
 	// The golden file, byte for byte.
 	got := render(outs)
 	path := "testdata/golden.jsonl"
-	if *update {
+	if *update && mode == "bloblang" { // the reference writes it; native is then compared to it
 		if err := os.WriteFile(path, got, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -434,7 +513,8 @@ func TestGolden(t *testing.T) {
 
 	// Batch size must not matter: one record per batch gives the same bytes.
 	t.Run("batch_of_1", func(t *testing.T) {
-		if b := render(run(t, ins, 1, true)); !bytes.Equal(b, got) {
+		o1, _ := run(t, mode, ins, 1, true)
+		if b := render(o1); !bytes.Equal(b, got) {
 			t.Fatal("output with one record per batch differs from output with batches of 250")
 		}
 	})
@@ -444,7 +524,7 @@ func TestGolden(t *testing.T) {
 	t.Run("no_kafka_metadata", func(t *testing.T) {
 		sub := ins[:60]
 		sub = append(sub[:len(sub):len(sub)], ins[len(ins)-12:]...) // includes the malformed tail
-		bare := run(t, sub, 20, false)
+		bare, _ := run(t, mode, sub, 20, false)
 		if len(bare) != len(sub) {
 			t.Fatalf("%d in, %d out", len(sub), len(bare))
 		}
