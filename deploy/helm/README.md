@@ -300,6 +300,36 @@ Today every Grafana user reads flows as the one ClickHouse user `grafana`, so `s
 
 Decision for the owner (with legal/DPO, PRD X3): is "who searched for which IP" required for the pilot, and if so is option 1 enough or is option 2's proxy worth building?
 
+## Grafana access
+
+The bundled Grafana is a ClusterIP Service by default: reach it with `kubectl -n sanzu port-forward svc/<release>-grafana 3000:3000`. Two ways to expose it:
+
+- **NodePort** (labs, k3s): `grafana.service.type: NodePort` and `grafana.service.nodePort: 32304` (30000-32767; the chart refuses a nodePort with type ClusterIP and the schema refuses one out of range). A fixed port keeps the URL stable across upgrades; unset, Kubernetes picks one. The login is then served over plain HTTP on every node address, so use it only on a trusted network.
+- **Ingress**: `grafana.ingress.enabled: true` with `host` (required), optional `className`, `annotations`, `path` (`/`), `pathType` (`Prefix`) and `tls.secretName`. It renders a `networking.k8s.io/v1` Ingress to the Grafana Service port `http` and needs no annotations on Traefik (k3s default): `className: traefik`. The `tls:` block appears only when `tls.secretName` is set. With `host` set and no `GF_SERVER_ROOT_URL` in `grafana.env`, the chart sets `GF_SERVER_ROOT_URL` to `https://<host>/` (`http://<host>/` without TLS), which Grafana needs for OAuth redirects. A `grafana.env` value wins; set it yourself when Grafana is served under a sub-path.
+
+```yaml
+grafana:
+  ingress:
+    enabled: true
+    className: traefik
+    host: grafana.example.internal
+    tls:
+      secretName: grafana-tls
+```
+
+The TLS Secret is a `kubernetes.io/tls` Secret in the release namespace (or let cert-manager create it with the `cert-manager.io/cluster-issuer` annotation on the Ingress):
+
+```sh
+kubectl -n sanzu create secret tls grafana-tls --cert=tls.crt --key=tls.key
+```
+
+For production:
+
+- Put SSO in front (generic OAuth settings in [Security](#security-prd-x1) and `grafana.env` in values.yaml) or an authenticating proxy, and set `GF_AUTH_DISABLE_LOGIN_FORM: "true"` once SSO works, so the local admin form is not exposed.
+- Never expose the admin login over plain HTTP on an untrusted network: use the Ingress with TLS, not a bare NodePort.
+- Rotate the generated admin password (Secret `<release>-grafana-admin`, key `admin-password`; or bring your own with `grafana.adminSecret`), and restart Grafana after changing the Secret.
+- Viewers need read-only access only: map SSO groups to the `Viewer` role (`GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH`) and give `Admin` to few people. Whatever the role, Grafana reaches ClickHouse as the read-only `grafana` and `grafana_forensics` users.
+
 ## Sizing and scaling
 
 Connect is the tier that needs cores; it is CPU-bound and scales with replicas in one consumer group

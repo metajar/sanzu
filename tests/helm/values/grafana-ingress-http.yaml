@@ -1,0 +1,7 @@
+# Grafana Ingress without TLS and no GF_SERVER_ROOT_URL: derived http://<host>/.
+grafana:
+  ingress:
+    enabled: true
+    host: grafana.lab.local
+connect:
+  sampleData: true

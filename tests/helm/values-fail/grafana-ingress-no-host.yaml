@@ -1,0 +1,6 @@
+# expect: grafana.ingress.enabled needs grafana.ingress.host
+grafana:
+  ingress:
+    enabled: true
+connect:
+  sampleData: true

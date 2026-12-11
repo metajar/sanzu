@@ -1,0 +1,6 @@
+# expect: grafana.service.nodePort is set but grafana.service.type is ClusterIP
+grafana:
+  service:
+    nodePort: 32304
+connect:
+  sampleData: true
