@@ -44,9 +44,11 @@ const (
 // Test hooks.
 var (
 	exitProcess = os.Exit
-	newBackend  = func(cfg core.HTTPConfig) (core.Backend, error) { return core.NewHTTPBackend(cfg) }
-	tweakCore   func(*core.Config)
-	metricsTee  core.Metrics
+	// terminationLogPath is a test hook.
+	terminationLogPath = TerminationLogPath
+	newBackend         = func(cfg core.HTTPConfig) (core.Backend, error) { return core.NewHTTPBackend(cfg) }
+	tweakCore          func(*core.Config)
+	metricsTee         core.Metrics
 )
 
 func outputSpec() *service.ConfigSpec {
@@ -149,8 +151,7 @@ func newOutput(conf *service.ParsedConfig, res *service.Resources) (service.Batc
 		NoHeal:              !heal,
 		PredecessorWatchdog: dur("predecessor_watchdog"),
 		OnFatal: func(reason string) {
-			res.Logger().Errorf("sanzu_clickhouse: %s: exiting so that the process is restarted", reason)
-			exitProcess(3)
+			fatalExit(res.Logger().Errorf, reason)
 		},
 		TopologyRefresh: time.Minute,
 		Log:             slog.New(&logHandler{l: res.Logger()}),

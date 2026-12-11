@@ -214,6 +214,40 @@ tests:
               summary: "Connect output clickhouse is failing (0.10 errors/s)"
               description: "Connect output clickhouse has reported errors for 5 minutes. Writes are retried, so lag grows until the output recovers."
 
+  # SanzuConnectRestartLoop: more than 2 starts (changes of process_start_time_seconds) in 15 minutes, per
+  # instance. A single restart, a start-time series that appears once (a rolling update gives a new
+  # instance) and a stable process stay silent.
+  - name: connect restart loop
+    interval: 1m
+    input_series:
+      # connect:4195 restarts at minutes 2, 5, 8 (3 starts)
+      - series: 'process_start_time_seconds{job="connect", instance="connect:4195"}'
+        values: '1000x1 2000x2 3000x2 4000x2 5000x20'
+      # connect-b: one restart (a deploy)
+      - series: 'process_start_time_seconds{job="connect", instance="connect-b:4195"}'
+        values: '1000x5 2000x25'
+      # connect-c: a new instance born at minute 10 (rolling update): no change
+      - series: 'process_start_time_seconds{job="connect", instance="connect-c:4195"}'
+        values: '_x10 7000x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuConnectRestartLoop
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: SanzuConnectRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: connect
+              instance: connect:4195
+            exp_annotations:
+              summary: "Connect connect:4195 restarted 3 times in 15 minutes"
+              description: "The Connect process on connect:4195 started again 3 times in 15 minutes. Find out why it exits: Kubernetes: `kubectl -n <ns> describe pod <pod>` (Last State, Exit Code, Reason OOMKilled, Message = the sanzu_exit line); Docker: `docker inspect <container>` (State.ExitCode, State.OOMKilled) and `docker logs <container> | grep sanzu_exit`. Exit code 137 with OOMKilled is the memory limit; docs/operations-runbook.md#sanzuconnectrestartloop lists every exit code."
+      # the changes leave the 15-minute window: resolved
+      - eval_time: 25m
+        alertname: SanzuConnectRestartLoop
+        exp_alerts: []
+
   # SanzuEnrichmentDataStale: geoip older than 35 days, the inventories (exporter,
   # interface, prefix) older than 90 days, for 15 minutes. A weekly-stable
   # inventory (8 days) and a monthly GeoIP DB (30 days) stay silent.
