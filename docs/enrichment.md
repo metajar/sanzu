@@ -130,6 +130,8 @@ Set it with Docker `CONNECT_PIPELINE` (`deploy/docker/connect.yaml`) or Helm `co
 
 On the golden records 11 of 2,044 fall back (6 `decode`, 5 `value`; all of them go to the DLQ either way). A high fallback rate with `data_file` means a data file the builders did not write; the flows are still correct, at Bloblang cost.
 
+**Metric labels.** The `sanzu_enrich_*` values per `processor` are the same in both forms, but Connect adds its own `label` and `path` labels, and those differ: the Bloblang form has one series per `metric` step of each `enrich_*` resource (empty `label`, `path` = that step), the native form one per processor, all with `label="flow_native"` and the `path` of that resource. Aggregate these metrics by `processor`, never by `label` or `path`; `tests/enrich_metric_labels.py` (in `make test`) fails if a rule, promtool test or dashboard does otherwise.
+
 **When to use `bloblang`.** Only to run your own Bloblang processor inside the hot path (step 4 of [Adding a processor](#adding-replacing-or-removing-a-processor)), or as a precaution after an upgrade if the native form misbehaves. Switching needs a Connect restart and changes nothing in the stored data. Custom fields that come from another system belong in an [enricher](enrichers.md): both forms run `enrich_plugins` after the four processors.
 
 **Data reload.** Neither form reloads data while running: both read the data files at the first flow. A file that could not be read is tried again ([Missing or corrupt data files](#missing-or-corrupt-data-files)).

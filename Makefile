@@ -46,6 +46,7 @@ test: ## Unit-level checks that need no running stack
 	tests/migrations_mv_alter.sh
 	python3 tests/retention_static.py
 	python3 tests/query_lanes_static.py
+	python3 tests/enrich_metric_labels.py
 
 check: ## Every test target that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check

@@ -28,6 +28,10 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   `CONNECT_PIPELINE=bloblang` (Docker) or `connect.pipeline.mode: bloblang` (Helm) selects the Bloblang form,
   for a Bloblang processor of your own in the hot path. A broken data file no longer costs 5-300 ms of CPU per
   flow in the native form (the Bloblang form still tries to build the processor for every flow).
+  Under `CONNECT_PIPELINE=native` (`connect.pipeline.mode: native`) the `sanzu_enrich_*` series of the four
+  processors carry `label="flow_native"` and that resource's `path` instead of the Bloblang form's per-step
+  `label`/`path` values: aggregate them by `processor` (every shipped rule and dashboard does;
+  `tests/enrich_metric_labels.py` in `make test` keeps it so).
 - **Exactly-once delivery into raw** ([docs/delivery.md](docs/delivery.md)), the new default
   (`connect.delivery: exactly-once`, Docker `SANZU_DELIVERY`). Connect cuts each partition into blocks with a
   gapless sequence, looks up which (partition, offset) pairs ClickHouse already holds (projection `prov_bm`,
