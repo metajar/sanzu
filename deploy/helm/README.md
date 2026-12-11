@@ -582,7 +582,7 @@ kubectl -n <ns> logs job/backup-manual-1      # "BACKUP_CREATED", then "backup: 
 ```
 
 **Verify a backup by restoring it into a scratch database** (never touches `sanzu.*`; tested on the k3s lab, results in [docs/benchmarks/k8s-backup.md](../../docs/benchmarks/k8s-backup.md)).
-`RESTORE ... AS <other name>` alone fails with `REPLICA_ALREADY_EXISTS`: the backup keeps each table's Keeper path, which the live tables already use. Create the scratch tables yourself with their own Keeper path, then restore into them. `allow_different_table_def=1` is needed because the definition differs by that path (without it: `CANNOT_RESTORE_TABLE`).
+Do not run `RESTORE ... AS <other name>` alone: the backup keeps each table's Keeper path, which the live tables already use, so the restored table would claim the live tables' replica path (expected to fail with `REPLICA_ALREADY_EXISTS`; not run on the lab, to keep the live tables' Keeper nodes untouched). Create the scratch tables yourself with their own Keeper path, then restore into them. `allow_different_table_def=1` is needed because the definition differs by that path (without it: `CANNOT_RESTORE_TABLE`).
 
 ```sh
 CH="kubectl -n <ns> exec chi-<chi>-<cluster>-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password <password>"
