@@ -349,6 +349,86 @@ How to scale:
 - **Signals**: lag that grows (`SanzuKafkaConsumerFallingBehind`, `SanzuKafkaLagTimeHigh`; `SanzuConnectScaleCeiling` when more replicas cannot help) while Connect runs at its CPU request means
   add replicas; lag that grows while Connect is idle points at ClickHouse or one hot partition.
 
+## Example: small k3s cluster
+
+A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.yaml), whose comments explain every sizing choice. It was run on k3s v1.37.3 (above the Kubernetes 1.32 Strimzi requires) with three nodes — a control plane of 4 CPU / 8 GB and two workers of 16 CPU / 16 GB — k3s's default `local-path` StorageClass and its built-in ServiceLB. It is a lab, not a production install: sample enrichment data, no monitoring stack, no backups ([what it is not](#what-it-is-not)).
+
+1. Install the operators once per cluster, exactly as in [Prerequisites](#prerequisites):
+
+   ```sh
+   helm install strimzi https://github.com/strimzi/strimzi-kafka-operator/releases/download/1.3.1/strimzi-kafka-operator-helm-3-chart-1.3.1.tgz \
+     -n strimzi --create-namespace --set watchAnyNamespace=true
+   helm install clickhouse-operator https://github.com/Altinity/clickhouse-operator/releases/download/release-0.27.4/altinity-clickhouse-operator-0.27.4.tgz \
+     -n kube-system
+   ```
+
+2. Build and push the [Connect image](#connect-image), then set `images.connect` in the values file to `<registry>/sanzu-connect:<tag>` (it ships as a `REPLACE_ME` placeholder). Make the package public, or add an image pull secret with `images.imagePullSecrets`:
+
+   ```sh
+   make connect-image
+   docker tag sanzu-connect:$(cat VERSION) <registry>/sanzu-connect:$(cat VERSION)
+   docker push <registry>/sanzu-connect:$(cat VERSION)
+   ```
+
+3. Create the namespace and label it (every pod meets PSS `restricted`; `helm install` below does not create the namespace), then install:
+
+   ```sh
+   kubectl create namespace sanzu
+   kubectl label namespace sanzu pod-security.kubernetes.io/enforce=restricted
+   helm install sanzu deploy/helm/sanzu -n sanzu -f deploy/helm/examples/k3s-values.yaml --wait --timeout 20m
+   ```
+
+   Keep `--wait --timeout 20m`: the migration hook Job may need most of that time (its own `migrations.activeDeadlineSeconds` is 1200), and a shorter Helm client timeout leaves the release `failed` while the Job is still running. Nothing is wrong in that case: run `helm upgrade` with the same flags and it finishes:
+
+   ```sh
+   helm upgrade sanzu deploy/helm/sanzu -n sanzu -f deploy/helm/examples/k3s-values.yaml --wait --timeout 20m
+   ```
+
+4. Send flows. The goflow2 Service is type LoadBalancer, and ServiceLB exposes it on every node IP: exporters send to `<node-ip>:2055/udp` (sFlow: 6343). The chart sets `externalTrafficPolicy: Local` on that Service — not a values knob, every type but ClusterIP gets it — so the exporter's source address survives to `sampler_address` (ClientIP session affinity keeps one exporter on one pod). The cost: only nodes running a goflow2 pod answer, and with `goflow2.replicas: 2` on three nodes one node IP is silent. Traffic without real exporters comes from the repo's demo generator, `TARGET=<node-ip> python3 generator/flowgen.py` (sFlow carries its agent address inside the datagram; NetFlow v9 and IPFIX without `CAP_NET_RAW` use the sending host's address as the exporter, which the sample data does not describe).
+
+5. Verify. Per-shard counts, on any ClickHouse replica:
+
+   ```sh
+   PW=$(kubectl -n sanzu get secret sanzu-clickhouse-users -o jsonpath='{.data.admin-password}' | base64 -d)
+   kubectl -n sanzu exec chi-sanzu-sanzu-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password "$PW" \
+     -q "SELECT hostName(), count() FROM clusterAllReplicas('sanzu', sanzu.flows_local) GROUP BY 1"
+   ```
+
+   Expect four rows — one per replica — with rows on every shard and the two replicas of a shard agreeing. Rollups = raw when the reconciliation query of [docs/rollups.md](../../docs/rollups.md#reading-the-table) returns no rows (the `rollup_reconcile` view checks every replica every 15 minutes):
+
+   ```sh
+   kubectl -n sanzu exec -i chi-sanzu-sanzu-0-0-0 -c clickhouse -- \
+     clickhouse-client --user sanzu_admin --password "$PW" <<'SQL'
+   SELECT replica, hour, `rollup`,
+          argMax(raw_flows - rollup_flows, check_time)     AS flows_diff,
+          argMax(raw_bytes - rollup_bytes, check_time)     AS bytes_diff,
+          argMax(raw_packets - rollup_packets, check_time) AS packets_diff,
+          max(check_time) AS last_check
+   FROM clusterAllReplicas('sanzu', sanzu.rollup_reconcile)
+   WHERE hour > now() - INTERVAL 6 DAY
+   GROUP BY replica, hour, `rollup`
+   HAVING argMax(differs, check_time)
+   ORDER BY hour, replica, `rollup`
+   SQL
+   ```
+
+   And the exactly-once sink holds no partition back — this must print nothing (the log line of the state `SanzuSinkPartitionBlocked` alerts on; with monitoring off here, the log is what you have):
+
+   ```sh
+   kubectl -n sanzu logs -l app.kubernetes.io/instance=sanzu,app.kubernetes.io/component=connect --prefix | grep "claim is waiting"
+   ```
+
+   The bundled Grafana is a ClusterIP Service: `kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000`, local admin login, password in the `sanzu-grafana-admin` Secret.
+
+### What it is not
+
+- No prometheus-operator CRDs on the cluster: `monitoring.serviceMonitors` and `monitoring.prometheusRules` are `false`, so no ServiceMonitors, PodMonitors or PrometheusRules render; the alerts and most of the operations dashboard need them ([Operations dashboard](#operations-dashboard)).
+- No S3: `backup.enabled: false`, no backup CronJob.
+- `connect.sampleData: true`: flows are enriched with the repo's **sample** data only ([Enrichment data](#enrichment-data)).
+- Not production sizing: the sizes fit three lab nodes, not a target rate ([Sizing and scaling](#sizing-and-scaling)).
+
+The example values file is not part of `make test-helm`'s render checks (they cover `tests/helm/values/` only); if you edit it, render it yourself with `helm template`.
+
 ## High availability (milestone 5)
 
 | Tier | Replicas | Single-pod loss |
