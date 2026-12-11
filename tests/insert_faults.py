@@ -1255,19 +1255,26 @@ def fault_group_reset(ds, info, meter):
         again = eo_lib.metric_sum(sink0, "sanzu_sink_rows_total", result="already_stored")
         return all(c.get(p, 0) >= ds.next_offset[p] for p in ds.partitions) and stored_now - again >= ds.n
 
+    def raw():
+        """The restarted Connect's own counters: it started at the reset, so they hold exactly the replay."""
+        m = eo_lib.parse_metrics(urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=5).read().decode())
+        return {r: int(eo_lib.metric_sum(m, "sanzu_sink_rows_total", result=r)) for r in ("inserted", "already_stored", "dlq")}
+
     try:
-        wait("the replay did not run to the end of the test records", replayed, 900, every=3)
+        wait("the replay did not run to the end of the test records", replayed,
+             int(os.environ.get("GROUP_RESET_WAIT_S", "900")), every=3)
     except Fail as e:
         c = committed_offsets()
-        raise Fail("%s: committed %d of %d records past the start, already_stored delta %d of %d (partitions "
-                   "behind: %s)" % (e, sum(min(c.get(p, 0), ds.next_offset[p]) - min(o for q, o in ds.offset.values() if q == p)
+        raise Fail("%s; the restarted Connect's own sanzu_sink_rows_total: %s; committed %d of %d records past the start, already_stored delta %d of %d (partitions "
+                   "behind: %s)" % (e, raw(), sum(min(c.get(p, 0), ds.next_offset[p]) - min(o for q, o in ds.offset.values() if q == p)
                                            for p in ds.partitions), ds.n,
                                     int(eo_lib.metric_sum(meter.snapshot()[0], "sanzu_sink_rows_total", result="already_stored")
                                         - eo_lib.metric_sum(sink0, "sanzu_sink_rows_total", result="already_stored")), ds.n,
                                     sorted(p for p in ds.partitions if c.get(p, 0) < ds.next_offset[p])))
     time.sleep(10)
     info["stored_at_fault"] = ds.n
-    info["window"] = {"rows_identical_to_before_reset": all(stored_by_id(ds, r) == before[r] for r in REPLICAS)}
+    info["window"] = {"rows_identical_to_before_reset": all(stored_by_id(ds, r) == before[r] for r in REPLICAS),
+                      "connect_own_rows_total": raw()}
 
 
 def fault_replay_late(ds, info, meter):

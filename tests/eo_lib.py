@@ -22,6 +22,7 @@ Findings that fix how the faults are built (ClickHouse 26.8.55.16, measured on t
 import json
 import re
 import subprocess
+import sys
 import time
 import urllib.request
 
@@ -158,12 +159,27 @@ def parse_metrics(text):
     return out
 
 
+def process_start(text):
+    """process_start_time_seconds of a /metrics text, or None."""
+    for line in text.splitlines():
+        if line.startswith("process_start_time_seconds "):
+            try:
+                return float(line.split()[-1])
+            except ValueError:
+                return None
+    return None
+
+
 class Meter:
     """Sums Connect's sanzu_sink_* series over time, across restarts and several Connect processes.
 
     A Connect that restarts or is killed starts its counters at 0 again, so a plain before/after
     difference loses what the old process counted. The meter scrapes every second per source and adds
-    each increase (a decrease = a reset: the new value is all new). What a process counted in the last
+    each increase. A new process is recognised by its process_start_time_seconds (a decrease alone is not
+    enough: a labelled counter only appears once it is first counted, so the new process's first value of
+    it can already be above the old process's last, and the old value would be subtracted from the new
+    count; it was, in group-reset: already_stored short by the 520 the process before had counted). A
+    counter missing from a scrape that succeeded is forgotten too: only a new process drops one. What a process counted in the last
     second before a SIGKILL is lost, so every total is a lower bound. The data checks (missing,
     duplicates, rollups) never depend on these counters; the counter assertions (unverified_blocks = 0,
     rollups_unverified = 0) can only miss an event in that last second. Gauges
@@ -173,6 +189,8 @@ class Meter:
         import threading
         self.sources = {}  # name -> callable returning /metrics text
         self.last = {}  # (source, key) -> last value
+        self.started = {}  # source -> process_start_time_seconds of the process last scraped
+        self.restarts = {}  # source -> new processes seen
         self.total = {}  # key -> accumulated counter increase
         self.gauge_max = {}  # key -> max seen
         self.lock = threading.Lock()
@@ -196,10 +214,20 @@ class Meter:
     def scrape(self):
         for name, fetch in list(self.sources.items()):
             try:
-                got = parse_metrics(fetch())
+                text = fetch()
+                got = parse_metrics(text)
             except Exception:
                 continue
+            started = process_start(text)
             with self.lock:
+                if started is not None and self.started.get(name) not in (None, started):
+                    self.restarts[name] = self.restarts.get(name, 0) + 1
+                    for k in [k for k in self.last if k[0] == name]:
+                        del self.last[k]  # a new process: each of its counters is new from 0
+                if started is not None:
+                    self.started[name] = started
+                for k in [k for k in self.last if k[0] == name and k[1] not in got]:
+                    del self.last[k]  # dropped: a new process that has not counted this one yet
                 for key, v in got.items():
                     if key.startswith("sanzu_sink_partition_blocked_seconds"):
                         self.gauge_max[key] = max(self.gauge_max.get(key, 0.0), v)
@@ -240,3 +268,53 @@ def summarize(total, gauge_max):
         "errors": {k.split('class="')[1].rstrip('"}'): int(v) for k, v in total.items()
                    if k.startswith("sanzu_sink_errors_total")},
     }
+
+
+def _selftest():
+    """The meter across restarts: python3 tests/eo_lib.py --selftest (make test)."""
+    def text(start, already=None, inserted=None):
+        out = ["process_start_time_seconds %s" % start]
+        if already is not None:
+            out.append('sanzu_sink_rows_total{result="already_stored"} %s' % already)
+        if inserted is not None:
+            out.append('sanzu_sink_rows_total{result="inserted"} %s' % inserted)
+        return "\n".join(out)
+
+    def total(m, result):
+        return metric_sum(m.snapshot()[0], "sanzu_sink_rows_total", result=result)
+
+    feed = []
+    m = Meter()
+    m.add_source("connect", lambda: feed[-1])
+    # group-reset as it failed: the old process counted 520, the new one's first scrape shows 1000
+    feed.append(text(1, already=520, inserted=10))
+    assert total(m, "already_stored") == 520
+    feed.append(text(2, already=1000, inserted=20))
+    assert total(m, "already_stored") == 1520, total(m, "already_stored")
+    assert total(m, "inserted") == 30 and m.restarts == {"connect": 1}
+    feed.append(text(2, already=1500, inserted=25))
+    assert total(m, "already_stored") == 2020 and total(m, "inserted") == 35
+    # a process without the start time: a counter that vanishes and comes back higher is new
+    m2 = Meter()
+    m2.add_source("connect", lambda: feed[-1])
+    feed.append('sanzu_sink_rows_total{result="already_stored"} 520')
+    m2.snapshot()
+    feed.append('sanzu_sink_rows_total{result="inserted"} 5')
+    m2.snapshot()
+    feed.append('sanzu_sink_rows_total{result="already_stored"} 1000\nsanzu_sink_rows_total{result="inserted"} 7')
+    assert total(m2, "already_stored") == 1520 and total(m2, "inserted") == 7, m2.snapshot()
+    # a failed scrape forgets nothing
+    m3 = Meter()
+    m3.add_source("connect", lambda: feed[-1])
+    feed.append(text(3, already=100))
+    m3.snapshot()
+    m3.sources["connect"] = lambda: (_ for _ in ()).throw(OSError("down"))
+    m3.snapshot()
+    m3.sources["connect"] = lambda: feed[-1]
+    feed.append(text(3, already=150))
+    assert total(m3, "already_stored") == 150
+    print("eo_lib: selftest OK")
+
+
+if __name__ == "__main__" and "--selftest" in sys.argv:
+    _selftest()
