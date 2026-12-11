@@ -131,8 +131,109 @@ def snap(out, label):
         with gzip.open(os.path.join(out, "metrics-%s-%s.txt.gz" % (label, r)), "wt") as f:
             f.write(text)
         s["replicas"][r] = {"container": name, "cgroup": cgroup(full), "metrics": parse_metrics(text)}
+    s["containers"] = {}
+    for cid in sh(["docker", "ps", "-q", "--no-trunc", "--filter", "label=com.docker.compose.project=" + PROJECT], check=False).split():
+        nm = sh(["docker", "inspect", "-f", "{{.Name}}", cid], check=False).strip().lstrip("/")
+        s["containers"][nm[len(PROJECT) + 1:] if nm.startswith(PROJECT + "-") else nm] = cgroup(cid)
     json.dump(s, open(os.path.join(out, "snap-%s.json" % label), "w"))
     print("snap %s: rows=%d lag=%s" % (label, s["rows"], s["lag"]))
+
+
+CPU = "ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']"
+
+
+def chq(rep, query):
+    txt = sh(COMPOSE + ["exec", "-T", rep, "clickhouse-client", "-q", query + " FORMAT JSONEachRow"], check=False)
+    return [json.loads(l) for l in txt.splitlines() if l.strip()]
+
+
+def chbreak(out):
+    """ClickHouse CPU of both replicas over [snap-start, snap-end]: INSERTs (and, inside them, each materialized view),
+    sink lookups/Detail selects, other queries, merges, replication fetches; the container cgroup CPU minus the
+    attributed is 'the rest'. All from the system logs (flushed first)."""
+    a = json.load(open(os.path.join(out, "snap-start.json")))
+    b = json.load(open(os.path.join(out, "snap-end.json")))
+    t0, t1 = int(a["wall"]), int(b["wall"]) + 1
+    res = {"t0": t0, "t1": t1, "replicas": {}}
+    for rep in ("clickhouse-01", "clickhouse-02"):
+        sh(COMPOSE + ["exec", "-T", rep, "clickhouse-client", "-q", "SYSTEM FLUSH LOGS"], check=False)
+        w = "event_time >= toDateTime(%d) AND event_time <= toDateTime(%d)" % (t0, t1)
+        q = chq(rep, "SELECT user, query_kind AS kind, is_initial_query AS initial, count() AS n, round(sum(%s) / 1e6, 3) AS cpu_s, "
+                     "round(sum(query_duration_ms) / 1000, 2) AS wall_s, sum(read_rows) AS read_rows, sum(written_rows) AS written_rows, "
+                     "any(substring(query, 1, 90)) AS sample FROM system.query_log WHERE type = 'QueryFinish' AND %s "
+                     "GROUP BY user, kind, initial, normalized_query_hash ORDER BY cpu_s DESC LIMIT 60" % (CPU, w))
+        v = chq(rep, "SELECT view_name, view_type, count() AS n, round(sum(%s) / 1e6, 3) AS cpu_s, round(sum(view_duration_ms) / 1000, 2) AS wall_s, "
+                     "sum(read_rows) AS read_rows, sum(written_rows) AS written_rows FROM system.query_views_log WHERE %s "
+                     "GROUP BY view_name, view_type ORDER BY cpu_s DESC, wall_s DESC" % (CPU, w))
+        pl = chq(rep, "SELECT event_type, table, count() AS n, round(sum(%s) / 1e6, 3) AS cpu_s, round(sum(duration_ms) / 1000, 2) AS wall_s, "
+                      "sum(rows) AS rows, sum(read_rows) AS read_rows, sum(size_in_bytes) AS bytes FROM system.part_log "
+                      "WHERE %s AND event_type != 'NewPart' GROUP BY event_type, table ORDER BY wall_s DESC" % (CPU, w))
+        newp = chq(rep, "SELECT count() AS n, sum(rows) AS rows FROM system.part_log WHERE %s AND event_type = 'NewPart'" % w)
+        parts = chq(rep, "SELECT max(c) AS max_parts_per_partition FROM (SELECT count() AS c FROM system.parts WHERE active AND database = 'sanzu' "
+                         "AND table = 'flows_local' GROUP BY partition)")
+        res["replicas"][rep] = {"queries": q, "views": v, "part_log": pl, "new_parts": newp, "parts": parts}
+    json.dump(res, open(os.path.join(out, "clickhouse.json"), "w"), indent=1)
+    print("clickhouse.json written")
+
+
+def ch_table(out):
+    """(markdown, totals) of the ClickHouse CPU breakdown of one run directory."""
+    c = json.load(open(os.path.join(out, "clickhouse.json")))
+    a = json.load(open(os.path.join(out, "snap-start.json")))
+    b = json.load(open(os.path.join(out, "snap-end.json")))
+    wall = b["wall"] - a["wall"]
+    rows = b["rows"] - a["rows"]
+    cat = {}
+    note = []
+    for rep, d in c["replicas"].items():
+        def add(k, cpu, n=0, wall_s=0.0):
+            e = cat.setdefault(k, {"cpu": 0.0, "n": 0, "wall": 0.0})
+            e["cpu"] += cpu; e["n"] += n; e["wall"] += wall_s
+        for r in d["queries"]:
+            if r["user"] == "sanzu_ingest" and r["kind"] == "Insert":
+                add("INSERTs by the sink (all views run inside them)", r["cpu_s"], r["n"], r["wall_s"])
+            elif r["user"] == "sanzu_ingest":
+                add("sink lookups / Detail selects (initial + remote halves)", r["cpu_s"], r["n"], r["wall_s"])
+            else:
+                add("other queries (monitoring, harness counts, DDL)", r["cpu_s"], r["n"], r["wall_s"])
+        for r in d["part_log"]:
+            if r["event_type"] in ("MergeParts", "MutatePart", "MergePartsStart"):
+                add("merges (%s) %s" % (r["event_type"], r["table"]), r["cpu_s"], r["n"], r["wall_s"])
+            elif r["event_type"] == "DownloadPart":
+                add("replication fetches (DownloadPart) %s" % r["table"], r["cpu_s"], r["n"], r["wall_s"])
+            else:
+                add("part_log %s %s" % (r["event_type"], r["table"]), r["cpu_s"], r["n"], r["wall_s"])
+    views = {}
+    for rep, d in c["replicas"].items():
+        for r in d["views"]:
+            e = views.setdefault((r["view_name"], r["view_type"]), {"cpu": 0.0, "n": 0, "wall": 0.0, "written": 0})
+            e["cpu"] += r["cpu_s"]; e["n"] += r["n"]; e["wall"] += r["wall_s"]; e["written"] += r["written_rows"]
+    cg = 0.0
+    cgk = {}
+    for k in b["containers"]:
+        if (k.startswith("clickhouse") or "keeper" in k) and k in a["containers"] and b["containers"][k] and a["containers"][k]:
+            v = (b["containers"][k]["usage_usec"] - a["containers"][k]["usage_usec"]) / 1e6
+            cgk[k] = v
+    ch_cg = sum(v for k, v in cgk.items() if k.startswith("clickhouse"))
+    keeper = sum(v for k, v in cgk.items() if "keeper" in k)
+    att = sum(e["cpu"] for e in cat.values())
+    per = lambda x: "%.1f" % (x * 1e6 / rows) if rows else "-"
+    L = ["| ClickHouse work (both replicas, window %.0f s, %d rows stored) | CPU s | CPU-us per row | share of ClickHouse cgroup CPU | events | wall s |" % (wall, rows), "|---|---:|---:|---:|---:|---:|"]
+    for k, e in sorted(cat.items(), key=lambda kv: -kv[1]["cpu"]):
+        L.append("| %s | %.2f | %s | %.1f %% | %d | %.1f |" % (k, e["cpu"], per(e["cpu"]), 100 * e["cpu"] / ch_cg if ch_cg else 0, e["n"], e["wall"]))
+    L.append("| the rest (cgroup CPU minus the attributed: background threads, replication/Keeper clients, parts moves, logging, server) | %.2f | %s | %.1f %% | | |" % (ch_cg - att, per(ch_cg - att), 100 * (ch_cg - att) / ch_cg if ch_cg else 0))
+    L.append("| **ClickHouse containers, cgroup CPU** | **%.2f** | **%s** | 100 %% | | |" % (ch_cg, per(ch_cg)))
+    L.append("| Keeper, cgroup CPU (not in the line above) | %.2f | %s | | | |" % (keeper, per(keeper)))
+    L += ["", "Materialized views (query_views_log, both replicas; their CPU is already inside the INSERT line; `-` = ProfileEvents not recorded for views):", "",
+          "| view | type | pushes | CPU s | CPU-us per row | wall s | rows written |", "|---|---|---:|---:|---:|---:|---:|"]
+    for (nm, ty), e in sorted(views.items(), key=lambda kv: (-kv[1]["cpu"], -kv[1]["wall"])):
+        L.append("| %s | %s | %d | %s | %s | %.1f | %d |" % (nm, ty, e["n"], "%.2f" % e["cpu"] if e["cpu"] else "-", per(e["cpu"]) if e["cpu"] else "-", e["wall"], e["written"]))
+    npn = sum(d["new_parts"][0]["n"] for d in c["replicas"].values() if d["new_parts"])
+    mp = [d["parts"][0]["max_parts_per_partition"] for d in c["replicas"].values() if d["parts"]]
+    L += ["", "New parts in the window: %s; max active parts in one flows_local partition at the end: %s. Sample statements: %s" % (
+        npn, mp, "; ".join("%s/%s: `%s`" % (r["user"], r["kind"], r["sample"][:70]) for r in c["replicas"]["clickhouse-01"]["queries"][:4]))]
+    return "\n".join(L), {"clickhouse_cgroup_cpu_s": ch_cg, "keeper_cpu_s": keeper, "attributed_cpu_s": att, "rows": rows,
+                          "cpu_s_per_1M_rows": ch_cg * 1e6 / rows if rows else None, "categories": cat}
 
 
 def capture(out, secs):
@@ -227,12 +328,18 @@ def summary(out):
     S["connect_cpu_us_per_row_consumed"] = round(tot_cpu * 1e6 / recv, 1) if recv else None
     S["alloc_bytes_per_row"] = round(sum(x["alloc_bytes"] for x in S["replicas"].values()) / recv) if recv else None
     S["mallocs_per_row"] = round(sum(x["mallocs"] for x in S["replicas"].values()) / recv, 1) if recv else None
+    if os.path.exists(os.path.join(out, "clickhouse.json")):
+        _, t = ch_table(out)
+        S["clickhouse"] = {k: v for k, v in t.items() if k != "categories"}
     json.dump(S, open(os.path.join(out, "summary.json"), "w"), indent=1)
     L = ["window %.1f s, rows stored %d (%.0f/s), consumed (input_received) %d (%.0f/s), host load %s -> %s, lag %s -> %s" % (
         wall, rows, rows / wall, recv, recv / wall, a["loadavg"], b["loadavg"], a["lag"], b["lag"]),
         "Connect CPU %.1f s = %.2f cores; CPU-us per stored row %s, per consumed row %s; alloc bytes/row %s, mallocs/row %s" % (
             tot_cpu, tot_cpu / wall, S["connect_cpu_us_per_row_stored"], S["connect_cpu_us_per_row_consumed"],
             S["alloc_bytes_per_row"], S["mallocs_per_row"])]
+    if "clickhouse" in S:
+        L.append("ClickHouse cgroup CPU %.1f s = %.1f CPU-s per 1M rows (attributed from the logs %.1f s); Keeper %.1f s" % (
+            S["clickhouse"]["clickhouse_cgroup_cpu_s"], S["clickhouse"]["cpu_s_per_1M_rows"] or 0, S["clickhouse"]["attributed_cpu_s"], S["clickhouse"]["keeper_cpu_s"]))
     for r, x in S["replicas"].items():
         L.append("%s: cores %.2f, gc cycles %d (%.2f/s) pause %.3f s, throttled %s of %s periods (%s s), GOGC %s GOMEMLIMIT %s MiB GOMAXPROCS %s, "
                  "heap_inuse %.0f MiB next_gc %.0f MiB rss %.0f MiB cgroup mem %s/%s, goroutines %s" % (
@@ -259,6 +366,7 @@ RULES = [
     ("sink: JSON field scan", re.compile(r"sinkout\.(intField|timeReceived|\(\*output\)\.toRow)|encoding/json\.(Unmarshal|\(\*decodeState\)|checkValid|\(\*scanner\)|stateInString|stateBeginValue)")),
     ("sanzu_block", re.compile(r"sinkout\.\(\*block\)|sinkout\.\(\*budget\)|sink\.\(\*budget\)")),
     ("sink: other (claims, scheduling, settle)", re.compile(r"sanzu/enrichers/(build/connect/)?sink|sinkout\.")),
+    ("enrich_plugins: sanzu engine (Go)", re.compile(r"sanzu/enrichers/(build/connect/)?engine|sanzu/enrichers/(sdk|netbox|customer|remote|template)")),
     ("enrich_geoip: mmdb lookup", re.compile(r"maxminddb|geoip2|oschwald")),
     ("protobuf decode", re.compile(r"impl/protobuf|protoreflect|dynamicpb|google\.golang\.org/protobuf|protocompile|jhump/protoreflect|protoparse")),
     ("compact: JSON serialize", re.compile(r"encoding/json\.(Marshal|\(\*encodeState\)|[a-zA-Z]*Encoder|appendString|appendHTMLEscape|Compact|compact|HTMLEscape)|goccy/go-json|json-iterator|sonic|\(\*Part\)\.(AsBytes|MarshalJSON)|message\.encodeJSON|message\.\(\*Part\)\.AsBytes|message\.\(\*messageData\)\.(AsBytes|writeIOReader)|gabs\.\(\*Container\)\.(Bytes|MarshalJSON)")),
@@ -348,6 +456,8 @@ def analyze(d):
             md += ["### Heap in use after GC (top 15 by inuse_space, both replicas)", "```", fmt_top(rel(heaps), False, "inuse_space", 15), "```", ""]
         if allocs:
             md += ["### Allocation (top 15 by alloc_space since process start, both replicas)", "```", fmt_top(rel(allocs), False, "alloc_space", 15), "```", ""]
+        if os.path.exists(os.path.join(rd, "clickhouse.json")):
+            md += ["### ClickHouse CPU breakdown", "", ch_table(rd)[0], ""]
         tr = traces(rel(cpu))
         total = sum(v for v, _ in tr) or 1.0
         by = {}
@@ -373,10 +483,15 @@ def analyze(d):
                 stages[c] = stages.get(c, 0.0) + v
         stage_tables[run] = (S, stages, total, by, lat)
         md += ["### Stage attribution (CPU samples %.1f s; stack-derived, bloblang split by processor latency)" % (total / 1e3), "",
-               "| stage | CPU s | % | CPU-us per stored row |", "|---|---:|---:|---:|"]
+               "| stage | CPU s | % | CPU-us per stored row | attributed by |", "|---|---:|---:|---:|---|"]
         rows = S["rows_stored"] or 0
         for c, v in sorted(stages.items(), key=lambda kv: -kv[1]):
-            md.append("| %s | %.2f | %.1f | %s |" % (c, v / 1e3, 100 * v / total, "%.1f" % (v * 1e3 / rows) if rows else "-"))
+            md.append("| %s | %.2f | %.1f | %s | %s |" % (c, v / 1e3, 100 * v / total, "%.1f" % (v * 1e3 / rows) if rows else "-",
+                      "**latency ratio** (processor_latency_ns share of the bloblang interpreter stack bucket)" if c.startswith("bloblang: ") else "stack frames"))
+        bl = by.get("bloblang interpreter", 0.0)
+        ma = sum(v for v, fr in tr if any("mallocgc" in f for f in fr))
+        md += ["", "Stack-only view (no latency split): bloblang interpreter, unsplit = %.2f s (%.1f %%). Inclusive samples with `runtime.mallocgc` in the stack: %.1f %% "
+               "(allocation cost, charged to the stage that allocates; GC work itself is the GC row)." % (bl / 1e3, 100 * bl / total, 100 * ma / total)]
         md += ["", "Raw stack buckets: " + ", ".join("%s %.1f %%" % (c, 100 * v / total) for c, v in sorted(by.items(), key=lambda kv: -kv[1])), "",
                "processor_latency_ns sums over the window (s, both replicas; nested labels overlap): " +
                ", ".join("%s %.1f" % (l, v / 1e9) for l, v in sorted(lat.items(), key=lambda kv: -kv[1])[:20]), "",
@@ -400,8 +515,9 @@ def analyze(d):
                 v = st.get(c, 0.0)
                 rows = S["rows_stored"] or 0
                 cells.append("%s (%.1f %%)" % ("%.1f" % (v * 1e3 / rows) if rows else "-", 100 * v / tot))
-            md.append("| %s | %s |" % (c, " | ".join(cells)))
+            md.append("| %s%s | %s |" % (c, " (by latency ratio)" if c.startswith("bloblang: ") else "", " | ".join(cells)))
         md.append("| **total (profile samples)** | " + " | ".join("%.1f" % (stage_tables[r][2] * 1e3 / stage_tables[r][0]["rows_stored"]) if stage_tables[r][0]["rows_stored"] else "-" for r in names) + " |")
+        md.append("| ClickHouse cgroup CPU-us per stored row (both replicas) | " + " | ".join(str(round(stage_tables[r][0]["clickhouse"]["cpu_s_per_1M_rows"], 1)) if stage_tables[r][0].get("clickhouse") and stage_tables[r][0]["clickhouse"]["cpu_s_per_1M_rows"] else "-" for r in names) + " |")
         md.append("| cgroup CPU-us per stored row | " + " | ".join(str(stage_tables[r][0]["connect_cpu_us_per_row_stored"]) for r in names) + " |")
         md.append("")
     open(os.path.join(d, "analysis.md"), "w").write("\n".join(md) + "\n")
@@ -414,6 +530,8 @@ if __name__ == "__main__":
         snap(sys.argv[2], sys.argv[3])
     elif c == "capture":
         capture(sys.argv[2], int(sys.argv[3]))
+    elif c == "chbreak":
+        chbreak(sys.argv[2])
     elif c == "heap":
         heap(sys.argv[2])
     elif c == "summary":
@@ -506,6 +624,7 @@ for mode in $modes; do
     py snap "$rd" start
     py capture "$rd" "$secs"
     py snap "$rd" end
+    py chbreak "$rd"
     py heap "$rd"
     py summary "$rd"
     $LOADTEST_COMPOSE logs --no-color --tail 20 connect >"$rd/connect-log-tail.txt" 2>&1 || true
