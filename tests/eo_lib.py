@@ -27,6 +27,10 @@ import time
 import urllib.request
 
 
+class ToxicsStuck(OSError):
+    """A toxic could not be removed: the fault is not over, the run must not judge it as if it were."""
+
+
 class Toxi:
     """toxiproxy in front of one ClickHouse HTTP port. Connect talks to http://<name>:18123."""
 
@@ -36,6 +40,7 @@ class Toxi:
         self.run, self.network, self.name = run, network, "%s-toxi" % project
         self.upstream = upstream
         self.url = "http://%s:18123" % self.name
+        self.running = False  # between up() and down()
 
     def up(self):
         self.down()
@@ -48,6 +53,7 @@ class Toxi:
                 break
             except Exception:
                 time.sleep(0.5)
+        self.running = True
         self.cli("create", "-l", "0.0.0.0:18123", "-u", self.upstream, "ch")
         return self
 
@@ -63,16 +69,38 @@ class Toxi:
             args += ["-a", "%s=%s" % (k, v)]
         self.cli(*(args + ["ch"]))
 
-    def clear(self):
-        for t in ("downstream", "upstream"):
-            for kind in ("latency", "limit_data", "reset_peer", "timeout"):
+    def toxics(self):
+        """Names of the toxics active on the proxy (`inspect`: one 'name<TAB>type=...' line each)."""
+        return sorted(l.split()[0] for l in self.cli("inspect", "ch").splitlines() if "type=" in l)
+
+    def clear(self, attempts=5):
+        """Remove every toxic and check that none is left; returns the seconds it took. A removal that
+        fails (an exec timing out on a loaded host) used to be swallowed, leaving the reply cut in place
+        until the proxy was deleted: now it is retried, and a toxic still listed after the last attempt
+        raises ToxicsStuck."""
+        t0, left, err = time.time(), None, None
+        for i in range(attempts + 1):  # the last pass only checks
+            try:
+                left = self.toxics()
+            except Exception as e:  # cannot tell: remove every name it could have
+                left, err = ["%s-%s" % (k, s) for s in ("downstream", "upstream")
+                             for k in ("latency", "limit_data", "reset_peer", "timeout")], e
+            else:
+                if not left:
+                    return round(time.time() - t0, 1)
+            if i == attempts:
+                break
+            for name in left:
                 try:
-                    self.cli("toxic", "remove", "-n", "%s-%s" % (kind, t), "ch")
-                except Exception:
-                    pass
+                    self.cli("toxic", "remove", "-n", name, "ch")
+                except Exception as e:  # 404 for a name that is not there; checked by the next inspect
+                    err = e
+        raise ToxicsStuck("toxics still active on %s after %d attempts (%.0f s): %s; last error: %s"
+                          % (self.name, attempts, time.time() - t0, left, err))
 
     def down(self):
         subprocess.run(["docker", "rm", "-f", self.name], capture_output=True)
+        self.running = False
 
 
 def failpoint(system_on, replica, name, on=True):
@@ -313,7 +341,45 @@ def _selftest():
     m3.sources["connect"] = lambda: feed[-1]
     feed.append(text(3, already=150))
     assert total(m3, "already_stored") == 150
+    _selftest_toxi()
     print("eo_lib: selftest OK")
+
+
+def _selftest_toxi():
+    """Toxi.clear against a fake toxiproxy-cli: a removal that times out once (a docker exec on a loaded
+    host) must not leave the reply cut in place, and a toxic that never goes must raise."""
+    class FakeProxy:
+        def __init__(self, stuck=False, fail_first=0):
+            self.toxics = {"latency-downstream", "limit_data-downstream"}
+            self.stuck, self.fail_first = stuck, fail_first
+
+        def run(self, cmd, data=None, timeout=120):
+            args = cmd[cmd.index("/toxiproxy-cli") + 1:]
+            if args[0] == "inspect":
+                return "".join("%s\ttype=x\tstream=downstream\n" % t for t in sorted(self.toxics)).encode()
+            if args[:2] == ["toxic", "remove"]:
+                if self.fail_first:
+                    self.fail_first -= 1
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                name = args[args.index("-n") + 1]
+                if name not in self.toxics:
+                    raise OSError("HTTP 404: toxic not found")
+                if not self.stuck:
+                    self.toxics.discard(name)
+                return b""
+            raise AssertionError(args)
+
+    p = FakeProxy(fail_first=1)
+    t = Toxi(p.run, "net", "proj")
+    t.clear()
+    assert not p.toxics, "clear() returned with toxics still active: %s" % sorted(p.toxics)
+    p = FakeProxy(stuck=True)
+    try:
+        Toxi(p.run, "net", "proj").clear(attempts=2)
+    except ToxicsStuck:
+        pass
+    else:
+        raise AssertionError("clear() returned although the toxics could not be removed")
 
 
 if __name__ == "__main__" and "--selftest" in sys.argv:
