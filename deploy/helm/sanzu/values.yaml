@@ -232,7 +232,20 @@ backup:
 
 # ---------------------------------------------------------------- Collector (C4-C7)
 goflow2:
-  replicas: 3
+  # Deployment (default): `replicas` pods spread over any nodes, PDB maxUnavailable 1. DaemonSet:
+  # one collector on every node that nodeSelector / tolerations select (label the ingress nodes),
+  # rolling update one node at a time, no replicas, no PDB. Use the DaemonSet when exporters send
+  # to node addresses or to a VIP that is announced from nodes with a local endpoint: the Service
+  # keeps externalTrafficPolicy: Local (the exporter's source address is kept, sampler_address
+  # stays right), so a node without a goflow2 pod drops that traffic (deploy/helm/README.md,
+  # "Send flows" and "Collector placement", docs/benchmarks/k8s-collector-placement.md).
+  kind: Deployment
+  # Deployment only; unset = 3. The chart refuses it with kind: DaemonSet.
+  replicas: null
+  # Pod placement, both kinds. With kind: DaemonSet these choose the ingress nodes.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
   service:
     type: LoadBalancer
     # MetalLB / Cilium BGP annotations, e.g. metallb.universe.tf/loadBalancerIPs: 192.0.2.10

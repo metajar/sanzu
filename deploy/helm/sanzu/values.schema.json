@@ -6,6 +6,8 @@
     "goflow2": {
       "type": "object",
       "properties": {
+        "kind": {"enum": ["Deployment", "DaemonSet"]},
+        "replicas": {"type": ["integer", "null"], "minimum": 1},
         "producer": {
           "type": "object",
           "additionalProperties": false,
