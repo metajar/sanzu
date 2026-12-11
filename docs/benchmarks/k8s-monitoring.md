@@ -79,3 +79,17 @@ Alert timeline from `/api/v1/alerts`, sampled every 15 s.
 ## Result
 
 No chart or rule change was needed on Kubernetes (the render tests, `tests/helm/run.sh`, pass unchanged). The README now documents the install, the selector choice and the empty-by-design panels.
+
+## Dashboards through Grafana (lead check, 2026-12-11 ~19:05 UTC)
+
+The panel checks above ran against Prometheus. The lead then ran the repository's live dashboard checks against the cluster,
+through port-forwards to the Sanzu Grafana Service and the stack's Prometheus (`ENV_FILE` with `GRAFANA_PORT` /
+`PROMETHEUS_PORT`; `tests/monitoring_dashboard.py` with the release's generated admin credentials in place of its Docker
+`admin:admin`):
+
+- `tests/monitoring_dashboard.py --live` (Pipeline health): exit 0. Every Prometheus panel returned data, and the ClickHouse
+  panels returned values when queried through Grafana's `/api/ds/query`, so the provisioned ClickHouse datasource works in
+  the cluster.
+- `tests/operations_dashboard.py --live` (Sanzu operations): exit 0. The only empty expressions were the ones the script
+  allows: *Connect autoscaler replicas* A/B/C (no HorizontalPodAutoscaler) and the limit series of *CPU vs limit per pod*
+  (no CPU limit set).
