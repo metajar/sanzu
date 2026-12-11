@@ -9,8 +9,9 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// dropVar switches sanzu_protobuf_check's drop_large_unknown_fields on (connect/processors/flow.yaml).
-var dropVar = map[string]string{"SANZU_PROTOBUF_DROP_LARGE_UNKNOWN": "true"}
+// keepVar switches sanzu_protobuf_check's drop_large_unknown_fields off (connect/processors/flow.yaml:
+// on by default), as it was before.
+var keepVar = map[string]string{"SANZU_PROTOBUF_DROP_LARGE_UNKNOWN": "false"}
 
 // unknownField encodes an unknown field numbered num, of wire type typ.
 func unknownField(num protowire.Number, typ protowire.Type) []byte {
@@ -45,7 +46,7 @@ func largeFieldRecords(t testing.TB) (ins []rawIn, names []string) {
 	record := func(m []byte) []byte { return append(protowire.AppendVarint(nil, uint64(len(m))), m...) }
 	add("base", g)
 	wts := []protowire.Type{protowire.VarintType, protowire.Fixed32Type, protowire.Fixed64Type, protowire.BytesType, protowire.StartGroupType}
-	for _, num := range []protowire.Number{1000, 1 << 18, 1<<25 - 1, 1 << 25, protowire.MaxValidNumber} {
+	for _, num := range []protowire.Number{1000, 1 << 18, 1<<22 - 1, 1 << 22, 1<<25 - 1, 1 << 25, protowire.MaxValidNumber} {
 		for _, wt := range wts {
 			u := unknownField(num, wt)
 			add(fmt.Sprintf("flow_end/%d/wt%d", num, wt), record(append(append([]byte(nil), msg...), u...)))
@@ -62,18 +63,18 @@ func largeFieldRecords(t testing.TB) (ins []rawIn, names []string) {
 	return ins, names
 }
 
-// testLargeUnknownFields (TestDifferential): records with an unknown field numbered 2^25 or
+// testLargeUnknownFields (TestDifferential): records with an unknown field numbered 2^22 or
 // more are rejected by hyperpb (the protobuf processor on amd64/arm64) though they are valid.
-// Today (drop_large_unknown_fields false) both forms error them alike; with it set, both decode
-// every one as the record without that field, and the DLQ's sanzu_raw still holds the original.
+// With drop_large_unknown_fields off (as before) both forms error them alike; with it on (the
+// default), both decode every one as the record without that field.
 func testLargeUnknownFields(t *testing.T) {
 	root, _ := copyRoot(t)
 	ins, names := largeFieldRecords(t)
 	for _, setting := range []string{"off", "on"} {
 		t.Run(setting, func(t *testing.T) {
 			var extra map[string]string
-			if setting == "on" {
-				extra = dropVar
+			if setting == "off" {
+				extra = keepVar
 			}
 			outs, _ := compareFormsVars(t, root, extra, ins, 20)
 			var rejected []string

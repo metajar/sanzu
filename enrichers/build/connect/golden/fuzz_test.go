@@ -22,10 +22,9 @@ import (
 // some (testdata/fuzz/FuzzFlow/b74655dc6eee0d8b) and gave history-dependent error texts.
 //
 // The official runtime (google.golang.org/protobuf) is the oracle for decoding: a record it
-// rejects is errored in both forms with its error text; with drop_large_unknown_fields on (a
-// third and fourth pipeline, run for records holding a field numbered 2^18 or more and records
-// errored at decode), one it accepts is never errored at decode, and one that decodes with the
-// setting off decodes to the same row with it on.
+// rejects is errored in both forms with its error text; one it accepts is never errored at
+// decode; and drop_large_unknown_fields (on) changes no record that decodes without it (a third
+// and fourth pipeline with it off, run for records holding a field numbered 2^18 or more).
 // Run: cd enrichers/build/connect && go test -run '^$' -fuzz FuzzFlow -fuzztime 10m ./golden/
 // (without -fuzz it runs the seeds: part of make test).
 func FuzzFlow(f *testing.F) {
@@ -44,8 +43,8 @@ func FuzzFlow(f *testing.F) {
 	refSend, refStop, refM := newPipelineAt(f, "1", "bloblang", root, func(o out) { mu.Lock(); ref = append(ref, o); mu.Unlock() })
 	gotSend, gotStop, gotM := newPipelineAt(f, "1", "native", root, func(o out) { mu.Lock(); got = append(got, o); mu.Unlock() })
 	var dref, dgot []out
-	drefSend, drefStop, _ := newPipelineVars(f, "1", "bloblang", root, dropVar, func(o out) { mu.Lock(); dref = append(dref, o); mu.Unlock() })
-	dgotSend, dgotStop, _ := newPipelineVars(f, "1", "native", root, dropVar, func(o out) { mu.Lock(); dgot = append(dgot, o); mu.Unlock() })
+	drefSend, drefStop, _ := newPipelineVars(f, "1", "bloblang", root, keepVar, func(o out) { mu.Lock(); dref = append(dref, o); mu.Unlock() })
+	dgotSend, dgotStop, _ := newPipelineVars(f, "1", "native", root, keepVar, func(o out) { mu.Lock(); dgot = append(dgot, o); mu.Unlock() })
 	f.Cleanup(func() { refStop(); gotStop(); drefStop(); dgotStop() })
 	envelope := officialEnvelope(f, root)
 	for i, in := range func() []rawIn { ins, _ := largeFieldRecords(f); return ins }() {
@@ -102,7 +101,10 @@ func FuzzFlow(f *testing.F) {
 			}
 			return
 		}
-		if !decodeErr(r) && !anyLargeField(append([]byte("\n"), raw...), 0) {
+		if decodeErr(r) {
+			t.Fatalf("record %x: valid protobuf (official runtime), but errored at decode: %s", raw, r.Err)
+		}
+		if !anyLargeField(append([]byte("\n"), raw...), 0) {
 			return // drop_large_unknown_fields leaves it as it is
 		}
 		dref, dgot = dref[:0], dgot[:0]
@@ -112,15 +114,12 @@ func FuzzFlow(f *testing.F) {
 		if e1 != nil || e2 != nil || len(dref) != 1 || len(dgot) != 1 {
 			t.Fatalf("drop_large_unknown_fields: %v %v, %d / %d outputs", e1, e2, len(dref), len(dgot))
 		}
-		dr, dg := dref[0], dgot[0]
+		dr, dg := dref[0], dgot[0] // drop_large_unknown_fields off
 		if string(dr.Body) != string(dg.Body) || dr.Errored != dg.Errored || dr.Err != dg.Err || dr.Meta != dg.Meta {
-			t.Fatalf("record %x, drop_large_unknown_fields: the forms differ:\n  bloblang %v %q %s\n  native   %v %q %s", raw, dr.Errored, dr.Err, dr.Body, dg.Errored, dg.Err, dg.Body)
+			t.Fatalf("record %x, drop_large_unknown_fields off: the forms differ:\n  bloblang %v %q %s\n  native   %v %q %s", raw, dr.Errored, dr.Err, dr.Body, dg.Errored, dg.Err, dg.Body)
 		}
-		if decodeErr(dr) {
-			t.Fatalf("record %x: valid protobuf, but errored at decode with drop_large_unknown_fields: %s", raw, dr.Err)
-		}
-		if !decodeErr(r) && (string(dr.Body) != string(r.Body) || dr.Errored != r.Errored || dr.Err != r.Err || dr.Meta != r.Meta) {
-			t.Fatalf("record %x: drop_large_unknown_fields changes a record that decodes without it:\n  off %v %q %s\n  on  %v %q %s", raw, r.Errored, r.Err, r.Body, dr.Errored, dr.Err, dr.Body)
+		if !decodeErr(dr) && (string(dr.Body) != string(r.Body) || dr.Errored != r.Errored || dr.Err != r.Err || dr.Meta != r.Meta) {
+			t.Fatalf("record %x: drop_large_unknown_fields changes a record that decodes without it:\n  off %v %q %s\n  on  %v %q %s", raw, dr.Errored, dr.Err, dr.Body, r.Errored, r.Err, r.Body)
 		}
 	})
 }

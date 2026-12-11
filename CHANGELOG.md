@@ -252,7 +252,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   text, the same for every such record: `unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot
   parse invalid wire-format data`, in Connect and Bento. It was the text of Connect's `hyperpb` decoder, which named
   an offset and varied with the records decoded before (Bento's read `failed to unmarshal protobuf message ...`).
-  Match on the stage, not the text. Valid records in encodings goflow2 does not write still decode.
+  Match on the stage, not the text. Valid records in encodings goflow2 does not write still decode, now
+  including those with unknown fields numbered 2^22 or more (see Fixed).
 - The flow pipeline moved from `connect/pipeline.yaml` into the resources `flow_native` and `flow_bloblang` of
   `connect/processors/flow.yaml`; a Bloblang processor of your own goes into `flow_bloblang` (and needs
   `CONNECT_PIPELINE=bloblang`) or, for both forms, into an enricher. Both delivery modes now run the same
@@ -366,13 +367,17 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
-- **A malformed record crashed Connect** (SIGSEGV in the `hyperpb` protobuf decoder that Connect uses on amd64 and
-  arm64, found by fuzzing; `hyperpb` also read past the end of some records). The record is never committed, so
-  Connect would crash on it again after every restart: one bad record on `flows-raw` stopped its partition. Every record is now
+- **Security: one malformed record on `flows-raw` crash-looped Connect** (SIGSEGV in the `hyperpb` protobuf
+  decoder that Connect uses on amd64 and arm64, found by fuzzing; `hyperpb` also read past the end of some
+  records). Anyone able to write to `flows-raw` could stop ingestion: the record is never committed, so Connect
+  crashed on it again after every restart and its partition stopped. Every record is now
   checked with the official protobuf runtime first, in both pipeline forms and in Bento; one it rejects goes to
   `flows-dlq` (stage `decode`) and the partition goes on. The check costs the Bloblang form about 7-8 µs of CPU
   per flow (about 4 %); the native form runs it only on records it hands over. `make test-insert-dlq` checks it
-  on the stack.
+  on the stack, in both pipeline forms and both delivery modes.
+- **Valid records with an unknown field numbered 2^22 or more went to `flows-dlq`**: `hyperpb` rejects them
+  (`variable length integer overflow`). Such a record (any unknown field numbered 2^18 or more) is now passed to
+  the decoder without its unknown fields, which the decoder discarded anyway, and stored.
 - Exactly-once ingestion stalled on Kubernetes (found on a 3-node k3s cluster, 2 shards x 2 replicas): the sink
   compared ClickHouse's `hostName()` (the pod, `chi-sanzu-sanzu-0-0-0`) with the `system.clusters` host name
   (the Service, `chi-sanzu-sanzu-0-0`), so every stored row looked like another shard's, every healthy

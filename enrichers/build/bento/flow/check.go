@@ -35,7 +35,7 @@ func checkSpec() *service.ConfigSpec {
 			service.NewStringField("message").Description("Full name of the message type, e.g. sanzu.FlowEnvelope."),
 			service.NewStringListField("import_paths").Description("Directories holding the .proto files (as the protobuf processor's)."),
 			service.NewBoolField("drop_large_unknown_fields").
-				Description("A valid message with a field numbered 2^18 or more (unknown to `message`) is passed on re-encoded without its unknown fields, so the `protobuf` processor (hyperpb on amd64/arm64, which rejects numbers from 2^25 on) decodes it. Its known fields, and so the decoded message, are unchanged; the original bytes stay in the record's sanzu_raw metadata.").
+				Description("A valid message with a field numbered 2^18 or more (unknown to `message`) is passed on re-encoded without its unknown fields, so the `protobuf` processor (hyperpb on amd64/arm64, which rejects numbers from 2^22 on) decodes it. Its known fields, and so the decoded message, are unchanged; the original bytes stay in the record's sanzu_raw metadata.").
 				Default(false),
 		)
 }
@@ -54,7 +54,7 @@ type check struct {
 }
 
 // largeField: from this field number on, a valid record is re-encoded without its unknown
-// fields when drop_large_unknown_fields is set (hyperpb rejects numbers from 2^25 on after some
+// fields when drop_large_unknown_fields is set (hyperpb rejects numbers from 2^22 on after some
 // fields; the native decoder hands numbers from 2^18 on to this path).
 const largeField = 1 << 18
 
