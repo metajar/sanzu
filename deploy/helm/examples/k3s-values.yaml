@@ -29,8 +29,9 @@ kafka:
     "-Xmx": 1g
 
 # ClickHouse: 2 shards x 2 replicas = 4 pods at 1 CPU / 3 Gi each, two per 16 CPU / 16 GB
-# worker. 10 Gi per replica on local-path holds the lab's 15 days of raw (coldStorage stays
-# off: one volume per replica, the default).
+# worker. 10 Gi per replica on local-path is sized for lab traffic, not for 15 days (the raw TTL)
+# at a real flow rate: size storage from "Sizing and scaling" before sending production traffic
+# (coldStorage stays off: one volume per replica, the default).
 clickhouse:
   shardsCount: 2
   replicasCount: 2
