@@ -165,10 +165,11 @@ func changed(old []stamp, files []string) bool {
 	return false
 }
 
-// snapshot returns the current data. The first call builds each enrich_*_core (probeCore) and
-// reads the data of those that build; later calls look again only at an enricher whose core
-// failed to build, when one of its data files changed (as Connect tries the core again on every
-// use: a repaired file is picked up, a healthy one is never read again).
+// snapshot returns the current data. The first call reads each enricher's data; when that fails
+// it builds the enricher's enrich_*_core (probeCore) to tell a broken file from one in another
+// shape. Later calls look again only at an enricher whose core failed to build, when one of its
+// data files changed (as Connect tries the core again on every use: a repaired file is picked
+// up, a healthy one is never read again).
 func (p *proc) snapshot(ctx context.Context) *data {
 	d := p.cur.Load()
 	if d != nil && !p.retry(d) {
@@ -190,19 +191,22 @@ func (p *proc) snapshot(ctx context.Context) *data {
 		if cur != nil && (cur.mode[i] != modeBroken || !changed(cur.stamps[i], files)) {
 			continue
 		}
-		st := stamps(files) // before the build: a change during it is seen next time
-		if err := probeCore(ctx, p.res, cores[i]); err != nil {
-			next.mode[i], next.stamps[i] = modeBroken, st
-			log.Warnf("%s: %s cannot be built (data file missing or corrupt), flows are flagged %q: %v", ProcessorName, cores[i], procNames[i], err)
+		st := stamps(files) // before reading: a change during it is seen next time
+		// Data the native path reads (the generated files, exactly) builds the core too, so the
+		// core is built only when it does not: to tell a broken file (the core fails: flag and
+		// count, as its guard does) from one in another shape (the Bloblang path's flows). The
+		// cores hold the same tables again: never build them for nothing.
+		if lerr := load(i, p.paths, next); lerr != nil {
+			if err := probeCore(ctx, p.res, cores[i]); err != nil {
+				next.mode[i], next.stamps[i] = modeBroken, st
+				log.Warnf("%s: %s cannot be built (data file missing or corrupt), flows are flagged %q: %v", ProcessorName, cores[i], procNames[i], err)
+				continue
+			}
+			next.mode[i], next.stamps[i] = modeFile, nil
+			log.Warnf("%s: %s data not read natively, its flows take the Bloblang path: %v", ProcessorName, procNames[i], lerr)
 			continue
 		}
-		next.stamps[i] = nil
-		if err := load(i, p.paths, next); err != nil {
-			next.mode[i] = modeFile
-			log.Warnf("%s: %s data not read natively, its flows take the Bloblang path: %v", ProcessorName, procNames[i], err)
-			continue
-		}
-		next.mode[i] = modeOK
+		next.mode[i], next.stamps[i] = modeOK, nil
 		if cur != nil {
 			log.Infof("%s: %s built, %s enrichment resumed", ProcessorName, cores[i], procNames[i])
 		}

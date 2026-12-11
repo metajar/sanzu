@@ -719,7 +719,7 @@ func TestDifferential(t *testing.T) {
 		}
 	}
 	t.Run("degraded", func(t *testing.T) {
-		noLint = true // as Connect runs (--chilled): a broken data file is not a start-up error
+		noLint = true                        // as Connect runs (--chilled): a broken data file is not a start-up error
 		t.Cleanup(func() { noLint = false }) // after the parallel subtests (a defer runs before them)
 		for _, f := range dataFiles {
 			for _, how := range []string{"missing", "corrupt"} {

@@ -107,8 +107,10 @@ The hot path (decode, normalize, the four processors, enrichers, the row bytes) 
 
 | `CONNECT_PIPELINE` | Resource | What runs | CPU per flow (`BenchmarkPipeline`, 1 core) |
 |---|---|---|---|
-| `native` (default) | `flow_native` | `sanzu_flow`, one Go processor in the Sanzu builds of Connect and Bento (`enrichers/build/connect/flow`) | about 22 µs |
-| `bloblang` | `flow_bloblang` | the protobuf processor, Bloblang mappings and the `enrich_*` resources | about 186 µs |
+| `native` (default) | `flow_native` | `sanzu_flow`, one Go processor in the Sanzu builds of Connect and Bento (`enrichers/build/connect/flow`) | about 23 µs (4 cores: 13-16 µs) |
+| `bloblang` | `flow_bloblang` | the protobuf processor, Bloblang mappings and the `enrich_*` resources | about 185 µs (4 cores: 84-143 µs) |
+
+`BenchmarkPipeline` runs the 2,044 golden records through the real pipeline section in batches of 1,000 (`go test -run '^$' -bench BenchmarkPipeline -benchtime 30x -benchmem -cpu 1,4 ./golden/` in `enrichers/build/connect`), on a shared 16-core host; the 4-core figures vary most. The native form allocates about 310 times per flow, the Bloblang form about 1,500.
 
 Set it with Docker `CONNECT_PIPELINE` (`deploy/docker/connect.yaml`) or Helm `connect.pipeline.mode` (`native` or `bloblang`; the chart rejects anything else). Any other value makes Connect fail at start (no resource `flow_<value>`).
 
@@ -132,7 +134,7 @@ On the golden records 11 of 2,044 fall back (6 `decode`, 5 `value`; all of them 
 
 **Data reload.** Neither form reloads data while running: both read the data files at the first flow. A file that could not be read is tried again ([Missing or corrupt data files](#missing-or-corrupt-data-files)).
 
-**Undecodable records.** Both forms check every record with the official protobuf runtime (`google.golang.org/protobuf`) before Connect's own decoder. A record that runtime rejects goes to `flows-dlq` with stage `decode` and `sanzu_error` = `unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot parse invalid wire-format data`. Connect's decoder on amd64 and arm64 (`hyperpb`) crashed the whole process on some malformed records, and its error text varied. Valid records in forms goflow2 does not write (unknown fields, non-minimal varints) still decode. `make test-insert-dlq` (`tests/decode_dlq.sh`) checks this on the stack in both forms.
+**Undecodable records.** Both forms check every record with the official protobuf runtime (`google.golang.org/protobuf`) before Connect's own decoder. A record that runtime rejects goes to `flows-dlq` with stage `decode` and `sanzu_error` = `unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot parse invalid wire-format data`. Connect's decoder on amd64 and arm64 (`hyperpb`) crashed the whole process on some malformed records, and its error text varied. Valid records in forms goflow2 does not write (unknown fields, non-minimal varints) still decode. The check costs the Bloblang form about 7-8 µs of CPU and 35 allocations per flow (about 4 %); the native form runs it only on the records it hands over. `make test-insert-dlq` (`tests/decode_dlq.sh`) checks this on the stack in both forms.
 
 ## Adding, replacing or removing a processor
 
@@ -203,7 +205,7 @@ The per-processor lines come from `ENRICH_BENCH_EACH=1`. Most of the cost is in 
 
 | Command | Needs | Checks |
 |---|---|---|
-| `make test` | Docker | `tests/smoke_connect.sh` (lint and all Connect unit tests in Connect and Bento) and `tests/enrichment_check.sh`; the Go tests of both [pipeline forms](#pipeline-forms) (`enrichers/build/connect/golden`, `flow`, and the Bento twin), about 2.5 min |
+| `make test` | Docker | `tests/smoke_connect.sh` (lint and all Connect unit tests in Connect and Bento) and `tests/enrichment_check.sh`; the Go tests of both [pipeline forms](#pipeline-forms) (`enrichers/build/connect/golden`, `flow`, and the Bento twin), about 1.5 min |
 | `make test-enrichment` | Docker | `connect/data/build --check`, the data-tool unit tests, `tests/enrichment_mmdb.sh`, and N1 independence of each processor |
 | `make test-enrichment-e2e` | the stack (`make up`) | Fixture records go into Kafka `flows-raw`. The test finds them in `sanzu.flows` with the expected columns and flags, checks that nothing went to `flows-dlq`, and checks that all 16 metric series are on `/metrics`. |
 | `make test-enrichment-degraded` | Docker | For each data file of each processor, missing and corrupt: in Connect every fixture flow comes out unerrored, flagged and with that processor's columns empty, and errors are counted; Bento refuses to start; the stack runs Connect with `--chilled` |

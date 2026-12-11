@@ -19,8 +19,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 - **Native hot path** (`sanzu_flow`, [docs/enrichment.md](docs/enrichment.md#pipeline-forms)), the new default:
   one Go processor in the Sanzu builds of Connect and Bento decodes, normalizes and enriches each record and writes
-  the row, about 22 µs of CPU per flow against about 186 µs for the Bloblang form (`BenchmarkPipeline`, 1 core;
-  12 µs against 78 µs on 4). Rows, `enrich_missing` flags, `sanzu_enrich_*` metrics and DLQ records are the same
+  the row, about 23 µs of CPU per flow against about 185 µs for the Bloblang form (`BenchmarkPipeline`, 1 core;
+  13-16 µs against 84-143 µs on 4), with about 310 allocations per flow against 1,500. Rows, `enrich_missing` flags, `sanzu_enrich_*` metrics and DLQ records are the same
   byte for byte: a golden test for both forms, a differential test (fleet data, every field and enum, address
   lengths, missing, zero and max values, broken and unusual data files) and a fuzz test check it in `make test`.
   A record it does not model exactly (6 of the 2,044 golden records that fail decode, 5 with a bad address
@@ -366,7 +366,9 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   arm64, found by fuzzing; `hyperpb` also read past the end of some records). The record is never committed, so
   Connect would crash on it again after every restart: one bad record on `flows-raw` stopped its partition. Every record is now
   checked with the official protobuf runtime first, in both pipeline forms and in Bento; one it rejects goes to
-  `flows-dlq` (stage `decode`) and the partition goes on. `make test-insert-dlq` checks it on the stack.
+  `flows-dlq` (stage `decode`) and the partition goes on. The check costs the Bloblang form about 7-8 µs of CPU
+  per flow (about 4 %); the native form runs it only on records it hands over. `make test-insert-dlq` checks it
+  on the stack.
 - Exactly-once ingestion stalled on Kubernetes (found on a 3-node k3s cluster, 2 shards x 2 replicas): the sink
   compared ClickHouse's `hostName()` (the pod, `chi-sanzu-sanzu-0-0-0`) with the `system.clusters` host name
   (the Service, `chi-sanzu-sanzu-0-0`), so every stored row looked like another shard's, every healthy

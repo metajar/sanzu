@@ -1,11 +1,11 @@
 package golden
 
 import (
-	"strconv"
 	"context"
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
