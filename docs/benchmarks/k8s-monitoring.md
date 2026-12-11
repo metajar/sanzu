@@ -23,7 +23,7 @@ All 34 targets of 12 jobs UP, 0 DOWN, no `lastError`:
 
 ## Rules
 
-`/api/v1/rules`: all 16 Sanzu groups (110 rules) `health: ok`, no `lastError`, at 17:58 and 18:55.
+`/api/v1/rules`: all 16 Sanzu groups (97 rules) `health: ok`, no `lastError`, at 17:58 and 18:55.
 
 ## Dashboards
 
@@ -54,7 +54,7 @@ Alert timeline from `/api/v1/alerts`, sampled every 15 s.
 | 18:08:48 | grant restored (patch back; see below) |
 | 18:10:11 | last `class=config` line |
 | 18:10:42 | SanzuSinkPartitionBlocked gone |
-| 18:15:13 | SanzuSinkConfigError last seen firing; gone at 18:15:28 (its `increase(...[5m])` window) |
+| 18:15:13 | SanzuSinkConfigError last seen firing; gone by 18:15:17 (its `increase(...[5m])` window) |
 
 `helm upgrade` with the unchanged chart did NOT undo the grant change: helm computes its patch from the old and new manifest, which are identical, and leaves live drift alone. The grant was restored by patching the CHI back. Nothing was lost: Kafka held the backlog and the sink drained it after the restore. Along the way SanzuKafkaLagTimeHigh and SanzuDataStale went pending at 18:10:27 and cleared by 18:15.
 
