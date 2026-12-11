@@ -196,6 +196,8 @@ def check_connect(docs, case):
         "CONNECT_BATCH_COUNT": "5000" if case == "ingest-options" else "10000",
         "CONNECT_MAX_IN_FLIGHT": "4", "CONNECT_INSERT_RETRIES": "3", "CONNECT_ROW_RETRIES": "1",
         "CONNECT_THREADS": "-1",
+        # connect.pipeline.mode: native by default, ingest-options picks the Bloblang form
+        "CONNECT_PIPELINE": "bloblang" if case == "ingest-options" else "native",
     }
     if eo:
         # exactly-once: blocks, rows per INSERT and checkpoint limit (the case "exactly-once" sets its own

@@ -1,6 +1,6 @@
 # Flow enrichment
 
-Redpanda Connect enriches every normalized flow row with four processors before it is written to `sanzu.flows` (PRD 7.5, N1-N7, E6). Each processor is a resource in `connect/processors/<name>.yaml` (label `enrich_<name>`). `connect/pipeline.yaml` calls them in order: exporter, interface, geoip, prefix.
+Redpanda Connect enriches every normalized flow row with four processors before it is written to `sanzu.flows` (PRD 7.5, N1-N7, E6). Each processor is a resource in `connect/processors/<name>.yaml` (label `enrich_<name>`). The Bloblang form of the hot path (`flow_bloblang` in `connect/processors/flow.yaml`) calls them in order: exporter, interface, geoip, prefix. The default, native form (`sanzu_flow`) does the same in Go, with the same output; see [Pipeline forms](#pipeline-forms).
 
 Every lookup is served from memory. The data is compiled from human-edited CSV files into `connect/data/gen/` and loaded once, when Connect starts. A processor never makes per-message I/O or network calls, never blocks, and never drops or errors a message. When a lookup that should succeed fails, the flow is still stored, and the processor appends its name to `enrich_missing` (E6). The same holds when a processor's data file is missing or corrupt; see [Missing or corrupt data files](#missing-or-corrupt-data-files).
 
@@ -92,12 +92,47 @@ Never point `GEOIP_DB` at a plain ASN DB: it loads, but it reports AS organizati
 
 Each processor loads its data files (`connect/data/gen/*.blobl`, `*.mmdb`, or `GEOIP_DB`) when Connect builds it. If a file is missing or corrupt, that processor cannot be built. What happens then (PRD N3, E6, N1):
 
-- **Redpanda Connect (the stack).** Connect starts and stays ready. The broken processor leaves its columns empty, appends its name to `enrich_missing` on every flow, and counts every flow in `sanzu_enrich_errors_total` (plus lookups and misses). The other processors enrich as usual, every flow is stored in `sanzu.flows`, and nothing goes to `flows-dlq` for this reason. Connect also logs the cause (`Failed to obtain processor resource 'enrich_<name>_core'`) on each flow. Alert on the error ratio in the Pipeline health dashboard.
+- **Redpanda Connect (the stack).** Connect starts and stays ready. The broken processor leaves its columns empty, appends its name to `enrich_missing` on every flow, and counts every flow in `sanzu_enrich_errors_total` (plus lookups and misses). The other processors enrich as usual, every flow is stored in `sanzu.flows`, and nothing goes to `flows-dlq` for this reason. Alert on the error ratio in the Pipeline health dashboard. Both [pipeline forms](#pipeline-forms) give the same rows and metrics; they differ in cost and logs:
+  - **Native** (`CONNECT_PIPELINE=native`, the default): `sanzu_flow` tries to build `enrich_<name>_core` at the first flow and, when that fails, flags and counts the flows itself at full speed. It logs a warning once (`enrich_<name>_core cannot be built (data file missing or corrupt)`), checks the processor's files (size and modification time) once per batch, and tries again when one changes.
+  - **Bloblang** (`CONNECT_PIPELINE=bloblang`): Connect tries to build the core again for every flow and logs the cause (`Failed to obtain processor resource 'enrich_<name>_core'`) each time. That costs 5-300 ms of CPU per flow, depending on the file (the `.mmdb` files and the 100 k-entry tables are the slow ones), so throughput collapses until the file is fixed.
 - **How.** The pipeline calls `enrich_<name>`, a small guard. The guard runs `enrich_<name>_core`, which holds the data and the lookups, inside a one-case `switch`, and a `catch` turns a failed build into a flagged flow. Without the `switch`, a core that failed to build returns a processor-level error that skips the `catch`. It is a `switch` and not a `try` because `try` runs its children one message at a time and loses batching; see [Performance](#performance). `deploy/docker/connect.yaml` and the Helm chart (`deploy/helm/sanzu/templates/connect/deployment.yaml`) start Connect with `run --chilled`. Without that flag, a missing or corrupt `.blobl` import is a startup lint error, and Connect refuses to start at all. Config mistakes are still caught by `make test`, which lints in Connect and Bento.
 - **Bento.** Bento builds every resource at startup, so a broken data file stops it from starting (non-zero exit, nothing consumed). It never errors flows into the DLQ.
-- **Fix.** Restore or rebuild the file (`make enrich-data`, or fix `GEOIP_DB`) and restart Connect.
+- **Fix.** Restore or rebuild the file (`make enrich-data`, or fix `GEOIP_DB`). Both forms pick up the repaired file without a restart (the Bloblang form at the next flow, the native form at the next batch after the file changes) and enrich from then on. Restarting Connect also works. A file that was read successfully is never read again: removing or breaking it later changes nothing until a restart.
 
 `make test-enrichment-degraded` (`tests/enrichment_degraded.sh`) proves this for every data file of every processor, both missing and corrupt.
+
+## Pipeline forms
+
+The hot path (decode, normalize, the four processors, enrichers, the row bytes) exists in two forms with the same output. `connect/pipeline.yaml` and `connect/pipeline-at-least-once.yaml` run `resource: flow_${CONNECT_PIPELINE:native}`, so the environment variable `CONNECT_PIPELINE` picks one:
+
+| `CONNECT_PIPELINE` | Resource | What runs | CPU per flow (`BenchmarkPipeline`, 1 core) |
+|---|---|---|---|
+| `native` (default) | `flow_native` | `sanzu_flow`, one Go processor in the Sanzu builds of Connect and Bento (`enrichers/build/connect/flow`) | about 22 µs |
+| `bloblang` | `flow_bloblang` | the protobuf processor, Bloblang mappings and the `enrich_*` resources | about 186 µs |
+
+Set it with Docker `CONNECT_PIPELINE` (`deploy/docker/connect.yaml`) or Helm `connect.pipeline.mode` (`native` or `bloblang`; the chart rejects anything else). Any other value makes Connect fail at start (no resource `flow_<value>`).
+
+**Same output.** Both forms write the same row bytes, the same `enrich_missing` flags, the same `sanzu_enrich_*` metrics, and the same DLQ records (payload, `sanzu_error`, `sanzu_stage`, `sanzu_raw`). The tests in `enrichers/build/connect/golden` prove it on every change (`make test`): the golden file for both forms, a differential test over the fleet data, every field, enum value, address length, missing field, zero and maximum value, broken and unusual data files and the GeoIP epoch forms, and a fuzz test (`FuzzFlow`).
+
+**Fallback.** `sanzu_flow` never imitates an error. A record it does not model exactly goes, as it arrived, to `flow_bloblang` in the same batch, and gets the Bloblang form's output, error text and DLQ record. `sanzu_flow_fallback_total{reason}` counts these records:
+
+| `reason` | Records |
+|---|---|
+| `decode` | not a valid FlowMessage, or an encoding goflow2 does not write (non-minimal varints, repeated or unknown fields, ...) |
+| `enum` | a flow type number without a name in the proto |
+| `value` | a value normalize rejects: an address of a length other than 0, 4 or 16, a number out of its column's range, a time it cannot convert |
+| `metadata` | Kafka metadata in an unusual shape |
+| `errored` | already errored when it arrived |
+| `data` | a data record the native form does not read (a prefix organization without four fields) |
+| `data_file` | every record while a data file is in a shape the core reads but the native form does not |
+
+On the golden records 11 of 2,044 fall back (6 `decode`, 5 `value`; all of them go to the DLQ either way). A high fallback rate with `data_file` means a data file the builders did not write; the flows are still correct, at Bloblang cost.
+
+**When to use `bloblang`.** Only to run your own Bloblang processor inside the hot path (step 4 of [Adding a processor](#adding-replacing-or-removing-a-processor)), or as a precaution after an upgrade if the native form misbehaves. Switching needs a Connect restart and changes nothing in the stored data. Custom fields that come from another system belong in an [enricher](enrichers.md): both forms run `enrich_plugins` after the four processors.
+
+**Data reload.** Neither form reloads data while running: both read the data files at the first flow. A file that could not be read is tried again ([Missing or corrupt data files](#missing-or-corrupt-data-files)).
+
+**Undecodable records.** Both forms check every record with the official protobuf runtime (`google.golang.org/protobuf`) before Connect's own decoder. A record that runtime rejects goes to `flows-dlq` with stage `decode` and `sanzu_error` = `unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot parse invalid wire-format data`. Connect's decoder on amd64 and arm64 (`hyperpb`) crashed the whole process on some malformed records, and its error text varied. Valid records in forms goflow2 does not write (unknown fields, non-minimal varints) still decode. `make test-insert-dlq` (`tests/decode_dlq.sh`) checks this on the stack in both forms.
 
 ## Adding, replacing or removing a processor
 
@@ -113,7 +148,7 @@ Processors are independent (N1). Each owns its resource file, its data, its unit
    - Emit the four `sanzu_enrich_*` metrics with `processor: <name>`.
    - Delete any temporary metadata before the resource returns.
 3. If the processor has data, put the source in `connect/data/` and its builder in `connect/data/tools/build_<name>.py`. The builder takes `--out` and `--epoch`, uses the stdlib only, and writes `gen/<name>.*` plus `gen/<name>.epoch`.
-4. Add `- resource: enrich_<name>` to the `try:` list in `connect/pipeline.yaml`.
+4. Add `- resource: enrich_<name>` to the `try:` list of `flow_bloblang` in `connect/processors/flow.yaml`, and run Connect with `CONNECT_PIPELINE=bloblang`: the native form does not run Bloblang processors added there. To keep the native form, write the processor as an [enricher](enrichers.md) instead; both forms run enrichers ([Pipeline forms](#pipeline-forms)).
 5. Add `connect/tests/harness/<name>.yaml` and `connect/tests/enrich_<name>_test.yaml`, with full 43-column rows in and every column asserted. Then run `make test`.
 6. **New columns (N5):** add an additive migration `clickhouse/migrations/02NN_<name>.sql` in the reserved range 0200-0299. Use `ALTER TABLE ... ADD COLUMN IF NOT EXISTS ... ON CLUSTER '{cluster}'` on `flows_local` and `flows`. Set normalize's default for the column in `pipeline.yaml`, document it in `docs/schema.md`, and update the 43-column checks. v1 needed no new columns: every enrichment column has existed since `0001_flows.sql`.
 
@@ -168,7 +203,7 @@ The per-processor lines come from `ENRICH_BENCH_EACH=1`. Most of the cost is in 
 
 | Command | Needs | Checks |
 |---|---|---|
-| `make test` | Docker | `tests/smoke_connect.sh` (lint and all Connect unit tests in Connect and Bento) and `tests/enrichment_check.sh` |
+| `make test` | Docker | `tests/smoke_connect.sh` (lint and all Connect unit tests in Connect and Bento) and `tests/enrichment_check.sh`; the Go tests of both [pipeline forms](#pipeline-forms) (`enrichers/build/connect/golden`, `flow`, and the Bento twin), about 2.5 min |
 | `make test-enrichment` | Docker | `connect/data/build --check`, the data-tool unit tests, `tests/enrichment_mmdb.sh`, and N1 independence of each processor |
 | `make test-enrichment-e2e` | the stack (`make up`) | Fixture records go into Kafka `flows-raw`. The test finds them in `sanzu.flows` with the expected columns and flags, checks that nothing went to `flows-dlq`, and checks that all 16 metric series are on `/metrics`. |
 | `make test-enrichment-degraded` | Docker | For each data file of each processor, missing and corrupt: in Connect every fixture flow comes out unerrored, flagged and with that processor's columns empty, and errors are counted; Bento refuses to start; the stack runs Connect with `--chilled` |

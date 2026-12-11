@@ -148,6 +148,10 @@ func pipelineSection(t testing.TB, cfg string) string {
 // The two forms of the pipeline's hot path (connect/processors/flow.yaml, CONNECT_PIPELINE).
 var modes = []string{"bloblang", "native"}
 
+// protobufOp is the protobuf operator of the Bloblang path's decode step: decode (Connect), or
+// to_json (Bento's; the differential test runs it in Connect too).
+var protobufOp = "decode"
+
 // noLint builds the pipeline without config linting, as Connect runs with --chilled (a broken
 // data file is then a runtime error of its enrich_* core, not a start-up error).
 var noLint bool
@@ -194,15 +198,26 @@ func newPipeline(t testing.TB, threads, mode string, sink func(out)) (send func(
 	return newPipelineAt(t, threads, mode, connectRoot(t, repoRoot(t)), sink)
 }
 
+// TestMain: the enrichers' switches are read from the process environment (the engine's
+// os.Getenv); the tests enable an enricher only through its own file (plugins_test.go).
+func TestMain(m *testing.M) {
+	for _, e := range []string{"SANZU_ENRICH_CUSTOMER_ENABLED", "SANZU_ENRICH_NETBOX_DEVICE_ENABLED", "SANZU_ENRICH_NETBOX_INTERFACE_ENABLED"} {
+		os.Setenv(e, "false")
+	}
+	os.Exit(m.Run())
+}
+
 // newPipelineAt is newPipeline with the /connect tree at root (connectRoot or a copy of it).
 func newPipelineAt(t testing.TB, threads, mode, root string, sink func(out)) (send func(service.MessageBatch) error, stop func(), m *capture) {
 	repo := repoRoot(t)
-	t.Setenv("CONNECT_PIPELINE", mode)
-	t.Setenv("SANZU_PROTOBUF_OPERATOR", "decode")
-	t.Setenv("CONNECT_THREADS", threads) // golden: 1 thread, output order = input order
-	for _, e := range []string{"SANZU_ENRICH_CUSTOMER_ENABLED", "SANZU_ENRICH_NETBOX_DEVICE_ENABLED", "SANZU_ENRICH_NETBOX_INTERFACE_ENABLED"} {
-		t.Setenv(e, "false")
+	// The pipeline's own variables go through the builder (not the process environment), so
+	// pipelines can be built in parallel; the rest come from the environment (TestMain).
+	vars := map[string]string{
+		"CONNECT_PIPELINE":        mode,
+		"SANZU_PROTOBUF_OPERATOR": protobufOp,
+		"CONNECT_THREADS":         threads, // golden: 1 thread, output order = input order
 	}
+	captureID := newCaptureID()
 	rewrite := func(s string) string { return strings.ReplaceAll(s, "/connect/", root+"/") }
 
 	cfg, err := os.ReadFile(filepath.Join(repo, "connect", "pipeline-exactly-once.yaml"))
@@ -210,6 +225,12 @@ func newPipelineAt(t testing.TB, threads, mode, root string, sink func(out)) (se
 		t.Fatal(err)
 	}
 	sb := service.NewStreamBuilder()
+	sb.SetEnvVarLookupFunc(func(k string) (string, bool) {
+		if v, ok := vars[k]; ok {
+			return v, true
+		}
+		return os.LookupEnv(k)
+	})
 	if noLint {
 		sb.DisableLinting()
 	}
@@ -221,7 +242,7 @@ func newPipelineAt(t testing.TB, threads, mode, root string, sink func(out)) (se
 	if err := sb.SetLoggerYAML(`level: NONE`); err != nil {
 		t.Fatal(err)
 	}
-	if err := sb.SetMetricsYAML(`golden_capture: {}`); err != nil {
+	if err := sb.SetMetricsYAML("golden_capture: {id: \"" + captureID + "\"}"); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := filepath.Glob(filepath.Join(root, "processors", "*.yaml"))
@@ -297,7 +318,7 @@ func newPipelineAt(t testing.TB, threads, mode, root string, sink func(out)) (se
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	m = takeCapture()
+	m = takeCapture(captureID)
 	if m == nil {
 		t.Fatal("the golden_capture metrics exporter was not built")
 	}

@@ -4,9 +4,9 @@
 # (every /connect/data/gen/... path in connect/processors/<name>.yaml), in a temp
 # copy of connect/ with that file (a) deleted and (b) replaced by garbage:
 #   - every connect/tests/fixtures/*.bin record goes through the whole pipeline in
-#     Connect (the stack's runtime) and comes out NOT errored (so it is not routed to flows-dlq),
-#     with all 43 columns, the processor's own columns empty and "<name>" in
-#     enrich_missing;
+#     Connect (the stack's runtime), in both forms (CONNECT_PIPELINE=native and bloblang), and
+#     comes out NOT errored (so it is not routed to flows-dlq), with all 43 columns, the
+#     processor's own columns empty and "<name>" in enrich_missing;
 #   - a short live run in Connect (`run --chilled`, as deploy/docker/connect.yaml
 #     starts it) counts sanzu_enrich_errors_total for that processor.
 #   - Bento (compatibility runtime) refuses to start (non-zero exit), because it
@@ -65,11 +65,18 @@ write_run() { # $1 dir  $2 processor name
 cd "$root"
 grep -Eq '^[[:space:]]*command:.*"run",[[:space:]]*"--chilled"' deploy/docker/connect.yaml ||
   fail "deploy/docker/connect.yaml must start Connect with run --chilled"
+# flow.yaml's sanzu_flow (the native form) reads the same files as the four enrich_* resources
+for path in $(cat connect/processors/exporter.yaml connect/processors/interface.yaml connect/processors/geoip.yaml \
+    connect/processors/prefix.yaml | grep -o '/connect/data/gen/[A-Za-z0-9_.-]*' | sort -u); do
+  grep -q "$path" connect/processors/flow.yaml || fail "connect/processors/flow.yaml (sanzu_flow) does not read $path"
+done
 checked=0
 for pf in connect/processors/*.yaml; do
   name=$(basename "$pf" .yaml)
   # no data files of its own: tests/enrichers_degraded.sh breaks its sources
   [ "$name" = enrich_plugins ] && continue
+  # both forms of the pipeline (checked below through the pipeline), not an enrich_* resource
+  [ "$name" = flow ] && continue
   files=$(grep -o '/connect/data/gen/[A-Za-z0-9_.-]*' "$pf" | sort -u)
   [ -n "$files" ] || fail "$pf references no /connect/data/gen/ file"
   for path in $files; do
@@ -83,8 +90,10 @@ for pf in connect/processors/*.yaml; do
 
       write_tests "$dir" "$mode $path" \
         "!errored() && this.keys().length() == 43 && this.enrich_missing.contains(\"$name\") && $(empty_cols "$name")"
-      run "$CONNECT_IMAGE" test -r '/connect/processors/*.yaml' /connect/tests/degraded_test.yaml ||
-        fail "$mode $path: flows errored or not flagged in $CONNECT_IMAGE"
+      for form in native bloblang; do
+        run -e CONNECT_PIPELINE=$form "$CONNECT_IMAGE" test -r '/connect/processors/*.yaml' /connect/tests/degraded_test.yaml ||
+          fail "$mode $path: flows errored or not flagged in $CONNECT_IMAGE (CONNECT_PIPELINE=$form)"
+      done
       # Bento builds resources eagerly: a broken data file must stop it at startup
       # (non-zero exit, nothing consumed), never let it run and error every flow.
       write_run "$dir" "$name"

@@ -7,10 +7,16 @@
 //
 // It never imitates an error: a record it does not model exactly (a decode or normalize failure,
 // an encoding goflow2 does not write, a value normalize would reject, unexpected metadata, an
-// unusual data record), and every record when a data file was unusable at start, is handed to the
-// `fallback` processors (the Bloblang path) as it arrived. Error text, DLQ bytes, sanzu_raw and
-// metrics of those records are therefore the Bloblang path's own. sanzu_flow_fallback_total
-// {reason} counts them.
+// unusual data record, a data file in a shape it does not read) is handed to the `fallback`
+// processors (the Bloblang path) as it arrived. Error text, DLQ bytes, sanzu_raw and metrics of
+// those records are therefore the Bloblang path's own. sanzu_flow_fallback_total{reason} counts
+// them.
+//
+// A data file that is missing or corrupt (its enrich_*_core cannot be built) is handled here, as
+// the resource's guard does it: the flow is flagged ("<name>" in enrich_missing) and counted
+// (lookups, misses, errors +1), without the Bloblang path's cost of trying to build the core
+// again for every flow. Like Connect, it tries again when the file changes, and enriches once the
+// core builds.
 //
 // enrichers/build/connect/flow is the same package for Redpanda Connect: keep the two in step (the diff is
 // the import paths and this comment).
@@ -19,6 +25,7 @@ package flow
 import (
 	"context"
 	"fmt"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -60,10 +67,16 @@ func init() {
 	}
 }
 
-var procNames = [4]string{"exporter", "interface", "geoip", "prefix"}
+var (
+	procNames = [4]string{"exporter", "interface", "geoip", "prefix"}
+	cores     = [4]string{"enrich_exporter_core", "enrich_interface_core", "enrich_geoip_core", "enrich_prefix_core"}
+)
 
 type proc struct {
-	data              *data // nil: degraded, everything takes the fallback
+	paths             paths
+	res               *service.Resources
+	cur               atomic.Pointer[data] // nil until the first batch
+	mu                sync.Mutex           // held while a new snapshot is made
 	plugins, fallback []*service.OwnedProcessor
 	lookups, misses   *service.MetricCounter
 	errs, sdefault    *service.MetricCounter
@@ -104,6 +117,8 @@ func newProc(conf *service.ParsedConfig, res *service.Resources) (service.BatchP
 	}
 	m := res.Metrics()
 	pr := &proc{
+		paths:     p,
+		res:       res,
 		plugins:   plugins,
 		fallback:  fallback,
 		lookups:   m.NewCounter("sanzu_enrich_lookups_total", "processor"),
@@ -115,23 +130,108 @@ func newProc(conf *service.ParsedConfig, res *service.Resources) (service.BatchP
 		now:       func() int64 { return time.Now().Unix() },
 	}
 	pr.pool.New = func() any { return &scratch{} }
-	// Never fail on data: a failed resource would error every flow (DLQ). Like the Bloblang cores,
-	// the data is read once here; unusable data = every flow takes the Bloblang path, which flags
-	// and counts them as it always has.
-	if pr.data, err = loadData(p); err != nil {
-		res.Logger().Warnf("%s: native path off, every flow takes the Bloblang path: %v", ProcessorName, err)
-		pr.data = nil
-	}
+	// Never fail on data here: a resource that fails to build errors every flow (DLQ). The data
+	// is read at the first batch, when the Bloblang cores would be built (snapshot).
 	return pr, nil
 }
 
+// stamp is what changes when a data file is replaced: existence, size, modification time.
+type stamp struct {
+	ok        bool
+	size, mod int64
+}
+
+func stamps(files []string) []stamp {
+	st := make([]stamp, len(files))
+	for i, f := range files {
+		if fi, err := os.Stat(f); err == nil {
+			st[i] = stamp{true, fi.Size(), fi.ModTime().UnixNano()}
+		}
+	}
+	return st
+}
+
+func changed(old []stamp, files []string) bool {
+	for i, f := range files {
+		fi, err := os.Stat(f)
+		now := stamp{}
+		if err == nil {
+			now = stamp{true, fi.Size(), fi.ModTime().UnixNano()}
+		}
+		if now != old[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// snapshot returns the current data. The first call builds each enrich_*_core (probeCore) and
+// reads the data of those that build; later calls look again only at an enricher whose core
+// failed to build, when one of its data files changed (as Connect tries the core again on every
+// use: a repaired file is picked up, a healthy one is never read again).
+func (p *proc) snapshot(ctx context.Context) *data {
+	d := p.cur.Load()
+	if d != nil && !p.retry(d) {
+		return d
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	cur := p.cur.Load()
+	if cur != nil && !p.retry(cur) {
+		return cur
+	}
+	next := &data{}
+	if cur != nil {
+		*next = *cur
+	}
+	log := p.res.Logger()
+	for i := range cores {
+		files := p.paths.files(i)
+		if cur != nil && (cur.mode[i] != modeBroken || !changed(cur.stamps[i], files)) {
+			continue
+		}
+		st := stamps(files) // before the build: a change during it is seen next time
+		if err := probeCore(ctx, p.res, cores[i]); err != nil {
+			next.mode[i], next.stamps[i] = modeBroken, st
+			log.Warnf("%s: %s cannot be built (data file missing or corrupt), flows are flagged %q: %v", ProcessorName, cores[i], procNames[i], err)
+			continue
+		}
+		next.stamps[i] = nil
+		if err := load(i, p.paths, next); err != nil {
+			next.mode[i] = modeFile
+			log.Warnf("%s: %s data not read natively, its flows take the Bloblang path: %v", ProcessorName, procNames[i], err)
+			continue
+		}
+		next.mode[i] = modeOK
+		if cur != nil {
+			log.Infof("%s: %s built, %s enrichment resumed", ProcessorName, cores[i], procNames[i])
+		}
+	}
+	p.cur.Store(next)
+	return next
+}
+
+// retry: an enricher's core failed to build and one of its data files has changed since.
+func (p *proc) retry(d *data) bool {
+	for i, m := range d.mode {
+		if m == modeBroken && changed(d.stamps[i], p.paths.files(i)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *proc) ProcessBatch(ctx context.Context, batch service.MessageBatch) ([]service.MessageBatch, error) {
-	if p.data == nil {
-		p.fallbackN.Incr(int64(len(batch)), reasonDegraded)
-		return service.ExecuteProcessors(ctx, p.fallback, batch)
+	d := p.snapshot(ctx)
+	for _, m := range d.mode {
+		if m == modeFile {
+			p.fallbackN.Incr(int64(len(batch)), reasonDataFile)
+			return service.ExecuteProcessors(ctx, p.fallback, batch)
+		}
 	}
 	s := p.pool.Get().(*scratch)
 	defer p.pool.Put(s)
+	s.d = d
 
 	out := make(service.MessageBatch, len(batch))
 	var good, bad service.MessageBatch
@@ -269,7 +369,12 @@ func (p *proc) apply(s *scratch) {
 				c[cDefault] += st.def
 				t[cDefault] = true
 			}
-			p.setAge(i)
+			p.setAge(s.d, i)
+		case mBroken: // the guard's catch: lookups, misses, errors +1 (no age)
+			c[cLookups]++
+			c[cMisses]++
+			c[cErrors]++
+			t[cLookups], t[cMisses], t[cErrors] = true, true, true
 		}
 	}
 }
@@ -289,17 +394,17 @@ func (p *proc) flush(s *scratch) {
 // setAge sets sanzu_enrich_data_age_seconds as `metric: {type: gauge, value: '${! age }'}` does
 // with age = timestamp_unix() - epoch (Bloblang arithmetic, string form, then the metric
 // processor's number parsing: negative values are dropped).
-func (p *proc) setAge(i int) {
+func (p *proc) setAge(d *data, i int) {
 	var epoch any
 	switch i {
 	case 0:
-		epoch = p.data.exporterEpoch
+		epoch = d.exporterEpoch
 	case 1:
-		epoch = p.data.interfaceEpoch
+		epoch = d.interfaceEpoch
 	case 2:
-		epoch = p.data.geoEpoch
+		epoch = d.geoEpoch
 	default:
-		epoch = p.data.prefEpoch
+		epoch = d.prefEpoch
 	}
 	now := p.now()
 	var str string
@@ -330,8 +435,8 @@ func (p *proc) Close(ctx context.Context) error {
 			_ = o.Close(ctx)
 		}
 	}
-	if p.data != nil {
-		p.data.Close()
+	if d := p.cur.Load(); d != nil {
+		d.Close() // the readers of every snapshot (a reader is opened once, by the snapshot that reads it)
 	}
 	return nil
 }

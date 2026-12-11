@@ -1,6 +1,7 @@
 package golden
 
 import (
+	"strconv"
 	"context"
 	"fmt"
 	"math"
@@ -28,19 +29,29 @@ type seriesRec struct {
 	// runs compare however long each took
 	Last     float64 // of the last set
 	Min, Max float64 // over all sets
+	// gauges: the values themselves (a constant age, e.g. 0 when the epoch is missing, implies a
+	// moving epoch)
+	LastV, MinV, MaxV float64
 }
 
+// Each pipeline names its capture (metrics config `golden_capture: {id: N}`), so pipelines can be
+// built in parallel.
 var (
-	captureMu   sync.Mutex
-	lastCapture *capture
+	captureMu sync.Mutex
+	captures  = map[string]*capture{}
+	captureN  int
 )
 
 func init() {
-	err := service.RegisterMetricsExporter("golden_capture", service.NewConfigSpec(),
-		func(*service.ParsedConfig, *service.Logger) (service.MetricsExporter, error) {
+	err := service.RegisterMetricsExporter("golden_capture", service.NewConfigSpec().Field(service.NewStringField("id")),
+		func(conf *service.ParsedConfig, _ *service.Logger) (service.MetricsExporter, error) {
+			id, err := conf.FieldString("id")
+			if err != nil {
+				return nil, err
+			}
 			c := &capture{series: map[string]*seriesRec{}}
 			captureMu.Lock()
-			lastCapture = c
+			captures[id] = c
 			captureMu.Unlock()
 			return c, nil
 		})
@@ -49,11 +60,19 @@ func init() {
 	}
 }
 
-func takeCapture() *capture {
+// newCaptureID is the id of the next pipeline's capture.
+func newCaptureID() string {
 	captureMu.Lock()
 	defer captureMu.Unlock()
-	c := lastCapture
-	lastCapture = nil
+	captureN++
+	return strconv.Itoa(captureN)
+}
+
+func takeCapture(id string) *capture {
+	captureMu.Lock()
+	defer captureMu.Unlock()
+	c := captures[id]
+	delete(captures, id)
 	return c
 }
 
@@ -131,13 +150,13 @@ func (c *capture) NewGaugeCtor(name string, keys ...string) service.MetricsExpor
 			r := c.recFor(name, keys, vals)
 			ep := float64(time.Now().UnixNano())/1e9 - v
 			if r.Calls == 0 || ep < r.Min {
-				r.Min = ep
+				r.Min, r.MinV = ep, v
 			}
 			if r.Calls == 0 || ep > r.Max {
-				r.Max = ep
+				r.Max, r.MaxV = ep, v
 			}
 			r.Calls++
-			r.Last = ep
+			r.Last, r.LastV = ep, v
 			c.mu.Unlock()
 		})
 	}
@@ -183,11 +202,12 @@ func byProcessor(m map[string]seriesRec) map[string]seriesRec {
 		key := name + "{" + strings.Join(keep, ",") + "}"
 		a, seen := out[key]
 		if !seen || v.Min < a.Min {
-			a.Min = v.Min
+			a.Min, a.MinV = v.Min, v.MinV
 		}
 		if !seen || v.Max > a.Max {
-			a.Max = v.Max
+			a.Max, a.MaxV = v.Max, v.MaxV
 		}
+		a.LastV = v.LastV
 		a.Calls += v.Calls
 		a.Sum += v.Sum
 		a.Last = v.Last
@@ -223,14 +243,19 @@ func diffMetrics(want, got map[string]seriesRec, slack float64) []string {
 	for _, k := range sorted {
 		w, g := want[k], got[k]
 		gauge := strings.HasPrefix(k, "sanzu_enrich_data_age_seconds")
+		// An enricher (not one of the four processors) sets its age gauge on a clock, in code both
+		// forms share: how often depends on run time, not on the form.
+		core := strings.Contains(k, "processor=exporter") || strings.Contains(k, "processor=interface") ||
+			strings.Contains(k, "processor=geoip") || strings.Contains(k, "processor=prefix")
 		switch {
 		case (w.Calls > 0) != (g.Calls > 0):
 			d = append(d, fmt.Sprintf("%s: %d calls (bloblang) vs %d (native)", k, w.Calls, g.Calls))
-		case gauge && (g.Calls < w.Calls || g.Calls > w.Calls+1):
+		case gauge && core && (g.Calls < w.Calls || g.Calls > w.Calls+1):
 			d = append(d, fmt.Sprintf("%s: set %d times (bloblang) vs %d (native)", k, w.Calls, g.Calls))
 		case !gauge && w.Sum != g.Sum:
 			d = append(d, fmt.Sprintf("%s: %v (bloblang) vs %v (native)", k, w.Sum, g.Sum))
-		case gauge && (math.Abs(g.Last-w.Last) > slack || math.Abs(g.Min-w.Min) > slack || math.Abs(g.Max-w.Max) > slack):
+		case gauge && (math.Abs(g.Last-w.Last) > slack || math.Abs(g.Min-w.Min) > slack || math.Abs(g.Max-w.Max) > slack) &&
+			(g.LastV != w.LastV || g.MinV != w.MinV || g.MaxV != w.MaxV):
 			d = append(d, fmt.Sprintf("%s: implied epoch last %.0f min %.0f max %.0f (bloblang) vs %.0f %.0f %.0f (native)",
 				k, w.Last, w.Min, w.Max, g.Last, g.Min, g.Max))
 		}

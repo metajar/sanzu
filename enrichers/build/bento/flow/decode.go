@@ -47,14 +47,14 @@ func varint(b []byte) (v uint64, n int) {
 
 // Field kinds of FlowMessage.
 const (
-	kUnknown = iota
-	kU64          // singular uint64 (varint)
-	kU32          // singular uint32 (varint, must fit 32 bits)
-	kEnum         // singular enum (varint, must fit int32 and be >= 0)
-	kBytes        // singular bytes
-	kRepU32       // repeated uint32 (varint or packed)
-	kRepEnum      // repeated enum (varint or packed)
-	kRepBytes     // repeated bytes
+	kUnknown  = iota
+	kU64      // singular uint64 (varint)
+	kU32      // singular uint32 (varint, must fit 32 bits)
+	kEnum     // singular enum (varint, must fit int32 and be >= 0)
+	kBytes    // singular bytes
+	kRepU32   // repeated uint32 (varint or packed)
+	kRepEnum  // repeated enum (varint or packed)
+	kRepBytes // repeated bytes
 )
 
 // kinds is indexed by field number (flow.proto); numbers above it are unknown fields.
@@ -97,7 +97,12 @@ func decodeFlow(b []byte, r *rec) bool {
 		}
 		b = b[n:]
 		num, wt := tag>>3, tag&7
-		if num == 0 || num > math.MaxInt32>>2 { // protobuf field numbers are 1..2^29-1
+		// Field numbers are 1..2^29-1, but hyperpb (the decode operator on amd64/arm64) rejects
+		// some large unknown ones depending on the field before them (a tag of 5 bytes, or of 4
+		// with a high 4th byte, right after a known field: "variable length integer overflow").
+		// Tags of at most 3 bytes (field numbers < 2^18; flow.proto's highest is 112) are read
+		// by both decoders alike; a record with a larger one is handed over.
+		if num == 0 || num >= 1<<18 {
 			return false
 		}
 		kind := uint8(kUnknown)

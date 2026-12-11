@@ -5,24 +5,28 @@
 #                  (enrichers/build/connect/flow; the Sanzu builds of Connect and Bento), that
 #                  decodes, normalizes and enriches each record and writes the row bytes.
 #   flow_bloblang  (CONNECT_PIPELINE=bloblang) the same steps as Bloblang mappings and the
-#                  protobuf processor: decode_prepare, decode, normalize, the enrich_* resources
-#                  (exporter, interface, geoip, prefix, plugins), dlq_restore, compact.
+#                  protobuf processor: decode_prepare, decode_check, decode, normalize, the
+#                  enrich_* resources (exporter, interface, geoip, prefix, plugins), dlq_restore,
+#                  compact.
 #
 # Both write the same bytes for every row, the same enrich_missing flags, the same
 # sanzu_enrich_* metrics and the same DLQ records (enrichers/build/connect/golden: golden and
 # differential tests, FuzzFlow). sanzu_flow hands every record it does not model exactly to
 # flow_bloblang as it arrived: a record that fails decode or normalize (so its error text, DLQ
 # bytes and sanzu_raw are flow_bloblang's own), an encoding goflow2 does not write, unusual
-# metadata or data records, and EVERY record when a data file was missing or unusable at start
-# (degraded: flows flagged and counted by the enrich_* resources as before, at Bloblang speed).
-# sanzu_flow_fallback_total{reason} counts those records.
+# metadata or data records, and every record while a data file is in a shape it does not read.
+# sanzu_flow_fallback_total{reason} counts those records. A data file missing or corrupt (its
+# enrich_*_core cannot be built) sanzu_flow handles itself, as the enrich_* guard does: flows
+# flagged and counted, the other processors enrich as usual.
 #
 # Change a column or a rule in BOTH forms: the four enrich_* resources and normalize are the
 # reference, and the golden/differential tests fail until sanzu_flow does the same. A custom
 # field belongs in an enricher (enrich_plugins, both forms run it) or, Bloblang only, in
-# flow_bloblang with CONNECT_PIPELINE=bloblang (docs/enrichment.md).
+# flow_bloblang with CONNECT_PIPELINE=bloblang (docs/enrichment.md#pipeline-forms).
 #
-# Data is read once at start (both forms): refresh = rebuild connect/data/gen, restart Connect.
+# Data is read once, at the first flow (both forms), and never reloaded: refresh = rebuild
+# connect/data/gen, restart Connect. Only a data file that could not be read is tried again
+# while running (Connect at every flow, sanzu_flow when the file changes).
 processor_resources:
   - label: flow_bloblang
     processors:
@@ -37,6 +41,13 @@ processor_resources:
             mapping: |
               meta sanzu_raw = content()
               root = "\n" + content().string()
+          # The official protobuf runtime first: a record it rejects is errored here with its
+          # error text (DLQ, stage decode) and never reaches the protobuf processor, whose
+          # parser on amd64/arm64 (hyperpb) crashes the process on some malformed records.
+          - label: decode_check
+            sanzu_protobuf_check:
+              message: sanzu.FlowEnvelope
+              import_paths: [ /connect/proto ]
           - label: decode
             protobuf:
               # decode (Connect) builds the structured message directly, ~35 us/flow

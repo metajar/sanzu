@@ -34,8 +34,12 @@ type ifaceEnt struct {
 	speed                uint64
 }
 
-// data is the enrichment data, loaded once at start like the Bloblang cores load theirs.
+// data is a snapshot of the enrichment data and of each enrich_* resource's state (mode).
+// An enricher's data is read once, when its Bloblang core is first built, as the core reads it;
+// a snapshot is never changed, the next one replaces it (proc.snapshot).
 type data struct {
+	mode           [4]uint8   // modeOK, modeBroken, modeFile (index: exporter, interface, geoip, prefix)
+	stamps         [4][]stamp // modeBroken: the data files as they were when the core failed to build
 	exporters      map[string]exporterEnt
 	exporterEpoch  any // int64 or float64, as Bloblang evaluates the meta literal
 	interfaces     map[string]ifaceEnt
@@ -48,6 +52,12 @@ type data struct {
 	prefDB         *geoip2.Reader
 }
 
+const (
+	modeOK     = iota // native reads the data: flows enriched here
+	modeBroken        // the core cannot be built (data file missing or corrupt): flows flagged and counted as its guard does
+	modeFile          // the core is built, but native does not read its data file: flows take the fallback
+)
+
 func (d *data) Close() {
 	if d.geoDB != nil {
 		d.geoDB.Close()
@@ -58,8 +68,8 @@ func (d *data) Close() {
 }
 
 // The generated lookup files (connect/data/tools/build_*.py). The native path reads their
-// literal with Bloblang and implements the expression around it; a file in any other shape
-// disables the native path (every flow then takes the Bloblang path, which reads it as before).
+// literal with Bloblang and implements the expression around it; with a file in any other shape
+// (that the core still builds from) the enricher's flows take the Bloblang path (modeFile).
 var (
 	reExporters  = templateRe("exporters_lookup", `\.get\(this\)`)
 	reInterfaces = templateRe("interfaces_lookup", `\.get\(this\)`)
@@ -124,102 +134,137 @@ func epoch(expr string, in any, files ...string) (any, error) {
 	return nil, fmt.Errorf("epoch is %T (%v), want a number", v, v)
 }
 
-func loadData(p paths) (*data, error) {
-	d := &data{}
-	ok := false
-	defer func() {
-		if !ok {
-			d.Close()
-		}
-	}()
-	var err error
+// load reads enricher i's data into d (on error d keeps none of it).
+func load(i int, p paths, d *data) error {
+	switch i {
+	case 0:
+		return loadExporters(p, d)
+	case 1:
+		return loadInterfaces(p, d)
+	case 2:
+		return loadGeoIP(p, d)
+	}
+	return loadPrefixes(p, d)
+}
 
-	// exporters
+// files are the data files enricher i's core reads.
+func (p paths) files(i int) []string {
+	switch i {
+	case 0:
+		return []string{p.Exporters, p.ExportersMeta}
+	case 1:
+		return []string{p.Interfaces, p.InterfacesMeta}
+	case 2:
+		return []string{p.GeoIPMeta, p.GeoIPDB}
+	}
+	return []string{p.PrefixesMeta, p.PrefixesDB}
+}
+
+func loadExporters(p paths, d *data) error {
 	lit, err := literal(p.Exporters, reExporters)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	d.exporters = make(map[string]exporterEnt, len(lit))
+	m := make(map[string]exporterEnt, len(lit))
 	for k, v := range lit {
 		s, isStr := v.(string)
 		if !isStr {
-			return nil, fmt.Errorf("%s: value of %q is %T, not a string", p.Exporters, k, v)
+			return fmt.Errorf("%s: value of %q is %T, not a string", p.Exporters, k, v)
 		}
 		f := strings.Split(s, "|")
 		if len(f) != 4 {
-			return nil, fmt.Errorf("%s: value of %q has %d fields, want 4", p.Exporters, k, len(f))
+			return fmt.Errorf("%s: value of %q has %d fields, want 4", p.Exporters, k, len(f))
 		}
 		if f[3] != "" {
 			if _, err := strconv.ParseInt(f[3], 0, 64); err != nil {
-				return nil, fmt.Errorf("%s: rate of %q: %w", p.Exporters, k, err)
+				return fmt.Errorf("%s: rate of %q: %w", p.Exporters, k, err)
 			}
 		}
-		d.exporters[k] = exporterEnt{f[0], f[1], f[2], f[3]}
+		m[k] = exporterEnt{f[0], f[1], f[2], f[3]}
 	}
-	if d.exporterEpoch, err = epoch(`null.apply("exporters_meta").epoch`, nil, p.ExportersMeta); err != nil {
-		return nil, fmt.Errorf("%s: %w", p.ExportersMeta, err)
+	ep, err := epoch(`null.apply("exporters_meta").epoch`, nil, p.ExportersMeta)
+	if err != nil {
+		return fmt.Errorf("%s: %w", p.ExportersMeta, err)
 	}
-	if err := selfCheckLookup(p.Exporters, "exporters_lookup", lit, nil); err != nil {
-		return nil, err
+	if err := selfCheckLookup(p.Exporters, "exporters_lookup", lit); err != nil {
+		return err
 	}
+	d.exporters, d.exporterEpoch = m, ep
+	return nil
+}
 
-	// interfaces
-	if lit, err = literal(p.Interfaces, reInterfaces); err != nil {
-		return nil, err
+func loadInterfaces(p paths, d *data) error {
+	lit, err := literal(p.Interfaces, reInterfaces)
+	if err != nil {
+		return err
 	}
-	d.interfaces = make(map[string]ifaceEnt, len(lit))
+	m := make(map[string]ifaceEnt, len(lit))
 	for k, v := range lit {
 		s, isStr := v.(string)
 		if !isStr {
-			return nil, fmt.Errorf("%s: value of %q is %T, not a string", p.Interfaces, k, v)
+			return fmt.Errorf("%s: value of %q is %T, not a string", p.Interfaces, k, v)
 		}
 		f := strings.Split(s, "|")
 		if len(f) != 4 {
-			return nil, fmt.Errorf("%s: value of %q has %d fields, want 4", p.Interfaces, k, len(f))
+			return fmt.Errorf("%s: value of %q has %d fields, want 4", p.Interfaces, k, len(f))
 		}
 		speed, err := strconv.ParseUint(f[2], 0, 64) // = Bloblang .uint64() of a string
 		if err != nil {
-			return nil, fmt.Errorf("%s: speed of %q: %w", p.Interfaces, k, err)
+			return fmt.Errorf("%s: speed of %q: %w", p.Interfaces, k, err)
 		}
-		d.interfaces[k] = ifaceEnt{f[0], f[1], f[3], speed}
+		m[k] = ifaceEnt{f[0], f[1], f[3], speed}
 	}
-	if d.interfaceEpoch, err = epoch(`null.apply("interfaces_meta").epoch`, nil, p.InterfacesMeta); err != nil {
-		return nil, fmt.Errorf("%s: %w", p.InterfacesMeta, err)
+	ep, err := epoch(`null.apply("interfaces_meta").epoch`, nil, p.InterfacesMeta)
+	if err != nil {
+		return fmt.Errorf("%s: %w", p.InterfacesMeta, err)
 	}
-	if err := selfCheckLookup(p.Interfaces, "interfaces_lookup", lit, nil); err != nil {
-		return nil, err
+	if err := selfCheckLookup(p.Interfaces, "interfaces_lookup", lit); err != nil {
+		return err
 	}
+	d.interfaces, d.interfaceEpoch = m, ep
+	return nil
+}
 
-	// geoip: the class literal, the epoch rule of geoip.yaml, the DB (as geoip_asn opens it)
-	if d.geoClass, err = literal(p.GeoIPMeta, reGeoClass); err != nil {
-		return nil, err
+// loadGeoIP: the class literal, the epoch rule of geoip.yaml, the DB (as geoip_asn opens it).
+func loadGeoIP(p paths, d *data) error {
+	class, err := literal(p.GeoIPMeta, reGeoClass)
+	if err != nil {
+		return err
 	}
-	if d.geoEpoch, err = epoch(`if this == "" { null.apply("geoip_meta").epoch } else { this.number().catch(null.apply("geoip_meta").epoch) }`,
-		p.GeoIPEpoch, p.GeoIPMeta); err != nil {
-		return nil, fmt.Errorf("%s: %w", p.GeoIPMeta, err)
+	ep, err := epoch(`if this == "" { null.apply("geoip_meta").epoch } else { this.number().catch(null.apply("geoip_meta").epoch) }`,
+		p.GeoIPEpoch, p.GeoIPMeta)
+	if err != nil {
+		return fmt.Errorf("%s: %w", p.GeoIPMeta, err)
 	}
-	if d.geoDB, err = geoip2.Open(p.GeoIPDB); err != nil {
-		return nil, err
+	if err := selfCheckBucket(p.GeoIPMeta, "geoip_class", func(t string) any { return class[geoBucket(t)] }); err != nil {
+		return err
 	}
-	if err := selfCheckBucket(p.GeoIPMeta, "geoip_class", func(t string) any { return d.geoClass[geoBucket(t)] }); err != nil {
-		return nil, err
+	db, err := geoip2.Open(p.GeoIPDB)
+	if err != nil {
+		return err
 	}
+	d.geoClass, d.geoEpoch, d.geoDB = class, ep, db
+	return nil
+}
 
-	// prefixes
-	if d.prefExternal, err = literal(p.PrefixesMeta, rePrefExt); err != nil {
-		return nil, err
+func loadPrefixes(p paths, d *data) error {
+	ext, err := literal(p.PrefixesMeta, rePrefExt)
+	if err != nil {
+		return err
 	}
-	if d.prefEpoch, err = epoch(`null.apply("prefixes_meta").epoch`, nil, p.PrefixesMeta); err != nil {
-		return nil, fmt.Errorf("%s: %w", p.PrefixesMeta, err)
+	ep, err := epoch(`null.apply("prefixes_meta").epoch`, nil, p.PrefixesMeta)
+	if err != nil {
+		return fmt.Errorf("%s: %w", p.PrefixesMeta, err)
 	}
-	if d.prefDB, err = geoip2.Open(p.PrefixesDB); err != nil {
-		return nil, err
+	if err := selfCheckBucket(p.PrefixesMeta, "prefixes_external", func(t string) any { return ext[prefBucket(t)] == true }); err != nil {
+		return err
 	}
-	if err := selfCheckBucket(p.PrefixesMeta, "prefixes_external", func(t string) any { return d.prefExternal[prefBucket(t)] == true }); err != nil {
-		return nil, err
+	db, err := geoip2.Open(p.PrefixesDB)
+	if err != nil {
+		return err
 	}
-	ok = true
-	return d, nil
+	d.prefExternal, d.prefEpoch, d.prefDB = ext, ep, db
+	return nil
 }
 
 // geoBucket and prefBucket are the keys of geoip_class / prefixes_external for an address text
@@ -284,7 +329,7 @@ func selfCheckBucket(file, mapName string, native func(string) any) error {
 
 // selfCheckLookup runs the file's lookup map the way the core calls it (escaped get() path) on
 // every key (up to 20,000) and some misses, against the literal the native path uses.
-func selfCheckLookup(file, mapName string, lit map[string]any, _ any) error {
+func selfCheckLookup(file, mapName string, lit map[string]any) error {
 	e, err := parse("import " + quote(file) + "\nroot = this.replace_all(\"~\", \"~0\").replace_all(\".\", \"~1\").apply(" + quote(mapName) + ")")
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)

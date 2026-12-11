@@ -6,11 +6,14 @@ package golden
 // Records: generated ones covering every FlowMessage field goflow2 fills (NetFlow v5/v9, IPFIX,
 // sFlow), unknown enum values, IPv4/IPv6/bad address lengths, missing fields, zero and max values,
 // encodings goflow2 does not write, odd metadata; plus the golden input. Scenarios: the fleet
-// data; each data file missing or corrupt (degraded); data in unusual shapes; GEOIP_DB_EPOCH
+// data; each data file missing or corrupt (degraded), repaired or removed while running; data in
+// unusual shapes; GEOIP_DB_EPOCH
 // forms; an enabled enricher and a broken enricher directory (enrich_plugins).
 //
-// Data reload: the Bloblang path reads its data files once, when Connect builds the resources
-// (refresh = restart), and so does sanzu_flow: there is no mid-run reload to compare.
+// Data reload: neither form reloads a data file it has read: the Bloblang path reads its files
+// when Connect builds each enrich_*_core resource, at its first use. A core that fails to build
+// (file missing or corrupt) is built again at every use until it succeeds, so a repaired file is
+// picked up while running; sanzu_flow does the same when the file changes ("degraded/repaired").
 
 import (
 	"bytes"
@@ -24,7 +27,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/redpanda-data/benthos/v4/public/service"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -103,6 +108,61 @@ func compareForms(t *testing.T, root string, ins []rawIn, batch int) map[string]
 	return fallbacks(gotM)
 }
 
+// compareMidRun runs ins through both forms, calls between() (a data file change), runs ins
+// again, and compares outputs and metrics.
+func compareMidRun(t *testing.T, root string, ins []rawIn, between func()) {
+	t.Helper()
+	var mu sync.Mutex
+	outs := map[string][]out{}
+	type pipe struct {
+		send func(service.MessageBatch) error
+		stop func()
+		m    *capture
+	}
+	pipes := map[string]pipe{}
+	for _, mode := range modes {
+		mode := mode
+		send, stop, m := newPipelineAt(t, "1", mode, root, func(o out) { mu.Lock(); outs[mode] = append(outs[mode], o); mu.Unlock() })
+		pipes[mode] = pipe{send, stop, m}
+	}
+	feed := func() {
+		for _, mode := range modes {
+			for next := 0; next < len(ins); next += 50 {
+				mb := service.MessageBatch{}
+				for _, in := range ins[next:min(next+50, len(ins))] {
+					mb = append(mb, in.message())
+				}
+				if err := pipes[mode].send(mb); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	feed()
+	between()
+	feed()
+	for _, mode := range modes {
+		pipes[mode].stop()
+	}
+	ref, got := outs["bloblang"], outs["native"]
+	if len(ref) != 2*len(ins) || len(got) != 2*len(ins) {
+		t.Fatalf("%d records in, %d / %d out", 2*len(ins), len(ref), len(got))
+	}
+	bad := 0
+	for i := range ref {
+		r, g := ref[i], got[i]
+		if bytes.Equal(r.Body, g.Body) && r.Errored == g.Errored && r.Err == g.Err && r.Meta == g.Meta {
+			continue
+		}
+		if bad++; bad <= 3 {
+			t.Errorf("output %d (run %d) differs:\n  bloblang %q %s\n  native   %q %s", i, i/len(ins)+1, r.Err, r.Body, g.Err, g.Body)
+		}
+	}
+	if d := diffMetrics(pipes["bloblang"].m.snapshot(), pipes["native"].m.snapshot(), 5); len(d) > 0 {
+		t.Errorf("enrich metrics differ:\n  %s", strings.Join(d, "\n  "))
+	}
+}
+
 // --- record generation ---------------------------------------------------------------------
 
 type pools struct {
@@ -125,7 +185,7 @@ func addrOfText(s string) []byte {
 	return h
 }
 
-func loadPools(t *testing.T) *pools {
+func loadPools(t testing.TB) *pools {
 	p := &pools{ifaces: map[string][]uint64{}}
 	b, err := os.ReadFile("testdata/fleet/gen/interfaces.blobl")
 	if err != nil {
@@ -485,7 +545,7 @@ func meta(r *rand.Rand, i int) (part, off any) {
 }
 
 // genInputs: n generated records (a few mangled), then fixed edge cases.
-func genInputs(t *testing.T, seed int64, n int) []rawIn {
+func genInputs(t testing.TB, seed int64, n int) []rawIn {
 	r := rand.New(rand.NewSource(seed))
 	p := loadPools(t)
 	var ins []rawIn
@@ -526,7 +586,9 @@ func genInputs(t *testing.T, seed int64, n int) []rawIn {
 		}
 		return record(encodeFields(fs))
 	}
-	v := func(num protowire.Number, x uint64) pbField { return pbField{num: num, typ: protowire.VarintType, v: x} }
+	v := func(num protowire.Number, x uint64) pbField {
+		return pbField{num: num, typ: protowire.VarintType, v: x}
+	}
 	b := func(num protowire.Number, x []byte) pbField { return pbField{num: num, typ: protowire.BytesType, b: x} }
 	edge := [][]byte{
 		{0x00}, {}, {0x01}, {0x01, 0x00}, {0x02, 0x08, 0x00}, {0x80, 0x00}, {0x0a},
@@ -548,7 +610,7 @@ func genInputs(t *testing.T, seed int64, n int) []rawIn {
 	return ins
 }
 
-func goldenRaw(t *testing.T) []rawIn {
+func goldenRaw(t testing.TB) []rawIn {
 	var ins []rawIn
 	for _, in := range readInputs(t) {
 		ins = append(ins, rawIn{raw: in.raw, part: in.Partition, off: in.Offset, key: in.Key})
@@ -559,7 +621,7 @@ func goldenRaw(t *testing.T) []rawIn {
 // --- scenarios -----------------------------------------------------------------------------
 
 // copyRoot makes a /connect tree whose data/gen is a writable copy of the fleet data.
-func copyRoot(t *testing.T) (root, gen string) {
+func copyRoot(t testing.TB) (root, gen string) {
 	root = connectRoot(t, repoRoot(t))
 	gen = t.TempDir()
 	src, err := filepath.Abs("testdata/fleet/gen")
@@ -616,9 +678,20 @@ func TestDifferential(t *testing.T) {
 			total += n
 		}
 		t.Logf("%d records, native handed %d to flow_bloblang: %v", len(all), total, fb)
-		if fb["degraded"] > 0 || fb["data"] > 0 {
+		if fb["data_file"] > 0 || fb["data"] > 0 {
 			t.Errorf("unexpected fallbacks %v", fb)
 		}
+	})
+
+	// Bento has no `decode` operator: its Bloblang path runs protobuf to_json and normalize reads
+	// that form (field names, uint64 as strings, bytes as base64, enum names or numbers). The
+	// native form must match it too (the same operator in Connect; the Bento twin is this code).
+	t.Run("to_json", func(t *testing.T) {
+		protobufOp = "to_json"
+		defer func() { protobufOp = "decode" }()
+		root, _ := copyRoot(t)
+		fb := compareForms(t, root, all, 500)
+		t.Logf("native fallbacks: %v", fb)
 	})
 
 	t.Run("batch_of_1", func(t *testing.T) {
@@ -626,34 +699,82 @@ func TestDifferential(t *testing.T) {
 		compareForms(t, root, gen[:1500], 1)
 	})
 
-	// Every data file of the four enrich_* resources missing or corrupt: the Bloblang path's
-	// degraded behaviour (flows flagged and counted, never errored), so every flow is handed over.
-	// Every flow is handed over there, so a few records (good, failing, pre-errored) are enough;
-	// and a broken data file costs the Bloblang path 30-300 ms a flow (Connect builds the failed
-	// enrich_*_core resource again on every access).
-	sub := append(append([]rawIn(nil), all[:10]...), gen[len(gen)-10:]...)
-	sub = append(sub, rawIn{raw: all[3].raw, part: 0, off: int64(5), key: "k", preErr: true})
-	for _, f := range []string{"exporters.blobl", "exporters_meta.blobl", "interfaces.blobl", "interfaces_meta.blobl",
-		"geoip.mmdb", "geoip.blobl", "prefixes.mmdb", "prefixes.blobl"} {
-		for _, mode := range []string{"missing", "corrupt"} {
-			t.Run("degraded/"+mode+"/"+f, func(t *testing.T) {
-				noLint = true // as Connect runs (--chilled): a broken data file is not a start-up error
-				defer func() { noLint = false }()
-				root, gen := copyRoot(t)
-				p := filepath.Join(gen, f)
-				if mode == "missing" {
-					os.Remove(p)
-				} else if err := os.WriteFile(p, []byte("not a data file\n"), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				ins := sub
-				fb := compareForms(t, root, ins, 100)
-				if fb["degraded"] != len(ins) {
-					t.Errorf("native: %v, want every record degraded", fb)
-				}
-			})
+	// Every data file of the four enrich_* resources missing or corrupt: its enrich_*_core cannot
+	// be built, and the resource's guard flags and counts every flow (never errored). The native
+	// form does the same itself (no flow handed over for it). Connect builds the failed core again
+	// on every use (5-300 ms a flow), so these compare few records, in parallel.
+	pre := rawIn{raw: all[3].raw, part: 0, off: int64(5), key: "k", preErr: true}
+	many := append(append(append([]rawIn(nil), all[:200]...), gen[len(gen)-100:]...), pre)
+	few := append(append(append([]rawIn(nil), all[:10]...), gen[len(gen)-10:]...), pre)
+	dataFiles := []string{"exporters.blobl", "exporters_meta.blobl", "interfaces.blobl", "interfaces_meta.blobl",
+		"geoip.mmdb", "geoip.blobl", "prefixes.mmdb", "prefixes.blobl"}
+	breakFile := func(t *testing.T, p, how string) {
+		t.Helper()
+		if how == "missing" {
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(p, []byte("not a data file\n"), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
+	t.Run("degraded", func(t *testing.T) {
+		noLint = true // as Connect runs (--chilled): a broken data file is not a start-up error
+		t.Cleanup(func() { noLint = false }) // after the parallel subtests (a defer runs before them)
+		for _, f := range dataFiles {
+			for _, how := range []string{"missing", "corrupt"} {
+				t.Run(how+"/"+f, func(t *testing.T) {
+					t.Parallel()
+					root, gen := copyRoot(t)
+					breakFile(t, filepath.Join(gen, f), how)
+					if fb := compareForms(t, root, few, 100); fb["data_file"] > 0 {
+						t.Errorf("native handed the flows over: %v", fb)
+					}
+				})
+			}
+			// Repaired while Connect runs: Connect builds the core at the next flow, sanzu_flow
+			// when it sees the file change; both enrich again from then on.
+			t.Run("repaired/"+f, func(t *testing.T) {
+				t.Parallel()
+				root, gen := copyRoot(t)
+				p := filepath.Join(gen, f)
+				good, err := os.ReadFile(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				breakFile(t, p, "corrupt")
+				compareMidRun(t, root, few, func() {
+					if err := os.WriteFile(p, good, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				})
+			})
+			// A healthy file removed after start: both keep the data they read (no reload).
+			t.Run("removed_after_start/"+f, func(t *testing.T) {
+				t.Parallel()
+				root, gen := copyRoot(t)
+				p := filepath.Join(gen, f)
+				compareMidRun(t, root, many[:60], func() { breakFile(t, p, "missing") })
+			})
+		}
+	})
+	// Without the Bloblang form's cost: with the slowest broken file, the native form takes
+	// about as long as with healthy data (pipeline start-up dominates both runs).
+	t.Run("degraded_speed/prefixes.mmdb", func(t *testing.T) {
+		noLint = true
+		defer func() { noLint = false }()
+		root, _ := copyRoot(t)
+		t0 := time.Now()
+		runRaw(t, "native", root, many, 100)
+		healthy := time.Since(t0)
+		root, gen := copyRoot(t)
+		breakFile(t, filepath.Join(gen, "prefixes.mmdb"), "missing")
+		t0 = time.Now()
+		runRaw(t, "native", root, many, 100)
+		if d := time.Since(t0); d > 2*healthy+time.Second {
+			t.Errorf("native form: %v for %d flows with prefixes.mmdb missing, %v with healthy data", d, len(many), healthy)
+		}
+	})
 
 	// Data in shapes the generated files do not have: the native path must either read them as
 	// the Bloblang path does or hand the flows over.
@@ -672,6 +793,15 @@ func TestDifferential(t *testing.T) {
 		}},
 		{"exporter_names_escapes", "exporters.blobl", func(s string) string {
 			return strings.ReplaceAll(s, `"rtr-000|site-00|edge|1000"`, `"rtr<&>\"\\ é \t|site \u0001|edge|1000"`)
+		}},
+		{"exporter_names_control", "exporters.blobl", func(s string) string {
+			// every byte JSON escapes or may: 0x00-0x1f, 0x7f, U+2028/9, invalid UTF-8, 4-byte UTF-8
+			var b strings.Builder
+			for c := 0; c < 0x20; c++ {
+				fmt.Fprintf(&b, `\u%04x`, c)
+			}
+			b.WriteString(`\u007f\u2028\u2029\xff\xc3 \U0001f600`)
+			return strings.ReplaceAll(s, `"rtr-000|site-00|edge|1000"`, `"rtr`+b.String()+`|s\u001fite|edge|1000"`)
 		}},
 		{"exporter_epoch_float", "exporters_meta.blobl", func(s string) string { return strings.Replace(s, `"epoch": 1764892800`, `"epoch": 1764892800.5`, 1) }},
 		{"exporter_epoch_future", "exporters_meta.blobl", func(s string) string { return strings.Replace(s, `"epoch": 1764892800`, `"epoch": 4102444800`, 1) }},
@@ -694,6 +824,19 @@ func TestDifferential(t *testing.T) {
 			edit(t, filepath.Join(gen, sh.file), sh.fn)
 			fb := compareForms(t, root, shapeIns, 250)
 			t.Logf("native fallbacks: %v", fb)
+			if strings.HasPrefix(sh.name, "exporter_names") {
+				// the names must reach the rows natively (not a core that failed to parse them)
+				outs, _ := runRaw(t, "native", root, shapeIns, 250)
+				n := 0
+				for _, o := range outs {
+					if bytes.Contains(o.Body, []byte(`"exporter_name":"rtr`)) {
+						n++
+					}
+				}
+				if n == 0 || fb["data_file"] > 0 {
+					t.Errorf("%d rows carry the edited exporter name, fallbacks %v", n, fb)
+				}
+			}
 		})
 	}
 

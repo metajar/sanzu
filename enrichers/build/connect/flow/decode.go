@@ -47,14 +47,14 @@ func varint(b []byte) (v uint64, n int) {
 
 // Field kinds of FlowMessage.
 const (
-	kUnknown = iota
-	kU64          // singular uint64 (varint)
-	kU32          // singular uint32 (varint, must fit 32 bits)
-	kEnum         // singular enum (varint, must fit int32 and be >= 0)
-	kBytes        // singular bytes
-	kRepU32       // repeated uint32 (varint or packed)
-	kRepEnum      // repeated enum (varint or packed)
-	kRepBytes     // repeated bytes
+	kUnknown  = iota
+	kU64      // singular uint64 (varint)
+	kU32      // singular uint32 (varint, must fit 32 bits)
+	kEnum     // singular enum (varint, must fit int32 and be >= 0)
+	kBytes    // singular bytes
+	kRepU32   // repeated uint32 (varint or packed)
+	kRepEnum  // repeated enum (varint or packed)
+	kRepBytes // repeated bytes
 )
 
 // kinds is indexed by field number (flow.proto); numbers above it are unknown fields.

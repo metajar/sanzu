@@ -46,6 +46,9 @@ services:
       CONNECT_INSERT_RETRIES: ${CONNECT_INSERT_RETRIES:-3}
       CONNECT_ROW_RETRIES: ${CONNECT_ROW_RETRIES:-1}
       CONNECT_THREADS: ${CONNECT_THREADS:--1}
+      # Decode/normalize/enrich: native (sanzu_flow, default) or bloblang (the same rows, ~5x the CPU;
+      # the fallback if you suspect the native path). docs/enrichment.md, "Pipeline form".
+      CONNECT_PIPELINE: ${CONNECT_PIPELINE:-native}
       # Exactly-once knobs (connect/pipeline.yaml header). Left unset unless you set them, so that each
       # pipeline file keeps its own default: exactly-once 1000 records / 5s per block and
       # checkpoint_limit 20000; at-least-once input batching off (1 / 50ms) and checkpoint_limit 20000.

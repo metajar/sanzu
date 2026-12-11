@@ -7,6 +7,7 @@ replace github.com/metajar/sanzu/enrichers => ../..
 replace github.com/metajar/sanzu/enrichers/sink => ../../sink
 
 require (
+	github.com/jhump/protoreflect v1.19.0
 	github.com/metajar/sanzu/enrichers v0.0.0
 	github.com/metajar/sanzu/enrichers/sink v0.0.0
 	github.com/oschwald/geoip2-golang v1.13.0
@@ -75,7 +76,6 @@ require (
 	github.com/jcmturner/gofork v1.7.6 // indirect
 	github.com/jcmturner/gokrb5/v8 v8.4.4 // indirect
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
-	github.com/jhump/protoreflect v1.19.0 // indirect
 	github.com/jhump/protoreflect/v2 v2.0.0-beta.2 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
 	github.com/klauspost/compress v1.20.4 // indirect

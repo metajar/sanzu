@@ -17,6 +17,17 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Added
 
+- **Native hot path** (`sanzu_flow`, [docs/enrichment.md](docs/enrichment.md#pipeline-forms)), the new default:
+  one Go processor in the Sanzu builds of Connect and Bento decodes, normalizes and enriches each record and writes
+  the row, about 22 µs of CPU per flow against about 186 µs for the Bloblang form (`BenchmarkPipeline`, 1 core;
+  12 µs against 78 µs on 4). Rows, `enrich_missing` flags, `sanzu_enrich_*` metrics and DLQ records are the same
+  byte for byte: a golden test for both forms, a differential test (fleet data, every field and enum, address
+  lengths, missing, zero and max values, broken and unusual data files) and a fuzz test check it in `make test`.
+  A record it does not model exactly (6 of the 2,044 golden records that fail decode, 5 with a bad address
+  length) is handed to the Bloblang form unchanged; `sanzu_flow_fallback_total{reason}` counts them.
+  `CONNECT_PIPELINE=bloblang` (Docker) or `connect.pipeline.mode: bloblang` (Helm) selects the Bloblang form,
+  for a Bloblang processor of your own in the hot path. A broken data file no longer costs 5-300 ms of CPU per
+  flow in the native form (the Bloblang form still tries to build the processor for every flow).
 - **Exactly-once delivery into raw** ([docs/delivery.md](docs/delivery.md)), the new default
   (`connect.delivery: exactly-once`, Docker `SANZU_DELIVERY`). Connect cuts each partition into blocks with a
   gapless sequence, looks up which (partition, offset) pairs ClickHouse already holds (projection `prov_bm`,
@@ -233,6 +244,16 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Changed
 
+- **The `sanzu_error` of an undecodable record** (DLQ stage `decode`) is now the official protobuf runtime's
+  text, the same for every such record: `unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot
+  parse invalid wire-format data`, in Connect and Bento. It was the text of Connect's `hyperpb` decoder, which named
+  an offset and varied with the records decoded before (Bento's read `failed to unmarshal protobuf message ...`).
+  Match on the stage, not the text. Valid records in encodings goflow2 does not write still decode.
+- The flow pipeline moved from `connect/pipeline.yaml` into the resources `flow_native` and `flow_bloblang` of
+  `connect/processors/flow.yaml`; a Bloblang processor of your own goes into `flow_bloblang` (and needs
+  `CONNECT_PIPELINE=bloblang`) or, for both forms, into an enricher. Both delivery modes now run the same
+  `pipeline:` steps: at-least-once also serializes each row in the pipeline (`compact`), as exactly-once did;
+  stored rows are unchanged.
 - **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
   image, the pipeline or the schema, and before a mode change in either direction (`kubectl scale deploy/<release>-connect --replicas=0`,
   then `helm upgrade`; Docker `make up` recreates its one Connect). Old and new pods writing the same partitions can
@@ -341,6 +362,11 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
+- **A malformed record crashed Connect** (SIGSEGV in the `hyperpb` protobuf decoder that Connect uses on amd64 and
+  arm64, found by fuzzing; `hyperpb` also read past the end of some records). The record is never committed, so
+  Connect would crash on it again after every restart: one bad record on `flows-raw` stopped its partition. Every record is now
+  checked with the official protobuf runtime first, in both pipeline forms and in Bento; one it rejects goes to
+  `flows-dlq` (stage `decode`) and the partition goes on. `make test-insert-dlq` checks it on the stack.
 - Exactly-once ingestion stalled on Kubernetes (found on a 3-node k3s cluster, 2 shards x 2 replicas): the sink
   compared ClickHouse's `hostName()` (the pod, `chi-sanzu-sanzu-0-0-0`) with the `system.clusters` host name
   (the Service, `chi-sanzu-sanzu-0-0`), so every stored row looked like another shard's, every healthy

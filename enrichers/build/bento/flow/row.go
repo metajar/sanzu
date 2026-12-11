@@ -11,13 +11,13 @@ import (
 
 // Fallback reasons (label of sanzu_flow_fallback_total).
 const (
-	reasonDecode   = "decode"   // the record is not in the encoding the native decoder reads
-	reasonValue    = "value"    // a value normalize would reject (address length, cast range, time)
-	reasonEnum     = "enum"     // a flow type number without a name
-	reasonMetadata = "metadata" // kafka_partition / kafka_offset of an unexpected type
-	reasonData     = "data"     // a data record the native path does not model (prefix organization)
-	reasonErrored  = "errored"  // the message was already errored when it arrived
-	reasonDegraded = "degraded" // a data file was unusable at start: every flow takes the Bloblang path
+	reasonDecode   = "decode"    // the record is not in the encoding the native decoder reads
+	reasonValue    = "value"     // a value normalize would reject (address length, cast range, time)
+	reasonEnum     = "enum"      // a flow type number without a name
+	reasonMetadata = "metadata"  // kafka_partition / kafka_offset of an unexpected type
+	reasonData     = "data"      // a data record the native path does not model (prefix organization)
+	reasonErrored  = "errored"   // the message was already errored when it arrived
+	reasonDataFile = "data_file" // a data file the core reads but the native path does not: every flow
 )
 
 var flowTypes = [...]string{"FLOWUNKNOWN", "SFLOW_5", "NETFLOW_V5", "NETFLOW_V9", "IPFIX"}
@@ -25,12 +25,13 @@ var flowTypes = [...]string{"FLOWUNKNOWN", "SFLOW_5", "NETFLOW_V5", "NETFLOW_V9"
 // Metric calls one enrich_* resource makes for one flow (see connect/processors/*.yaml): plain =
 // the `@meta == null` case (lookups +1), dflt = exporter's sampling-default case (lookups +1,
 // sampling_default +1), none = interface's both-indexes-0 case, full = the counter_by case with
-// the values below and the age gauge.
+// the values below and the age gauge, broken = the guard's catch (the core cannot be built).
 const (
 	mPlain = iota
 	mDefault
 	mNone
 	mFull
+	mBroken
 )
 
 type stage struct {
@@ -40,6 +41,7 @@ type stage struct {
 
 // scratch is per-batch working memory.
 type scratch struct {
+	d       *data // the batch's snapshot
 	r       rec
 	addr    [3][]byte // exporter, src, dst address texts
 	key     []byte
@@ -208,11 +210,11 @@ func toIP(dst *[16]byte, b []byte) net.IP {
 
 // geoLook is geoip_look + its .catch(null): kind 0 = false (not looked up), 1 = record, 2 = error.
 func (p *proc) geoLook(s *scratch, text string, addr []byte) (uint8, asnRec) {
-	c := p.data.geoClass[geoBucket(text)]
+	c := s.d.geoClass[geoBucket(text)]
 	if c == "s" || (c == nil && geoSpecial(addr)) {
 		return 0, asnRec{}
 	}
-	r, err := asn(p.data.geoDB, toIP(&s.ip, addr))
+	r, err := asn(s.d.geoDB, toIP(&s.ip, addr))
 	if err != nil {
 		return 2, asnRec{}
 	}
@@ -222,10 +224,10 @@ func (p *proc) geoLook(s *scratch, text string, addr []byte) (uint8, asnRec) {
 // prefLook is prefix_lookup + its .catch(...): the four columns and the flag (0, 'm', 'e');
 // ok=false for a record the native path does not model.
 func (p *proc) prefLook(s *scratch, text string, addr []byte) (f [4]string, flag byte, ok bool) {
-	if p.data.prefExternal[prefBucket(text)] == true {
+	if s.d.prefExternal[prefBucket(text)] == true {
 		return f, 0, true
 	}
-	r, err := asn(p.data.prefDB, toIP(&s.ip, addr))
+	r, err := asn(s.d.prefDB, toIP(&s.ip, addr))
 	if err != nil {
 		return f, 'e', true
 	}
@@ -293,9 +295,16 @@ func (p *proc) build(s *scratch, raw []byte, partV any, hasPart bool, offV any, 
 	s.counter = [4]bool{}
 	samplingRate := r.samplingRate
 
-	// enrich_exporter
-	ex, hit := p.data.exporters[exAddr]
-	if !hit {
+	// enrich_exporter (its guard when the core cannot be built: flag, sampling flag, count)
+	var ex exporterEnt
+	hit := false
+	if s.d.mode[0] == modeBroken {
+		s.addMissing("exporter", true)
+		if samplingRate == 0 {
+			s.addMissing("sampling", true)
+		}
+		s.st[0] = stage{kind: mBroken}
+	} else if ex, hit = s.d.exporters[exAddr]; !hit {
 		s.addMissing("exporter", true)
 		if samplingRate == 0 {
 			s.addMissing("sampling", true)
@@ -324,71 +333,88 @@ func (p *proc) build(s *scratch, raw []byte, partV any, hasPart bool, offV any, 
 
 	// enrich_interface
 	var in, out ifaceEnt
-	inMiss, outMiss := false, false
-	if r.inIf != 0 {
-		s.key = strconv.AppendUint(append(append(s.key[:0], exAddr...), '/'), r.inIf, 10)
-		in, hit = p.data.interfaces[string(s.key)]
-		inMiss = !hit
-	}
-	if r.outIf != 0 {
-		s.key = strconv.AppendUint(append(append(s.key[:0], exAddr...), '/'), r.outIf, 10)
-		out, hit = p.data.interfaces[string(s.key)]
-		outMiss = !hit
-	}
-	if inMiss || outMiss {
+	if s.d.mode[1] == modeBroken {
 		s.addMissing("interface", true)
-		s.st[1] = stage{kind: mFull, looked: 1, miss: 1}
+		s.st[1] = stage{kind: mBroken}
 	} else {
-		s.counter[1] = true
-		s.st[1] = stage{kind: mPlain}
-		if r.inIf == 0 && r.outIf == 0 {
-			s.st[1] = stage{kind: mNone}
+		inMiss, outMiss := false, false
+		if r.inIf != 0 {
+			s.key = strconv.AppendUint(append(append(s.key[:0], exAddr...), '/'), r.inIf, 10)
+			in, hit = s.d.interfaces[string(s.key)]
+			inMiss = !hit
+		}
+		if r.outIf != 0 {
+			s.key = strconv.AppendUint(append(append(s.key[:0], exAddr...), '/'), r.outIf, 10)
+			out, hit = s.d.interfaces[string(s.key)]
+			outMiss = !hit
+		}
+		if inMiss || outMiss {
+			s.addMissing("interface", true)
+			s.st[1] = stage{kind: mFull, looked: 1, miss: 1}
+		} else {
+			s.counter[1] = true
+			s.st[1] = stage{kind: mPlain}
+			if r.inIf == 0 && r.outIf == 0 {
+				s.st[1] = stage{kind: mNone}
+			}
 		}
 	}
 
 	// enrich_geoip
 	srcAs, dstAs := r.srcAs, r.dstAs
-	sk, sr := p.geoLook(s, srcAddr, r.srcAddr)
-	dk, dr := p.geoLook(s, dstAddr, r.dstAddr)
-	scc, dcc := sr.org, dr.org // "" unless a record
-	// snum/dnum: the DB AS when the flow's is 0 (N7), else -1 (never 0)
-	if r.srcAs == 0 && sr.num > 0 {
-		srcAs = sr.num
-	}
-	if r.dstAs == 0 && dr.num > 0 {
-		dstAs = dr.num
-	}
-	snum0, dnum0 := r.srcAs == 0 && sr.num == 0, r.dstAs == 0 && dr.num == 0
-	gerr := sk == 2 || dk == 2
-	if gerr || (sk != 0 && (scc == "" || snum0)) || (dk != 0 && (dcc == "" || dnum0)) {
-		s.addMissing("geoip", false)
-		s.st[2] = stage{kind: mFull, miss: 1}
-		if gerr {
-			s.st[2].err = 1
-		}
+	var scc, dcc string // "" unless a record
+	if s.d.mode[2] == modeBroken {
+		s.addMissing("geoip", true)
+		s.st[2] = stage{kind: mBroken}
 	} else {
-		s.counter[2] = true
-		s.st[2] = stage{kind: mPlain}
+		sk, sr := p.geoLook(s, srcAddr, r.srcAddr)
+		dk, dr := p.geoLook(s, dstAddr, r.dstAddr)
+		scc, dcc = sr.org, dr.org
+		// snum/dnum: the DB AS when the flow's is 0 (N7), else -1 (never 0)
+		if r.srcAs == 0 && sr.num > 0 {
+			srcAs = sr.num
+		}
+		if r.dstAs == 0 && dr.num > 0 {
+			dstAs = dr.num
+		}
+		snum0, dnum0 := r.srcAs == 0 && sr.num == 0, r.dstAs == 0 && dr.num == 0
+		gerr := sk == 2 || dk == 2
+		if gerr || (sk != 0 && (scc == "" || snum0)) || (dk != 0 && (dcc == "" || dnum0)) {
+			s.addMissing("geoip", false)
+			s.st[2] = stage{kind: mFull, miss: 1}
+			if gerr {
+				s.st[2].err = 1
+			}
+		} else {
+			s.counter[2] = true
+			s.st[2] = stage{kind: mPlain}
+		}
 	}
 
 	// enrich_prefix
-	sn, sflag, ok := p.prefLook(s, srcAddr, r.srcAddr)
-	if !ok {
-		return reasonData
-	}
-	dn, dflag, ok := p.prefLook(s, dstAddr, r.dstAddr)
-	if !ok {
-		return reasonData
-	}
-	if sflag != 0 || dflag != 0 {
+	var sn, dn [4]string
+	if s.d.mode[3] == modeBroken {
 		s.addMissing("prefix", true)
-		s.st[3] = stage{kind: mFull, miss: 1}
-		if sflag == 'e' || dflag == 'e' {
-			s.st[3].err = 1
-		}
+		s.st[3] = stage{kind: mBroken}
 	} else {
-		s.counter[3] = true
-		s.st[3] = stage{kind: mPlain}
+		var sflag, dflag byte
+		var ok bool
+		if sn, sflag, ok = p.prefLook(s, srcAddr, r.srcAddr); !ok {
+			return reasonData
+		}
+		if dn, dflag, ok = p.prefLook(s, dstAddr, r.dstAddr); !ok {
+			return reasonData
+		}
+		if sflag != 0 || dflag != 0 {
+			s.addMissing("prefix", true)
+			s.st[3] = stage{kind: mFull, miss: 1}
+			if sflag == 'e' || dflag == 'e' {
+				s.st[3].err = 1
+			}
+		} else {
+			s.counter[3] = true
+			s.st[3] = stage{kind: mPlain}
+		}
 	}
 
 	// compact: the row's keys in encoding/json (sorted) order

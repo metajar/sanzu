@@ -7,10 +7,12 @@ replace github.com/metajar/sanzu/enrichers => ../..
 replace github.com/metajar/sanzu/enrichers/sink => ../../sink
 
 require (
+	github.com/jhump/protoreflect v1.15.6
 	github.com/metajar/sanzu/enrichers v0.0.0
 	github.com/metajar/sanzu/enrichers/sink v0.0.0
 	github.com/oschwald/geoip2-golang v1.9.0
 	github.com/warpstreamlabs/bento v1.23.0
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
@@ -81,7 +83,6 @@ require (
 	github.com/jcmturner/goidentity/v6 v6.0.1 // indirect
 	github.com/jcmturner/gokrb5/v8 v8.4.4 // indirect
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
-	github.com/jhump/protoreflect v1.15.6 // indirect
 	github.com/jmespath/go-jmespath v0.4.0 // indirect
 	github.com/klauspost/compress v1.20.3 // indirect
 	github.com/klauspost/pgzip v1.2.6 // indirect
@@ -144,7 +145,6 @@ require (
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
 	golang.org/x/text v0.43.0 // indirect
-	google.golang.org/protobuf v1.36.12 // indirect
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 )
