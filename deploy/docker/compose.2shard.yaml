@@ -4,6 +4,14 @@
 # (deploy/docker/2shard/remote-servers.xml), and points Connect at all four. Tests only: the shipped
 # topology stays 1 shard x 2 replicas. Start from an empty stack (`make down`): the migrations run
 # once, ON CLUSTER, over four servers.
+#
+# The containers' hostnames (ch0N-pod) deliberately differ from the service names remote_servers
+# uses (clickhouse-0N). This mirrors Kubernetes, where hostName() is the pod name while
+# remote_servers names the Service, and the exactly-once sink must not depend on the two being
+# equal (k8s-lab root cause: Topology.Replicas vs the hostName() of a clusterAllReplicas query).
+# Docker's embedded DNS registers container hostnames, so replica-to-replica part fetches (which
+# address a replica by hostName()) still resolve. Only clickhouse-01/02 are defined in compose.yaml
+# (via clickhouse.yaml): this file overrides just their hostname, everything else stays as shipped.
 x-ch2: &ch2
   image: clickhouse/clickhouse-server:26.8.55.16
   restart: unless-stopped
@@ -26,14 +34,16 @@ x-ch2: &ch2
 
 services:
   clickhouse-01:
+    hostname: ch01-pod
     volumes:
       - ./2shard/remote-servers.xml:/etc/clickhouse-server/config.d/zz-remote-servers.xml:ro
   clickhouse-02:
+    hostname: ch02-pod
     volumes:
       - ./2shard/remote-servers.xml:/etc/clickhouse-server/config.d/zz-remote-servers.xml:ro
   clickhouse-03:
     <<: *ch2
-    hostname: clickhouse-03
+    hostname: ch03-pod
     volumes:
       - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
       - ./2shard/remote-servers.xml:/etc/clickhouse-server/config.d/zz-remote-servers.xml:ro
@@ -45,7 +55,7 @@ services:
       - clickhouse-03-cold:/var/lib/clickhouse-cold
   clickhouse-04:
     <<: *ch2
-    hostname: clickhouse-04
+    hostname: ch04-pod
     volumes:
       - ../../clickhouse/config/server/config.d/sanzu.xml:/etc/clickhouse-server/config.d/sanzu.xml:ro
       - ./2shard/remote-servers.xml:/etc/clickhouse-server/config.d/zz-remote-servers.xml:ro
