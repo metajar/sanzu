@@ -36,6 +36,14 @@ app.kubernetes.io/component: {{ .component }}
 {{- define "sanzu.image" -}}
 {{- $img := index .ctx.Values.images .key -}}
 {{- $img = required (printf "images.%s is required" .key) $img -}}
+{{- if eq .key "goflow2" -}}
+{{- if regexMatch `(^|/)netsampler/goflow2([:@]|$)` $img -}}
+{{- fail (printf "images.goflow2 is %q: the stock goflow2 image has no -transport.kafka.acks/retry/idempotent/buffer flags (the chart passes them). Use the Sanzu build (default ghcr.io/metajar/sanzu-goflow2; build it with `make goflow2-image` and push it to your registry), see goflow2/README.md" $img) -}}
+{{- end -}}
+{{- if not (regexMatch `(@|:[^/]*$)` $img) -}}
+{{- $img = printf "%s:%s" $img .ctx.Chart.AppVersion -}}
+{{- end -}}
+{{- end -}}
 {{- if eq .key "connect" -}}
 {{- if regexMatch `(^|/)redpandadata/connect([:@]|$)` $img -}}
 {{- fail (printf "images.connect is %q: the stock Redpanda Connect image cannot run this pipeline (connect/processors/enrich_plugins.yaml needs the sanzu_enrichers processor). Use the Sanzu build (default ghcr.io/metajar/sanzu-connect; build it with `make connect-image` and push it to your registry), see deploy/helm/README.md#connect-image" $img) -}}

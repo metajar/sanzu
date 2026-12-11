@@ -50,6 +50,19 @@ groups:
           summary: "goflow2 {{ $labels.instance }} dropped {{ $value }} packets in 5 minutes"
           description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Packets the kernel dropped before goflow2 read them are counted separately (alert SanzuCollectorUdpLoss)."
 
+      # goflow2's Kafka producer gave up on flows after exhausting its retries (the Sanzu build,
+      # goflow2/build/): each one is lost. The counter has no labels, so it exists from the
+      # start at 0 and increase() sees the first drop. After a broker restart the retries cover
+      # (goflow2.producer.*, 60 s) this stays at 0; it moves only when Kafka was unreachable for
+      # longer, or for a partition that lost its leader for good.
+      - alert: SanzuCollectorKafkaDrops
+        expr: sum by (instance) (increase(goflow2_kafka_dropped_flows_total[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "goflow2 {{ $labels.instance }} dropped {{ $value }} flows it could not write to Kafka"
+          description: "The goflow2 Kafka producer gave up on flows after its retries ran out (goflow2_kafka_dropped_flows_total). Those flows are lost. Check that Kafka is reachable from the collector and has a leader for every flows-raw partition; goflow2/README.md, Producer."
+
       # M4: the kernel dropped datagrams on goflow2's sockets (receive buffer full) before
       # goflow2 read them. 0.1% is the PRD loss budget (section 2 goal 4). A single burst
       # stays in the 5 minute window for less than the 5 minute hold, so it does not fire.

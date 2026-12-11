@@ -3,6 +3,25 @@
   "title": "Sanzu chart values (constrained: the enrichers block, which templates check against enrichers/manifest.json; the exactly-once delivery keys; clickhouse's coldStorage, grafanaLimits, forensicsLimits and queryCache; every other key is left to the templates)",
   "type": "object",
   "properties": {
+    "goflow2": {
+      "type": "object",
+      "properties": {
+        "producer": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "acks": {"enum": ["none", "local", "all"]},
+            "idempotent": {"type": "boolean"},
+            "retryMax": {"type": "integer", "minimum": 0},
+            "retryBackoff": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
+            "metadataRetryMax": {"type": "integer", "minimum": 0},
+            "metadataRetryBackoff": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
+            "metadataRefresh": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
+            "bufferMessages": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
     "grafana": {
       "type": "object",
       "properties": {
