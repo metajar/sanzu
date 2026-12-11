@@ -557,11 +557,55 @@ this Job (dry run, replay, second run) against rows ClickHouse rejected on the k
 
 Off by default. `backup.enabled: true` adds a daily CronJob (`backup.schedule`) that runs
 `BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>' TO S3(sanzu_backup, '<UTC timestamp>/')`.
-`sanzu_backup` is a ClickHouse named collection holding `backup.s3Endpoint` and the credentials from `backup.credentialsSecret` (keys `access-key-id`, `secret-access-key`). Without that secret, it uses environment or IAM credentials. No credential appears in a query or a log. `flows` itself is not backed up. Expire old backups with a bucket lifecycle rule.
+`sanzu_backup` is a ClickHouse named collection holding `backup.s3Endpoint` and the credentials from `backup.credentialsSecret` (keys `access-key-id`, `secret-access-key`). Without that secret, it uses environment or IAM credentials. No credential appears in a query or a log. Raw `flows` (15-day TTL) and `flows_1m` (7-day TTL) are not backed up. Expire old backups with a bucket lifecycle rule.
 
-`ON CLUSTER` on replicated tables stores each shard's data once. Replicas agree through Keeper on which one writes each part. A backup taken from N shards restores to N shards.
+`ON CLUSTER` on replicated tables stores each shard's data once. Replicas agree through Keeper on which one writes each part. A backup taken from N shards restores to N shards (the bucket holds `shards/<n>/replicas/1/...`).
 
-Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
+**Set up S3** (any S3-compatible store: AWS S3, GCS interoperability, Ceph, SeaweedFS ...):
+
+```sh
+kubectl -n <ns> create secret generic sanzu-backup-s3 \
+  --from-literal=access-key-id=... --from-literal=secret-access-key=...
+# values:
+#   backup: {enabled: true, s3Endpoint: "https://s3.eu-west-1.amazonaws.com/my-bucket/sanzu/", credentialsSecret: sanzu-backup-s3}
+```
+
+The endpoint is `<scheme>://<host>[:port]/<bucket>/<prefix>/` with a trailing slash. Changing it or the Secret rolls the ClickHouse pods one at a time (the operator restarts each replica; ingestion keeps going from Kafka). For a lab store on k3s see `examples/lab/seaweedfs-s3.yaml` (pinned SeaweedFS, not for production).
+
+**Run a backup on demand:**
+
+```sh
+kubectl -n <ns> create job --from=cronjob/<release>-clickhouse-backup backup-manual-1
+kubectl -n <ns> wait --for=condition=complete job/backup-manual-1 --timeout=10m
+kubectl -n <ns> logs job/backup-manual-1      # "BACKUP_CREATED", then "backup: done"
+```
+
+**Verify a backup by restoring it into a scratch database** (never touches `sanzu.*`; tested on the k3s lab, results in [docs/benchmarks/k8s-backup.md](../../docs/benchmarks/k8s-backup.md)).
+`RESTORE ... AS <other name>` alone fails with `REPLICA_ALREADY_EXISTS`: the backup keeps each table's Keeper path, which the live tables already use. Create the scratch tables yourself with their own Keeper path, then restore into them. `allow_different_table_def=1` is needed because the definition differs by that path (without it: `CANNOT_RESTORE_TABLE`).
+
+```sh
+CH="kubectl -n <ns> exec chi-<chi>-<cluster>-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password <password>"
+B=<yyyymmddThhmmssZ>
+$CH -q "CREATE DATABASE scratch_restore ON CLUSTER '<cluster>'"
+for t in flows_5m_local flows_1h_local; do   # same DDL, scratch database + scratch Keeper path
+  $CH --query "$($CH -q "SHOW CREATE TABLE sanzu.$t" --format TSVRaw \
+    | sed -e "s#CREATE TABLE sanzu\.$t#CREATE TABLE scratch_restore.$t ON CLUSTER '<cluster>'#" \
+          -e "s#/sanzu/$t'#/scratch_restore/$t'#")"
+done
+$CH --query "RESTORE TABLE sanzu.flows_5m_local AS scratch_restore.flows_5m_local,
+                   TABLE sanzu.flows_1h_local AS scratch_restore.flows_1h_local ON CLUSTER '<cluster>'
+             FROM S3(sanzu_backup, '$B/') SETTINGS allow_different_table_def=1"
+```
+
+Compare only time buckets that were complete when the backup started (buckets before `toStartOfFiveMinute` / `toStartOfHour` of the backup's start time; newer ones keep changing): `count()` and `sum(flow_count)` of `scratch_restore.flows_5m_local` against `sanzu.flows_5m_local` and against the raw `sanzu.flows_local` row count, per host through `clusterAllReplicas`. Then clean up (`SYNC` removes the tables' Keeper nodes):
+
+```sh
+$CH -q "DROP DATABASE scratch_restore ON CLUSTER '<cluster>' SYNC"
+```
+
+ClickHouse leaves an empty `/clickhouse/tables/<shard>/scratch_restore` Keeper node behind; it is harmless (`clickhouse-keeper-client -q "rm '/clickhouse/tables/<shard>/scratch_restore'"` removes it).
+
+**Real restore** (also in the comment at the top of `templates/clickhouse/backup.yaml`). This is the documented procedure; it was **not run on the live tables** (only the scratch restore above was):
 
 1. Pick the backup: each run writes under `<s3Endpoint><yyyymmddThhmmssZ>/`.
 2. Make sure the schema exists (install/upgrade runs the migrations Job) and the cluster has the same number of shards as when the backup was taken.
@@ -574,7 +618,7 @@ Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
      RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>'
        FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/')"
    ```
-   Replication fills the other replicas, and `sanzu.flows_5m` / `sanzu.flows_1h` show the rows straight away. `RESTORE ... AS <other name>` fails with `REPLICA_ALREADY_EXISTS`, because the backup keeps the Keeper paths. To compare, restore into a separate cluster.
+   Replication fills the other replicas, and `sanzu.flows_5m` / `sanzu.flows_1h` show the rows straight away.
 
 ## Monitoring hooks
 
