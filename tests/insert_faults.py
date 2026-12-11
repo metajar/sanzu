@@ -1303,6 +1303,12 @@ def fault_replay_late(ds, info, meter):
     name, url = start_clone(meter, "second")
     wait_clone_consuming(url)
     wait("not 90% stored", lambda: ds.stored() >= ds.n * 0.9, 300, every=1)
+    # nothing left uncommitted means nothing to replay: already_stored stays 0 with no fault in the sink
+    # (a fast drain on a quiet host: the 150k all committed before the pause). Read before the pause;
+    # a commit between this read and the pause only makes a miss look like a hit, never the reverse.
+    committed = committed_offsets()
+    if all(committed.get(p, 0) >= ds.next_offset[p] for p in ds.partitions):
+        raise Miss("replay-late missed its window: every record was committed before Kafka was paused")
     kafka = container("kafka")
     run(["docker", "pause", kafka])  # no commit from here on
     try:
