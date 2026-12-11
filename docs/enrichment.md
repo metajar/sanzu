@@ -107,10 +107,10 @@ The hot path (decode, normalize, the four processors, enrichers, the row bytes) 
 
 | `CONNECT_PIPELINE` | Resource | What runs | CPU per flow (`BenchmarkPipeline`, 1 core) |
 |---|---|---|---|
-| `native` (default) | `flow_native` | `sanzu_flow`, one Go processor in the Sanzu builds of Connect and Bento (`enrichers/build/connect/flow`) | about 23 µs (4 cores: 13-16 µs) |
-| `bloblang` | `flow_bloblang` | the protobuf processor, Bloblang mappings and the `enrich_*` resources | about 185 µs (4 cores: 84-143 µs) |
+| `native` (default) | `flow_native` | `sanzu_flow`, one Go processor in the Sanzu builds of Connect and Bento (`enrichers/build/connect/flow`) | about 19 µs (4 cores: 12-14 µs) |
+| `bloblang` | `flow_bloblang` | the protobuf processor, Bloblang mappings and the `enrich_*` resources | about 183 µs (4 cores: 82-92 µs) |
 
-`BenchmarkPipeline` runs the 2,044 golden records through the real pipeline section in batches of 1,000 (`go test -run '^$' -bench BenchmarkPipeline -benchtime 30x -benchmem -cpu 1,4 ./golden/` in `enrichers/build/connect`), on a shared 16-core host; the 4-core figures vary most. The native form allocates about 310 times per flow, the Bloblang form about 1,500.
+`BenchmarkPipeline` runs the 2,044 golden records through the real pipeline section in batches of 1,000 (`go test -run '^$' -bench BenchmarkPipeline -benchtime 30x -benchmem -cpu 1,4 ./golden/` in `enrichers/build/connect`), on a shared 16-core host; the 4-core figures vary most. The native form allocates about 290 times per flow, the Bloblang form about 1,500. With no enricher enabled (the default), the native form skips `enrich_plugins` once its core has built, which then returns every batch untouched; with one enabled, both forms run it.
 
 Set it with Docker `CONNECT_PIPELINE` (`deploy/docker/connect.yaml`) or Helm `connect.pipeline.mode` (`native` or `bloblang`; the chart rejects anything else). Any other value makes Connect fail at start (no resource `flow_<value>`).
 

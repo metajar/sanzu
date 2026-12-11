@@ -19,8 +19,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 - **Native hot path** (`sanzu_flow`, [docs/enrichment.md](docs/enrichment.md#pipeline-forms)), the new default:
   one Go processor in the Sanzu builds of Connect and Bento decodes, normalizes and enriches each record and writes
-  the row, about 23 µs of CPU per flow against about 185 µs for the Bloblang form (`BenchmarkPipeline`, 1 core;
-  13-16 µs against 84-143 µs on 4), with about 310 allocations per flow against 1,500. Rows, `enrich_missing` flags, `sanzu_enrich_*` metrics and DLQ records are the same
+  the row, about 19 µs of CPU per flow against about 183 µs for the Bloblang form (`BenchmarkPipeline`, 1 core;
+  12-14 µs against 82-92 µs on 4), with about 290 allocations per flow against 1,500. Rows, `enrich_missing` flags, `sanzu_enrich_*` metrics and DLQ records are the same
   byte for byte: a golden test for both forms, a differential test (fleet data, every field and enum, address
   lengths, missing, zero and max values, broken and unusual data files) and a fuzz test check it in `make test`.
   A record it does not model exactly (6 of the 2,044 golden records that fail decode, 5 with a bad address

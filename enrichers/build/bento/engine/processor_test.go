@@ -146,3 +146,42 @@ func TestRuntimeErrorFailsTheConstructor(t *testing.T) {
 		t.Errorf("err=%v", err)
 	}
 }
+
+// PassThroughKey: set when a processor has built (true: no enabled column, false: columns, which
+// win over any pass-through one), absent when none built.
+func TestPassThroughKey(t *testing.T) {
+	res := service.MockResources()
+	key := func() any {
+		v, ok := res.GetGeneric(PassThroughKey{})
+		if !ok {
+			return "absent"
+		}
+		return v
+	}
+	old := newRuntime
+	t.Cleanup(func() { newRuntime = old })
+	conf, err := spec().ParseYAML("{}", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newFrom := func(rt sdk.Runtime, err error) {
+		newRuntime = func(sdk.RuntimeOptions) (sdk.Runtime, error) { return rt, err }
+		_, _ = newProcessor(conf, res)
+	}
+	newFrom(nil, errors.New("broken enrichers dir"))
+	if k := key(); k != "absent" {
+		t.Fatalf("after a failed build: %v", k)
+	}
+	newFrom(&fakeRuntime{}, nil)
+	if k := key(); k != true {
+		t.Fatalf("after a pass-through build: %v", k)
+	}
+	newFrom(&fakeRuntime{columns: []sdk.Column{{Name: "x"}}}, nil)
+	if k := key(); k != false {
+		t.Fatalf("after a build with columns: %v", k)
+	}
+	newFrom(&fakeRuntime{}, nil)
+	if k := key(); k != false {
+		t.Fatalf("a later pass-through build overrode columns: %v", k)
+	}
+}

@@ -282,7 +282,7 @@ func (p *proc) ProcessBatch(ctx context.Context, batch service.MessageBatch) ([]
 	s.rows, s.ends = rows, ends
 
 	if len(good) > 0 {
-		if len(p.plugins) > 0 {
+		if len(p.plugins) > 0 && !skipPlugins(p.res) {
 			res, err := run(ctx, p.plugins, good, "plugins")
 			if err != nil {
 				return nil, err
