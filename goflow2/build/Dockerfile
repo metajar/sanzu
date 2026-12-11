@@ -1,4 +1,5 @@
-# Sanzu build of goflow2 v2.2.7 (BSD-3-Clause): upstream plus the Kafka producer patch in patches/.
+# Sanzu build of goflow2 v2.2.7 (BSD-3-Clause): upstream plus the Kafka producer patch in patches/
+# (producer flags + drop counter, and IBM/sarama v1.62.0 instead of Shopify/sarama v1.38.1).
 # See goflow2/README.md, "Producer". `make goflow2-image` builds sanzu-goflow2:<version>.
 # The base images are pinned by tag and digest. The source is the upstream tag, and its commit is verified.
 
@@ -11,9 +12,9 @@ WORKDIR /src
 RUN git clone --quiet --branch "${GOFLOW2_TAG}" https://github.com/netsampler/goflow2 . \
  && test "$(git rev-parse HEAD)" = "${GOFLOW2_COMMIT}" \
  || { echo "goflow2 ${GOFLOW2_TAG} is not commit ${GOFLOW2_COMMIT}" >&2; exit 1; }
-RUN go mod download
 COPY patches/ /patches/
 RUN for p in /patches/*.patch; do git apply --index "$p" || exit 1; done
+RUN go mod download
 # The patch brings its own tests (a broker restart against a mock broker): a build that does not
 # ride out the restart fails here.
 RUN go vet ./transport/kafka/ && go test -count=1 -timeout 120s ./transport/kafka/

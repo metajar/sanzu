@@ -1,9 +1,231 @@
+diff --git a/go.mod b/go.mod
+index 2d6bccf..1112305 100644
+--- a/go.mod
++++ b/go.mod
+@@ -1,15 +1,14 @@
+ module github.com/netsampler/goflow2/v2
+ 
+-go 1.23.0
+-
+-toolchain go1.24.1
++go 1.26.0
+ 
+ require (
+-	github.com/Shopify/sarama v1.38.1
++	github.com/IBM/sarama v1.62.0
+ 	github.com/libp2p/go-reuseport v0.4.0
+ 	github.com/oschwald/geoip2-golang v1.13.0
+ 	github.com/prometheus/client_golang v1.23.2
+-	github.com/stretchr/testify v1.11.1
++	github.com/prometheus/client_model v0.6.2
++	github.com/stretchr/testify v1.12.1
+ 	github.com/xdg-go/scram v1.2.0
+ 	google.golang.org/protobuf v1.36.11
+ 	gopkg.in/yaml.v3 v3.0.1
+@@ -19,33 +18,27 @@ require (
+ 	github.com/beorn7/perks v1.0.1 // indirect
+ 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
+ 	github.com/davecgh/go-spew v1.1.1 // indirect
+-	github.com/eapache/go-resiliency v1.3.0 // indirect
+-	github.com/eapache/go-xerial-snappy v0.0.0-20230111030713-bf00bc1b83b6 // indirect
+-	github.com/eapache/queue v1.1.0 // indirect
+-	github.com/golang/snappy v0.0.4 // indirect
+-	github.com/hashicorp/errwrap v1.0.0 // indirect
+-	github.com/hashicorp/go-multierror v1.1.1 // indirect
++	github.com/eapache/go-resiliency v1.7.0 // indirect
+ 	github.com/hashicorp/go-uuid v1.0.3 // indirect
+ 	github.com/jcmturner/aescts/v2 v2.0.0 // indirect
+ 	github.com/jcmturner/dnsutils/v2 v2.0.0 // indirect
+ 	github.com/jcmturner/gofork v1.7.6 // indirect
+-	github.com/jcmturner/gokrb5/v8 v8.4.3 // indirect
++	github.com/jcmturner/gokrb5/v8 v8.4.4 // indirect
+ 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
+-	github.com/klauspost/compress v1.18.0 // indirect
++	github.com/klauspost/compress v1.20.4 // indirect
+ 	github.com/kr/text v0.2.0 // indirect
+ 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
+ 	github.com/oschwald/maxminddb-golang v1.13.0 // indirect
+-	github.com/pierrec/lz4/v4 v4.1.17 // indirect
+-	github.com/pmezard/go-difflib v1.0.0 // indirect
+-	github.com/prometheus/client_model v0.6.2 // indirect
++	github.com/pierrec/lz4/v4 v4.1.33 // indirect
+ 	github.com/prometheus/common v0.66.1 // indirect
+ 	github.com/prometheus/procfs v0.16.1 // indirect
+-	github.com/rcrowley/go-metrics v0.0.0-20201227073835-cf1acfcdf475 // indirect
++	github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9 // indirect
+ 	github.com/xdg-go/pbkdf2 v1.0.0 // indirect
+ 	github.com/xdg-go/stringprep v1.0.4 // indirect
+ 	go.yaml.in/yaml/v2 v2.4.2 // indirect
+-	golang.org/x/crypto v0.41.0 // indirect
+-	golang.org/x/net v0.43.0 // indirect
+-	golang.org/x/sys v0.35.0 // indirect
+-	golang.org/x/text v0.28.0 // indirect
++	go.yaml.in/yaml/v3 v3.0.5 // indirect
++	golang.org/x/crypto v0.59.0 // indirect
++	golang.org/x/net v0.63.0 // indirect
++	golang.org/x/sys v0.50.0 // indirect
++	golang.org/x/text v0.44.0 // indirect
+ )
+diff --git a/go.sum b/go.sum
+index 5fe4250..4fc6f8f 100644
+--- a/go.sum
++++ b/go.sum
+@@ -1,7 +1,5 @@
+-github.com/Shopify/sarama v1.38.1 h1:lqqPUPQZ7zPqYlWpTh+LQ9bhYNu2xJL6k1SJN4WVe2A=
+-github.com/Shopify/sarama v1.38.1/go.mod h1:iwv9a67Ha8VNa+TifujYoWGxWnu2kNVAQdSdZ4X2o5g=
+-github.com/Shopify/toxiproxy/v2 v2.5.0 h1:i4LPT+qrSlKNtQf5QliVjdP08GyAH8+BUIc9gT0eahc=
+-github.com/Shopify/toxiproxy/v2 v2.5.0/go.mod h1:yhM2epWtAmel9CB8r2+L+PCmhH6yH2pITaPAo7jxJl0=
++github.com/IBM/sarama v1.62.0 h1:1kYGkjjPiMksLxF6H2dvt5dtjRU9mKnHEZOkwT4RvTc=
++github.com/IBM/sarama v1.62.0/go.mod h1:2dQiTKCXp1dNc/T9Yhzneh5SWbHCYcWM56zjG2HH5Eg=
+ github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
+ github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
+ github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
+@@ -10,24 +8,12 @@ github.com/creack/pty v1.1.9/go.mod h1:oKZEueFk5CKHvIhNR5MUki03XCEU+Q6VDXinZuGJ3
+ github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
+ github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
+ github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
+-github.com/eapache/go-resiliency v1.3.0 h1:RRL0nge+cWGlxXbUzJ7yMcq6w2XBEr19dCN6HECGaT0=
+-github.com/eapache/go-resiliency v1.3.0/go.mod h1:5yPzW0MIvSe0JDsv0v+DvcjEv2FyD6iZYSs1ZI+iQho=
+-github.com/eapache/go-xerial-snappy v0.0.0-20230111030713-bf00bc1b83b6 h1:8yY/I9ndfrgrXUbOGObLHKBR4Fl3nZXwM2c7OYTT8hM=
+-github.com/eapache/go-xerial-snappy v0.0.0-20230111030713-bf00bc1b83b6/go.mod h1:YvSRo5mw33fLEx1+DlK6L2VV43tJt5Eyel9n9XBcR+0=
+-github.com/eapache/queue v1.1.0 h1:YOEu7KNc61ntiQlcEeUIoDTJ2o8mQznoNvUhiigpIqc=
+-github.com/eapache/queue v1.1.0/go.mod h1:6eCeP0CKFpHLu8blIFXhExK/dRa7WDZfr6jVFPTqq+I=
+-github.com/fortytw2/leaktest v1.3.0 h1:u8491cBMTQ8ft8aeV+adlcytMZylmA5nnwwkRZjI8vw=
+-github.com/fortytw2/leaktest v1.3.0/go.mod h1:jDsjWgpAGjm2CA7WthBh/CdZYEPF31XHquHwclZch5g=
+-github.com/golang/snappy v0.0.4 h1:yAGX7huGHXlcLOEtBnF4w7FQwA26wojNCwOYAEhLjQM=
+-github.com/golang/snappy v0.0.4/go.mod h1:/XxbfmMg8lxefKM7IXC3fBNl/7bRcc72aCRzEWrmP2Q=
++github.com/eapache/go-resiliency v1.7.0 h1:n3NRTnBn5N0Cbi/IeOHuQn9s2UwVUH7Ga0ZWcP+9JTA=
++github.com/eapache/go-resiliency v1.7.0/go.mod h1:5yPzW0MIvSe0JDsv0v+DvcjEv2FyD6iZYSs1ZI+iQho=
+ github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
+ github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
+ github.com/gorilla/securecookie v1.1.1/go.mod h1:ra0sb63/xPlUeL+yeDciTfxMRAA+MP+HVt/4epWDjd4=
+ github.com/gorilla/sessions v1.2.1/go.mod h1:dk2InVEVJ0sfLlnXv9EAgkf6ecYs/i80K/zI+bUmuGM=
+-github.com/hashicorp/errwrap v1.0.0 h1:hLrqtEDnRye3+sgx6z4qVLNuviH3MR5aQ0ykNJa/UYA=
+-github.com/hashicorp/errwrap v1.0.0/go.mod h1:YH+1FKiLXxHSkmPseP+kNlulaMuP3n2brvKWEqk/Jc4=
+-github.com/hashicorp/go-multierror v1.1.1 h1:H5DkEtf6CXdFp0N0Em5UCwQpXMWke8IA0+lD48awMYo=
+-github.com/hashicorp/go-multierror v1.1.1/go.mod h1:iw975J/qwKPdAO1clOe2L8331t/9/fmwbPZ6JB6eMoM=
+ github.com/hashicorp/go-uuid v1.0.2/go.mod h1:6SBZvOh/SIDV7/2o3Jml5SYk/TvGqwFJ/bN7x4byOro=
+ github.com/hashicorp/go-uuid v1.0.3 h1:2gKiV6YVmrJ1i2CKKa9obLvRieoRGviZFL26PcT/Co8=
+ github.com/hashicorp/go-uuid v1.0.3/go.mod h1:6SBZvOh/SIDV7/2o3Jml5SYk/TvGqwFJ/bN7x4byOro=
+@@ -39,12 +25,12 @@ github.com/jcmturner/gofork v1.7.6 h1:QH0l3hzAU1tfT3rZCnW5zXl+orbkNMMRGJfdJjHVET
+ github.com/jcmturner/gofork v1.7.6/go.mod h1:1622LH6i/EZqLloHfE7IeZ0uEJwMSUyQ/nDd82IeqRo=
+ github.com/jcmturner/goidentity/v6 v6.0.1 h1:VKnZd2oEIMorCTsFBnJWbExfNN7yZr3EhJAxwOkZg6o=
+ github.com/jcmturner/goidentity/v6 v6.0.1/go.mod h1:X1YW3bgtvwAXju7V3LCIMpY0Gbxyjn/mY9zx4tFonSg=
+-github.com/jcmturner/gokrb5/v8 v8.4.3 h1:iTonLeSJOn7MVUtyMT+arAn5AKAPrkilzhGw8wE/Tq8=
+-github.com/jcmturner/gokrb5/v8 v8.4.3/go.mod h1:dqRwJGXznQrzw6cWmyo6kH+E7jksEQG/CyVWsJEsJO0=
++github.com/jcmturner/gokrb5/v8 v8.4.4 h1:x1Sv4HaTpepFkXbt2IkL29DXRf8sOfZXo8eRKh687T8=
++github.com/jcmturner/gokrb5/v8 v8.4.4/go.mod h1:1btQEpgT6k+unzCwX1KdWMEwPPkkgBtP+F6aCACiMrs=
+ github.com/jcmturner/rpc/v2 v2.0.3 h1:7FXXj8Ti1IaVFpSAziCZWNzbNuZmnvw/i6CqLNdWfZY=
+ github.com/jcmturner/rpc/v2 v2.0.3/go.mod h1:VUJYCIDm3PVOEHw8sgt091/20OJjskO/YJki3ELg/Hc=
+-github.com/klauspost/compress v1.18.0 h1:c/Cqfb0r+Yi+JtIEq73FWXVkRonBlf0CRNYc8Zttxdo=
+-github.com/klauspost/compress v1.18.0/go.mod h1:2Pp+KzxcywXVXMr50+X0Q/Lsb43OQHYWRCY2AiWywWQ=
++github.com/klauspost/compress v1.20.4 h1:dD0v/bvxtjCBqQu6sx1TNWkalEY5lNTIe+HY9w8TeNI=
++github.com/klauspost/compress v1.20.4/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+ github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
+ github.com/kr/pretty v0.3.1/go.mod h1:hoEshYVHaxMs3cyo3Yncou5ZscifuDolrwPKZanG3xk=
+ github.com/kr/text v0.2.0 h1:5Nx0Ya0ZqY2ygV366QzturHI13Jq95ApcVaJBhpS+AY=
+@@ -59,9 +45,8 @@ github.com/oschwald/geoip2-golang v1.13.0 h1:Q44/Ldc703pasJeP5V9+aFSZFmBN7DKHbNs
+ github.com/oschwald/geoip2-golang v1.13.0/go.mod h1:P9zG+54KPEFOliZ29i7SeYZ/GM6tfEL+rgSn03hYuUo=
+ github.com/oschwald/maxminddb-golang v1.13.0 h1:R8xBorY71s84yO06NgTmQvqvTvlS/bnYZrrWX1MElnU=
+ github.com/oschwald/maxminddb-golang v1.13.0/go.mod h1:BU0z8BfFVhi1LQaonTwwGQlsHUEu9pWNdMfmq4ztm0o=
+-github.com/pierrec/lz4/v4 v4.1.17 h1:kV4Ip+/hUBC+8T6+2EgburRtkE9ef4nbY3f4dFhGjMc=
+-github.com/pierrec/lz4/v4 v4.1.17/go.mod h1:gZWDp/Ze/IJXGXf23ltt2EXimqmTUXEy0GFuRQyBid4=
+-github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
++github.com/pierrec/lz4/v4 v4.1.33 h1:GjG1TJ1V4IzKP8L96muuuDNpTwd7D+l2ccXrjAbe014=
++github.com/pierrec/lz4/v4 v4.1.33/go.mod h1:7SE9MC2STkNtL4PIwGhjmyVwvILaGI9/COYQNBhKM/c=
+ github.com/pmezard/go-difflib v1.0.0/go.mod h1:iKH77koFhYxTK1pcRnkKkqfTogsbg7gZNVY4sRDYZ/4=
+ github.com/prometheus/client_golang v1.23.2 h1:Je96obch5RDVy3FDMndoUsjAhG5Edi49h0RJWRi/o0o=
+ github.com/prometheus/client_golang v1.23.2/go.mod h1:Tb1a6LWHB3/SPIzCoaDXI4I8UHKeFTEQ1YCr+0Gyqmg=
+@@ -71,17 +56,19 @@ github.com/prometheus/common v0.66.1 h1:h5E0h5/Y8niHc5DlaLlWLArTQI7tMrsfQjHV+d9Z
+ github.com/prometheus/common v0.66.1/go.mod h1:gcaUsgf3KfRSwHY4dIMXLPV0K/Wg1oZ8+SbZk/HH/dA=
+ github.com/prometheus/procfs v0.16.1 h1:hZ15bTNuirocR6u0JZ6BAHHmwS1p8B4P6MRqxtzMyRg=
+ github.com/prometheus/procfs v0.16.1/go.mod h1:teAbpZRB1iIAJYREa1LsoWUXykVXA1KlTmWl8x/U+Is=
+-github.com/rcrowley/go-metrics v0.0.0-20201227073835-cf1acfcdf475 h1:N/ElC8H3+5XpJzTSTfLsJV/mx9Q9g7kxmchpfZyxgzM=
+-github.com/rcrowley/go-metrics v0.0.0-20201227073835-cf1acfcdf475/go.mod h1:bCqnVzQkZxMG4s8nGwiZ5l3QUCyqpo9Y+/ZMZ9VjZe4=
++github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9 h1:bsUq1dX0N8AOIL7EB/X911+m4EHsnWEHeJ0c+3TTBrg=
++github.com/rcrowley/go-metrics v0.0.0-20250401214520-65e299d6c5c9/go.mod h1:bCqnVzQkZxMG4s8nGwiZ5l3QUCyqpo9Y+/ZMZ9VjZe4=
+ github.com/rogpeppe/go-internal v1.10.0 h1:TMyTOH3F/DB16zRVcYyreMH6GnZZrwQVAoYjRBZyWFQ=
+ github.com/rogpeppe/go-internal v1.10.0/go.mod h1:UQnix2H7Ngw/k4C5ijL5+65zddjncjaFoBhdsK/akog=
+ github.com/stretchr/objx v0.1.0/go.mod h1:HFkY916IF+rwdDfMAkV7OtwuqBVzrE8GR6GFx+wExME=
+ github.com/stretchr/objx v0.4.0/go.mod h1:YvHI0jy2hoMjB+UWwv71VJQ9isScKT/TqJzVSSt89Yw=
++github.com/stretchr/objx v0.5.0/go.mod h1:Yh+to48EsGEfYuaHDzXPcE3xhTkx73EhmCGUpEOglKo=
+ github.com/stretchr/testify v1.4.0/go.mod h1:j7eGeouHqKxXV5pUuKE4zz7dFj8WfuZ+81PSLYec5m4=
+ github.com/stretchr/testify v1.7.1/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
+ github.com/stretchr/testify v1.8.0/go.mod h1:yNjHg4UonilssWZ8iaSj1OCr/vHnekPRkoO+kdMU+MU=
+-github.com/stretchr/testify v1.11.1 h1:7s2iGBzp5EwR7/aIZr8ao5+dra3wiQyKjjFuvgVKu7U=
+-github.com/stretchr/testify v1.11.1/go.mod h1:wZwfW3scLgRK+23gO65QZefKpKQRnfz6sD981Nm4B6U=
++github.com/stretchr/testify v1.8.1/go.mod h1:w2LPCIKwWwSfY2zedu0+kehJoqGctiVI29o6fzry7u4=
++github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
++github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
+ github.com/xdg-go/pbkdf2 v1.0.0 h1:Su7DPu48wXMwC3bs7MCNG+z4FhcyEuz5dlvchbq0B0c=
+ github.com/xdg-go/pbkdf2 v1.0.0/go.mod h1:jrpuAogTd400dnrH08LKmI/xc1MbPOebTwRqcT5RDeI=
+ github.com/xdg-go/scram v1.2.0 h1:bYKF2AEwG5rqd1BumT4gAnvwU/M9nBp2pTSxeZw7Wvs=
+@@ -93,41 +80,44 @@ go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
+ go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
+ go.yaml.in/yaml/v2 v2.4.2 h1:DzmwEr2rDGHl7lsFgAHxmNz/1NlQ7xLIrlN2h5d1eGI=
+ go.yaml.in/yaml/v2 v2.4.2/go.mod h1:081UH+NErpNdqlCXm3TtEran0rJZGxAYx9hb/ELlsPU=
++go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
++go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
+ golang.org/x/crypto v0.0.0-20190308221718-c2843e01d9a2/go.mod h1:djNgcEr1/C05ACkg1iLfiJU5Ep61QUkGW8qpdssI0+w=
+ golang.org/x/crypto v0.0.0-20210921155107-089bfa567519/go.mod h1:GvvjBRRGRdwPK5ydBHafDWAxML/pGHZbMvKqRZ5+Abc=
+-golang.org/x/crypto v0.0.0-20220722155217-630584e8d5aa/go.mod h1:IxCIyHEi3zRg3s0A5j5BB6A9Jmi73HwBIUl50j+osU4=
+-golang.org/x/crypto v0.41.0 h1:WKYxWedPGCTVVl5+WHSSrOBT0O8lx32+zxmHxijgXp4=
+-golang.org/x/crypto v0.41.0/go.mod h1:pO5AFd7FA68rFak7rOAGVuygIISepHftHnr8dr6+sUc=
++golang.org/x/crypto v0.6.0/go.mod h1:OFC/31mSvZgRz0V1QTNCzfAI1aIRzbiufJtkMIlEp58=
++golang.org/x/crypto v0.59.0 h1:xS2jhqYbzNrpvkWP2YTDf4TJwBy3ykR03i8vFDxEc7c=
++golang.org/x/crypto v0.59.0/go.mod h1:veDyUwATGs3c+vN3VfTbzViMGXeTBk3WyhBOkn+F/4U=
+ golang.org/x/mod v0.6.0-dev.0.20220419223038-86c51ed26bb4/go.mod h1:jJ57K6gSWd91VN4djpZkiMVwK6gcyfeH4XE8wZrZaV4=
+ golang.org/x/net v0.0.0-20190620200207-3b0461eec859/go.mod h1:z5CRVTTTmAJ677TzLLGU+0bjPO0LkuOLi4/5GtJWs/s=
+ golang.org/x/net v0.0.0-20200114155413-6afb5195e5aa/go.mod h1:z5CRVTTTmAJ677TzLLGU+0bjPO0LkuOLi4/5GtJWs/s=
+ golang.org/x/net v0.0.0-20210226172049-e18ecbb05110/go.mod h1:m0MpNAwzfU5UDzcl9v0D8zg8gWTRqZa9RBIspLL5mdg=
+-golang.org/x/net v0.0.0-20211112202133-69e39bad7dc2/go.mod h1:9nx3DQGgdP8bBQD5qxJ1jj9UTztislL4KSBs9R2vV5Y=
+ golang.org/x/net v0.0.0-20220722155237-a158d28d115b/go.mod h1:XRhObCWvk6IyKnWLug+ECip1KBveYUHfp+8e9klMJ9c=
+-golang.org/x/net v0.0.0-20220725212005-46097bf591d3/go.mod h1:AaygXjzTFtRAg2ttMY5RMuhpJ3cNnI0XpyFJD1iQRSM=
+-golang.org/x/net v0.43.0 h1:lat02VYK2j4aLzMzecihNvTlJNQUq316m2Mr9rnM6YE=
+-golang.org/x/net v0.43.0/go.mod h1:vhO1fvI4dGsIjh73sWfUVjj3N7CA9WkKJNQm2svM6Jg=
++golang.org/x/net v0.6.0/go.mod h1:2Tu9+aMcznHK/AK1HMvgo6xiTLG5rD5rZLDS+rp2Bjs=
++golang.org/x/net v0.7.0/go.mod h1:2Tu9+aMcznHK/AK1HMvgo6xiTLG5rD5rZLDS+rp2Bjs=
++golang.org/x/net v0.63.0 h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0=
++golang.org/x/net v0.63.0/go.mod h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=
+ golang.org/x/sync v0.0.0-20190423024810-112230192c58/go.mod h1:RxMgew5VJxzue5/jJTE5uejpjVlOe/izrB70Jof72aM=
+ golang.org/x/sync v0.0.0-20220722155255-886fb9371eb4/go.mod h1:RxMgew5VJxzue5/jJTE5uejpjVlOe/izrB70Jof72aM=
+-golang.org/x/sync v0.16.0 h1:ycBJEhp9p4vXvUZNszeOq0kGTPghopOL8q0fq3vstxw=
+-golang.org/x/sync v0.16.0/go.mod h1:1dzgHSNfp02xaA81J2MS99Qcpr2w7fw1gpm99rleRqA=
++golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
++golang.org/x/sync v0.25.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
+ golang.org/x/sys v0.0.0-20190215142949-d0b11bdaac8a/go.mod h1:STP8DvDyc/dI5b8T5hshtkjS+E42TnysNCUPdjciGhY=
+ golang.org/x/sys v0.0.0-20201119102817-f84b799fce68/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
+-golang.org/x/sys v0.0.0-20210423082822-04245dca01da/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
+ golang.org/x/sys v0.0.0-20210615035016-665e8c7367d1/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+ golang.org/x/sys v0.0.0-20220520151302-bc2c85ada10a/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+ golang.org/x/sys v0.0.0-20220722155257-8c9f86f7a55f/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
+-golang.org/x/sys v0.35.0 h1:vz1N37gP5bs89s7He8XuIYXpyY0+QlsKmzipCbUtyxI=
+-golang.org/x/sys v0.35.0/go.mod h1:BJP2sWEmIv4KK5OTEluFJCKSidICx8ciO85XgH3Ak8k=
++golang.org/x/sys v0.5.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=
++golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
++golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+ golang.org/x/term v0.0.0-20201126162022-7de9c90e9dd1/go.mod h1:bj7SfCRtBDWHUb9snDiAeCFNEtKQo2Wmx5Cou7ajbmo=
+ golang.org/x/term v0.0.0-20210927222741-03fcf44c2211/go.mod h1:jbD1KX2456YbFQfuXm/mYQcufACuNUgVhRMnK/tPxf8=
++golang.org/x/term v0.5.0/go.mod h1:jMB1sMXY+tzblOD4FWmEbocvup2/aLOaQEp7JmGp78k=
+ golang.org/x/text v0.3.0/go.mod h1:NqM8EUOU14njkJ3fqMW+pc6Ldnwhi/IjpwHt7yyuwOQ=
+ golang.org/x/text v0.3.3/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
+-golang.org/x/text v0.3.6/go.mod h1:5Zoc/QRtKVWzQhOtBMvqHzDpF6irO9z98xDceosuGiQ=
+ golang.org/x/text v0.3.7/go.mod h1:u+2+/6zg+i71rQMx5EYifcz6MCKuco9NR6JIITiCfzQ=
+ golang.org/x/text v0.3.8/go.mod h1:E6s5w1FMmriuDzIBO73fBruAKo1PCIq6d2Q6DHfQ8WQ=
+-golang.org/x/text v0.28.0 h1:rhazDwis8INMIwQ4tpjLDzUhx6RlXqZNPEM0huQojng=
+-golang.org/x/text v0.28.0/go.mod h1:U8nCwOR8jO/marOQ0QbDiOngZVEBB7MAiitBuMjXiNU=
++golang.org/x/text v0.7.0/go.mod h1:mrYo+phRRbMaCq/xk9113O4dZlRixOauAjOtrjsXDZ8=
++golang.org/x/text v0.44.0 h1:YItdp/mQNGnsmrgpcdA5yQ3bnRxCfo/Tj/iByGW9GGo=
++golang.org/x/text v0.44.0/go.mod h1:S4FR1waQ9LbjQTls97SyRjDaUUVkaM+cXwwuG/G+MwY=
+ golang.org/x/tools v0.0.0-20180917221912-90fa682c2a6e/go.mod h1:n7NCudcB/nEzxVGmLbDWY5pfWTLqBcC2KZ6jyYvM4mQ=
+ golang.org/x/tools v0.0.0-20191119224855-298f0cb1881e/go.mod h1:b+2E5dAYhXwXZwtnZ6UAqBI28+e2cm9otk0dWdXHAEo=
+ golang.org/x/tools v0.1.12/go.mod h1:hNGJHUnrk76NpqgfD5Aqm5Crs+Hm0VOH/i9J2+nxYbc=
 diff --git a/transport/kafka/duplicates_test.go b/transport/kafka/duplicates_test.go
 new file mode 100644
-index 0000000..9c0b3dd
+index 0000000..6daba26
 --- /dev/null
 +++ b/transport/kafka/duplicates_test.go
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,311 @@
 +package kafka
 +
 +import (
@@ -19,22 +241,31 @@ index 0000000..9c0b3dd
 +	"time"
 +	"unsafe"
 +
-+	sarama "github.com/Shopify/sarama"
++	sarama "github.com/IBM/sarama"
 +)
 +
 +// Sanzu patch. Counts what a broker APPENDED against what was SENT, per run: drops (sent, never
 +// appended), duplicates (appended more than once) and reordering, with the failure injected in the
 +// middle of a request. The mock broker appends every produce request it receives, as a broker
-+// without idempotence would; it does not de-duplicate by producer sequence, so for the idempotent
-+// producer only the drops (sarama's own errors) are meaningful.
++// without idempotence would. For the idempotent producer the count is made as a real broker would
++// store it: a batch with a producer epoch and first sequence already seen is not written again.
 +//
 +// Scenarios: "restart" (broker unreachable for 5 s) and "lostreply" (every 3rd produce request is
 +// stored by the broker and its reply is cut: the producer cannot know and retries it).
 +// SANZU_DUP_RUNS=<n> sets the runs per cell (unset: skipped).
 +
 +// appended returns, in broker order, the values of every record in every produce request.
-+func appended(hist []sarama.RequestResponse) []string {
++//
++// With dedupe, a batch whose (producer epoch, first sequence) was already seen is skipped, which is
++// what a broker does for an idempotent producer (it acknowledges the resend without writing it).
++func appended(hist []sarama.RequestResponse, dedupe bool) []string {
 +	var out []string
++	type seqKey struct {
++		id    int64
++		epoch int16
++		first int32
++	}
++	seenBatch := map[seqKey]bool{}
 +	for _, h := range hist {
 +		req, ok := h.Request.(*sarama.ProduceRequest)
 +		if !ok {
@@ -46,6 +277,13 @@ index 0000000..9c0b3dd
 +			for _, rec := range parts {
 +				if rec.RecordBatch == nil {
 +					continue
++				}
++				if dedupe {
++					k := seqKey{rec.RecordBatch.ProducerID, rec.RecordBatch.ProducerEpoch, rec.RecordBatch.FirstSequence}
++					if seenBatch[k] {
++						continue
++					}
++					seenBatch[k] = true
 +				}
 +				for _, r := range rec.RecordBatch.Records {
 +					out = append(out, string(r.Value))
@@ -156,7 +394,7 @@ index 0000000..9c0b3dd
 +				SetBroker(advertised, b.BrokerID()).
 +				SetLeader("flows", 0, b.BrokerID()),
 +			"ProduceRequest":        sarama.NewMockProduceResponse(t).SetVersion(3),
-+			"ApiVersionsRequest":    sarama.NewMockApiVersionsResponse(t),
++			"ApiVersionsRequest":    apiVersions(t),
 +			"InitProducerIDRequest": sarama.NewMockWrapper(&sarama.InitProducerIDResponse{Version: 3, ProducerID: 7}),
 +		})
 +	}
@@ -215,7 +453,20 @@ index 0000000..9c0b3dd
 +		hist = b.History()
 +		b.Close()
 +	}
-+	vals := appended(hist)
++	kinds := map[string]int{}
++	for len(d.errors) > 0 {
++		if err := <-d.errors; err != nil {
++			e := err.Error()
++			if len(e) > 110 {
++				e = e[len(e)-110:]
++			}
++			kinds[e]++
++		}
++	}
++	if len(kinds) > 0 {
++		t.Logf("ERRORS %s %v", scenario, kinds)
++	}
++	vals := appended(hist, d.kafkaIdempotent)
 +	seen := map[string]int{}
 +	last := -1
 +	r := result{sent: n, appended: len(vals), dropped: int(dropped() - before)}
@@ -252,9 +503,9 @@ index 0000000..9c0b3dd
 +			return &KafkaDriver{kafkaAcks: "local", kafkaRetryMax: 3, kafkaRetryBackoff: 100 * time.Millisecond,
 +				kafkaMetaRetryMax: 3, kafkaMetaBackoff: 250 * time.Millisecond, kafkaMetaRefresh: 10 * time.Minute}
 +		}},
-+		{"sanzu-open5", func() *KafkaDriver { d := sanzu(); d.kafkaMaxOpen = 5; return d }},
-+		{"sanzu-open1", func() *KafkaDriver { d := sanzu(); d.kafkaMaxOpen = 1; return d }},
-+		{"sanzu-idempotent", func() *KafkaDriver { d := sanzu(); d.kafkaIdempotent = true; return d }},
++		{"sanzu-open5", func() *KafkaDriver { d := sanzu(); d.kafkaIdempotent = false; d.kafkaMaxOpen = 5; return d }},
++		{"sanzu-open1", func() *KafkaDriver { d := sanzu(); d.kafkaIdempotent = false; return d }},
++		{"sanzu-idempotent", sanzu},
 +	}
 +	for _, scenario := range []string{"restart", "lostreply"} {
 +		for _, c := range configs {
@@ -274,8 +525,20 @@ index 0000000..9c0b3dd
 +		}
 +	}
 +}
++
++// A broker restart with a produce request in flight (stored, reply lost), repeatedly: with the Sanzu
++// settings (idempotent) no flow may be missing, written twice or reordered. Short version of
++// TestDuplicatesAndDrops (SANZU_DUP_RUNS=20 for the numbers in goflow2/README.md).
++func TestIdempotentNoLossNoDuplicates(t *testing.T) {
++	for _, scenario := range []string{"restart", "lostreply"} {
++		r := measure(t, sanzu(), scenario)
++		if r.missing != 0 || r.dups != 0 || r.reordered != 0 {
++			t.Errorf("%s: missing=%d duplicates=%d reordered=%d (sent %d, appended %d), want 0 0 0", scenario, r.missing, r.dups, r.reordered, r.sent, r.appended)
++		}
++	}
++}
 diff --git a/transport/kafka/kafka.go b/transport/kafka/kafka.go
-index 8faa0a5..79ecb21 100644
+index 8faa0a5..f42a1fc 100644
 --- a/transport/kafka/kafka.go
 +++ b/transport/kafka/kafka.go
 @@ -13,11 +13,24 @@ import (
@@ -287,7 +550,8 @@ index 8faa0a5..79ecb21 100644
  
  	"github.com/netsampler/goflow2/v2/transport"
  
- 	sarama "github.com/Shopify/sarama"
+-	sarama "github.com/Shopify/sarama"
++	sarama "github.com/IBM/sarama"
 +	"github.com/prometheus/client_golang/prometheus"
 +)
 +
@@ -335,7 +599,7 @@ index 8faa0a5..79ecb21 100644
 +	flag.IntVar(&d.kafkaMetaRetryMax, "transport.kafka.metadata.retry.max", 3, "Times a failed metadata (leader lookup) request is retried; a flow is dropped when it is exhausted")
 +	flag.DurationVar(&d.kafkaMetaBackoff, "transport.kafka.metadata.retry.backoff", 250*time.Millisecond, "Wait between metadata retries")
 +	flag.DurationVar(&d.kafkaMetaRefresh, "transport.kafka.metadata.refresh", 10*time.Minute, "Background metadata refresh interval")
-+	flag.BoolVar(&d.kafkaIdempotent, "transport.kafka.idempotent", false, "Idempotent producer (forces acks=all, one in-flight request per broker). NOT recommended with sarama v1.38.1: after a retry it fails flows with \"message out of sequence added to a batch\"")
++	flag.BoolVar(&d.kafkaIdempotent, "transport.kafka.idempotent", false, "Idempotent producer (forces acks=all and one in-flight request per broker): a produce retried after a lost reply is not written twice. Needs sarama >= 1.61.1")
 +	flag.IntVar(&d.kafkaMaxOpen, "transport.kafka.maxopenrequests", 5, "Unacknowledged produce requests per broker. 1 keeps the order of retried batches and, with acks=all, stops a retry from reordering")
 +	flag.IntVar(&d.kafkaBufferMessages, "transport.kafka.buffer.messages", 0, "Messages queued in memory between the decoder and the producer (0: none). When it is full Send blocks, so the UDP receive queue fills and drops are counted there")
 +
@@ -448,17 +712,17 @@ index 8faa0a5..79ecb21 100644
  		return err
 diff --git a/transport/kafka/resilience_test.go b/transport/kafka/resilience_test.go
 new file mode 100644
-index 0000000..5727dd3
+index 0000000..226d62a
 --- /dev/null
 +++ b/transport/kafka/resilience_test.go
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,134 @@
 +package kafka
 +
 +import (
 +	"testing"
 +	"time"
 +
-+	sarama "github.com/Shopify/sarama"
++	sarama "github.com/IBM/sarama"
 +	dto "github.com/prometheus/client_model/go"
 +)
 +
@@ -479,7 +743,7 @@ index 0000000..5727dd3
 +			SetBroker(b.Addr(), b.BrokerID()).
 +			SetLeader("flows", 0, b.BrokerID()),
 +		"ProduceRequest":        sarama.NewMockProduceResponse(t).SetVersion(produceVersion),
-+		"ApiVersionsRequest":    sarama.NewMockApiVersionsResponse(t),
++		"ApiVersionsRequest":    apiVersions(t),
 +		"InitProducerIDRequest": sarama.NewMockWrapper(&sarama.InitProducerIDResponse{Version: 3, ProducerID: 7}),
 +	})
 +	return b
@@ -530,7 +794,7 @@ index 0000000..5727dd3
 +
 +func sanzu() *KafkaDriver {
 +	return &KafkaDriver{
-+		kafkaAcks: "all", kafkaIdempotent: false,
++		kafkaAcks: "all", kafkaIdempotent: true, kafkaMaxOpen: 1,
 +		kafkaRetryMax: 600, kafkaRetryBackoff: 100 * time.Millisecond,
 +		kafkaMetaRetryMax: 600, kafkaMetaBackoff: 100 * time.Millisecond,
 +		kafkaMetaRefresh: time.Minute, kafkaBufferMessages: 1000,
@@ -575,3 +839,26 @@ index 0000000..5727dd3
 +	}
 +	return m.GetCounter().GetValue()
 +}
++
++// apiVersions advertises what the mock broker can answer. sarama v1.62 picks request versions from
++// the broker's ApiVersions reply (v1.38 ignored it), so an empty reply leaves it with nothing to use.
++func apiVersions(t *testing.T) *sarama.MockApiVersionsResponse {
++	k := func(key, min, max int16) sarama.ApiVersionsResponseKey {
++		return sarama.ApiVersionsResponseKey{ApiKey: key, MinVersion: min, MaxVersion: max}
++	}
++	return sarama.NewMockApiVersionsResponse(t).SetApiKeys([]sarama.ApiVersionsResponseKey{
++		k(0, 3, 3), k(3, 0, 7), k(18, 0, 3), k(22, 3, 3),
++	})
++}
+diff --git a/transport/kafka/scram_client.go b/transport/kafka/scram_client.go
+index 5c38e0f..8842218 100644
+--- a/transport/kafka/scram_client.go
++++ b/transport/kafka/scram_client.go
+@@ -1,6 +1,6 @@
+ package kafka
+ 
+-// From https://github.com/Shopify/sarama/blob/main/examples/sasl_scram_client/scram_client.go
++// From https://github.com/IBM/sarama/blob/main/examples/sasl_scram_client/scram_client.go
+ 
+ import (
+ 	"crypto/sha256"

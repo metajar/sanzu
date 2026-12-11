@@ -21,6 +21,7 @@ do not use its `latest` or `v2` tags, which are not release builds.
 | `-transport.kafka.version` | `2.8.0` | sarama (v1.38.1 in goflow2) protocol level. Verified against apache/kafka 4.4.0: produce works. Kafka 4 dropped only very old API versions, which 2.8.0 does not use. |
 | `-transport.kafka.flushfreq` | `1s` | Default is 5 s; shorter keeps end-to-end latency low. |
 | `-transport.kafka.acks` | `all` | Sanzu build. Upstream is hard-wired to acks=1 ([Producer](#producer)). |
+| `-transport.kafka.idempotent` | on | Sanzu build. A retried produce is not written twice ([Producer](#producer)). |
 | `-transport.kafka.maxopenrequests` | `1` | Sanzu build. One unacknowledged produce per broker, so a retry cannot reorder batches (sarama default 5). |
 | `-transport.kafka.retry.max`, `.retry.backoff` | `600`, `100ms` | Sanzu build. 60 s of produce retries (upstream: 3 x 100 ms). |
 | `-transport.kafka.metadata.retry.max`, `.retry.backoff`, `.refresh` | `600`, `100ms`, `1m` | Sanzu build. 60 s to find the new leader (upstream: 3 x 250 ms), refresh every minute. |
@@ -173,7 +174,8 @@ commit the Dockerfile verifies) adds flags with upstream's values as defaults:
 | `-transport.kafka.metadata.retry.max` / `.retry.backoff` | 3 / 250ms | 600 / 100ms |
 | `-transport.kafka.metadata.refresh` | 10m | 1m |
 | `-transport.kafka.buffer.messages` | 0 (none) | 100000 |
-| `-transport.kafka.idempotent` | off | off |
+| `-transport.kafka.idempotent` | off | on |
+| `-transport.kafka.maxopenrequests` | 5 | 1 |
 
 and a metric: `goflow2_kafka_dropped_flows_total`, incremented for every `ProducerError` before
 the lossy forward, so each flow the producer gives up on is counted (alert `SanzuCollectorKafkaDrops`).
@@ -187,15 +189,39 @@ The buffer holds flows, about 0.4 kB each: size it as `rate x outage` and keep i
 limit. At 10,000 flows/s per collector, 100,000 flows cover 10 s; the rest relies on the UDP queue and
 the kernel buffer, so a longer outage at high rates still loses flows, visibly.
 
-**Idempotence is off on purpose.** The flag exists, but with sarama v1.38.1 an idempotent producer
-fails a flow after a retry with `message out of sequence added to a batch` (seen in 1 of 3 mock-broker
-restarts, which is why the test and the chart run without it). Without it, a produce that Kafka stored but
-whose acknowledgement was lost is retried and can duplicate the record. Turning it on needs a build on a
-newer sarama; the Kafka side needs only `Write` on the topic, which the chart's KafkaUser already has.
+**Idempotent producer, on sarama v1.62.0.** The Sanzu build replaces `github.com/Shopify/sarama` v1.38.1 with
+`github.com/IBM/sarama` v1.62.0 (two import lines in `kafka.go` and `scram_client.go`, plus `go.mod`/`go.sum`; the
+hash partitioner gives the same partition for the same key). Reason: with acks=all and retries but no idempotence, a
+produce that Kafka stored whose reply was lost is retried and written twice (about one batch, ~118 flows, per lost
+reply in the mock test), and such a duplicate has new offsets, so neither the sink's (partition, offset) dedup nor the
+provenance audit sees it. sarama v1.38.1's idempotent mode is not usable: it fails flows after a retry (`message out of
+sequence added to a batch`, `produce_set.go:89`; 30 of 90,000 missing in the restart test, 166 in the lost-reply test).
+The fix is in IBM/sarama v1.61.1: "number idempotent batches at flush" (PR #3762, commit `bb7b39d`), with "keep resent
+batches muted on retry" (#3765), "bump idempotent epoch once per batch" (#3768) and "enforce MaxOpenRequests before
+writing" (#3782). Idempotence forces acks=all and `-transport.kafka.maxopenrequests=1` (one unacknowledged produce
+per broker: the throughput limit to watch). Kafka needs only `Write` on the topic for it (KIP-679), which the
+chart's KafkaUser has.
 
-**Tests.** The patch brings `transport/kafka/resilience_test.go`: a mock broker is taken away for 5 s
-while flows are sent. The Sanzu settings drop 0 flows; upstream's defaults drop some (the control).
-`go test` runs in the Docker build, so an image whose producer does not ride out the restart is not built.
+**Tests.** The patch brings `transport/kafka/resilience_test.go` and `duplicates_test.go`: a sarama mock broker, 3,000
+unique flows per run, and two injected failures: the broker unreachable for 5 s, and a proxy that cuts the connection
+after the broker stored every 3rd produce request (reply lost). Each run counts the records the broker received:
+missing, duplicates (for the idempotent producer as a real broker stores them: a batch with a producer epoch and first
+sequence already seen is not written again) and reordering. `go test` runs in the Docker build, so an image that
+loses or duplicates flows in the short version is not built. 30 runs per cell (`SANZU_DUP_RUNS=30`), 90,000 flows each:
+
+| failure | settings | missing | duplicates | reordered |
+|---|---|---|---|---|
+| restart 5 s | v2.2.7 defaults | 7,864 | 0 | 0 |
+| restart 5 s | Sanzu, not idempotent (open=5 / open=1) | 0 / 0 | 0 / 0 | 0 |
+| restart 5 s | **Sanzu, idempotent** | **0** | **0** | 0 |
+| lost reply (120 / 101 / 91 / 90 events) | v2.2.7 defaults | 0 | 15,800 | 0 |
+| lost reply | Sanzu, not idempotent (open=5 / open=1) | 0 / 0 | 10,292 / 10,777 | 0 |
+| lost reply | **Sanzu, idempotent** | **0** | **0** | 0 |
+
+The mock stores whatever it receives, so this shows the producer's behaviour, not a real broker's; the cluster runs
+([docs/benchmarks/goflow2-producer.md](../docs/benchmarks/goflow2-producer.md)) are the proof against Kafka. The drop
+counter can also count flows at shutdown during an outage (`message received by producer in process of shutting down`)
+that were stored: it over-counts, never under-counts.
 
 **Rebuilding.** `make goflow2-image` builds `sanzu-goflow2:<version>` (Docker's `up` builds it too).
 To move to another upstream tag, change `GOFLOW2_TAG` and `GOFLOW2_COMMIT` in `build/Dockerfile`,
