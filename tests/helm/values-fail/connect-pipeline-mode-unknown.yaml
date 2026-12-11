@@ -1,0 +1,5 @@
+# expect: value must be one of 'native', 'bloblang'
+connect:
+  sampleData: true
+  pipeline:
+    mode: go

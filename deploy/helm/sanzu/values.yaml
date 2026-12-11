@@ -325,6 +325,10 @@ connect:
   # Load test B (docs/benchmarks/load-test-b.md) measured these for at-least-once.
   pipeline:
     threads: -1
+    # Decode/normalize/enrich (CONNECT_PIPELINE): native (the sanzu_flow processor, default) or
+    # bloblang (connect/processors/*.yaml: the same rows and metrics, ~5x the CPU per flow).
+    # Fall back to bloblang if you suspect the native path; docs/enrichment.md, "Pipeline form".
+    mode: native
     # checkpointLimit: 20000
   # Extra env, e.g. GEOIP_DB (a combined DB from connect/data/tools/geoip_compile.py) and
   # GEOIP_DB_EPOCH for a real GeoIP DB; see docs/enrichment.md.

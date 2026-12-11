@@ -101,6 +101,8 @@ spec:
               value: {{ $v.output.rowRetries | quote }}
             - name: CONNECT_THREADS
               value: {{ $v.pipeline.threads | quote }}
+            - name: CONNECT_PIPELINE
+              value: {{ $v.pipeline.mode | quote }}
             - name: CONNECT_CHECKPOINT_LIMIT
               value: {{ include "sanzu.connect.checkpointLimit" . | quote }}
             {{- if eq $delivery "exactly-once" }}

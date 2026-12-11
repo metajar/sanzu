@@ -1,0 +1,239 @@
+#!/bin/sh
+# Decode-DLQ test for the running Docker stack (`make up` first; `make test-insert-dlq` runs it
+# after insert_dlq.sh). Ports and project name come from .env.
+#
+# For each hot-path form (CONNECT_PIPELINE=native, then bloblang; Connect is recreated with it
+# and restored to the stack's own setting on exit):
+#  1. Produces to flows-raw partition 0, in one kcat call (one Connect batch): BEFORE good flows,
+#     the malformed corpus, AFTER good flows. The corpus: the record that crashed Connect's
+#     hyperpb decoder (SIGSEGV, CHANGELOG "Fixed"), a record hyperpb read past the end of, a
+#     truncated flow, text; plus valid records the official runtime accepts in a form goflow2
+#     does not write (unknown field, non-minimal varint), which must be stored.
+#  2. Within TIMEOUT s: every good and non-canonical flow is in sanzu.flows exactly once (the
+#     partition goes on past the bad records); flows-dlq got exactly the corpus, in order, each
+#     with the record's own bytes, header sanzu_stage=decode, sanzu_source naming its offset and
+#     sanzu_error = the official protobuf runtime's text; the sanzu-connect group committed past
+#     the records; Connect was not restarted.
+#  3. The provenance audit over the window (clickhouse/audit/provenance.py --docker): 0
+#     duplicate rows, 0 unexplained missing offsets (the corpus is dead-lettered).
+# Set FORMS=native for one form. Needs no other producer on flows-raw partition 0 meanwhile.
+# Quiet on success; non-zero with a reason on failure.
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+ENV_FILE=${ENV_FILE:-$ROOT/.env}
+TIMEOUT=${TIMEOUT:-90}
+GOOD=${GOOD:-3}
+FORMS=${FORMS:-native bloblang}
+CONNECT_IMAGE=${CONNECT_IMAGE:-redpandadata/connect:4.121.0}
+KCAT_IMAGE=${KCAT_IMAGE:-edenhill/kcat:1.7.1}
+WANT_ERROR="unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot parse invalid wire-format data"
+# the record that crashed hyperpb v0.1.3 (decode and to_json), and one it read past the end of
+CRASH=011801200f3204ac2000013a102a00145090729de0cf0f5728851ab178489ef9fca6f5fbf41c50d1c19ccaaaf6fc000affffffff0f97e4c19703b80607b80601b80603b80602c006da02c006d10aca060441bc0f45f0068094ebdc03f806eaeaa0f1e9cda2bf18800784c6dbc593c7a2bf18
+OVERREAD=0118
+
+tmp=$(mktemp -d)
+fail() { echo "decode_dlq: FAIL${form:+ ($form)}: $*" >&2; [ -s "$tmp/out" ] && tail -20 "$tmp/out" >&2; exit 1; }
+
+envget() { # envget NAME DEFAULT
+  _v=""
+  [ -f "$ENV_FILE" ] && _v=$(sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1)
+  echo "${_v:-$2}"
+}
+CH_PORT=$(envget CLICKHOUSE_HTTP_PORT 8123)
+CONNECT_PORT=$(envget CONNECT_HTTP_PORT 4195)
+PROJECT=$(envget COMPOSE_PROJECT_NAME docker)
+NET=${PROJECT}_default
+if [ -f "$ENV_FILE" ]; then
+  compose() { docker compose --env-file "$ENV_FILE" -f "$ROOT/deploy/docker/compose.yaml" "$@"; }
+else
+  compose() { docker compose -f "$ROOT/deploy/docker/compose.yaml" "$@"; }
+fi
+q() { curl -sS --fail-with-body --data-binary "$1" "http://localhost:$CH_PORT/"; }
+kafka() { compose exec -T kafka sh -c "KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/$*" 2>/dev/null; }
+# end offset of flows-raw / flows-dlq partition 0
+end0() { kafka "kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic $1 --partitions 0" | awk -F: '{print $3 + 0}'; }
+dlq_total() { kafka "kafka-get-offsets.sh --bootstrap-server kafka:9092 --topic flows-dlq" | awk -F: '{s += $3} END {print s + 0}'; }
+committed0() {
+  kafka "kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group sanzu-connect" |
+    awk '$2 == "flows-raw" && $3 == 0 && $4 ~ /^[0-9]+$/ {print $4}'
+}
+started() { docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "$(compose ps -q connect)"; }
+ready() { [ "$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$CONNECT_PORT/ready")" = 200 ]; }
+waitfor() { # waitfor DESC CMD...: retry CMD until it succeeds or TIMEOUT passes
+  _d=$1; shift; _s=$(date +%s)
+  until "$@"; do
+    [ $(( $(date +%s) - _s )) -lt "$TIMEOUT" ] || fail "$_d (after ${TIMEOUT}s)"
+    sleep 2
+  done
+}
+recreate() { # recreate [FORM]: Connect with CONNECT_PIPELINE=FORM, or the stack's own setting
+  if [ -n "${1:-}" ]; then
+    (CONNECT_PIPELINE=$1 && export CONNECT_PIPELINE && compose up -d --no-deps --wait connect) >"$tmp/out" 2>&1
+  else
+    compose up -d --no-deps --wait connect >"$tmp/out" 2>&1
+  fi
+}
+restore=0
+cleanup() {
+  [ "$restore" = 0 ] || recreate || echo "decode_dlq: could not restore Connect: make up" >&2
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+ready || fail "connect /ready on port $CONNECT_PORT failed (is the stack up? make up)"
+
+# good flows from flow_v4.json, src_port 4242, dst_port 40000+i, second T+i: $tmp/bin/<prefix>-i.bin
+mkdir -p "$tmp/work/tests/fixtures" "$tmp/bin"
+cp -R connect/proto "$tmp/work/proto"
+cp connect/tests/fixtures/gen.yaml "$tmp/work/tests/fixtures/"
+encode() { # encode PREFIX T COUNT
+  rm -f "$tmp"/work/tests/fixtures/*.json "$tmp"/work/tests/fixtures/*.bin
+  python3 - "$tmp/work/tests/fixtures" "$@" <<'PY' || fail "writing fixtures"
+import json, sys
+out, prefix, t, n = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+base = json.load(open("connect/tests/fixtures/flow_v4.json"))
+for i in range(n):
+    f = dict(base)
+    s = t + i
+    f["time_received_ns"] = str(s * 10**9 + 1)
+    f["time_flow_start_ns"] = str((s - 10) * 10**9)
+    f["time_flow_end_ns"] = str(s * 10**9)
+    f["src_port"] = 4242
+    f["dst_port"] = 40000 + i
+    json.dump(f, open(f"{out}/{prefix}-{i:03d}.json", "w"))
+PY
+  docker run --rm --user "$(id -u):$(id -g)" -v "$tmp/work:/connect" "$CONNECT_IMAGE" \
+    run /connect/tests/fixtures/gen.yaml >"$tmp/out" 2>&1 || fail "encoding fixtures"
+  cp "$tmp"/work/tests/fixtures/*.bin "$tmp/bin/"
+}
+# rows T N: stored test flows in seconds [T, T+N)
+rows() {
+  q "SELECT count() FROM sanzu.flows WHERE time_received >= toDateTime($1) AND time_received < toDateTime($1 + $2)
+     AND exporter_address = toIPv6('::ffff:192.168.1.1') AND src_port = 4242 AND dst_port BETWEEN 40000 AND 40999"
+}
+
+shift_s=0 # each form gets its own seconds
+for form in $FORMS; do
+  # Connect with this form
+  restore=1
+  recreate "$form" || fail "recreating connect with CONNECT_PIPELINE=$form"
+  waitfor "connect not ready" ready
+  docker exec "$(compose ps -q connect)" printenv CONNECT_PIPELINE >"$tmp/env" 2>/dev/null || true
+  [ "$(cat "$tmp/env")" = "$form" ] || fail "connect runs with CONNECT_PIPELINE=$(cat "$tmp/env")"
+  start=$(started)
+
+  # 1. records (B before, X non-canonical valid, A after: seconds T.., T+100.., T+200..)
+  T=$(( $(date +%s) + shift_s ))
+  rm -f "$tmp"/bin/*
+  encode b "$T" "$GOOD"
+  encode a "$((T + 200))" "$GOOD"
+  encode x "$((T + 100))" 2
+  python3 - "$tmp/bin" "$CRASH" "$OVERREAD" <<'PY' || fail "writing the corpus"
+import os, sys
+d, crash, overread = sys.argv[1], bytes.fromhex(sys.argv[2]), bytes.fromhex(sys.argv[3])
+def varint(n):
+    b = b""
+    while n >= 0x80:
+        b += bytes([n & 0x7F | 0x80]); n >>= 7
+    return b + bytes([n])
+def body(p):  # the FlowMessage of a <varint length><FlowMessage> fixture
+    raw = open(p, "rb").read()
+    i = 0
+    while raw[i] & 0x80:
+        i += 1
+    return raw[i + 1:]
+good = open(f"{d}/b-000.bin", "rb").read()
+corpus = [crash, overread, good[:-2], b"this is not a goflow2 record"]
+for i, c in enumerate(corpus):
+    open(f"{d}/m-{i:03d}.bin", "wb").write(c)
+# valid, not as goflow2 writes them: an unknown field 5000 (varint 7); field 9 (bytes) re-sent
+# as a non-minimal 3-byte varint (the last value of a field wins)
+for i, extra in enumerate([b"\xc0\xb8\x02\x07", b"\x48\x81\x80\x00"]):
+    m = body(f"{d}/x-{i:03d}.bin") + extra
+    open(f"{d}/x-{i:03d}.bin", "wb").write(varint(len(m)) + m)
+PY
+  files=""
+  for p in b m x a; do for f in "$tmp"/bin/"$p"-*.bin; do files="$files /w/$(basename "$f")"; done; done
+  raw_from=$(end0 flows-raw)
+  dlq_all=$(dlq_total)
+  # shellcheck disable=SC2086
+  docker run --rm --network "$NET" -v "$tmp/bin:/w:ro" "$KCAT_IMAGE" \
+    -b kafka:9092 -t flows-raw -p 0 -P $files >"$tmp/out" 2>&1 || fail "kcat produce to flows-raw"
+  raw_to=$(end0 flows-raw)
+  n_corpus=$(ls "$tmp"/bin/m-*.bin | wc -l)
+  [ $((raw_to - raw_from)) -eq $((2 * GOOD + n_corpus + 2)) ] ||
+    fail "flows-raw partition 0 grew by $((raw_to - raw_from)), want $((2 * GOOD + n_corpus + 2)) (another producer on partition 0?)"
+
+  # 2. assertions
+  all_stored() { [ "$(rows "$T" 300)" -ge $((2 * GOOD + 2)) ]; }
+  waitfor "only $(rows "$T" 300)/$((2 * GOOD + 2)) good and non-canonical flows stored" all_stored
+  dlq_grew() { [ "$(dlq_total)" -ge $((dlq_all + n_corpus)) ]; }
+  waitfor "flows-dlq has $(($(dlq_total) - dlq_all))/$n_corpus new records" dlq_grew
+  past() { c=$(committed0); [ -n "$c" ] && [ "$c" -ge "$raw_to" ]; }
+  waitfor "sanzu-connect has not committed past the records on partition 0" past
+  sleep 3 # a late duplicate would land now
+  n=$(rows "$T" 300)
+  [ "$n" -eq $((2 * GOOD + 2)) ] || fail "$n rows stored, want exactly $((2 * GOOD + 2))"
+  for s in 0 100 200; do
+    want=$GOOD; [ "$s" = 100 ] && want=2
+    [ "$(rows $((T + s)) 100)" -eq "$want" ] || fail "rows of second T+$s: $(rows $((T + s)) 100), want $want"
+  done
+  n=$(dlq_total)
+  [ "$n" -eq $((dlq_all + n_corpus)) ] || fail "flows-dlq grew by $((n - dlq_all)), want $n_corpus"
+  # the new records of flows-dlq (the corpus is dead-lettered to the partition of its key: read all)
+  docker run --rm --network "$NET" "$KCAT_IMAGE" -b kafka:9092 -t flows-dlq -C -e -q \
+    -o "-$n_corpus" -f '%p %o %S %h\n%s\n' >"$tmp/dlq" 2>"$tmp/out" || fail "reading flows-dlq"
+  python3 - "$tmp/dlq" "$tmp/bin" "$raw_from" "$WANT_ERROR" <<'PY' >"$tmp/out" 2>&1 || fail "flows-dlq records"
+import glob, os, sys
+path, bins, raw_from, want_err = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+data = open(path, "rb").read()
+recs, i = [], 0
+while i < len(data):
+    j = data.index(b"\n", i)
+    part, off, size, hdr = data[i:j].decode("utf-8", "replace").split(" ", 3)
+    size = int(size)
+    payload = data[j + 1:j + 1 + size]
+    i = j + 1 + size + 1
+    h = dict(kv.split("=", 1) for kv in hdr.split(",") if "=" in kv) if hdr else {}
+    recs.append((payload, h))
+names = sorted(os.path.basename(p) for p in glob.glob(f"{bins}/*.bin"))
+order = [n for p in "bmxa" for n in names if n.startswith(p + "-")]
+corpus = {n: open(f"{bins}/{n}", "rb").read() for n in order if n.startswith("m-")}
+offset = {n: raw_from + k for k, n in enumerate(order)}
+by_source = {}
+for payload, h in recs:
+    by_source.setdefault(h.get("sanzu_source", ""), []).append((payload, h))
+bad = 0
+for n, raw in corpus.items():
+    src = f"flows-raw:0:{offset[n]}"
+    got = by_source.get(src, [])
+    if len(got) != 1:
+        print(f"{n}: {len(got)} flows-dlq records with sanzu_source {src}, want 1"); bad += 1; continue
+    payload, h = got[0]
+    if payload != raw:
+        print(f"{n}: payload {payload.hex()} != record {raw.hex()}"); bad += 1
+    if h.get("sanzu_stage") != "decode":
+        print(f"{n}: sanzu_stage {h.get('sanzu_stage')!r}"); bad += 1
+    if h.get("sanzu_error") != want_err:
+        print(f"{n}: sanzu_error {h.get('sanzu_error')!r}"); bad += 1
+sys.exit(1 if bad else 0)
+PY
+  [ "$(started)" = "$start" ] || fail "connect restarted ($start -> $(started))"
+  ready || fail "connect not ready after the corpus"
+
+  # 3. provenance audit of the window: 0 duplicates, 0 unexplained missing offsets
+  python3 clickhouse/audit/provenance.py --docker --json --from "$((T - 5))" --to "$((T + 300))" \
+    >"$tmp/audit" 2>"$tmp/out" || { cat "$tmp/audit" >>"$tmp/out"; fail "provenance audit failed"; }
+  python3 - "$tmp/audit" "$n_corpus" <<'PY' >"$tmp/out" 2>&1 || fail "provenance audit"
+import json, sys
+t = json.load(open(sys.argv[1]))["totals"]
+print(t)
+# other dead letters of the window (live traffic) may add to the corpus
+ok = t["duplicate_rows"] == 0 and t["unexplained"] == 0 and (t["dead_lettered"] or 0) >= int(sys.argv[2])
+sys.exit(0 if ok else 1)
+PY
+  shift_s=$((shift_s + 1000))
+done
+exit 0
