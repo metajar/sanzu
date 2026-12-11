@@ -379,6 +379,67 @@ How to scale:
 - **Signals**: lag that grows (`SanzuKafkaConsumerFallingBehind`, `SanzuKafkaLagTimeHigh`; `SanzuConnectScaleCeiling` when more replicas cannot help) while Connect runs at its CPU request means
   add replicas; lag that grows while Connect is idle points at ClickHouse or one hot partition.
 
+## Production checklist
+
+[`deploy/helm/examples/production-values.yaml`](examples/production-values.yaml) is the starting point: 10,000 flows/s, exactly-once, 2 ClickHouse shards x 2 replicas, monitoring, backups and a TLS Ingress for Grafana, with the changes for 50,000 flows/s as comments. Every sizing number in it carries its source in the file's comments (measured: [load-test-b](../../docs/benchmarks/load-test-b.md#sizing), [exactly-once](../../docs/benchmarks/exactly-once.md), [storage](../../docs/benchmarks/storage.md); anything else is marked extrapolated, judgement or chart default). It is one file, not a 10k and a 50k file, because 50,000 flows/s was never measured (the shipped configuration stored about 18,000 rows/s on one host): the 50k lines stay comments until you have ramped to them. `make test-helm` renders the file and `tests/helm/assert_production.py` checks the render (resources on every container, PDBs, monitors and rules, backup, Ingress with TLS, replicas, exactly-once); it does not prove the sizes fit your traffic.
+
+Walk this before go-live. The file does not install as is: the lines marked `REPLACE` / `REPLACE_ME` fail on purpose.
+
+**Sizing and storage**
+
+- [ ] Peak flows/s measured at the exporters, not guessed; `connect.replicas` x `requests.cpu` from [Sizing and scaling](#sizing-and-scaling) at 70 % CPU. The busiest exporter must fit one Connect replica (~9,800 flows/s at 4 cores).
+- [ ] `clickhouse.storage.size` from your own bytes per flow: `loadtest/study/bytes_per_flow.py --sizes` on a sample of your traffic ([storage.md](../../docs/benchmarks/storage.md)). The file's 6Ti is an upper bound from a synthetic generator; the 1h rollup kept 365 days dominates. A PVC grows but never shrinks: use a StorageClass with `allowVolumeExpansion: true`, and alert on `SanzuClickHouseDiskFillingUp`.
+- [ ] `kafka.storage.size` set. Nothing in this repository measures the bytes of a `flows-raw` record, so the file does not guess: bytes per record x flows/s x `retentionHours` x 3600 per broker (RF 3 on 3 brokers), plus margin. Measure the record size after the first hour of real traffic and resize before the topic reaches its retention.
+- [ ] Nodes: ClickHouse 2 CPU / 8 GiB x 4 pods, Connect 2 CPU / 1 GiB x 3, Kafka 1 CPU / 4 GiB x 3, Keeper x 3, goflow2 x 3 fit on the nodes you have with room for one node lost; `clickhouse.nodeSelector` / `tolerations` if the data tier gets dedicated nodes.
+- [ ] Enrichment data: `connect.dataVolume` holds your own exporters, interfaces, prefixes and a real GeoIP database; `connect.sampleData` is off. Connect memory raised for the enricher tables ([Memory](#memory)).
+
+**Retention**
+
+- [ ] `kafka.topics.flowsRaw.retentionHours` (48) is the time you have to repair Connect or ClickHouse before unread records are deleted. The chart refuses a value that, plus 24 h, reaches the 15-day raw TTL (exactly-once would store a late record again). Raising it means more Kafka disk.
+- [ ] Raw 15 d, 1m 7 d, 5m 90 d, 1h 365 d, query logs `clickhouse.queryLogTTLDays` (15): agree with your data-retention policy before sending real addresses. The query logs hold the addresses people searched for.
+
+**High availability**
+
+- [ ] At least 3 nodes (3 zones if you have them). Spreading is soft: the chart's topology spread (goflow2, Connect, Kafka) and ClickHouse / Keeper pod anti-affinity are *preferred*, so on fewer nodes than replicas pods share a node and one node loss takes more than one replica. Check `kubectl -n sanzu get pods -o wide` after install.
+- [ ] PodDisruptionBudgets: the chart renders goflow2's and Connect's (`maxUnavailable: 1`); the Strimzi and Altinity operators create Kafka's, the ClickHouse cluster's (`chi-<name>-<cluster>`) and Keeper's (observed on the lab cluster, `kubectl -n sanzu get pdb`). Node drains then go one pod at a time.
+- [ ] goflow2: the LoadBalancer address your exporters send to is fixed (`goflow2.service.annotations` / `loadBalancerIP`), exporters refresh their NetFlow v9 / IPFIX templates at least every 60 s, and the collector nodes receive UDP from the exporters (`externalTrafficPolicy: Local` is set: only nodes running a goflow2 pod answer).
+- [ ] The chart ships no egress NetworkPolicy and the pods have no CPU limits; both are cluster policy, set them there if you need them.
+
+**Monitoring and alerts**
+
+- [ ] prometheus-operator CRDs and a Prometheus that selects the chart's monitors and rules: `monitoring.labels` equals the Prometheus' `serviceMonitorSelector` / `podMonitorSelector` / `ruleSelector` labels ([Monitoring hooks](#monitoring-hooks)). `grafana.prometheusUrl` points at it.
+- [ ] Every scrape target is UP (`SanzuTargetDown` silent) and the *Pipeline health* and *Sanzu operations* dashboards show data.
+- [ ] Alertmanager routes `severity` labels to a pager or channel somebody reads, and a test alert reaches it. The runbook for the alerts below is [docs/operations-runbook.md](../../docs/operations-runbook.md).
+- [ ] The capacity alerts are understood by whoever is on call: `SanzuKafkaConsumerFallingBehind`, `SanzuKafkaLagTimeHigh`, `SanzuKafkaRetentionHeadroomLow` / `Critical`, `SanzuConnectScaleCeiling`, `SanzuKafkaDiskFillingUp`, `SanzuClickHouseDiskFillingUp`, `SanzuClickHouseTooManyParts`.
+- [ ] Prometheus keeps enough history for the ops rules (`SanzuPrometheusHistoryTooShort` silent).
+
+**Delivery (exactly-once)**
+
+- [ ] `connect.delivery: exactly-once` (the default). Settings left at the defaults unless a measurement says otherwise (`connect.blocks.*`, `connect.sink.*`); the mechanism and its limits are in [docs/delivery.md](../../docs/delivery.md).
+- [ ] Alerts for the sink are routed: `SanzuSinkConfigError`, `SanzuSinkPartitionBlocked`, `SanzuSinkUnverified`, `SanzuProvenanceDuplicates`, `SanzuRollupMismatch`.
+- [ ] Never switch `connect.delivery` on a running release without scaling Connect to 0 first (install notes).
+
+**Backups and restore**
+
+- [ ] `backup.enabled: true` with a real `s3Endpoint` and `credentialsSecret` ([Backups](#backups-prd-s10)); a bucket lifecycle rule expires old backups. Only `flows_5m` and `flows_1h` are backed up: raw `flows` and the 1m rollup are not.
+- [ ] A backup was run by hand (`kubectl -n sanzu create job --from=cronjob/<release>-clickhouse-backup <name>`) and succeeded, **and a restore was tested** in a scratch environment, with the commands in the Backups section. A backup nobody restored is not a backup.
+- [ ] Kafka and ClickHouse volumes are covered by your cluster's own volume snapshots or a decision that they are not.
+
+**Grafana and secrets**
+
+- [ ] Grafana is reached through the Ingress with TLS (`grafana.ingress`, a `kubernetes.io/tls` Secret), the Service is ClusterIP, no `nodePort` ([Grafana access](#grafana-access)).
+- [ ] SSO (or an authenticating proxy) is in front, `GF_AUTH_DISABLE_LOGIN_FORM` is set once it works, SSO groups map to `Viewer` for most people, the generated admin password is rotated or `grafana.adminSecret` is your own.
+- [ ] Passwords come from your secret store: `clickhouse.auth.existingSecret`, `grafana.adminSecret`, `backup.credentialsSecret`, `grafana.envFromSecrets`; none of them in a values file in git.
+- [ ] ClickHouse TLS from your issuer (`clickhouse.tls.existingSecret` or `certManager.issuerRef`), `clickhouse.tls.interserver: true`; the namespace is labelled `pod-security.kubernetes.io/enforce=restricted` (the pods meet it).
+- [ ] `clickhouse.networkPolicy.metricsFrom` is narrowed from its default (any pod in the cluster may scrape 9363 and Keeper's metrics port) to your Prometheus namespace.
+
+**Images, upgrades and migrations**
+
+- [ ] `images.connect` is your own registry, a pinned tag (never `latest`); the other images are the chart's pinned versions ([docs/versions.md](../../docs/versions.md)), mirrored if the nodes cannot pull the public ones. The pull Secret is named in the top-level `imagePullSecrets` (not under `images:`).
+- [ ] The operators (Strimzi 1.3.1, Altinity 0.27.4) are installed once, at the pinned versions, and upgraded before the chart needs it ([Prerequisites](#prerequisites)).
+- [ ] You have read [Migrations and upgrades](#migrations-and-upgrades): `helm upgrade -f <your values>` with `--timeout 20m`, never `--reuse-values`; migrations run before the upgrade and must stay backward compatible; `helm rollback` does not undo a schema change.
+- [ ] The values file is in version control and the same file is used by every upgrade; `helm template` of it is the diff you review.
+
 ## Example: small k3s cluster
 
 A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.yaml), whose comments explain every sizing choice. It was run on k3s v1.37.3 (above the Kubernetes 1.32 Strimzi requires) with three nodes — a control plane of 4 CPU / 8 GB and two workers of 16 CPU / 16 GB — k3s's default `local-path` StorageClass and its built-in ServiceLB. It is a lab, not a production install: sample enrichment data, no monitoring stack, no backups ([what it is not](#what-it-is-not)).
