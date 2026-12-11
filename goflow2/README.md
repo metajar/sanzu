@@ -205,8 +205,11 @@ chart's KafkaUser has.
 **Tests.** The patch brings `transport/kafka/resilience_test.go` and `duplicates_test.go`: a sarama mock broker, 3,000
 unique flows per run, and two injected failures: the broker unreachable for 5 s, and a proxy that cuts the connection
 after the broker stored every 3rd produce request (reply lost). Each run counts the records the broker received:
-missing, duplicates (for the idempotent producer as a real broker stores them: a batch with a producer epoch and first
-sequence already seen is not written again) and reordering. `go test` runs in the Docker build, so an image that
+missing, duplicates and reordering. The mock itself does not de-duplicate; for the idempotent producer the test
+**models** Kafka's rule when it counts: a batch whose (producer id, epoch, first sequence) was already received is not
+counted again, as a broker acknowledges such a resend without writing it. So the idempotent rows show that sarama
+resends a lost-reply batch with the same sequence numbers and does not lose or reorder flows; they do not show that
+Kafka de-duplicates. Zero duplicates at the Kafka level is proven only by the cluster runs. `go test` runs in the Docker build, so an image that
 loses or duplicates flows in the short version is not built. 30 runs per cell (`SANZU_DUP_RUNS=30`), 90,000 flows each:
 
 | failure | settings | missing | duplicates | reordered |
@@ -218,7 +221,7 @@ loses or duplicates flows in the short version is not built. 30 runs per cell (`
 | lost reply | Sanzu, not idempotent (open=5 / open=1) | 0 / 0 | 10,292 / 10,777 | 0 |
 | lost reply | **Sanzu, idempotent** | **0** | **0** | 0 |
 
-The mock stores whatever it receives, so this shows the producer's behaviour, not a real broker's; the cluster runs
+The idempotent rows count with the modelled dedupe described above. The mock stores whatever it receives, so this shows the producer's behaviour, not a real broker's; the cluster runs
 ([docs/benchmarks/goflow2-producer.md](../docs/benchmarks/goflow2-producer.md)) are the proof against Kafka. The drop
 counter can also count flows at shutdown during an outage (`message received by producer in process of shutting down`)
 that were stored: it over-counts, never under-counts.
