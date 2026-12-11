@@ -104,7 +104,7 @@ Every run: `provenance.py` `duplicate_rows=0 missing=0 unexplained=0 reused_offs
 
 ### Collector loss: goflow2 counts flows it could not produce (important)
 
-goflow2 does not retry a failed produce. While a Kafka broker that leads the busy partition goes away, the producer errors once and the batch is dropped, although goflow2's
+goflow2 v2.2.7 leaves its producer at sarama's defaults: 3 retries 100 ms apart (about 0.3 s), 3 leader lookups 250 ms apart, and a failed leader lookup drops the message at once (source citations in goflow2/README.md, unit H9). While a Kafka broker that leads the busy partition goes away, the producer gives up and the batch is dropped, although goflow2's
 own counter (`goflow2_flow_process_nf_flowset_total`) already counted it. Sanzu cannot see these flows (they never reach Kafka); Kafka -> ClickHouse stayed exact.
 
 - **Graceful broker delete, run 1** (`...193228Z-kafka-broker`): `sanzu-kafka-dual-0` deleted 19:34:54. The only goflow2 error, pod `sanzu-goflow2-685884c4b7-hxb85`, 19:35:03.924Z:
