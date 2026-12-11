@@ -92,6 +92,18 @@ groups:
           summary: "Connect output {{ $labels.label }} is failing ({{ printf \"%.2f\" $value }} errors/s)"
           description: "Connect output {{ $labels.label }} has reported errors for 5 minutes. Writes are retried, so lag grows until the output recovers."
 
+      # A Connect process that exits and is started again by Docker or Kubernetes. Needs no kube-state-metrics:
+      # Connect's own process_start_time_seconds changes at every start (a restarted container keeps its pod IP,
+      # so `instance` is the same; a rolling update gives the new pod a new instance and does not count).
+      # 3 starts in 15 minutes: one restart is a deploy or a node event; a loop is a bug or a limit.
+      - alert: SanzuConnectRestartLoop
+        expr: changes(process_start_time_seconds{job="connect"}[15m]) > 2
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connect {{ $labels.instance }} restarted {{ $value }} times in 15 minutes"
+          description: "The Connect process on {{ $labels.instance }} started again {{ $value }} times in 15 minutes. Find out why it exits: Kubernetes: `kubectl -n <ns> describe pod <pod>` (Last State, Exit Code, Reason OOMKilled, Message = the sanzu_exit line); Docker: `docker inspect <container>` (State.ExitCode, State.OOMKilled) and `docker logs <container> | grep sanzu_exit`. Exit code 137 with OOMKilled is the memory limit; docs/operations-runbook.md#sanzuconnectrestartloop lists every exit code."
+
       # N4, PRD risk 3: an enrichment processor serves old data. Per-processor
       # thresholds: DB-IP/GeoLite publish monthly, so geoip gets 35 days (a
       # missed monthly refresh); the hand-edited inventories (exporter,

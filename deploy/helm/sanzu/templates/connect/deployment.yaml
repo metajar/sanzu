@@ -146,13 +146,26 @@ spec:
             - name: http
               containerPort: 4195
               protocol: TCP
+          # Why a container exited: `kubectl describe pod` shows Last State, and for a non-zero exit its
+          # Message is the sanzu_exit line the process wrote to /dev/termination-log, or (nothing written,
+          # e.g. a Go runtime crash) the last log lines (docs/operations-runbook.md "Connect restarts").
+          terminationMessagePolicy: FallbackToLogsOnError
+          # /ping answers 200 as soon as Connect's HTTP server is up, whatever the pipeline is doing (it
+          # does not look at ClickHouse, Kafka or the sink), so a busy or retrying Connect is never
+          # killed by liveness; only a process that cannot answer within timeoutSeconds, failureThreshold
+          # times in a row (60 s), is. Start-up (enricher snapshot load, MaxMind databases) may take
+          # longer than that, so liveness only starts once the startupProbe has succeeded (up to 5 min).
+          startupProbe:
+            httpGet: {path: /ping, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 60
           readinessProbe:
             httpGet: {path: /ready, port: http}
             periodSeconds: 5
             timeoutSeconds: 3
           livenessProbe:
             httpGet: {path: /ping, port: http}
-            initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 6

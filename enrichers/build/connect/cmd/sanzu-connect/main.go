@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"os"
 
 	"github.com/redpanda-data/benthos/v4/public/service"
 
@@ -39,16 +40,19 @@ var (
 )
 
 func main() {
-	service.RunCLI(context.Background(),
-		service.CLIOptSetVersion(version, dateBuilt),
-		service.CLIOptSetBinaryName("redpanda-connect"),
-		service.CLIOptSetProductName("Redpanda Connect (Sanzu build)"),
-		// The stock image's default config locations.
-		service.CLIOptSetDefaultConfigPaths(
-			"redpanda-connect.yaml", "/redpanda-connect.yaml",
-			"/etc/redpanda-connect/config.yaml", "/etc/redpanda-connect.yaml",
-			"connect.yaml", "/connect.yaml", "/etc/connect/config.yaml", "/etc/connect.yaml",
-			"/benthos.yaml", "/etc/benthos/config.yaml", "/etc/benthos.yaml",
-		),
-	)
+	os.Exit(runMain(os.Stderr, func(onStream func()) (int, error) {
+		return service.RunCLIToCode(context.Background(),
+			service.CLIOptSetVersion(version, dateBuilt),
+			service.CLIOptSetBinaryName("redpanda-connect"),
+			service.CLIOptSetProductName("Redpanda Connect (Sanzu build)"),
+			service.CLIOptOnStreamStart(func(*service.RunningStreamSummary) error { onStream(); return nil }),
+			// The stock image's default config locations.
+			service.CLIOptSetDefaultConfigPaths(
+				"redpanda-connect.yaml", "/redpanda-connect.yaml",
+				"/etc/redpanda-connect/config.yaml", "/etc/redpanda-connect.yaml",
+				"connect.yaml", "/connect.yaml", "/etc/connect/config.yaml", "/etc/connect.yaml",
+				"/benthos.yaml", "/etc/benthos/config.yaml", "/etc/benthos.yaml",
+			),
+		)
+	}))
 }
