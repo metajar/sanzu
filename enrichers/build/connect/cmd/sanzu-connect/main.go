@@ -40,11 +40,12 @@ var (
 )
 
 func main() {
-	os.Exit(runMain(os.Stderr, func() (int, error) {
+	os.Exit(runMain(os.Stderr, func(onStream func()) (int, error) {
 		return service.RunCLIToCode(context.Background(),
 			service.CLIOptSetVersion(version, dateBuilt),
 			service.CLIOptSetBinaryName("redpanda-connect"),
 			service.CLIOptSetProductName("Redpanda Connect (Sanzu build)"),
+			service.CLIOptOnStreamStart(func(*service.RunningStreamSummary) error { onStream(); return nil }),
 			// The stock image's default config locations.
 			service.CLIOptSetDefaultConfigPaths(
 				"redpanda-connect.yaml", "/redpanda-connect.yaml",
