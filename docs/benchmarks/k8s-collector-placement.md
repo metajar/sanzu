@@ -26,8 +26,9 @@ update `maxUnavailable: 1`; no PDB; `goflow2.replicas` refused. The Service keep
 3. One generator per node IP (each a distinct exporter address), all sending to `<node-ip>:2055`.
 4. Delete one goflow2 pod; record, per exporter (`sampler_address` in ClickHouse): flows stored vs the generator's
    sent count vs Kafka offsets. Expected: loss limited to that node's exporter for the pod's restart time.
-5. nflow-generator exits on a refused UDP write: state here whether the generators were restarted
+5. **Settle the ServiceLB question** (k8s-chaos.md saw delivery through the svclb pod with `sampler_address` 10.42.1.6, later refusal): with the DaemonSet on only some nodes, send from a generator to the IP of a node WITHOUT a goflow2 pod and record whether it is refused (generator exits / ICMP) or delivered, and with which `sampler_address`. Also record `kubectl -n kube-system get pods -l svccontroller.k3s.cattle.io/svcname` and the svclb pods' iptables mode if visible. Result decides whether the README checklist must say "k3s ServiceLB: not suitable for exporters, use MetalLB".
+6. nflow-generator exits on a refused UDP write: state here whether the generators were restarted
    (`tests/k8s/chaos.py` does) or `generator/flowgen.py` was used.
-6. Restore the release to a Deployment with lab-values.yaml.
+7. Restore the release to a Deployment with lab-values.yaml.
 
 ## Results (PENDING)
