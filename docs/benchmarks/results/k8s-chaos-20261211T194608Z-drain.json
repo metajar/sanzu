@@ -1,0 +1,834 @@
+{
+ "experiment": "drain",
+ "start": {
+  "label": "start",
+  "time": 1797018415.6923285,
+  "kafka": {
+   "hw": {
+    "0": 0,
+    "1": 0,
+    "10": 396392,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "oldest": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "committed": {
+    "0": -1,
+    "1": -1,
+    "10": 396392,
+    "11": -1,
+    "12": -1,
+    "13": -1,
+    "14": -1,
+    "15": -1,
+    "16": -1,
+    "17": -1,
+    "18": -1,
+    "19": -1,
+    "2": -1,
+    "20": -1,
+    "21": -1,
+    "22": -1,
+    "23": -1,
+    "3": -1,
+    "4": -1,
+    "5": -1,
+    "6": -1,
+    "7": -1,
+    "8": -1,
+    "9": -1
+   },
+   "leader": {
+    "0": 1,
+    "1": 2,
+    "10": 0,
+    "11": 1,
+    "12": 0,
+    "13": 1,
+    "14": 2,
+    "15": 0,
+    "16": 2,
+    "17": 1,
+    "18": 0,
+    "19": 1,
+    "2": 0,
+    "20": 2,
+    "21": 0,
+    "22": 2,
+    "23": 1,
+    "3": 1,
+    "4": 0,
+    "5": 2,
+    "6": 0,
+    "7": 1,
+    "8": 2,
+    "9": 2
+   },
+   "dlq_hw": {
+    "0": 0
+   },
+   "pending": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "total": 396392
+  },
+  "counts": {
+   "per_replica": {
+    "0-0": {
+     "partitions": {},
+     "raw_total": 198196,
+     "rollup_total": {
+      "flows_1m": 198196,
+      "flows_5m": 198196,
+      "flows_1h": 198196
+     }
+    },
+    "0-1": {
+     "partitions": {},
+     "raw_total": 198196,
+     "rollup_total": {
+      "flows_1m": 198196,
+      "flows_5m": 198196,
+      "flows_1h": 198196
+     }
+    },
+    "1-0": {
+     "partitions": {},
+     "raw_total": 198196,
+     "rollup_total": {
+      "flows_1m": 198196,
+      "flows_5m": 198196,
+      "flows_1h": 198196
+     }
+    },
+    "1-1": {
+     "partitions": {},
+     "raw_total": 198196,
+     "rollup_total": {
+      "flows_1m": 198196,
+      "flows_5m": 198196,
+      "flows_1h": 198196
+     }
+    }
+   },
+   "union": {}
+  },
+  "replicas": {
+   "0-0": {
+    "pod": "chi-sanzu-sanzu-0-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "0-1": {
+    "pod": "chi-sanzu-sanzu-0-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-0": {
+    "pod": "chi-sanzu-sanzu-1-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-1": {
+    "pod": "chi-sanzu-sanzu-1-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   }
+  },
+  "connect": {
+   "sanzu-connect-74974f78d8-878lz": {
+    "uid": "baaacda2-7d74-4206-9b94-a185977019ac",
+    "node": "k8s-worker-2",
+    "restarts": 0,
+    "ready": true
+   },
+   "sanzu-connect-74974f78d8-vxjqt": {
+    "uid": "c4e0c440-40de-42ea-9cec-313d94deeac9",
+    "node": "k8s-worker-1",
+    "restarts": 0,
+    "ready": true
+   }
+  },
+  "goflow": {
+   "sanzu-goflow2-685884c4b7-hxb85": 396416.0,
+   "sanzu-goflow2-685884c4b7-qmmw4": 0
+  }
+ },
+ "end": {
+  "label": "end",
+  "time": 1797018936.9746118,
+  "kafka": {
+   "hw": {
+    "0": 0,
+    "1": 0,
+    "10": 419632,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "oldest": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "committed": {
+    "0": -1,
+    "1": -1,
+    "10": 419632,
+    "11": -1,
+    "12": -1,
+    "13": -1,
+    "14": -1,
+    "15": -1,
+    "16": -1,
+    "17": -1,
+    "18": -1,
+    "19": -1,
+    "2": -1,
+    "20": -1,
+    "21": -1,
+    "22": -1,
+    "23": -1,
+    "3": -1,
+    "4": -1,
+    "5": -1,
+    "6": -1,
+    "7": -1,
+    "8": -1,
+    "9": -1
+   },
+   "leader": {
+    "0": 1,
+    "1": 2,
+    "10": 1,
+    "11": 1,
+    "12": 1,
+    "13": 1,
+    "14": 2,
+    "15": 2,
+    "16": 2,
+    "17": 1,
+    "18": 1,
+    "19": 1,
+    "2": 1,
+    "20": 2,
+    "21": 2,
+    "22": 2,
+    "23": 1,
+    "3": 1,
+    "4": 2,
+    "5": 2,
+    "6": 1,
+    "7": 1,
+    "8": 2,
+    "9": 2
+   },
+   "dlq_hw": {
+    "0": 0
+   },
+   "pending": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "total": 419632
+  },
+  "counts": {
+   "per_replica": {
+    "0-0": {
+     "partitions": {
+      "10": {
+       "rows": 11620,
+       "distinct": 11620,
+       "min": 396392,
+       "max": 419630
+      }
+     },
+     "raw_total": 209816,
+     "rollup_total": {
+      "flows_1m": 209816,
+      "flows_5m": 209816,
+      "flows_1h": 209816
+     }
+    },
+    "0-1": {
+     "partitions": {
+      "10": {
+       "rows": 11620,
+       "distinct": 11620,
+       "min": 396392,
+       "max": 419630
+      }
+     },
+     "raw_total": 209816,
+     "rollup_total": {
+      "flows_1m": 209816,
+      "flows_5m": 209816,
+      "flows_1h": 209816
+     }
+    },
+    "1-0": {
+     "partitions": {
+      "10": {
+       "rows": 11620,
+       "distinct": 11620,
+       "min": 396393,
+       "max": 419631
+      }
+     },
+     "raw_total": 209816,
+     "rollup_total": {
+      "flows_1m": 209816,
+      "flows_5m": 209816,
+      "flows_1h": 209816
+     }
+    },
+    "1-1": {
+     "partitions": {
+      "10": {
+       "rows": 11620,
+       "distinct": 11620,
+       "min": 396393,
+       "max": 419631
+      }
+     },
+     "raw_total": 209816,
+     "rollup_total": {
+      "flows_1m": 209816,
+      "flows_5m": 209816,
+      "flows_1h": 209816
+     }
+    }
+   },
+   "union": {
+    "10": {
+     "rows": 23240,
+     "distinct": 23240,
+     "min": 396392,
+     "max": 419631
+    }
+   }
+  },
+  "replicas": {
+   "0-0": {
+    "pod": "chi-sanzu-sanzu-0-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "0-1": {
+    "pod": "chi-sanzu-sanzu-0-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-0": {
+    "pod": "chi-sanzu-sanzu-1-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-1": {
+    "pod": "chi-sanzu-sanzu-1-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   }
+  },
+  "connect": {
+   "sanzu-connect-74974f78d8-nhsjm": {
+    "uid": "26bcaf86-c612-4005-9e58-2450abc01dd2",
+    "node": "k8s-cp-1",
+    "restarts": 0,
+    "ready": true
+   },
+   "sanzu-connect-74974f78d8-vxjqt": {
+    "uid": "c4e0c440-40de-42ea-9cec-313d94deeac9",
+    "node": "k8s-worker-1",
+    "restarts": 0,
+    "ready": true
+   }
+  },
+  "goflow": {
+   "sanzu-goflow2-685884c4b7-5k6jl": 0,
+   "sanzu-goflow2-685884c4b7-hxb85": 419728.0
+  }
+ },
+ "provenance": {
+  "ok": true,
+  "totals": {
+   "duplicate_rows": 0,
+   "duplicate_pairs": 0,
+   "conflicting_pairs": 0,
+   "reused_offsets": 0,
+   "missing": 0,
+   "dead_lettered": null,
+   "pending": 0,
+   "unexplained": 0
+  },
+  "detail": "rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}"
+ },
+ "info": {
+  "alerts": {
+   "KubeControllerManagerDown": {
+    "first": "19:47:00",
+    "last": "19:55:35",
+    "states": [
+     "firing",
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "KubeMemoryOvercommit": {
+    "first": "19:47:00",
+    "last": "19:55:35",
+    "states": [
+     "firing",
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "KubePodNotReady": {
+    "first": "19:54:25",
+    "last": "19:54:44",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{\"namespace\": \"sanzu\", \"pod\": \"sanzu-kafka-dual-0\"}"
+    ]
+   },
+   "KubeProxyDown": {
+    "first": "19:47:00",
+    "last": "19:55:35",
+    "states": [
+     "firing",
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "KubeSchedulerDown": {
+    "first": "19:47:00",
+    "last": "19:55:35",
+    "states": [
+     "firing",
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "SanzuCollectorKafkaShortfall": {
+    "first": "19:47:00",
+    "last": "19:55:35",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "SanzuKafkaConsumerFallingBehind": {
+    "first": "19:54:25",
+    "last": "19:55:14",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "SanzuKafkaDiskFillingUp": {
+    "first": "19:47:00",
+    "last": "19:55:35",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{\"instance\": \"data-sanzu-kafka-dual-0\"}",
+     "{\"instance\": \"data-sanzu-kafka-dual-1\"}"
+    ]
+   },
+   "SanzuKafkaUnderReplicated": {
+    "first": "19:53:15",
+    "last": "19:54:35",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   }
+  },
+  "pod_events": [
+   "19:49:03 chi-sanzu-sanzu-1-0-0: Running/ready=True/restarts=0@k8s-worker-2 -> Pending/ready=False/restarts=0@-",
+   "19:49:03 chk-sanzu-keeper-keeper-0-0-0: Running/ready=True/restarts=0@k8s-worker-2 -> Pending/ready=False/restarts=0@-",
+   "19:49:03 sanzu-connect-74974f78d8-878lz: Running/ready=True/restarts=0@k8s-worker-2 -> Terminating/ready=True/restarts=0@k8s-worker-2",
+   "19:49:03 sanzu-connect-74974f78d8-nhsjm: appeared on k8s-cp-1 (Running, ready=True)",
+   "19:49:03 sanzu-goflow2-685884c4b7-5k6jl: appeared on k8s-cp-1 (Running, ready=True)",
+   "19:49:03 sanzu-grafana-7747f55c7b-b68mv: appeared on k8s-worker-1 (Running, ready=False)",
+   "19:49:03 sanzu-kafka-entity-operator-655cd8b657-p9l2m: appeared on k8s-worker-1 (Running, ready=True)",
+   "19:49:03 sanzu-kafka-kafka-exporter-8769b99f8-pxbck: appeared on k8s-worker-1 (Running, ready=False)",
+   "19:49:03 sanzu-goflow2-685884c4b7-qmmw4: gone (was Running/ready=True@k8s-worker-2)",
+   "19:49:03 sanzu-grafana-7747f55c7b-c4hg5: gone (was Running/ready=True@k8s-worker-2)",
+   "19:49:03 sanzu-kafka-dual-0: gone (was Running/ready=True@k8s-worker-2)",
+   "19:49:03 sanzu-kafka-entity-operator-655cd8b657-7hwj2: gone (was Running/ready=True@k8s-worker-2)",
+   "19:49:03 sanzu-kafka-kafka-exporter-8769b99f8-j69qb: gone (was Running/ready=True@k8s-worker-2)",
+   "19:49:07 sanzu-connect-74974f78d8-878lz: gone (was Terminating/ready=True@k8s-worker-2)",
+   "19:49:10 sanzu-kafka-kafka-exporter-8769b99f8-pxbck: Running/ready=False/restarts=0@k8s-worker-1 -> Running/ready=True/restarts=0@k8s-worker-1",
+   "19:49:34 sanzu-grafana-7747f55c7b-b68mv: Running/ready=False/restarts=0@k8s-worker-1 -> Running/ready=True/restarts=0@k8s-worker-1",
+   "19:52:31 chi-sanzu-sanzu-1-0-0: Pending/ready=False/restarts=0@- -> Pending/ready=False/restarts=0@k8s-worker-2",
+   "19:52:31 chk-sanzu-keeper-keeper-0-0-0: Pending/ready=False/restarts=0@- -> Pending/ready=False/restarts=0@k8s-worker-2",
+   "19:52:34 chi-sanzu-sanzu-1-0-0: Pending/ready=False/restarts=0@k8s-worker-2 -> Running/ready=False/restarts=0@k8s-worker-2",
+   "19:52:34 chk-sanzu-keeper-keeper-0-0-0: Pending/ready=False/restarts=0@k8s-worker-2 -> Running/ready=False/restarts=0@k8s-worker-2",
+   "19:52:38 chk-sanzu-keeper-keeper-0-0-0: Running/ready=False/restarts=0@k8s-worker-2 -> Running/ready=True/restarts=0@k8s-worker-2",
+   "19:52:43 chi-sanzu-sanzu-1-0-0: Running/ready=False/restarts=0@k8s-worker-2 -> Running/ready=True/restarts=0@k8s-worker-2",
+   "19:53:53 sanzu-kafka-dual-0: gone/ready=False/restarts=0@k8s-worker-2 -> Running/ready=False/restarts=0@k8s-worker-2",
+   "19:54:14 sanzu-kafka-dual-0: Running/ready=False/restarts=0@k8s-worker-2 -> Running/ready=True/restarts=0@k8s-worker-2"
+  ],
+  "connect_incarnations": {
+   "sanzu-connect-74974f78d8-878lz": {
+    "uid": "baaacda2-7d74-4206-9b94-a185977019ac",
+    "restarts": 0,
+    "last_terminated": null,
+    "node": "k8s-worker-2"
+   },
+   "sanzu-connect-74974f78d8-vxjqt": {
+    "uid": "c4e0c440-40de-42ea-9cec-313d94deeac9",
+    "restarts": 0,
+    "last_terminated": null,
+    "node": "k8s-worker-1"
+   },
+   "sanzu-connect-74974f78d8-nhsjm": {
+    "uid": "26bcaf86-c612-4005-9e58-2450abc01dd2",
+    "restarts": 0,
+    "last_terminated": null,
+    "node": "k8s-cp-1"
+   }
+  },
+  "goflow": {
+   "sanzu-goflow2-685884c4b7-hxb85": {
+    "first": 396416.0,
+    "last": 419728.0,
+    "last_seen": 1797018945.4816315,
+    "gone": null,
+    "late": false
+   },
+   "sanzu-goflow2-685884c4b7-qmmw4": {
+    "first": 0,
+    "last": 0,
+    "last_seen": 1797018512.8483994,
+    "gone": 1797018544.5530732,
+    "late": false
+   },
+   "sanzu-goflow2-685884c4b7-5k6jl": {
+    "first": 0.0,
+    "last": 0,
+    "last_seen": 1797018945.3601434,
+    "gone": null,
+    "late": true
+   }
+  },
+  "monitor_errors": [
+   "19:49:04 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:49:14 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:49:24 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:49:34 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:49:44 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:49:54 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:50:04 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:50:14 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:50:24 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:50:34 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:50:44 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:50:54 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:51:04 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:51:14 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:51:24 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:51:34 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:51:44 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:51:54 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:52:04 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\"",
+   "19:52:14 kubectl get --raw /api/v1/namespaces/monitoring/services/kube-prometheus-stack-prometheus:9090/proxy/api/v1/alerts -> rc=1: Error from server (ServiceUnavailable): no endpoints available for service \"kube-prometheus-stack-prometheus\""
+  ],
+  "fault": {
+   "node": "k8s-worker-2",
+   "sanzu_pods_per_node": {
+    "k8s-worker-1": 6,
+    "k8s-cp-1": 3,
+    "k8s-worker-2": 8
+   },
+   "pods_on_node": [
+    "chi-sanzu-sanzu-1-0-0",
+    "chk-sanzu-keeper-keeper-0-0-0",
+    "sanzu-connect-74974f78d8-878lz",
+    "sanzu-goflow2-685884c4b7-qmmw4",
+    "sanzu-grafana-7747f55c7b-c4hg5",
+    "sanzu-kafka-dual-0",
+    "sanzu-kafka-entity-operator-655cd8b657-7hwj2",
+    "sanzu-kafka-kafka-exporter-8769b99f8-j69qb"
+   ],
+   "pods_without_controller": [],
+   "drain_started": "19:48:30",
+   "drain_completed": true,
+   "drain_rc": 0,
+   "drain_seconds": 38.0,
+   "drain_output": [
+    "node/k8s-worker-2 cordoned",
+    "Warning: ignoring DaemonSet-managed Pods: kube-system/svclb-sanzu-goflow2-ba66c9f6-k5j7m, kube-system/svclb-traefik-9cec96a2-7m4vs, monitoring/kube-prometheus-stack-prometheus-node-exporter-2v22f",
+    "evicting pod monitoring/prometheus-kube-prometheus-stack-prometheus-0",
+    "evicting pod sanzu/sanzu-grafana-7747f55c7b-c4hg5",
+    "evicting pod monitoring/kube-prometheus-stack-kube-state-metrics-8548564d86-wgsr2",
+    "evicting pod sanzu/sanzu-kafka-entity-operator-655cd8b657-7hwj2",
+    "evicting pod sanzu/sanzu-kafka-kafka-exporter-8769b99f8-j69qb",
+    "evicting pod sanzu/sanzu-kafka-dual-0",
+    "evicting pod monitoring/alertmanager-kube-prometheus-stack-alertmanager-0",
+    "evicting pod monitoring/kube-prometheus-stack-operator-844999bcd7-kb8mz",
+    "evicting pod strimzi/strimzi-cluster-operator-cbc4f4cd8-x9kt8",
+    "evicting pod s3/seaweedfs-8d8f7969c-dfsmd",
+    "evicting pod sanzu/backup-manual-1-kbl4d",
+    "evicting pod sanzu/chi-sanzu-sanzu-1-0-0",
+    "evicting pod sanzu/chk-sanzu-keeper-keeper-0-0-0",
+    "evicting pod sanzu/sanzu-clickhouse-migrate-czx6h",
+    "evicting pod sanzu/sanzu-connect-74974f78d8-878lz",
+    "evicting pod sanzu/sanzu-goflow2-685884c4b7-qmmw4",
+    "pod/backup-manual-1-kbl4d evicted",
+    "pod/sanzu-clickhouse-migrate-czx6h evicted",
+    "I1211 19:48:32.268594 1381971 request.go:754] \"Waited before sending request\" delay=\"1.198331637s\" reason=\"client-side throttling, not priority and fairness\" verb=\"POST\" URL=\"https://192.168.1.24:6443/api/v1/namespaces/sanzu/pods/sanzu-kafka-dual-0/eviction\"",
+    "pod/sanzu-kafka-entity-operator-655cd8b657-7hwj2 evicted",
+    "pod/prometheus-kube-prometheus-stack-prometheus-0 evicted",
+    "pod/kube-prometheus-stack-operator-844999bcd7-kb8mz evicted",
+    "pod/sanzu-grafana-7747f55c7b-c4hg5 evicted",
+    "pod/sanzu-kafka-kafka-exporter-8769b99f8-j69qb evicted",
+    "pod/chk-sanzu-keeper-keeper-0-0-0 evicted",
+    "pod/strimzi-cluster-operator-cbc4f4cd8-x9kt8 evicted",
+    "pod/kube-prometheus-stack-kube-state-metrics-8548564d86-wgsr2 evicted",
+    "pod/alertmanager-kube-prometheus-stack-alertmanager-0 evicted",
+    "pod/sanzu-kafka-dual-0 evicted",
+    "pod/sanzu-goflow2-685884c4b7-qmmw4 evicted",
+    "pod/seaweedfs-8d8f7969c-dfsmd evicted",
+    "pod/chi-sanzu-sanzu-1-0-0 evicted",
+    "pod/sanzu-connect-74974f78d8-878lz evicted",
+    "node/k8s-worker-2 drained"
+   ],
+   "uncordoned": "19:52:31",
+   "cordoned_seconds": 240.2,
+   "recovery_seconds_after_fault_end": 14.2,
+   "fault_to_all_ready_seconds": 255.6
+  },
+  "audit_attempts": 1,
+  "audit_seconds": 11.1
+ },
+ "checks": [
+  {
+   "name": "kafka: records produced during the experiment",
+   "ok": true,
+   "detail": "23240 records, partitions {10: 23240}"
+  },
+  {
+   "name": "kafka: consumer lag 0 on every partition",
+   "ok": true,
+   "detail": "pending per partition {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0, 16: 0, 17: 0, 18: 0, 19: 0, 20: 0, 21: 0, 22: 0, 23: 0}"
+  },
+  {
+   "name": "DLQ: nothing dead-lettered",
+   "ok": true,
+   "detail": "flows-dlq end offsets moved by 0"
+  },
+  {
+   "name": "goflow2 sent = Kafka offsets -- COLLECTOR LOSS (before Kafka)",
+   "ok": true,
+   "detail": "goflow2 23312 (sanzu-goflow2-685884c4b7-5k6jl(replaced pod)=0, sanzu-goflow2-685884c4b7-hxb85=23312, sanzu-goflow2-685884c4b7-qmmw4(gone 19:49:04)=0), Kafka 23240, Kafka - goflow2 = -72; COLLECTOR LOSS, explained: goflow2 counted 72 flows it could not produce, and logged 1 produce error line(s), first: 2026-12-11T12:49:05.288595923-07:00 time=2026-12-11T19:49:05.287Z level=ERROR msg=\"transport error\" error=\"kafka transport kafka: Failed to produce message to topic flows-raw: dial tcp 10.42.2.47:9093; goflow2 pods that went away: ['sanzu-goflow2-685884c4b7-qmmw4'] (their last scrape is a lower bound, slack 0)"
+  },
+  {
+   "name": "raw rows = Kafka offsets (0 missing, 0 duplicates, contiguous per partition)",
+   "ok": true,
+   "detail": "raw rows 23240, distinct (partition,offset) 23240, Kafka 23240; missing 0, duplicates 0"
+  },
+  {
+   "name": "replicas of each shard hold the same rows; shards add up to Kafka",
+   "ok": true,
+   "detail": "rows per replica {'0-0': 11620, '0-1': 11620, '1-0': 11620, '1-1': 11620}, shard sum 23240, Kafka 23240, duplicates per replica {'0-0': 0, '0-1': 0, '1-0': 0, '1-1': 0}"
+  },
+  {
+   "name": "rollups flows_1m/5m/1h = raw, per shard and replica",
+   "ok": true,
+   "detail": "{'0-0': {'raw': 11620, 'flows_1m': 11620, 'flows_5m': 11620, 'flows_1h': 11620, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '0-1': {'raw': 11620, 'flows_1m': 11620, 'flows_5m': 11620, 'flows_1h': 11620, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '1-0': {'raw': 11620, 'flows_1m': 11620, 'flows_5m': 11620, 'flows_1h': 11620, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '1-1': {'raw': 11620, 'flows_1m': 11620, 'flows_5m': 11620, 'flows_1h': 11620, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}}"
+  },
+  {
+   "name": "replication: no read-only replica, queues empty",
+   "ok": true,
+   "detail": "{'0-0': {'pod': 'chi-sanzu-sanzu-0-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '0-1': {'pod': 'chi-sanzu-sanzu-0-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '1-0': {'pod': 'chi-sanzu-sanzu-1-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '1-1': {'pod': 'chi-sanzu-sanzu-1-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}}"
+  },
+  {
+   "name": "clickhouse/audit/provenance.py: 0 duplicates, 0 missing, 0 unexplained",
+   "ok": true,
+   "detail": "rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}"
+  },
+  {
+   "name": "no waiting claims in the Connect logs",
+   "ok": true,
+   "detail": "0 'claim is waiting' lines"
+  },
+  {
+   "name": "sanzu_sink_partition_blocked_seconds = 0 at the end",
+   "ok": true,
+   "detail": "max 0.0"
+  },
+  {
+   "name": "no Connect container restarted",
+   "ok": true,
+   "detail": "restarted containers: none"
+  },
+  {
+   "name": "no integrity alert fired",
+   "ok": true,
+   "detail": "integrity alerts that fired: none"
+  }
+ ]
+}

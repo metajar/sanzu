@@ -1,0 +1,5 @@
+2026-12-11T13:07:35.582320040-07:00 time=2026-12-11T20:07:35.581Z level=INFO msg="starting GoFlow2"
+2026-12-11T13:07:35.582376820-07:00 time=2026-12-11T20:07:35.581Z level=INFO msg="starting collection" scheme=netflow hostname="" port=2055 count=1 workers=2 blocking=false queue_size=1500
+2026-12-11T13:07:35.582875802-07:00 time=2026-12-11T20:07:35.582Z level=INFO msg="starting collection" scheme=sflow hostname="" port=6343 count=1 workers=2 blocking=false queue_size=1500
+2026-12-11T13:19:50.388566555-07:00 time=2026-12-11T20:19:50.385Z level=INFO msg="transporter closed"
+2026-12-11T13:19:50.398034855-07:00 time=2026-12-11T20:19:50.396Z level=INFO msg="closed HTTP server" http=:8080
