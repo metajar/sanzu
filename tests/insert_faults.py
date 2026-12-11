@@ -625,28 +625,21 @@ def fault_keeper_stall(ds, info):
     pause_mid_stream(ds, info, "clickhouse-keeper")
 
 
+def freeze_kill_connect():
+    """Freeze Connect mid-stream (docker pause), so that it can neither insert nor commit any more, then SIGKILL it:
+    the rows it stored after its last offset commit stay stored and uncommitted. (Pausing Kafka instead guarantees
+    nothing: the kernel still accepts the commits Connect sends meanwhile, and Kafka applies them at the unpause.)"""
+    connect = container("connect")
+    run(["docker", "pause", connect])
+    time.sleep(3)  # what Connect had sent before the freeze lands: INSERTs finish, a commit in flight is applied
+    run(["docker", "kill", "--signal", "KILL", connect])  # a paused container is killed without running again
+    return connect
+
+
 def fault_connect_kill(ds, info):
     start_backlog(ds)
     info["stored_at_fault"] = wait_part_stored(ds)
-    kafka, connect = container("kafka"), container("connect")
-    run(["docker", "pause", kafka])
-    # let Connect insert what it has already fetched; nothing can be committed meanwhile
-    seen = [-1, time.time()]
-
-    def settled():
-        n = ds.stored()
-        if n != seen[0]:
-            seen[0], seen[1] = n, time.time()
-        return time.time() - seen[1] >= 3
-
-    wait("inserts did not stop with Kafka paused", settled, 40, every=0.3)
-    run(["docker", "kill", "--signal", "KILL", connect])
-    try:
-        run(["docker", "unpause", kafka])
-    except Exception as e:  # something else already unpaused it (the harness only pauses it above): say so, go on
-        log("connect-kill: kafka was not paused any more at the unpause (%s): %s" % (state(kafka), str(e)[-120:]))
-    wait_healthy("kafka")
-    time.sleep(3)  # anything Connect had already sent to ClickHouse or Kafka lands
+    connect = freeze_kill_connect()
     for r in REPLICAS:
         system_on(r, "SYSTEM FLUSH ASYNC INSERT QUEUE")
     committed = wait("cannot read committed offsets", committed_offsets, 60)
@@ -1160,27 +1153,8 @@ def fault_replica_down(ds, info, meter, timeout):
         start_backlog(ds)
         info["stored_at_fault"] = wait_part_stored(ds)
         # A partition holds only for rows that are stored but not committed in Kafka (the restarted Connect
-        # replays them). Pause Kafka so that no offset can be committed, let Connect insert what it fetched,
-        # then kill it (as connect-kill does): a kill at an arbitrary moment can land right after a commit.
-        kafka, connect = container("kafka"), container("connect")
-        run(["docker", "pause", kafka])
-        seen = [-1, time.time()]
-
-        def settled():
-            n = ds.stored()
-            if n != seen[0]:
-                seen[0], seen[1] = n, time.time()
-            return time.time() - seen[1] >= 3
-
-        try:
-            wait("inserts did not stop with Kafka paused", settled, 40, every=0.3)
-            run(["docker", "kill", "--signal", "KILL", connect])
-        finally:
-            try:
-                run(["docker", "unpause", kafka])
-            except Exception as e:  # already unpaused: say so, keep the original error if any
-                log("replica-down: kafka was not paused any more at the unpause (%s): %s" % (state(kafka), str(e)[-120:]))
-        wait_healthy("kafka")
+        # replays them): freeze Connect mid-stream, then kill it (as connect-kill does).
+        freeze_kill_connect()
         # precondition: rows stored on clickhouse-01 alone (fetches on clickhouse-02 stopped) above the committed
         # offset of their partition; else nothing can hold, and the fault says so instead of waiting
         committed = wait("cannot read committed offsets", committed_offsets, 60)
@@ -1768,8 +1742,10 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
          # stall: enough backlog left for another pause when the first one falls between two INSERTs
          # replica-down: stored rows must still be uncommitted at the kill; 150k drain before it on a warm stack
-         else 600000 if (fault in ("ch-kill", "connect-kill", "stall", "replica-down-wait", "replica-down-timeout")
-                         and MODE == "exactly-once" and "RECORDS" not in os.environ)
+         else 600000 if "RECORDS" not in os.environ and (
+             (fault in ("ch-kill", "stall", "replica-down-wait", "replica-down-timeout") and MODE == "exactly-once")
+             # connect-kill freezes Connect while it is still inserting: at-least-once stores 150k before that too
+             or fault == "connect-kill")
          else RECORDS)
     ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt", bad=(5000,) if fault in BAD_FAULTS else ())
     info = {"fault": fault}
