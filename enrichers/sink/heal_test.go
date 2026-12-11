@@ -322,3 +322,33 @@ func TestHealDecidesAtTheTimeThePartWasSeen(t *testing.T) {
 		t.Errorf("heals %d, counted %d, want 1, 0", m.healCount(HealOK), m.rollupsUnver.Load())
 	}
 }
+
+// EO-N1 at the heal: PartOrigins gets the time elapsed since the sink first saw the part, including the
+// heal's own wait for the logs to flush, so the age is judged as of seenAt.
+func TestHealPassesTimeSinceSeen(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 3})
+	s0, _ := newTestSink(t, f, clock, nil)
+	if _, err := s0.Write(context.Background(), testBlock(0, 0, 0, 39, t0)); err != nil {
+		t.Fatal(err)
+	}
+	s0.Close()
+	f.mvLogLag = 1 // the first answer lacks the rollup parts: the heal waits HealLogWait and asks again
+	s2, _ := newTestSink(t, f, clock, nil)
+	if _, err := s2.Write(context.Background(), testBlock(0, 1, 0, 39, t0)); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := len(f.originsSince)
+	if n < 2 {
+		t.Fatalf("PartOrigins called %d times, want the first and the retry", n)
+	}
+	last := f.originsSince[n-1]
+	if last < s2.cfg.HealLogWait {
+		t.Errorf("the retry passed %v since seen, want at least HealLogWait %v", last, s2.cfg.HealLogWait)
+	}
+	if f.originsSince[0] > last {
+		t.Errorf("elapsed time went backwards: %v", f.originsSince)
+	}
+}
