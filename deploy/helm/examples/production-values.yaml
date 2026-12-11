@@ -1,0 +1,245 @@
+# Production values: 10,000 flows/s peak, exactly-once, 2 ClickHouse shards x 2 replicas, with the
+# changes for 50,000 flows/s as comments. deploy/helm/README.md, "Production checklist", walks
+# through what to do before go-live; this file is the starting point, not a finished install.
+#
+# ONE FILE, not two (production-10k / production-50k): only the 10k profile rests on measurements.
+# 50,000 flows/s is above anything measured (the shipped configuration stored about 18,000 rows/s
+# on one 16-vCPU host, Connect-bound: docs/benchmarks/exactly-once.md, "50,000 flows/s target"), so
+# its numbers are linear extrapolations. Keeping them as commented overrides beside the measured
+# ones makes the difference visible and keeps them from being rendered, linted or installed as if
+# they were a tested profile.
+#
+# Where every number comes from (a number marked (extrapolated) is arithmetic on measured rates, not
+# a measurement; (judgement) is neither; (chart default) is the chart's value, kept):
+#   LB-B  docs/benchmarks/load-test-b.md#sizing            Connect cores per flow, ClickHouse cores, replica counts
+#   EO    docs/benchmarks/exactly-once.md                   CPU-s per 1M rows, exactly-once, 8,000 flows/s and ~18,000 flows/s
+#   ST    docs/benchmarks/storage.md                        bytes per flow on disk, GB/day and TB per retention at 10,000 and 50,000 flows/s
+# Everything else is the chart's default (deploy/helm/sanzu/values.yaml), unchanged.
+#
+# Before installing: set images.connect, the pull secret (or none for a public package), the
+# Grafana host and TLS Secret, the backup endpoint and Secret, the Prometheus URL, the enrichment
+# data volume.
+
+# The Sanzu build of Connect: build, tag with a version, push to YOUR registry and PIN the tag
+# (never :latest). The placeholder is on purpose: left as is, the pods fail image pull instead of
+# running some other image. The other images are pinned by the chart (docs/versions.md); mirror them
+# to your registry and override images.* if the cluster cannot pull from the public ones.
+images:
+  connect: REPLACE_ME/sanzu-connect:REPLACE_ME
+
+# A private registry: create the Secret in the namespace and name it here (top-level key, not
+# under images:); Connect, goflow2, Grafana, ClickHouse, Keeper and the migration Job get it (Kafka
+# runs Strimzi's images). A public package needs none.
+#   kubectl -n sanzu create secret docker-registry sanzu-pull --docker-server=<registry> \
+#     --docker-username=<user> --docker-password=<token>
+imagePullSecrets: []
+#  - name: sanzu-pull
+
+# ---------------------------------------------------------------- goflow2
+# 3 replicas on 3 nodes (soft topology spread, PDB maxUnavailable 1, both from the chart). Chart
+# defaults kept: 500m / 256Mi, limit 512Mi. Measured: peak 137 MB with no drops at 49,200 valid
+# flows/s on the Docker stack (comment on goflow2.queueSize in values.yaml), so memory is not what
+# limits it; 3 replicas are for HA (one can be lost, the LB re-hashes its exporters).
+# Pin the Service address your exporters send to (the exporters' config, not the pod's):
+goflow2:
+  replicas: 3
+  service:
+    annotations: {}
+    # metallb.universe.tf/loadBalancerIPs: 192.0.2.10     # your LB's annotation / loadBalancerIP
+
+# ---------------------------------------------------------------- Connect
+# 3 replicas x 2 CPU = 6 cores at 10,000 flows/s: LB-B plans Connect at 70 % of its cores at the
+# peak, 10,000 -> 6 cores -> 3 x 2. Cross-check against EO: exactly-once spends 286 CPU-s per 1M
+# rows at 8,000 flows/s and about 440 CPU-s per 1M rows at the ~18,000 rows/s ceiling, so 10,000
+# flows/s needs 2.9 to 4.4 cores; 6 cores is 70 % utilisation at the worse figure.
+# Memory 1Gi request = limit: exactly-once holds rows serialized and bounds them
+# (connect.sink.maxInFlightRows); measured peak 363 MiB at 8,000 flows/s (EO), and a 900,000-record
+# catch-up drained at the 1 GiB limit (docs/benchmarks/insert-faults.md, exactly-once mode). Each
+# enricher table adds 150 MiB per 100,000 entries (README, "Memory"): raise the limit with them.
+# CPU limits are left unset on purpose (the chart sets none: a CPU limit throttles the pipeline
+# below its request-based capacity, and the benchmarks above measured against cores, not quotas).
+# 24 partitions (flows-raw, chart default) allow up to 24 replicas: no change needed.
+#
+# Enrichment data: REPLACE with your own (docs/enrichment.md, README "Enrichment data"). The
+# sample data is synthetic and must not run in production (its values are written into the
+# 365-day flows_1h rollup). A volume holding gen/ (your exporters/interfaces/prefixes CSVs built
+# with connect/data/build, and a real GeoIP database); read-only mounts, so a ReadOnlyMany
+# or ReadWriteMany claim, or an image/configMap volume source, with more than one replica.
+connect:
+  replicas: 3
+  delivery: exactly-once
+  resources:
+    requests: {cpu: "2", memory: 1Gi}
+    limits: {memory: 1Gi}
+  dataVolume:
+    persistentVolumeClaim:
+      claimName: REPLACE-sanzu-enrichment-data
+      readOnly: true
+
+# ---------------------------------------------------------------- Kafka
+# 3 dual-role KRaft brokers, RF 3, min.insync.replicas 2 (chart defaults; Strimzi's own PDB keeps
+# 2 up). CPU and memory are the chart's defaults (1 CPU / 4Gi, 2g heap): the one measurement,
+# a single RF-1 broker at 20,000-32,000 flows/s, used 0.35 cores on average, 1.8 at most (LB-B,
+# resources table); RF 3 on Strimzi writes about three times as much (LB-B says "expect"; not
+# measured on Kubernetes), so the default 1 CPU is kept rather than reduced.
+# Retention: flows-raw 48 h (chart default). The chart refuses retentionHours + 24 h above the 15 days
+# (360 h) of the raw table's TTL: with exactly-once a record still in Kafka after its raw row
+# expired would be stored again. 48 h is the time you have to fix Connect or ClickHouse before the
+# lag alerts' retention headroom reaches zero (SanzuKafkaRetentionHeadroomLow / Critical: docs/operations-runbook.md).
+#
+# Storage per broker = flows/s x bytes per record x retention seconds (RF 3 on 3 brokers puts one
+# full copy of the topic on each broker), +30 % for segments not yet deleted and growth (judgement).
+# Bytes per record: ~110, MEASURED on the k3s lab cluster, 2026-12-11: 18,411,608 B of .log segment /
+# 166,912 records (offsets 0..166,912 of flows-raw partition 10), NetFlow v5 records from
+# nflow-generator, Kafka batch overhead included, the preallocated index files not counted.
+# IPFIX / v9 with IPv6 or more fields is larger: re-measure on YOUR traffic with the same method
+# (du -b of one partition's *.log files in the broker's log dir, divided by that partition's
+# current offset minus its oldest offset; kafka-get-offsets.sh gives both).
+#   10,000 x 110 B x 48 h x 3600 = 190 GB; + 30 % = 247 GB -> 250Gi.
+kafka:
+  replicas: 3
+  storage:
+    size: 250Gi
+    storageClass: ""        # a class with allowVolumeExpansion: true
+    deleteClaim: false
+  topics:
+    flowsRaw:
+      retentionHours: 48
+    flowsDlq:
+      retentionHours: 168
+
+# ---------------------------------------------------------------- ClickHouse and Keeper
+# 2 shards x 2 replicas. Why 2 shards at 10,000 flows/s: a replica stores every row of its shard,
+# and ST puts the retained data (raw 15 d, 1m 7 d, 5m 90 d, 1h 365 d) at 5.7 TB per replica for
+# one shard at 10,000 flows/s, before the sketch tables; two shards halve that per replica.
+# NOT measured: throughput of a 2-shard cluster (exactly-once.md, "Not measured"). The CPU request
+# below is therefore derived from the 1-shard measurement and assumes the load splits evenly.
+#
+# CPU: EO measured 446 CPU-s per 1M rows (both replicas of one shard, exactly-once) at 8,000
+# flows/s: at 10,000 flows/s 4.5 cores in total across the cluster, 1.1 per replica when four
+# replicas share it (extrapolated), planned at 70 % -> 1.6 -> request 2 (the same 30 % headroom
+# LB-B applies). The 18,000 rows/s runs spent 280 CPU-s per 1M rows (4.8-5.3 cores), lower, so
+# 446 is the conservative one. Dashboards and searches come on top of ingest: the ingest figure does
+# not include them (judgement: the query lanes cap them, README "Query lanes").
+# Memory 8Gi (chart default, kept): ingest ran in 2 GB limits at 32,000 rows/s (LB-B, resources
+# table); the rest is for queries, merges of multi-TB tables and the query cache (512 MiB). The
+# forensics limits assume this pod size (values.yaml comment, judgement). Request = limit.
+#
+# Storage per replica (ST, per row bytes: raw 38.6, rollup rows 16.0 / 14.5 / 13.8; rows per raw
+# row from ST's table, whose 10,000 flows/s row is extrapolated and a pessimistic upper bound):
+#   one shard at 10,000 flows/s: raw 0.50 + 1m 0.10 + 5m 1.08 + 1h 4.02 = 5.7 TB;
+#   two shards (each row on one shard): 2.85 TB (extrapolated: assumes an even split and the
+#   same rows per raw row);
+#   distinct-address sketches: 5m kept 30 d <= 0.27 TB, 1h kept 365 d <= 3.3 TB at one shard
+#   (ST, "Distinct-address sketch tables", upper bounds); about half per replica with two shards
+#   (extrapolated) = 0.14 + 1.65 TB;
+#   total ~ 4.6 TB per replica; +20 % for merges and part overlap (judgement) = 5.6 TB -> 6Ti.
+# The 1h rollup kept a year is the largest table and the number is an upper bound (the generator
+# draws keys independently); real traffic repeats keys more. A PVC can grow but not shrink, so
+# start from your own measurement when you can (loadtest/study/bytes_per_flow.py --sizes on your
+# data), and use a StorageClass with allowVolumeExpansion: true. Cold storage (a second, cheaper
+# volume for raw rows older than 3 days) is off: raw is only 0.25 TB per replica here.
+clickhouse:
+  shardsCount: 2
+  replicasCount: 2
+  storage:
+    size: 6Ti
+    storageClass: ""          # a class with allowVolumeExpansion: true; "" = the cluster default
+  resources:
+    requests: {cpu: "2", memory: 8Gi}
+    limits: {memory: 8Gi}
+  # Keeper: 3 nodes (quorum). CPU: EO measured 30.8 CPU-s per 1M rows for exactly-once, 0.31 cores
+  # at 10,000 flows/s for the whole cluster: the chart's 250m request is kept. Memory: the Docker
+  # runs used a 512 MB limit (LB-B, resources table; use not recorded); the chart's 512Mi request / 1Gi limit is kept. Storage 10Gi is the
+  # chart default; Keeper's znode growth with the 100,000-block dedup window was NOT measured
+  # (EO item 4): watch the Keeper volume (kubelet_volume_stats_*) in the first weeks.
+  keeper:
+    replicas: 3
+    storage:
+      size: 10Gi
+      storageClass: ""
+  # Placement. The chart spreads Connect, goflow2 and Kafka over nodes softly (topology spread,
+  # ScheduleAnyway) and ClickHouse / Keeper with preferred pod anti-affinity: on fewer nodes than
+  # replicas they still schedule, on the same node. For dedicated nodes:
+  #   nodeSelector: {node-role.example.com/sanzu-data: "true"}
+  #   tolerations: [{key: sanzu-data, operator: Exists, effect: NoSchedule}]
+  # The operators create the PodDisruptionBudgets of ClickHouse (chi-<name>-<cluster>,
+  # maxUnavailable 1), Keeper and Kafka; the chart renders those of Connect and goflow2.
+  nodeSelector: {}
+  tolerations: []
+  # TLS: with neither existingSecret nor certManager the chart generates a self-signed CA; use
+  # your issuer:
+  #   tls: {certManager: {issuerRef: {kind: ClusterIssuer, name: internal-ca}}, interserver: true}
+  # Passwords: bring your own Secret (keys admin-password, ingest-password, grafana-password,
+  # forensics-password, metrics-password) so they live in your secret store:
+  #   auth: {existingSecret: sanzu-clickhouse-users}
+
+# ---------------------------------------------------------------- Backups
+# Daily BACKUP of flows_5m and flows_1h to S3-compatible storage (README, "Backups"). Replace the
+# endpoint (bucket and prefix, trailing slash) and create the Secret (keys access-key-id,
+# secret-access-key) before installing. A backup is only worth what a restore proves: see the
+# "Production checklist".
+backup:
+  enabled: true
+  s3Endpoint: https://s3.example.internal/sanzu-backups/sanzu/
+  credentialsSecret: sanzu-backup-s3
+
+# ---------------------------------------------------------------- Monitoring
+# Needs the prometheus-operator CRDs (kube-prometheus-stack). monitoring.labels must be what that
+# Prometheus selects its monitors and rules by (its serviceMonitorSelector / ruleSelector); with
+# kube-prometheus-stack's default that is release: <the stack's release name>.
+monitoring:
+  labels:
+    release: kube-prometheus-stack
+  serviceMonitors:
+    enabled: true
+  prometheusRules:
+    enabled: true
+    ops:
+      enabled: true
+grafana:
+  # The Prometheus the Pipeline health and operations dashboards query (kube-prometheus-stack's service).
+  prometheusUrl: http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+  # Reached through an Ingress with TLS; the Service stays ClusterIP and no nodePort is pinned (a
+  # NodePort serves the login over plain HTTP on every node). className, host and the TLS Secret:
+  #   kubectl -n sanzu create secret tls grafana-tls --cert=tls.crt --key=tls.key
+  # Put SSO in front before go-live and then set GF_AUTH_DISABLE_LOGIN_FORM (values.yaml has the
+  # generic OAuth example; README "Grafana access").
+  service:
+    type: ClusterIP
+  ingress:
+    enabled: true
+    className: REPLACE-ingress-class       # e.g. traefik, nginx
+    host: grafana.example.com
+    tls:
+      secretName: grafana-tls
+  # adminSecret: grafana-admin             # your Secret (keys admin-user, admin-password), rotated by you
+  # env: {GF_AUTH_GENERIC_OAUTH_ENABLED: "true", GF_AUTH_DISABLE_LOGIN_FORM: "true", ...}
+  # envFromSecrets: [grafana-oauth]
+  persistence:
+    enabled: true
+    size: 1Gi
+
+# ================================================================ 50,000 flows/s (all EXTRAPOLATED)
+# Not measured: the shipped configuration stored ~18,000 rows/s on one host (Connect-bound), and
+# 50,000 was not reached. Treat as a starting point for a staged ramp (10k -> 20k -> 35k -> 50k)
+# with lag, Connect CPU and ClickHouse CPU watched at each step, not as a promise.
+# Replace the connect:, clickhouse: and kafka: values above with:
+#
+#   connect:                          # LB-B: 50,000 -> 30 cores -> 8 x 4 (440 CPU-s per 1M rows x 50,000 = 22 cores,
+#     replicas: 8                     #   / 0.7 = 31 cores). The busiest exporter must fit one replica (~9,800 flows/s at 4 cores).
+#     resources:
+#       requests: {cpu: "4", memory: 1Gi}
+#       limits: {memory: 1Gi}
+#
+#   clickhouse:                       # 446 CPU-s per 1M rows x 50,000 = 22 cores over 8 replicas = 2.8 each, /0.7 = 4.
+#     shardsCount: 4                  # ST: 27.8 TB per replica for one shard at 50,000 flows/s -> 7.0 TB with 4 shards
+#     replicasCount: 2                #   (raw 2.50 + 1m 0.46 + 5m 5.27 + 1h 19.57 = 27.8, plus sketches <= 1.35 TB (5m, 30 d)
+#     storage: {size: 10Ti}           #   and <= 3.5 TB (1h), /4 shards = ~1.2 TB: ~8.2 TB, +20 % = 9.9 TB -> 10Ti).
+#     resources:
+#       requests: {cpu: "4", memory: 8Gi}
+#       limits: {memory: 8Gi}
+#
+#   kafka:
+#     storage: {size: 1280Gi}         # 5 x the 10,000 flows/s figure (extrapolated; same 110 B per record, re-measure)
+#   goflow2.replicas: 3 holds (measured: no drops at 49,200 flows/s, 137 MB peak), more nodes for the UDP rate are a network question.
