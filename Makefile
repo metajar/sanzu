@@ -39,6 +39,7 @@ test: ## Unit-level checks that need no running stack
 	python3 generator/flowgen.py --selftest
 	python3 tests/eo_lib.py --selftest
 	tests/loadtest_static.sh
+	cd enrichers/build/connect && go test -count=1 ./golden/
 	tests/site_check.sh
 	python3 tests/provenance.py --static
 	tests/migrations_mv_alter.sh
