@@ -495,6 +495,48 @@ Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
 
 The rules in `prometheus/rules/*.yaml` are shared with Docker. The chart changes only your topic and group names (see [Names](#names)) and the retention constant of the operations rules: `sanzu:kafka_topic_retention_seconds` is `48 * 3600` in `sanzu-ops-retention.yaml`, and the chart puts `kafka.topics.flowsRaw.retentionHours` in its place (rendering fails if that line is no longer there). If you change the topic's retention outside the chart, the lag alerts compare against the wrong number. Every monitor sets the Prometheus `job` label to the Docker job name from `prometheus/prometheus.yaml`: `goflow2`, `goflow2-udp`, `connect`, `kafka` (Kafka Exporter: `kafka_consumergroup_lag`, `kafka_topic_partition_current_offset`), `clickhouse`, `keeper`, `kafka-broker` (Strimzi's broker JMX, with `kafka.metrics.enabled`, default `true`). The PodMonitor `<release>-clickhouse-ops` adds job `clickhouse-ops` on every ClickHouse pod, unless both `monitoring.prometheusRules.ops.enabled` and `grafana.dashboards.operations.enabled` are `false` (only those rules and that dashboard read it): the `system.parts` query of `prometheus/scrape.d/ops.yaml` (newest row, most parts in a partition, table bytes), over HTTPS 8443 as `sanzu_metrics`. There is no `kafka-disk` job on Kubernetes; the disk rules read the kubelet's volume statistics. The `clickhouse-tables` job (`sanzu_clickhouse_table_rows`) is a second endpoint on the ClickHouse PodMonitor. It sends the same SQL, read from `prometheus/prometheus.yaml`, over HTTPS 8443 as `sanzu_metrics`. The `clickhouse-exporters` job (`sanzu_exporter_*`, for the exporter alerts) is a third endpoint with the same access, kept to one pod (shard 0, replica 0) because its query reads the Distributed rollups. The `clickhouse-rollup-reconcile` job (`sanzu_rollup_mismatch_hours`, `sanzu_rollup_check_age_seconds`, for `SanzuRollupMismatch` and `SanzuRollupReconcileStale`) is a fourth endpoint on every ClickHouse pod, because each replica checks its own tables ([docs/rollups.md](../../docs/rollups.md#reconciliation-raw-against-the-rollups)). Grafana's Prometheus datasource (uid `prometheus`, for the Pipeline health and Sanzu operations dashboards) points at `grafana.prometheusUrl`.
 
+### Installing kube-prometheus-stack for it
+
+Proven on k3s v1.37 with chart `prometheus-community/kube-prometheus-stack` **96.2.1** (app version v0.95.2), release `kube-prometheus-stack` in namespace `monitoring`. Sanzu's own Grafana is used, so the stack's Grafana is off:
+
+```yaml
+# kps-values.yaml
+grafana: {enabled: false}
+alertmanager:
+  alertmanagerSpec:
+    resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 128Mi}}
+prometheus:
+  prometheusSpec:
+    retention: 2d              # the Sanzu retention alerts want 42 h of history for 48 h topic retention
+    resources: {requests: {cpu: 200m, memory: 1Gi}, limits: {memory: 2Gi}}
+    storageSpec:
+      volumeClaimTemplate:
+        spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
+prometheusOperator:
+  resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 256Mi}}
+```
+
+```
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack --version 96.2.1 \
+  -n monitoring --create-namespace -f kps-values.yaml --wait
+```
+
+**Selector choice: labels, not `selectorNilUsesHelmValues=false`.** The stack's Prometheus selects only ServiceMonitors, PodMonitors and PrometheusRules labelled `release: kube-prometheus-stack` (in every namespace). Sanzu's values carry that label, so nothing else on the cluster is picked up by accident and nothing in the stack's values has to change:
+
+```yaml
+monitoring:
+  labels: {release: kube-prometheus-stack}
+  serviceMonitors: {enabled: true}
+  prometheusRules: {enabled: true}
+grafana:
+  prometheusUrl: http://kube-prometheus-stack-prometheus.monitoring.svc:9090   # the stack's Service
+```
+
+After `helm upgrade` the operator regenerates the Prometheus configuration, and the first Sanzu targets appear after about a minute (the config Secret reaches the pod through the kubelet's sync, then the reloader reloads); targets read `unknown` until their first scrape, rules until their first evaluation. Expect `SanzuPrometheusHistoryTooShort` to fire on a new Prometheus for the first 42 h (it is the designed warning that the retention alerts cannot yet see far back); `SanzuExporterUnknownSamplingRate` fires for any exporter that sends no sampling rate (the nflow-generator test traffic does).
+
+What was proven, with timestamps: [docs/benchmarks/k8s-monitoring.md](../../docs/benchmarks/k8s-monitoring.md).
+
 ### Operations dashboard
 
 **Sanzu operations** answers whether Connect is keeping up and whether flows are being lost ([top row and lag estimate](../../README.md#operations-dashboard-and-alerts)). On Kubernetes it needs:
@@ -503,7 +545,7 @@ The rules in `prometheus/rules/*.yaml` are shared with Docker. The chart changes
 - a Prometheus at `grafana.prometheusUrl` that selects those objects and **keeps at least 42 h of history for the default 48 h topic retention** (time and size retention; in general the smallest lag-ladder step above three quarters of `kafka.topics.flowsRaw.retentionHours`, and up to 224 h keeping the topic retention is always enough). With less, `SanzuKafkaRetentionHeadroomCritical` cannot fire, because an unread record's age cannot be bounded further back than the history held. `SanzuPrometheusHistoryTooShort` fires while the history is shorter, and with `reason="unknown"` when Prometheus does not scrape its own metrics (`prometheus_tsdb_lowest_timestamp_seconds`), so let it scrape itself (kube-prometheus-stack does by default). The [runbook](../../docs/operations-runbook.md#sanzuprometheushistorytooshort) covers rules evaluated by Thanos Ruler or Mimir;
 - from your cluster monitoring, not from this chart: kubelet volume statistics (`kubelet_volume_stats_*`) for the Kafka disk panels and `SanzuKafkaDiskFillingUp`; kube-state-metrics for *Connect autoscaler replicas* and the autoscaler branch of `SanzuConnectScaleCeiling` (which only matches an autoscaler whose name contains `sanzu` and ends in `-connect`); cAdvisor and kube-state-metrics for *CPU vs limit per pod*.
 
-The Kubernetes-only panels and the disk rules' Kubernetes branch have not been run against a real cluster; `make test-helm` checks only what the chart renders.
+The Kubernetes-only panels and the disk rules' Kubernetes branch were run on a 3-node k3s cluster with kube-prometheus-stack ([results](../../docs/benchmarks/k8s-monitoring.md)); `make test-helm` checks only what the chart renders. Three of those panels are empty on a default install for reasons that are not faults: *Connect autoscaler replicas* (needs `connect.autoscaling.enabled`, there is no HorizontalPodAutoscaler otherwise), the CPU-limit series of *CPU vs limit per pod* (`connect.resources.limits.cpu` is unset by default, so the pod has no limit to compare with), and the two *predicted time until full* panels, which stay empty until Prometheus holds 1 h of history (and while the disk is not shrinking).
 
 ### UDP loss ahead of the collector (PRD M4)
 
