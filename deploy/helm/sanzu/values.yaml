@@ -239,6 +239,7 @@ goflow2:
     # sequence added to a batch" after a retry (goflow2/README.md, "Producer"), so it loses flows
     # where it should not. Turn it on only with a goflow2 build on a newer sarama.
     idempotent: false
+    maxOpenRequests: 1        # one unacknowledged produce per broker: a retry cannot reorder batches
     retryMax: 600             # produce retries x retryBackoff = 60 s of leader movement ...
     retryBackoff: 100ms
     metadataRetryMax: 600     # ... and the same for finding the new leader (a flow is dropped,

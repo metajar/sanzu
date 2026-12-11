@@ -116,7 +116,7 @@ def check_goflow2(docs, case):
         t.ok(a in args, f"{case}: goflow2 arg {a}")
     # Producer that rides out a broker restart (goflow2/README.md, "Producer"): the same flags and
     # values as deploy/docker/collector.yaml. The retry budgets must cover >= 60 s of leader movement.
-    producer = ["-transport.kafka.acks=all",
+    producer = ["-transport.kafka.acks=all", "-transport.kafka.maxopenrequests=1",
                 "-transport.kafka.retry.max=600", "-transport.kafka.retry.backoff=100ms",
                 "-transport.kafka.metadata.retry.max=600", "-transport.kafka.metadata.retry.backoff=100ms",
                 "-transport.kafka.metadata.refresh=1m", "-transport.kafka.buffer.messages=100000"]

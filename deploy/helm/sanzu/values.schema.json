@@ -12,6 +12,7 @@
           "properties": {
             "acks": {"enum": ["none", "local", "all"]},
             "idempotent": {"type": "boolean"},
+            "maxOpenRequests": {"type": "integer", "minimum": 1},
             "retryMax": {"type": "integer", "minimum": 0},
             "retryBackoff": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
             "metadataRetryMax": {"type": "integer", "minimum": 0},

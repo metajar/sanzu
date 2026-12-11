@@ -21,6 +21,7 @@ do not use its `latest` or `v2` tags, which are not release builds.
 | `-transport.kafka.version` | `2.8.0` | sarama (v1.38.1 in goflow2) protocol level. Verified against apache/kafka 4.4.0: produce works. Kafka 4 dropped only very old API versions, which 2.8.0 does not use. |
 | `-transport.kafka.flushfreq` | `1s` | Default is 5 s; shorter keeps end-to-end latency low. |
 | `-transport.kafka.acks` | `all` | Sanzu build. Upstream is hard-wired to acks=1 ([Producer](#producer)). |
+| `-transport.kafka.maxopenrequests` | `1` | Sanzu build. One unacknowledged produce per broker, so a retry cannot reorder batches (sarama default 5). |
 | `-transport.kafka.retry.max`, `.retry.backoff` | `600`, `100ms` | Sanzu build. 60 s of produce retries (upstream: 3 x 100 ms). |
 | `-transport.kafka.metadata.retry.max`, `.retry.backoff`, `.refresh` | `600`, `100ms`, `1m` | Sanzu build. 60 s to find the new leader (upstream: 3 x 250 ms), refresh every minute. |
 | `-transport.kafka.buffer.messages` | `100000` | Sanzu build. Flows held in memory while the producer waits (about 40 MB). |

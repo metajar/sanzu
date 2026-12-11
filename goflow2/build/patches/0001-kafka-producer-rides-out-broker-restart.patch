@@ -1,5 +1,281 @@
+diff --git a/transport/kafka/duplicates_test.go b/transport/kafka/duplicates_test.go
+new file mode 100644
+index 0000000..9c0b3dd
+--- /dev/null
++++ b/transport/kafka/duplicates_test.go
+@@ -0,0 +1,270 @@
++package kafka
++
++import (
++	"fmt"
++	"io"
++	"net"
++	"os"
++	"reflect"
++	"strconv"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++	"unsafe"
++
++	sarama "github.com/Shopify/sarama"
++)
++
++// Sanzu patch. Counts what a broker APPENDED against what was SENT, per run: drops (sent, never
++// appended), duplicates (appended more than once) and reordering, with the failure injected in the
++// middle of a request. The mock broker appends every produce request it receives, as a broker
++// without idempotence would; it does not de-duplicate by producer sequence, so for the idempotent
++// producer only the drops (sarama's own errors) are meaningful.
++//
++// Scenarios: "restart" (broker unreachable for 5 s) and "lostreply" (every 3rd produce request is
++// stored by the broker and its reply is cut: the producer cannot know and retries it).
++// SANZU_DUP_RUNS=<n> sets the runs per cell (unset: skipped).
++
++// appended returns, in broker order, the values of every record in every produce request.
++func appended(hist []sarama.RequestResponse) []string {
++	var out []string
++	for _, h := range hist {
++		req, ok := h.Request.(*sarama.ProduceRequest)
++		if !ok {
++			continue
++		}
++		f := reflect.ValueOf(req).Elem().FieldByName("records")
++		f = reflect.NewAt(f.Type(), unsafe.Pointer(f.UnsafeAddr())).Elem()
++		for _, parts := range f.Interface().(map[string]map[int32]sarama.Records) {
++			for _, rec := range parts {
++				if rec.RecordBatch == nil {
++					continue
++				}
++				for _, r := range rec.RecordBatch.Records {
++					out = append(out, string(r.Value))
++				}
++			}
++		}
++	}
++	return out
++}
++
++// cutProxy forwards Kafka frames between sarama and the mock broker. When armed it closes the
++// connection after forwarding every cutEvery-th produce request, before the reply is relayed.
++type cutProxy struct {
++	ln       net.Listener
++	target   string
++	cutEvery int64
++	produces atomic.Int64
++	cuts     atomic.Int64
++	wg       sync.WaitGroup
++}
++
++func newCutProxy(t *testing.T, target string, cutEvery int) *cutProxy {
++	ln, err := net.Listen("tcp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	p := &cutProxy{ln: ln, target: target, cutEvery: int64(cutEvery)}
++	go func() {
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			go p.serve(c)
++		}
++	}()
++	return p
++}
++
++func readFrame(c net.Conn) ([]byte, error) {
++	var h [4]byte
++	if _, err := io.ReadFull(c, h[:]); err != nil {
++		return nil, err
++	}
++	n := int(h[0])<<24 | int(h[1])<<16 | int(h[2])<<8 | int(h[3])
++	b := make([]byte, 4+n)
++	copy(b, h[:])
++	_, err := io.ReadFull(c, b[4:])
++	return b, err
++}
++
++func (p *cutProxy) serve(c net.Conn) {
++	up, err := net.Dial("tcp", p.target)
++	if err != nil {
++		c.Close()
++		return
++	}
++	var cut atomic.Bool
++	go func() { // broker -> client
++		defer c.Close()
++		defer up.Close()
++		for {
++			f, err := readFrame(up)
++			if err != nil {
++				return
++			}
++			if cut.Load() {
++				p.cuts.Add(1)
++				return // the broker stored the batch; the reply is lost
++			}
++			if _, err := c.Write(f); err != nil {
++				return
++			}
++		}
++	}()
++	defer c.Close()
++	defer up.Close()
++	for { // client -> broker
++		f, err := readFrame(c)
++		if err != nil {
++			return
++		}
++		if len(f) >= 6 && f[4] == 0 && f[5] == 0 && p.cutEvery > 0 { // api key 0 = Produce
++			if p.produces.Add(1)%p.cutEvery == 0 {
++				cut.Store(true)
++			}
++		}
++		if _, err := up.Write(f); err != nil {
++			return
++		}
++	}
++}
++
++type result struct{ sent, appended, distinct, dups, missing, dropped, reordered, cuts int }
++
++func measure(t *testing.T, d *KafkaDriver, scenario string) result {
++	t.Helper()
++	const n = 3000
++	b := mockBroker(t, "", 3)
++	var proxy *cutProxy
++	advertised := b.Addr()
++	if scenario == "lostreply" {
++		proxy = newCutProxy(t, b.Addr(), 3)
++		defer proxy.ln.Close()
++		advertised = proxy.ln.Addr().String()
++		b.SetHandlerByMap(map[string]sarama.MockResponse{
++			"MetadataRequest": sarama.NewMockMetadataResponse(t).
++				SetBroker(advertised, b.BrokerID()).
++				SetLeader("flows", 0, b.BrokerID()),
++			"ProduceRequest":        sarama.NewMockProduceResponse(t).SetVersion(3),
++			"ApiVersionsRequest":    sarama.NewMockApiVersionsResponse(t),
++			"InitProducerIDRequest": sarama.NewMockWrapper(&sarama.InitProducerIDResponse{Version: 3, ProducerID: 7}),
++		})
++	}
++	d.kafkaBrk = advertised
++	d.kafkaTopic = "flows"
++	d.kafkaVersion = "2.8.0"
++	d.kafkaFlushFrequency = 20 * time.Millisecond
++	d.kafkaFlushBytes = 1 << 20
++	d.kafkaMaxMsgBytes = 1000000
++	d.errors = make(chan error, 10000)
++	before := dropped()
++	if err := d.Init(); err != nil {
++		t.Fatal(err)
++	}
++	send := func(from, to int) {
++		for i := from; i < to; i++ {
++			if err := d.Send([]byte("k"), []byte(fmt.Sprintf("v%07d", i))); err != nil {
++				t.Fatal(err)
++			}
++			if i%10 == 0 {
++				time.Sleep(time.Millisecond)
++			}
++		}
++	}
++	var hist []sarama.RequestResponse
++	switch scenario {
++	case "restart":
++		addr := b.Addr()
++		send(0, 500)
++		time.Sleep(100 * time.Millisecond)
++		b.Close() // broker pod deleted
++		hist = append(hist, b.History()...)
++		var nb *sarama.MockBroker
++		var mu sync.Mutex
++		go func() {
++			time.Sleep(5 * time.Second)
++			mu.Lock()
++			nb = mockBroker(t, addr, 3)
++			mu.Unlock()
++		}()
++		send(500, n)
++		if err := d.Close(); err != nil {
++			t.Logf("close: %v", err)
++		}
++		mu.Lock()
++		if nb != nil {
++			hist = append(hist, nb.History()...)
++			nb.Close()
++		}
++		mu.Unlock()
++	default:
++		send(0, n)
++		if err := d.Close(); err != nil {
++			t.Logf("close: %v", err)
++		}
++		hist = b.History()
++		b.Close()
++	}
++	vals := appended(hist)
++	seen := map[string]int{}
++	last := -1
++	r := result{sent: n, appended: len(vals), dropped: int(dropped() - before)}
++	for _, v := range vals {
++		seen[v]++
++		i, _ := strconv.Atoi(v[1:])
++		if seen[v] == 1 {
++			if i < last {
++				r.reordered++
++			}
++			last = i
++		}
++	}
++	if proxy != nil {
++		r.cuts = int(proxy.cuts.Load())
++	}
++	r.distinct = len(seen)
++	r.dups = r.appended - r.distinct
++	r.missing = n - r.distinct
++	return r
++}
++
++func TestDuplicatesAndDrops(t *testing.T) {
++	s := os.Getenv("SANZU_DUP_RUNS")
++	if s == "" {
++		t.Skip("measurement, ~30 s per run: set SANZU_DUP_RUNS=<runs per cell>")
++	}
++	runs, _ := strconv.Atoi(s)
++	configs := []struct {
++		name string
++		mk   func() *KafkaDriver
++	}{
++		{"upstream-defaults", func() *KafkaDriver {
++			return &KafkaDriver{kafkaAcks: "local", kafkaRetryMax: 3, kafkaRetryBackoff: 100 * time.Millisecond,
++				kafkaMetaRetryMax: 3, kafkaMetaBackoff: 250 * time.Millisecond, kafkaMetaRefresh: 10 * time.Minute}
++		}},
++		{"sanzu-open5", func() *KafkaDriver { d := sanzu(); d.kafkaMaxOpen = 5; return d }},
++		{"sanzu-open1", func() *KafkaDriver { d := sanzu(); d.kafkaMaxOpen = 1; return d }},
++		{"sanzu-idempotent", func() *KafkaDriver { d := sanzu(); d.kafkaIdempotent = true; return d }},
++	}
++	for _, scenario := range []string{"restart", "lostreply"} {
++		for _, c := range configs {
++			var tot result
++			for i := 0; i < runs; i++ {
++				r := measure(t, c.mk(), scenario)
++				tot.sent += r.sent
++				tot.appended += r.appended
++				tot.dups += r.dups
++				tot.missing += r.missing
++				tot.dropped += r.dropped
++				tot.reordered += r.reordered
++				tot.cuts += r.cuts
++			}
++			t.Logf("RESULT %-9s %-17s runs=%d sent=%d appended=%d missing=%d duplicates=%d reordered=%d dropped_counter=%d lost_replies=%d",
++				scenario, c.name, runs, tot.sent, tot.appended, tot.missing, tot.dups, tot.reordered, tot.dropped, tot.cuts)
++		}
++	}
++}
 diff --git a/transport/kafka/kafka.go b/transport/kafka/kafka.go
-index 8faa0a5..001611a 100644
+index 8faa0a5..79ecb21 100644
 --- a/transport/kafka/kafka.go
 +++ b/transport/kafka/kafka.go
 @@ -13,11 +13,24 @@ import (
@@ -27,7 +303,7 @@ index 8faa0a5..001611a 100644
  )
  
  // KafkaDriver sends formatted messages to Kafka topics.
-@@ -40,7 +53,19 @@ type KafkaDriver struct {
+@@ -40,7 +53,20 @@ type KafkaDriver struct {
  	kafkaVersion          string
  	kafkaCompressionCodec string
  
@@ -39,6 +315,7 @@ index 8faa0a5..001611a 100644
 +	kafkaMetaBackoff    time.Duration
 +	kafkaMetaRefresh    time.Duration
 +	kafkaIdempotent     bool
++	kafkaMaxOpen        int
 +	kafkaBufferMessages int
 +
  	producer sarama.AsyncProducer
@@ -47,7 +324,7 @@ index 8faa0a5..001611a 100644
  
  	q chan bool
  
-@@ -111,6 +136,16 @@ func (d *KafkaDriver) Prepare() error {
+@@ -111,6 +137,17 @@ func (d *KafkaDriver) Prepare() error {
  	flag.IntVar(&d.kafkaFlushBytes, "transport.kafka.flushbytes", int(sarama.MaxRequestSize), "Kafka flush bytes")
  	flag.DurationVar(&d.kafkaFlushFrequency, "transport.kafka.flushfreq", time.Second*5, "Kafka flush frequency")
  
@@ -59,12 +336,13 @@ index 8faa0a5..001611a 100644
 +	flag.DurationVar(&d.kafkaMetaBackoff, "transport.kafka.metadata.retry.backoff", 250*time.Millisecond, "Wait between metadata retries")
 +	flag.DurationVar(&d.kafkaMetaRefresh, "transport.kafka.metadata.refresh", 10*time.Minute, "Background metadata refresh interval")
 +	flag.BoolVar(&d.kafkaIdempotent, "transport.kafka.idempotent", false, "Idempotent producer (forces acks=all, one in-flight request per broker). NOT recommended with sarama v1.38.1: after a retry it fails flows with \"message out of sequence added to a batch\"")
++	flag.IntVar(&d.kafkaMaxOpen, "transport.kafka.maxopenrequests", 5, "Unacknowledged produce requests per broker. 1 keeps the order of retried batches and, with acks=all, stops a retry from reordering")
 +	flag.IntVar(&d.kafkaBufferMessages, "transport.kafka.buffer.messages", 0, "Messages queued in memory between the decoder and the producer (0: none). When it is full Send blocks, so the UDP receive queue fills and drops are counted there")
 +
  	flag.BoolVar(&d.kafkaHashing, "transport.kafka.hashing", false, "Enable partition hashing")
  
  	flag.StringVar(&d.kafkaVersion, "transport.kafka.version", "2.8.0", "Kafka version")
-@@ -140,6 +175,32 @@ func (d *KafkaDriver) Init() error {
+@@ -140,6 +177,35 @@ func (d *KafkaDriver) Init() error {
  	kafkaConfig.Producer.Flush.Frequency = d.kafkaFlushFrequency
  	kafkaConfig.Producer.Partitioner = sarama.NewRoundRobinPartitioner
  
@@ -84,6 +362,9 @@ index 8faa0a5..001611a 100644
 +	kafkaConfig.Metadata.Retry.Max = d.kafkaMetaRetryMax
 +	kafkaConfig.Metadata.Retry.Backoff = d.kafkaMetaBackoff
 +	kafkaConfig.Metadata.RefreshFrequency = d.kafkaMetaRefresh
++	if d.kafkaMaxOpen > 0 {
++		kafkaConfig.Net.MaxOpenRequests = d.kafkaMaxOpen
++	}
 +	if d.kafkaIdempotent {
 +		// sarama's own validation (config.go:740-751 at v1.38.1) requires exactly these.
 +		kafkaConfig.Producer.Idempotent = true
@@ -97,7 +378,7 @@ index 8faa0a5..001611a 100644
  	if d.kafkaCompressionCodec != "" {
  		/*
  			// when upgrading sarama, replace with:
-@@ -270,12 +331,39 @@ func (d *KafkaDriver) Init() error {
+@@ -270,12 +336,39 @@ func (d *KafkaDriver) Init() error {
  
  	d.q = make(chan bool)
  
@@ -137,7 +418,7 @@ index 8faa0a5..001611a 100644
  					err = &KafkaTransportError{msg}
  				}
  				select {
-@@ -297,16 +385,26 @@ func (d *KafkaDriver) Init() error {
+@@ -297,16 +390,26 @@ func (d *KafkaDriver) Init() error {
  
  // Send publishes a message to Kafka.
  func (d *KafkaDriver) Send(key, data []byte) error {

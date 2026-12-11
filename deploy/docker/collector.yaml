@@ -34,6 +34,7 @@ services:
       - -transport.kafka.version=2.8.0
       - -transport.kafka.flushfreq=1s
       - -transport.kafka.acks=all
+      - -transport.kafka.maxopenrequests=1
       - -transport.kafka.retry.max=600
       - -transport.kafka.retry.backoff=100ms
       - -transport.kafka.metadata.retry.max=600
