@@ -393,6 +393,50 @@ def last_midnight():
     return int(ch("SELECT toUnixTimestamp(toStartOfDay(now() - INTERVAL 2 HOUR))"))
 
 
+HOURS_BACK = 8  # test hour candidates: 1 (2 with EO_KEEP_GENERATOR=1) to 8 hours back (hot volume and TTLs: days)
+
+
+def current_hour():
+    """Start of the hour of now - 10 min: the hours before it are closed (rollup_reconcile_mv, provenance_check_mv)."""
+    return int(ch("SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE))"))
+
+
+def hour_checked():
+    """HOUR is among the last 3 closed hours, the ones rollup_reconcile_mv and provenance_check_mv check on every
+    refresh. An older test hour (chosen because the recent ones had no free window, or left behind by an hour
+    boundary during a long run) is not: the faults then compare each rollup with raw directly."""
+    return HOUR >= current_hour() - 3 * 3600
+
+
+def free_windows(hour):
+    """The 5-minute boundaries b of `hour` whose test window [b-120, b+120) holds no row."""
+    taken = {int(b) for b, n in rows(
+        "SELECT intDiv(toUnixTimestamp(time_received) + 120, 300) * 300 AS b, count() FROM sanzu.flows "
+        "WHERE time_received >= toDateTime(%d) AND time_received < toDateTime(%d) "
+        "AND (toUnixTimestamp(time_received) + 120) %% 300 < 240 GROUP BY b" % (hour + 180, hour + 3420)) if int(n)}
+    return [b for b in range(hour + 300, hour + 3600, 300) if b not in taken]
+
+
+def choose_hour(needed, checked_only):
+    """The newest candidate hour with `needed` free test windows; logs every candidate looked at. Other runs
+    on the same stack (the suite shares one) may have left rows in the newest hours: they are not deleted."""
+    first = 2 if os.environ.get("EO_KEEP_GENERATOR") == "1" else 1
+    now, seen = current_hour(), []
+    for k in range(first, (3 if checked_only else HOURS_BACK) + 1):
+        hour = now - 3600 * k
+        free = len(free_windows(hour))
+        seen.append("-%dh %d" % (k, free))
+        if free >= needed:
+            log("test hour %s (%d h back): %d of 11 windows free, %d needed (free per candidate: %s)%s" % (
+                time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(hour)), k, free, needed, ", ".join(seen),
+                "" if k <= 3 else "; outside the 3 closed hours rollup_reconcile and provenance_check cover: "
+                "rollups are compared with raw directly"))
+            return hour
+    raise Fail("no test hour with %d free 5-minute windows among %d to %d hours back (free per candidate: %s): "
+               "rows of other runs fill them%s" % (needed, first, 3 if checked_only else HOURS_BACK, ", ".join(seen),
+                                                   " (mv-race needs one of the 3 checked hours)" if checked_only else ""))
+
+
 def free_boundary():
     """A 5-minute boundary of HOUR whose window holds no row and no other dataset's records,
     so the provenance audit over that window sees one fault."""
@@ -402,7 +446,8 @@ def free_boundary():
                 "SELECT count() FROM sanzu.flows WHERE time_received >= toDateTime(%d) "
                 "AND time_received < toDateTime(%d)" % (b - 120, b + 120))):
             return b
-    raise Fail("no free 5-minute window left in the test hour (rows from KEEP=1 runs?)")
+    raise Fail("no free 5-minute window left in the test hour %s (free at the start: see 'test hour' above)"
+               % time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(HOUR)))
 
 
 def ipv6_text(b):
@@ -580,28 +625,21 @@ def fault_keeper_stall(ds, info):
     pause_mid_stream(ds, info, "clickhouse-keeper")
 
 
+def freeze_kill_connect():
+    """Freeze Connect mid-stream (docker pause), so that it can neither insert nor commit any more, then SIGKILL it:
+    the rows it stored after its last offset commit stay stored and uncommitted. (Pausing Kafka instead guarantees
+    nothing: the kernel still accepts the commits Connect sends meanwhile, and Kafka applies them at the unpause.)"""
+    connect = container("connect")
+    run(["docker", "pause", connect])
+    time.sleep(3)  # what Connect had sent before the freeze lands: INSERTs finish, a commit in flight is applied
+    run(["docker", "kill", "--signal", "KILL", connect])  # a paused container is killed without running again
+    return connect
+
+
 def fault_connect_kill(ds, info):
     start_backlog(ds)
     info["stored_at_fault"] = wait_part_stored(ds)
-    kafka, connect = container("kafka"), container("connect")
-    run(["docker", "pause", kafka])
-    # let Connect insert what it has already fetched; nothing can be committed meanwhile
-    seen = [-1, time.time()]
-
-    def settled():
-        n = ds.stored()
-        if n != seen[0]:
-            seen[0], seen[1] = n, time.time()
-        return time.time() - seen[1] >= 3
-
-    wait("inserts did not stop with Kafka paused", settled, 40, every=0.3)
-    run(["docker", "kill", "--signal", "KILL", connect])
-    try:
-        run(["docker", "unpause", kafka])
-    except Exception as e:  # something else already unpaused it (the harness only pauses it above): say so, go on
-        log("connect-kill: kafka was not paused any more at the unpause (%s): %s" % (state(kafka), str(e)[-120:]))
-    wait_healthy("kafka")
-    time.sleep(3)  # anything Connect had already sent to ClickHouse or Kafka lands
+    connect = freeze_kill_connect()
     for r in REPLICAS:
         system_on(r, "SYSTEM FLUSH ASYNC INSERT QUEUE")
     committed = wait("cannot read committed offsets", committed_offsets, 60)
@@ -1115,27 +1153,8 @@ def fault_replica_down(ds, info, meter, timeout):
         start_backlog(ds)
         info["stored_at_fault"] = wait_part_stored(ds)
         # A partition holds only for rows that are stored but not committed in Kafka (the restarted Connect
-        # replays them). Pause Kafka so that no offset can be committed, let Connect insert what it fetched,
-        # then kill it (as connect-kill does): a kill at an arbitrary moment can land right after a commit.
-        kafka, connect = container("kafka"), container("connect")
-        run(["docker", "pause", kafka])
-        seen = [-1, time.time()]
-
-        def settled():
-            n = ds.stored()
-            if n != seen[0]:
-                seen[0], seen[1] = n, time.time()
-            return time.time() - seen[1] >= 3
-
-        try:
-            wait("inserts did not stop with Kafka paused", settled, 40, every=0.3)
-            run(["docker", "kill", "--signal", "KILL", connect])
-        finally:
-            try:
-                run(["docker", "unpause", kafka])
-            except Exception as e:  # already unpaused: say so, keep the original error if any
-                log("replica-down: kafka was not paused any more at the unpause (%s): %s" % (state(kafka), str(e)[-120:]))
-        wait_healthy("kafka")
+        # replays them): freeze Connect mid-stream, then kill it (as connect-kill does).
+        freeze_kill_connect()
         # precondition: rows stored on clickhouse-01 alone (fetches on clickhouse-02 stopped) above the committed
         # offset of their partition; else nothing can hold, and the fault says so instead of waiting
         committed = wait("cannot read committed offsets", committed_offsets, 60)
@@ -1438,7 +1457,10 @@ def delete_where(table, where):
 
 def reconcile():
     """Refresh sanzu.rollup_reconcile_mv on each replica; return its newest check of HOUR:
-    {replica: {rollup: {"raw": (flows, bytes, packets), "rollup": (...), "differs": 0|1}}}."""
+    {replica: {rollup: {"raw": (flows, bytes, packets), "rollup": (...), "differs": 0|1}}};
+    {} when HOUR is not among the hours it checks (hour_checked)."""
+    if not hour_checked():
+        return {}
     out = {}
     columns = ("raw_flows", "raw_bytes", "raw_packets", "rollup_flows", "rollup_bytes",
                "rollup_packets", "differs")
@@ -1568,8 +1590,9 @@ def delete_datasets():
     if any(left.values()) or differing:
         return ["rows left %s, reconciliation %s" % (left, after)]
     log("cleanup: test rows left in raw and rollups: %d; rollup_reconcile differences for the test "
-        "hour: 0 (%s)" % (sum(left.values()), ", ".join(
-            "%s raw=%d" % (r, after[r]["1m"]["raw"][0]) for r in REPLICAS)))
+        "hour: %s" % (sum(left.values()), "0 (%s)" % ", ".join("%s raw=%d" % (r, after[r]["1m"]["raw"][0])
+                                                                 for r in REPLICAS)
+                      if after else "n/a (the test hour is not among the 3 hours it checks)"))
     return []
 
 
@@ -1707,6 +1730,9 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     """Run one attempt of a fault and judge it. Returns (the new reconciliation baseline, or None to stop the run;
     why the attempt missed, or None). A miss is a problem only on the last attempt; a violation always is."""
     if fault == "mv-race":
+        if not hour_checked():  # it tests rollup_reconcile itself
+            problems.append("mv-race: not run: the test hour left the 3 hours rollup_reconcile checks")
+            return reconciled, None
         return run_mv_race(fid, nonce, meter, reconciled, result, problems, report), None
     missed = None
     t0 = time.time()
@@ -1716,8 +1742,10 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
          # stall: enough backlog left for another pause when the first one falls between two INSERTs
          # replica-down: stored rows must still be uncommitted at the kill; 150k drain before it on a warm stack
-         else 600000 if (fault in ("ch-kill", "connect-kill", "stall", "replica-down-wait", "replica-down-timeout")
-                         and MODE == "exactly-once" and "RECORDS" not in os.environ)
+         else 600000 if "RECORDS" not in os.environ and (
+             (fault in ("ch-kill", "stall", "replica-down-wait", "replica-down-timeout") and MODE == "exactly-once")
+             # connect-kill freezes Connect while it is still inserting: at-least-once stores 150k before that too
+             or fault == "connect-kill")
          else RECORDS)
     ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt", bad=(5000,) if fault in BAD_FAULTS else ())
     info = {"fault": fault}
@@ -1807,7 +1835,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note.update(attribute(ds, first, info))
         note["audit"], audit_bad = audit(fault, ds, duplicates)
         bad += audit_bad
-        checked = provenance_check() if ds.reconciles else None
+        checked = provenance_check() if ds.reconciles and reconciled and hour_checked() else None
         if checked is not None:
             note["provenance_check_duplicates"] = checked
             if MODE == "exactly-once" and not STRICT_EO and "dups" not in ALLOW.get(fault, ()):
@@ -1830,11 +1858,11 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
                       note["deduplicated_parts"]["clickhouse-01"]))
     if fault == "keeper-stall-nodedup" and MODE == "at-least-once" and not duplicates:
         bad.append("%s: no duplicate: the replay without deduplication did not happen" % fault)
-    if ds.reconciles:
+    if ds.reconciles and reconciled and hour_checked():
         reconciled, note["reconcile"], reconcile_bad = reconcile_check(fault, reconciled, part)
         bad += reconcile_bad
-    else:
-        note["reconcile"] = {"differing": "n/a (records outside the test hour)"}
+    else:  # midnight's records, or a test hour older than the 3 hours rollup_reconcile checks
+        note["reconcile"] = {"differing": "n/a (records outside the hours rollup_reconcile checks)"}
         bad += ["%s: %s on %s differs from raw" % (fault, r["table"], r["replica"])
                 for r in part if r.get("equals_raw") is False]
     note["seconds"] = round(time.time() - t0)
@@ -2499,15 +2527,13 @@ def main(definitions):
     ORIGINAL_WINDOW = next(iter(windows().values()))
     log("replicated_deduplication_window at start: %s" % ORIGINAL_WINDOW)
     nonce = int(time.time())
-    # two hours back from the newest closed hour's end: stays among the 3 hours every
-    # reconciliation checks, even if an hour boundary passes during the run
-    HOUR = int(ch("SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE)) - 7200"))
-    if os.environ.get("EO_KEEP_GENERATOR") != "1":
-        # The generator's records fill every 5-minute window of the hours it ran in. The test records go into
-        # the newest CLOSED hour (the hours rollup_reconcile checks) and need 5-minute windows without any other
-        # row: a fresh stack (the hour before it started is empty), or a stack whose generator was stopped
-        # (docker compose stop generator flowgen) before the windows used. Otherwise free_boundary fails.
-        HOUR = int(ch("SELECT toUnixTimestamp(toStartOfHour(now() - INTERVAL 10 MINUTE)) - 3600"))
+    # The test records go into the newest closed hour with enough 5-minute windows without any other row (the
+    # hours rollup_reconcile checks are the last 3 closed ones; an older hour is compared directly). A fresh stack
+    # has the hour before its start empty; the generator's records fill every window of the hours it ran in
+    # (EO_KEEP_GENERATOR=1: start 2 hours back); rows that other targets on the same stack left are skipped, never
+    # deleted. Between faults (and attempts) a run deletes its records, so it needs one window at a time.
+    planned = [f for f in FAULTS if f not in ("midnight", "midnight-alt")]  # those use the last day boundary
+    HOUR = choose_hour(len(planned) if (KEEP or SABOTAGE) else min(1, len(planned)), "mv-race" in FAULTS)
     reconciled = reconcile()
     meter = eo_lib.Meter()
     meter.add_source("connect", lambda: urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=4).read().decode())
