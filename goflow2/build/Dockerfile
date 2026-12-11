@@ -1,0 +1,33 @@
+# Sanzu build of goflow2 v2.2.7 (BSD-3-Clause): upstream plus the Kafka producer patch in patches/.
+# See goflow2/README.md, "Producer". `make goflow2-image` builds sanzu-goflow2:<version>.
+# The base images are pinned by tag and digest. The source is the upstream tag, and its commit is verified.
+
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS build
+ARG GOFLOW2_TAG=v2.2.7
+# v2.2.7 is an annotated tag: this is the commit it points to (git rev-parse v2.2.7^{commit}).
+ARG GOFLOW2_COMMIT=74af41bea8baddeac1e710acb5441a3e5896b68a
+ENV GOTOOLCHAIN=local GOFLAGS=-buildvcs=false CGO_ENABLED=0
+WORKDIR /src
+RUN git clone --quiet --branch "${GOFLOW2_TAG}" https://github.com/netsampler/goflow2 . \
+ && test "$(git rev-parse HEAD)" = "${GOFLOW2_COMMIT}" \
+ || { echo "goflow2 ${GOFLOW2_TAG} is not commit ${GOFLOW2_COMMIT}" >&2; exit 1; }
+RUN go mod download
+COPY patches/ /patches/
+RUN for p in /patches/*.patch; do git apply --index "$p" || exit 1; done
+# The patch brings its own tests (a broker restart against a mock broker): a build that does not
+# ride out the restart fails here.
+RUN go vet ./transport/kafka/ && go test -count=1 -timeout 120s ./transport/kafka/
+RUN go build -trimpath -ldflags "-s -w" -o /goflow2 cmd/goflow2/main.go
+
+# Same user as upstream's image: `adduser -S -D -H -h / flow` = uid 100, gid 65533 (podSecurity.goflow2 in the chart).
+FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+ARG GOFLOW2_COMMIT=74af41bea8baddeac1e710acb5441a3e5896b68a
+LABEL org.opencontainers.image.title="sanzu-goflow2" \
+      org.opencontainers.image.description="goflow2 v2.2.7 with a Kafka producer that rides out broker restarts" \
+      org.opencontainers.image.licenses="BSD-3-Clause" \
+      org.opencontainers.image.source="https://github.com/metajar/sanzu" \
+      org.opencontainers.image.base.name="github.com/netsampler/goflow2@${GOFLOW2_COMMIT}"
+RUN adduser -S -D -H -h / flow
+USER flow
+COPY --from=build /goflow2 /
+ENTRYPOINT ["./goflow2"]

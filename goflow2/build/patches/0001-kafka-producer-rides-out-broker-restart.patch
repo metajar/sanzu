@@ -1,0 +1,296 @@
+diff --git a/transport/kafka/kafka.go b/transport/kafka/kafka.go
+index 8faa0a5..001611a 100644
+--- a/transport/kafka/kafka.go
++++ b/transport/kafka/kafka.go
+@@ -13,11 +13,24 @@ import (
+ 	"os"
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/netsampler/goflow2/v2/transport"
+ 
+ 	sarama "github.com/Shopify/sarama"
++	"github.com/prometheus/client_golang/prometheus"
++)
++
++// Sanzu patch (goflow2/build/patches): producer settings that let goflow2 ride out a Kafka
++// broker restart, and a counter for every flow the producer gives up on.
++var (
++	droppedFlows = prometheus.NewCounter(prometheus.CounterOpts{
++		Namespace: "goflow2",
++		Name:      "kafka_dropped_flows_total",
++		Help:      "Flows the Kafka producer gave up on after exhausting its retries (the flow is lost).",
++	})
++	registerMetrics sync.Once
+ )
+ 
+ // KafkaDriver sends formatted messages to Kafka topics.
+@@ -40,7 +53,19 @@ type KafkaDriver struct {
+ 	kafkaVersion          string
+ 	kafkaCompressionCodec string
+ 
++	// Sanzu patch.
++	kafkaAcks           string
++	kafkaRetryMax       int
++	kafkaRetryBackoff   time.Duration
++	kafkaMetaRetryMax   int
++	kafkaMetaBackoff    time.Duration
++	kafkaMetaRefresh    time.Duration
++	kafkaIdempotent     bool
++	kafkaBufferMessages int
++
+ 	producer sarama.AsyncProducer
++	buf      chan *sarama.ProducerMessage
++	bufDone  chan struct{}
+ 
+ 	q chan bool
+ 
+@@ -111,6 +136,16 @@ func (d *KafkaDriver) Prepare() error {
+ 	flag.IntVar(&d.kafkaFlushBytes, "transport.kafka.flushbytes", int(sarama.MaxRequestSize), "Kafka flush bytes")
+ 	flag.DurationVar(&d.kafkaFlushFrequency, "transport.kafka.flushfreq", time.Second*5, "Kafka flush frequency")
+ 
++	// Sanzu patch. The defaults are sarama's (and so goflow2 v2.2.7's own behaviour).
++	flag.StringVar(&d.kafkaAcks, "transport.kafka.acks", "local", "Producer acknowledgements: none, local (leader only) or all (every in-sync replica)")
++	flag.IntVar(&d.kafkaRetryMax, "transport.kafka.retry.max", 3, "Times a failed produce is retried before the flow is dropped (and counted in goflow2_kafka_dropped_flows_total)")
++	flag.DurationVar(&d.kafkaRetryBackoff, "transport.kafka.retry.backoff", 100*time.Millisecond, "Wait between produce retries")
++	flag.IntVar(&d.kafkaMetaRetryMax, "transport.kafka.metadata.retry.max", 3, "Times a failed metadata (leader lookup) request is retried; a flow is dropped when it is exhausted")
++	flag.DurationVar(&d.kafkaMetaBackoff, "transport.kafka.metadata.retry.backoff", 250*time.Millisecond, "Wait between metadata retries")
++	flag.DurationVar(&d.kafkaMetaRefresh, "transport.kafka.metadata.refresh", 10*time.Minute, "Background metadata refresh interval")
++	flag.BoolVar(&d.kafkaIdempotent, "transport.kafka.idempotent", false, "Idempotent producer (forces acks=all, one in-flight request per broker). NOT recommended with sarama v1.38.1: after a retry it fails flows with \"message out of sequence added to a batch\"")
++	flag.IntVar(&d.kafkaBufferMessages, "transport.kafka.buffer.messages", 0, "Messages queued in memory between the decoder and the producer (0: none). When it is full Send blocks, so the UDP receive queue fills and drops are counted there")
++
+ 	flag.BoolVar(&d.kafkaHashing, "transport.kafka.hashing", false, "Enable partition hashing")
+ 
+ 	flag.StringVar(&d.kafkaVersion, "transport.kafka.version", "2.8.0", "Kafka version")
+@@ -140,6 +175,32 @@ func (d *KafkaDriver) Init() error {
+ 	kafkaConfig.Producer.Flush.Frequency = d.kafkaFlushFrequency
+ 	kafkaConfig.Producer.Partitioner = sarama.NewRoundRobinPartitioner
+ 
++	// Sanzu patch.
++	switch strings.ToLower(d.kafkaAcks) {
++	case "none", "0":
++		kafkaConfig.Producer.RequiredAcks = sarama.NoResponse
++	case "local", "1":
++		kafkaConfig.Producer.RequiredAcks = sarama.WaitForLocal
++	case "all", "-1":
++		kafkaConfig.Producer.RequiredAcks = sarama.WaitForAll
++	default:
++		return fmt.Errorf("transport.kafka.acks must be none, local or all, got %q", d.kafkaAcks)
++	}
++	kafkaConfig.Producer.Retry.Max = d.kafkaRetryMax
++	kafkaConfig.Producer.Retry.Backoff = d.kafkaRetryBackoff
++	kafkaConfig.Metadata.Retry.Max = d.kafkaMetaRetryMax
++	kafkaConfig.Metadata.Retry.Backoff = d.kafkaMetaBackoff
++	kafkaConfig.Metadata.RefreshFrequency = d.kafkaMetaRefresh
++	if d.kafkaIdempotent {
++		// sarama's own validation (config.go:740-751 at v1.38.1) requires exactly these.
++		kafkaConfig.Producer.Idempotent = true
++		kafkaConfig.Producer.RequiredAcks = sarama.WaitForAll
++		kafkaConfig.Net.MaxOpenRequests = 1
++	}
++	if d.kafkaBufferMessages < 0 {
++		return fmt.Errorf("transport.kafka.buffer.messages must be >= 0")
++	}
++
+ 	if d.kafkaCompressionCodec != "" {
+ 		/*
+ 			// when upgrading sarama, replace with:
+@@ -270,12 +331,39 @@ func (d *KafkaDriver) Init() error {
+ 
+ 	d.q = make(chan bool)
+ 
++	if d.kafkaBufferMessages > 0 {
++		d.buf = make(chan *sarama.ProducerMessage, d.kafkaBufferMessages)
++		d.bufDone = make(chan struct{})
++		go func() {
++			defer close(d.bufDone)
++			for msg := range d.buf {
++				kafkaProducer.Input() <- msg
++			}
++		}()
++	}
++
++	registerMetrics.Do(func() {
++		prometheus.MustRegister(droppedFlows)
++		prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
++			Namespace: "goflow2",
++			Name:      "kafka_buffered_messages",
++			Help:      "Flows queued in memory waiting for the Kafka producer.",
++		}, func() float64 { return float64(len(d.buf)) }))
++		prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
++			Namespace: "goflow2",
++			Name:      "kafka_buffer_capacity_messages",
++			Help:      "Capacity of the in-memory queue (transport.kafka.buffer.messages).",
++		}, func() float64 { return float64(cap(d.buf)) }))
++	})
++
+ 	go func() {
+ 		for {
+ 			select {
+ 			case msg := <-kafkaProducer.Errors():
+ 				var err error
+ 				if msg != nil {
++					// Every ProducerError is one flow sarama has given up on.
++					droppedFlows.Inc()
+ 					err = &KafkaTransportError{msg}
+ 				}
+ 				select {
+@@ -297,16 +385,26 @@ func (d *KafkaDriver) Init() error {
+ 
+ // Send publishes a message to Kafka.
+ func (d *KafkaDriver) Send(key, data []byte) error {
+-	d.producer.Input() <- &sarama.ProducerMessage{
++	msg := &sarama.ProducerMessage{
+ 		Topic: d.kafkaTopic,
+ 		Key:   sarama.ByteEncoder(key),
+ 		Value: sarama.ByteEncoder(data),
+ 	}
++	if d.buf != nil {
++		d.buf <- msg
++	} else {
++		d.producer.Input() <- msg
++	}
+ 	return nil
+ }
+ 
+ // Close stops the producer and releases resources.
+ func (d *KafkaDriver) Close() error {
++	if d.buf != nil {
++		// Flush what is queued before the producer is closed (Send is not called after Close).
++		close(d.buf)
++		<-d.bufDone
++	}
+ 	if err := d.producer.Close(); err != nil {
+ 		close(d.q)
+ 		return err
+diff --git a/transport/kafka/resilience_test.go b/transport/kafka/resilience_test.go
+new file mode 100644
+index 0000000..5727dd3
+--- /dev/null
++++ b/transport/kafka/resilience_test.go
+@@ -0,0 +1,123 @@
++package kafka
++
++import (
++	"testing"
++	"time"
++
++	sarama "github.com/Shopify/sarama"
++	dto "github.com/prometheus/client_model/go"
++)
++
++// Sanzu patch. A broker restart (the broker is unreachable for a few seconds, then comes back
++// on the same address): with the Sanzu settings no flow is dropped; with goflow2 v2.2.7's own
++// defaults flows are (the control, which is also what the counter must show).
++
++func mockBroker(t *testing.T, addr string, produceVersion int16) *sarama.MockBroker {
++	t.Helper()
++	var b *sarama.MockBroker
++	if addr == "" {
++		b = sarama.NewMockBroker(t, 1)
++	} else {
++		b = sarama.NewMockBrokerAddr(t, 1, addr)
++	}
++	b.SetHandlerByMap(map[string]sarama.MockResponse{
++		"MetadataRequest": sarama.NewMockMetadataResponse(t).
++			SetBroker(b.Addr(), b.BrokerID()).
++			SetLeader("flows", 0, b.BrokerID()),
++		"ProduceRequest":        sarama.NewMockProduceResponse(t).SetVersion(produceVersion),
++		"ApiVersionsRequest":    sarama.NewMockApiVersionsResponse(t),
++		"InitProducerIDRequest": sarama.NewMockWrapper(&sarama.InitProducerIDResponse{Version: 3, ProducerID: 7}),
++	})
++	return b
++}
++
++// restart sends n flows, takes the broker away `down` after the first batch, brings it back after
++// `down`, and returns how many flows the producer dropped.
++func restart(t *testing.T, d *KafkaDriver, n int, down time.Duration) float64 {
++	t.Helper()
++	pv := int16(3) // the produce version sarama v1.38.1 speaks at protocol 2.8.0
++	b := mockBroker(t, "", pv)
++	addr := b.Addr()
++	d.kafkaBrk = addr
++	d.kafkaTopic = "flows"
++	d.kafkaVersion = "2.8.0"
++	d.kafkaFlushFrequency = 20 * time.Millisecond
++	d.kafkaFlushBytes = 1 << 20
++	d.kafkaMaxMsgBytes = 1000000
++	d.errors = make(chan error, 1000)
++	before := dropped()
++	if err := d.Init(); err != nil {
++		t.Fatal(err)
++	}
++	for i := 0; i < 50; i++ {
++		if err := d.Send([]byte("k"), []byte("v")); err != nil {
++			t.Fatal(err)
++		}
++	}
++	time.Sleep(300 * time.Millisecond)
++	b.Close() // broker pod deleted: connection refused until it is back
++	go func() {
++		time.Sleep(down)
++		nb := mockBroker(t, addr, pv)
++		t.Cleanup(nb.Close)
++	}()
++	for i := 0; i < n; i++ {
++		if err := d.Send([]byte("k"), []byte("v")); err != nil {
++			t.Fatal(err)
++		}
++		time.Sleep(time.Millisecond)
++	}
++	if err := d.Close(); err != nil {
++		// Close drains in-flight messages; with the control settings it returns their errors.
++		t.Logf("close: %v", err)
++	}
++	return dropped() - before
++}
++
++func sanzu() *KafkaDriver {
++	return &KafkaDriver{
++		kafkaAcks: "all", kafkaIdempotent: false,
++		kafkaRetryMax: 600, kafkaRetryBackoff: 100 * time.Millisecond,
++		kafkaMetaRetryMax: 600, kafkaMetaBackoff: 100 * time.Millisecond,
++		kafkaMetaRefresh: time.Minute, kafkaBufferMessages: 1000,
++	}
++}
++
++func TestBrokerRestartNoDrops(t *testing.T) {
++	if dropped := restart(t, sanzu(), 3000, 5*time.Second); dropped != 0 {
++		t.Fatalf("dropped %v flows across a broker restart, want 0", dropped)
++	}
++}
++
++func TestBrokerRestartUpstreamDefaultsDrop(t *testing.T) {
++	d := &KafkaDriver{
++		kafkaAcks: "local", kafkaRetryMax: 3, kafkaRetryBackoff: 100 * time.Millisecond,
++		kafkaMetaRetryMax: 3, kafkaMetaBackoff: 250 * time.Millisecond, kafkaMetaRefresh: 10 * time.Minute,
++	}
++	if dropped := restart(t, d, 3000, 5*time.Second); dropped == 0 {
++		t.Fatal("goflow2 v2.2.7 defaults dropped nothing: the test does not reproduce the loss")
++	}
++}
++
++func TestBadSettings(t *testing.T) {
++	d := sanzu()
++	d.kafkaAcks = "some"
++	d.kafkaBrk, d.kafkaVersion = "127.0.0.1:1", "2.8.0"
++	if err := d.Init(); err == nil {
++		t.Fatal("acks=some accepted")
++	}
++	d = sanzu()
++	d.kafkaBufferMessages = -1
++	d.kafkaBrk, d.kafkaVersion = "127.0.0.1:1", "2.8.0"
++	if err := d.Init(); err == nil {
++		t.Fatal("negative buffer accepted")
++	}
++}
++
++func dropped() float64 {
++	m := &dto.Metric{}
++	if err := droppedFlows.Write(m); err != nil {
++		panic(err)
++	}
++	return m.GetCounter().GetValue()
++}

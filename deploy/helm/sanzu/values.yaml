@@ -10,7 +10,11 @@ nameOverride: ""
 images:
   clickhouse: clickhouse/clickhouse-server:26.8.55.16
   keeper: clickhouse/clickhouse-keeper:26.8.55.16
-  goflow2: netsampler/goflow2:v2.2.7
+  # The Sanzu build of goflow2 v2.2.7 (goflow2/build/): the same collector with a Kafka producer
+  # that rides out a broker restart. Without a tag the chart's appVersion is used. Until it is
+  # published, build it (`make goflow2-image`), push it to your registry and set this. The stock
+  # netsampler/goflow2 image is refused (it has no -transport.kafka.acks/retry flags).
+  goflow2: ghcr.io/metajar/sanzu-goflow2
   # The Sanzu build of Redpanda Connect 4.121.0 (enrichers/build/). Without a tag the chart's
   # appVersion is used. Until it is published, build it (`make connect-image`), push it to your
   # registry and set this. The stock redpandadata/connect image is refused.
@@ -238,6 +242,24 @@ goflow2:
     netflowPort: 2055
     sflowPort: 6343
   flushFreq: 1s
+  # Kafka producer (goflow2/README.md, "Producer"): what lets a broker restart (Strimzi rolling
+  # update, node drain, pod delete) pass without losing a flow. goflow2 v2.2.7 itself uses
+  # acks=1 and gives up on a flow after ~0.3 s.
+  producer:
+    acks: all                 # every in-sync replica; none | local | all
+    # Off on purpose: sarama v1.38.1's idempotent producer fails a flow with "message out of
+    # sequence added to a batch" after a retry (goflow2/README.md, "Producer"), so it loses flows
+    # where it should not. Turn it on only with a goflow2 build on a newer sarama.
+    idempotent: false
+    retryMax: 600             # produce retries x retryBackoff = 60 s of leader movement ...
+    retryBackoff: 100ms
+    metadataRetryMax: 600     # ... and the same for finding the new leader (a flow is dropped,
+    metadataRetryBackoff: 100ms  # and counted, only when this is exhausted)
+    metadataRefresh: 1m
+    # Flows held in memory while the producer is stalled (~0.4 kB each, so 100000 = ~40 MB; keep
+    # it well under resources.limits.memory). When it is full the UDP receive queue fills and
+    # the excess is counted by goflow2_flow_dropped_packets_total / SanzuCollectorUdpLoss.
+    bufferMessages: 100000
   # Bounds goflow2's in-memory decode queue per listener (goflow2/README.md, "Queue bound").
   # goflow2's default is 1,000,000 queued packets x ~9 kB each, which OOM-kills the
   # collector under a UDP flood; with the bound the excess is dropped and counted
