@@ -341,6 +341,17 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
+- Exactly-once ingestion stalled on Kubernetes (found on a 3-node k3s cluster, 2 shards x 2 replicas): the sink
+  compared ClickHouse's `hostName()` (the pod, `chi-sanzu-sanzu-0-0-0`) with the `system.clusters` host name
+  (the Service, `chi-sanzu-sanzu-0-0`), so every stored row looked like another shard's, every healthy
+  replica looked silent and the first claim waited for ever (`reason=visibility`), holding its partition.
+  Each replica now names its own `system.clusters` entry (`is_local`) and the sink translates every
+  `hostName()`. A replica that cannot be placed is a configuration error (`sanzu_sink_errors_total{class="config"}`,
+  Connect unready); a replica down at start-up is mapped when it first answers. The replication-queue check
+  also read the wrong replicas on more than one shard (`_shard_num` numbers replicas under
+  `clusterAllReplicas`). The Docker 2-shard test topology now runs with container hostnames that differ from
+  `remote_servers`, so `make test-eo-2shard` covers this; Helm example: "Example: small k3s cluster" in
+  [deploy/helm/README.md](deploy/helm/README.md).
 - `SanzuCollectorReceiveDrops` missed drops that arrived in a series' first scrape or within one
   scrape interval (a `increase()` over a newly born counter is 0); it now also fires on a series
   born non-zero, but not on old counters seen again after a Prometheus restart. Rule tests for
