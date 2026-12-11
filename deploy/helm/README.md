@@ -362,7 +362,7 @@ A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.y
      -n kube-system
    ```
 
-2. Build and push the [Connect image](#connect-image), then set `images.connect` in the values file to `<registry>/sanzu-connect:<tag>` (it ships as a `REPLACE_ME` placeholder). Make the package public, or add an image pull secret with `images.imagePullSecrets`:
+2. Build and push the [Connect image](#connect-image), then set `images.connect` in the values file to `<registry>/sanzu-connect:<tag>` (it ships as a `REPLACE_ME` placeholder). Make the package public, or create a `docker-registry` Secret in the namespace and name it in the top-level `imagePullSecrets` (not under `images:`): Connect, goflow2, Grafana, ClickHouse, Keeper and the migration Job get it; the Kafka pods run Strimzi's public images:
 
    ```sh
    make connect-image
@@ -415,7 +415,7 @@ A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.y
    And the exactly-once sink holds no partition back — this must print nothing (the log line of the state `SanzuSinkPartitionBlocked` alerts on; with monitoring off here, the log is what you have):
 
    ```sh
-   kubectl -n sanzu logs -l app.kubernetes.io/instance=sanzu,app.kubernetes.io/component=connect --prefix | grep "claim is waiting"
+   kubectl -n sanzu logs -l app.kubernetes.io/instance=sanzu,app.kubernetes.io/component=connect --prefix --tail=-1 | grep "claim is waiting"
    ```
 
    The bundled Grafana is a ClusterIP Service: `kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000`, local admin login, password in the `sanzu-grafana-admin` Secret.

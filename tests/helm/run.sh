@@ -77,6 +77,14 @@ for v in deploy/helm/examples/*.yaml; do
             "$render/$c.yaml.example" 2>&1); then
         err "kubeconform ($v):"; echo "$out" >&2
     fi
+    # with the README's private-registry setting: tests/helm/assert_examples.py checks every pod gets it
+    mkdir -p "$render/examples"
+    if helm template sanzu "$chart" -f "$v" --set 'imagePullSecrets[0].name=example-pull' --namespace sanzu \
+            > "$render/examples/$c.yaml" 2> "$render/$c.err"; then
+        tests/helm/yaml2json.sh "$render/examples/$c.yaml" "$render/examples/$c.json" || err "yaml2json ($v)"
+    else
+        err "helm template ($v, imagePullSecrets):"; grep -v 'found symbolic link' "$render/$c.err" >&2
+    fi
 done
 
 # 3. values that must refuse to render

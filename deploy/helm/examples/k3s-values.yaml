@@ -9,10 +9,18 @@
 #   make connect-image
 #   docker tag sanzu-connect:$(cat VERSION) <registry>/sanzu-connect:$(cat VERSION)
 #   docker push <registry>/sanzu-connect:$(cat VERSION)
-# (make the package public, or add a pull secret with images.imagePullSecrets). The placeholder
-# is on purpose: left as is, the pods fail image pull instead of running some other image.
+# The placeholder is on purpose: left as is, the pods fail image pull instead of running some
+# other image.
 images:
   connect: REPLACE_ME/sanzu-connect:REPLACE_ME
+
+# A private registry: create the Secret in the namespace and name it here (top-level key, not
+# under images:); Connect, goflow2, Grafana, ClickHouse, Keeper and the migration Job get it (Kafka
+# runs Strimzi's public images). A public package needs none.
+#   kubectl -n sanzu create secret docker-registry sanzu-pull --docker-server=<registry> \
+#     --docker-username=<user> --docker-password=<token>
+imagePullSecrets: []
+#  - name: sanzu-pull
 
 # Kafka: 3 nodes keep the RF 3 / min.insync.replicas 2 quorum the chart configures; the storage
 # (48 h of flows-raw, kafka.topics.flowsRaw.retentionHours) and the footprint are lab-sized,

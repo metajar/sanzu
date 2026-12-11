@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -511,4 +512,23 @@ func TestReplicaDownDuringCheckIsMappedWhenItAnswers(t *testing.T) {
 			t.Fatalf("want an IdentityError for chi-x-0-1-0, got %v", err)
 		}
 	})
+}
+
+// A heal that gives up names the real cause: an unidentifiable replica is not a missing grant.
+func TestHealDeniedDetail(t *testing.T) {
+	ie := &IdentityError{HostName: "chi-x-1-1-0", Detail: "a query answered with hostName() chi-x-1-1-0, which no replica reports as its identity"}
+	cases := []struct {
+		cause     error
+		want, not string
+	}{
+		{fmt.Errorf("wrapped: %w", ie), "could not be identified", "grants"},
+		{NewCHError(500, 497, "Code: 497. DB::Exception: ACCESS_DENIED"), "grants", "identified"},
+		{errors.New("dial tcp: connection refused"), "kept failing", "grants"},
+	}
+	for _, c := range cases {
+		got := healDeniedDetail("system.part_log / system.query_log", c.cause)
+		if !strings.Contains(got, c.want) || strings.Contains(got, c.not) {
+			t.Errorf("cause %v: detail %q, want it to contain %q and not %q", c.cause, got, c.want, c.not)
+		}
+	}
 }
