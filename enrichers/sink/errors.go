@@ -38,6 +38,17 @@ func (e *CHError) Error() string {
 	return fmt.Sprintf("clickhouse: http %d code %d: %s", e.HTTP, e.Code, e.Text)
 }
 
+// IdentityError: a ClickHouse replica's hostName() cannot be tied to exactly one system.clusters entry,
+// so the sink cannot tell which replica answered (identity.go). An install problem (ClassConfig).
+type IdentityError struct {
+	HostName string // the replica's hostName()
+	Detail   string
+}
+
+const identityErrorPrefix = "sink: replica identity: "
+
+func (e *IdentityError) Error() string { return identityErrorPrefix + e.Detail }
+
 var codeRE = regexp.MustCompile(`Code: (\d+)`)
 
 // NewCHError builds a CHError, extracting the code from the body if needed.
@@ -61,6 +72,10 @@ var configCodes = map[int]bool{497: true, 170: true, 60: true, 81: true, 516: tr
 // Classify sorts an error into data (bad row), config (install problem) and
 // transient (everything else, including network errors).
 func Classify(err error) Class {
+	var ie *IdentityError
+	if errors.As(err, &ie) {
+		return ClassConfig
+	}
 	var ce *CHError
 	if !errors.As(err, &ce) {
 		return ClassTransient
