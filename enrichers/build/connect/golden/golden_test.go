@@ -469,31 +469,53 @@ func TestGolden(t *testing.T) {
 				refMetrics = metrics
 			} else {
 				checkNative(t, ins, outs, refMetrics, metrics)
-				checkCoverage(t, ins)
+				checkCoverage(t, ins, outs)
 			}
 			checkGolden(t, mode, ins, outs, want)
 		})
 	}
 }
 
-// nGenerated: the first records of testdata/flows-raw.jsonl are gen_testdata.py's traffic mix
-// (N_POOL), the rest its hand-made edge cases.
-const nGenerated = 2000
-
-// checkCoverage: the native form handles at least 99.9 % of the generated records itself, so
-// that handing records to flow_bloblang cannot hide a native path that does little. The
-// fallback counter does not say which records it counted, so the generated records run alone.
-func checkCoverage(t *testing.T, ins []input) {
+// checkCoverage: the native form handles at least 99.9 % of the golden records that do not
+// error (every generated record and every storable hand-made one) itself, so that handing
+// records to flow_bloblang cannot hide a native path that does little; and it hands over
+// exactly the expected erroring ones (deliberately malformed edge cases, which go to the DLQ in
+// both forms). The fallback counter does not say which records it counted, so the two sets run
+// apart. outs: the golden outputs (the same in both forms).
+func checkCoverage(t *testing.T, ins []input, outs []out) {
 	t.Helper()
-	_, m := run(t, "native", ins[:nGenerated], 250, true)
-	fb := fallbacks(m)
-	total := 0
-	for _, n := range fb {
-		total += n
+	var ok, bad []input
+	for i, o := range outs {
+		if o.Errored {
+			bad = append(bad, ins[i])
+		} else {
+			ok = append(ok, ins[i])
+		}
 	}
-	t.Logf("native: %d of the %d generated records handed to flow_bloblang %v", total, nGenerated, fb)
-	if total > nGenerated/1000 {
-		t.Errorf("native form handed %d of the %d generated records to flow_bloblang (%v), want <= 0.1 %% (%d)", total, nGenerated, fb, nGenerated/1000)
+	sum := func(fb map[string]int) (n int) {
+		for _, v := range fb {
+			n += v
+		}
+		return n
+	}
+	_, m := run(t, "native", ok, 250, true)
+	fbOK := fallbacks(m)
+	t.Logf("native: %d of the %d records that do not error handed to flow_bloblang %v", sum(fbOK), len(ok), fbOK)
+	if sum(fbOK) > len(ok)/1000 {
+		t.Errorf("native form handed %d of the %d records that do not error to flow_bloblang (%v), want <= 0.1 %% (%d)", sum(fbOK), len(ok), fbOK, len(ok)/1000)
+	}
+	// the erroring golden records: 6 the official protobuf runtime rejects, 5 with a value
+	// normalize rejects (an address of the wrong length, ...)
+	want := map[string]int{"decode": 6, "value": 5}
+	_, m = run(t, "native", bad, 250, true)
+	fbBad := fallbacks(m)
+	for k, v := range fbBad {
+		if v == 0 {
+			delete(fbBad, k)
+		}
+	}
+	if len(bad) != sum(want) || !maps.Equal(fbBad, want) {
+		t.Errorf("erroring golden records: %d, handed to flow_bloblang %v; want %d, %v", len(bad), fbBad, sum(want), want)
 	}
 }
 

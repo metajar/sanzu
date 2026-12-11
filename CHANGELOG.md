@@ -377,7 +377,10 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   on the stack, in both pipeline forms and both delivery modes.
 - **Valid records with an unknown field numbered 2^22 or more went to `flows-dlq`**: `hyperpb` rejects them
   (`variable length integer overflow`). Such a record (any unknown field numbered 2^18 or more) is now passed to
-  the decoder without its unknown fields, which the decoder discarded anyway, and stored.
+  the decoder without its unknown fields, which the decoder discarded anyway, and stored (`sanzu_protobuf_check`
+  option `drop_large_unknown_fields`, on; `SANZU_PROTOBUF_DROP_LARGE_UNKNOWN=false` is for tests only). Such
+  records already in `flows-dlq` (stage `decode`) can be replayed: `make dlq-replay ARGS="--dry-run --class
+  '^decode'"` first ([docs/dlq-replay.md](docs/dlq-replay.md)).
 - Exactly-once ingestion stalled on Kubernetes (found on a 3-node k3s cluster, 2 shards x 2 replicas): the sink
   compared ClickHouse's `hostName()` (the pod, `chi-sanzu-sanzu-0-0-0`) with the `system.clusters` host name
   (the Service, `chi-sanzu-sanzu-0-0`), so every stored row looked like another shard's, every healthy

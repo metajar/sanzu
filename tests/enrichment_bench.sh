@@ -1,5 +1,5 @@
 #!/bin/sh
-# Enrichment throughput benchmark (no stack needed; runs in the pinned Connect image).
+# Enrichment throughput benchmark (no stack needed; runs in the Sanzu Connect build of this checkout).
 #
 # Enrich: the four enrich_* resources on ENRICH_BENCH_ROWS realistic pre-normalized
 # rows (43 columns; v4 and v6; ~85% known exporters with known, unknown and 0
@@ -9,7 +9,9 @@
 # run without the enrich resources is subtracted:
 #   enrich flows/s = rows / (t_enrich - t_baseline)
 # Full pipeline (informational): decode + normalize + enrich of the fixture .bin
-# records (connect/tests/fixtures), processors taken verbatim from pipeline.yaml,
+# records (connect/tests/fixtures), the `pipeline:` section taken verbatim from
+# pipeline.yaml (the hot path flow_${CONNECT_PIPELINE:native} of
+# connect/processors/flow.yaml; set CONNECT_PIPELINE=bloblang for the other form),
 # minus a baseline with no processors.
 #
 # docker run --cpus $ENRICH_BENCH_CPUS (4), pipeline threads = CPUs.
@@ -122,7 +124,7 @@ enrich_cfg() { # enrich_cfg FILE PROCESSOR...
 enrich_cfg "$tmp/base.yaml"
 enrich_cfg "$tmp/enrich.yaml" exporter interface geoip prefix
 
-# full pipeline: fixture records, processors copied from pipeline.yaml
+# full pipeline: fixture records, the pipeline: section of pipeline.yaml (flow_${CONNECT_PIPELINE:native})
 full_cfg() { # full_cfg FILE WITH_PIPELINE(0|1)
   {
     echo "input:"
@@ -150,7 +152,7 @@ full_cfg "$tmp/full.yaml" 1
 now_ms() { date +%s%3N; }
 timed() { # timed CONFIG -> prints elapsed ms
   _s=$(now_ms)
-  docker run --rm --cpus "$CPUS" -u "$(id -u):$(id -g)" -v "$root/connect:/connect:ro" \
+  docker run --rm --cpus "$CPUS" -u "$(id -u):$(id -g)" -e CONNECT_PIPELINE -v "$root/connect:/connect:ro" \
     -v "$tmp:/bench:ro" "$CONNECT_IMAGE" run -r '/connect/processors/*.yaml' "/bench/$1" \
     >"$tmp/out" 2>&1 || fail "running $1"
   grep -qi 'level=error' "$tmp/out" && fail "errors while running $1"

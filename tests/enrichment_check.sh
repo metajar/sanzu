@@ -4,18 +4,19 @@
 #  2. python unit tests of the data tools (connect/data/tools/test_*.py)
 #  3. tests/enrichment_mmdb.sh (mmdb writer read back by Connect and Bento)
 #  4. N1 independence: for each enrich_<name> processor, in a temp copy of connect/
-#     remove its `resource:` line from pipeline.yaml, its processors/<name>.yaml,
-#     its enrich_<name>_test.yaml and harness; then in Connect and Bento
+#     remove its `resource:` lines from processors/flow.yaml (the hot path, both forms),
+#     its processors/<name>.yaml, its enrich_<name>_test.yaml and harness; then in Connect
+#     and Bento, with CONNECT_PIPELINE=native and =bloblang
 #       - lint pipeline.yaml + the remaining processors,
 #       - run the remaining enrich_* unit tests,
 #       - run the whole pipeline on every connect/tests/fixtures/*.bin and require
 #         one row per record: not errored, all 43 columns, the removed processor's
 #         columns left empty and its name absent from enrich_missing.
-#     (pipeline_test.yaml is left out: its exact expectations include the removed
-#     processor's columns.)
+#     (pipeline_test.yaml and flow_forms_test.yaml are left out: their exact expectations
+#     include the removed processor's columns.)
 # Quiet on success; exits non-zero with a reason on failure.
 set -eu
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=${ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 # Connect and Bento here are the Sanzu builds of this checkout (enrichers/build/):
 # connect/processors/enrich_plugins.yaml needs them.
 CONNECT_IMAGE=${CONNECT_IMAGE:-$("$root/tests/enrichers_images.sh" connect)}
@@ -55,18 +56,20 @@ for f in connect/processors/*.yaml; do names="$names $(basename "$f" .yaml)"; do
 [ -n "$names" ] || fail "no processors in connect/processors"
 
 for file in $names; do
+  # both forms of the hot path, not a processor of its own
+  [ "$file" = flow ] && continue
   name=${file#enrich_}  # processors/enrich_plugins.yaml holds enrich_plugins
   dir=$tmp/n1-$name
   cp -R "$root/connect" "$dir"
-  pl=$dir/pipeline.yaml
+  # the resource lines live in flow.yaml (flow_bloblang's try; enrich_plugins also in flow_native)
+  pl=$dir/processors/flow.yaml
   grep -Eq "^[[:space:]]*- resource: enrich_${name}[[:space:]]*$" "$pl" ||
-    fail "connect/pipeline.yaml has no '- resource: enrich_$name' line"
+    fail "connect/processors/flow.yaml has no '- resource: enrich_$name' line"
   sed -E -i "/^[[:space:]]*- resource: enrich_${name}[[:space:]]*$/d" "$pl"
-  # both delivery files carry the same pipeline: section; the lint below reads the at-least-once one,
-  # the unit tests read pipeline.yaml
-  sed -E -i "/^[[:space:]]*- resource: enrich_${name}[[:space:]]*$/d" "$dir/pipeline-at-least-once.yaml"
+  # an emptied list must be written out (flow.yaml says so)
+  [ "$name" != plugins ] || sed -E -i 's/^([[:space:]]*)plugins:[[:space:]]*$/\1plugins: []/' "$pl"
   rm -f "$dir/processors/$file.yaml" "$dir/tests/enrich_${name}_test.yaml" \
-    "$dir/tests/harness/$name.yaml" "$dir/tests/pipeline_test.yaml"
+    "$dir/tests/harness/$name.yaml" "$dir/tests/pipeline_test.yaml" "$dir/tests/flow_forms_test.yaml"
 
   files="/connect/pipeline-at-least-once.yaml"
   for f in "$dir"/processors/*.yaml; do
@@ -89,13 +92,19 @@ EOF
     done
   } >"$dir/tests/n1_fixtures_test.yaml"
 
-  # shellcheck disable=SC2086  # word splitting intended
-  run "$CONNECT_IMAGE" lint $files || fail "lint without enrich_$name in $CONNECT_IMAGE"
-  # shellcheck disable=SC2086
-  run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" lint $files || fail "lint without enrich_$name in $BENTO_IMAGE"
-  run "$CONNECT_IMAGE" test -r '/connect/processors/*.yaml' /connect/tests/... ||
-    fail "tests without enrich_$name in $CONNECT_IMAGE"
-  run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" -r '/connect/processors/*.yaml' test /connect/tests/... ||
-    fail "tests without enrich_$name in $BENTO_IMAGE"
+  for form in native bloblang; do
+    # shellcheck disable=SC2086  # word splitting intended
+    run -e CONNECT_PIPELINE=$form "$CONNECT_IMAGE" lint $files ||
+      fail "lint without enrich_$name in $CONNECT_IMAGE (CONNECT_PIPELINE=$form)"
+    # shellcheck disable=SC2086
+    run -e CONNECT_PIPELINE=$form -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" lint $files ||
+      fail "lint without enrich_$name in $BENTO_IMAGE (CONNECT_PIPELINE=$form)"
+    run -e CONNECT_PIPELINE=$form "$CONNECT_IMAGE" test -r '/connect/processors/*.yaml' /connect/tests/... ||
+      fail "tests without enrich_$name in $CONNECT_IMAGE (CONNECT_PIPELINE=$form)"
+    run -e CONNECT_PIPELINE=$form -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" -r '/connect/processors/*.yaml' test /connect/tests/... ||
+      fail "tests without enrich_$name in $BENTO_IMAGE (CONNECT_PIPELINE=$form)"
+    # Bento's test exits 0 on a usage error: require the suites to have run
+    grep -q succeeded "$tmp/out" || fail "no test ran without enrich_$name in $BENTO_IMAGE (CONNECT_PIPELINE=$form)"
+  done
   rm -rf "$dir"
 done

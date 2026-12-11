@@ -3,7 +3,7 @@
 #  1. lint both pipelines (connect/pipeline.yaml exactly-once, connect/pipeline-at-least-once.yaml) and
 #     connect/processors/*.yaml in Redpanda Connect and Bento (the Sanzu builds, which carry sanzu_block and
 #     sanzu_clickhouse), and both DLQ replay files in Connect; the two pipeline files must have the same
-#     `pipeline:` section
+#     `pipeline:` section (the hot path, flow_${CONNECT_PIPELINE:native}; flow_bloblang ends with compact)
 #  2. Connect config unit tests (connect/tests/*_test.yaml) pass in Connect and Bento
 #  3. the same tests pass on fixtures freshly built by connect/tests/fixtures/gen.sh
 #     (protobuf field order is not deterministic, so .bin files are not byte-compared)
@@ -41,14 +41,21 @@ files="/connect/pipeline-at-least-once.yaml /connect/pipeline.yaml$procs"
 run "$CONNECT_IMAGE" lint $files /connect/dlq/replay.yaml /connect/dlq/replay-at-least-once.yaml || fail "lint in $CONNECT_IMAGE"
 run -e SANZU_PROTOBUF_OPERATOR=to_json "$BENTO_IMAGE" lint $files || fail "lint in $BENTO_IMAGE"
 
-# 1b. exactly-once: same pipeline: section as at-least-once (they differ only in input and output, and the `compact` step)
+# 1b. exactly-once: same pipeline: section as at-least-once (they differ only in input and output). That
+# section runs the hot path, flow_native or flow_bloblang (connect/processors/flow.yaml), which both end
+# with `compact` (re-serializing the row, to bound memory): flow_bloblang's last step, inside sanzu_flow
+# for flow_native.
 section() { awk '/^pipeline:/ {p = 1; print; next} p && /^[^ \t]/ {exit} p' "$1" | sed -e :a -e '/^[[:space:]]*$/{$d;N;ba' -e '}'; }
-# (the one extra step of exactly-once is `compact`, which serializes the decoded row to bound memory)
-section connect/pipeline.yaml | sed '/# Serialize the decoded row/,/mapping: .root = content()./d' >"$tmp/eo.section"
+section connect/pipeline.yaml >"$tmp/eo.section"
 section connect/pipeline-at-least-once.yaml >"$tmp/al.section"
 [ -s "$tmp/eo.section" ] || fail "no pipeline: section in connect/pipeline.yaml"
 diff "$tmp/eo.section" "$tmp/al.section" >"$tmp/out" 2>&1 ||
   fail "the pipeline: sections of connect/pipeline.yaml and connect/pipeline-at-least-once.yaml differ"
+grep -Eq '^[[:space:]]*- resource: flow_\$\{CONNECT_PIPELINE:native\}[[:space:]]*$' "$tmp/eo.section" ||
+  fail "the pipeline: section does not run resource flow_\${CONNECT_PIPELINE:native}"
+awk '/^  - label: flow_bloblang/ {p = 1; next} /^  - label: / {p = 0} p' connect/processors/flow.yaml >"$tmp/flow_bloblang"
+grep -A1 -E '^[[:space:]]*- label: compact[[:space:]]*$' "$tmp/flow_bloblang" | grep -q "mapping: 'root = content()'" ||
+  fail "flow_bloblang (connect/processors/flow.yaml) has no compact step (mapping: 'root = content()')"
 # the file name Docker derives from SANZU_DELIVERY (deploy/docker/connect.yaml)
 [ "$(readlink connect/pipeline-exactly-once.yaml)" = pipeline.yaml ] ||
   fail "connect/pipeline-exactly-once.yaml must be a link to pipeline.yaml"
