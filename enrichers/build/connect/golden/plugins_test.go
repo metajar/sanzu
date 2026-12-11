@@ -23,7 +23,7 @@ func pluginRoot(t *testing.T, customer string) string {
 		}
 	}
 	enr := filepath.Join(root, "enrichers")
-	must(os.Remove(enr))
+	must(os.RemoveAll(enr)) // connectRoot's own copy (a link would be removed, not followed)
 	must(os.Mkdir(enr, 0o755))
 	must(os.WriteFile(filepath.Join(enr, "customer.yaml"), []byte(customer), 0o644))
 	procs := filepath.Join(root, "processors")

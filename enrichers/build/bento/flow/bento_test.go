@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/metajar/sanzu/enrichers/sdk"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -202,6 +203,17 @@ func runBento(t *testing.T, mode, root string, msgs []service.MessageBatch) []ou
 	return outs
 }
 
+// enricherName is the top-level key of a connect/enrichers file (its enricher's name).
+func enricherName(b []byte) string {
+	for _, l := range strings.Split(string(b), "\n") {
+		if l == "" || l[0] == '#' || l[0] == ' ' {
+			continue
+		}
+		return strings.TrimSuffix(strings.TrimSpace(l), ":")
+	}
+	return ""
+}
+
 func TestBentoForms(t *testing.T) {
 	ins := readInputs(t)
 	r := rand.New(rand.NewSource(3))
@@ -234,9 +246,35 @@ func TestBentoForms(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	for _, d := range []string{"proto", "processors", "enrichers"} {
+	for _, d := range []string{"proto", "processors"} {
 		abs, _ := filepath.Abs(filepath.Join(repo, "connect", d))
 		if err := os.Symlink(abs, filepath.Join(root, d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// connect/enrichers, less the enrichers this test binary does not register
+	// (tests/enrichers_newcomer.sh scaffolds a new one into the checkout)
+	known := map[string]bool{}
+	for _, n := range sdk.Registered() {
+		known[n] = true
+	}
+	src, _ := filepath.Abs(filepath.Join(repo, "connect", "enrichers"))
+	es, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "enrichers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range es {
+		b, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(e.Name(), ".yaml") && !known[enricherName(b)] {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(root, "enrichers", e.Name()), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

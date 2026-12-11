@@ -50,6 +50,7 @@ import (
 	_ "github.com/metajar/sanzu/enrichers/customer"
 	_ "github.com/metajar/sanzu/enrichers/netbox"
 	_ "github.com/metajar/sanzu/enrichers/remote"
+	"github.com/metajar/sanzu/enrichers/sdk"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/golden.jsonl from the current pipeline output")
@@ -121,12 +122,42 @@ func connectRoot(t testing.TB, repo string) string {
 			t.Fatal(err)
 		}
 	}
-	for _, d := range []string{"proto", "processors", "enrichers"} {
+	for _, d := range []string{"proto", "processors"} {
 		must(os.Symlink(filepath.Join(repo, "connect", d), filepath.Join(root, d)))
+	}
+	// connect/enrichers, less the enrichers this test binary does not register (its component
+	// set is fixed here; tests/enrichers_newcomer.sh scaffolds a new one into the checkout)
+	enr := filepath.Join(root, "enrichers")
+	must(os.Mkdir(enr, 0o755))
+	known := map[string]bool{}
+	for _, n := range sdk.Registered() {
+		known[n] = true
+	}
+	src := filepath.Join(repo, "connect", "enrichers")
+	es, err := os.ReadDir(src)
+	must(err)
+	for _, e := range es {
+		b, err := os.ReadFile(filepath.Join(src, e.Name()))
+		must(err)
+		if strings.HasSuffix(e.Name(), ".yaml") && !known[enricherName(b)] {
+			continue
+		}
+		must(os.WriteFile(filepath.Join(enr, e.Name()), b, 0o644))
 	}
 	must(os.MkdirAll(filepath.Join(root, "data"), 0o755))
 	must(os.Symlink(gen, filepath.Join(root, "data", "gen")))
 	return root
+}
+
+// enricherName is the top-level key of a connect/enrichers file (its enricher's name).
+func enricherName(b []byte) string {
+	for _, l := range strings.Split(string(b), "\n") {
+		if l == "" || l[0] == '#' || l[0] == ' ' {
+			continue
+		}
+		return strings.TrimSuffix(strings.TrimSpace(l), ":")
+	}
+	return ""
 }
 
 // pipelineSection returns the text of the top-level `pipeline:` key of the config.
@@ -200,10 +231,23 @@ func newPipeline(t testing.TB, threads, mode string, sink func(out)) (send func(
 }
 
 // TestMain: the enrichers' switches are read from the process environment (the engine's
-// os.Getenv); the tests enable an enricher only through its own file (plugins_test.go).
+// os.Getenv). Every enricher in connect/enrichers is off, whatever its default (a newly
+// scaffolded one is on: tests/enrichers_newcomer.sh); the tests enable an enricher only through
+// its own file (plugins_test.go).
 func TestMain(m *testing.M) {
-	for _, e := range []string{"SANZU_ENRICH_CUSTOMER_ENABLED", "SANZU_ENRICH_NETBOX_DEVICE_ENABLED", "SANZU_ENRICH_NETBOX_INTERFACE_ENABLED"} {
-		os.Setenv(e, "false")
+	files, _ := filepath.Glob(filepath.Join("..", "..", "..", "..", "connect", "enrichers", "*.yaml"))
+	re := regexp.MustCompile(`\$\{(SANZU_ENRICH_[A-Z0-9_]+_ENABLED):`)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			panic(err)
+		}
+		for _, sm := range re.FindAllSubmatch(b, -1) {
+			os.Setenv(string(sm[1]), "false")
+		}
+	}
+	if os.Getenv("SANZU_ENRICH_CUSTOMER_ENABLED") != "false" {
+		panic("TestMain: no enricher switches found in connect/enrichers")
 	}
 	os.Exit(m.Run())
 }
