@@ -338,7 +338,7 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           affinity:
-            {{- include "sanzu.clickhouse.antiAffinity" (dict "key" "clickhouse.altinity.com/chi" "value" $chi) | nindent 12 }}
+            {{- include "sanzu.clickhouse.antiAffinity" (dict "key" "clickhouse.altinity.com/chi" "value" $chi "mode" $ch.antiAffinity "topologyKey" $ch.topologyKey) | nindent 12 }}
           automountServiceAccountToken: false
           securityContext:
             {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "clickhouse") | nindent 12 }}

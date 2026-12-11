@@ -155,12 +155,29 @@ clickhouse:
   # (EO item 4): watch the Keeper volume (kubelet_volume_stats_*) in the first weeks.
   keeper:
     replicas: 3
+    antiAffinity: required    # one Keeper pod per node: needs >= 3 nodes (see Placement below)
+    topologyKey: kubernetes.io/hostname
     storage:
       size: 10Gi
       storageClass: ""
   # Placement. The chart spreads Connect, goflow2 and Kafka over nodes softly (topology spread,
-  # ScheduleAnyway) and ClickHouse / Keeper with preferred pod anti-affinity: on fewer nodes than
-  # replicas they still schedule, on the same node. For dedicated nodes:
+  # ScheduleAnyway). ClickHouse and Keeper use HARD pod anti-affinity here: one ClickHouse pod and one
+  # Keeper pod per node. Node arithmetic: ClickHouse needs shardsCount x replicasCount = 2 x 2 = 4
+  # schedulable nodes (the 50,000 flows/s variant below: 4 x 2 = 8); Keeper needs 3, which may be
+  # the same nodes (the two kinds do not repel each other). On node-pinned (local) volumes a
+  # ClickHouse pod whose node is lost or cordoned stays Pending until that node returns, whatever
+  # the node count (its shard runs on one replica meanwhile); with network storage a fifth node
+  # lets it reschedule at once. Why required: on
+  # local-path / node-pinned volumes a drain of a node holding two ClickHouse pods cannot finish (the
+  # operator's PodDisruptionBudget, maxUnavailable 1, is held by the first pod, which stays Pending on
+  # its node-pinned volume: docs/benchmarks/k8s-chaos.md, "Drain blocked by a PDB"). With one pod per
+  # node a drain evicts one pod; it stays Pending until uncordon, which is the expected local-storage
+  # behaviour. With network storage, or fewer nodes than pods, set preferred (the chart default).
+  # topologyKey: topology.kubernetes.io/zone spreads over zones instead (then one pod per zone: you
+  # need that many zones, so only for Keeper with 3 zones).
+  antiAffinity: required
+  topologyKey: kubernetes.io/hostname
+  # For dedicated nodes:
   #   nodeSelector: {node-role.example.com/sanzu-data: "true"}
   #   tolerations: [{key: sanzu-data, operator: Exists, effect: NoSchedule}]
   # The operators create the PodDisruptionBudgets of ClickHouse (chi-<name>-<cluster>,

@@ -46,16 +46,29 @@
 {{- toJson (dict "globs" (list "files/clickhouse/migrate.sh" "files/clickhouse/migrations/*.sql") "prefix" "files/clickhouse/" "maxBytes" 921600) -}}
 {{- end -}}
 
-{{/* Preferred (soft) pod anti-affinity across nodes. args: dict "key" <label> "value" <value> */}}
+{{/* Pod anti-affinity across nodes (or zones). args: dict "key" <label> "value" <value> "mode" preferred|required
+     "topologyKey" <key>. preferred (default): soft, pods may share a node when there are too few. required: hard,
+     one pod of this kind per topology domain, a pod stays Pending when there is no free one. */}}
 {{- define "sanzu.clickhouse.antiAffinity" -}}
+{{- $mode := .mode | default "preferred" -}}
+{{- if not (has $mode (list "preferred" "required")) -}}{{- fail (printf "antiAffinity must be preferred or required, got %q" $mode) -}}{{- end -}}
+{{- $tk := .topologyKey | default "kubernetes.io/hostname" -}}
 podAntiAffinity:
+{{- if eq $mode "required" }}
+  requiredDuringSchedulingIgnoredDuringExecution:
+    - topologyKey: {{ $tk }}
+      labelSelector:
+        matchLabels:
+          {{ .key }}: {{ .value | quote }}
+{{- else }}
   preferredDuringSchedulingIgnoredDuringExecution:
     - weight: 100
       podAffinityTerm:
-        topologyKey: kubernetes.io/hostname
+        topologyKey: {{ $tk }}
         labelSelector:
           matchLabels:
             {{ .key }}: {{ .value | quote }}
+{{- end }}
 {{- end -}}
 
 {{/* Volumes + mounts a clickhouse-client pod (Job/CronJob) needs for TLS: client config + CA. */}}

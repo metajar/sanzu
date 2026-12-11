@@ -54,6 +54,15 @@
     "clickhouse": {
       "type": "object",
       "properties": {
+        "antiAffinity": {"enum": ["preferred", "required"]},
+        "topologyKey": {"type": "string", "minLength": 1},
+        "keeper": {
+          "type": "object",
+          "properties": {
+            "antiAffinity": {"enum": ["preferred", "required"]},
+            "topologyKey": {"type": "string", "minLength": 1}
+          }
+        },
         "grafanaLimits": {
           "type": "object",
           "additionalProperties": false,

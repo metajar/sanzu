@@ -1,0 +1,50 @@
+{
+ "mode": "dry-run",
+ "info": {
+  "backup_cronjob": "sanzu-clickhouse-backup",
+  "clickhouse_cluster": "sanzu"
+ },
+ "exit": 0,
+ "checks": [
+  {
+   "name": "backup CronJob exists, Connect has no autoscaler",
+   "ok": true,
+   "detail": "cronjob sanzu-clickhouse-backup schedule 30 2 * * *; ClickHouse cluster sanzu; Connect replicas 2; HPAs []"
+  },
+  {
+   "name": "docs/rollups.md rebuild block fits flows_5m_local",
+   "ok": true,
+   "detail": "44 columns from the block, 44 in the table"
+  },
+  {
+   "name": "docs/rollups.md rebuild block fits flows_1h_local",
+   "ok": true,
+   "detail": "44 columns from the block, 44 in the table"
+  },
+  {
+   "name": "rollups = raw for every complete bucket on every replica",
+   "ok": true,
+   "detail": "156 (replica, rollup, bucket) cells compared up to 20261211T195735Z; 0 differ: []"
+  },
+  {
+   "name": "provenance.py: 0 duplicates, 0 missing, 0 unexplained",
+   "ok": true,
+   "detail": "rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}"
+  },
+  {
+   "name": "replication: no read-only replica, queues empty",
+   "ok": true,
+   "detail": "{(0, 0): {'pod': 'chi-sanzu-sanzu-0-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, (0, 1): {'pod': 'chi-sanzu-sanzu-0-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, (1, 0): {'pod': 'chi-sanzu-sanzu-1-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, (1, 1): {'pod': 'chi-sanzu-sanzu-1-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}}"
+  },
+  {
+   "name": "ingestion advancing",
+   "ok": true,
+   "detail": "in 60s: Kafka +3584, committed +3488, raw rows +3688 (lag now 704); needs the traffic generators running"
+  },
+  {
+   "name": "no waiting claims",
+   "ok": true,
+   "detail": "0 'claim is waiting' lines in the Connect logs of the drill; sanzu_sink_partition_blocked_seconds max 0.0"
+  }
+ ]
+}
