@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -254,6 +255,11 @@ func TestMain(m *testing.M) {
 
 // newPipelineAt is newPipeline with the /connect tree at root (connectRoot or a copy of it).
 func newPipelineAt(t testing.TB, threads, mode, root string, sink func(out)) (send func(service.MessageBatch) error, stop func(), m *capture) {
+	return newPipelineVars(t, threads, mode, root, nil, sink)
+}
+
+// newPipelineVars is newPipelineAt with more variables for the configs (extra).
+func newPipelineVars(t testing.TB, threads, mode, root string, extra map[string]string, sink func(out)) (send func(service.MessageBatch) error, stop func(), m *capture) {
 	repo := repoRoot(t)
 	// The pipeline's own variables go through the builder (not the process environment), so
 	// pipelines can be built in parallel; the rest come from the environment (TestMain).
@@ -262,6 +268,7 @@ func newPipelineAt(t testing.TB, threads, mode, root string, sink func(out)) (se
 		"SANZU_PROTOBUF_OPERATOR": protobufOp,
 		"CONNECT_THREADS":         threads, // golden: 1 thread, output order = input order
 	}
+	maps.Copy(vars, extra)
 	captureID := newCaptureID()
 	rewrite := func(s string) string { return strings.ReplaceAll(s, "/connect/", root+"/") }
 

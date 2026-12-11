@@ -62,8 +62,13 @@ func (in rawIn) message() *service.Message {
 // runRaw runs ins through one form, batches of `batch`, with the /connect tree at root.
 func runRaw(t *testing.T, mode, root string, ins []rawIn, batch int) ([]out, map[string]seriesRec) {
 	t.Helper()
+	return runRawVars(t, mode, root, nil, ins, batch)
+}
+
+func runRawVars(t *testing.T, mode, root string, extra map[string]string, ins []rawIn, batch int) ([]out, map[string]seriesRec) {
+	t.Helper()
 	var got []out
-	send, stop, m := newPipelineAt(t, "1", mode, root, func(o out) { got = append(got, o) })
+	send, stop, m := newPipelineVars(t, "1", mode, root, extra, func(o out) { got = append(got, o) })
 	for next := 0; next < len(ins); {
 		end := min(next+batch, len(ins))
 		mb := make(service.MessageBatch, 0, end-next)
@@ -86,8 +91,15 @@ func runRaw(t *testing.T, mode, root string, ins []rawIn, batch int) ([]out, map
 // form's fallbacks by reason.
 func compareForms(t *testing.T, root string, ins []rawIn, batch int) map[string]int {
 	t.Helper()
-	ref, refM := runRaw(t, "bloblang", root, ins, batch)
-	got, gotM := runRaw(t, "native", root, ins, batch)
+	_, fb := compareFormsVars(t, root, nil, ins, batch)
+	return fb
+}
+
+// compareFormsVars is compareForms with more config variables; it also returns the outputs.
+func compareFormsVars(t *testing.T, root string, extra map[string]string, ins []rawIn, batch int) ([]out, map[string]int) {
+	t.Helper()
+	ref, refM := runRawVars(t, "bloblang", root, extra, ins, batch)
+	got, gotM := runRawVars(t, "native", root, extra, ins, batch)
 	bad := 0
 	for i := range ins {
 		r, g := ref[i], got[i]
@@ -105,7 +117,7 @@ func compareForms(t *testing.T, root string, ins []rawIn, batch int) map[string]
 	if d := diffMetrics(refM, gotM, 5); len(d) > 0 {
 		t.Errorf("enrich metrics differ:\n  %s", strings.Join(d, "\n  "))
 	}
-	return fallbacks(gotM)
+	return ref, fallbacks(gotM)
 }
 
 // compareMidRun runs ins through both forms, calls between() (a data file change), runs ins
@@ -952,6 +964,7 @@ func TestDifferential(t *testing.T) {
 		})
 	}
 	t.Run("plugins/customer", func(t *testing.T) { testCustomerEnricher(t, all[:1500]) })
+	t.Run("decode/large_unknown_fields", testLargeUnknownFields)
 
 	// No enabled enricher (the shipped setting): the core returns every batch untouched, and
 	// sanzu_flow skips the plugins once the core has built (engine.PassThroughKey), with the same

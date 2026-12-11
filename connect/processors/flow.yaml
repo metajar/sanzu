@@ -48,6 +48,11 @@ processor_resources:
             sanzu_protobuf_check:
               message: sanzu.FlowEnvelope
               import_paths: [ /connect/proto ]
+              # true: a valid record with a field numbered 2^18 or more (unknown to flow.proto)
+              # goes to `decode` re-encoded without its unknown fields, so it decodes instead of
+              # going to the DLQ (hyperpb rejects numbers from 2^25 on). Pending a decision:
+              # false keeps today's behaviour.
+              drop_large_unknown_fields: ${SANZU_PROTOBUF_DROP_LARGE_UNKNOWN:false}
           - label: decode
             protobuf:
               # decode (Connect) builds the structured message directly, ~35 us/flow
