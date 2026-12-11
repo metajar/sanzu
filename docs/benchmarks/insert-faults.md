@@ -384,7 +384,31 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
     - Every Connect stop was a harness kill. No OOM. Connect's peak memory was 853 MiB of its 1 GiB limit.
   - All runs: 0 missing, 0 duplicates, rollups = raw.
   - Run 1's restart loop did not recur in runs 2 and 3. It was not an OOM kill: the host's kernel log (`journalctl -k`, which
-    covers that period) has no OOM kill on Dec 10 (verifier round 3). Its cause is unknown.
+    covers that period) has no OOM kill on Dec 10 (verifier round 3). Its cause is unknown. Static analysis (H3):
+    - **Exits that leave an ERROR line.** The sink's predecessor watchdog (exit 3, default wait 5 minutes, so not a 45-second
+      loop) and a panic. A failed start-up check of the output (`Check`, identity) does not exit: Connect retries `Connect()`
+      with a backoff and logs "Failed to connect to output", so a stopped ClickHouse replica cannot make it exit.
+    - **Exits stock Connect leaves with no ERROR line.** Exit 0 with only the INFO line "Pipeline has terminated" when the
+      stream ends by itself, and the forced stop after `shutdown_timeout` (WARN plus a goroutine dump, exit 1). Docker's
+      `restart: unless-stopped` restarts the container after either. Checked against the built binary: a stream that ends
+      logs no ERROR line.
+    - **Is exit 0 reachable here?** Not from anything the harness does. In Connect 4.121.0 the `kafka_franz` input returns
+      `ErrEndOfInput` only after its own soft stop (`franz_reader_ordered.go` `Connect`, and the poll loop returns only when
+      the stop context is cancelled). A non-temporal fetch error is logged at ERROR ("Kafka poll error") and the loop backs
+      off and polls again. A deleted or reset consumer group is handled by franz-go as a rebalance. The sink output returns
+      `ErrTypeClosed`/`ErrEndOfInput` nowhere, and a Connect error is retried. So the input-closed exit is a candidate that
+      the source does not support.
+    - **Not excluded:** a SIGKILL with no kernel OOM line (a docker restart policy restarts it after `docker kill` too, and
+      `RestartCount` counts those; `freeze_kill_connect` is such a kill), a runtime fatal error that goes to stderr only
+      (concurrent map access, stack overflow), or a harness action that stops Connect that I could not find. The harness read
+      Connect's log only for "claim is waiting" and saved it at the end of each fault, so a restart-time log was not looked at;
+      no saved Connect log of run 1 exists on disk.
+    - **What the diagnostics now show.** Every exit Sanzu code causes logs `sanzu_exit: reason=... code=N`; a panic, an engine
+      error or an unprompted exit 0 are covered; a runtime fatal error and a SIGKILL are not (exit code 137 and
+      `OOMKilled` from `docker inspect` / `kubectl describe pod`). `tests/insert_faults.py` records every Connect `die` and
+      `oom` event and prints the ones its own commands did not cause, with the exit code and the last 15 log lines. The
+      `SanzuConnectRestartLoop` alert fires on 3 starts in 15 minutes.
+    - **Reproduction attempt:** see below.
 - **`mv-fail-data`:** 0 missing, every short rollup counted (`rollups_unverified` 24 and 18), raw complete.
 
 ### Sabotage: every check fails when it should
