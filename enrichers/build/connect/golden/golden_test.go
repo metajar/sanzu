@@ -147,10 +147,43 @@ func pipelineSection(t testing.TB, cfg string) string {
 // and returns every output message in the order received. withMeta=false leaves out the
 // kafka_* metadata (the unit-test path).
 func run(t *testing.T, ins []input, batch int, withMeta bool) []out {
+	var got []out
+	send, stop := newPipeline(t, "1", func(o out) { got = append(got, o) })
+	for next := 0; next < len(ins); {
+		end := min(next+batch, len(ins))
+		if err := send(batchOf(ins[next:end], withMeta)); err != nil {
+			t.Fatal(err)
+		}
+		next = end
+	}
+	stop()
+	return got
+}
+
+// batchOf makes one input batch, with the metadata kafka_franz sets unless withMeta is false.
+func batchOf(ins []input, withMeta bool) service.MessageBatch {
+	mb := make(service.MessageBatch, 0, len(ins))
+	for _, in := range ins {
+		m := service.NewMessage(append([]byte(nil), in.raw...))
+		if withMeta {
+			m.MetaSetMut("kafka_partition", in.Partition) // franz: int
+			m.MetaSetMut("kafka_offset", in.Offset)       // franz: int64
+			m.MetaSetMut("kafka_key", in.Key)
+			m.MetaSetMut("kafka_topic", topic)
+		}
+		mb = append(mb, m)
+	}
+	return mb
+}
+
+// newPipeline builds the real pipeline (CONNECT_THREADS=threads) and starts it. send blocks until
+// the batch has gone through the whole pipeline and out; sink (may be nil) sees every output
+// message, from one goroutine at a time per thread (the test uses one thread). stop drains it.
+func newPipeline(t testing.TB, threads string, sink func(out)) (send func(service.MessageBatch) error, stop func()) {
 	repo := repoRoot(t)
 	root := connectRoot(t, repo)
 	t.Setenv("SANZU_PROTOBUF_OPERATOR", "decode")
-	t.Setenv("CONNECT_THREADS", "1") // one thread: output order = input order
+	t.Setenv("CONNECT_THREADS", threads) // golden: 1 thread, output order = input order
 	for _, e := range []string{"SANZU_ENRICH_CUSTOMER_ENABLED", "SANZU_ENRICH_NETBOX_DEVICE_ENABLED", "SANZU_ENRICH_NETBOX_INTERFACE_ENABLED"} {
 		t.Setenv(e, "false")
 	}
@@ -184,13 +217,14 @@ func run(t *testing.T, ins []input, batch int, withMeta bool) []out {
 		}
 	}
 
-	next := 0
-	send, err := sb.AddBatchProducerFunc()
+	sendFn, err := sb.AddBatchProducerFunc()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []out
 	if err := sb.AddBatchConsumerFunc(func(_ context.Context, b service.MessageBatch) error {
+		if sink == nil {
+			return nil
+		}
 		for _, m := range b {
 			o := out{}
 			body, err := m.AsBytes()
@@ -221,7 +255,7 @@ func run(t *testing.T, ins []input, batch int, withMeta bool) []out {
 				}
 				o.SanzuRaw = &h
 			}
-			got = append(got, o)
+			sink(o)
 		}
 		return nil
 	}); err != nil {
@@ -231,35 +265,20 @@ func run(t *testing.T, ins []input, batch int, withMeta bool) []out {
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	errc := make(chan error, 1)
 	go func() { errc <- stream.Run(ctx) }()
-	for next < len(ins) {
-		end := min(next+batch, len(ins))
-		var mb service.MessageBatch
-		for _, in := range ins[next:end] {
-			m := service.NewMessage(append([]byte(nil), in.raw...))
-			if withMeta {
-				m.MetaSetMut("kafka_partition", in.Partition) // franz: int
-				m.MetaSetMut("kafka_offset", in.Offset)       // franz: int64
-				m.MetaSetMut("kafka_key", in.Key)
-				m.MetaSetMut("kafka_topic", topic)
-			}
-			mb = append(mb, m)
+	send = func(mb service.MessageBatch) error { return sendFn(ctx, mb) }
+	stop = func() {
+		defer cancel()
+		if err := stream.StopWithin(2 * time.Minute); err != nil {
+			t.Fatalf("stop: %v", err)
 		}
-		if err := send(ctx, mb); err != nil {
-			t.Fatal(err)
+		if err := <-errc; err != nil {
+			t.Fatalf("run: %v", err)
 		}
-		next = end
 	}
-	if err := stream.StopWithin(2 * time.Minute); err != nil {
-		t.Fatalf("stop: %v", err)
-	}
-	if err := <-errc; err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	return got
+	return send, stop
 }
 
 func jstr(s string) string { b, _ := json.Marshal(s); return string(b) }
