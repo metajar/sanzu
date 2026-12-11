@@ -86,7 +86,13 @@ Connect memory limit 1G = the shipped default, no overrides):
   (`docs/rollups.md`: `SET deduplicate_insert = 'disable'`, `ALTER TABLE … DELETE … SETTINGS mutations_sync = 2`,
   `INSERT … SELECT … GROUP BY ALL`; a lightweight DELETE is refused on `flows_local` since migration 0203).
   The test hour is the newest **closed** hour (the 15-minute `rollup_reconcile_mv` never looks at the current
-  hour) and its 5-minute windows must hold no other rows, so the matrix runs on a fresh stack. Live traffic ran
+  hour) whose 5-minute windows hold no other rows: one free window at a time, since each fault's records are
+  deleted after it (every window with `KEEP=1` or `SABOTAGE`). Up to 8 hours back are tried, newest first, and
+  the choice is logged with the free windows of each candidate; rows other runs on the same stack left (the suite
+  shares one) are skipped, never deleted. The last 3 closed hours are the ones `rollup_reconcile_mv` and
+  `provenance_check_mv` check: in an older hour (or once an hour boundary during a long run pushes it out) the
+  faults compare each rollup with raw directly instead, and `mv-race`, which tests the reconciliation itself,
+  only accepts one of the 3. Live traffic ran
   (generator-1/2 and flowgen) in every run in the tables; it is in other hours, which is why `duplicate_rows_other_traffic`
   is reported separately.
 - **Between faults** the group is reset to the latest offsets (`kafka-consumer-groups --reset-offsets --to-latest`)
