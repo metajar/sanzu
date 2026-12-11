@@ -231,6 +231,26 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   a step-by-step move of a Druid NetFlow setup, and what you lose or is still missing, from the
   signed-off study in `docs/research/druid-v2/`, refreshed for the work merged since 0.1.1.
 
+- **Grafana exposure on Kubernetes**: `grafana.service.nodePort` pins the node port (NodePort / LoadBalancer only,
+  30000-32767, refused with ClusterIP) and `grafana.ingress` renders an optional `networking.k8s.io/v1` Ingress
+  (Traefik-compatible, TLS block with `tls.secretName`; `GF_SERVER_ROOT_URL` derived from the host unless set).
+  Production guidance in deploy/helm/README.md "Grafana access" (SSO or an auth proxy in front, no admin login over
+  plain HTTP on an untrusted network).
+- **Production values and checklist**: `deploy/helm/examples/production-values.yaml` (10,000 flows/s, exactly-once,
+  2 shards x 2 replicas, monitoring, backups, Grafana Ingress with TLS; 50,000 flows/s as commented, extrapolated
+  overrides), every size cited to a measurement; Kafka storage from ~110 bytes per `flows-raw` record measured on the
+  k3s lab. deploy/helm/README.md "Production checklist"; `tests/helm/assert_production.py` checks the render.
+- **Connect restarts are diagnosable**: every exit Sanzu causes logs one `sanzu_exit: reason=... code=N` ERROR line and
+  writes it to `/dev/termination-log`, including the engine returning without a stop signal (an input that closed,
+  which stock Connect logs only at INFO); the Helm Connect container has `terminationMessagePolicy:
+  FallbackToLogsOnError` and a startupProbe (5 min) before liveness. New alert `SanzuConnectRestartLoop`
+  (`changes(process_start_time_seconds{job="connect"}[15m]) > 2`, no kube-state-metrics needed) and a runbook section
+  with every exit code. The fault harness reports Connect exits it did not cause.
+- **Monitoring proven on Kubernetes**: kube-prometheus-stack 96.2.1 on a 3-node k3s cluster selects the chart's monitors
+  and rules (`monitoring.labels: {release: kube-prometheus-stack}`); every Sanzu scrape job UP, every rule group
+  healthy, both Prometheus dashboards populated, `SanzuSinkConfigError` and `SanzuKafkaLagTimeHigh` fired and resolved
+  in controlled tests ([docs/benchmarks/k8s-monitoring.md](docs/benchmarks/k8s-monitoring.md)); install steps in
+  deploy/helm/README.md "Monitoring hooks".
 ### Changed
 
 - **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
@@ -341,6 +361,13 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
+- Exactly-once rollup heal: a part's age is now judged as of when the sink first saw it, so a heal whose query runs
+  late (every ClickHouse URL down for minutes) can no longer skip a part that was younger than
+  `identical_retry_timeout` when seen; and Keeper's coverage proof takes the records' reach from
+  `deduplication_hashes` only, so legacy `/blocks` records can no longer vouch for it. docs/delivery.md residuals
+  updated (the INSERT-rate bound, about 139 INSERTs/s per shard, remains).
+- `make test-helm` checks each example values file's own documented pull secret (a wrong key in the file now fails),
+  instead of setting the secret on the command line.
 - Exactly-once ingestion stalled on Kubernetes (found on a 3-node k3s cluster, 2 shards x 2 replicas): the sink
   compared ClickHouse's `hostName()` (the pod, `chi-sanzu-sanzu-0-0-0`) with the `system.clusters` host name
   (the Service, `chi-sanzu-sanzu-0-0`), so every stored row looked like another shard's, every healthy
