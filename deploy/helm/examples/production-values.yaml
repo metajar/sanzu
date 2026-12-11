@@ -18,7 +18,7 @@
 #
 # Before installing: set images.connect, the pull secret (or none for a public package), the
 # Grafana host and TLS Secret, the backup endpoint and Secret, the Prometheus URL, the enrichment
-# data volume, and kafka.storage.size (all marked REPLACE_ME or "REPLACE").
+# data volume.
 
 # The Sanzu build of Connect: build, tag with a version, push to YOUR registry and PIN the tag
 # (never :latest). The placeholder is on purpose: left as is, the pods fail image pull instead of
@@ -87,16 +87,19 @@ connect:
 # expired would be stored again. 48 h is the time you have to fix Connect or ClickHouse before the
 # lag alerts' retention headroom reaches zero (SanzuKafkaRetentionHeadroomLow / Critical: docs/operations-runbook.md).
 #
-# STORAGE IS NOT SIZED HERE: no benchmark in the repository measured the bytes of a flows-raw
-# record in Kafka, and a figure without a source is not given. Size it once, from your own
-# traffic: per broker = flows/s x bytes per flows-raw record x retentionHours x 3600 (RF 3 over 3
-# brokers puts one full copy of the topic on each broker), plus 30 % (judgement). Measure the bytes per
-# record on a running install:  kafka-log-dirs or the broker's kafka_log_log_size / the topic's
-# offset delta over an hour. The install fails on the placeholder: Strimzi refuses it.
+# Storage per broker = flows/s x bytes per record x retention seconds (RF 3 on 3 brokers puts one
+# full copy of the topic on each broker), +30 % for segments not yet deleted and growth (judgement).
+# Bytes per record: ~110, MEASURED on the k3s lab cluster, 2026-12-11: 18,411,608 B of .log segment /
+# 166,912 records (offsets 0..166,912 of flows-raw partition 10), NetFlow v5 records from
+# nflow-generator, Kafka batch overhead included, the preallocated index files not counted.
+# IPFIX / v9 with IPv6 or more fields is larger: re-measure on YOUR traffic with the same method
+# (du -b of one partition's *.log files in the broker's log dir, divided by that partition's
+# current offset minus its oldest offset; kafka-get-offsets.sh gives both).
+#   10,000 x 110 B x 48 h x 3600 = 190 GB; + 30 % = 247 GB -> 250Gi.
 kafka:
   replicas: 3
   storage:
-    size: REPLACE
+    size: 250Gi
     storageClass: ""        # a class with allowVolumeExpansion: true
     deleteClaim: false
   topics:
@@ -237,5 +240,6 @@ grafana:
 #       requests: {cpu: "4", memory: 8Gi}
 #       limits: {memory: 8Gi}
 #
-#   kafka.storage.size: measure first (see above); 5x the 10,000 flows/s figure is the arithmetic, not a measurement.
+#   kafka:
+#     storage: {size: 1280Gi}         # 5 x the 10,000 flows/s figure (extrapolated; same 110 B per record, re-measure)
 #   goflow2.replicas: 3 holds (measured: no drops at 49,200 flows/s, 137 MB peak), more nodes for the UDP rate are a network question.
