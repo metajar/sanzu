@@ -4,6 +4,14 @@ Date 2026-12-11 (UTC). Cluster: k3s 1 control plane + 2 workers, release `sanzu`
 branch), ClickHouse 26.8.55.16 as 2 shards x 2 replicas, Keeper x3, two nflow generators running throughout.
 Reproduce with the commands below; the full procedure is in `deploy/helm/README.md` "Backups (PRD S10)".
 
+## 0. Connect on the rc image (checked 2026-12-11 19:15 UTC)
+
+lab-values.yaml pointed `images.connect` at `ghcr.io/metajar/sanzu-connect:rc-5f04c01` (H1 heal fix + H3 exit
+diagnostics); the Connect pods deployed at 19:00 UTC by the backup upgrade (revision 8) run it. Both pods
+`sanzu-connect-74974f78d8-{878lz,vxjqt}`: Ready, 0 restarts. `select count() from sanzu.flows`: 307,600 at 19:06,
+337,216 at 19:15:18 (newest `time_received` 19:15:18), so rows keep arriving. (The check came after the backup
+work, since the lead's message reached this session late.)
+
 ## 1. S3 store
 
 SeaweedFS `chrislusf/seaweedfs:4.57` (latest tag at the time; MinIO's community images are no longer published),
