@@ -1,0 +1,8 @@
+# Connect profiling overlay (loadtest/profile.sh), the LAST -f after deploy/docker/compose.yaml and
+# loadtest/compose.override.yaml. Only difference to a normal load-test Connect: it serves
+# /debug/pprof/* on :4195 (http.debug_endpoints=true). Pipeline, resources, CPU (2 replicas x 5) and
+# memory limits (1G) are the load-test overlay's. The command is the one of deploy/docker/connect.yaml
+# plus the --set, so SANZU_DELIVERY still picks the pipeline file.
+services:
+  connect:
+    command: [ "run", "--chilled", "--set", "http.debug_endpoints=true", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-exactly-once}.yaml" ]
