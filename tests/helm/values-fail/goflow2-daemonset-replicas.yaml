@@ -1,0 +1,6 @@
+# expect: a DaemonSet runs one pod per selected node
+connect:
+  sampleData: true
+goflow2:
+  kind: DaemonSet
+  replicas: 3

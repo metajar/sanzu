@@ -1,3 +1,4 @@
+{{- if eq .Values.goflow2.kind "Deployment" }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -10,3 +11,4 @@ spec:
   selector:
     matchLabels:
       {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "goflow2") | nindent 6 }}
+{{- end }}

@@ -1,0 +1,5 @@
+# expect: value must be one of 'Deployment', 'DaemonSet'
+connect:
+  sampleData: true
+goflow2:
+  kind: StatefulSet
