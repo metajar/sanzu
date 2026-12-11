@@ -229,19 +229,35 @@ class ConnectWatch:
             if e["Action"] == "oom" or self._caused(time.time(), e["id"], name, service):
                 if e["Action"] == "oom":
                     log("CONNECT OOM: %s was killed by the kernel for memory (docker event oom)" % name)
-                    self.unexpected.append(dict(ev, tail=self._tail(name, when)))
+                    self.unexpected.append(dict(ev, tail=self._tail(name, when, a.get("exitCode"))))
                 continue
-            ev["tail"] = self._tail(name, when)
+            ev["tail"] = self._tail(name, when, a.get("exitCode"))
             self.unexpected.append(ev)
             log("CONNECT EXIT NOT CAUSED BY THE HARNESS: %s exit code %s at %s; last log lines:\n%s"
                 % (name, ev["exit_code"], time.strftime("%H:%M:%S", time.localtime(when)), ev["tail"]))
 
-    @staticmethod
-    def _tail(name, when):
+    FATAL = re.compile(r"fatal error:|unexpected fault address|SIGSEGV|^panic:|goroutine \d+ \[running\]")
+
+    @classmethod
+    def _tail(cls, name, when, exit_code=None):
+        """The last 15 log lines before the exit. For exit 2 (a Go panic or a runtime fatal error: "fatal error:",
+        "unexpected fault address", SIGSEGV; the runtime prints those to stderr only, with no sanzu_exit line) the
+        block from the last such line on (up to 40 lines), since the stack comes after the message."""
         try:
-            out = subprocess.run(["docker", "logs", "--until", str(int(when) + 1), "--tail", "15", name],
+            out = subprocess.run(["docker", "logs", "--until", str(int(when) + 1), "--tail", "300", name],
                                  capture_output=True, text=True, timeout=30)
-            return "\n".join("    " + l for l in (out.stdout + out.stderr).splitlines()[-15:])
+            lines = (out.stdout + out.stderr).splitlines()
+            if str(exit_code) == "2":
+                hits = [i for i, l in enumerate(lines) if cls.FATAL.search(l)]
+                if hits:
+                    # the last crash block: its first fatal line (hits within 60 lines of each other are one block)
+                    start = hits[-1]
+                    for h in reversed(hits):
+                        if start - h <= 60:
+                            start = h
+                    return "    (runtime fatal error / panic, exit 2, no sanzu_exit line)\n" + "\n".join(
+                        "    " + l for l in lines[start:start + 40])
+            return "\n".join("    " + l for l in lines[-15:])
         except Exception as e:  # noqa: BLE001 - diagnostics must not fail the run
             return "    (no log: %s)" % e
 

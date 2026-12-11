@@ -38,6 +38,7 @@ test: ## Unit-level checks that need no running stack
 	python3 tests/sampling_error.py --static
 	python3 generator/flowgen.py --selftest
 	python3 tests/eo_lib.py --selftest
+	python3 tests/connect_watch_selftest.py
 	tests/loadtest_static.sh
 	tests/site_check.sh
 	python3 tests/provenance.py --static
