@@ -23,6 +23,7 @@ type capture struct {
 }
 
 type seriesRec struct {
+	Gauge bool    // a gauge (else a counter)
 	Calls int     // Incr/Set calls
 	Sum   float64 // counters: total
 	// gauges (data ages): the build epoch each set implies (clock at the set - value), so two
@@ -156,6 +157,7 @@ func (c *capture) NewGaugeCtor(name string, keys ...string) service.MetricsExpor
 				r.Max, r.MaxV = ep, v
 			}
 			r.Calls++
+			r.Gauge = true
 			r.Last, r.LastV = ep, v
 			c.mu.Unlock()
 		})
@@ -208,6 +210,7 @@ func byProcessor(m map[string]seriesRec) map[string]seriesRec {
 			a.Max, a.MaxV = v.Max, v.MaxV
 		}
 		a.LastV = v.LastV
+		a.Gauge = a.Gauge || v.Gauge
 		a.Calls += v.Calls
 		a.Sum += v.Sum
 		a.Last = v.Last
@@ -247,7 +250,11 @@ func diffMetrics(want, got map[string]seriesRec, slack float64) []string {
 		// forms share: how often depends on run time, not on the form.
 		core := strings.Contains(k, "processor=exporter") || strings.Contains(k, "processor=interface") ||
 			strings.Contains(k, "processor=geoip") || strings.Contains(k, "processor=prefix")
+		// An enricher's other gauges (entries, bytes, breaker_open, sync_interval_seconds) are set
+		// on its own clock too: a window may hold a set in one run and none in the other.
+		clock := (w.Gauge || g.Gauge) && !core
 		switch {
+		case clock && (w.Calls == 0 || g.Calls == 0):
 		case (w.Calls > 0) != (g.Calls > 0):
 			d = append(d, fmt.Sprintf("%s: %d calls (bloblang) vs %d (native)", k, w.Calls, g.Calls))
 		case gauge && core && (g.Calls < w.Calls || g.Calls > w.Calls+1):
@@ -258,6 +265,8 @@ func diffMetrics(want, got map[string]seriesRec, slack float64) []string {
 			(g.LastV != w.LastV || g.MinV != w.MinV || g.MaxV != w.MaxV):
 			d = append(d, fmt.Sprintf("%s: implied epoch last %.0f min %.0f max %.0f (bloblang) vs %.0f %.0f %.0f (native)",
 				k, w.Last, w.Min, w.Max, g.Last, g.Min, g.Max))
+		case clock && !gauge && w.LastV != g.LastV:
+			d = append(d, fmt.Sprintf("%s: last set to %v (bloblang) vs %v (native)", k, w.LastV, g.LastV))
 		}
 	}
 	return d
