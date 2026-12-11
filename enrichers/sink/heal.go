@@ -74,7 +74,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 	var origins []PartOrigin
 	var complete bool
 	for attempt := 0; ; attempt++ {
-		denied, err := s.healQuery(ctx, ci, "part_log", func(ctx context.Context) error {
+		denied, cause, err := s.healQuery(ctx, ci, "part_log", func(ctx context.Context) error {
 			var e error
 			origins, complete, e = s.be.PartOrigins(ctx, ci.day, parts, myHostsOf(s.topology(), ci.shard))
 			return e
@@ -83,7 +83,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			return err
 		}
 		if denied {
-			s.healCount(ci, HealNoLog, "system.part_log / system.query_log not readable for the sink's user (grants)", PartOrigin{Part: strings.Join(parts, ",")})
+			s.healCount(ci, HealNoLog, healDeniedDetail("system.part_log / system.query_log", cause), PartOrigin{Part: strings.Join(parts, ",")})
 			return nil
 		}
 		// settled: every young origin has its rollup parts logged. A missing one may only be a log that
@@ -157,7 +157,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		var prows []RawRow
 		var answered []string
 		reused := false
-		denied, err := s.healQuery(ctx, ci, "part_rows", func(ctx context.Context) error {
+		denied, cause, err := s.healQuery(ctx, ci, "part_rows", func(ctx context.Context) error {
 			var e error
 			prows, answered, e = s.be.PartRows(ctx, ci.day, ci.partition, o.Block, shardHosts)
 			if errors.Is(e, ErrBlockReused) {
@@ -170,7 +170,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			return err
 		}
 		if denied {
-			s.healCount(ci, HealNoLog, "the original part's rows are not readable for the sink's user", o)
+			s.healCount(ci, HealNoLog, healDeniedDetail("the original part's rows", cause), o)
 			continue
 		}
 		if reused {
@@ -248,8 +248,9 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 }
 
 // healQuery runs a heal's read. Transient failures are retried like any other query; a config error
-// (a missing grant) only disables this heal: the heal is a repair, it must not block ingestion.
-func (s *Sink) healQuery(ctx context.Context, ci claimInfo, what string, f func(ctx context.Context) error) (denied bool, err error) {
+// (a missing grant, a replica the sink cannot identify) or a third failure only disables this heal: the
+// heal is a repair, it must not block ingestion. cause is the error that made it give up.
+func (s *Sink) healQuery(ctx context.Context, ci claimInfo, what string, f func(ctx context.Context) error) (denied bool, cause error, err error) {
 	failures := 0
 	err = s.withRetry(ctx, ci.partition, what, func(ctx context.Context) error {
 		e := f(ctx)
@@ -260,12 +261,27 @@ func (s *Sink) healQuery(ctx context.Context, ci claimInfo, what string, f func(
 		// a grant that is missing, or a read that keeps failing, only gives up this heal (counted): the
 		// repair of a rollup must never hold the ingestion of its partition
 		if Classify(e) == ClassConfig || failures >= 3 {
-			denied = true
+			denied, cause = true, e
 			return nil
 		}
 		return e
 	})
-	return denied, err
+	return denied, cause, err
+}
+
+// healDeniedDetail words why a heal read gave up: a replica the sink cannot identify, a missing grant
+// (another config error), or a read that kept failing.
+func healDeniedDetail(what string, cause error) string {
+	var ie *IdentityError
+	switch {
+	case errors.As(cause, &ie):
+		return what + ": a replica could not be identified (" + ie.Error() + ")"
+	case Classify(cause) == ClassConfig:
+		return what + " not readable for the sink's user (grants)"
+	case cause != nil:
+		return what + ": the read kept failing (" + cause.Error() + ")"
+	}
+	return what + " not readable"
 }
 
 func myHostsOf(t Topology, shard int) []string {

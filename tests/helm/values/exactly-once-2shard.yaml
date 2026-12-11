@@ -1,0 +1,11 @@
+# Exactly-once delivery on 2 shards x 2 replicas: the ClickHouse shape of the k8s lab, where
+# hostName() (the pod name) and the system.clusters host_name (the Service) diverge and the sink
+# must still store each record once (k8s-lab root cause; U1 fixes the sink, this case renders the
+# topology it was found on). The fault matrix itself runs on Docker (`make test-eo-2shard`) or a
+# kind cluster (`make helm-kind`).
+clickhouse:
+  shardsCount: 2
+  replicasCount: 2
+connect:
+  delivery: exactly-once
+  sampleData: true

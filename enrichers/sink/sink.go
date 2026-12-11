@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -446,7 +447,22 @@ func (s *Sink) refreshTopology() {
 	defer cancel()
 	t, err := s.be.Check(ctx)
 	if err != nil {
-		return // transient; start-up checks are for Connect()
+		var ie *IdentityError
+		if !errors.As(err, &ie) {
+			return // transient; start-up checks are for Connect()
+		}
+		msg := ie.Error()
+		s.cfg.Log.Error("clickhouse error", "class", "config", "op", "topology", "err", err)
+		s.cfg.Metrics.Errors(ClassConfig.String(), 1)
+		// never over another reason (shard count, predecessor): those need a restart
+		if p := s.unhealthy.Load(); p == nil || strings.HasPrefix(*p, identityErrorPrefix) {
+			s.unhealthy.CompareAndSwap(p, &msg)
+		}
+		return
+	}
+	// the replicas could be told apart again (a DNS update during a ClickHouse restart): ready again
+	if p := s.unhealthy.Load(); p != nil && strings.HasPrefix(*p, identityErrorPrefix) {
+		s.unhealthy.CompareAndSwap(p, nil)
 	}
 	if old := s.topo.Load(); old != nil && t.Shards != old.Shards {
 		msg := fmt.Sprintf("sink: shard count changed from %d to %d: restart required", old.Shards, t.Shards)

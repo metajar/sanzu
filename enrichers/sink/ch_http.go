@@ -51,6 +51,7 @@ type HTTPBackend struct {
 	cur     atomic.Int32
 	cluster atomic.Pointer[string] // resolved cluster name
 	nShards atomic.Int32
+	ident   identityState // hostName() <-> system.clusters host_name (identity.go)
 }
 
 // NewHTTPBackend builds the backend; nothing is contacted until Check.
@@ -263,25 +264,29 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	if err != nil {
 		return topo, err
 	}
-	rows, _, err := b.selectJSON(ctx, "SELECT shard_num, shard_weight, replica_num, host_name FROM system.clusters WHERE cluster = "+sqlStr(cluster)+" ORDER BY shard_num, replica_num", url.Values{}, b.cfg.LookupTimeout)
+	entries, weights, err := b.readCluster(ctx, cluster)
 	if err != nil {
-		return topo, fmt.Errorf("sink: reading system.clusters as %s: %w", b.cfg.User, err)
+		return topo, err
 	}
-	if len(rows) == 0 {
-		return topo, fmt.Errorf("sink: cluster %q not found in system.clusters", cluster)
-	}
-	for _, r := range rows {
-		sh := int(jint(r, "shard_num"))
+	for i, e := range entries {
+		sh := e.shard
 		for len(topo.Replicas) < sh {
 			topo.Replicas = append(topo.Replicas, nil)
 		}
-		topo.Replicas[sh-1] = append(topo.Replicas[sh-1], jstr(r, "host_name"))
+		topo.Replicas[sh-1] = append(topo.Replicas[sh-1], e.host)
 		for len(topo.Weights) < sh {
 			topo.Weights = append(topo.Weights, 1)
 		}
-		if w := int(jint(r, "shard_weight")); w > 0 {
+		if w := weights[i]; w > 0 {
 			topo.Weights[sh-1] = w
 		}
+	}
+	// also with SkipChecks: no query that reports hostName() can be read without it
+	b.ident.resolveMu.Lock()
+	err = b.loadIdentity(ctx, cluster, entries)
+	b.ident.resolveMu.Unlock()
+	if err != nil {
+		return topo, err
 	}
 	topo.Shards = len(topo.Replicas)
 	b.nShards.Store(int32(topo.Shards))
@@ -447,7 +452,11 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 	res := LookupResult{RowsRead: resp.summary.ReadRows}
 	seen := map[int64]bool{}
 	for _, r := range rows {
-		res.Answered = append(res.Answered, jstr(r, "h"))
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return LookupResult{}, err
+		}
+		res.Answered = append(res.Answered, rep.host)
 		var found []json.Number
 		if err := json.Unmarshal(r["found"], &found); err != nil {
 			return LookupResult{}, fmt.Errorf("sink: lookup answer: %w", err)
@@ -460,6 +469,7 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 			}
 		}
 	}
+	sort.Strings(res.Answered)
 	sort.Slice(res.Hits, func(i, j int) bool { return res.Hits[i] < res.Hits[j] })
 	return res, nil
 }
@@ -521,7 +531,11 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 		if !want[jint(r, "o")] {
 			continue
 		}
-		h := PartHit{Offset: jint(r, "o"), Time: jint(r, "t"), Part: jstr(r, "part"), Replica: jstr(r, "h")}
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return nil, nil, err
+		}
+		h := PartHit{Offset: jint(r, "o"), Time: jint(r, "t"), Part: jstr(r, "part"), Replica: rep.host}
 		hits = append(hits, h)
 		parts[h.Part] = true
 	}
@@ -532,8 +546,14 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 	if err != nil {
 		return nil, nil, err
 	}
+	paths := map[string]string{} // replica -> replica_path
 	for _, r := range rrows {
-		answered[jstr(r, "h")] = true
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return nil, nil, err
+		}
+		answered[rep.host] = true
+		paths[rep.host] = jstr(r, "replica_path")
 	}
 	var ans []string
 	for a := range answered {
@@ -558,12 +578,16 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 	type key struct{ h, p string }
 	age := map[key]time.Duration{}
 	for _, r := range prows {
-		age[key{jstr(r, "h"), jstr(r, "name")}] = time.Duration(jint(r, "n")-jint(r, "m")) * time.Second
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return nil, nil, err
+		}
+		age[key{rep.host, jstr(r, "name")}] = time.Duration(jint(r, "n")-jint(r, "m")) * time.Second
 	}
 	// Keeper: is the part listed under its replica's parts node?
 	inKeeper := map[key]bool{}
-	for _, r := range rrows {
-		h, path := jstr(r, "h"), jstr(r, "replica_path")
+	for _, h := range ans {
+		path := paths[h]
 		zrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT name FROM system.zookeeper WHERE path = %s AND name IN (%s)`, sqlStr(path+"/parts"), strings.Join(pl, ",")), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return nil, nil, err
@@ -587,14 +611,25 @@ func (b *HTTPBackend) FetchesPending(ctx context.Context, day int, shard int) (b
 	if err != nil {
 		return false, err
 	}
-	sql := fmt.Sprintf(`SELECT count() AS c FROM clusterAllReplicas(%s, system.replication_queue) `+
-		`WHERE database = %s AND table = %s AND type = 'GET_PART' AND startsWith(new_part_name, %s) AND _shard_num = %d`,
-		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)+"_"), shard+1)
+	// Not filtered by _shard_num: under clusterAllReplicas it numbers the replicas, not the shards.
+	sql := fmt.Sprintf(`SELECT hostName() AS h, count() AS c FROM clusterAllReplicas(%s, system.replication_queue) `+
+		`WHERE database = %s AND table = %s AND type = 'GET_PART' AND startsWith(new_part_name, %s) GROUP BY h`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)+"_"))
 	rows, _, err := b.selectJSON(ctx, sql, b.lookupParams(sql), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return false, err
 	}
-	return len(rows) == 1 && jint(rows[0], "c") > 0, nil
+	var n int64
+	for _, r := range rows {
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return false, err
+		}
+		if rep.shard == shard+1 || rep.shard == 0 { // 0: no identity map (Check not run)
+			n += jint(r, "c")
+		}
+	}
+	return n > 0, nil
 }
 
 const maxHealLeaves = 2000 // INSERTs inside one merge result looked at; more: counted, not healed
@@ -701,8 +736,15 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	}
 	hostFilter := ""
 	if len(hosts) > 0 {
+		names, _, err := b.hostNames(ctx, hosts)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(names) == 0 {
+			return nil, false, nil // none of the shard's replicas can be named: read nothing, unfiltered least of all
+		}
 		var hl []string
-		for _, h := range hosts {
+		for _, h := range names {
 			hl = append(hl, sqlStr(h))
 		}
 		hostFilter = " AND hostName() IN (" + strings.Join(hl, ",") + ")"
@@ -734,7 +776,11 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	}
 	byName := map[string][]ev{}
 	for _, r := range rows {
-		e := ev{typ: jstr(r, "event_type"), qid: jstr(r, "query_id"), host: jstr(r, "h"), rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0)}
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return nil, false, err
+		}
+		e := ev{typ: jstr(r, "event_type"), qid: jstr(r, "query_id"), host: rep.host, rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0)}
 		_ = json.Unmarshal(r["merged_from"], &e.from)
 		n := jstr(r, "part_name")
 		byName[n] = append(byName[n], e)
@@ -969,15 +1015,22 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 		return nil, nil, err
 	}
 	params := b.lookupParams("")
-	var hl []string
-	for _, h := range replicas {
-		hl = append(hl, sqlStr(h))
-	}
-	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p `+
-		`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _partition_id = %s AND _block_number = %d GROUP BY o, t, p`,
-		sqlStr(cluster), b.tbl(b.cfg.LocalTable), strings.Join(hl, ","), sqlStr(strconv.Itoa(day)), block), params, b.cfg.LookupTimeout+2*time.Second)
+	names, omitted, err := b.hostNames(ctx, replicas)
 	if err != nil {
 		return nil, nil, err
+	}
+	var hl []string
+	for _, h := range names {
+		hl = append(hl, sqlStr(h))
+	}
+	var rows []map[string]json.RawMessage
+	if len(hl) > 0 {
+		rows, _, err = b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p `+
+			`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _partition_id = %s AND _block_number = %d GROUP BY o, t, p`,
+			sqlStr(cluster), b.tbl(b.cfg.LocalTable), strings.Join(hl, ","), sqlStr(strconv.Itoa(day)), block), params, b.cfg.LookupTimeout+2*time.Second)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	out := make([]RawRow, 0, len(rows))
 	for _, r := range rows {
@@ -993,7 +1046,13 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 	}
 	var ans []string
 	for _, r := range rrows {
-		ans = append(ans, jstr(r, "h"))
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return nil, nil, err
+		}
+		if !omitted[rep.host] { // a replica the rows were not read from did not answer for them
+			ans = append(ans, rep.host)
+		}
 	}
 	sort.Strings(ans)
 	return out, ans, nil
