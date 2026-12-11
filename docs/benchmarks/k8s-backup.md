@@ -17,7 +17,7 @@ work, since the lead's message reached this session late.)
 SeaweedFS `chrislusf/seaweedfs:4.57` (latest tag at the time; MinIO's community images are no longer published),
 one pod, ns `s3`, 20 Gi local-path PVC, manifest `deploy/helm/examples/lab/seaweedfs-s3.yaml`. S3 keys are random,
 held in Secret `seaweedfs-s3` (ns `s3`) and `sanzu-backup-s3` (ns `sanzu`); neither is in the repo.
-Bucket `sanzu-backup` created with the aws cli (a pod `awscli` in ns `s3`, left running as a lab tool).
+Bucket `sanzu-backup` created with the aws cli from a temporary pod `awscli` in ns `s3` (amazon/aws-cli:2.17.0). Delete such a helper pod afterwards: a bare pod with no controller makes `kubectl drain` refuse the node (it stopped the first H8 drain attempt).
 
 lab-values.yaml (the only change for H5):
 
