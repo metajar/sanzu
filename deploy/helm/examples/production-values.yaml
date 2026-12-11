@@ -164,8 +164,10 @@ clickhouse:
   # ScheduleAnyway). ClickHouse and Keeper use HARD pod anti-affinity here: one ClickHouse pod and one
   # Keeper pod per node. Node arithmetic: ClickHouse needs shardsCount x replicasCount = 2 x 2 = 4
   # schedulable nodes (the 50,000 flows/s variant below: 4 x 2 = 8); Keeper needs 3, which may be
-  # the same nodes (the two kinds do not repel each other). Use 5 nodes or more: with exactly 4 a
-  # lost or cordoned node leaves a ClickHouse pod Pending until the node returns. Why required: on
+  # the same nodes (the two kinds do not repel each other). On node-pinned (local) volumes a
+  # ClickHouse pod whose node is lost or cordoned stays Pending until that node returns, whatever
+  # the node count (its shard runs on one replica meanwhile); with network storage a fifth node
+  # lets it reschedule at once. Why required: on
   # local-path / node-pinned volumes a drain of a node holding two ClickHouse pods cannot finish (the
   # operator's PodDisruptionBudget, maxUnavailable 1, is held by the first pod, which stays Pending on
   # its node-pinned volume: docs/benchmarks/k8s-chaos.md, "Drain blocked by a PDB"). With one pod per
