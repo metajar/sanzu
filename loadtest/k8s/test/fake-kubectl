@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Stand-in for kubectl in selftest.sh: answers the calls measure.sh makes with canned output. State
+# (a sample counter) lives in $FAKE_STATE so produced/stored/lag move like a healthy run, or like a
+# slow one when FAKE_MODE=slow (Connect stores 60% of the target and the lag grows).
+set -u
+args="$*"
+st=${FAKE_STATE:?}; n=$(cat "$st" 2>/dev/null || echo 0)
+rate=${FAKE_RATE:-50000}; dt=${FAKE_DT:-30}
+case $args in
+  *"get ns"*) echo namespace/sanzu ;;
+  *"strimzi.io/kind=Kafka"*) echo -n sanzu-kafka-dual-0 ;;
+  *"clickhouse.altinity.com/chi="*) printf 'chi-sanzu-sanzu-0-0-0\nchi-sanzu-sanzu-1-0-0\n' ;;
+  *"get secret"*"jsonpath"*) echo -n secretvalue | base64 ;;
+  *"exec -i"*"sh -s"*) cat >/dev/null ;;
+  *"kafka-get-offsets.sh"*|*"sh -c"*kafka*)
+    n=$((n + 1)); echo $n > "$st"
+    prod=$((1000000 + n * rate * dt)); stored_frac=${FAKE_STORE_FRAC:-1}
+    commit=$((1000000 + n * rate * dt * stored_frac / 100)); lag=$((prod - commit))
+    echo '#offsets'; echo "flows-raw:0:$((prod / 2))"; echo "flows-raw:1:$((prod - prod / 2))"
+    echo '#group'
+    echo 'GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID'
+    echo "sanzu-connect flows-raw 0 $((commit / 2)) $((prod / 2)) $((lag / 2)) c1 /10.0.0.1 x"
+    echo "sanzu-connect flows-raw 1 $((commit - commit / 2)) $((prod - prod / 2)) $((lag - lag / 2)) c2 /10.0.0.2 x"
+    ;;
+  *"rm -rf"*) ;;
+  *"toStartOfMinute"*) printf 'minute\trows\tper_s\n2026-12-11 10:00:00\t3000000\t50000\n' ;;
+  *"SELECT count()"*)
+    stored_frac=${FAKE_STORE_FRAC:-100}
+    echo $((500000 + n * rate * dt * stored_frac / 200)) ;;
+  *"top pod"*)
+    printf 'sanzu-connect-abc-1   4800m   900Mi\nsanzu-connect-abc-2   4700m   880Mi\nchi-sanzu-sanzu-0-0-0   2100m   2Gi\nchi-sanzu-sanzu-1-0-0   2000m   2Gi\nchk-sanzu-keeper-0   120m   200Mi\nsanzu-kafka-dual-0   900m   1500Mi\nsanzu-kafka-entity-operator-x   5m   300Mi\nsanzu-loadgen-0-xyz   600m   150Mi\n' ;;
+  *"top node"*) echo "node1 8000m 50% 9000Mi 55%" ;;
+  *"get pods"*"custom-columns"*) printf 'POD RESTARTS REASON\nsanzu-connect-abc-1 0 <none>\n' ;;
+  *"get pods"*"component=loadgen"*) echo pod/sanzu-loadgen-0 ;;
+  *"get pods"*) echo "NAME READY" ;;
+  *"get job"*) echo '{}' ;;
+  *"logs"*) echo "line" ;;
+  *) echo "fake-kubectl: unhandled: $args" >&2; exit 1 ;;
+esac
