@@ -257,6 +257,28 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   healthy, both Prometheus dashboards populated, `SanzuSinkConfigError` and `SanzuKafkaLagTimeHigh` fired and resolved
   in controlled tests ([docs/benchmarks/k8s-monitoring.md](docs/benchmarks/k8s-monitoring.md)); install steps in
   deploy/helm/README.md "Monitoring hooks".
+- **Collector producer that rides out a Kafka broker restart** ([goflow2/README.md, Producer](goflow2/README.md#producer),
+  [docs/benchmarks/goflow2-producer.md](docs/benchmarks/goflow2-producer.md)): the chart and the Docker stack run a Sanzu build of
+  goflow2 v2.2.7 (`images.goflow2`, default `ghcr.io/metajar/sanzu-goflow2`, `make goflow2-image`) with a patch that adds producer
+  flags and moves to IBM/sarama v1.62.0. Defaults (`goflow2.producer.*`): acks=all, idempotent producer with one in-flight produce
+  per broker, produce and metadata retries covering 60 s (600 x 100 ms), metadata refresh 1 m, a 100,000-flow buffer. A flow the
+  producer still gives up on is counted in `goflow2_kafka_dropped_flows_total` (new alert `SanzuCollectorKafkaDrops`, critical).
+  Stock goflow2 (acks=1, 3 retries in about 0.3 s, failures only logged) lost 24 and 72 flows in 2 of 4 broker-delete / drain runs on
+  the k3s lab; the Sanzu build, in 3 broker kills and 1 node drain on the same lab, gave goflow2's count = Kafka's offsets exactly,
+  0 missing and 0 duplicated rows, drop counter 0, and two SIGTERMs under traffic lost nothing. Measured at a low rate (about 40-70
+  flows/s): the throughput limit of one in-flight produce per broker and a shutdown during a broker outage are not measured. A mock-broker
+  test in the image build (30 runs per failure mode: broker restart, lost reply) checks 0 missing and consistent sequence numbers.
+- **Chaos tests on Kubernetes** (`tests/k8s/chaos.sh`, [docs/benchmarks/k8s-chaos.md](docs/benchmarks/k8s-chaos.md)): node drain, Kafka
+  broker delete and Keeper leader delete against a live release, each audited end to end (goflow2 count = Kafka offsets, raw rows =
+  offsets per partition with none missing or twice, replicas and shards agree, rollups = raw per replica, provenance audit, DLQ,
+  waiting claims, Connect restarts, replication, integrity alerts). On the 3-node k3s lab every record that reached Kafka was stored
+  exactly once in every run; a Keeper leader loss recovered in 10 s. `tests/k8s/restore-drill.sh`
+  ([docs/benchmarks/k8s-restore-drill.md](docs/benchmarks/k8s-restore-drill.md)) scripts the documented rollup restore (backup,
+  TRUNCATE + RESTORE of `flows_5m_local` / `flows_1h_local` with Connect at 0, audit); only its read-only dry run has been run.
+- **ClickHouse and Keeper anti-affinity choices**: `clickhouse.antiAffinity` / `keeper.antiAffinity` (`preferred`, the default, or
+  `required`) with `topologyKey`; `production-values.yaml` uses `required` for both. deploy/helm/README.md "Production checklist" now
+  covers draining a node: with node-pinned volumes and the operator's PodDisruptionBudget (maxUnavailable 1) a drain of a node that
+  holds two ClickHouse pods cannot finish (seen on the lab).
 ### Changed
 
 - **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
@@ -290,6 +312,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     `clickhouse.auth.existingSecret`, to your own Secret).
   - Set `images.connect` to your copy of the Sanzu Connect image: 0.1.1 ran the stock image, which this
     chart refuses.
+  - Set `images.goflow2` to your copy of the Sanzu goflow2 image (or pull `ghcr.io/metajar/sanzu-goflow2`): the
+    chart passes producer flags the stock `netsampler/goflow2` image does not have, and refuses it.
   - Apply the new ClickHouseInstallation **before** `helm upgrade` and wait until every replica has the
     `sanzu_tiered` policy: the migrations run in a `pre-upgrade` hook against the deployed ClickHouse, and
     `0213` needs the policy there.
@@ -420,7 +444,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   the row set (counted). Triage: run the provenance audit first; 0 duplicate pairs and
   nothing missing means raw is right, rebuild all three rollups from raw (docs/rollups.md). It can be one rollup, two
   or all three.
-- The provenance audit sees nothing before Kafka (UDP loss, goflow2's `acks=1` producer), nor at a
+- The provenance audit sees nothing before Kafka (UDP loss, flows the collector's producer dropped), nor at a
   window's edges, in a partition with no stored row, or past raw retention, so a clean audit does not
   prove that nothing was lost: it reported 0 missing for a deliberate 150,000-record loss with
   nothing stored around it (docs/schema.md, Audit).
