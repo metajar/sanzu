@@ -257,7 +257,7 @@ python3 connect/data/tools/geoip_compile.py COUNTRY.mmdb ASN.mmdb my-gen/geoip.m
     <pre><code>kubectl -n sanzu rollout restart deployment/sanzu-connect</code></pre>
     <p>If you changed <code>connect.env</code>, <code>helm upgrade</code> restarts the pods for you.</p></li>
 </ol>
-<p>The repository renders and checks <code>dataVolume</code>, but has not run it on a cluster.</p>
+<p>The repository renders and checks <code>dataVolume</code>. On a cluster it has run only from a ConfigMap (the k3s lab, since its 0.2.0 upgrade); a PVC, image volume or Secret source has not been run.</p>
 
 <h3 id="connect-sampledata-true-demos"><code>connect.sampleData: true</code> (demos)</h3>
 <p>The chart packages the checkout's <code>gen/</code> into a ConfigMap. <code>helm upgrade</code> picks up rebuilt files, and the changed checksum restarts Connect. The chart refuses to render when the Connect files exceed 900 KiB, about 8-9 thousand interfaces.</p>

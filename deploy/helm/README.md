@@ -743,6 +743,7 @@ Still to check on a real multi-node cluster:
 - durability on real storage classes (the lab used local-path), including a whole-node loss;
 - throughput and sizing on Kubernetes (milestone 4 / 7): the k3s lab figure is a ceiling under heavy CPU steal, not a capacity figure ([k8s-lab-ceiling.md](../../docs/benchmarks/k8s-lab-ceiling.md); Docker numbers in [Sizing and scaling](#sizing-and-scaling));
 - cert-manager issuance (only rendered and schema-checked here), and SSO against the real IdP.
-- `connect.dataVolume` (a volume mounted at `/connect/data` inside the read-only `/connect` ConfigMap mount). It is rendered and asserted, but the kind run uses the sample data (`connect.sampleData: true`).
+- `connect.dataVolume` from a PVC, an image volume or a Secret. The kind run uses the sample data (`connect.sampleData: true`); the k3s lab
+  has run `dataVolume` from a ConfigMap (its own `gen/`, exporter names resolved) since its 0.2.0 upgrade.
 
 Tools (helm, kubeconform, kubectl, kind) are pinned and downloaded with sha256 checks into `$SANZU_TOOLS_DIR` (default `~/.cache/sanzu/tools`) by `tests/helm/tools.sh`. Nothing is installed system-wide.
