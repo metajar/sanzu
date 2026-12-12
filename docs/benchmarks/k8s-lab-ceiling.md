@@ -14,7 +14,9 @@ Raw per-cell files: [results/k8s-lab-20261212/](results/k8s-lab-20261212/) (`sum
 
 - With the loader running, the lab stored **8.6k rows/s** (50k offered; 37.4k/s produced). Consuming a backlog with nothing
   else running, it stored **14.1-14.6k rows/s**, the same with 2, 4 or 6 Connect replicas.
-- ClickHouse used **15.7-24.8 cores** (all 4 replicas) for that, **1,073-2,120 CPU-us per stored row** (Docker 1 shard x 2
+  So P3 does not demonstrate that Connect scales with replicas: every cell is INVALID (steal) and the result is flat
+  because ClickHouse limits it. It only shows that Connect is not the limit here.
+- ClickHouse used **15.7-24.8 cores** (all 4 replicas) for that, **1,073-2,120 CPU-us per stored row** at 8.6-14.6k rows/s (3,930 at 4.5k rows/s in the smoke: the cost is mostly per part, so per row it is highest at low rates) (Docker 1 shard x 2
   replicas: ~612 at 8k flows/s, `connect-profile.md`). Connect used **1.0-1.6 cores** (70-142 us per row).
 - Every loaded cell ran with **17-47 % CPU steal** on the nodes (1 % when idle, with this workstation quiet): the k3s VMs
   together want more physical CPU than the hypervisor gives them, and ClickHouse is most of that demand. Under the
@@ -87,8 +89,10 @@ window (`chparts.tsv`), against the pods' CPU (kubectl top):
 | 5 | **Merge settings** (background pool, `merge_selecting_sleep_ms`, parts to merge at once) and **rollup count** (five targets per INSERT) | Rollup merges 1.4-2.2 cores; fewer or coarser rollups or lazier merges cut it; estimate -1-2 cores, product decision for the rollups | Docker A/B per setting; rollup count is a product question |
 | 6 | **`async_insert`** | ClickHouse would batch small INSERTs into bigger parts by itself, but its deduplication differs from the block tokens exactly-once relies on: high correctness risk | Only after 1-4, with the full exactly-once fault matrix |
 
-Sizing consequence (extrapolation, not measured): at this lab's 1,073-2,120 CPU-us per row, 50k rows/s on 2x2 would need
-~54-106 cores of this hypervisor's CPU for ClickHouse alone; Connect would need ~3.5-7 cores (70-142 us/row).
+Sizing consequence (extrapolation, not measured): at this lab's 1,073-2,120 CPU-us per row (the cells at 8.6-14.6k rows/s),
+50k rows/s on 2x2 would need ~54-106 cores of this hypervisor's CPU for ClickHouse alone; Connect would need ~3.5-7 cores
+(70-142 us/row). The ClickHouse figure is probably an upper bound: the cost is mostly per part, and per row it fell from
+3,930 (4.5k rows/s) to 1,073-2,120 as the rate and the rows per INSERT grew, so a linear scale-up overstates it.
 
 ## Method and conditions
 

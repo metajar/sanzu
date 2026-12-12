@@ -374,7 +374,9 @@ connect:
   pipeline:
     threads: -1
     # Decode/normalize/enrich (CONNECT_PIPELINE): native (the sanzu_flow processor, default) or
-    # bloblang (connect/processors/*.yaml: the same rows and metrics, ~5x the CPU per flow).
+    # bloblang (connect/processors/*.yaml: the same rows and metrics; Connect CPU per stored row 464
+    # against native 67 CPU-us, 6.9x, exactly-once, 8,000 flows/s, Docker load-test stack,
+    # docs/benchmarks/connect-profile.md).
     # Fall back to bloblang if you suspect the native path; docs/enrichment.md, "Pipeline form".
     mode: native
     # checkpointLimit: 20000

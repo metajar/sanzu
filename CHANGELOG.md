@@ -8,7 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 ## [Unreleased]
 
 - k3s load kit: node CPU steal per run (INVALID verdict above 5 %), CPU per stored row and a replica-scaling driver (`loadtest/k8s/p3.sh`).
-- Benchmarks: the k3s lab's ceiling at a 50,000 flows/s target (`docs/benchmarks/k8s-lab-ceiling.md`): 50k is not reachable on that lab. It stores 8.6k rows/s with the loader running and 14.1-14.6k rows/s from a backlog, the same with 2, 4 or 6 Connect replicas, under 17-47 % CPU steal. The limit is hypervisor CPU, driven by ClickHouse's per-part cost on 2 shards x 2 replicas (1,073-2,120 CPU-us per row; Connect 70-142). goflow2 took 50k flows/s of NetFlow/IPFIX into Kafka with 0 drops. Includes a per-part cost breakdown and ranked levers (not implemented).
+- Benchmarks: the k3s lab's ceiling at a 50,000 flows/s target (`docs/benchmarks/k8s-lab-ceiling.md`): 50k is not reachable on that lab. It stores 8.6k rows/s with the loader running and 14.1-14.6k rows/s from a backlog, the same with 2, 4 or 6 Connect replicas, under 17-47 % CPU steal. The limit is hypervisor CPU, driven by ClickHouse's per-part cost on 2 shards x 2 replicas (1,073-2,120 CPU-us per row at 8.6-14.6k rows/s, 3,930 at 4.5k: mostly a per-part cost; Connect 70-142). goflow2 took 50k flows/s of NetFlow/IPFIX into Kafka with 0 drops. Includes a per-part cost breakdown and ranked levers (not implemented).
 
 Operations monitoring (Kafka lag in records and time, retention headroom, 23 operations alerts and the
 "Sanzu operations" dashboard) and accuracy guards: the collector's decode queue is bounded, Connect's ClickHouse insert settings are
@@ -22,8 +22,10 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 - **Native hot path** (`sanzu_flow`, [docs/enrichment.md](docs/enrichment.md#pipeline-forms)), the new default:
   one Go processor in the Sanzu builds of Connect and Bento decodes, normalizes and enriches each record and writes
-  the row, about 19 µs of CPU per flow against about 183 µs for the Bloblang form (`BenchmarkPipeline`, 1 core;
-  12-14 µs against 82-92 µs on 4), with about 290 allocations per flow against 1,500. Rows, `enrich_missing` flags, `sanzu_enrich_*` metrics and DLQ records are the same
+  the row. Connect CPU per stored row: 67 CPU-µs against 464 for the Bloblang form (6.9x less), exactly-once at 8,000
+  flows/s on the Docker load-test stack, same host state (docs/benchmarks/connect-profile.md); mallocs per row 145
+  against 1,510. (The processor alone, in-process `BenchmarkPipeline` on the golden records: about 19 against 183 µs per
+  flow on 1 core.) Rows, `enrich_missing` flags, `sanzu_enrich_*` metrics and DLQ records are the same
   byte for byte: a golden test for both forms, a differential test (fleet data, every field and enum, address
   lengths, missing, zero and max values, broken and unusual data files) and a fuzz test check it in `make test`.
   A record it does not model exactly (6 of the 2,044 golden records that fail decode, 5 with a bad address
@@ -48,7 +50,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode; throughput
   and CPU against at-least-once in docs/benchmarks/exactly-once.md: at 8,000 flows/s both modes keep up, exactly-once uses about 40 %
   less Connect CPU and about twice the ClickHouse CPU per row (about +5 % in total); at a 50,000 flows/s target both stop at
-  about 18,000 rows/s (Connect CPU). The single-block INSERT makes a 50,000-row INSERT about 28 % slower and halves its memory.
+  about 18,000 rows/s (at-least-once limited by Connect CPU, exactly-once most likely by ClickHouse: its INSERT replica was
+  CPU-throttled in 98-100 % of periods in the later profile runs, docs/benchmarks/connect-profile.md). The single-block INSERT makes a 50,000-row INSERT about 28 % slower and halves its memory.
   - A stop of Connect during an INSERT of unknown outcome no longer leaves the rollups short uncounted. A graceful stop keeps
     the identical retry (`shutdown_timeout` 45 s; compose `stop_grace_period` and Helm `terminationGracePeriodSeconds` 60 s).
     After a hard stop the next owner heals: for rows stored in a part younger than `identical_retry_timeout` that it did not

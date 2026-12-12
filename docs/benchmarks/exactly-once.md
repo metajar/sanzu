@@ -68,10 +68,21 @@ replicas x 5 CPUs. The runs are listed here because both arms hit the same ceili
 | at-least-once | 2 (the window's deadline stopped the third) | 17,964 and 17,233 | 7.75-7.90 | 2.77-2.97 |
 | exactly-once | 4 | 17,928, 18,299, 18,070, 18,043 | 7.79-8.09 | 4.84-5.28 |
 
-Both arms are limited by Connect CPU (about 7.9 of the 10 cores) at about 18,000 rows/s, with no throughput cost for exactly-once at
-that ceiling. The reports' "loss" is the backlog left when the run ended (not drained), not lost rows. At the ceiling both arms
-spend about 7.9 Connect cores on about 18,000 rows/s (about 440 CPU-s per 1M rows), so the 40 % Connect saving seen at 8,000 flows/s
-does not appear there; why is not measured. Size Connect as for at-least-once.
+**Corrected 2026-12-12 (task prod-perf, [connect-profile.md](connect-profile.md)):** these runs do NOT show that both arms
+are limited by Connect CPU.
+- **At-least-once was Connect-bound.**
+- **Exactly-once was most likely ClickHouse-bound.** All its INSERTs go to clickhouse-01 (3 CPU). In the later profile runs
+  with the same Bloblang pipeline, container limits and 50,000 flows/s target, clickhouse-01 was CPU-throttled in 98-100 % of
+  the cgroup periods in exactly-once. In at-least-once it was throttled in 8-9 % (28-30 of 331). The runs above did not
+  record throttling, but their ClickHouse cores (4.84-5.28 of 6) match clickhouse-01 at its limit plus a busy second replica.
+- **With the native `sanzu_flow` pipeline, both arms are ClickHouse-bound on this bench.** Connect used 1.5 cores at
+  17.9k rows/s in exactly-once and 4.3 cores at 31.3k rows/s in at-least-once.
+- **On the 2-shard k3s lab,** ClickHouse cost 1,073-3,930 CPU-us per stored row under heavy CPU steal
+  ([k8s-lab-ceiling.md](k8s-lab-ceiling.md)).
+
+What the runs do show is unchanged: at the ceiling both arms spent about 7.9 Connect cores on about 18,000 rows/s (about 440
+CPU-s per 1M rows, Bloblang pipeline), so the 40 % Connect saving seen at 8,000 flows/s does not appear there. The reports'
+"loss" is the backlog left when the run ended (not drained), not lost rows.
 
 ### Single-block INSERT: cost of `input_format_parallel_parsing = 0`
 
@@ -103,4 +114,5 @@ catch-up (900,000 records drained in 83 s at the shipped 1 GiB limit, host load 
 
 Taken earlier on a loaded host (1-minute load 35-50) by the sink's author: at-least-once stored 12,000-15,000 rows/s and exactly-once
 about 8,000 rows/s at a 1 GiB Connect limit. The quiet-window runs above supersede them: at 8,000 flows/s both modes keep up, and at a
-50,000 flows/s target both stop at about 18,000 rows/s.
+50,000 flows/s target both stop at about 18,000 rows/s (at-least-once limited by Connect, exactly-once most likely by ClickHouse:
+see the correction above).

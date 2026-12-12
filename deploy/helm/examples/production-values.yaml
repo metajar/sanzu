@@ -4,8 +4,10 @@
 #
 # ONE FILE, not two (production-10k / production-50k): only the 10k profile rests on measurements.
 # 50,000 flows/s is above anything measured (the shipped configuration stored about 18,000 rows/s
-# on one 16-vCPU host, Connect-bound: docs/benchmarks/exactly-once.md, "50,000 flows/s target"), so
-# its numbers are linear extrapolations. Keeping them as commented overrides beside the measured
+# on one 16-vCPU host: docs/benchmarks/exactly-once.md, "50,000 flows/s target"; exactly-once was
+# most likely ClickHouse-bound there, not Connect-bound, see the correction in that section), so
+# its numbers are extrapolations. ClickHouse, not Connect, dominates the sizing: its per-part cost
+# is under study (task ch-efficiency, docs/benchmarks/k8s-lab-ceiling.md). Keeping them as commented overrides beside the measured
 # ones makes the difference visible and keeps them from being rendered, linted or installed as if
 # they were a tested profile.
 #
@@ -13,6 +15,8 @@
 # a measurement; (judgement) is neither; (chart default) is the chart's value, kept):
 #   LB-B  docs/benchmarks/load-test-b.md#sizing            Connect cores per flow, ClickHouse cores, replica counts
 #   EO    docs/benchmarks/exactly-once.md                   CPU-s per 1M rows, exactly-once, 8,000 flows/s and ~18,000 flows/s
+#   CP    docs/benchmarks/connect-profile.md                native sanzu_flow vs Bloblang Connect CPU; ClickHouse CPU per row, 1 shard x 2 (Docker)
+#   K8S   docs/benchmarks/k8s-lab-ceiling.md                2 shards x 2 replicas on the k3s lab: ClickHouse CPU per row under CPU steal
 #   ST    docs/benchmarks/storage.md                        bytes per flow on disk, GB/day and TB per retention at 10,000 and 50,000 flows/s
 # Everything else is the chart's default (deploy/helm/sanzu/values.yaml), unchanged.
 #
@@ -51,7 +55,10 @@ goflow2:
 # 3 replicas x 2 CPU = 6 cores at 10,000 flows/s: LB-B plans Connect at 70 % of its cores at the
 # peak, 10,000 -> 6 cores -> 3 x 2. Cross-check against EO: exactly-once spends 286 CPU-s per 1M
 # rows at 8,000 flows/s and about 440 CPU-s per 1M rows at the ~18,000 rows/s ceiling, so 10,000
-# flows/s needs 2.9 to 4.4 cores; 6 cores is 70 % utilisation at the worse figure.
+# flows/s needs 2.9 to 4.4 cores; 6 cores is 70 % utilisation at the worse figure. Those are the
+# Bloblang pipeline's figures. The native sanzu_flow pipeline (default) measured 67-84 CPU-s per 1M
+# rows in exactly-once (CP, Docker, 8,000 flows/s and a 50,000 flows/s target) and 70-142 on the
+# k3s lab (K8S), so 6 cores is generous for it; it is kept for the Bloblang fallback (pipeline.mode).
 # Memory 1Gi request = limit: exactly-once holds rows serialized and bounds them
 # (connect.sink.maxInFlightRows); measured peak 363 MiB at 8,000 flows/s (EO), and a 900,000-record
 # catch-up drained at the 1 GiB limit (docs/benchmarks/insert-faults.md, exactly-once mode). Each
@@ -119,7 +126,13 @@ kafka:
 # flows/s: at 10,000 flows/s 4.5 cores in total across the cluster, 1.1 per replica when four
 # replicas share it (extrapolated), planned at 70 % -> 1.6 -> request 2 (the same 30 % headroom
 # LB-B applies). The 18,000 rows/s runs spent 280 CPU-s per 1M rows (4.8-5.3 cores), lower, so
-# 446 is the conservative one. Dashboards and searches come on top of ingest: the ingest figure does
+# 446 is the conservative one. LATER MEASUREMENTS ARE HIGHER: 612-680 CPU-s per 1M rows on the same
+# Docker bench on a slower host state (CP, exactly-once, 8,000 flows/s, the INSERT replica at its
+# 3-CPU limit), and 1,073-3,930 on the 2-shard k3s lab (K8S: 4,500-14,600 rows/s, all under 17-47 %
+# CPU steal). The cost is mostly per part (replication fetches, Keeper, merges), so per row it falls as
+# INSERTs grow and is highest at low rates. At 10,000 flows/s the lab figure would need ~11-21 cores
+# across the four replicas, not 4.5: re-check this request on your hardware before go-live
+# (task ch-efficiency studies the per-part cost). Dashboards and searches come on top of ingest: the ingest figure does
 # not include them (judgement: the query lanes cap them, README "Query lanes").
 # Memory 8Gi (chart default, kept): ingest ran in 2 GB limits at 32,000 rows/s (LB-B, resources
 # table); the rest is for queries, merges of multi-TB tables and the query cache (512 MiB). The
@@ -238,23 +251,28 @@ grafana:
     size: 1Gi
 
 # ================================================================ 50,000 flows/s (all EXTRAPOLATED)
-# Not measured: the shipped configuration stored ~18,000 rows/s on one host (Connect-bound), and
-# 50,000 was not reached. Treat as a starting point for a staged ramp (10k -> 20k -> 35k -> 50k)
-# with lag, Connect CPU and ClickHouse CPU watched at each step, not as a promise.
+# Not measured: the shipped configuration stored ~18,000 rows/s on one host (exactly-once most
+# likely ClickHouse-bound, EO correction), the k3s lab stored 8,600-14,600 rows/s under CPU steal
+# (K8S), and 50,000 was not reached. CLICKHOUSE DOMINATES THIS SIZING and its per-part cost is under
+# study (task ch-efficiency): the ClickHouse figure below is a wide range, not a plan. Treat it all
+# as a starting point for a staged ramp (10k -> 20k -> 35k -> 50k) with lag, Connect CPU and
+# ClickHouse CPU watched at each step, not as a promise.
 # Replace the connect:, clickhouse: and kafka: values above with:
 #
-#   connect:                          # LB-B: 50,000 -> 30 cores -> 8 x 4 (440 CPU-s per 1M rows x 50,000 = 22 cores,
-#     replicas: 8                     #   / 0.7 = 31 cores). The busiest exporter must fit one replica (~9,800 flows/s at 4 cores).
-#     resources:
-#       requests: {cpu: "4", memory: 1Gi}
-#       limits: {memory: 1Gi}
+#   connect:                          # native sanzu_flow, exactly-once: 84 CPU-s per 1M rows (CP, Docker, 50k target) to
+#     replicas: 4                     #   142 (K8S, under steal) x 50,000 = 4.2-7.1 cores, / 0.7 = 6-10 -> 4 x 3. The busiest
+#     resources:                      #   exporter must fit one replica: ~8,500 flows/s (load-test-b K5) x 142 us = 1.2 cores.
+#       requests: {cpu: "3", memory: 2Gi}   # 2Gi (judgement): at 1Gi and a 50k target the held rows filled GOMEMLIMIT
+#       limits: {memory: 2Gi}               #   and GC took 56 % of Connect CPU (CP). Bloblang fallback: 8 x 4 (LB-B, 440 CPU-s/1M).
 #
-#   clickhouse:                       # 446 CPU-s per 1M rows x 50,000 = 22 cores over 8 replicas = 2.8 each, /0.7 = 4.
+#   clickhouse:                       # 612 (CP, 1x2 Docker) to 2,120 (K8S, 2x2, under steal) CPU-s per 1M rows x 50,000 =
+#                                     #   31-106 cores over 8 replicas = 3.8-13 each, /0.7 = 5.5-19. The upper end is probably
+#                                     #   high (per-part cost falls per row as INSERTs grow); measure at each ramp step.
 #     shardsCount: 4                  # ST: 27.8 TB per replica for one shard at 50,000 flows/s -> 7.0 TB with 4 shards
 #     replicasCount: 2                #   (raw 2.50 + 1m 0.46 + 5m 5.27 + 1h 19.57 = 27.8, plus sketches <= 1.35 TB (5m, 30 d)
 #     storage: {size: 10Ti}           #   and <= 3.5 TB (1h), /4 shards = ~1.2 TB: ~8.2 TB, +20 % = 9.9 TB -> 10Ti).
 #     resources:
-#       requests: {cpu: "4", memory: 8Gi}
+#       requests: {cpu: "8", memory: 8Gi}   # 8: inside the 5.5-19 range above (judgement), to be set from the ramp
 #       limits: {memory: 8Gi}
 #
 #   kafka:
