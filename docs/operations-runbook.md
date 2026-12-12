@@ -523,6 +523,24 @@ No `sanzu_exit` line and exit 137 with `OOMKilled=false`: look at the events (`k
 
 **Act.** Fix the exception (a failed refresh, a replica busy or stopped, the view dropped after a restore). `SYSTEM REFRESH VIEW sanzu.provenance_check_mv` runs a check now. After a new install the first check appears within 15 minutes.
 
+## SanzuExporterClusterAddress
+
+**What it means.** Flows were stored with an exporter address inside `monitoring.clusterCIDRs` (pod or service addresses, e.g. 10.42.0.0/16 on k3s). The router's source address was replaced before goflow2 saw it: NAT in front of the collector. Evidence for the k3s case: [k8s-collector-placement.md](benchmarks/k8s-collector-placement.md), "Conditions" (a node IP with no ready goflow2 pod is delivered through the svclb pod, which masquerades).
+
+**Impact on accuracy.** Everything keyed by exporter is wrong for that traffic: the inventory lookup finds nothing (no name, site, role, inventory sampling rate), exporter dashboards show a pod address, and per-exporter sampling scaling can be missing. Totals of flows and bytes are not lost.
+
+**Check.** `sanzu_exporter_unknown_flows{cluster_address="1"}` in Prometheus names the address. Which node does the traffic enter on? Exporters must send only to a node that runs a ready goflow2 pod (`kubectl -n sanzu get pods -l app.kubernetes.io/component=goflow2 -o wide`) or to a VIP with `externalTrafficPolicy: Local`.
+
+**Act.** Send exporters only to a VIP with `externalTrafficPolicy: Local` (MetalLB, not tested here) whose node has a ready goflow2 pod, or to an address that reaches a goflow2 pod without NAT ([README, Collector placement](../deploy/helm/README.md#collector-placement); `hostPort` is not offered). The alert clears about 15 minutes after the last such flow. Stored rows keep the wrong address.
+
+## SanzuUnknownExporter
+
+**What it means.** An address that is not in `connect/data/exporters.csv` sent flows for 15 minutes or more (`sanzu_exporter_unknown_flows{cluster_address="0"}`).
+
+**Check.** Is it a router? Then add it to the inventory ([enrichment.md](enrichment.md)). If the address is not a router you know, it may be the router's other interface, or a NAT or proxy address (compare with `SanzuExporterClusterAddress`). A dual-stack exporter must export from the address family and IP written in the inventory: a v4 row does not match its v6 address.
+
+**Act.** Add the row and restart Connect (new flows get the name; stored rows are not changed), or fix the export source. The Docker demo's `generator` containers (dynamic container IPs) fire it by design.
+
 ## SanzuRollupMismatch
 
 **Meaning.** Flows, bytes or packets in a rollup (`flows_1m`, `flows_5m`, `flows_1h`) differ from raw (`flows_local`) for closed hours on a replica (`sanzu.rollup_reconcile`, every 15 minutes). The full procedure, queries and rebuild: [rollups.md](rollups.md#when-sanzurollupmismatch-fires).

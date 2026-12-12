@@ -162,6 +162,13 @@ scrape_configs:
   #     reported bytes (not scaled by sampling rate) with sampling_rate = 0 over the last 15
   #     minutes. Unscaled on both sides on purpose: a 1:1000 exporter that loses its rate on
   #     half of its records reads 0.5, not 0.001.
+  #   sanzu_exporter_unknown_flows{exporter, cluster_address}  flows in the last 15 minutes from
+  #     an address the exporter inventory does not know (exporter_name = ''). Present only while
+  #     there are such flows. cluster_address="1" when the address lies inside a cluster CIDR
+  #     (Helm monitoring.clusterCIDRs; the Helm PodMonitor replaces the CAST([], 'Array(String)')
+  #     literal below with the list, so this Docker query, with no CIDRs, is cluster_address="0"
+  #     throughout): a pod or service address as exporter means NAT in front of goflow2 and
+  #     per-exporter data is misattributed (alerts SanzuUnknownExporter, SanzuExporterClusterAddress).
   # exporter is the address without ::ffff:; exporter_name is '(unknown)' when the inventory
   # has no name for it. It reads the Distributed tables, so one target sees every shard; only
   # clickhouse-01 is scraped, so the cluster runs the query once a minute (if clickhouse-01 is
@@ -171,7 +178,7 @@ scrape_configs:
   # full 7-day flows_1m scan plus 7 days of hourly rows, which are at most 1/60 of the same
   # days' minute rows: under 1/40 of the earlier query, done once a minute instead of twice.
   # Runs as sanzu_metrics, whose only flow-data grants are SELECT on exactly the columns read
-  # here (flows_1m: time_received, exporter_address, exporter_name, sampling_rate, bytes;
+  # here (flows_1m: time_received, exporter_address, exporter_name, sampling_rate, bytes, flow_count;
   # flows_1h: time_received, exporter_address, exporter_name; plus their _local tables, which
   # the Distributed reads run on). No grant on sanzu.flows/flows_local (raw flows, addresses).
   - job_name: clickhouse-exporters
@@ -206,6 +213,15 @@ scrape_configs:
           'Share of reported bytes (unscaled) with sampling_rate 0 in the last 15 minutes' AS help,
           'gauge' AS type
           FROM sanzu.flows_1m WHERE time_received >= now() - INTERVAL 15 MINUTE
+          GROUP BY exporter_address
+          UNION ALL
+          SELECT 'sanzu_exporter_unknown_flows' AS name,
+          toFloat64(sum(flow_count)) AS value,
+          map('exporter', replaceRegexpOne(toString(exporter_address), '^::ffff:', ''),
+          'cluster_address', toString(arrayExists(c -> isIPAddressInRange(replaceRegexpOne(toString(exporter_address), '^::ffff:', ''), c), CAST([], 'Array(String)')))) AS labels,
+          'Flows in the last 15 minutes from an exporter address the inventory does not know; cluster_address=1: the address is inside a cluster CIDR (NAT in front of goflow2)' AS help,
+          'gauge' AS type
+          FROM sanzu.flows_1m WHERE time_received >= now() - INTERVAL 15 MINUTE AND exporter_name = ''
           GROUP BY exporter_address
           ) ORDER BY name FORMAT Prometheus
     static_configs:

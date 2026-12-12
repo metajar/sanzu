@@ -538,6 +538,11 @@ grafana:
 monitoring:
   # Extra labels so the cluster's Prometheus selects these objects (e.g. release: kube-prometheus-stack).
   labels: {}
+  # Address ranges (CIDR) that are pods or services of this cluster, e.g. ["10.42.0.0/16",
+  # "10.43.0.0/16"] on k3s. A flow whose exporter address lies in one of them means NAT in front
+  # of goflow2 (the exporter shows as a pod or svclb address): alert SanzuExporterClusterAddress
+  # (deploy/helm/README.md, "Collector placement"). Empty: only SanzuUnknownExporter can fire.
+  clusterCIDRs: []
   serviceMonitors:
     enabled: false
     interval: 30s
