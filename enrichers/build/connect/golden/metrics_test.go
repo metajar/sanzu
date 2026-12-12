@@ -13,8 +13,8 @@ import (
 	"github.com/redpanda-data/benthos/v4/public/service"
 )
 
-// capture is a metrics exporter that records every call on the sanzu_enrich_* and sanzu_flow_*
-// series, so the two pipeline forms can be compared call for call (an Incr(0) creates a series
+// capture is a metrics exporter that records every call on the sanzu_enrich_*, sanzu_flow_* and
+// sanzu_protobuf_* series, so the two pipeline forms can be compared call for call (an Incr(0) creates a series
 // in Prometheus, so it counts as a call).
 type capture struct {
 	mu     sync.Mutex
@@ -78,7 +78,7 @@ func takeCapture(id string) *capture {
 }
 
 func tracked(name string) bool {
-	return strings.HasPrefix(name, "sanzu_enrich_") || strings.HasPrefix(name, "sanzu_flow_")
+	return strings.HasPrefix(name, "sanzu_enrich_") || strings.HasPrefix(name, "sanzu_flow_") || strings.HasPrefix(name, "sanzu_protobuf_")
 }
 
 func (c *capture) rec(k string) *seriesRec {
@@ -179,9 +179,14 @@ func (c *capture) snapshot() map[string]seriesRec {
 
 // fallbacks returns sanzu_flow_fallback_total by reason.
 func fallbacks(m map[string]seriesRec) map[string]int {
+	return byReason(m, "sanzu_flow_fallback_total")
+}
+
+// byReason returns the counter name by its reason label.
+func byReason(m map[string]seriesRec, name string) map[string]int {
 	out := map[string]int{}
 	for k, v := range byProcessor(m) {
-		if r, ok := strings.CutPrefix(k, "sanzu_flow_fallback_total{reason="); ok {
+		if r, ok := strings.CutPrefix(k, name+"{reason="); ok {
 			out[strings.TrimSuffix(r, "}")] += int(v.Sum)
 		}
 	}

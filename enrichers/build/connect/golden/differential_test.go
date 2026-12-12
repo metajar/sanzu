@@ -91,12 +91,14 @@ func runRawVars(t *testing.T, mode, root string, extra map[string]string, ins []
 // form's fallbacks by reason.
 func compareForms(t *testing.T, root string, ins []rawIn, batch int) map[string]int {
 	t.Helper()
-	_, fb := compareFormsVars(t, root, nil, ins, batch)
+	_, gotM := compareFormsVars(t, root, nil, ins, batch)
+	fb := fallbacks(gotM)
 	return fb
 }
 
-// compareFormsVars is compareForms with more config variables; it also returns the outputs.
-func compareFormsVars(t *testing.T, root string, extra map[string]string, ins []rawIn, batch int) ([]out, map[string]int) {
+// compareFormsVars is compareForms with more config variables; it returns the outputs and the
+// native form's metrics.
+func compareFormsVars(t *testing.T, root string, extra map[string]string, ins []rawIn, batch int) ([]out, map[string]seriesRec) {
 	t.Helper()
 	ref, refM := runRawVars(t, "bloblang", root, extra, ins, batch)
 	got, gotM := runRawVars(t, "native", root, extra, ins, batch)
@@ -117,7 +119,7 @@ func compareFormsVars(t *testing.T, root string, extra map[string]string, ins []
 	if d := diffMetrics(refM, gotM, 5); len(d) > 0 {
 		t.Errorf("enrich metrics differ:\n  %s", strings.Join(d, "\n  "))
 	}
-	return ref, fallbacks(gotM)
+	return ref, gotM
 }
 
 // compareMidRun runs ins through both forms, calls between() (a data file change), runs ins
@@ -965,6 +967,7 @@ func TestDifferential(t *testing.T) {
 	}
 	t.Run("plugins/customer", func(t *testing.T) { testCustomerEnricher(t, all[:1500]) })
 	t.Run("decode/large_unknown_fields", testLargeUnknownFields)
+	t.Run("decode/overlong", testOverlong)
 
 	// No enabled enricher (the shipped setting): the core returns every batch untouched, and
 	// sanzu_flow skips the plugins once the core has built (engine.PassThroughKey), with the same

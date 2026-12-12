@@ -23,8 +23,10 @@ import (
 //
 // The official runtime (google.golang.org/protobuf) is the oracle for decoding: a record it
 // rejects is errored in both forms with its error text; one it accepts is never errored at
-// decode; and drop_large_unknown_fields (on) changes no record that decodes without it (a third
-// and fourth pipeline with it off, run for records holding a field numbered 2^18 or more).
+// decode; sanzu_protobuf_check's re-encoding (overlong tags and lengths, large field numbers)
+// changes nothing the protobuf processor decodes without the check (newDecodeOnly, both
+// operators); and drop_large_unknown_fields (on) changes no record that decodes without it (a
+// third and fourth pipeline with it off, run for records holding a field numbered 2^18 or more).
 // Run: cd enrichers/build/connect && go test -run '^$' -fuzz FuzzFlow -fuzztime 10m ./golden/
 // (without -fuzz it runs the seeds: part of make test).
 func FuzzFlow(f *testing.F) {
@@ -49,6 +51,14 @@ func FuzzFlow(f *testing.F) {
 	envelope := officialEnvelope(f, root)
 	for i, in := range func() []rawIn { ins, _ := largeFieldRecords(f); return ins }() {
 		f.Add(in.raw, uint8(i))
+	}
+	for i, in := range func() []rawIn { ins, _ := overlongRecords(f); return ins }() {
+		f.Add(in.raw, uint8(i))
+	}
+	type decodeOnly struct{ alone, checked func([]byte) (out, error) }
+	var dos []decodeOnly
+	for _, op := range []string{"decode", "to_json"} {
+		dos = append(dos, decodeOnly{newDecodeOnly(f, root, op, false), newDecodeOnly(f, root, op, true)})
 	}
 
 	f.Fuzz(func(t *testing.T, raw []byte, mv uint8) {
@@ -103,6 +113,22 @@ func FuzzFlow(f *testing.F) {
 		}
 		if decodeErr(r) {
 			t.Fatalf("record %x: valid protobuf (official runtime), but errored at decode: %s", raw, r.Err)
+		}
+		for _, d := range dos {
+			a, err := d.alone(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a.Errored {
+				continue
+			}
+			c, err := d.checked(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.Errored || string(c.Body) != string(a.Body) {
+				t.Fatalf("record %x: sanzu_protobuf_check changes the decoding:\n  alone   %s\n  checked %v %q %s", raw, a.Body, c.Errored, c.Err, c.Body)
+			}
 		}
 		if !anyLargeField(append([]byte("\n"), raw...), 0) {
 			return // drop_large_unknown_fields leaves it as it is

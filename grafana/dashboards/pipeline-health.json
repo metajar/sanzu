@@ -1187,6 +1187,145 @@
     },
     {
       "type": "row",
+      "title": "Connect hot path (CONNECT_PIPELINE=native)",
+      "id": 29,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 46
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Flows sent to the Bloblang path, by reason (sanzu_flow fallback)",
+      "id": 30,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Flows/s the native hot path hands to the Bloblang path, by reason (sanzu_flow_fallback_total), and flows/s Connect sends to flows-dlq. Malformed records fall back as decode, value or errored and go to flows-dlq either way. Flows above the DLQ line, and any enum, metadata, data or data_file, are stored at 6.9x the Connect CPU per stored row (464 against 67 CPU-us, exactly-once, 8,000 flows/s, Docker load-test stack: docs/benchmarks/connect-profile.md). Normal: 0; always 0 with CONNECT_PIPELINE=bloblang. Alert SanzuFlowNativeFallback (docs/operations-runbook.md#sanzuflownativefallback).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 47
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (reason) (rate(sanzu_flow_fallback_total{job=\"connect\"}[$__rate_interval])) or on () vector(0)",
+          "legendFormat": "{{reason}}",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "B",
+          "expr": "sum(rate(output_sent{job=\"connect\", label=\"dlq\"}[$__rate_interval])) or on () vector(0)",
+          "legendFormat": "sent to flows-dlq",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Valid records re-encoded before decode, by reason (sanzu_protobuf_check)",
+      "id": 31,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "description": "Records/s the decode check re-encodes with the official protobuf runtime before Connect's decoder (sanzu_protobuf_reencoded_total): overlong_varint (a non-minimal tag or length), large_field_number (a field numbered 2^18 or more). They are valid flows goflow2 does not write; they are stored, not dead-lettered. With CONNECT_PIPELINE=native each of them is also a decode fallback. Normal: 0. docs/enrichment.md#pipeline-forms.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 47
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "refId": "A",
+          "expr": "sum by (reason) (rate(sanzu_protobuf_reencoded_total{job=\"connect\"}[$__rate_interval])) or on () vector(0)",
+          "legendFormat": "{{reason}}",
+          "range": true,
+          "instant": false,
+          "editorMode": "code"
+        }
+      ]
+    },
+    {
+      "type": "row",
       "title": "Exactly-once delivery (only when connect runs in exactly-once mode)",
       "id": 26,
       "collapsed": false,
@@ -1194,7 +1333,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 46
+        "y": 55
       },
       "panels": []
     },
@@ -1211,7 +1350,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 47
+        "y": 56
       },
       "fieldConfig": {
         "defaults": {
@@ -1260,7 +1399,7 @@
         "h": 8,
         "w": 18,
         "x": 6,
-        "y": 47
+        "y": 56
       },
       "fieldConfig": {
         "defaults": {
@@ -1313,7 +1452,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 55
+        "y": 64
       },
       "panels": [
         {
@@ -1329,7 +1468,7 @@
             "h": 8,
             "w": 16,
             "x": 0,
-            "y": 56
+            "y": 65
           },
           "fieldConfig": {
             "defaults": {
@@ -1381,7 +1520,7 @@
             "h": 8,
             "w": 8,
             "x": 16,
-            "y": 56
+            "y": 65
           },
           "fieldConfig": {
             "defaults": {

@@ -48,10 +48,14 @@ processor_resources:
             sanzu_protobuf_check:
               message: sanzu.FlowEnvelope
               import_paths: [ /connect/proto ]
-              # A valid record with a field numbered 2^18 or more (unknown to flow.proto) goes to
-              # `decode` re-encoded without its unknown fields (which `decode` discards anyway), so
-              # it is stored instead of going to the DLQ: hyperpb rejects numbers from 2^22 on.
-              # SANZU_PROTOBUF_DROP_LARGE_UNKNOWN=false restores the old behaviour (tests only).
+              # A valid record with a non-minimal (overlong) tag or length, or with a field
+              # numbered 2^18 or more (unknown to flow.proto), goes to `decode` re-encoded by the
+              # official runtime (minimal tags and lengths, without its unknown fields, which
+              # `decode` discards anyway), so it is stored instead of going to the DLQ: hyperpb
+              # rejects some of these (a 10-byte tag, numbers from 2^22 on).
+              # sanzu_protobuf_reencoded_total{reason} counts them.
+              # SANZU_PROTOBUF_DROP_LARGE_UNKNOWN=false stops re-encoding for large numbers alone,
+              # as before (tests only).
               drop_large_unknown_fields: ${SANZU_PROTOBUF_DROP_LARGE_UNKNOWN:true}
           - label: decode
             protobuf:

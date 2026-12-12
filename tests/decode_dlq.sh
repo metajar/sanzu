@@ -11,14 +11,18 @@
 #     hyperpb read past the end of, a truncated flow, text, and five FuzzFlow corpus records the
 #     official protobuf runtime rejects. The valid ones are fixture flows in forms goflow2 does
 #     not write and the official runtime accepts (unknown fields numbered 5000, 2^25 and
-#     2^29-1, an unknown group, a non-minimal varint, an overlong tag): they must be stored
-#     (hyperpb alone rejects field numbers from 2^22 on).
+#     2^29-1, an unknown group, a non-minimal varint, overlong tags of 2, 3, 4, 5 and 10 bytes
+#     on a known field, a 10-byte tag on an unknown field, on FlowEnvelope after the FlowMessage
+#     and on a group's end, a non-minimal length of an unknown field and of the record itself):
+#     they must be stored (hyperpb alone rejects field numbers from 2^22 on and 10-byte tags).
 #  2. Within TIMEOUT s: every good and non-canonical flow is in sanzu.flows (exactly once under
 #     exactly-once; at least once otherwise), so the partition goes on past the bad records;
 #     flows-dlq got exactly the malformed corpus, each with the record's own bytes, header
 #     sanzu_stage=decode, sanzu_source naming its offset and sanzu_error = the official
 #     protobuf runtime's text; the sanzu-connect group committed past the records; Connect was
-#     not restarted (start time and restart count unchanged).
+#     not restarted (start time and restart count unchanged); sanzu_protobuf_reencoded_total
+#     grew by the valid flows re-encoded (reason overlong_varint and large_field_number; exactly
+#     under exactly-once, at least otherwise).
 #  3. Exactly-once: the claims resolved (no sanzu_sink_errors_total or
 #     sanzu_sink_claims_lost_total since the records went in, no "claim is waiting" in Connect's
 #     log), and the provenance audit over the window (clickhouse/audit/provenance.py --docker)
@@ -42,7 +46,9 @@ CRASH=011801200f3204ac2000013a102a00145090729de0cf0f5728851ab178489ef9fca6f5fbf4
 OVERREAD=0118
 # FuzzFlow corpus records (1, 9, 59, 93 and 201 bytes) the official runtime rejects
 FUZZ="30 07dfd8808080808030 30c1303030303030303030373030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030 5c78301880302030322230303030303030303030303030303030303030303030303030303030303030303030a801a6a230b0069ee5f4c8bbc4308030f0309eada4e9413030303030303030303030303030303030303030303030303030 c701f830f1ebb6a9ede1a2bf30e030d7e6f8d38a883030ec30ca30043030303032023030320530303030303204303030303202303043253030303030cfefeea685f5308030a9dfded7ccd9a2bf302530303030f030ec96f1bbbee0a2bf3030303206303030303030d830ffffffffffffffffff01320130253030303030ffffffffffffffffff012530303030313030303030303030303030b2b2b2b2b2c830303030303030303030303030303030303030303030303030303030303030303030303030303030303030"
-N_X=6 # valid non-canonical flows
+N_X=15 # valid non-canonical flows
+X_OVERLONG=10 # of them, with an overlong tag or length (sanzu_protobuf_reencoded_total)
+X_LARGE=2     # with a field numbered 2^18 or more and no overlong tag or length
 
 tmp=$(mktemp -d)
 fail() { echo "decode_dlq: FAIL${form:+ ($form${mode:+ $mode})}: $*" >&2; [ -s "$tmp/out" ] && tail -20 "$tmp/out" >&2; exit 1; }
@@ -125,6 +131,11 @@ PY
 metric() {
   curl -s "http://localhost:$CONNECT_PORT/metrics" | awk -v n="$1" '$1 == n || index($1, n "{") == 1 {s += $NF} END {print s + 0}'
 }
+# reencoded REASON: sanzu_protobuf_reencoded_total{reason=REASON}, summed over Connect's series
+reencoded() {
+  curl -s "http://localhost:$CONNECT_PORT/metrics" |
+    awk -v n="sanzu_protobuf_reencoded_total{" -v r="reason=\"$1\"" 'index($1, n) == 1 && index($1, r) {s += $NF} END {print s + 0}'
+}
 # rows T N: stored test flows in seconds [T, T+N)
 rows() {
   q "SELECT count() FROM sanzu.flows WHERE time_received >= toDateTime($1) AND time_received < toDateTime($1 + $2)
@@ -145,6 +156,8 @@ for form in $FORMS; do
   start=$(started)
   since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   sink_errors=$(metric sanzu_sink_errors_total)
+  reencoded_o=$(reencoded overlong_varint)
+  reencoded_l=$(reencoded large_field_number)
   claims_lost=$(metric sanzu_sink_claims_lost_total)
 
   # 1. records (B before, X non-canonical valid, A after: seconds T.., T+100.., T+200..)
@@ -174,18 +187,34 @@ for i, c in enumerate(corpus):
     open(f"{d}/m-{i:03d}.bin", "wb").write(c)
 def tag(num, wt):
     return varint(num << 3 | wt)
+def pad(n, k):  # n as a varint of k bytes (non-minimal: redundant 0x80 groups, then 0x00)
+    b = b""
+    for i in range(k):
+        b += bytes([n & 0x7F | (0x80 if i < k - 1 else 0)]); n >>= 7
+    assert n == 0
+    return b
+def otag(num, wt, k):
+    return pad(num << 3 | wt, k)
 # valid, not as goflow2 writes them (the official runtime accepts each; unknown fields are
-# discarded): an unknown field 5000 (varint 7); field 9 (bytes, a uint64) re-sent as a non-minimal
-# 3-byte varint (the last value wins); unknown fields 2^25 (varint) and 2^29-1 (fixed64), which
-# hyperpb rejects; an unknown group 1000 holding a varint field; field 9 re-sent with an
-# overlong 2-byte tag
-extras = [tag(5000, 0) + b"\x07", b"\x48\x81\x80\x00", tag(1 << 25, 0) + b"\x07",
-          tag((1 << 29) - 1, 1) + bytes(8), tag(1000, 3) + tag(1, 0) + b"\x01" + tag(1000, 4),
-          b"\xc8\x00\x01"]
-assert len(extras) == n_x
-for i, extra in enumerate(extras):
+# discarded), as (bytes appended to the FlowMessage, bytes of the record's length prefix (0:
+# minimal), bytes after the FlowMessage, at FlowEnvelope's level): an unknown field 5000
+# (varint 7); field 9 (bytes, a uint64) re-sent as a non-minimal 3-byte varint (the last value
+# wins); unknown fields 2^25 (varint) and 2^29-1 (fixed64), which hyperpb rejects; an unknown
+# group 1000 holding a varint field; then the ones with an overlong tag or length
+# (X_OVERLONG): field 9 re-sent with a 2-, 3-, 4-, 5- and 10-byte tag (hyperpb rejects 10); an
+# unknown field 2 with a 10-byte tag; an unknown bytes field 2 with a 3-byte length; group
+# 1000 with a 10-byte end tag; the record's length prefix in 5 bytes; an unknown FlowEnvelope
+# field 2 with a 10-byte tag after the FlowMessage.
+cases = [(tag(5000, 0) + b"\x07", 0, b""), (b"\x48\x81\x80\x00", 0, b""), (tag(1 << 25, 0) + b"\x07", 0, b""),
+         (tag((1 << 29) - 1, 1) + bytes(8), 0, b""), (tag(1000, 3) + tag(1, 0) + b"\x01" + tag(1000, 4), 0, b"")]
+cases += [(otag(9, 0, k) + b"\x01", 0, b"") for k in (2, 3, 4, 5, 10)]
+cases += [(otag(2, 0, 10) + b"\x07", 0, b""), (tag(2, 2) + pad(2, 3) + b"xy", 0, b""),
+          (tag(1000, 3) + tag(1, 0) + b"\x01" + otag(1000, 4, 10), 0, b""),
+          (b"", 5, b""), (b"", 0, otag(2, 0, 10) + b"\x07")]
+assert len(cases) == n_x
+for i, (extra, k, after) in enumerate(cases):
     m = body(f"{d}/x-{i:03d}.bin") + extra
-    open(f"{d}/x-{i:03d}.bin", "wb").write(varint(len(m)) + m)
+    open(f"{d}/x-{i:03d}.bin", "wb").write(pad(len(m), max(k, len(varint(len(m))))) + m + after)
 PY
   files=""
   for p in b m x a; do for f in "$tmp"/bin/"$p"-*.bin; do files="$files /w/$(basename "$f")"; done; done
@@ -258,6 +287,13 @@ for n, raw in corpus.items():
         print(f"{n}: sanzu_error {h.get('sanzu_error')!r}"); bad += 1
 sys.exit(1 if bad else 0)
 PY
+  grew() { # REASON BEFORE WANT
+    d=$(($(reencoded "$1") - $2))
+    if [ "$mode" = exactly-once ]; then [ "$d" -eq "$3" ]; else [ "$d" -ge "$3" ]; fi ||
+      fail "sanzu_protobuf_reencoded_total{reason=\"$1\"} grew by $d, want $3"
+  }
+  grew overlong_varint "$reencoded_o" "$X_OVERLONG"
+  grew large_field_number "$reencoded_l" "$X_LARGE"
   [ "$(started)" = "$start" ] || fail "connect restarted ($start -> $(started))"
   ready || fail "connect not ready after the corpus"
   [ "$mode" = exactly-once ] || { shift_s=$((shift_s + 1000)); continue; }

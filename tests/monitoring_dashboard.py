@@ -54,6 +54,12 @@ OPTIONAL = ("sanzu_enrich_", "sanzu_sink_")  # enrichment series: may be absent 
 REQUIRED = {
     "UDP drops before goflow2 (kernel receive buffer)": {
         "sanzu:collector_udp_rcvbuf_drops:rate1m", "sanzu:collector_udp_loss:ratio_rate5m"},
+    # the native hot path's fallbacks (alert SanzuFlowNativeFallback) and the decode check's re-encodings
+    "Flows sent to the Bloblang path, by reason (sanzu_flow fallback)": {
+        'sum by (reason) (rate(sanzu_flow_fallback_total{job="connect"}[$__rate_interval])) or on () vector(0)',
+        'sum(rate(output_sent{job="connect", label="dlq"}[$__rate_interval])) or on () vector(0)'},
+    "Valid records re-encoded before decode, by reason (sanzu_protobuf_check)": {
+        'sum by (reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[$__rate_interval])) or on () vector(0)'},
     # exactly-once delivery (the sanzu_sink_* series exist only in that mode)
     "Duplicates prevented": {
         'sum(increase(sanzu_sink_rows_total{job="connect", result="already_stored"}[$__range])) or vector(0)'},

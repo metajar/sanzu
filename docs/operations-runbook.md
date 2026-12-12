@@ -1,6 +1,6 @@
 # Operations runbook
 
-One section per alert in `prometheus/rules/sanzu-ops-alerts.yaml`, then the alerts of **exactly-once delivery (unreleased)** and `SanzuRollupMismatch` from `prometheus/rules/sanzu-alerts.yaml` at the end ([delivery.md](delivery.md)). Thresholds are starting points for the Docker stack; tune them per site. The older alerts in `sanzu-alerts.yaml` (collector drops, DLQ, output errors, exporters) are described in the [README](../README.md#monitoring).
+One section per alert in `prometheus/rules/sanzu-ops-alerts.yaml`, then the alerts of **exactly-once delivery (unreleased)**, `SanzuConnectRestartLoop`, `SanzuFlowNativeFallback` and `SanzuRollupMismatch` from `prometheus/rules/sanzu-alerts.yaml` at the end ([delivery.md](delivery.md)). Thresholds are starting points for the Docker stack; tune them per site. The older alerts in `sanzu-alerts.yaml` (collector drops, DLQ, output errors, exporters) are described in the [README](../README.md#monitoring).
 
 Commands are for the Docker stack, run from the repo root. On Kubernetes use `kubectl -n <namespace> get pods` and `kubectl -n <namespace> logs <pod>`; the Kafka tools are in the broker pods under `/opt/kafka/bin` and need the cluster's TLS/SCRAM client settings ([deploy/helm/README.md](../deploy/helm/README.md)).
 
@@ -482,6 +482,43 @@ No `sanzu_exit` line and exit 137 with `OOMKilled=false`: look at the events (`k
 **Check.** Memory: `container_memory_working_set_bytes` against the limit (`connect.resources.limits.memory`); the sink bounds its in-flight rows from the Go memory limit (80 % of the container limit), so a bound that is too high for the limit shows as OOM only under bursts (a replay after an outage). The Kubernetes liveness probe is `/ping`, which answers from Connect's HTTP server whatever the pipeline is doing (it does not wait for ClickHouse or Kafka), 3 s timeout, 6 failures at 10 s intervals; the startup probe gives start-up 5 minutes before liveness begins.
 
 **Act.** By exit: fix the configuration (1), report the log of a panic or watchdog exit (2, 3), raise the memory limit or lower `CONNECT_MAX_IN_FLIGHT_ROWS` (137 with OOMKilled), look at what closes the input (0 without a signal: the log lines before `Pipeline has terminated`).
+
+## SanzuFlowNativeFallback
+
+Warning. Only with the native hot path (`CONNECT_PIPELINE=native`, the default; Helm `connect.pipeline.mode`).
+
+**Meaning.** For 10 minutes, Connect has been sending flows that it stores through the Bloblang form of the hot path, not the native one ([pipeline forms](enrichment.md#pipeline-forms)). `sanzu_flow_fallback_total{reason}` counts every record `sanzu_flow` hands over. The `reason` label says why:
+
+| `reason` | Flows sent through the Bloblang path |
+|---|---|
+| `data_file` | every flow, while a data file in `connect/data/gen` is in a shape the native form does not read |
+| `enum` | flows with a flow type number that has no name in `connect/proto/flow.proto` |
+| `metadata` | records whose Kafka metadata (`kafka_partition`, `kafka_offset`) has an unexpected type |
+| `data` | flows that match a data record the native form does not read (a prefix organization without four fields) |
+| `decode` | valid records in an encoding goflow2 does not write (non-minimal varints, an unknown group, a field repeated) |
+
+Malformed records also fall back (`decode`, `value`, `errored`) and go to `flows-dlq` in both forms; `SanzuDLQRateNonZero` covers those. So the rule for `decode` fires only when more records fall back with these three reasons than Connect sends to the DLQ (output `dlq`), by more than 0.01 per second. The other four reasons fire at any rate that lasts 10 minutes, but a single record does not.
+
+**Impact on accuracy.** None. Both forms write the same rows, `enrich_missing` flags, metrics and DLQ records. The cost is CPU: the Bloblang form takes 6.9 times the Connect CPU per stored row (464 against 67 CPU-µs, exactly-once, 8,000 flows/s, Docker load-test stack with 2 Connect replicas x 5 CPUs: [connect-profile.md](benchmarks/connect-profile.md#native-sanzu_flow-vs-bloblang-same-host-state)). With `data_file` every flow pays it. If Connect is short of that CPU, lag grows (`SanzuKafkaConsumerFallingBehind`).
+
+**Check.**
+
+```promql
+sum by (instance, reason) (rate(sanzu_flow_fallback_total{job="connect"}[10m]))
+sum by (instance) (rate(output_sent{job="connect", label="dlq"}[10m]))
+# valid records the decode check re-encodes before Connect's decoder (all of them fall back as decode)
+sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10m]))
+```
+
+- `data_file`: the Connect log has `sanzu_flow: <processor> data not read natively, its flows take the Bloblang path: <error>`, which names the processor and the error. The file was not written by `connect/data/build` from this version, for example it was edited by hand or is left over from another release.
+- `enum`: goflow2 sends a flow type that `flow.proto` does not name. Compare the goflow2 version with [versions.md](versions.md).
+- `metadata`: something other than Connect's `kafka_franz` input fed the pipeline, or a custom input.
+- `data`: the prefix organization records in `connect/data/prefixes.csv`.
+- `decode`: a producer on `flows-raw` other than goflow2, or a goflow2 build that encodes differently. `dc exec -e KAFKA_HEAP_OPTS=-Xmx64m kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 --topic flows-raw --max-messages 5 --property print.offset=true | xxd | head -40` shows a few records to compare with what goflow2 writes.
+
+**Panels.** *Pipeline health*, row *Connect hot path*.
+
+**Act.** Nothing is urgent, because the stored data is correct. For `data_file`, rebuild the data with `make enrich-data` and restart Connect ([data workflow](enrichment.md#data-workflow)); both forms read data files only at start. For `enum`, update `flow.proto` with the goflow2 release. For `metadata` and `decode`, find the other input or producer. Until then, give Connect the CPU, or accept the lag.
 
 ## SanzuSinkForeignOffsets
 
