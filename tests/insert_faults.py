@@ -214,23 +214,27 @@ class ConnectWatch:
     def _read(self):
         for line in self.proc.stdout:
             try:
-                e = json.loads(line)
-                a = e["Actor"]["Attributes"]
-                name, service = a.get("name", ""), a.get("com.docker.compose.service", "")
-                project = a.get("com.docker.compose.project", "")
-            except (ValueError, KeyError):
-                continue
-            ours = (service == "connect" and project == prefix()) or name in CLONES
-            if not ours:
-                continue
-            when = e.get("time") or time.time()
-            ev = {"time": when, "name": name, "id": e["id"], "event": e["Action"], "exit_code": a.get("exitCode")}
-            self.events.append(ev)
-            if e["Action"] == "oom" or self._caused(time.time(), e["id"], name, service):
-                if e["Action"] == "oom":
-                    log("CONNECT OOM: %s was killed by the kernel for memory (docker event oom)" % name)
-                    self.unexpected.append(dict(ev, tail=self._tail(name, when, a.get("exitCode"))))
-                continue
+                self.handle(line)
+            except Exception as e:  # noqa: BLE001 - diagnostics must never die silently or fail the run
+                log("ConnectWatch: could not handle %r: %s" % (line[:200], e))
+
+    def handle(self, line):
+        """One line of `docker events --format '{{json .}}'` ({"Action": "die", "Actor": {"ID": ..., "Attributes":
+        {name, exitCode, com.docker.compose.*}}, "time": ...})."""
+        e = json.loads(line)
+        cid, a = e["Actor"]["ID"], e["Actor"]["Attributes"]
+        name, service = a.get("name", ""), a.get("com.docker.compose.service", "")
+        project = a.get("com.docker.compose.project", "")
+        if not ((service == "connect" and project == prefix()) or name in CLONES):
+            return
+        action = e["Action"].split(":")[0]
+        when = e.get("time") or time.time()
+        ev = {"time": when, "name": name, "id": cid, "event": action, "exit_code": a.get("exitCode")}
+        self.events.append(ev)
+        if action == "oom":
+            log("CONNECT OOM: %s was killed by the kernel for memory (docker event oom)" % name)
+            self.unexpected.append(dict(ev, tail=self._tail(name, when)))
+        elif not self._caused(time.time(), cid, name, service):
             ev["tail"] = self._tail(name, when, a.get("exitCode"))
             self.unexpected.append(ev)
             log("CONNECT EXIT NOT CAUSED BY THE HARNESS: %s exit code %s at %s; last log lines:\n%s"

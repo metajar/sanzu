@@ -51,6 +51,26 @@ finally:
 check("fatal error: unexpected signal" in t2 and "SIGSEGV" in t2 and "no sanzu_exit line" in t2, "exit 2 shows the fatal block: %r" % t2[:200])
 check("fatal error" not in t137 and "restarted" in t137, "other exits show the last lines")
 
+# 3. a real `docker events` die line (Actor.ID, not a top-level id) is parsed and classified
+import json  # noqa: E402
+def ev(action, cid, code="137"):
+    return json.dumps({"Type": "container", "Action": action, "Actor": {"ID": cid, "Attributes": {
+        "name": "p-connect-1", "exitCode": code, "com.docker.compose.service": "connect",
+        "com.docker.compose.project": f.prefix()}}, "time": int(time.time())})
+
+
+w3 = f.ConnectWatch()
+w3.note_command(["docker", "kill", "--signal", "KILL", "cid1"])
+f.subprocess.run = fake_run
+try:
+    w3.handle(ev("die", "cid1"))   # ours
+    w3.handle(ev("die", "cid2"))   # not ours
+    w3.handle(ev("oom", "cid2"))
+finally:
+    f.subprocess.run = real
+check([e["event"] for e in w3.events] == ["die", "die", "oom"], "all events recorded: %r" % w3.events)
+check([u["event"] for u in w3.unexpected] == ["die", "oom"] and w3.unexpected[0]["id"] == "cid2", "unexpected: %r" % w3.unexpected)
+
 for m in fails:
     print("connect_watch_selftest: FAIL: %s" % m, file=sys.stderr)
 sys.exit(1 if fails else 0)

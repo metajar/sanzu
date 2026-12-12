@@ -423,7 +423,27 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
       `OOMKilled` from `docker inspect` / `kubectl describe pod`). `tests/insert_faults.py` records every Connect `die` and
       `oom` event and prints the ones its own commands did not cause, with the exit code and the last 15 log lines. The
       `SanzuConnectRestartLoop` alert fires on 3 starts in 15 minutes.
-    - **Reproduction attempt:** see below.
+    - **Reproduction attempt (H3, Dec 12, 1 x 2, exactly-once, `make up` then 15 minutes of generator traffic, then
+      `FAULTS="ch-kill connect-kill sigterm-during-unknown-insert replica-down-wait"`).** Not reproduced. Two runs of the four
+      faults (the first only after `make up`'s 15-minute warm-up; the second 20 minutes later on the same stack):
+      - Both exited 0: 0 missing, 0 duplicates, rollups = raw, in every fault (`ch-kill` took effect on attempt 2 in the first run, 2 in the second).
+        `replica-down-wait` held its partition for visibility as designed (10 waits) and counted 280 and 20,194 `no_log` rows
+        (`connect-kill` 6,942 and 21,154 stored-before-restart rows); `rollups_unverified` 3 and 6.
+      - **Connect exits seen.** The first run's `ConnectWatch` saw none because its event parser read a top-level `id` that
+        `docker events` does not have (the container id is `Actor.ID`); it died silently on the first event and reported
+        "0 exits" for a run that had several. Fixed, with a selftest that feeds it a real event line. The second run saw
+        14 exits, all caused by the harness's own `docker kill`, `docker stop` and `compose up --force-recreate` commands;
+        0 not caused by the harness, 0 OOM events, and the final Connect had `RestartCount` 0.
+      - **Extra faults, during traffic.** (a) Deleting the consumer group while Connect runs is refused by Kafka
+        (`GroupNotEmptyException`): Connect's start time, `/ready` and the group were unchanged after 60 s. A group can only
+        be deleted while empty, i.e. with Connect stopped (what `group-reset` does). (b) `docker restart -t 30` of the Kafka
+        broker: Connect logged ERROR "Kafka poll error ... unable to join group session: unable to dial ... connection refused" and "group manage loop errored" with growing backoff (8 error lines), stayed up, and was `/ready`
+        with an unchanged `process_start_time_seconds` and `RestartCount` 0 two minutes later. This is what the source analysis predicts: a
+        lost group or broker is logged at ERROR and retried, never an exit. The stack has no SASL, so a credential or ACL change was not tried.
+      - **What the diagnostics would have shown.** Any exit the harness did not cause is printed with its exit code and
+        the log block before it (the crash block for exit 2), and listed in the report JSON's `connect_exits`. A restart
+        loop in production raises `SanzuConnectRestartLoop` and leaves `sanzu_exit` lines, a termination message, or exit
+        code 137/`OOMKilled` / 2 with a stack, per the runbook table. The cause of run 1's restarts remains unknown.
 - **`mv-fail-data`:** 0 missing, every short rollup counted (`rollups_unverified` 24 and 18), raw complete.
 
 ### Sabotage: every check fails when it should
