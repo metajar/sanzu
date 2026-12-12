@@ -1,8 +1,7 @@
 # Sourced by tests/helm_kind.sh (after the cluster, images, operators and S3 phases) instead of its
 # own phases, when one of these is set:
 #   SANZU_KIND_FROM=<git ref>  install that ref's chart, put data in, then upgrade to this tree by
-#                              running the shell block of deploy/helm/README.md, "Upgrading an existing
-#                              release", as written
+#                              running the Helm steps of docs/upgrade-0.2.0.md (upgrade_block), as written
 #   SANZU_KIND_COLD=1          fresh install of this tree with clickhouse.coldStorage.enabled=true
 # Both then check: nothing lost in raw and the rollups on either replica, ClickHouse's directories are
 # volume mounts, parts move to disk `cold` and back, everything survives deleting the replica pods,
@@ -195,6 +194,20 @@ migrations_recorded() {
     note "schema_migrations: all $(wc -l <<<"$got") files recorded, among them $(grep -E '^021[34]' <<<"$got" | tr '\n' ' ')"
 }
 
+# upgrade_block: the commands of docs/upgrade-0.2.0.md, section "Helm", that upgrade a release, in order:
+# step 1 (variables and functions; the checkout is this tree, so not its git lines), from step 3 only the
+# line that writes values.yaml, then steps 5 to 8. Not step 2 (image build), 4 (render check) or 9.
+guide_step() {  # guide_step N: the sh blocks of "### N." under "## Helm"
+    awk -v n="$1" '/^## / { h = ($0 == "## Helm") } /^### / { s = h && index($0, "### " n ". ") == 1 }
+        b && /^```$/ { b = 0 } b { print } s && /^```sh$/ { b = 1 }' docs/upgrade-0.2.0.md
+}
+upgrade_block() {
+    local n
+    guide_step 1 | grep -Ev '^git (fetch|checkout)' || return 1
+    guide_step 3 | grep -E '^\[ -f values\.yaml \] \|\| helm get values ' || return 1
+    for n in 5 6 7 8; do guide_step "$n" | grep . || return 1; done
+}
+
 upgrade_from() {
     local old="$work/old" p exporters before ids0 run="$work/run" block
     mkdir -p "$old" "$run"
@@ -227,12 +240,11 @@ upgrade_from() {
 
     producer e2e-during wAACTg==   # keeps writing to Kafka through the whole upgrade
 
-    phase "upgrade by the README"
-    block=$(awk '/^### Upgrading an existing release/ {s = 1} s && /^```$/ && b {exit} b {print} s && /^```sh$/ {b = 1}' deploy/helm/README.md)
-    [ -n "$block" ] || die "no shell block under 'Upgrading an existing release' in deploy/helm/README.md"
+    phase "upgrade by the upgrade guide"
+    block=$(upgrade_block) || die "docs/upgrade-0.2.0.md: a Helm step's shell block is missing"
     ln -s "$root/deploy" "$run/deploy"
     # The block runs as written. One addition an operator makes by hand: their own images.connect in
-    # values.yaml (the README says so); here the image built from this tree.
+    # values.yaml (the guide says so); here the image built from this tree.
     (
         cd "$run"
         helm() {
@@ -241,9 +253,9 @@ upgrade_from() {
         }
         set -Eeuxo pipefail
         eval "$block"
-    ) >"$work/upgrade.log" 2>&1 || { tail -60 "$work/upgrade.log" >&2; die "the README's upgrade steps failed"; }
+    ) >"$work/upgrade.log" 2>&1 || { tail -60 "$work/upgrade.log" >&2; die "the upgrade guide's steps failed"; }
     grep -v '^+' "$work/upgrade.log" | grep -v 'found symbolic link' >&2 || true
-    note "the README's upgrade block ran to the end"
+    note "the upgrade guide's steps ran to the end"
 
     phase "after the upgrade"
     wait_tiers
