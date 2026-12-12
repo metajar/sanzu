@@ -568,7 +568,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 **Check.** `sanzu_exporter_unknown_flows{cluster_address="1"}` in Prometheus names the address. Which node does the traffic enter on? Exporters must send only to a node that runs a ready goflow2 pod (`kubectl -n sanzu get pods -l app.kubernetes.io/component=goflow2 -o wide`) or to a VIP with `externalTrafficPolicy: Local`.
 
-**Act.** Send exporters only to a VIP with `externalTrafficPolicy: Local` (MetalLB, not tested here) whose node has a ready goflow2 pod, or to an address that reaches a goflow2 pod without NAT ([README, Collector placement](../deploy/helm/README.md#collector-placement); `hostPort` is not offered). The alert clears about 15 minutes after the last such flow. Stored rows keep the wrong address.
+**Act.** Send exporters only to a VIP with `externalTrafficPolicy: Local` (MetalLB L2 was tested on the k3s lab; BGP was not) whose node has a ready goflow2 pod, or to an address that reaches a goflow2 pod without NAT ([README, Collector placement](../deploy/helm/README.md#collector-placement); `hostPort` is not offered). The alert clears about 15 minutes after the last such flow. Stored rows keep the wrong address.
 
 ## SanzuUnknownExporter
 

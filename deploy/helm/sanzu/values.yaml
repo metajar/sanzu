@@ -260,7 +260,7 @@ goflow2:
   affinity: {}
   service:
     type: LoadBalancer
-    # MetalLB / Cilium BGP annotations, e.g. metallb.universe.tf/loadBalancerIPs: 192.0.2.10
+    # MetalLB / Cilium BGP annotations, e.g. metallb.io/loadBalancerIPs: 192.0.2.10
     annotations: {}
     loadBalancerIP: ""
     loadBalancerClass: ""

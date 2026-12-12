@@ -1,5 +1,6 @@
 # MetalLB beside k3s ServiceLB: the Service carries MetalLB's load-balancer class and a pinned VIP
-# (deploy/helm/README.md, "MetalLB beside k3s ServiceLB"). Rendered and asserted only; MetalLB not run.
+# (deploy/helm/README.md, "MetalLB beside k3s ServiceLB"). This case (DaemonSet) is rendered and
+# asserted only; the k3s lab ran MetalLB L2 with a Deployment and class metallb.io/metallb.
 connect:
   sampleData: true
 goflow2:

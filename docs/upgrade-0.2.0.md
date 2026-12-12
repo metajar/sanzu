@@ -9,7 +9,9 @@ The steps are written so that they can be run again: a cluster that already runs
 **What was tested.** An earlier form of the Helm commands (steps 5 to 8) took 0.1.1 to an unreleased build on kind (single
 node, 1 shard x 2 replicas, [results](benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). The system log rename was
 measured on Docker. Untested: this guide as a whole, Helm 3, several nodes or shards by these exact commands, a
-ClickHouse storage driver that ignores `fsGroup`, GitOps tools, MetalLB.
+ClickHouse storage driver that ignores `fsGroup`, GitOps tools. This guide does not cover moving to MetalLB (layer 2 was tested
+separately; an existing release needs its goflow2 Service deleted first,
+[Collector placement](../deploy/helm/README.md#collector-placement)).
 
 ## Before you start
 

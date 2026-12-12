@@ -149,7 +149,7 @@
 </header>
 
 <h2 id="what-the-chart-runs">What the chart runs</h2>
-<p>Production is Kubernetes. The chart in <code>deploy/helm/sanzu</code> relies on two <a href="../learn/glossary.html#operator">operators</a> installed beforehand, <a href="https://github.com/strimzi/strimzi-kafka-operator">Strimzi</a> for Kafka and the <a href="https://github.com/Altinity/clickhouse-operator">Altinity operator</a> for ClickHouse, and on a UDP-capable load balancer (MetalLB, or Cilium in BGP mode). Installing it: <a href="../operate/helm-install.html">Install on Kubernetes</a>.</p>
+<p>Production is Kubernetes. The chart in <code>deploy/helm/sanzu</code> relies on two <a href="../learn/glossary.html#operator">operators</a> installed beforehand, <a href="https://github.com/strimzi/strimzi-kafka-operator">Strimzi</a> for Kafka and the <a href="https://github.com/Altinity/clickhouse-operator">Altinity operator</a> for ClickHouse, and on a UDP-capable load balancer (MetalLB, or Cilium in BGP mode; only MetalLB layer 2 has been tested). Installing it: <a href="../operate/helm-install.html">Install on Kubernetes</a>.</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Tier</th><th>Chart default</th><th>Notes</th></tr></thead>
@@ -178,7 +178,7 @@
   <li><code>sessionAffinity: ClientIP</code> keeps packets from one source address on one pod.</li>
   <li><code>externalTrafficPolicy: Local</code> preserves the exporter's source address. goflow2 records that address as the exporter's identity, and enrichment looks it up. Without it, the address could be rewritten on the way.</li>
 </ul>
-<p>This assumes a load balancer that hashes on the source address and preserves it. k3s ServiceLB does not: a node without a goflow2 pod delivers with the ServiceLB pod's address as the exporter. Placement choices, the ServiceLB conditions, MetalLB (documented, not tested) and the alerts that detect a misattributed exporter: <a href="../operate/helm-install.html#collector-placement">Collector placement</a>.</p>
+<p>This assumes a load balancer that hashes on the source address and preserves it. k3s ServiceLB does not: a node without a goflow2 pod delivers with the ServiceLB pod's address as the exporter. Placement choices, the ServiceLB conditions, MetalLB (layer 2 tested on k3s) and the alerts that detect a misattributed exporter: <a href="../operate/helm-install.html#collector-placement">Collector placement</a>.</p>
 
 <h2 id="what-survives-which-failure">What survives which failure</h2>
 <div class="table-wrap">
@@ -203,7 +203,7 @@
 <p class="callout-title">Not proven by that test</p>
 <p>Node drains and sizing were looked at separately on a k3s lab (<a href="#chaos-on-k3s">chaos tests</a>, <a href="../operate/sizing.html">Sizing</a>).</p>
 <ul>
-  <li>The UDP load balancer path: MetalLB or Cilium BGP, <code>externalTrafficPolicy: Local</code>, the source address preserved, one exporter staying on one pod. kind has no LoadBalancer, so the test runs the Service as ClusterIP.</li>
+  <li>Parts of the UDP load balancer path. MetalLB in layer 2 mode was tested on the k3s lab with a 2-replica Deployment and pod deletes (<a href="../operate/helm-install.html#collector-placement">Collector placement</a>). Untested: MetalLB BGP, Cilium, a DaemonSet behind MetalLB, a node failure, throughput through the VIP. kind has no LoadBalancer, so its test runs the Service as ClusterIP.</li>
   <li>Pod spreading over nodes, and disruption budgets during node drains.</li>
   <li>Durability on real storage classes, including the loss of a whole node. Only pods are killed.</li>
   <li>Throughput and sizing on Kubernetes.</li>
