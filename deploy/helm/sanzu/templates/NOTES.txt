@@ -38,6 +38,13 @@ your own data (see deploy/helm/README.md, "Enrichment data") and drop
 connect.sampleData.
 ##############################################################################
 {{- end }}
+{{- if and .Values.monitoring.serviceMonitors.enabled (not .Values.monitoring.clusterCIDRs) }}
+
+WARNING: monitoring.clusterCIDRs is empty. The critical alert
+SanzuExporterClusterAddress (an exporter seen with a pod or service address:
+NAT in front of goflow2) cannot fire. Set it to this cluster's pod and service
+CIDRs (deploy/helm/README.md, "Production checklist").
+{{- end }}
 {{- if .Values.grafana.enabled }}
 {{- $sso := false }}
 {{- range $k, $_ := .Values.grafana.env }}{{ if hasPrefix "GF_AUTH_" $k }}{{ $sso = true }}{{ end }}{{ end }}

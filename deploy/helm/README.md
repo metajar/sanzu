@@ -418,6 +418,8 @@ Walk this before go-live. The file does not install as is: the lines marked `REP
 
 - [ ] `connect.delivery: exactly-once` (the default). Settings left at the defaults unless a measurement says otherwise (`connect.blocks.*`, `connect.sink.*`); the mechanism and its limits are in [docs/delivery.md](../../docs/delivery.md).
 - [ ] Alerts for the sink are routed: `SanzuSinkConfigError`, `SanzuSinkPartitionBlocked`, `SanzuSinkUnverified`, `SanzuProvenanceDuplicates`, `SanzuRollupMismatch`.
+- [ ] Alerts for the collector are routed: `SanzuCollectorKafkaDrops`, `SanzuCollectorUdpLoss`, `SanzuCollectorReceiveDrops`, `SanzuUnknownExporter`, `SanzuExporterClusterAddress`.
+- [ ] `monitoring.clusterCIDRs` lists this cluster's pod and service CIDRs; empty, `SanzuExporterClusterAddress` cannot fire and an exporter behind NAT shows only as unknown ([Collector placement](#collector-placement)).
 - [ ] Never switch `connect.delivery` on a running release without scaling Connect to 0 first (install notes).
 
 **Backups and restore**
@@ -436,7 +438,7 @@ Walk this before go-live. The file does not install as is: the lines marked `REP
 
 **Images, upgrades and migrations**
 
-- [ ] `images.connect` is your own registry, a pinned tag (never `latest`); the other images are the chart's pinned versions ([docs/versions.md](../../docs/versions.md)), mirrored if the nodes cannot pull the public ones. The pull Secret is named in the top-level `imagePullSecrets` (not under `images:`).
+- [ ] `images.connect` and `images.goflow2` are the Sanzu builds (`make connect-image`, `make goflow2-image`) in your own registry, pinned tags (never `latest`); the other images are the chart's pinned versions ([docs/versions.md](../../docs/versions.md)), mirrored if the nodes cannot pull the public ones. The pull Secret is named in the top-level `imagePullSecrets` (not under `images:`).
 - [ ] The operators (Strimzi 1.3.1, Altinity 0.27.4) are installed once, at the pinned versions, and upgraded before the chart needs it ([Prerequisites](#prerequisites)).
 - [ ] You have read [Migrations and upgrades](#migrations-and-upgrades): `helm upgrade -f <your values>` with `--timeout 20m`, never `--reuse-values`; migrations run before the upgrade and must stay backward compatible; `helm rollback` does not undo a schema change.
 - [ ] The values file is in version control and the same file is used by every upgrade; `helm template` of it is the diff you review.
