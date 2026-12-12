@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Coming from Apache Druid</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 3</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/research/druid-v2/migration-guide.md">docs/<wbr>research/<wbr>druid-v2/<wbr>migration-guide.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/<wbr>enrichers.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -150,9 +150,9 @@
 
 <div class="callout callout-warning">
   <p class="callout-title">Read the gaps first</p>
-  <p>A few Druid capabilities have no Sanzu equivalent yet, and one of them is about accuracy: at-least-once delivery. Read <a href="gaps.html">What you lose and what is still missing</a> and <a href="index.html#double-counting">Double counting today</a> before step 1.</p>
+  <p>A few Druid capabilities have no Sanzu equivalent yet, and raw and the rollups are not published in one transaction. Read <a href="gaps.html">What you lose and what is still missing</a> and <a href="index.html#double-counting">Double counting</a> before step 1.</p>
 </div>
-<p>Statements describe Sanzu 0.1.1 unless they say <strong>unreleased (in the next release)</strong>: merged into the repository, not in a release. &ldquo;Not verified&rdquo; means the study found no source. Sanzu terms link to the <a href="../learn/glossary.html">glossary</a>.</p>
+<p>Statements describe Sanzu 0.2.0; <strong>new in 0.2.0</strong> marks what 0.1.1 did not have. &ldquo;Not verified&rdquo; means the study found no source. Sanzu terms link to the <a href="../learn/glossary.html">glossary</a>.</p>
 
 <h2 id="concept-map">Concept map</h2>
 <div class="table-wrap">
@@ -162,19 +162,19 @@
     <tr><th scope="row">Datasource</th><td>Raw table <code>sanzu.flows</code> plus summary tables <code>sanzu.flows_1m</code>, <code>flows_5m</code>, <code>flows_1h</code> (<a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/rollups.md</a>)</td><td>One logical flow datasource becomes four tables: raw plus three <a href="../learn/glossary.html#rollup">rollups</a>.</td></tr>
     <tr><th scope="row"><code>__time</code> and <code>timestampSpec</code></th><td><code>time_received</code>: receipt time at the collector, in whole seconds. Raw also keeps <code>time_flow_start</code> and <code>time_flow_end</code>.</td><td>Rollups bucket <strong>receipt</strong> time, not flow start. If your Druid <code>__time</code> was flow start, hourly totals near boundaries will differ. Sub-second precision is lost.</td></tr>
     <tr><th scope="row">Segment, time chunk</th><td>MergeTree part inside a daily or monthly partition (<a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrations/0001_flows.sql">0001_flows.sql</a>)</td><td>Merges happen automatically; there is no compaction task to schedule. Sanzu ships no Druid segment importer; a third-party one is not verified.</td></tr>
-    <tr><th scope="row">Secondary partitioning, shard spec</th><td>Sort key <code>(toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)</code>; shards via a Distributed table</td><td>There is no index on addresses, AS or ports. See <a href="gaps.html">gaps</a>.</td></tr>
-    <tr><th scope="row">Ingestion spec, supervisor</th><td>goflow2 (decode), then Kafka topic <code>flows-raw</code>, then Redpanda Connect with <code>connect/pipeline.yaml</code> (normalize, enrich, insert)</td><td>There is no spec to write. Sanzu's schema is fixed (<a href="../reference/schema.html">Schema columns</a>). Extra fields need a pipeline change and a migration.</td></tr>
-    <tr><th scope="row"><code>transformSpec</code>, filters</th><td>Bloblang in <code>connect/pipeline.yaml</code> and <code>connect/processors/*.yaml</code></td><td>Editing them is development work, not configuration.</td></tr>
+    <tr><th scope="row">Secondary partitioning, shard spec</th><td>Sort key <code>(toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)</code>; shards via a Distributed table</td><td>New in 0.2.0, skip indexes help exact address searches; there is no index on AS or ports. See <a href="gaps.html">gaps</a>.</td></tr>
+    <tr><th scope="row">Ingestion spec, supervisor</th><td>goflow2 (decode), then Kafka topic <code>flows-raw</code>, then Redpanda Connect with <code>connect/pipeline.yaml</code> (normalize, enrich, insert; exactly-once)</td><td>There is no spec to write. Sanzu's schema is fixed (<a href="../reference/schema.html">Schema columns</a>). Extra fields need a pipeline change and a migration.</td></tr>
+    <tr><th scope="row"><code>transformSpec</code>, filters</th><td>By default the Go processor <code>sanzu_flow</code> (new in 0.2.0). Your own Bloblang processor goes into <code>flow_bloblang</code> in <code>connect/processors/flow.yaml</code> and needs <code>connect.pipeline.mode: bloblang</code> (6.9x the Connect CPU per stored row: 464 against 67 CPU-µs, exactly-once, 8,000 flows/s, Docker load-test stack).</td><td>Editing them is development work, not configuration.</td></tr>
     <tr><th scope="row"><code>metricsSpec</code>: <code>longSum</code> of bytes and packets, <code>count</code></th><td>Raw: one row per flow. Rollups: <code>bytes</code>, <code>packets</code> and <code>flow_count</code>, which is <code>count()</code> of raw rows</td><td>Druid <code>SUM(count)</code> becomes <code>count()</code> on raw or <code>sum(flow_count)</code> on a rollup.</td></tr>
     <tr><th scope="row"><code>granularitySpec.rollup</code> and <code>queryGranularity</code></th><td>Materialized views into SummingMergeTree at 1m, 5m and 1h</td><td>Both are best-effort in storage. <strong>Always <code>sum()</code> the measures and <code>GROUP BY</code>.</strong></td></tr>
-    <tr><th scope="row">HLL and Theta sketch metrics</th><td>Exact <code>uniqExact</code> on raw (15 days). <strong>Unreleased (in the next release):</strong> sketch tables <code>flows_distinct_5m</code> (30 days) and <code>flows_distinct_1h</code> (365 days) hold <code>uniqCombined64(14)</code> states of the source and destination addresses, per bucket, exporter, interface pair and boundary pair.</td><td>The estimate is shown as <code>estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)</code> (measured against <code>uniqExact</code> over 40 seeds and the shared zipf dataset, which gives the 2.9 % maximum; a thin margin). New rows only: there is no backfill and no way to load Druid sketches, so a distinct count that reaches before the migration is not available. With sampling it counts the addresses of stored flow records. See <a href="gaps.html">gaps</a> (R7).</td></tr>
-    <tr><th scope="row">Lookups (query time)</th><td>Enrichment at processing time. Four built-in processors (exporter, interface, GeoIP, prefix) read data compiled from CSV files, and a GeoIP <code>.mmdb</code> file, loaded when Connect starts. <strong>Unreleased (in the next release):</strong> enrichers (<code>netbox_device</code>, <code>netbox_interface</code>, <code>customer</code>, or your own through a Go SDK or the <code>remote</code> HTTP protocol) pull from an outside source while Connect runs (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</td><td>Different semantics: see <a href="#clocks">the three clocks</a>.</td></tr>
-    <tr><th scope="row">Load and drop rules</th><td>Fixed per-table <a href="../learn/glossary.html#ttl">TTL</a>: raw 15 days, 1m 7 days, 5m 90 days, 1h 365 days, whole parts dropped</td><td>No deep-storage queries. Unreleased: one cold disk for raw older than 3 days. Defaults change by migration; an operator can change raw retention by hand (<a href="../architecture/storage.html#hot-and-cold-disks">Hot and cold disks</a>).</td></tr>
+    <tr><th scope="row">HLL and Theta sketch metrics</th><td>Exact <code>uniqExact</code> on raw (15 days). <strong>New in 0.2.0:</strong> sketch tables <code>flows_distinct_5m</code> (30 days) and <code>flows_distinct_1h</code> (365 days) hold <code>uniqCombined64(14)</code> states of the source and destination addresses, per bucket, exporter, interface pair and boundary pair.</td><td>The estimate is shown as <code>estimated; RMSE 1.0 %, max 2.9 % (40 seeds + zipf data)</code> (measured against <code>uniqExact</code> over 40 seeds and the shared zipf dataset, which gives the 2.9 % maximum; a thin margin). New rows only: there is no backfill and no way to load Druid sketches, so a distinct count that reaches before the migration is not available. With sampling it counts the addresses of stored flow records. See <a href="gaps.html">gaps</a> (R7).</td></tr>
+    <tr><th scope="row">Lookups (query time)</th><td>Enrichment at processing time. Four built-in processors (exporter, interface, GeoIP, prefix) read data compiled from CSV files, and a GeoIP <code>.mmdb</code> file, loaded when Connect starts. <strong>New in 0.2.0:</strong> enrichers (<code>netbox_device</code>, <code>netbox_interface</code>, <code>customer</code>, or your own through a Go SDK or the <code>remote</code> HTTP protocol) pull from an outside source while Connect runs (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</td><td>Different semantics: see <a href="#clocks">the three clocks</a>.</td></tr>
+    <tr><th scope="row">Load and drop rules</th><td>Fixed per-table <a href="../learn/glossary.html#ttl">TTL</a>: raw 15 days, 1m 7 days, 5m 90 days, 1h 365 days, whole parts dropped</td><td>No deep-storage queries. New in 0.2.0: one cold disk for raw older than 3 days. Defaults change by migration; an operator can change raw retention by hand (<a href="../architecture/storage.html#hot-and-cold-disks">Hot and cold disks</a>).</td></tr>
     <tr><th scope="row">Kill task</th><td>Part drop by TTL</td><td>Deletion runs in the background. The TTL is not an exact erasure deadline.</td></tr>
     <tr><th scope="row">Deep storage</th><td>None for live data. Optional S3 backup of the 5m and 1h tables only (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>)</td><td>Raw rows and the 1m table are not backed up.</td></tr>
     <tr><th scope="row">Druid SQL</th><td>ClickHouse SQL</td><td>See <a href="#crib">the query crib</a>.</td></tr>
     <tr><th scope="row">Native JSON queries, Pivot</th><td>Grafana dashboards, provisioned as JSON; UI edits cannot be saved (<a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/dashboards/README.md</a>)</td><td>Rebuild them by hand. Sanzu ships no Pivot importer; a third-party one is not verified.</td></tr>
-    <tr><th scope="row">Query laning, tiers, result cache</th><td>None configured in 0.1.1</td><td>ClickHouse has profiles, workloads and a query cache. Not shipped; see <a href="gaps.html">gaps</a>.</td></tr>
+    <tr><th scope="row">Query laning, tiers, result cache</th><td>Two query lanes and a 60 s dashboard cache (new in 0.2.0)</td><td>A forensics user with its own limits; no service tiers. See <a href="gaps.html">gaps</a>.</td></tr>
   </tbody>
 </table>
 </div>
@@ -200,11 +200,12 @@
   <li><strong>Production:</strong> Helm (<a href="../operate/helm-install.html">Install on Kubernetes</a>).
     <ol>
       <li>Install the Strimzi and Altinity operators.</li>
+      <li>Publish or pull the two Sanzu images (<code>images.connect</code>, <code>images.goflow2</code>); the chart refuses the stock ones.</li>
       <li>Provide a UDP-capable LoadBalancer.</li>
       <li>Choose the enrichment data. The chart refuses to render without it, unless you pass <code>connect.sampleData=true</code> for a demo.</li>
     </ol>
   </li>
-  <li><strong>Sizing:</strong> see <a href="../operate/sizing.html">Sizing and scaling</a>. Load test B's figures were measured on one 16-vCPU host with UDP bypassed. Above 16,000 flows/s they are extrapolated (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/benchmarks/load-test-b.md</a>).</li>
+  <li><strong>Sizing:</strong> see <a href="../operate/sizing.html">Sizing and scaling</a>. Load test B's figures were measured on one 16-vCPU host with UDP bypassed. They are 0.1.1's, for the at-least-once pipeline. Above 16,000 flows/s they are extrapolated (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/benchmarks/load-test-b.md</a>).</li>
 </ul>
 
 <h3 id="step-2">Step 2: point exporters at Sanzu</h3>
@@ -213,7 +214,7 @@
   <li><strong>Preferred: send the exporters' UDP to Sanzu's collectors.</strong>
     <ul>
       <li>Sanzu's pipeline expects goflow2's framed protobuf on <code>flows-raw</code>. It cannot consume the JSON your Druid supervisor reads.</li>
-      <li>Preserve the exporter source address through the load balancer: <code>externalTrafficPolicy: Local</code> and ClientIP affinity (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>).</li>
+      <li>Preserve the exporter source address through the load balancer: <code>externalTrafficPolicy: Local</code> and ClientIP affinity. k3s ServiceLB is not suitable for exporters; put them on a VIP (MetalLB is documented but untested) (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>).</li>
     </ul>
   </li>
   <li><strong>For a parallel run,</strong> duplicate the UDP stream with a UDP fan-out or an exporter-side second destination, so Druid and Sanzu see the same packets. Kafka-level fan-out works only if both consume goflow2 protobuf. Not verified for your collector.</li>
@@ -222,7 +223,7 @@
 
 <h3 id="step-3">Step 3: rollup spec to materialized views</h3>
 <ul>
-  <li>Sanzu's rollups have a fixed key: the time bucket plus 33 dimension columns, and, unreleased (in the next release), seven enricher columns (<code>exporter_nb_site</code>, <code>exporter_nb_role</code>, <code>exporter_nb_tenant</code>, <code>in_if_nb_type</code>, <code>out_if_nb_type</code>, <code>src_customer_id</code>, <code>dst_customer_id</code>; rows around the change carry the empty value, no backfill). They hold no addresses or ports.
+  <li>Sanzu's rollups have a fixed key: the time bucket plus 33 dimension columns, and, new in 0.2.0, seven enricher columns (<code>exporter_nb_site</code>, <code>exporter_nb_role</code>, <code>exporter_nb_tenant</code>, <code>in_if_nb_type</code>, <code>out_if_nb_type</code>, <code>src_customer_id</code>, <code>dst_customer_id</code>; rows around the change carry the empty value, no backfill). They hold no addresses or ports.
     <ul>
       <li>If your Druid rollup kept a dimension Sanzu lacks (for example /24 prefixes, ports, ASN pairs by prefix), you need a new materialized view and a migration.</li>
       <li>Migrations must be additive: they run before the new Connect, against the old ClickHouse.</li>
@@ -244,7 +245,7 @@
       <li><strong>geoip:</strong> country, plus AS when the flow reports 0.</li>
     </ul>
   </li>
-  <li>Unreleased (in the next release), off by default: enrichers for data that lives in another system (<a href="../operate/enrichers.html">Enrichers</a>).
+  <li>New in 0.2.0, off by default: enrichers for data that lives in another system (<a href="../operate/enrichers.html">Enrichers</a>).
     <ul>
       <li><code>netbox_device</code> looks up the exporter's address and writes <code>exporter_nb_*</code> columns.</li>
       <li><code>netbox_interface</code> looks up the in and out interface and writes <code>in_if_nb_*</code> and <code>out_if_nb_*</code>.</li>
@@ -261,7 +262,7 @@
       <li>Restart Connect.</li>
     </ol>
   </li>
-  <li><strong>The restart rebalances the consumer group, so uncommitted batches are re-read and can be stored twice.</strong> Refresh at a quiet time, and expect possible duplicates in 0.1.1 and in at-least-once mode (the unreleased exactly-once mode does not store a re-read batch twice in raw). The size of this window on a graceful restart is not measured. An enricher that syncs a list needs no restart to pick up a change at its source.</li>
+  <li><strong>The restart rebalances the consumer group, so uncommitted batches are re-read and can be stored twice.</strong> Refresh at a quiet time, and expect possible duplicates in at-least-once mode (the default exactly-once mode does not store a re-read batch twice in raw). The size of this window on a graceful restart is not measured. An enricher that syncs a list needs no restart to pick up a change at its source.</li>
   <li>Enrichers do not repair stored rows. <code>:unavailable</code> rows stay as they are (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</li>
   <li>On Kubernetes, supply a real data volume. The sample GeoIP database is synthetic.</li>
 </ul>
@@ -269,8 +270,8 @@
 <h3 id="step-5">Step 5: retention rules to TTL</h3>
 <ul>
   <li>Compare your load and drop rules with Sanzu's fixed TTLs (see the concept map).</li>
-  <li>Raw is kept 15 days by default. A cold disk for raw is unreleased (in the next release, tested on a Docker stack and on kind, single node) and longer retention is an operator setting. Size disk from measured bytes per flow. Sanzu has not published a real-cardinality figure. A load generator with realistic cardinality is unreleased (in the next release); the rollup ratios and bytes per flow measured with it are unreleased too: 38.6 bytes per raw flow, 16.0 / 14.5 / 13.8 bytes per rollup row (1m / 5m / 1h) and 0.93 to 0.97 rollup rows per raw row at 3,000,000 zipf flows. The rollup figures are an <strong>upper bound for the independent-dimension zipf generator, not a forecast</strong>; a synthetic correlated model gives 0.38 to 0.77 rows per raw row. See <a href="gaps.html">gaps</a> (R11).</li>
-  <li>Address lookups: unreleased (in the next release), <code>bloom_filter</code> skip indexes make an exact address search in Raw flow search read about 1 % of the granules (363 ms of CPU instead of 10,816 ms on 102M rows). CIDR ranges and busy hosts still scan the time range, so a Druid bitmap filter on any string dimension has no equivalent (<a href="gaps.html">gaps</a>, R8).</li>
+  <li>Raw is kept 15 days by default. New in 0.2.0, raw older than 3 days moves to a cold disk (tested on a Docker stack and on kind, single node); longer retention is an operator setting. Size disk from measured bytes per flow. Sanzu has not published a real-cardinality figure. New in 0.2.0: a load generator with realistic cardinality, and the rollup ratios and bytes per flow measured with it: 38.6 bytes per raw flow, 16.0 / 14.5 / 13.8 bytes per rollup row (1m / 5m / 1h) and 0.93 to 0.97 rollup rows per raw row at 3,000,000 zipf flows. The rollup figures are an <strong>upper bound for the independent-dimension zipf generator, not a forecast</strong>; a synthetic correlated model gives 0.38 to 0.77 rows per raw row. See <a href="gaps.html">gaps</a> (R11).</li>
+  <li>Address lookups: new in 0.2.0, <code>bloom_filter</code> skip indexes make an exact address search in Raw flow search read about 1 % of the granules (363 ms of CPU instead of 10,816 ms on 102M rows). CIDR ranges and busy hosts still scan the time range, so a Druid bitmap filter on any string dimension has no equivalent (<a href="gaps.html">gaps</a>, R8).</li>
   <li>A prefix talkers rollup (/24, /48) was evaluated and not kept: about 21 % of the raw table's bytes per day at 50,000 flows/s (extrapolated). If your Druid rollup kept prefixes, keep that data in Druid read-only or export it (<a href="gaps.html">gaps</a>, R13).</li>
   <li>Plan where data older than Sanzu's TTLs lives: keep Druid read-only, or export it (step 7).</li>
 </ul>
@@ -287,7 +288,7 @@
   <li><span class="step-title">An aggregated datasource cannot give back dropped fields.</span>
     <p>If Druid discarded addresses, neither system can recover them.</p></li>
   <li><span class="step-title">Acceptance gate (proposed, not a shipped test).</span>
-    <p>Over closed UTC windows, per exporter and interface, reconcile: input observations; stored rows plus classified DLQ rejects; unscaled bytes and packets; scaled estimates and the unknown-rate share; IPv4 and IPv6 subnet membership; exact ranked talkers with a tie-break. Check gaps and duplicates separately by identity, because equal totals let them cancel. Exercise a restart, a DLQ replay, a late arrival, and a query that spans the 15-day raw boundary. Unreleased (in the next release): the provenance audit (<code>make audit-provenance</code>) counts duplicate rows and missing offsets for a time window on the Docker stack. It covers the duplicate and gap part of this check, not the totals.</p></li>
+    <p>Over closed UTC windows, per exporter and interface, reconcile: input observations; stored rows plus classified DLQ rejects; unscaled bytes and packets; scaled estimates and the unknown-rate share; IPv4 and IPv6 subnet membership; exact ranked talkers with a tie-break. Check gaps and duplicates separately by identity, because equal totals let them cancel. Exercise a restart, a DLQ replay, a late arrival, and a query that spans the 15-day raw boundary. New in 0.2.0: the provenance audit (<code>make audit-provenance</code>) counts duplicate rows and missing offsets for a time window on the Docker stack. It covers the duplicate and gap part of this check, not the totals.</p></li>
   <li><span class="step-title">Keep Druid and its cold history until the gate passes.</span></li>
 </ol>
 
@@ -298,7 +299,7 @@
   <tbody>
     <tr><th scope="row">Druid query-time lookup</th><td><strong>Query time.</strong> &ldquo;Lookups do not have history. They always use the current data.&rdquo; (https://druid.apache.org/docs/latest/querying/lookups/) Old data shows today's names.</td></tr>
     <tr><th scope="row">Sanzu enrichment</th><td><strong>Processing time.</strong> Set when Connect processes the record. Built-in processors use files loaded at Connect start. In steady state this is seconds after receipt: load test B measured newest-row age p50 and p99 of 1.2 and 2.2 s at 16,009 flows/s (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/benchmarks/load-test-b.md</a>). During a backlog, a replay or after a missed restart, it can be later or stale.</td></tr>
-    <tr><th scope="row">Sanzu enrichers (unreleased, in the next release)</th><td><strong>Processing time, with a freshness limit.</strong> A listed source is re-read every 10 minutes by default and the table in memory is replaced in one step. Flows get the values current when they are processed, not when they were captured, after consumer lag, an outage or a DLQ replay. A failing source leaves values in use and flags them <code>:stale</code> past their limit (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</td></tr>
+    <tr><th scope="row">Sanzu enrichers (new in 0.2.0)</th><td><strong>Processing time, with a freshness limit.</strong> A listed source is re-read every 10 minutes by default and the table in memory is replaced in one step. Flows get the values current when they are processed, not when they were captured, after consumer lag, an outage or a DLQ replay. A failing source leaves values in use and flags them <code>:stale</code> past their limit (<a href="https://github.com/metajar/sanzu/blob/main/docs/enrichers.md">docs/enrichers.md</a>).</td></tr>
     <tr><th scope="row">Sanzu DLQ replay</th><td>Decode-stage records are re-processed <strong>at replay time</strong>, with today's files. Insert-stage records keep the attributes stamped the first time (<a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/dlq-replay.md</a>).</td></tr>
   </tbody>
 </table>
@@ -332,7 +333,7 @@
   <a class="pager-prev" href="../druid/index.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Sanzu for Druid users</span></a>
   <a class="pager-next" href="../druid/gaps.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">What you lose and what is still missing</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/druid/migration.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/druid/migration.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/druid/migration.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/druid/migration.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->

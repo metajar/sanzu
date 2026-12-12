@@ -91,7 +91,7 @@ title-block cells, the on-page contents, previous/next, footer. Never edit insid
 ### Update the release notes
 
 When a version is added to `CHANGELOG.md`, add a section to `releases/index.html` with
-`id="v<version>"` (for example `<h2 id="v0.1.1">0.1.1 · 2026-12-20</h2>`), newest first, and update
+`id="v<version>"` (for example `<h2 id="v0.2.0">0.2.0 · 2026-12-12</h2>`), newest first, and update
 `documents_version` in `tools/site.json` when the site describes the new version. Also update
 `releases/known-limitations.html`. `make check` fails while a CHANGELOG version has no section.
 
