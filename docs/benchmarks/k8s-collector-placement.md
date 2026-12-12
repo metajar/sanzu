@@ -65,24 +65,24 @@ DaemonSet (00:12:21-23) lost a packet for each exporter, 1 refusal each.
   rows from H9's run with `10.42.1.6` are the same effect.)
   **So on ServiceLB the per-exporter sampler_address is wrong (a pod IP) whenever the target node has no goflow2 pod; per-exporter
   sampling rates keyed by exporter address then do not match.**
-- **Established UDP flows are black-holed** (run 2, `run2-sender-a.log` / `-b.log`): sender A started with worker-2 labelled,
-  then worker-2 unlabelled at 00:19:3x (pod gone within seconds), then a second sender B (new sockets, new agent addresses
-  192.0.2.21-23) started 16 s later; worker-2 relabelled 50 s after B started.
+- **Established UDP flows are black-holed** (run 2, `run2-sender-a.log` / `-b.log`): sender A (sockets open before the change)
+  started with worker-2 labelled; worker-2 unlabelled at 00:20:03 (its pod gone within seconds); sender B (new sockets, agents
+  192.0.2.21-23) started at 00:20:19; worker-2 labelled again at 00:21:09 (pod back within seconds). Counted over
+  00:19:39-00:21:25 (edge error up to 8 rows; a negative "lost" is that edge):
 
-  | exporter | sent samples | stored | lost |
+  | exporter | samples sent | rows stored | lost |
   |---|---|---|---|
-  | A -> worker-2 (flow open before the pod went away) | 880 | 280 | **600 (75 packets, until the pod came back)** |
-  | A -> worker-1 | 888 | 812 (one refusal included) | 76, around the rollout |
-  | A -> cp-1 | 880 | 800 | 80 |
-  | B -> worker-2 (new flow, no pod on the node) | 568 | 504 | 64 (8 of them the first packet; the rest in the relabel window) |
-  | B -> worker-1 / cp-1 | 568 / 568 | 500 / 500 | 68 |
+  | A -> worker-2 (flow open before its pod went away) | 840 | 304 | **536 = 67 packets, 00:20:03 until the pod was back** |
+  | A -> worker-1 | 848 | 856 | 0 |
+  | A -> cp-1 (no pod, never had one) | 840 | 840 | 0 |
+  | B -> worker-2 (new flow, started while worker-2 had no pod) | 528 | 536 | **0** |
+  | B -> worker-1 / cp-1 | 528 / 528 | 536 / 536 | 0 |
 
-  (Rows stored are counted to the end of the run, edge error up to 8; B's loss beyond the first packet matches the second the relabel took,
-  the figures are rough on purpose.) The established flow lost every packet while its node had no pod, although a new flow to
-  the same node IP was delivered. This looks like a conntrack entry pointing at the removed pod; **not captured (no conntrack
-  or packet dump here), so the mechanism is a hypothesis.** The "refused" outcome of the H8 run was seen once per exporter at
-  rollouts (1 `ConnectionRefusedError` each) but never as a lasting state, so what made the H8 generators exit is still not
-  established beyond the single refusals at pod changes.
+  The established flow lost every packet for the whole time its node had no pod, while a new flow to the same node IP was
+  delivered, as was the flow to cp-1 that never had a local pod. This looks like a conntrack entry pointing at the removed
+  pod; **not captured (no conntrack or packet dump here), so the mechanism is a hypothesis.** A refusal was seen only as the single
+  `ConnectionRefusedError` per exporter at pod changes (the sender counted 1 on three of its sockets), never as a lasting
+  state, so what made the H8 generators exit is still not established.
 - **Consequence for the README checklist**: with k3s ServiceLB a node IP is not a safe exporter target in any case (wrong
   address or black-holed flow), so the checklist says: exporters on a VIP from MetalLB (or another LB that announces only
   from nodes with a local endpoint), and a DaemonSet on the nodes the VIP can land on. MetalLB itself was **not** tested.
