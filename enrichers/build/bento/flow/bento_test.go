@@ -12,9 +12,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/metajar/sanzu/enrichers/sdk"
 	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -201,6 +203,17 @@ func runBento(t *testing.T, mode, root string, msgs []service.MessageBatch) []ou
 	return outs
 }
 
+// enricherName is the top-level key of a connect/enrichers file (its enricher's name).
+func enricherName(b []byte) string {
+	for _, l := range strings.Split(string(b), "\n") {
+		if l == "" || l[0] == '#' || l[0] == ' ' {
+			continue
+		}
+		return strings.TrimSuffix(strings.TrimSpace(l), ":")
+	}
+	return ""
+}
+
 func TestBentoForms(t *testing.T) {
 	ins := readInputs(t)
 	r := rand.New(rand.NewSource(3))
@@ -233,9 +246,35 @@ func TestBentoForms(t *testing.T) {
 	}
 
 	root := t.TempDir()
-	for _, d := range []string{"proto", "processors", "enrichers"} {
+	for _, d := range []string{"proto", "processors"} {
 		abs, _ := filepath.Abs(filepath.Join(repo, "connect", d))
 		if err := os.Symlink(abs, filepath.Join(root, d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// connect/enrichers, less the enrichers this test binary does not register
+	// (tests/enrichers_newcomer.sh scaffolds a new one into the checkout)
+	known := map[string]bool{}
+	for _, n := range sdk.Registered() {
+		known[n] = true
+	}
+	src, _ := filepath.Abs(filepath.Join(repo, "connect", "enrichers"))
+	es, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "enrichers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range es {
+		b, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasSuffix(e.Name(), ".yaml") && !known[enricherName(b)] {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(root, "enrichers", e.Name()), b, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -272,4 +311,49 @@ func TestBentoForms(t *testing.T) {
 		t.Errorf("only %d rows (want the golden ones and many mutated ones)", rows)
 	}
 	t.Logf("%d records (%d rows) equal in Bento's two forms", len(raws), rows)
+
+	// enrich_prefix removed (its file and `resource:` line): sanzu_flow finds no such resource
+	// (hasResource, through Bento's manager) and leaves prefix out, as the Bloblang form does.
+	t.Run("removed_prefix", func(t *testing.T) {
+		rm := t.TempDir()
+		for _, d := range []string{"proto", "enrichers", "data"} {
+			target, _ := os.Readlink(filepath.Join(root, d))
+			if target == "" {
+				target = filepath.Join(root, d)
+			}
+			if err := os.Symlink(target, filepath.Join(rm, d)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		src, _ := filepath.Abs(filepath.Join(repo, "connect", "processors"))
+		if err := os.Mkdir(filepath.Join(rm, "processors"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		es, _ := os.ReadDir(src)
+		for _, e := range es {
+			if e.Name() == "prefix.yaml" {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(src, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.Name() == "flow.yaml" {
+				b = regexp.MustCompile(`(?m)^[ \t]*- resource: enrich_prefix[ \t]*\n`).ReplaceAll(b, nil)
+			}
+			if err := os.WriteFile(filepath.Join(rm, "processors", e.Name()), b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ref := runBento(t, "bloblang", rm, msgs[:1])
+		got := runBento(t, "native", rm, msgs[:1])
+		for i := range ref {
+			if !bytes.Equal(ref[i].body, got[i].body) || ref[i].err != got[i].err {
+				t.Fatalf("record %d differs:\n  bloblang %s\n  native   %s", i, ref[i].body, got[i].body)
+			}
+			if bytes.Contains(got[i].body, []byte(`"prefix"`)) {
+				t.Fatalf("record %d still flagged prefix: %s", i, got[i].body)
+			}
+		}
+	})
 }

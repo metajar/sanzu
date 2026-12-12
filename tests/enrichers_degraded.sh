@@ -1,6 +1,7 @@
 #!/bin/sh
 # A broken enricher never loses or dead-letters a flow (PRD N3, E6; design D9).
-# No stack: the processors of connect/pipeline.yaml (decode, normalize, enrich) run
+# No stack: the hot path of connect/pipeline.yaml (flow_${CONNECT_PIPELINE:native} in
+# connect/processors/flow.yaml: decode, normalize, enrich) runs
 # in the Sanzu Connect build on the fixture records, in both forms of the pipeline
 # (CONNECT_PIPELINE=native and bloblang), and the output routes errored
 # messages to a "dlq" file and everything else to a "stored" file, as the

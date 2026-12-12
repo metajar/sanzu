@@ -297,8 +297,9 @@ def newer_schema(tmp, run):
     shutil.copytree(os.path.join(ROOT, "connect"), connect)
     path = os.path.join(connect, "pipeline-at-least-once.yaml")
     with open(path) as f:
-        text, n = re.subn(r"^( +)root\.enrich_missing = \[\]$", r"\g<0>\n\1root.upgrade_probe = 1",
-                          f.read(), flags=re.M)
+        # a step after the hot path (either form): the row gets the new column
+        text, n = re.subn(r"^( +)- resource: flow_\$\{CONNECT_PIPELINE:native\}$",
+                          r"\g<0>\n\1- mutation: 'root.upgrade_probe = 1'", f.read(), flags=re.M)
     eq(n, 1, "place to add the new field in pipeline-at-least-once.yaml")
     with open(path, "w") as f:
         f.write(text)

@@ -38,7 +38,7 @@ type ifaceEnt struct {
 // An enricher's data is read once, when its Bloblang core is first built, as the core reads it;
 // a snapshot is never changed, the next one replaces it (proc.snapshot).
 type data struct {
-	mode           [4]uint8   // modeOK, modeBroken, modeFile (index: exporter, interface, geoip, prefix)
+	mode           [4]uint8   // modeOK, modeBroken, modeFile, modeAbsent (index: exporter, interface, geoip, prefix)
 	stamps         [4][]stamp // modeBroken: the data files as they were when the core failed to build
 	exporters      map[string]exporterEnt
 	exporterEpoch  any // int64 or float64, as Bloblang evaluates the meta literal
@@ -56,6 +56,7 @@ const (
 	modeOK     = iota // native reads the data: flows enriched here
 	modeBroken        // the core cannot be built (data file missing or corrupt): flows flagged and counted as its guard does
 	modeFile          // the core is built, but native does not read its data file: flows take the fallback
+	modeAbsent        // no enrich_<name> resource (the processor was removed): not run, as in the Bloblang form
 )
 
 func (d *data) Close() {

@@ -46,6 +46,7 @@ test: ## Unit-level checks that need no running stack
 	tests/migrations_mv_alter.sh
 	python3 tests/retention_static.py
 	python3 tests/query_lanes_static.py
+	python3 tests/enrich_metric_labels.py
 
 check: ## Every test target that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check
@@ -99,7 +100,7 @@ lag-drill: ## Kafka lag drill: throttle, stop and recover Connect until Kafka de
 test-rollups: up ## Start the stack, then check the rollup tables (leaves it running)
 	tests/rollups.sh
 
-test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to flows-dlq (rest stored, no endless retry; ClickHouse down => no DLQ), and undecodable records (both CONNECT_PIPELINE forms)
+test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to flows-dlq (rest stored, no endless retry; ClickHouse down => no DLQ), and undecodable records (both CONNECT_PIPELINE forms, both delivery modes)
 	tests/insert_dlq.sh
 	tests/decode_dlq.sh
 

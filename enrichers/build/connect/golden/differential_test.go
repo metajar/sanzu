@@ -62,8 +62,13 @@ func (in rawIn) message() *service.Message {
 // runRaw runs ins through one form, batches of `batch`, with the /connect tree at root.
 func runRaw(t *testing.T, mode, root string, ins []rawIn, batch int) ([]out, map[string]seriesRec) {
 	t.Helper()
+	return runRawVars(t, mode, root, nil, ins, batch)
+}
+
+func runRawVars(t *testing.T, mode, root string, extra map[string]string, ins []rawIn, batch int) ([]out, map[string]seriesRec) {
+	t.Helper()
 	var got []out
-	send, stop, m := newPipelineAt(t, "1", mode, root, func(o out) { got = append(got, o) })
+	send, stop, m := newPipelineVars(t, "1", mode, root, extra, func(o out) { got = append(got, o) })
 	for next := 0; next < len(ins); {
 		end := min(next+batch, len(ins))
 		mb := make(service.MessageBatch, 0, end-next)
@@ -86,8 +91,15 @@ func runRaw(t *testing.T, mode, root string, ins []rawIn, batch int) ([]out, map
 // form's fallbacks by reason.
 func compareForms(t *testing.T, root string, ins []rawIn, batch int) map[string]int {
 	t.Helper()
-	ref, refM := runRaw(t, "bloblang", root, ins, batch)
-	got, gotM := runRaw(t, "native", root, ins, batch)
+	_, fb := compareFormsVars(t, root, nil, ins, batch)
+	return fb
+}
+
+// compareFormsVars is compareForms with more config variables; it also returns the outputs.
+func compareFormsVars(t *testing.T, root string, extra map[string]string, ins []rawIn, batch int) ([]out, map[string]int) {
+	t.Helper()
+	ref, refM := runRawVars(t, "bloblang", root, extra, ins, batch)
+	got, gotM := runRawVars(t, "native", root, extra, ins, batch)
 	bad := 0
 	for i := range ins {
 		r, g := ref[i], got[i]
@@ -105,7 +117,7 @@ func compareForms(t *testing.T, root string, ins []rawIn, batch int) map[string]
 	if d := diffMetrics(refM, gotM, 5); len(d) > 0 {
 		t.Errorf("enrich metrics differ:\n  %s", strings.Join(d, "\n  "))
 	}
-	return fallbacks(gotM)
+	return ref, fallbacks(gotM)
 }
 
 // compareMidRun runs ins through both forms, calls between() (a data file change), runs ins
@@ -621,6 +633,36 @@ func goldenRaw(t testing.TB) []rawIn {
 // --- scenarios -----------------------------------------------------------------------------
 
 // copyRoot makes a /connect tree whose data/gen is a writable copy of the fleet data.
+// ownProcessors replaces root/processors (a link to the checkout's connect/processors) with a
+// copy, for a test that edits or deletes processor files.
+func ownProcessors(t testing.TB, root string) {
+	t.Helper()
+	dir := filepath.Join(root, "processors")
+	src, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dir); err != nil { // the link only
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range es {
+		b, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, e.Name()), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func copyRoot(t testing.TB) (root, gen string) {
 	root = connectRoot(t, repoRoot(t))
 	gen = t.TempDir()
@@ -758,6 +800,43 @@ func TestDifferential(t *testing.T) {
 			})
 		}
 	})
+	// A processor removed (N1, docs/enrichment.md "Remove"): its file and its `resource:` lines
+	// deleted. Both forms leave its columns as normalize wrote them, flag nothing for it and
+	// count nothing; the other processors are unchanged.
+	for _, name := range []string{"exporter", "interface", "geoip", "prefix", "plugins"} {
+		t.Run("removed/"+name, func(t *testing.T) {
+			root, _ := copyRoot(t)
+			ownProcessors(t, root) // processors/ is a link to the checkout: never edit through it
+			file := name
+			if name == "plugins" {
+				file = "enrich_plugins"
+			}
+			if err := os.Remove(filepath.Join(root, "processors", file+".yaml")); err != nil {
+				t.Fatal(err)
+			}
+			edit(t, filepath.Join(root, "processors", "flow.yaml"), func(s string) string {
+				out := regexp.MustCompile(`(?m)^[ \t]*- resource: enrich_`+name+`[ \t]*\n`).ReplaceAllString(s, "")
+				if out == s {
+					t.Fatalf("flow.yaml has no resource: enrich_%s line", name)
+				}
+				if name == "plugins" { // an empty list must be written out (flow.yaml says so)
+					out = strings.Replace(out, "      plugins:\n", "      plugins: []\n", 1)
+				}
+				return out
+			})
+			ins := append(append([]rawIn(nil), all[:400]...), gen[len(gen)-200:]...)
+			if fb := compareForms(t, root, ins, 100); fb["data_file"] > 0 {
+				t.Errorf("native handed the flows over: %v", fb)
+			}
+			outs, _ := runRaw(t, "native", root, ins, 100)
+			for _, o := range outs {
+				if bytes.Contains(o.Body, []byte(`"`+name+`"`)) {
+					t.Fatalf("a row still names %s: %s", name, o.Body)
+				}
+			}
+		})
+	}
+
 	// Without the Bloblang form's cost: with the slowest broken file, the native form takes
 	// about as long as with healthy data (pipeline start-up dominates both runs).
 	t.Run("degraded_speed/prefixes.mmdb", func(t *testing.T) {
@@ -852,11 +931,75 @@ func TestDifferential(t *testing.T) {
 
 	// enrich_plugins: an enabled enricher fills its columns on the native rows (the row is parsed
 	// and serialized again), and a broken enricher directory flags every flow, in both forms.
-	t.Run("plugins/broken_dir", func(t *testing.T) {
-		noLint = true
-		defer func() { noLint = false }()
-		root := pluginRoot(t, "customer:\n  enabled: true\n  bogus_key: 1\n")
-		compareForms(t, root, all[:800], 200)
-	})
+	// A broken enricher file (bad key, bad YAML): the core fails to build, so
+	// engine.PassThroughKey is never set, sanzu_flow runs its plugins and the guard flags
+	// enrichers:unavailable (and counts) on every row, as in the Bloblang form. No directory at
+	// all is no enricher: pass-through, nothing flagged, in both forms.
+	brokenDirs := map[string]func(t *testing.T, root string){
+		"bad_key": func(t *testing.T, root string) {},
+		"bad_yaml": func(t *testing.T, root string) {
+			writeFile(t, filepath.Join(root, "enrichers", "customer.yaml"), "customer: [\n")
+		},
+		"no_dir": func(t *testing.T, root string) {
+			if err := os.RemoveAll(filepath.Join(root, "enrichers")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for _, name := range []string{"bad_key", "bad_yaml", "no_dir"} {
+		t.Run("plugins/broken_dir/"+name, func(t *testing.T) {
+			noLint = true
+			defer func() { noLint = false }()
+			root := pluginRoot(t, "customer:\n  enabled: true\n  bogus_key: 1\n")
+			brokenDirs[name](t, root)
+			compareForms(t, root, all[:800], 200)
+			// a missing directory is no enrichers (pass-through), not a broken one
+			flagged := name != "no_dir"
+			outs, _ := runRaw(t, "native", root, all[:800], 200)
+			for _, o := range outs {
+				if !o.Errored && bytes.Contains(o.Body, []byte(`"enrichers:unavailable"`)) != flagged {
+					t.Fatalf("flagged enrichers:unavailable = %v, want %v: %s", !flagged, flagged, o.Body)
+				}
+			}
+		})
+	}
 	t.Run("plugins/customer", func(t *testing.T) { testCustomerEnricher(t, all[:1500]) })
+	t.Run("decode/large_unknown_fields", testLargeUnknownFields)
+
+	// No enabled enricher (the shipped setting): the core returns every batch untouched, and
+	// sanzu_flow skips the plugins once the core has built (engine.PassThroughKey), with the same
+	// output. A counter in the guard's success path shows how often the plugins ran.
+	t.Run("plugins/pass_through", func(t *testing.T) {
+		root, _ := copyRoot(t)
+		ownProcessors(t, root)
+		edit(t, filepath.Join(root, "processors", "enrich_plugins.yaml"), func(s string) string {
+			out := strings.Replace(s, "              - resource: enrich_plugins_core\n",
+				"              - resource: enrich_plugins_core\n              - metric: { type: counter, name: sanzu_flow_test_plugin_runs_total }\n", 1)
+			if out == s {
+				t.Fatal("enrich_plugins.yaml: the core's resource line not found")
+			}
+			return out
+		})
+		ins := all[:1200]
+		compareForms(t, root, ins, 100)
+		runs := func(mode string) int {
+			_, m := runRaw(t, mode, root, ins, 100)
+			return int(m["sanzu_flow_test_plugin_runs_total{label=,path=root.processor_resources.processors.0.switch.0.processors.1}"].Sum)
+		}
+		ref, got := runs("bloblang"), runs("native")
+		if ref < len(ins)-20 { // every unerrored record
+			t.Fatalf("the test counter saw %d plugin runs in the Bloblang form, want about %d", ref, len(ins))
+		}
+		if got > 100 { // at most the first batch, before the core was built
+			t.Errorf("native form ran the plugins on %d records, want at most the first batch (100)", got)
+		}
+		t.Logf("plugin runs: bloblang %d, native %d", ref, got)
+	})
+}
+
+func writeFile(t *testing.T, path, s string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }

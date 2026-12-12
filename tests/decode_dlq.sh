@@ -2,21 +2,29 @@
 # Decode-DLQ test for the running Docker stack (`make up` first; `make test-insert-dlq` runs it
 # after insert_dlq.sh). Ports and project name come from .env.
 #
-# For each hot-path form (CONNECT_PIPELINE=native, then bloblang; Connect is recreated with it
-# and restored to the stack's own setting on exit):
+# For each delivery mode (SANZU_DELIVERY=exactly-once, then at-least-once) and each hot-path
+# form (CONNECT_PIPELINE=native, then bloblang): Connect is recreated with them (and restored to
+# the stack's own settings on exit), then
 #  1. Produces to flows-raw partition 0, in one kcat call (one Connect batch): BEFORE good flows,
-#     the malformed corpus, AFTER good flows. The corpus: the record that crashed Connect's
-#     hyperpb decoder (SIGSEGV, CHANGELOG "Fixed"), a record hyperpb read past the end of, a
-#     truncated flow, text; plus valid records the official runtime accepts in a form goflow2
-#     does not write (unknown field, non-minimal varint), which must be stored.
-#  2. Within TIMEOUT s: every good and non-canonical flow is in sanzu.flows exactly once (the
-#     partition goes on past the bad records); flows-dlq got exactly the corpus, in order, each
-#     with the record's own bytes, header sanzu_stage=decode, sanzu_source naming its offset and
-#     sanzu_error = the official protobuf runtime's text; the sanzu-connect group committed past
-#     the records; Connect was not restarted.
-#  3. The provenance audit over the window (clickhouse/audit/provenance.py --docker): 0
-#     duplicate rows, 0 unexplained missing offsets (the corpus is dead-lettered).
-# Set FORMS=native for one form. Needs no other producer on flows-raw partition 0 meanwhile.
+#     the malformed corpus, valid non-canonical flows, AFTER good flows. The malformed corpus:
+#     the record that crashed Connect's hyperpb decoder (SIGSEGV, CHANGELOG "Fixed"), a record
+#     hyperpb read past the end of, a truncated flow, text, and five FuzzFlow corpus records the
+#     official protobuf runtime rejects. The valid ones are fixture flows in forms goflow2 does
+#     not write and the official runtime accepts (unknown fields numbered 5000, 2^25 and
+#     2^29-1, an unknown group, a non-minimal varint, an overlong tag): they must be stored
+#     (hyperpb alone rejects field numbers from 2^22 on).
+#  2. Within TIMEOUT s: every good and non-canonical flow is in sanzu.flows (exactly once under
+#     exactly-once; at least once otherwise), so the partition goes on past the bad records;
+#     flows-dlq got exactly the malformed corpus, each with the record's own bytes, header
+#     sanzu_stage=decode, sanzu_source naming its offset and sanzu_error = the official
+#     protobuf runtime's text; the sanzu-connect group committed past the records; Connect was
+#     not restarted (start time and restart count unchanged).
+#  3. Exactly-once: the claims resolved (no sanzu_sink_errors_total or
+#     sanzu_sink_claims_lost_total since the records went in, no "claim is waiting" in Connect's
+#     log), and the provenance audit over the window (clickhouse/audit/provenance.py --docker)
+#     finds 0 duplicate rows and 0 unexplained missing offsets (the corpus is dead-lettered).
+# Set MODES=exactly-once or FORMS=native for fewer runs. Needs no other producer on flows-raw
+# partition 0 meanwhile.
 # Quiet on success; non-zero with a reason on failure.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,15 +33,19 @@ ENV_FILE=${ENV_FILE:-$ROOT/.env}
 TIMEOUT=${TIMEOUT:-90}
 GOOD=${GOOD:-3}
 FORMS=${FORMS:-native bloblang}
+MODES=${MODES:-exactly-once at-least-once}
 CONNECT_IMAGE=${CONNECT_IMAGE:-redpandadata/connect:4.121.0}
 KCAT_IMAGE=${KCAT_IMAGE:-edenhill/kcat:1.7.1}
 WANT_ERROR="unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot parse invalid wire-format data"
 # the record that crashed hyperpb v0.1.3 (decode and to_json), and one it read past the end of
 CRASH=011801200f3204ac2000013a102a00145090729de0cf0f5728851ab178489ef9fca6f5fbf41c50d1c19ccaaaf6fc000affffffff0f97e4c19703b80607b80601b80603b80602c006da02c006d10aca060441bc0f45f0068094ebdc03f806eaeaa0f1e9cda2bf18800784c6dbc593c7a2bf18
 OVERREAD=0118
+# FuzzFlow corpus records (1, 9, 59, 93 and 201 bytes) the official runtime rejects
+FUZZ="30 07dfd8808080808030 30c1303030303030303030373030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030 5c78301880302030322230303030303030303030303030303030303030303030303030303030303030303030a801a6a230b0069ee5f4c8bbc4308030f0309eada4e9413030303030303030303030303030303030303030303030303030 c701f830f1ebb6a9ede1a2bf30e030d7e6f8d38a883030ec30ca30043030303032023030320530303030303204303030303202303043253030303030cfefeea685f5308030a9dfded7ccd9a2bf302530303030f030ec96f1bbbee0a2bf3030303206303030303030d830ffffffffffffffffff01320130253030303030ffffffffffffffffff012530303030313030303030303030303030b2b2b2b2b2c830303030303030303030303030303030303030303030303030303030303030303030303030303030303030"
+N_X=6 # valid non-canonical flows
 
 tmp=$(mktemp -d)
-fail() { echo "decode_dlq: FAIL${form:+ ($form)}: $*" >&2; [ -s "$tmp/out" ] && tail -20 "$tmp/out" >&2; exit 1; }
+fail() { echo "decode_dlq: FAIL${form:+ ($form${mode:+ $mode})}: $*" >&2; [ -s "$tmp/out" ] && tail -20 "$tmp/out" >&2; exit 1; }
 
 envget() { # envget NAME DEFAULT
   _v=""
@@ -67,9 +79,10 @@ waitfor() { # waitfor DESC CMD...: retry CMD until it succeeds or TIMEOUT passes
     sleep 2
   done
 }
-recreate() { # recreate [FORM]: Connect with CONNECT_PIPELINE=FORM, or the stack's own setting
+recreate() { # recreate [FORM MODE]: Connect with CONNECT_PIPELINE=FORM and SANZU_DELIVERY=MODE, or the stack's own settings
   if [ -n "${1:-}" ]; then
-    (CONNECT_PIPELINE=$1 && export CONNECT_PIPELINE && compose up -d --no-deps --wait connect) >"$tmp/out" 2>&1
+    (CONNECT_PIPELINE=$1 SANZU_DELIVERY=$2 && export CONNECT_PIPELINE SANZU_DELIVERY &&
+      compose up -d --no-deps --wait connect) >"$tmp/out" 2>&1
   else
     compose up -d --no-deps --wait connect >"$tmp/out" 2>&1
   fi
@@ -108,31 +121,42 @@ PY
     run /connect/tests/fixtures/gen.yaml >"$tmp/out" 2>&1 || fail "encoding fixtures"
   cp "$tmp"/work/tests/fixtures/*.bin "$tmp/bin/"
 }
+# metric NAME: the sum of Connect's NAME series (0 if none)
+metric() {
+  curl -s "http://localhost:$CONNECT_PORT/metrics" | awk -v n="$1" '$1 == n || index($1, n "{") == 1 {s += $NF} END {print s + 0}'
+}
 # rows T N: stored test flows in seconds [T, T+N)
 rows() {
   q "SELECT count() FROM sanzu.flows WHERE time_received >= toDateTime($1) AND time_received < toDateTime($1 + $2)
      AND exporter_address = toIPv6('::ffff:192.168.1.1') AND src_port = 4242 AND dst_port BETWEEN 40000 AND 40999"
 }
 
-shift_s=0 # each form gets its own seconds
+shift_s=0 # each run gets its own seconds
+for mode in $MODES; do
 for form in $FORMS; do
-  # Connect with this form
+  # Connect with this form and delivery mode
   restore=1
-  recreate "$form" || fail "recreating connect with CONNECT_PIPELINE=$form"
+  recreate "$form" "$mode" || fail "recreating connect with CONNECT_PIPELINE=$form SANZU_DELIVERY=$mode"
   waitfor "connect not ready" ready
-  docker exec "$(compose ps -q connect)" printenv CONNECT_PIPELINE >"$tmp/env" 2>/dev/null || true
-  [ "$(cat "$tmp/env")" = "$form" ] || fail "connect runs with CONNECT_PIPELINE=$(cat "$tmp/env")"
+  for v in CONNECT_PIPELINE=$form SANZU_DELIVERY=$mode; do
+    got=$(docker exec "$(compose ps -q connect)" printenv "${v%%=*}" 2>/dev/null || true)
+    [ "$got" = "${v#*=}" ] || fail "connect runs with ${v%%=*}=$got, want ${v#*=}"
+  done
   start=$(started)
+  since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  sink_errors=$(metric sanzu_sink_errors_total)
+  claims_lost=$(metric sanzu_sink_claims_lost_total)
 
   # 1. records (B before, X non-canonical valid, A after: seconds T.., T+100.., T+200..)
   T=$(( $(date +%s) + shift_s ))
   rm -f "$tmp"/bin/*
   encode b "$T" "$GOOD"
   encode a "$((T + 200))" "$GOOD"
-  encode x "$((T + 100))" 2
-  python3 - "$tmp/bin" "$CRASH" "$OVERREAD" <<'PY' || fail "writing the corpus"
+  encode x "$((T + 100))" "$N_X"
+  python3 - "$tmp/bin" "$CRASH" "$OVERREAD" "$FUZZ" "$N_X" <<'PY' || fail "writing the corpus"
 import os, sys
 d, crash, overread = sys.argv[1], bytes.fromhex(sys.argv[2]), bytes.fromhex(sys.argv[3])
+fuzz, n_x = [bytes.fromhex(h) for h in sys.argv[4].split()], int(sys.argv[5])
 def varint(n):
     b = b""
     while n >= 0x80:
@@ -145,12 +169,21 @@ def body(p):  # the FlowMessage of a <varint length><FlowMessage> fixture
         i += 1
     return raw[i + 1:]
 good = open(f"{d}/b-000.bin", "rb").read()
-corpus = [crash, overread, good[:-2], b"this is not a goflow2 record"]
+corpus = [crash, overread, good[:-2], b"this is not a goflow2 record"] + fuzz
 for i, c in enumerate(corpus):
     open(f"{d}/m-{i:03d}.bin", "wb").write(c)
-# valid, not as goflow2 writes them: an unknown field 5000 (varint 7); field 9 (bytes) re-sent
-# as a non-minimal 3-byte varint (the last value of a field wins)
-for i, extra in enumerate([b"\xc0\xb8\x02\x07", b"\x48\x81\x80\x00"]):
+def tag(num, wt):
+    return varint(num << 3 | wt)
+# valid, not as goflow2 writes them (the official runtime accepts each; unknown fields are
+# discarded): an unknown field 5000 (varint 7); field 9 (bytes, a uint64) re-sent as a non-minimal
+# 3-byte varint (the last value wins); unknown fields 2^25 (varint) and 2^29-1 (fixed64), which
+# hyperpb rejects; an unknown group 1000 holding a varint field; field 9 re-sent with an
+# overlong 2-byte tag
+extras = [tag(5000, 0) + b"\x07", b"\x48\x81\x80\x00", tag(1 << 25, 0) + b"\x07",
+          tag((1 << 29) - 1, 1) + bytes(8), tag(1000, 3) + tag(1, 0) + b"\x01" + tag(1000, 4),
+          b"\xc8\x00\x01"]
+assert len(extras) == n_x
+for i, extra in enumerate(extras):
     m = body(f"{d}/x-{i:03d}.bin") + extra
     open(f"{d}/x-{i:03d}.bin", "wb").write(varint(len(m)) + m)
 PY
@@ -163,22 +196,27 @@ PY
     -b kafka:9092 -t flows-raw -p 0 -P $files >"$tmp/out" 2>&1 || fail "kcat produce to flows-raw"
   raw_to=$(end0 flows-raw)
   n_corpus=$(ls "$tmp"/bin/m-*.bin | wc -l)
-  [ $((raw_to - raw_from)) -eq $((2 * GOOD + n_corpus + 2)) ] ||
-    fail "flows-raw partition 0 grew by $((raw_to - raw_from)), want $((2 * GOOD + n_corpus + 2)) (another producer on partition 0?)"
+  [ $((raw_to - raw_from)) -eq $((2 * GOOD + n_corpus + N_X)) ] ||
+    fail "flows-raw partition 0 grew by $((raw_to - raw_from)), want $((2 * GOOD + n_corpus + N_X)) (another producer on partition 0?)"
 
   # 2. assertions
-  all_stored() { [ "$(rows "$T" 300)" -ge $((2 * GOOD + 2)) ]; }
-  waitfor "only $(rows "$T" 300)/$((2 * GOOD + 2)) good and non-canonical flows stored" all_stored
+  n_good=$((2 * GOOD + N_X))
+  all_stored() { [ "$(rows "$T" 300)" -ge "$n_good" ]; }
+  waitfor "only $(rows "$T" 300)/$n_good good and non-canonical flows stored" all_stored
   dlq_grew() { [ "$(dlq_total)" -ge $((dlq_all + n_corpus)) ]; }
   waitfor "flows-dlq has $(($(dlq_total) - dlq_all))/$n_corpus new records" dlq_grew
   past() { c=$(committed0); [ -n "$c" ] && [ "$c" -ge "$raw_to" ]; }
   waitfor "sanzu-connect has not committed past the records on partition 0" past
   sleep 3 # a late duplicate would land now
   n=$(rows "$T" 300)
-  [ "$n" -eq $((2 * GOOD + 2)) ] || fail "$n rows stored, want exactly $((2 * GOOD + 2))"
+  if [ "$mode" = exactly-once ]; then
+    [ "$n" -eq "$n_good" ] || fail "$n rows stored, want exactly $n_good"
+  fi
   for s in 0 100 200; do
-    want=$GOOD; [ "$s" = 100 ] && want=2
-    [ "$(rows $((T + s)) 100)" -eq "$want" ] || fail "rows of second T+$s: $(rows $((T + s)) 100), want $want"
+    want=$GOOD; [ "$s" = 100 ] && want=$N_X
+    got=$(rows $((T + s)) 100)
+    if [ "$mode" = exactly-once ]; then [ "$got" -eq "$want" ]; else [ "$got" -ge "$want" ]; fi ||
+      fail "rows of second T+$s: $got, want $want"
   done
   n=$(dlq_total)
   [ "$n" -eq $((dlq_all + n_corpus)) ] || fail "flows-dlq grew by $((n - dlq_all)), want $n_corpus"
@@ -222,8 +260,16 @@ sys.exit(1 if bad else 0)
 PY
   [ "$(started)" = "$start" ] || fail "connect restarted ($start -> $(started))"
   ready || fail "connect not ready after the corpus"
+  [ "$mode" = exactly-once ] || { shift_s=$((shift_s + 1000)); continue; }
 
-  # 3. provenance audit of the window: 0 duplicates, 0 unexplained missing offsets
+  # 3. exactly-once: the claims resolved; provenance audit of the window: 0 duplicates, 0
+  # unexplained missing offsets
+  [ "$(metric sanzu_sink_errors_total)" = "$sink_errors" ] ||
+    fail "sanzu_sink_errors_total went from $sink_errors to $(metric sanzu_sink_errors_total)"
+  [ "$(metric sanzu_sink_claims_lost_total)" = "$claims_lost" ] ||
+    fail "sanzu_sink_claims_lost_total went from $claims_lost to $(metric sanzu_sink_claims_lost_total)"
+  docker logs --since "$since" "$(compose ps -q connect)" >"$tmp/log" 2>&1 || true
+  ! grep -q "claim is waiting" "$tmp/log" || { grep "claim is waiting" "$tmp/log" | head -3 >"$tmp/out"; fail "a claim waited"; }
   python3 clickhouse/audit/provenance.py --docker --json --from "$((T - 5))" --to "$((T + 300))" \
     >"$tmp/audit" 2>"$tmp/out" || { cat "$tmp/audit" >>"$tmp/out"; fail "provenance audit failed"; }
   python3 - "$tmp/audit" "$n_corpus" <<'PY' >"$tmp/out" 2>&1 || fail "provenance audit"
@@ -235,5 +281,6 @@ ok = t["duplicate_rows"] == 0 and t["unexplained"] == 0 and (t["dead_lettered"] 
 sys.exit(0 if ok else 1)
 PY
   shift_s=$((shift_s + 1000))
+done
 done
 exit 0

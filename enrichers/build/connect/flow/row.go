@@ -32,6 +32,7 @@ const (
 	mNone
 	mFull
 	mBroken
+	mAbsent // the processor was removed: no columns, flags or metrics
 )
 
 type stage struct {
@@ -298,7 +299,9 @@ func (p *proc) build(s *scratch, raw []byte, partV any, hasPart bool, offV any, 
 	// enrich_exporter (its guard when the core cannot be built: flag, sampling flag, count)
 	var ex exporterEnt
 	hit := false
-	if s.d.mode[0] == modeBroken {
+	if s.d.mode[0] == modeAbsent {
+		s.st[0] = stage{kind: mAbsent}
+	} else if s.d.mode[0] == modeBroken {
 		s.addMissing("exporter", true)
 		if samplingRate == 0 {
 			s.addMissing("sampling", true)
@@ -333,7 +336,9 @@ func (p *proc) build(s *scratch, raw []byte, partV any, hasPart bool, offV any, 
 
 	// enrich_interface
 	var in, out ifaceEnt
-	if s.d.mode[1] == modeBroken {
+	if s.d.mode[1] == modeAbsent {
+		s.st[1] = stage{kind: mAbsent}
+	} else if s.d.mode[1] == modeBroken {
 		s.addMissing("interface", true)
 		s.st[1] = stage{kind: mBroken}
 	} else {
@@ -363,7 +368,9 @@ func (p *proc) build(s *scratch, raw []byte, partV any, hasPart bool, offV any, 
 	// enrich_geoip
 	srcAs, dstAs := r.srcAs, r.dstAs
 	var scc, dcc string // "" unless a record
-	if s.d.mode[2] == modeBroken {
+	if s.d.mode[2] == modeAbsent {
+		s.st[2] = stage{kind: mAbsent}
+	} else if s.d.mode[2] == modeBroken {
 		s.addMissing("geoip", true)
 		s.st[2] = stage{kind: mBroken}
 	} else {
@@ -393,7 +400,9 @@ func (p *proc) build(s *scratch, raw []byte, partV any, hasPart bool, offV any, 
 
 	// enrich_prefix
 	var sn, dn [4]string
-	if s.d.mode[3] == modeBroken {
+	if s.d.mode[3] == modeAbsent {
+		s.st[3] = stage{kind: mAbsent}
+	} else if s.d.mode[3] == modeBroken {
 		s.addMissing("prefix", true)
 		s.st[3] = stage{kind: mBroken}
 	} else {

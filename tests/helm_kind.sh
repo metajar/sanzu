@@ -576,7 +576,8 @@ upgrade_phase() {
     for t in flows_local flows; do
         echo "ALTER TABLE sanzu.$t $on ADD COLUMN IF NOT EXISTS upgrade_probe UInt8 DEFAULT 0;"
     done > "$chart/files/clickhouse/migrations/9000_upgrade_probe.sql"
-    sed -i 's/^\( *\)root\.enrich_missing = \[\]$/&\n\1root.upgrade_probe = 1/' "$chart/files/connect/pipeline.yaml"
+    # a step after the hot path (either form): the row gets the new column
+    sed -i "s/^\( *\)- resource: flow_\\\${CONNECT_PIPELINE:native}\$/&\n\1- mutation: 'root.upgrade_probe = 1'/" "$chart/files/connect/pipeline.yaml"
     [ "$(grep -c 'root.upgrade_probe = 1' "$chart/files/connect/pipeline.yaml")" = 1 ] ||
         die "could not add upgrade_probe to the copied pipeline.yaml"
 
