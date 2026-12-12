@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 5</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/kafka/_kafka.tpl">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>kafka/<wbr>_kafka.tpl</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/kafka/users.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>kafka/<wbr>users.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/connect/dlq-replay.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>connect/<wbr>dlq-replay.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -166,8 +166,8 @@
     <tr><td><code>nameOverride</code></td><td><code>""</code></td><td>Override the chart name in the <code>app.kubernetes.io/name</code> label. Object names come from the release name or <code>fullnameOverride</code>.</td></tr>
     <tr><td><code>images.clickhouse</code></td><td><code>clickhouse/clickhouse-server:26.8.55.16</code></td><td>ClickHouse server image.</td></tr>
     <tr><td><code>images.keeper</code></td><td><code>clickhouse/clickhouse-keeper:26.8.55.16</code></td><td>ClickHouse Keeper image (coordinates the replicas).</td></tr>
-    <tr><td><code>images.goflow2</code></td><td><code>netsampler/goflow2:v2.2.7</code></td><td>goflow2 collector image.</td></tr>
-    <tr><td><code>images.connect</code></td><td><code>ghcr.io/metajar/sanzu-connect</code></td><td>The Sanzu build of Redpanda Connect. Without a tag or digest, the chart's <code>appVersion</code> is appended. The stock image is refused.</td></tr>
+    <tr><td><code>images.goflow2</code></td><td><code>ghcr.io/metajar/sanzu-goflow2</code></td><td>The Sanzu build of goflow2 v2.2.7, with a Kafka producer that <a href="../architecture/delivery.html">rides out a broker restart</a>. Without a tag or digest, the chart's <code>appVersion</code> is appended. The stock <code>netsampler/goflow2</code> image is refused. Until the image is published, build it (<code>make goflow2-image</code>), push it to your registry and set this.</td></tr>
+    <tr><td><code>images.connect</code></td><td><code>ghcr.io/metajar/sanzu-connect</code></td><td>The Sanzu build of Redpanda Connect 4.121.0. Without a tag or digest, the chart's <code>appVersion</code> is appended. The stock <code>redpandadata/connect</code> image is refused. Until the image is published, build it (<code>make connect-image</code>), push it to your registry and set this.</td></tr>
     <tr><td><code>images.grafana</code></td><td><code>grafana/grafana:13.3.2</code></td><td>Grafana image.</td></tr>
     <tr><td><code>images.nodeExporter</code></td><td><code>prom/node-exporter:v1.13.1</code></td><td>node-exporter image for goflow2's <code>udp-metrics</code> sidecar (<code>goflow2.udpMetrics</code>).</td></tr>
     <tr><td><code>images.pullPolicy</code></td><td><code>IfNotPresent</code></td><td>Image pull policy.</td></tr>
@@ -233,30 +233,38 @@
     <tr><td><code>clickhouse.resources.requests.cpu</code></td><td><code>2</code></td><td>CPU request per ClickHouse pod.</td></tr>
     <tr><td><code>clickhouse.resources.requests.memory</code></td><td><code>8Gi</code></td><td>Memory request.</td></tr>
     <tr><td><code>clickhouse.resources.limits.memory</code></td><td><code>8Gi</code></td><td>Memory limit.</td></tr>
+    <tr><td><code>clickhouse.antiAffinity</code></td><td><code>preferred</code></td><td>Pod anti-affinity of the ClickHouse pods. <code>preferred</code> is soft. <code>required</code> puts one ClickHouse pod per topology domain and needs at least <code>shardsCount</code> x <code>replicasCount</code> schedulable nodes; with node-pinned volumes it is what lets a node drain finish.</td></tr>
+    <tr><td><code>clickhouse.topologyKey</code></td><td><code>kubernetes.io/hostname</code></td><td>Spreading domain, for example <code>topology.kubernetes.io/zone</code>.</td></tr>
     <tr><td><code>clickhouse.keeper.replicas</code></td><td><code>3</code></td><td>Keeper pods.</td></tr>
+    <tr><td><code>clickhouse.keeper.antiAffinity</code></td><td><code>preferred</code></td><td>The same choice for the Keeper pods; <code>required</code> needs at least <code>keeper.replicas</code> nodes.</td></tr>
+    <tr><td><code>clickhouse.keeper.topologyKey</code></td><td><code>kubernetes.io/hostname</code></td><td>Spreading domain of the Keeper pods.</td></tr>
     <tr><td><code>clickhouse.keeper.storage.size</code></td><td><code>10Gi</code></td><td>Keeper volume size.</td></tr>
     <tr><td><code>clickhouse.keeper.storage.storageClass</code></td><td><code>""</code></td><td>Keeper storage class. Empty by default.</td></tr>
     <tr><td><code>clickhouse.keeper.resources.requests.cpu</code></td><td><code>250m</code></td><td>Keeper CPU request.</td></tr>
     <tr><td><code>clickhouse.keeper.resources.requests.memory</code></td><td><code>512Mi</code></td><td>Keeper memory request.</td></tr>
     <tr><td><code>clickhouse.keeper.resources.limits.memory</code></td><td><code>1Gi</code></td><td>Keeper memory limit.</td></tr>
     <tr><td><code>clickhouse.keeper.metricsPort</code></td><td><code>7000</code></td><td>Keeper Prometheus endpoint port (<code>/metrics</code>).</td></tr>
-    <tr><td><code>clickhouse.auth.existingSecret</code></td><td><code>""</code></td><td>Secret with keys <code>admin-password</code>, <code>ingest-password</code>, <code>grafana-password</code>, <code>metrics-password</code> and (unreleased) <code>forensics-password</code>. Empty: passwords are generated once and kept across upgrades.</td></tr>
-    <tr><td><code>clickhouse.grafanaLimits.maxExecutionTime</code></td><td><code>120</code></td><td>Seconds one query of the Grafana user may run. A Grafana editor cannot raise it. Unreleased: at least 65 (the chart's schema refuses less), because by default Grafana's plugin asks for up to 65 seconds with each dashboard query (64 observed on the Docker stack).</td></tr>
+    <tr><td><code>clickhouse.auth.existingSecret</code></td><td><code>""</code></td><td>Secret with keys <code>admin-password</code>, <code>ingest-password</code>, <code>grafana-password</code>, <code>metrics-password</code> and <code>forensics-password</code> (user <code>grafana_forensics</code>). Empty: passwords are generated once and kept across upgrades.</td></tr>
+    <tr><td><code>clickhouse.grafanaLimits.maxExecutionTime</code></td><td><code>120</code></td><td>Seconds one query of the Grafana user may run. A Grafana editor cannot raise it. At least 65 (the chart's schema refuses less), because by default Grafana's plugin asks for up to 65 seconds with each dashboard query (64 observed on the Docker stack).</td></tr>
     <tr><td><code>clickhouse.grafanaLimits.maxMemoryUsage</code></td><td><code>4000000000</code></td><td>Bytes of memory per Grafana query (the default server limit is 8Gi).</td></tr>
-    <tr><td><code>clickhouse.forensicsLimits.maxExecutionTime</code></td><td><code>600</code></td><td>Unreleased. Seconds one forensics query may run, at least 20. The data source's <code>queryTimeout</code> is this minus 10.</td></tr>
-    <tr><td><code>clickhouse.forensicsLimits.maxMemoryUsage</code></td><td><code>2000000000</code></td><td>Unreleased. Bytes per forensics query; GROUP BY and ORDER BY spill to disk at half of it.</td></tr>
-    <tr><td><code>clickhouse.forensicsLimits.maxMemoryUsageForUser</code></td><td><code>4000000000</code></td><td>Unreleased. Bytes for all running forensics queries together. The chart refuses to render if it is below <code>maxMemoryUsage</code>.</td></tr>
-    <tr><td><code>clickhouse.forensicsLimits.maxThreads</code></td><td><code>4</code></td><td>Unreleased. Threads per forensics query.</td></tr>
-    <tr><td><code>clickhouse.forensicsLimits.maxConcurrentQueries</code></td><td><code>4</code></td><td>Unreleased. Forensics queries at once, for all Grafana users together.</td></tr>
-    <tr><td><code>clickhouse.forensicsLimits.priority</code></td><td><code>10</code></td><td>Unreleased. 2 or more; larger yields more. Dashboards are 1, the highest.</td></tr>
-    <tr><td><code>clickhouse.queryCache.maxSizeInBytes</code></td><td><code>536870912</code></td><td>Unreleased. Server query cache per replica; only dashboard queries use it.</td></tr>
-    <tr><td><code>clickhouse.queryCache.maxEntries</code></td><td><code>1024</code></td><td>Unreleased. Cached results kept.</td></tr>
-    <tr><td><code>clickhouse.queryCache.maxEntrySizeInBytes</code></td><td><code>8388608</code></td><td>Unreleased. A larger result is not cached.</td></tr>
-    <tr><td><code>clickhouse.queryCache.maxEntrySizeInRows</code></td><td><code>1000000</code></td><td>Unreleased. A result with more rows is not cached.</td></tr>
-    <tr><td><code>clickhouse.coldStorage.enabled</code></td><td><code>false</code></td><td>Unreleased. <code>true</code>: a second volume per replica for raw older than 3 days. <code>false</code>: a directory of the data volume. Choose before parts reach it.</td></tr>
-    <tr><td><code>clickhouse.coldStorage.size</code></td><td><code>500Gi</code></td><td>Unreleased. Size of the cold volume, when enabled.</td></tr>
-    <tr><td><code>clickhouse.coldStorage.storageClass</code></td><td><code>""</code></td><td>Unreleased. Its storage class; empty is the cluster's default.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxExecutionTime</code></td><td><code>600</code></td><td>Seconds one forensics query may run, at least 20. The data source's <code>queryTimeout</code> is this minus 10.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxMemoryUsage</code></td><td><code>2000000000</code></td><td>Bytes per forensics query; GROUP BY and ORDER BY spill to disk at half of it.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxMemoryUsageForUser</code></td><td><code>4000000000</code></td><td>Bytes for all running forensics queries together. The chart refuses to render if it is below <code>maxMemoryUsage</code>.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxThreads</code></td><td><code>4</code></td><td>Threads per forensics query.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.maxConcurrentQueries</code></td><td><code>4</code></td><td>Forensics queries at once, for all Grafana users together.</td></tr>
+    <tr><td><code>clickhouse.forensicsLimits.priority</code></td><td><code>10</code></td><td>2 or more; larger yields more. Dashboards are 1, the highest.</td></tr>
+    <tr><td><code>clickhouse.queryCache.maxSizeInBytes</code></td><td><code>536870912</code></td><td>Server query cache per replica; only dashboard queries use it.</td></tr>
+    <tr><td><code>clickhouse.queryCache.maxEntries</code></td><td><code>1024</code></td><td>Cached results kept.</td></tr>
+    <tr><td><code>clickhouse.queryCache.maxEntrySizeInBytes</code></td><td><code>8388608</code></td><td>A larger result is not cached.</td></tr>
+    <tr><td><code>clickhouse.queryCache.maxEntrySizeInRows</code></td><td><code>1000000</code></td><td>A result with more rows is not cached.</td></tr>
+    <tr><td><code>clickhouse.coldStorage.enabled</code></td><td><code>false</code></td><td><code>true</code>: a second volume per replica for raw older than 3 days. <code>false</code>: a directory of the data volume. Choose before parts reach it.</td></tr>
+    <tr><td><code>clickhouse.coldStorage.size</code></td><td><code>500Gi</code></td><td>Size of the cold volume, when enabled.</td></tr>
+    <tr><td><code>clickhouse.coldStorage.storageClass</code></td><td><code>""</code></td><td>Its storage class; empty is the cluster's default.</td></tr>
     <tr><td><code>clickhouse.queryLogTTLDays</code></td><td><code>15</code></td><td>Days the query-text logs are kept. They hold the text of every query, including searched IPs; the default matches raw flows.</td></tr>
+    <tr><td><code>clickhouse.systemLogTTLDays</code></td><td><code>7</code></td><td>Days every other system log is kept (<code>text_log</code>, <code>metric_log</code>, <code>part_log</code>, <code>trace_log</code> and the rest ClickHouse 26.8 enables). Changing either TTL on an existing install renames the old table to <code>&lt;name&gt;_0</code>, which you drop by hand: <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md">docs/upgrade-0.2.0.md</a>.</td></tr>
+    <tr><td><code>clickhouse.logger.level</code></td><td><code>information</code></td><td>Level of the server log and of <code>system.text_log</code> (<code>trace</code>, <code>debug</code>, <code>information</code>, <code>warning</code>, <code>error</code>). The Altinity operator's own default is <code>debug</code>.</td></tr>
+    <tr><td><code>clickhouse.logger.size</code></td><td><code>100M</code></td><td>Size of each server log file.</td></tr>
+    <tr><td><code>clickhouse.logger.count</code></td><td><code>5</code></td><td>Rotated log files kept.</td></tr>
     <tr><td><code>clickhouse.tls.existingSecret</code></td><td><code>""</code></td><td>Secret with <code>tls.crt</code>, <code>tls.key</code>, <code>ca.crt</code>. Takes precedence when set.</td></tr>
     <tr><td><code>clickhouse.tls.certManager.issuerRef</code></td><td><code>{}</code></td><td>Set to render a cert-manager Certificate, for example <code>{kind: ClusterIssuer, name: internal-ca}</code>.</td></tr>
     <tr><td><code>clickhouse.tls.selfSignedValidityDays</code></td><td><code>3650</code></td><td>Used when neither of the two above is set: Helm generates a self-signed CA and server certificate once.</td></tr>
@@ -295,7 +303,7 @@
 <table>
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
-    <tr><td><code>backup.enabled</code></td><td><code>false</code></td><td>Daily <code>BACKUP</code> of <code>flows_5m</code> and <code>flows_1h</code> to S3-compatible object storage. Raw flows are not backed up.</td></tr>
+    <tr><td><code>backup.enabled</code></td><td><code>false</code></td><td>Daily <code>BACKUP</code> of <code>flows_5m</code> and <code>flows_1h</code> to S3-compatible object storage. Raw flows are not backed up. The CronJob and a restore into a scratch database were run on a 2 shard x 2 replica k3s cluster (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-backup.md">report</a>); the <code>TRUNCATE</code> + <code>RESTORE</code> procedure on live tables was not run.</td></tr>
     <tr><td><code>backup.schedule</code></td><td><code>30 2 * * *</code></td><td>Cron schedule.</td></tr>
     <tr><td><code>backup.s3Endpoint</code></td><td><code>""</code></td><td>Target URL with a trailing slash, for example <code>https://s3.eu-west-1.amazonaws.com/my-bucket/sanzu/</code>.</td></tr>
     <tr><td><code>backup.credentialsSecret</code></td><td><code>""</code></td><td>Secret with keys <code>access-key-id</code>, <code>secret-access-key</code>. Empty: environment or IAM credentials.</td></tr>
@@ -316,7 +324,11 @@
 <table>
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
-    <tr><td><code>goflow2.replicas</code></td><td><code>3</code></td><td>Collector pods.</td></tr>
+    <tr><td><code>goflow2.kind</code></td><td><code>Deployment</code></td><td><code>Deployment</code> or <code>DaemonSet</code> (one collector on every selected node, rolling update one node at a time, no PDB). Which to use depends on how exporters reach the cluster: <a href="../operate/helm-install.html#collector-placement">Collector placement</a>.</td></tr>
+    <tr><td><code>goflow2.replicas</code></td><td>unset (<code>null</code>)</td><td>Collector pods of a Deployment; unset means 3. The chart refuses it with <code>kind: DaemonSet</code>.</td></tr>
+    <tr><td><code>goflow2.nodeSelector</code></td><td><code>{}</code></td><td>Node selector, both kinds. With <code>DaemonSet</code> it chooses the ingress nodes.</td></tr>
+    <tr><td><code>goflow2.tolerations</code></td><td><code>[]</code></td><td>Tolerations, both kinds.</td></tr>
+    <tr><td><code>goflow2.affinity</code></td><td><code>{}</code></td><td>Affinity, both kinds.</td></tr>
     <tr><td><code>goflow2.service.type</code></td><td><code>LoadBalancer</code></td><td>Service type in front of the collectors.</td></tr>
     <tr><td><code>goflow2.service.annotations</code></td><td><code>{}</code></td><td>Service annotations, for example MetalLB or Cilium BGP.</td></tr>
     <tr><td><code>goflow2.service.loadBalancerIP</code></td><td><code>""</code></td><td>Requested load balancer address.</td></tr>
@@ -324,7 +336,16 @@
     <tr><td><code>goflow2.service.netflowPort</code></td><td><code>2055</code></td><td>UDP port for NetFlow and IPFIX.</td></tr>
     <tr><td><code>goflow2.service.sflowPort</code></td><td><code>6343</code></td><td>UDP port for sFlow.</td></tr>
     <tr><td><code>goflow2.flushFreq</code></td><td><code>1s</code></td><td>How often goflow2 flushes records to Kafka (<code>-transport.kafka.flushfreq</code>).</td></tr>
+    <tr><td><code>goflow2.producer.acks</code></td><td><code>all</code></td><td>Kafka acknowledgements: <code>none</code>, <code>local</code> or <code>all</code> (every in-sync replica).</td></tr>
+    <tr><td><code>goflow2.producer.idempotent</code></td><td><code>true</code></td><td>Idempotent producer: a produce retried after a lost acknowledgement is not written twice. Forces <code>acks: all</code> and one in-flight request per broker.</td></tr>
+    <tr><td><code>goflow2.producer.maxOpenRequests</code></td><td><code>1</code></td><td>Unacknowledged produces per broker.</td></tr>
+    <tr><td><code>goflow2.producer.retryMax</code>, <code>retryBackoff</code></td><td><code>600</code>, <code>100ms</code></td><td>Produce retries and the pause between them.</td></tr>
+    <tr><td><code>goflow2.producer.metadataRetryMax</code>, <code>metadataRetryBackoff</code></td><td><code>600</code>, <code>100ms</code></td><td>The same for finding the new leader. A flow is dropped, and counted in <code>goflow2_kafka_dropped_flows_total</code>, only when the retries are exhausted.</td></tr>
+    <tr><td><code>goflow2.producer.metadataRefresh</code></td><td><code>1m</code></td><td>How often the producer refreshes cluster metadata.</td></tr>
+    <tr><td><code>goflow2.producer.closeTimeout</code></td><td><code>60s</code></td><td>Shutdown deadline: this long after <code>SIGTERM</code>, the flows not yet delivered are given up, counted and logged. Must be below <code>goflow2.terminationGracePeriodSeconds</code> (the chart refuses otherwise).</td></tr>
+    <tr><td><code>goflow2.producer.bufferMessages</code></td><td><code>100000</code></td><td>Flows held in memory while the producer is stalled (about 0.4 kB each, so about 40 MB). When it is full the UDP receive queue fills and the excess is counted in <code>goflow2_flow_dropped_packets_total</code>.</td></tr>
     <tr><td><code>goflow2.queueSize</code></td><td><code>1500</code></td><td>Bound of goflow2's in-memory queue of packets read but not yet decoded, per listener (<code>?queue_size=</code> on the shipped <code>-listen</code>): goflow2's own default of 1,000,000 packets x ~9 kB would OOM-kill a flooded pod. With the bound, the excess is dropped and counted in <code>goflow2_flow_dropped_packets_total</code> (alert <code>SanzuCollectorReceiveDrops</code>). Worst-case live heap 2 x N x ~9.3 kB; a custom <code>-listen</code> in <code>goflow2.extraArgs</code> replaces the shipped one, so repeat <code>queue_size</code> there. Sizing and measurements: <a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/README.md</a>, "Queue bound".</td></tr>
+    <tr><td><code>goflow2.terminationGracePeriodSeconds</code></td><td><code>90</code></td><td>Time between <code>SIGTERM</code> and <code>SIGKILL</code>. Flows still undelivered at <code>SIGKILL</code> are lost uncounted.</td></tr>
     <tr><td><code>goflow2.resources.requests.cpu</code></td><td><code>500m</code></td><td>CPU request per pod.</td></tr>
     <tr><td><code>goflow2.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
     <tr><td><code>goflow2.resources.limits.memory</code></td><td><code>512Mi</code></td><td>Memory limit.</td></tr>
@@ -343,30 +364,29 @@
 <table>
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
-    <tr><td><code>connect.delivery</code></td><td><code>exactly-once</code></td><td><strong>Unreleased.</strong> <code>exactly-once</code> (<code>connect/pipeline.yaml</code>) or <code>at-least-once</code> (the 0.1.x pipeline, the fallback). Both need the Sanzu Connect image. Switching is not rolling: scale Connect to 0 first. In 0.1.1 the key does not exist and delivery is at-least-once.</td></tr>
-    <tr><td><code>connect.blocks.count</code>, <code>connect.blocks.period</code></td><td><code>1000</code>, <code>5s</code></td><td><strong>Unreleased, exactly-once.</strong> The Kafka input cuts each partition into blocks after this many records or this time. INSERT/s is at most active partitions / period. Replace <code>inputBatchCount</code> and <code>inputBatchPeriod</code>, which are removed and fail the render.</td></tr>
-    <tr><td><code>connect.blocks.fetchMaxBytes</code></td><td><code>8MiB</code></td><td><strong>Unreleased, exactly-once.</strong> Largest Kafka fetch per partition; bounds the records read ahead of the output.</td></tr>
-    <tr><td><code>connect.sink.maxRows</code></td><td><code>50000</code></td><td><strong>Unreleased, exactly-once.</strong> Rows per INSERT (rows of one day).</td></tr>
-    <tr><td><code>connect.sink.identicalRetryTimeout</code>, <code>visibilityTimeout</code>, <code>settle</code></td><td><code>10m</code>, <code>60m</code>, <code>10s</code></td><td><strong>Unreleased, exactly-once.</strong> How long an unknown-outcome block is re-sent identically; how long a block waits for a part not visible on every replica before it may be stored twice (counted); quiet time before a part counts as gone.</td></tr>
-    <tr><td><code>connect.sink.maxInFlightRows</code></td><td><code>-1</code></td><td><strong>Unreleased, exactly-once.</strong> Rows held in memory. <code>-1</code> derives the bound from the memory limit (40 % of the Go memory limit / 3 KB per row); <code>0</code> no bound.</td></tr>
-    <tr><td><code>connect.sink.claimConcurrency</code></td><td><code>1</code></td><td><strong>Unreleased, exactly-once.</strong> Blocks of a partition prepared in parallel (experimental).</td></tr>
+    <tr><td><code>connect.delivery</code></td><td><code>exactly-once</code></td><td><code>exactly-once</code> (<code>connect/pipeline.yaml</code>) or <code>at-least-once</code> (the 0.1.x pipeline, the fallback). Both need the Sanzu Connect image. Switching is not rolling: scale Connect to 0 first. <a href="../architecture/delivery.html">Delivery</a> states what each mode guarantees. 0.1.x has no such key and is at-least-once.</td></tr>
+    <tr><td><code>connect.blocks.count</code>, <code>connect.blocks.period</code></td><td><code>1000</code>, <code>5s</code></td><td>Exactly-once. The Kafka input cuts each partition into blocks after this many records or this time. INSERT/s is at most active partitions / period. They replace <code>connect.pipeline.inputBatchCount</code> and <code>inputBatchPeriod</code>, which are removed: setting either fails the render.</td></tr>
+    <tr><td><code>connect.blocks.fetchMaxBytes</code></td><td><code>8MiB</code></td><td>Exactly-once. Largest Kafka fetch per partition; bounds the records read ahead of the output.</td></tr>
+    <tr><td><code>connect.sink.maxRows</code></td><td><code>50000</code></td><td>Exactly-once. Rows per INSERT (rows of one day).</td></tr>
+    <tr><td><code>connect.sink.identicalRetryTimeout</code>, <code>visibilityTimeout</code>, <code>settle</code></td><td><code>10m</code>, <code>60m</code>, <code>10s</code></td><td>Exactly-once. How long an unknown-outcome block is re-sent identically; how long a block waits for a part not visible on every replica before it may be stored twice (counted); quiet time before a part counts as gone.</td></tr>
+    <tr><td><code>connect.sink.maxInFlightRows</code></td><td><code>-1</code></td><td>Exactly-once. Rows held in memory. <code>-1</code> derives the bound from the memory limit (40 % of the Go memory limit / 3 KB per row); <code>0</code> no bound.</td></tr>
+    <tr><td><code>connect.sink.claimConcurrency</code></td><td><code>1</code></td><td>Exactly-once. Blocks of a partition prepared in parallel (experimental).</td></tr>
     <tr><td><code>connect.replicas</code></td><td><code>3</code></td><td>Connect pods in one consumer group. Ignored when autoscaling is on.</td></tr>
-    <tr><td><code>connect.resources.requests.cpu</code></td><td><code>1</code></td><td>CPU per pod. The defaults (3 pods x 1 CPU) suit about 5,000 flows/s.</td></tr>
+    <tr><td><code>connect.resources.requests.cpu</code></td><td><code>1</code></td><td>CPU per pod. The defaults (3 pods x 1 CPU) suit about 5,000 flows/s (sizing of the at-least-once pipeline on the Bloblang path, measured in <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">load test B</a>).</td></tr>
     <tr><td><code>connect.resources.requests.memory</code></td><td><code>1Gi</code></td><td>Memory request.</td></tr>
-    <tr><td><code>connect.resources.limits.memory</code></td><td><code>3Gi</code></td><td>Memory limit. Keep 3Gi for at-least-once: 1Gi made Go's garbage collector thrash at high rates. The unreleased exactly-once mode runs in 1Gi (its in-flight budget follows the limit).</td></tr>
+    <tr><td><code>connect.resources.limits.memory</code></td><td>unset</td><td>Memory limit. Unset: <code>1Gi</code> for exactly-once (its in-flight row budget follows the limit), <code>3Gi</code> for at-least-once, where 1Gi made Go's garbage collector thrash at high rates. Set it to override either.</td></tr>
     <tr><td><code>connect.autoscaling.enabled</code></td><td><code>false</code></td><td>CPU-based HorizontalPodAutoscaler. It then owns the replica count.</td></tr>
     <tr><td><code>connect.autoscaling.minReplicas</code></td><td><code>3</code></td><td>Lowest replica count.</td></tr>
     <tr><td><code>connect.autoscaling.maxReplicas</code></td><td><code>12</code></td><td>Highest replica count; may not exceed <code>kafka.topics.flowsRaw.partitions</code>.</td></tr>
     <tr><td><code>connect.autoscaling.targetCPUUtilizationPercentage</code></td><td><code>70</code></td><td>Target CPU as a percentage of the CPU request.</td></tr>
     <tr><td><code>connect.autoscaling.scaleDownStabilizationSeconds</code></td><td><code>600</code></td><td>Window before scaling down.</td></tr>
-    <tr><td><code>connect.output.batchCount</code></td><td><code>10000</code></td><td>Rows per INSERT into ClickHouse.</td></tr>
+    <tr><td><code>connect.output.batchCount</code></td><td><code>10000</code></td><td>At-least-once only, like the three keys below. Rows per INSERT into ClickHouse.</td></tr>
     <tr><td><code>connect.output.maxInFlight</code></td><td><code>4</code></td><td>Parallel INSERTs.</td></tr>
     <tr><td><code>connect.output.insertRetries</code></td><td><code>3</code></td><td>Retries of a batch INSERT before it is split into rows.</td></tr>
     <tr><td><code>connect.output.rowRetries</code></td><td><code>1</code></td><td>Retries of one row after a data error; a row that still fails goes to <code>flows-dlq</code>. Transient failures are retried without limit.</td></tr>
     <tr><td><code>connect.pipeline.threads</code></td><td><code>-1</code></td><td>Processing threads per replica; <code>-1</code> is one per CPU.</td></tr>
-    <tr><td><code>connect.pipeline.checkpointLimit</code></td><td><code>20000</code></td><td>Unacknowledged flows per partition. In exactly-once mode it must be at least <code>sink.maxRows</code> + <code>blocks.count</code>.</td></tr>
-    <tr><td><code>connect.pipeline.inputBatchCount</code></td><td><code>1</code></td><td>At-least-once only (removed, and failing the render, in the unreleased exactly-once chart). Per-partition batch before processing. <code>1</code> is off; more is faster but a rejected row then sends its whole input batch to <code>flows-dlq</code>.</td></tr>
-    <tr><td><code>connect.pipeline.inputBatchPeriod</code></td><td><code>50ms</code></td><td>Longest wait to fill an input batch.</td></tr>
+    <tr><td><code>connect.pipeline.checkpointLimit</code></td><td>unset</td><td>Unacknowledged flows per partition. Unset: the pipeline's own default, 20000. In exactly-once mode it must be at least <code>sink.maxRows</code> + <code>blocks.count</code>.</td></tr>
+    <tr><td><code>connect.pipeline.mode</code></td><td><code>native</code></td><td><code>native</code>: the <code>sanzu_flow</code> Go processor. <code>bloblang</code>: the Bloblang form, with the same rows and metrics; Connect CPU per stored row is 464 CPU-µs against 67 for native (6.9x), exactly-once at 8,000 flows/s on the Docker load-test stack (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/connect-profile.md">report</a>). Needed for a Bloblang processor of your own in the hot path.</td></tr>
     <tr><td><code>connect.env</code></td><td><code>[]</code></td><td>Extra environment, for example <code>GEOIP_DB</code> and <code>GEOIP_DB_EPOCH</code> for a real GeoIP database.</td></tr>
     <tr><td><code>connect.dataVolume</code></td><td><code>{}</code></td><td>Your enrichment data: any volume source, mounted at <code>/connect/data</code>. Must hold <code>gen/</code> built from your own files.</td></tr>
     <tr><td><code>connect.sampleData</code></td><td><code>false</code></td><td>Package the repo's made-up sample data. Demos and tests only. Ignored when <code>dataVolume</code> is set.</td></tr>
@@ -384,7 +404,7 @@
     <tr><td><code>enrichers.&lt;name&gt;.config</code></td><td><code>{}</code></td><td>Its configuration, for example <code>url</code>. Secrets are rejected here.</td></tr>
     <tr><td><code>enrichers.&lt;name&gt;.secretRef</code></td><td><code>{}</code></td><td>Secret values, each as <code>{name, key}</code> of a Secret.</td></tr>
     <tr><td><code>enrichers.&lt;name&gt;.settings</code></td><td><code>{}</code></td><td>Cache settings, for example <code>sync_interval</code>.</td></tr>
-    <tr><td><code>connect.goMemLimit</code></td><td><code>""</code></td><td><code>GOMEMLIMIT</code>; empty means 90&nbsp;% of the memory limit.</td></tr>
+    <tr><td><code>connect.goMemLimit</code></td><td><code>""</code></td><td><code>GOMEMLIMIT</code>. Empty: 80&nbsp;% of the memory limit in exactly-once, 90&nbsp;% in at-least-once.</td></tr>
     <tr><td><code>connect.extraCaSecrets</code></td><td><code>[]</code></td><td>Secrets with extra CA certificates for the sources.</td></tr>
     <tr><td><code>connect.enrichSnapshots.sizeLimit</code></td><td><code>1Gi</code></td><td>Size of the snapshot <code>emptyDir</code>.</td></tr>
     <tr><td><code>connect.enrichSnapshots.volume</code></td><td><code>{}</code></td><td>Another volume for the snapshots, so they survive a rescheduled pod.</td></tr>
@@ -404,8 +424,8 @@
     <tr><td><code>dlqReplay.from</code></td><td><code>""</code></td><td>Only records dead-lettered from this time: unix seconds or a quoted RFC3339 time.</td></tr>
     <tr><td><code>dlqReplay.to</code></td><td><code>""</code></td><td>Only records dead-lettered up to this time, in the same formats.</td></tr>
     <tr><td><code>dlqReplay.group</code></td><td><code>sanzu-dlq-replay</code></td><td>Consumer group holding the replay position. Connect's Kafka user may read every group with this prefix; another prefix needs a <code>helm upgrade</code>.</td></tr>
-    <tr><td><code>dlqReplay.includeBatched</code></td><td><code>false</code></td><td>Also insert rows written while <code>connect.pipeline.inputBatchCount</code> was above 1. This may duplicate rows.</td></tr>
-    <tr><td><code>dlqReplay.includeLegacy</code></td><td><code>false</code></td><td>Also insert rows dead-lettered by 0.1.0 (records without header <code>sanzu_stage</code>), which cannot tell whether their input was batched. Set <code>true</code> only if that install never ran with <code>connect.pipeline.inputBatchCount</code> above 1.</td></tr>
+    <tr><td><code>dlqReplay.includeBatched</code></td><td><code>false</code></td><td>Also insert rows written with input batching on (at-least-once with <code>CONNECT_INPUT_BATCH_COUNT</code> above 1 in <code>connect.env</code>). This may duplicate rows. Exactly-once records are never affected.</td></tr>
+    <tr><td><code>dlqReplay.includeLegacy</code></td><td><code>false</code></td><td>Also insert rows dead-lettered by 0.1.0 (records without header <code>sanzu_stage</code>), which cannot tell whether their input was batched. Set <code>true</code> only if that install never ran with input batching on.</td></tr>
     <tr><td><code>dlqReplay.resources.requests.cpu</code></td><td><code>100m</code></td><td>CPU request.</td></tr>
     <tr><td><code>dlqReplay.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
     <tr><td><code>dlqReplay.resources.limits.memory</code></td><td><code>512Mi</code></td><td>Memory limit.</td></tr>
@@ -421,10 +441,17 @@
     <tr><td><code>grafana.enabled</code></td><td><code>true</code></td><td>Run the bundled Grafana. Dashboard ConfigMaps render either way.</td></tr>
     <tr><td><code>grafana.plugins</code></td><td><code>grafana-clickhouse-datasource@4.25.0</code></td><td>Grafana plugin to install (ClickHouse datasource).</td></tr>
     <tr><td><code>grafana.prometheusUrl</code></td><td><code>http://prometheus-operated.monitoring.svc:9090</code></td><td>Prometheus behind the Pipeline health and Sanzu operations dashboards.</td></tr>
-    <tr><td><code>grafana.dashboards.operations.enabled</code></td><td><code>true</code></td><td>Install the <a href="../operate/dashboards.html#sanzu-operations">Sanzu operations</a> dashboard. With this and <code>monitoring.prometheusRules.ops.enabled</code> both <code>false</code>, the <code>clickhouse-ops</code> PodMonitor is not rendered either (newer than 0.1.1).</td></tr>
+    <tr><td><code>grafana.dashboards.operations.enabled</code></td><td><code>true</code></td><td>Install the <a href="../operate/dashboards.html#sanzu-operations">Sanzu operations</a> dashboard. With this and <code>monitoring.prometheusRules.ops.enabled</code> both <code>false</code>, the <code>clickhouse-ops</code> PodMonitor is not rendered either.</td></tr>
     <tr><td><code>grafana.service.type</code></td><td><code>ClusterIP</code></td><td>Service type.</td></tr>
     <tr><td><code>grafana.service.port</code></td><td><code>3000</code></td><td>Service port.</td></tr>
     <tr><td><code>grafana.service.annotations</code></td><td><code>{}</code></td><td>Service annotations.</td></tr>
+    <tr><td><code>grafana.service.nodePort</code></td><td>unset</td><td>Fixed node port (30000&ndash;32767) so the URL survives upgrades. NodePort or LoadBalancer only; refused with ClusterIP.</td></tr>
+    <tr><td><code>grafana.ingress.enabled</code></td><td><code>false</code></td><td>Render a <code>networking.k8s.io/v1</code> Ingress to the Grafana Service. See <code>deploy/helm/README.md</code>, "Grafana access": put SSO or an auth proxy in front, and use no admin login over plain HTTP on an untrusted network.</td></tr>
+    <tr><td><code>grafana.ingress.className</code></td><td><code>""</code></td><td>Ingress class, for example <code>traefik</code>.</td></tr>
+    <tr><td><code>grafana.ingress.annotations</code></td><td><code>{}</code></td><td>Ingress annotations.</td></tr>
+    <tr><td><code>grafana.ingress.host</code></td><td><code>""</code></td><td>Host name, required when enabled. It also sets <code>GF_SERVER_ROOT_URL</code> unless <code>grafana.env</code> does.</td></tr>
+    <tr><td><code>grafana.ingress.path</code>, <code>pathType</code></td><td><code>/</code>, <code>Prefix</code></td><td>Path and path type.</td></tr>
+    <tr><td><code>grafana.ingress.tls.secretName</code></td><td><code>""</code></td><td>A <code>kubernetes.io/tls</code> Secret in this namespace; the TLS block is rendered only when set.</td></tr>
     <tr><td><code>grafana.env</code></td><td><code>{}</code></td><td>Extra Grafana environment, for example <code>GF_AUTH_*</code> for single sign-on. Merged over the chart's.</td></tr>
     <tr><td><code>grafana.envFromSecrets</code></td><td><code>[]</code></td><td>Secrets whose keys all become environment variables.</td></tr>
     <tr><td><code>grafana.adminSecret</code></td><td><code>""</code></td><td>Secret with keys <code>admin-user</code>, <code>admin-password</code>. Empty: generated once.</td></tr>
@@ -448,10 +475,11 @@
   <thead><tr><th>Key</th><th>Default</th><th>Meaning</th></tr></thead>
   <tbody>
     <tr><td><code>monitoring.labels</code></td><td><code>{}</code></td><td>Extra labels so your Prometheus selects these objects.</td></tr>
+    <tr><td><code>monitoring.clusterCIDRs</code></td><td><code>[]</code></td><td>Pod and service address ranges of this cluster, for example <code>["10.42.0.0/16", "10.43.0.0/16"]</code> on k3s. A flow whose exporter address is in one of them means NAT in front of goflow2 (alert <code>SanzuExporterClusterAddress</code>). Empty: that alert cannot fire, only <code>SanzuUnknownExporter</code>.</td></tr>
     <tr><td><code>monitoring.serviceMonitors.enabled</code></td><td><code>false</code></td><td>Render ServiceMonitors and PodMonitors (needs prometheus-operator CRDs).</td></tr>
     <tr><td><code>monitoring.serviceMonitors.interval</code></td><td><code>30s</code></td><td>Scrape interval.</td></tr>
     <tr><td><code>monitoring.prometheusRules.enabled</code></td><td><code>false</code></td><td>One PrometheusRule per rule file in <code>prometheus/rules/</code> of the repo, plus <code>extraGroups</code>.</td></tr>
-    <tr><td><code>monitoring.prometheusRules.ops.enabled</code></td><td><code>true</code></td><td>With the rules enabled, include the operations rules (<code>sanzu-ops-*.yaml</code>); their retention follows <code>kafka.topics.flowsRaw.retentionHours</code>. Also keeps the <code>clickhouse-ops</code> PodMonitor unless the operations dashboard is off too (newer than 0.1.1).</td></tr>
+    <tr><td><code>monitoring.prometheusRules.ops.enabled</code></td><td><code>true</code></td><td>With the rules enabled, include the operations rules (<code>sanzu-ops-*.yaml</code>); their retention follows <code>kafka.topics.flowsRaw.retentionHours</code>. Also keeps the <code>clickhouse-ops</code> PodMonitor unless the operations dashboard is off too.</td></tr>
     <tr><td><code>monitoring.prometheusRules.extraGroups</code></td><td><code>[]</code></td><td>Extra rule groups.</td></tr>
   </tbody>
 </table>
@@ -482,7 +510,7 @@
   <a class="pager-prev" href="../reference/make-targets.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Make targets</span></a>
   <a class="pager-next" href="../reference/versions.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Pinned versions</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/helm-values.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/helm-values.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/helm-values.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/helm-values.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->

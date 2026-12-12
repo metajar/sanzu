@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Benchmarks · Sanzu</title>
-<meta name="description" content="Load test B and the enrichment micro-benchmark: method, knobs, measured results with their conditions, the E8 decision and the realistic-cardinality (zipf) generator.">
-<meta name="sanzu:source" content="docs/benchmarks/load-test-b.md docs/benchmarks/insert-faults.md loadtest/README.md docs/enrichment.md loadtest/compose.override.yaml goflow2/README.md">
+<meta name="description" content="Sanzu benchmarks with their conditions: load test B, the native pipeline, exactly-once, the k3s lab ceiling, the collector producer and fault injection.">
+<meta name="sanzu:source" content="docs/benchmarks/load-test-b.md docs/benchmarks/exactly-once.md docs/benchmarks/connect-profile.md docs/benchmarks/k8s-lab-ceiling.md docs/benchmarks/goflow2-producer.md docs/benchmarks/insert-faults.md loadtest/README.md docs/enrichment.md loadtest/compose.override.yaml goflow2/README.md">
 <!-- site:head -->
 <link rel="canonical" href="https://sanzu.henrynetworks.com/reference/benchmarks.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Sanzu">
 <meta property="og:title" content="Benchmarks · Sanzu">
-<meta property="og:description" content="Load test B and the enrichment micro-benchmark: method, knobs, measured results with their conditions, the E8 decision and the realistic-cardinality (zipf) generator.">
+<meta property="og:description" content="Sanzu benchmarks with their conditions: load test B, the native pipeline, exactly-once, the k3s lab ceiling, the collector producer and fault injection.">
 <meta property="og:url" content="https://sanzu.henrynetworks.com/reference/benchmarks.html">
 <meta property="og:image" content="https://sanzu.henrynetworks.com/assets/og-card.png">
 <meta property="og:image:width" content="1200">
@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -136,26 +136,26 @@
 <header class="titleblock">
   <div class="titleblock-main">
     <h1>Benchmarks</h1>
-    <p class="lead">What was measured, on what, and what was decided: about 32,000 flows/s with input batching on and about 16,000 sustained as shipped, on one 16-vCPU host; insert faults in which no acknowledged record was lost and duplicates were measured; a flooded collector that drops and counts instead of dying.</p>
+    <p class="lead">What was measured, on what, and what was decided: about 32,000 flows/s with input batching on and about 16,000 sustained as 0.1.1 shipped, on one 16-vCPU host; the native pipeline and exactly-once; a k3s lab ceiling under CPU steal; insert faults in which no acknowledged record was lost and duplicates were measured; a flooded collector that drops and counts instead of dying.</p>
   </div>
 <!-- site:sheet -->
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 5</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
-  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/<wbr>benchmarks/<wbr>insert-faults.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/README.md">loadtest/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/compose.override.yaml">loadtest/<wbr>compose.override.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a></dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
+  <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">docs/<wbr>benchmarks/<wbr>load-test-b.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/exactly-once.md">docs/<wbr>benchmarks/<wbr>exactly-once.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/connect-profile.md">docs/<wbr>benchmarks/<wbr>connect-profile.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-lab-ceiling.md">docs/<wbr>benchmarks/<wbr>k8s-lab-ceiling.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/goflow2-producer.md">docs/<wbr>benchmarks/<wbr>goflow2-producer.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/<wbr>benchmarks/<wbr>insert-faults.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/README.md">loadtest/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/loadtest/compose.override.yaml">loadtest/<wbr>compose.override.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
 </header>
 
-<p><strong>Scope.</strong> The throughput and CPU figures on this page are for the at-least-once pipeline (0.1.x). The unreleased exactly-once mode adds a lookup per INSERT and runs in a 1&nbsp;GiB Connect memory limit; measured in a quiet window (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/exactly-once.md">docs/benchmarks/exactly-once.md</a>, one shard): at 8,000 flows/s it keeps up like at-least-once, with about 40% less Connect CPU and about twice the ClickHouse CPU per row (about +5% in total); at a 50,000 flows/s target both modes stop at about 18,000 rows/s, limited by Connect CPU. Its fault results are in <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md#exactly-once-mode">insert-faults.md</a>. A note on the 0.1.1 against accuracy-guard comparison: the earlier "about 9% more Connect CPU per row" is withdrawn; the paired runs found no visible gap but are too few to bound it (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">load-test-b.md</a>).</p>
-<p>Two benchmarks exist. <strong>Load test B</strong> measures the running pipeline: how many flow records per second get from Kafka through Redpanda Connect into ClickHouse. The <strong>enrichment micro-benchmark</strong> measures only the lookups Connect adds to each record, without a stack. The sources are <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md"><code>docs/benchmarks/load-test-b.md</code></a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md"><code>docs/enrichment.md</code></a>. All numbers were measured on 2026-12-05 on a single machine; your hardware and traffic mix will differ.</p>
+<p><strong>Scope.</strong> The sizing figures on this page (load test B) are 0.1.1's: the at-least-once pipeline on the Bloblang path. 0.2.0 ships exactly-once delivery and the native pipeline by default; they were measured separately, below: <a href="#native-pipeline">the native pipeline</a>, <a href="#exactly-once">exactly-once</a>, <a href="#k3s-lab">the k3s lab ceiling</a>, <a href="#collector-producer">the collector's producer</a> and <a href="#kubernetes-proofs">the proofs on Kubernetes</a>. An earlier "about 9&nbsp;% more Connect CPU per row" for 0.1.1 against the accuracy-guard build came from starved runs and is withdrawn (2 valid pairs gave &minus;2.3&nbsp;% and +4.7&nbsp;%, too few to bound it; <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md">load-test-b.md</a>).</p>
+<p>Two benchmarks exist. <strong>Load test B</strong> measures the running pipeline: how many flow records per second get from Kafka through Redpanda Connect into ClickHouse. The <strong>enrichment micro-benchmark</strong> measures only the lookups Connect adds to each record, without a stack. The sources are <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/load-test-b.md"><code>docs/benchmarks/load-test-b.md</code></a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md"><code>docs/enrichment.md</code></a>. The load test B and enrichment numbers were measured on 2026-12-05 on a single machine; your hardware and traffic mix will differ.</p>
 
 <h2 id="verdict">Load test B: verdict and decision</h2>
 <p>The requirement document (PRD) set a gate, called E8: the Connect pipeline had to sustain 50,000 flows/s, or a small custom consumer written in Go would replace it. <strong>The gate was not met on the 16-vCPU test host.</strong> <span class="badge badge-measured">measured</span></p>
 <p>After tuning, Connect sustained 32,000-33,000 flows/s into ClickHouse with all four enrichment processors on and input batching on. The limit was CPU, not a Connect ceiling: throughput per Connect core stayed flat with 1, 2 and 3 replicas, and the host was saturated.</p>
 <p><strong>Decision (owner, 2026-12-05): keep Connect and scale by replicas.</strong> The Go consumer will not be built. Capacity comes from more Connect replicas and cores. The raw topic <code>flows-raw</code> has 24 partitions (slices a replica can own), so at most 24 replicas do work.</p>
-<div class="callout callout-warning"><p class="callout-title">Size by the shipped configuration</p><p>Sanzu ships with input batching off, which costs about 33 % more CPU per flow: about 2,450 flows/s per Connect core (about 410 µs per flow) against about 3,000-3,500 (300-330 µs) with it on. The gate numbers had it on.</p></div>
+<div class="callout callout-warning"><p class="callout-title">Size by the measured 0.1.1 configuration</p><p>0.1.1 ran the at-least-once pipeline with input batching off, which costs about 33 % more CPU per flow: about 2,450 flows/s per Connect core (about 410 µs per flow) against about 3,000-3,500 (300-330 µs) with it on. The gate numbers had it on.</p></div>
 
 <h2 id="method">Method</h2>
 <p>The test skips the UDP collector. A loader container (Redpanda Connect 4.121.0) writes records in goflow2's binary format straight into the Kafka topic <code>flows-raw</code> at a fixed rate, keyed by exporter address, so one exporter always lands on one of the 24 partitions. Records come from a pre-encoded pool of 20,000 flows with the receive time set to now. The rest is the normal Docker stack plus <code>loadtest/compose.override.yaml</code>: demo traffic sources off, CPU limits per tier, Connect replicas in one consumer group, and benchmark enrichment data. (Runs A to B2 had one demo source still on; see <a href="#shipped-runs">the shipped-configuration runs</a>.)</p>
@@ -265,7 +265,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
 </div>
 
 <h2 id="shipped-runs">Results: shipped configuration</h2>
-<p><span class="badge badge-measured">measured</span> The configuration that ships in Docker and Helm: input batching off, ClickHouse batch 10,000, <code>threads: -1</code>, max in flight 4, checkpoint limit 20,000. Connect 2 replicas x 5 CPU and 3 GB, ClickHouse 2 x 3 CPU, Kafka 2 CPU, loader 1 CPU. Run C differs only in turning input batching on.</p>
+<p><span class="badge badge-measured">measured</span> The configuration 0.1.1 shipped in Docker and Helm (at-least-once, Bloblang): input batching off, ClickHouse batch 10,000, <code>threads: -1</code>, max in flight 4, checkpoint limit 20,000. Connect 2 replicas x 5 CPU and 3 GB, ClickHouse 2 x 3 CPU, Kafka 2 CPU, loader 1 CPU. Run C differs only in turning input batching on.</p>
 
 <div class="table-wrap">
 <table>
@@ -323,7 +323,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
 <p><span class="badge badge-measured">measured</span> In the gate run the 24 partitions held between 141,110 and 5,095,353 records (mean 1.25 M, max/mean 4.08). All received data. The busiest carried 17 % of all flows, about 8,500 flows/s, because it held the top exporter. Records are keyed by exporter, so more partitions do not split one exporter.</p>
 
 <h2 id="sizing">Sizing from these runs</h2>
-<p>The inputs are measured: about 2,450 flows/s per Connect core, and ClickHouse about 0.11 cores per 1,000 flows/s for a 2-replica shard (gate run 0.11, run A 0.10, run B 0.14). The table plans Connect at 70 % CPU at the peak rate. The shipped configuration was measured up to 19,569 rows/s and kept up at 16,000 flows/s. Rows above 16,000 apply the per-core rate to rates it never ran at: a linear extrapolation, not a measurement.</p>
+<p>The inputs are measured: about 2,450 flows/s per Connect core, and ClickHouse about 0.11 cores per 1,000 flows/s for a 2-replica shard (gate run 0.11, run A 0.10, run B 0.14). The table plans Connect at 70 % CPU at the peak rate. The 0.1.1 configuration was measured up to 19,569 rows/s and kept up at 16,000 flows/s. Rows above 16,000 apply the per-core rate to rates it never ran at: a linear extrapolation, not a measurement.</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Peak flows/s</th><th>Connect cores</th><th>Replicas x CPU request</th><th>ClickHouse cores (whole cluster)</th><th><code>flows-raw</code> partitions</th></tr></thead>
@@ -339,8 +339,61 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
   </tbody>
 </table>
 </div>
-<p>Not measured on Kubernetes. How to apply the table: <a href="../operate/sizing.html">Sizing and scaling</a>.</p>
+<p>Not measured on Kubernetes, and not for exactly-once or the native pipeline. How to apply the table: <a href="../operate/sizing.html">Sizing and scaling</a>.</p>
 
+<h2 id="native-pipeline">The native pipeline against Bloblang</h2>
+<p>0.2.0's hot path is one Go processor, <code>sanzu_flow</code>; the Bloblang form is the fallback and writes the same rows. <span class="badge badge-measured">measured</span> on 2026-12-12, exactly-once at 8,000 flows/s on the Docker load-test stack, both forms in the same host state:</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Per stored row</th><th class="num">Bloblang</th><th class="num">Native</th></tr></thead>
+  <tbody>
+    <tr><td>Connect CPU</td><td class="num">464 CPU-µs</td><td class="num">67 CPU-µs (6.9x less)</td></tr>
+    <tr><td>mallocs</td><td class="num">1,510</td><td class="num">145</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The processor alone, in-process (<code>BenchmarkPipeline</code> on the golden records), takes about 19 against 183 µs per flow on 1 core. The host of these profiles was slower than the quiet window of <a href="#exactly-once">exactly-once</a> below, so compare ratios inside one run, not absolute CPU figures across pages. Profiles and stage tables: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/connect-profile.md">docs/benchmarks/connect-profile.md</a>.</p>
+<h2 id="exactly-once">Exactly-once against at-least-once</h2>
+<p><span class="badge badge-measured">measured</span> on 2026-12-10 in a quiet window on a shared 16-core host, one shard, Bloblang pipeline, 2 Connect replicas x 5 CPUs and 1&nbsp;GiB in both arms (that is, before the native pipeline). At 8,000 flows/s, 3 paired reps, both modes keep up; exactly-once uses about 40&nbsp;% less Connect CPU and about twice the ClickHouse CPU per row (about +5&nbsp;% in total):</p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>CPU-s per 1M rows, median</th><th class="num">at-least-once</th><th class="num">exactly-once</th></tr></thead>
+  <tbody>
+    <tr><td>Connect</td><td class="num">483.6</td><td class="num">286.1</td></tr>
+    <tr><td>ClickHouse, both replicas</td><td class="num">226.4</td><td class="num">446.5</td></tr>
+    <tr><td>Keeper</td><td class="num">18.3</td><td class="num">30.8</td></tr>
+    <tr><td>Total</td><td class="num">728</td><td class="num">763</td></tr>
+  </tbody>
+</table>
+</div>
+<p>At a 50,000 flows/s target neither mode reaches it (every run failed the validity rule of 98&nbsp;% of target): both stop at about 18,000 rows/s, at-least-once limited by Connect CPU, exactly-once most likely by ClickHouse (its INSERT replica was CPU-throttled in 98&ndash;100&nbsp;% of periods in the later profile runs). The sink's lookup share of INSERT CPU was not measured. Every exactly-once INSERT is parsed as one block, which makes a 50,000-row INSERT about 28&nbsp;% slower and halves its memory. Sources: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/exactly-once.md">docs/benchmarks/exactly-once.md</a> and the correction in <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/connect-profile.md">connect-profile.md</a>.</p>
+<h2 id="k3s-lab">The k3s lab ceiling</h2>
+<div class="callout callout-warning"><p class="callout-title">A lab ceiling under CPU steal, not a capacity figure</p><p>Every loaded run had 17&ndash;47&nbsp;% hypervisor CPU steal (1&nbsp;% idle), so under the run's own rule (above 5&nbsp;% is INVALID) none is a valid measurement. They are reported as the ceiling under that steal.</p></div>
+<p>2026-12-12, three VMs (one of 4 vCPUs, two of 16), k3s v1.37.3, exactly-once with the native pipeline, ClickHouse 2 shards x 2 replicas, Keeper 3, Kafka 3, <code>flows-raw</code> 24 partitions, system logs still at <code>debug</code>. <strong>A 50,000 flows/s target was not reachable on this lab.</strong> <span class="badge badge-measured">measured</span></p>
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Run</th><th class="num">Stored rows/s</th><th class="num">ClickHouse CPU-µs/row</th><th class="num">Connect CPU-µs/row</th><th class="num">CPU steal</th></tr></thead>
+  <tbody>
+    <tr><td>50k offered (37.4k/s produced), loader running</td><td class="num">8,570</td><td class="num">2,120</td><td class="num">142</td><td class="num">31&ndash;43&nbsp;%</td></tr>
+    <tr><td>Backlog drain, 2 Connect replicas</td><td class="num">14,617</td><td class="num">1,073</td><td class="num">70</td><td class="num">17&ndash;27&nbsp;%</td></tr>
+    <tr><td>Backlog drain, 4 replicas</td><td class="num">14,109</td><td class="num">1,757</td><td class="num">116</td><td class="num">36&ndash;47&nbsp;%</td></tr>
+    <tr><td>Backlog drain, 6 replicas</td><td class="num">14,509</td><td class="num">1,410</td><td class="num">85</td><td class="num">32&ndash;35&nbsp;%</td></tr>
+  </tbody>
+</table>
+</div>
+<p>The limit was ClickHouse's cost per part: on 2 shards x 2 replicas about 16 parts were created and 16 fetched per second for about 14k rows/s, one part per about 900 rows, so the cost per row is highest at low rates (3,930 CPU-µs at 4.5k rows/s). Runs with 2, 4 and 6 replicas store the same, which shows only that Connect was not the limit here, not that Connect scales. goflow2 took 50,046 flows/s of NetFlow v9 and IPFIX into Kafka with 0 drops, on 1.35 cores, with Connect at 0 replicas. The levers ranked in the report are estimates and not implemented. Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-lab-ceiling.md">docs/benchmarks/k8s-lab-ceiling.md</a>.</p>
+<h2 id="collector-producer">The collector's Kafka producer</h2>
+<p><span class="badge badge-measured">measured</span> on the k3s lab (3 nodes, 3 brokers) at about 40&ndash;70 flows/s, a low rate that shows correctness, not throughput. Stock goflow2 (<code>acks=1</code>, 3 retries in about 0.3 s) lost 24 and 72 flows in 2 of 4 broker-delete and node-drain runs. The Sanzu build, in 3 broker kills and 1 drain: goflow2's count equalled Kafka's offsets exactly, 0 rows missing or duplicated, drop counter 0; two <code>SIGTERM</code>s under traffic lost nothing. 4 clean runs do not prove the loss is gone. Not measured or not proven: high rates (one unacknowledged produce per broker), and on a real cluster a signal during a broker outage (tested with a mock broker and the built binary: 42,000 of 42,000 flows counted). Details: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/goflow2-producer.md">docs/benchmarks/goflow2-producer.md</a>.</p>
+<h2 id="kubernetes-proofs">Proven on Kubernetes</h2>
+<p>On the 3-node k3s lab (ClickHouse 2 shards x 2 replicas), at tens of flows per second:</p>
+<ul>
+  <li><strong>Chaos</strong> (node drain, Kafka broker delete, Keeper leader delete): every record that reached Kafka was stored exactly once in every run, rollups equal raw, audit clean; a Keeper leader loss recovered in 10 s (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-chaos.md">k8s-chaos.md</a>).</li>
+  <li><strong>Backups:</strong> the CronJob wrote to an in-cluster S3 store and the backup was restored into a scratch database; rollups equal the source. <code>TRUNCATE</code> + <code>RESTORE</code> of live tables was not run; of the scripted restore drill only the read-only dry run ran (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-backup.md">k8s-backup.md</a>, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-restore-drill.md">k8s-restore-drill.md</a>).</li>
+  <li><strong>Monitoring:</strong> with kube-prometheus-stack 96.2.1 every scrape job was up and every rule group healthy; two alerts fired and resolved in controlled tests (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-monitoring.md">k8s-monitoring.md</a>).</li>
+  <li><strong>Collector placement:</strong> run with k3s ServiceLB; MetalLB is untested (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-collector-placement.md">k8s-collector-placement.md</a>).</li>
+</ul>
+<h2 id="tiers-and-lanes">Tiered raw retention and query lanes</h2>
+<p>Raw flows stay 3 days on the data disk, move to a cold disk and are deleted after 15. <code>make test-tiered-retention</code> and the upgrade of a Docker stack pass with identical raw and rollup totals; on Kubernetes it was installed on kind (single node), where the upgrade from 0.1.1 lost no row. Deletion at day 15, a full disk, several nodes, a real storage driver and speed were not tested (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/tiered-retention.md">tiered-retention.md</a>). The two query lanes and the 60 s query cache pass <code>make test-query-cache</code> on a Docker stack (largest observed age of a missed row 59.64 s); the limits and cache were not exercised on Kubernetes (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/query-lanes.md">query-lanes.md</a>).</p>
 <h2 id="insert-faults">Insert fault injection</h2>
 <p>What happens to delivery when ClickHouse, Connect or Keeper dies mid-insert. <span class="badge badge-measured">measured</span> on 2026-12-08 and 2026-12-09 on the Docker stack (ClickHouse 26.8.55.16, 1 shard x 2 replicas, Connect 4.121.0, Kafka 4.4.0), with <code>make test-insert-faults</code>: each fault produces 150,000 records of its own, hits the pipeline while Connect works through the backlog, then waits for the group to commit, syncs both replicas and compares <strong>acknowledged records against stored rows as sets</strong> (a matching count can hide one lost and one doubled), the rollups against raw per exporter and bucket, and runs the provenance audit and the rollup reconciliation. The full record, per-fault tables and method: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/benchmarks/insert-faults.md</a>.</p>
 <div class="table-wrap">
@@ -357,16 +410,17 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
   </tbody>
 </table>
 </div>
+<p>The results below are the <strong>at-least-once</strong> pipeline. With exactly-once (the default) the same harness and more faults ran on the Docker stack: 0 missing in every fault; 0 duplicates in raw and every rollup equal to raw in every fault except two that break a condition on purpose (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md#exactly-once-mode">insert-faults.md, exactly-once mode</a>). The full matrix ran on one shard x two replicas, a subset on two shards.</p>
 <p>Key results, with the <code>sanzu_ingest</code> insert settings pinned (<code>async_insert=0</code>):</p>
 <ul>
   <li><strong>No acknowledged record was lost under these seven faults</strong>: none was missing from raw or any rollup on either replica, under either setting, and <code>flows-dlq</code> did not grow. Faults not listed above are not covered.</li>
   <li><strong>Offsets are committed only after ClickHouse acknowledges</strong>, as far as <code>connect-kill-ch-down</code> tests it: with <code>buffer: memory</code> added to a copy of the pipeline (Connect then commits early), that fault lost 150,000 of 150,000 records and failed.</li>
   <li><strong>The same block sent again unchanged is dropped</strong> (deduplication); a redelivery Connect re-batched after a kill is <strong>not</strong>, nor one with no hash kept, nor one after the window. Measured duplicates per fault in the final runs: 0 for <code>retry-block</code>; 2,354-52,051 for <code>connect-kill</code>; 20,686-21,776 for <code>keeper-stall-nodedup</code>; 5,978-10,001 for <code>stall</code> and 0-11,108 for <code>keeper-stall</code> with <code>async_insert=1</code>, none with <code>async_insert=0</code>.</li>
   <li><strong>A ClickHouse SIGKILL can double a block in raw alone</strong> while some rollups stay right: 7 of 20 repeated <code>ch-kill</code> runs on the current test, 3 of 40 on an earlier series — the rate is not stable, so take it as "happens", not as a rate. Raw above the rollups, 0 IDs missing, identical on both replicas, and in the mixed cases one rollup was doubled along with raw (so a rollup that agrees with raw does not prove raw right). The reconciliation records it and the audit counts the duplicates; why raw did not recognise the resend is not established.</li>
-  <li>With <code>async_insert=1</code> (the 26.x default Sanzu 0.1.1 ran), the same INSERT sent again was stored again whenever ClickHouse flushed it together with other inserts.</li>
+  <li>With <code>async_insert=1</code> (the ClickHouse 26.x default, which 0.1.1 ran), the same INSERT sent again was stored again whenever ClickHouse flushed it together with other inserts.</li>
 </ul>
 <p>Rollups are compared with raw per exporter and bucket (flows, bytes and packets), which would not see two errors that cancel exactly within one; their totals are also set against what was produced. Each stored row must carry its record's <code>bytes</code>, <code>packets</code>, <code>time_received</code> and provenance columns, so a duplicate is attributed to the exact Kafka record.</p>
-<p>Limits of this evidence: a handful of full runs per setting, on one shard only (a resend across shards splits into different blocks); the <code>ch-kill</code> divergence rate differed widely between two series; the deduplication window's real expiry was emulated with <code>replicated_deduplication_window=0</code>, not waited for; the host was shared with other stacks; the faults ran on Docker only, not on Kubernetes.</p>
+<p>Limits of this evidence: a handful of full runs per setting, on one shard only (a resend across shards splits into different blocks); the <code>ch-kill</code> divergence rate differed widely between two series; the deduplication window's real expiry was emulated with <code>replicated_deduplication_window=0</code>, not waited for; the host was shared with other stacks; these faults ran on Docker only, not on Kubernetes (<a href="#kubernetes-proofs">other faults did</a>).</p>
 
 <h2 id="collector-queue-bound">Collector queue bound</h2>
 <p>Memory of a flooded goflow2 with its decode queue bounded, <span class="badge badge-measured">measured</span> on 2026-12-08 on the Docker stack (256M memory limit): 8900-byte datagrams that cost about 0.2-1 ms of CPU each to decode (NetFlow v9 full of tiny flow sets whose templates never arrive), sent to both listeners faster than the two decode workers drain. Unbounded (goflow2's default of 1,000,000 queued packets) the same flood OOM-kills the container within a second.</p>
@@ -398,7 +452,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
 </table>
 </div>
 
-<p>The bench threshold is soft: below 50,000 flows/s it warns and still exits 0, unless <code>ENRICH_BENCH_STRICT=1</code>. The per-flow cost in the running pipeline (about 410 µs) is about 2.5 times the stack-free figure of about 160 µs.</p>
+<p>The bench threshold is soft: below 50,000 flows/s it warns and still exits 0, unless <code>ENRICH_BENCH_STRICT=1</code>. This benchmark times the Bloblang form (for the native processor see <a href="#native-pipeline">above</a>). The per-flow cost in the running 0.1.1 pipeline (about 410 µs) is about 2.5 times the stack-free figure of about 160 µs.</p>
 
 <h3 id="guard-cost">Cost of the data-file guard</h3>
 <p>A guard keeps a missing or corrupt data file from stopping the pipeline. <span class="badge badge-measured">measured</span> by interleaved A/B runs (1 M rows, <code>--cpus 4</code>).</p>
@@ -412,7 +466,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
 </table>
 </div>
 
-<h2 id="rollup-address-studies">Rollup and address studies (unreleased)</h2>
+<h2 id="rollup-address-studies">Rollup and address studies (new in 0.2.0)</h2>
 <p>Four studies on the zipf dataset (3,000,000 flows, 260 exporters, one hour) and on a scratch ClickHouse stack on a shared host. Error and row counts are counts, not load sensitive; CPU figures come from a loaded host (load average 4-50) and carry the spreads stated below. Connect rows/s before and after the changes was not measured in these studies.</p>
 
 <h3 id="storage-and-rollup-ratio">Storage and rollup ratio (T8, T9)</h3>
@@ -473,7 +527,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
   <a class="pager-prev" href="../reference/versions.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Pinned versions</span></a>
   <a class="pager-next" href="../releases/index.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Release notes</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/benchmarks.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/benchmarks.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/benchmarks.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/benchmarks.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
@@ -497,6 +551,12 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
       </ol>
     </li>
     <li><a href="#sizing">Sizing from these runs</a></li>
+    <li><a href="#native-pipeline">The native pipeline against Bloblang</a></li>
+    <li><a href="#exactly-once">Exactly-once against at-least-once</a></li>
+    <li><a href="#k3s-lab">The k3s lab ceiling</a></li>
+    <li><a href="#collector-producer">The collector&#x27;s Kafka producer</a></li>
+    <li><a href="#kubernetes-proofs">Proven on Kubernetes</a></li>
+    <li><a href="#tiers-and-lanes">Tiered raw retention and query lanes</a></li>
     <li><a href="#insert-faults">Insert fault injection</a></li>
     <li><a href="#collector-queue-bound">Collector queue bound</a></li>
     <li><a href="#enrichment-benchmark">Enrichment micro-benchmark</a>
@@ -504,7 +564,7 @@ make bench-loadtest LOADTEST_CONNECT_REPLICAS=2 CONNECT_THREADS=4 LOADTEST_KEEP=
         <li><a href="#guard-cost">Cost of the data-file guard</a></li>
       </ol>
     </li>
-    <li><a href="#rollup-address-studies">Rollup and address studies (unreleased)</a>
+    <li><a href="#rollup-address-studies">Rollup and address studies (new in 0.2.0)</a>
       <ol>
         <li><a href="#storage-and-rollup-ratio">Storage and rollup ratio (T8, T9)</a></li>
         <li><a href="#distinct-sketch">Distinct-address sketch (T10)</a></li>

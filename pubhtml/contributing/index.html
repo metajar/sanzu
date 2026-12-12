@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Project</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 1</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/ci/run.sh">ci/<wbr>run.sh</a><a href="https://github.com/metajar/sanzu/blob/main/.woodpecker.yaml">.woodpecker.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/release-checklist.md">docs/<wbr>release-checklist.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/migrate.sh">clickhouse/<wbr>migrate.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -161,15 +161,16 @@ make check</code></pre>
     <tr><td><code>deploy/docker/</code></td><td><code>compose.yaml</code> (include list only) and one fragment per component</td></tr>
     <tr><td><code>clickhouse/config/</code></td><td>Server config (cluster, Keeper, metrics), per-replica macros, users, Keeper config</td></tr>
     <tr><td><code>clickhouse/migrate.sh</code>, <code>clickhouse/migrations/</code></td><td>Migration runner and numbered SQL migrations</td></tr>
-    <tr><td><code>connect/</code></td><td><code>pipeline.yaml</code>, enrichment processor resources <code>processors/</code>, DLQ replay tool <code>dlq/</code>, vendored proto, config unit tests</td></tr>
+    <tr><td><code>connect/</code></td><td><code>pipeline.yaml</code> (exactly-once) and <code>pipeline-at-least-once.yaml</code>, the hot path and enrichment resources <code>processors/</code>, DLQ replay tool <code>dlq/</code>, vendored proto, config unit tests</td></tr>
     <tr><td><code>connect/data/</code></td><td>Enrichment data sources (CSV), builders and compiled <code>gen/</code> data</td></tr>
-    <tr><td><code>goflow2/</code>, <code>generator/</code></td><td>Collector mapping and notes; the <code>flowgen.py</code> demo sender and notes on both demo sources</td></tr>
+    <tr><td><code>enrichers/</code></td><td>The Go side of the Sanzu images: the native processor, the exactly-once sink, the enrichers and their SDK and CLI <code>sanzu-enrich</code></td></tr>
+    <tr><td><code>goflow2/</code>, <code>generator/</code></td><td>Collector mapping, notes and the Sanzu goflow2 build (<code>goflow2/build/</code>); the <code>flowgen.py</code> demo sender and notes on both demo sources</td></tr>
     <tr><td><code>grafana/</code></td><td>Provisioning (datasources) and <code>dashboards/</code></td></tr>
     <tr><td><code>prometheus/</code></td><td><code>prometheus.yaml</code> (scrape config), <code>rules/</code> (recording and alert rules), <code>tests/</code> (promtool rule tests)</td></tr>
-    <tr><td><code>tests/</code></td><td>Test scripts (see <a href="#tests">Tests</a>)</td></tr>
+    <tr><td><code>tests/</code></td><td>Test scripts, and <code>k8s/</code> for the chaos and restore drills against a live release (see <a href="#tests">Tests</a>)</td></tr>
     <tr><td><code>deploy/helm/</code></td><td>Helm chart <code>sanzu</code> (Kubernetes) and its README</td></tr>
-    <tr><td><code>docs/</code></td><td>PRD, schema, DLQ replay, pinned versions, release checklist</td></tr>
-    <tr><td><code>loadtest/</code></td><td>Load test B harness</td></tr>
+    <tr><td><code>docs/</code></td><td>PRD, schema, delivery, enrichment, enrichers, rollups, DLQ replay, operations runbook, upgrade guide, pinned versions, release checklist, <code>benchmarks/</code></td></tr>
+    <tr><td><code>loadtest/</code></td><td>Load test B harness, profiles and the Kubernetes load kit <code>k8s/</code></td></tr>
     <tr><td><code>ci/</code></td><td>CI entry point <code>run.sh</code> and its <code>env</code></td></tr>
     <tr><td><code>pubhtml/</code></td><td>This website</td></tr>
   </tbody>
@@ -190,15 +191,16 @@ make check</code></pre>
 <ol class="steps">
   <li><span class="step-title">Create the file</span><p>Add <code>clickhouse/migrations/NNNN_&lt;name&gt;.sql</code> with the next number.</p></li>
   <li><span class="step-title">Make it safe to apply</span><p>Use <code>IF NOT EXISTS</code> and <code>ON CLUSTER '{cluster}'</code> on every DDL (schema-changing) statement, name <code>'{cluster}'</code> in <code>Distributed</code> tables too, and keep changes additive. <code>{cluster}</code> is the <a href="../learn/glossary.html#cluster-macro">cluster macro</a>; <code>migrate.sh</code> stops if it differs from its <code>CLUSTER</code> setting.</p></li>
+  <li><span class="step-title">Do not ALTER an insert view alone</span><p>On ClickHouse 26.8 an <code>ALTER</code> of a materialized view changes the deduplication identity of its pushes; rename the view away and back in the same migration (<code>make test</code> refuses one without it: <code>tests/migrations_mv_alter.sh</code>).</p></li>
   <li><span class="step-title">Apply and document</span><p>The runner applies new files on the next <code>make up</code>, records them in <code>sanzu.schema_migrations</code> and never re-runs a recorded file. Document new columns in <code>docs/schema.md</code>.</p></li>
 </ol>
-<div class="callout callout-note"><p class="callout-title">Upgrades on Kubernetes</p><p>Since 0.1.1 migrations run before the upgrade is applied, so one release may add a column and start writing it. They run against the deployed ClickHouse while the old Connect is still writing, so they must stay additive and backward compatible. A migration that needs a newer ClickHouse means upgrading ClickHouse first.</p></div>
+<div class="callout callout-note"><p class="callout-title">Upgrades on Kubernetes</p><p>Since 0.1.1 migrations run before the upgrade is applied, so one release may add a column and start writing it. They run against the deployed ClickHouse while the old Connect is still writing, so they must stay additive and backward compatible. A migration that needs a newer ClickHouse means upgrading ClickHouse first. With exactly-once delivery, scale Connect to 0 before an upgrade that changes the Connect image, the pipeline or the schema: see <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md">docs/upgrade-0.2.0.md</a>.</p></div>
 
 <h3 id="connect-processor">Add a Connect processor</h3>
-<p>Processors are resources in <code>connect/processors/*.yaml</code> that <code>pipeline.yaml</code> calls by name.</p>
+<p>The default hot path is the Go processor <code>sanzu_flow</code>; the Bloblang form, <code>flow_bloblang</code> in <code>connect/processors/flow.yaml</code>, calls the processors in <code>connect/processors/*.yaml</code> by name. A Bloblang processor of your own goes into <code>flow_bloblang</code> and runs only with <code>CONNECT_PIPELINE=bloblang</code>. To add columns from another system and keep the native path, write an <a href="../operate/enrichers.html">enricher</a> instead: both forms run them.</p>
 <ol class="steps">
   <li><span class="step-title">Follow the contract</span><p>A processor receives the row (all <code>flows</code> columns). It may only overwrite its own columns and append its name to <code>enrich_missing</code>.</p></li>
-  <li><span class="step-title">Test it</span><p>Add a unit test under <code>connect/tests/</code> and run <code>make test</code>.</p></li>
+  <li><span class="step-title">Test it</span><p>Add a unit test under <code>connect/tests/</code> and run <code>make test</code>. A change to what the four shipped processors do must also be made in the native form: golden and differential tests compare the two.</p></li>
 </ol>
 
 <h2 id="tests">Tests</h2>
@@ -218,7 +220,10 @@ make check</code></pre>
     <tr><td><code>tests/loadtest_static.sh</code></td><td>The load test overlay switches off every demo flow source</td></tr>
     <tr><td><code>tests/site_check.sh</code></td><td>This website: links, anchors, metadata, search index, release notes</td></tr>
     <tr><td><code>tests/helm/run.sh</code></td><td>Chart lint, render, kubeconform and assertions</td></tr>
-    <tr><td><code>tests/monitoring_rules.sh</code></td><td>Prometheus config and rule unit tests, health dashboard</td></tr>
+    <tr><td><code>tests/monitoring_rules.sh</code></td><td>Prometheus config and rule unit tests, both health dashboards, mutation tests of the operations alerts</td></tr>
+    <tr><td>Go tests of <code>enrichers/build/</code> (golden records)</td><td>The native and Bloblang pipeline forms give the same rows, metrics and DLQ records</td></tr>
+    <tr><td><code>tests/sampling_error.py --static</code>, <code>tests/provenance.py --static</code>, <code>tests/retention_static.py</code>, <code>tests/query_lanes_static.py</code>, <code>tests/enrich_metric_labels.py</code>, <code>tests/migrations_mv_alter.sh</code></td><td>Static checks of the sampling error, provenance, tiered retention, query lanes, metric labels and migrations</td></tr>
+    <tr><td><code>make test-enrichers</code></td><td>Enricher tests with <code>-race</code>, licences, broken sources, the hit-path gate</td></tr>
     <tr><td><code>tests/release_check.sh</code></td><td>Version, chart version, changelog entry and CI config agree</td></tr>
   </tbody>
 </table>
@@ -226,7 +231,7 @@ make check</code></pre>
 
 <h3 id="full-suite">The full suite</h3>
 <pre><code>ci/run.sh suite</code></pre>
-<p>Brings the whole stack up on your machine, runs <code>make smoke</code> and every <code>test*</code> target, then removes the stack and its volumes (it also runs <code>make down</code> first). In addition to the checks above it runs:</p>
+<p>Brings the whole stack up on your machine, runs <code>make smoke</code> and every <code>test*</code> target, then removes the stack and its volumes (it also runs <code>make down</code> first). It includes the long targets (<code>test-eo-faults</code>, about 1.5 hours; <code>test-sink-property</code>, about 30&ndash;60 minutes). In addition to the checks above it runs, among others (<a href="../reference/make-targets.html">all targets</a>):</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th>Test</th><th>Covers</th></tr></thead>
@@ -236,6 +241,9 @@ make check</code></pre>
     <tr><td><code>tests/enrichment_e2e.sh</code></td><td>Fixture flows are enriched correctly end to end</td></tr>
     <tr><td><code>tests/rollups.sh</code></td><td>Rollup schema, exact sums, live rows</td></tr>
     <tr><td><code>tests/insert_dlq.sh</code></td><td>Rejected rows go to the DLQ and the rest are stored</td></tr>
+    <tr><td><code>tests/insert_faults.py</code></td><td>ClickHouse, Connect and Keeper killed or stalled during inserts, in both delivery modes</td></tr>
+    <tr><td><code>tests/provenance.py</code>, <code>tests/exactly_once_schema.sh</code></td><td>Provenance per row, the audit, the schema exactly-once needs</td></tr>
+    <tr><td><code>tests/tiered_retention.py</code>, <code>tests/query_cache.py</code>, <code>tests/distinct_sketch.py</code></td><td>Tiered raw storage, query lanes and cache, distinct-address sketches</td></tr>
     <tr><td><code>tests/dlq_replay.sh</code></td><td>DLQ replay: a dry run writes nothing, exact row counts after the fix, no duplicates on re-runs</td></tr>
     <tr><td><code>tests/flowgen_e2e.py</code></td><td>sFlow, NetFlow v9 and IPFIX rows arrive with the right exporter, sampling rate, interfaces and enrichment</td></tr>
     <tr><td><code>tests/udp_loss.sh</code></td><td>A flood of goflow2 makes the kernel UDP drop metric rise</td></tr>
@@ -243,12 +251,13 @@ make check</code></pre>
     <tr><td><code>tests/dashboards.py</code></td><td>The four traffic dashboards: provisioning, table choice, every query</td></tr>
     <tr><td><code>tests/dashboards_boundary.py</code></td><td>The Count filter totals and time bucketing</td></tr>
     <tr><td><code>tests/monitoring.py</code>, <code>tests/monitoring_dashboard.py</code></td><td>Prometheus targets and series; health dashboard panels</td></tr>
+    <tr><td><code>tests/operations_dashboard.py</code></td><td>Every panel of the Sanzu operations dashboard</td></tr>
   </tbody>
 </table>
 </div>
 
 <h3 id="run-by-hand">Run by hand only</h3>
-<p><code>make helm-kind</code> (install on a throwaway Kubernetes cluster, kill pods, then check an upgrade and a DLQ replay), <code>make bench-loadtest</code> and <code>make bench-enrichment</code> are not in the suite. The scripts <code>tests/smoke_clickhouse.sh</code> and <code>tests/smoke_collector.sh</code> test one part of the stack and are not called by any make target.</p>
+<p><code>make helm-kind</code> (install on a throwaway Kubernetes cluster, kill pods, then check an upgrade and a DLQ replay), <code>make bench-loadtest</code>, <code>make bench-enrichment</code> and <code>make lag-drill</code> are not in the suite. Against a live Kubernetes release, <code>tests/k8s/chaos.sh</code> runs node-drain, broker and Keeper experiments with an end-to-end audit, and <code>tests/k8s/restore-drill.sh</code> scripts the rollup restore (only its read-only dry run has been run). The scripts <code>tests/smoke_clickhouse.sh</code> and <code>tests/smoke_collector.sh</code> test one part of the stack and are not called by any make target.</p>
 
 <h2 id="ci">Continuous integration</h2>
 <p>CI means a server runs the tests for each change. The pipeline is <a href="https://github.com/metajar/sanzu/blob/main/.woodpecker.yaml"><code>.woodpecker.yaml</code></a> for Woodpecker CI.</p>
@@ -266,7 +275,7 @@ make check</code></pre>
 </table>
 </div>
 
-<p>Both steps' commands were run by hand on 2026-12-05 with plain <code>docker run</code> in the CI image: check passed in 71 s, the suite passed 14/14 in 345 s. That was before 0.1.1 added three targets to the suite. The agent needs:</p>
+<p>Both steps' commands were run by hand on 2026-12-05 with plain <code>docker run</code> in the CI image: check passed in 71 s, the suite passed 14/14 in 345 s. That was before later releases added more targets to the suite. The agent needs:</p>
 <ul>
   <li>Docker on the host, reached through <code>/var/run/docker.sock</code>, and the repository marked trusted. These are host privileges.</li>
   <li>A host directory <code>/srv/sanzu-ci</code> mounted at the same path.</li>
@@ -282,9 +291,9 @@ make check</code></pre>
   <li><span class="step-title">Start clean and green</span><p>Start from <code>main</code> with a clean tree and a green CI run including the suite. Without CI: <code>make down &amp;&amp; ci/run.sh suite</code>, then <code>make down</code>.</p></li>
   <li><span class="step-title">Run the slow checks</span><p><code>make helm-kind</code>. If Connect, its pipeline or processors, the ClickHouse schema or image pins changed, also <code>make bench-loadtest</code> on a quiet host, and update the sizing figures if the per-core rate moved by more than about 10 %.</p></li>
   <li><span class="step-title">Check the pins</span><p>Every image in <code>docs/versions.md</code> matches the Compose files, the chart values and the tests.</p></li>
-  <li><span class="step-title">Set the version and changelog</span><p>Set <code>VERSION</code> and the chart's <code>version</code> and <code>appVersion</code>. Turn <code>[Unreleased]</code> in <code>CHANGELOG.md</code> into the new version, listing changes, migrations, changed values keys and new known limitations. <code>make test-release</code> and <code>make check</code> must pass.</p></li>
+  <li><span class="step-title">Set the version and changelog</span><p>Set <code>VERSION</code> and the chart's <code>version</code> and <code>appVersion</code>. Turn <code>[Unreleased]</code> in <code>CHANGELOG.md</code> into the new version (with a fresh empty <code>[Unreleased]</code> above), listing changes, migrations, changed values keys and new known limitations. <code>make test-release</code> and <code>make check</code> must pass.</p></li>
   <li><span class="step-title">Tag and package</span><p>Commit <code>release: X.Y.Z</code>, create an annotated tag <code>vX.Y.Z</code> and push it (release owner only). <code>helm package deploy/helm/sanzu</code> builds the chart package. No chart registry is chosen yet.</p></li>
-  <li><span class="step-title">Verify the upgrade</span><p>Upgrade a test install from the previous release with the previous values, and check that the migrations Job completed, Connect rolled and no rows reached <code>flows-dlq</code>. Migrations run as a pre-upgrade hook, so a release may add a column and start writing it; <code>make helm-kind</code> checks that order in its upgrade phase. Record the release, its commit and the load test numbers.</p></li>
+  <li><span class="step-title">Verify the upgrade</span><p>Upgrade a test install from the previous release with the previous values, following that release's upgrade guide (<a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md">0.1.1 to 0.2.0</a>), and check that the migrations Job completed, Connect rolled and no rows reached <code>flows-dlq</code>. Migrations run as a pre-upgrade hook, so a release may add a column and start writing it; <code>make helm-kind</code> checks that order in its upgrade phase. Record the release, its commit and the load test numbers.</p></li>
 </ol>
 
 <h2 id="editing-this-website">Editing this website</h2>
@@ -295,7 +304,7 @@ make check</code></pre>
 <nav class="pager" aria-label="Previous and next sheet">
   <a class="pager-prev" href="../releases/known-limitations.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Known limitations</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/contributing/index.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/contributing/index.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/contributing/index.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/contributing/index.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
