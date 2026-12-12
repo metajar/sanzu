@@ -54,4 +54,11 @@ for name, wl in (("default", dep), ("daemonset", ds)):
     t.ok(not pod.get("hostNetwork"), f"{name}: collector pod has no hostNetwork")
     for c in pod["containers"]:
         t.ok(all("hostPort" not in p for p in c.get("ports", [])), f"{name}: collector container {c['name']} has no hostPort")
+# MetalLB recipe: class + pinned VIP rendered on the Service, externalTrafficPolicy Local kept
+if t.ok("goflow2-metallb" in t.cases(), "values case goflow2-metallb was rendered"):
+    ms = t.one(t.load("goflow2-metallb"), "Service", NAME)
+    t.eq(dig(ms, "spec", "type"), "LoadBalancer", "metallb: Service type")
+    t.eq(dig(ms, "spec", "loadBalancerClass"), "metallb", "metallb: loadBalancerClass")
+    t.eq(dig(ms, "metadata", "annotations", "metallb.io/loadBalancerIPs"), "192.0.2.10", "metallb: VIP annotation")
+    t.eq(dig(ms, "spec", "externalTrafficPolicy"), "Local", "metallb: externalTrafficPolicy Local kept")
 t.done()

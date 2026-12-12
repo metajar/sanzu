@@ -84,3 +84,20 @@ monitoring:
     enabled: false
   prometheusRules:
     enabled: false
+
+# Exporters on a VIP with MetalLB beside (or instead of) k3s ServiceLB: deploy/helm/README.md,
+# "MetalLB beside k3s ServiceLB". NOT TESTED on this lab. MetalLB is installed separately (own
+# namespace, restricted does not apply to it) with --lb-class / Helm loadBalancerClass set to the
+# same class, plus an IPAddressPool and L2Advertisement. Whether ServiceLB ignores a Service with a
+# loadBalancerClass is not established; the documented route is k3s --disable=servicelb.
+# goflow2:
+#   kind: DaemonSet
+#   nodeSelector: {sanzu.io/ingress: "true"}     # kubectl label node <n> sanzu.io/ingress=true
+#   service:
+#     type: LoadBalancer
+#     loadBalancerClass: metallb
+#     annotations: {metallb.io/loadBalancerIPs: 192.168.1.240}
+#
+# Flag NAT'd exporters (k3s pod and service ranges) with SanzuExporterClusterAddress:
+# monitoring:
+#   clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16"]
