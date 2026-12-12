@@ -403,9 +403,14 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   `Code: 117 ... Unknown field` as transient). Lag rises meanwhile; `flows-raw` retention (48 h)
   is the deadline. A column added to `flows` but not `flows_local` is still a data error and
   dead-letters, so migrations add to `flows_local` first. See docs/schema.md "Upgrading".
-- Upgrade, Docker: the system log TTLs leave the old tables renamed `system.<name>_0` (see the Helm note above; `make up`
-  restarts ClickHouse with the new config). After `make up`, restart Connect (`docker compose -f deploy/docker/compose.yaml
-  restart connect`) so it loads the new pipeline. Rows stored before then have no provenance.
+- Upgrade, Docker: `make up` does **not** restart running ClickHouse containers, and they keep the old
+  `config.d/sanzu.xml` (a single-file bind mount keeps the file it started with when `git pull` / `git checkout` replaces
+  it). After `make up`, restart both replicas, then Connect (`--env-file .env` as `make` uses it):
+  `docker compose --env-file .env -f deploy/docker/compose.yaml restart clickhouse-01 clickhouse-02`, then
+  `docker compose --env-file .env -f deploy/docker/compose.yaml restart connect` so it loads the new pipeline (rows stored
+  before then have no provenance). Without the ClickHouse restart the system logs keep no TTL and text_log keeps logging
+  at debug/trace, with nothing to say so. The restart renames the old system log tables `system.<name>_0` (see the Helm
+  note above for listing and dropping them).
 - With `async_insert=1` (the 26.x default) concurrent INSERTs into the Distributed table were flushed
   as one block with one hash, so a retried batch was stored again; with `async_insert=0` an identical
   resent block within the dedup window (10,000 blocks / 1 h, one shard) is dropped. A redelivery in
