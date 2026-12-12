@@ -186,6 +186,7 @@
 <p>Follow <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md"><code>docs/upgrade-0.2.0.md</code></a> (Helm and Docker). A plain <code>helm upgrade</code> is not enough: the guide adds a Secret key, applies the ClickHouseInstallation first, stops Connect while the migrations run, and afterwards lists and drops the renamed <code>system.*_0</code> log tables (on Docker it also restarts ClickHouse). Its steps as a whole are untested; the guide says what was tested. The steps in short, on this site: <a href="../operate/helm-install.html#upgrading-from-0-1-1">Install on Kubernetes</a>. Two changes are one-way: after migration <code>0213</code> you cannot return to a chart without tiered raw storage, and 5-minute sketches older than 30 days are deleted.</p>
 <h3 id="v020-known-limitations">Known limitations</h3>
 <ul>
+  <li>When exporter clocks are skewed around midnight UTC, exactly-once ingest can lag for several minutes after midnight (a burst of small parts); no data is lost or duplicated. Under study.</li>
   <li>At-least-once mode still double counts after a crash.</li>
   <li>A rollup can differ from raw after an in-ClickHouse write failure.</li>
   <li>The provenance audit sees nothing before Kafka, so a clean audit does not prove that nothing was lost.</li>
