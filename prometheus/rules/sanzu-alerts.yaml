@@ -53,15 +53,18 @@ groups:
       # goflow2's Kafka producer gave up on flows after exhausting its retries (the Sanzu build,
       # goflow2/build/): each one is lost. The counter has no labels, so it exists from the
       # start at 0 and increase() sees the first drop. After a broker restart the retries cover
-      # (goflow2.producer.*, 60 s) this stays at 0; it moves only when Kafka was unreachable for
-      # longer, or for a partition that lost its leader for good.
+      # (goflow2.producer.*: about 3 minutes against a refusing broker, measured; goflow2/README.md,
+      # "How long it rides out an outage") this stays at 0; it moves only when Kafka was unreachable
+      # for longer, or for a partition that lost its leader for good. Flows given up at shutdown
+      # (goflow2.producer.closeTimeout) are counted too, but the process exits before a scrape is
+      # likely: their record is goflow2's "kafka producer closed" log line (flows_not_delivered).
       - alert: SanzuCollectorKafkaDrops
         expr: sum by (instance) (increase(goflow2_kafka_dropped_flows_total[5m])) > 0
         labels:
           severity: critical
         annotations:
           summary: "goflow2 {{ $labels.instance }} dropped {{ $value }} flows it could not write to Kafka"
-          description: "The goflow2 Kafka producer gave up on flows after its retries ran out (goflow2_kafka_dropped_flows_total). Those flows are lost. Check that Kafka is reachable from the collector and has a leader for every flows-raw partition; goflow2/README.md, Producer."
+          description: "The goflow2 Kafka producer gave up on flows after its retries ran out (goflow2_kafka_dropped_flows_total). Those flows are lost. Check that Kafka is reachable from the collector and has a leader for every flows-raw partition; goflow2/README.md, Producer. Drops at a goflow2 shutdown are logged (kafka producer closed, flows_not_delivered) and may never reach this alert."
 
       # M4: the kernel dropped datagrams on goflow2's sockets (receive buffer full) before
       # goflow2 read them. 0.1% is the PRD loss budget (section 2 goal 4). A single burst

@@ -264,12 +264,20 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   [docs/benchmarks/goflow2-producer.md](docs/benchmarks/goflow2-producer.md)): the chart and the Docker stack run a Sanzu build of
   goflow2 v2.2.7 (`images.goflow2`, default `ghcr.io/metajar/sanzu-goflow2`, `make goflow2-image`) with a patch that adds producer
   flags and moves to IBM/sarama v1.62.0. Defaults (`goflow2.producer.*`): acks=all, idempotent producer with one in-flight produce
-  per broker, produce and metadata retries covering 60 s (600 x 100 ms), metadata refresh 1 m, a 100,000-flow buffer. A flow the
-  producer still gives up on is counted in `goflow2_kafka_dropped_flows_total` (new alert `SanzuCollectorKafkaDrops`, critical).
+  per broker, produce and metadata retries of 600 x 100 ms (against a refusing broker a flow was given up only after about
+  3 minutes: sarama runs several ~61 s metadata refreshes in a row; measured with a mock broker), metadata refresh 1 m, a
+  100,000-flow buffer. A flow the producer still gives up on is counted in `goflow2_kafka_dropped_flows_total` (new alert
+  `SanzuCollectorKafkaDrops`, critical), at shutdown too: on SIGTERM goflow2 delivers what it can for at most
+  `goflow2.producer.closeTimeout` (`-transport.kafka.closetimeout`, 60 s, started when shutdown begins), then counts every flow not
+  delivered and logs it (`kafka producer closed`, `flows_not_delivered`, ERROR when above 0); the goflow2 pod's
+  `terminationGracePeriodSeconds` is 90 (`goflow2.terminationGracePeriodSeconds`; the chart refuses a closeTimeout that is not below
+  it) and the Docker collector's `stop_grace_period` 90s. Flows are lost uncounted only when the process dies before that (OOM
+  kill, node loss, SIGKILL); the counter can over-count a flow that was stored but reported failed.
   Stock goflow2 (acks=1, 3 retries in about 0.3 s, failures only logged) lost 24 and 72 flows in 2 of 4 broker-delete / drain runs on
   the k3s lab; the Sanzu build, in 3 broker kills and 1 node drain on the same lab, gave goflow2's count = Kafka's offsets exactly,
   0 missing and 0 duplicated rows, drop counter 0, and two SIGTERMs under traffic lost nothing. Measured at a low rate (about 40-70
-  flows/s): the throughput limit of one in-flight produce per broker and a shutdown during a broker outage are not measured. A mock-broker
+  flows/s): the throughput limit of one in-flight produce per broker is not measured; a shutdown during a broker outage is tested with
+  a mock broker and the built binary only (all 42,000 flows counted, exit at a 5 s test deadline). A mock-broker
   test in the image build (30 runs per failure mode: broker restart, lost reply) checks 0 missing and consistent sequence numbers.
 - **Chaos tests on Kubernetes** (`tests/k8s/chaos.sh`, [docs/benchmarks/k8s-chaos.md](docs/benchmarks/k8s-chaos.md)): node drain, Kafka
   broker delete and Keeper leader delete against a live release, each audited end to end (goflow2 count = Kafka offsets, raw rows =
