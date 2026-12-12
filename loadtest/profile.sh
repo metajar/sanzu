@@ -197,10 +197,12 @@ def ch_table(out):
             else:
                 add("other queries (monitoring, harness counts, DDL)", r["cpu_s"], r["n"], r["wall_s"])
         for r in d["part_log"]:
-            if r["event_type"] in ("MergeParts", "MutatePart", "MergePartsStart"):
+            if r["event_type"] == "MergePartsStart":
+                continue
+            if r["event_type"] in ("MergeParts", "MutatePart"):
                 add("merges (%s) %s" % (r["event_type"], r["table"]), r["cpu_s"], r["n"], r["wall_s"])
             elif r["event_type"] == "DownloadPart":
-                add("replication fetches (DownloadPart) %s" % r["table"], r["cpu_s"], r["n"], r["wall_s"])
+                add("replication fetches (DownloadPart, all tables; part_log records no CPU for them)", r["cpu_s"], r["n"], r["wall_s"])
             else:
                 add("part_log %s %s" % (r["event_type"], r["table"]), r["cpu_s"], r["n"], r["wall_s"])
     views = {}
