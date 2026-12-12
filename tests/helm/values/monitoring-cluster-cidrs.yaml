@@ -1,0 +1,8 @@
+# k3s: pod and service CIDRs given to the exporters query (sanzu_exporter_unknown_flows cluster_address).
+# assert_monitoring.py.
+connect:
+  sampleData: true
+monitoring:
+  clusterCIDRs: ["10.42.0.0/16", "10.43.0.0/16"]
+  serviceMonitors:
+    enabled: true

@@ -1,7 +1,9 @@
 #!/bin/sh
 # A broken enricher never loses or dead-letters a flow (PRD N3, E6; design D9).
-# No stack: the processors of connect/pipeline.yaml (decode, normalize, enrich) run
-# in the Sanzu Connect build on the fixture records, and the output routes errored
+# No stack: the hot path of connect/pipeline.yaml (flow_${CONNECT_PIPELINE:native} in
+# connect/processors/flow.yaml: decode, normalize, enrich) runs
+# in the Sanzu Connect build on the fixture records, in both forms of the pipeline
+# (CONNECT_PIPELINE=native and bloblang), and the output routes errored
 # messages to a "dlq" file and everything else to a "stored" file, as the
 # pipeline's output does. Cases, each with its own connect/enrichers/ directory:
 #   unreachable source (per-key lookups, and a listed source), invalid token (the
@@ -69,18 +71,26 @@ case_dir() {
   cat >"$dir/connect/enrichers/$1.yaml"
 }
 
-# run_case NAME FLAG PROCESSOR [docker run options]: all rows stored with FLAG, none
-# dead-lettered, errors counted for PROCESSOR.
+# run_case NAME FLAG PROCESSOR [docker run options]: in each form of the pipeline, all rows
+# stored with FLAG, none dead-lettered, errors counted for PROCESSOR.
 run_case() {
-  name=$1 flag=$2 proc=$3
-  shift 3
+  for form in native bloblang; do
+    rm -f "$tmp/$1"/out/*.jsonl
+    run_form "$form" "$@"
+  done
+}
+
+run_form() {
+  form=$1 name="$2 ($1)" flag=$3 proc=$4 dir=$2
+  shift 4
   # no ClickHouse here: the column check fails fast and enrichment goes on
-  docker run -d --name "$con" -e CLICKHOUSE_URL=http://127.0.0.1:1 "$@" -v "$tmp/$name/connect:/connect:ro" -v "$tmp/$name/out:/out" \
+  docker run -d --name "$con" -e CLICKHOUSE_URL=http://127.0.0.1:1 -e CONNECT_PIPELINE="$form" "$@" \
+    -v "$tmp/$dir/connect:/connect:ro" -v "$tmp/$dir/out:/out" \
     -v "$tmp/run.yaml:/run.yaml:ro" "$CONNECT_IMAGE" run --chilled -r '/connect/processors/*.yaml' /run.yaml >"$tmp/log" 2>&1 ||
     fail "$name: Connect did not start"
   i=0
   while :; do
-    done_rows=$(cat "$tmp/$name"/out/*.jsonl 2>/dev/null | wc -l)
+    done_rows=$(cat "$tmp/$dir"/out/*.jsonl 2>/dev/null | wc -l)
     [ "$done_rows" -ge "$ROWS" ] && break
     i=$((i + 1))
     [ "$i" -le 120 ] || { docker logs "$con" >"$tmp/log" 2>&1; fail "$name: only $done_rows of $ROWS rows after 60 s"; }
@@ -90,8 +100,8 @@ run_case() {
   docker logs "$con" >"$tmp/log" 2>&1
   docker rm -f "$con" >/dev/null
 
-  [ ! -s "$tmp/$name/out/dlq.jsonl" ] || fail "$name: $(wc -l <"$tmp/$name/out/dlq.jsonl") records went to the dlq"
-  python3 - "$tmp/$name/out/stored.jsonl" "$ROWS" "$flag" "$proc" <<'PY' || fail "$name: stored rows"
+  [ ! -s "$tmp/$dir/out/dlq.jsonl" ] || fail "$name: $(wc -l <"$tmp/$dir/out/dlq.jsonl") records went to the dlq"
+  python3 - "$tmp/$dir/out/stored.jsonl" "$ROWS" "$flag" "$proc" <<'PY' || fail "$name: stored rows"
 import json, sys
 path, want, flag, proc = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 rows = [json.loads(l) for l in open(path)]

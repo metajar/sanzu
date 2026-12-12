@@ -1,0 +1,37 @@
+{{- if and .Values.grafana.enabled .Values.grafana.ingress.enabled }}
+{{- $i := .Values.grafana.ingress }}
+{{- if not $i.host }}
+{{- fail "grafana.ingress.enabled needs grafana.ingress.host" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "sanzu.grafana.name" . }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "grafana") | nindent 4 }}
+  {{- with $i.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $i.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- if $i.tls.secretName }}
+  tls:
+    - hosts:
+        - {{ $i.host | quote }}
+      secretName: {{ $i.tls.secretName | quote }}
+  {{- end }}
+  rules:
+    - host: {{ $i.host | quote }}
+      http:
+        paths:
+          - path: {{ $i.path | quote }}
+            pathType: {{ $i.pathType }}
+            backend:
+              service:
+                name: {{ include "sanzu.grafana.name" . }}
+                port:
+                  name: http
+{{- end }}

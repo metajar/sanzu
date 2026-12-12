@@ -449,6 +449,40 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 **Act.** Fix the grant, run the migration, or correct the credentials in the Connect environment (`CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, the cluster name). The sink resumes by itself.
 
+## SanzuConnectRestartLoop
+
+**Meaning.** The Connect process on one instance started more than twice in 15 minutes (`changes(process_start_time_seconds{job="connect"}[15m]) > 2`). It works with Docker and with Kubernetes and needs no kube-state-metrics. A rolling update does not count (the new pod is a new `instance`); one restart does not either.
+
+**Impact on accuracy.** None by itself: a restarted Connect re-reads from its last committed offset and the sink recognises rows already stored (exactly-once mode; in at-least-once mode the replay can duplicate). Lag grows while it is down, and every start repeats the start-up checks and the heal queries against ClickHouse.
+
+**Find the exit reason.** Every exit Sanzu code causes logs one ERROR line, `sanzu_exit: reason="..." code=N`, and writes the same text to `/dev/termination-log`:
+
+```sh
+# Kubernetes: Last State shows Exit Code, Reason (OOMKilled, Error, Completed) and Message (the sanzu_exit line)
+kubectl -n <ns> describe pod <connect-pod>
+kubectl -n <ns> logs <connect-pod> --previous | grep -a sanzu_exit
+kubectl -n <ns> get pod <connect-pod> -o jsonpath='{.status.containerStatuses[0].lastState}'
+# Docker
+docker inspect -f 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}} finished={{.State.FinishedAt}}' <container>
+docker logs <container> 2>&1 | grep -a sanzu_exit
+docker events --since 1h --filter container=<container> --filter event=die --filter event=oom
+```
+
+| Exit code | Where it is logged | Meaning |
+|---|---|---|
+| 3 | `sanzu_exit: reason="predecessor_watchdog: ..."` | The sink's predecessor watchdog: a block of a partition never reached the sink for `predecessor_watchdog` (a bug in the pipeline, report it with the log). The process restarts on purpose. |
+| 2 | `sanzu_exit: reason="panic: ..."` + stack (a panic on the main goroutine). **No `sanzu_exit` line** for a Go runtime fatal error or a crash on another goroutine: Go prints `fatal error: ...`, `unexpected fault address`, `[signal SIGSEGV ...]` or `panic: ...` and a goroutine stack to **stderr only** (not the structured log) and exits 2. | A crash. Kubernetes: Last State `Error`, exit code 2, and with `FallbackToLogsOnError` the Message is the tail of that stack (`kubectl logs --previous` has all of it). Docker: `docker logs <container> 2>&1 \| grep -a -B2 -A30 'fatal error\|SIGSEGV\|^panic:'`. If it repeats at the same place after each start, the cause may be a record the pipeline re-reads after every restart (a malformed `flows-raw` record that crashes the protobuf decoder is crash-looping on one offset: the consumer group's committed offset stops moving while `SanzuConnectRestartLoop` fires). |
+| 1 | `sanzu_exit: reason="engine error: ..."` / `"engine exited"`; also Connect's WARN `Service failed to close cleanly within allocated time` (a stop that outlasted `shutdown_timeout`, followed by a goroutine dump) | A configuration error, a component that cannot start, or a forced stop. |
+| 0 | `sanzu_exit: reason="engine returned without a stop signal ..."` (ERROR); Connect's own line is only INFO `Pipeline has terminated. Shutting down the service` | The pipeline ended by itself (the input closed). Docker's `restart: unless-stopped` and Kubernetes restart it anyway. |
+| 0 | `sanzu_exit: reason="stopped by terminated"` (INFO) | A requested stop (SIGTERM/SIGINT): a rollout, `docker stop`, node drain. |
+| 137 | none (SIGKILL cannot be caught) | Killed: the kernel for memory (`State.OOMKilled=true`, Kubernetes Reason `OOMKilled`, `docker events` shows `oom`), the grace period expiring (`docker stop -t`, `terminationGracePeriodSeconds`), `docker kill`, or a failed liveness probe (Kubernetes events: `Liveness probe failed`, `Container ... failed liveness probe, will be restarted`). |
+
+No `sanzu_exit` line and exit 137 with `OOMKilled=false`: look at the events (`kubectl -n <ns> get events --field-selector involvedObject.name=<pod>`) for a probe failure or an eviction, and at the node's kernel log (`journalctl -k | grep -i oom`; a cgroup OOM can be logged without Docker setting the flag when the OOM victim is a child cgroup).
+
+**Check.** Memory: `container_memory_working_set_bytes` against the limit (`connect.resources.limits.memory`); the sink bounds its in-flight rows from the Go memory limit (80 % of the container limit), so a bound that is too high for the limit shows as OOM only under bursts (a replay after an outage). The Kubernetes liveness probe is `/ping`, which answers from Connect's HTTP server whatever the pipeline is doing (it does not wait for ClickHouse or Kafka), 3 s timeout, 6 failures at 10 s intervals; the startup probe gives start-up 5 minutes before liveness begins.
+
+**Act.** By exit: fix the configuration (1), report the log of a panic or watchdog exit (2, 3), raise the memory limit or lower `CONNECT_MAX_IN_FLIGHT_ROWS` (137 with OOMKilled), look at what closes the input (0 without a signal: the log lines before `Pipeline has terminated`).
+
 ## SanzuSinkForeignOffsets
 
 **Unreleased: exactly-once delivery mode only.** Warning.
@@ -488,6 +522,24 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 **Check.** On that replica, `SELECT status, exception, last_success_time FROM system.view_refreshes WHERE view = 'provenance_check_mv'`.
 
 **Act.** Fix the exception (a failed refresh, a replica busy or stopped, the view dropped after a restore). `SYSTEM REFRESH VIEW sanzu.provenance_check_mv` runs a check now. After a new install the first check appears within 15 minutes.
+
+## SanzuExporterClusterAddress
+
+**What it means.** Flows were stored with an exporter address inside `monitoring.clusterCIDRs` (pod or service addresses, e.g. 10.42.0.0/16 on k3s). The router's source address was replaced before goflow2 saw it: NAT in front of the collector. Evidence for the k3s case: [k8s-collector-placement.md](benchmarks/k8s-collector-placement.md), "Conditions" (a node IP with no ready goflow2 pod is delivered through the svclb pod, which masquerades).
+
+**Impact on accuracy.** Everything keyed by exporter is wrong for that traffic: the inventory lookup finds nothing (no name, site, role, inventory sampling rate), exporter dashboards show a pod address, and per-exporter sampling scaling can be missing. Totals of flows and bytes are not lost.
+
+**Check.** `sanzu_exporter_unknown_flows{cluster_address="1"}` in Prometheus names the address. Which node does the traffic enter on? Exporters must send only to a node that runs a ready goflow2 pod (`kubectl -n sanzu get pods -l app.kubernetes.io/component=goflow2 -o wide`) or to a VIP with `externalTrafficPolicy: Local`.
+
+**Act.** Send exporters only to a VIP with `externalTrafficPolicy: Local` (MetalLB, not tested here) whose node has a ready goflow2 pod, or to an address that reaches a goflow2 pod without NAT ([README, Collector placement](../deploy/helm/README.md#collector-placement); `hostPort` is not offered). The alert clears about 15 minutes after the last such flow. Stored rows keep the wrong address.
+
+## SanzuUnknownExporter
+
+**What it means.** An address that is not in `connect/data/exporters.csv` sent flows for 15 minutes or more (`sanzu_exporter_unknown_flows{cluster_address="0"}`).
+
+**Check.** Is it a router? Then add it to the inventory ([enrichment.md](enrichment.md)). If the address is not a router you know, it may be the router's other interface, or a NAT or proxy address (compare with `SanzuExporterClusterAddress`). A dual-stack exporter must export from the address family and IP written in the inventory: a v4 row does not match its v6 address.
+
+**Act.** Add the row and restart Connect (new flows get the name; stored rows are not changed), or fix the export source. The Docker demo's `generator` containers (dynamic container IPs) fire it by design.
 
 ## SanzuRollupMismatch
 

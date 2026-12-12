@@ -12,7 +12,7 @@ endif
 export SANZU_VERSION
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-sampling-error test-distinct-sketch test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer test-sink-property enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance test-exactly-once-schema audit-provenance lag-drill
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-sampling-error test-distinct-sketch test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image goflow2-image test-enrichers test-enrichers-newcomer test-sink-property enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance test-exactly-once-schema audit-provenance lag-drill
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -38,12 +38,16 @@ test: ## Unit-level checks that need no running stack
 	python3 tests/sampling_error.py --static
 	python3 generator/flowgen.py --selftest
 	python3 tests/eo_lib.py --selftest
+	python3 tests/connect_watch_selftest.py
 	tests/loadtest_static.sh
+	cd enrichers/build/connect && go test -count=1 ./golden/ ./flow/
+	cd enrichers/build/bento && go test -count=1 -run TestBentoForms ./flow/
 	tests/site_check.sh
 	python3 tests/provenance.py --static
 	tests/migrations_mv_alter.sh
 	python3 tests/retention_static.py
 	python3 tests/query_lanes_static.py
+	python3 tests/enrich_metric_labels.py
 
 check: ## Every test target that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check
@@ -97,8 +101,9 @@ lag-drill: ## Kafka lag drill: throttle, stop and recover Connect until Kafka de
 test-rollups: up ## Start the stack, then check the rollup tables (leaves it running)
 	tests/rollups.sh
 
-test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to flows-dlq (rest stored, no endless retry; ClickHouse down => no DLQ)
+test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to flows-dlq (rest stored, no endless retry; ClickHouse down => no DLQ), and undecodable records (both CONNECT_PIPELINE forms, both delivery modes)
 	tests/insert_dlq.sh
+	tests/decode_dlq.sh
 
 dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-run --class insert:469" (docs/dlq-replay.md)
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \
@@ -131,6 +136,9 @@ test-dlq-replay: up ## Start the stack, then check DLQ replay: dry run, exact ro
 
 test-flowgen: up ## Start the stack, then check sFlow, NetFlow v9 and IPFIX flows arrive with exporter, sampling rate, interfaces and enrichment
 	python3 tests/flowgen_e2e.py
+
+goflow2-image: ## Build sanzu-goflow2:<VERSION>, goflow2 v2.2.7 + the Kafka producer patch (goflow2/build/)
+	DOCKER_BUILDKIT=1 docker build -t sanzu-goflow2:$(SANZU_VERSION) goflow2/build
 
 test-udp-loss: up ## Start the stack, then flood goflow2 and check the kernel UDP drop metric rises (leaves it running)
 	tests/udp_loss.sh

@@ -1,0 +1,87 @@
+# Load generators for the k3s cluster: PODS copies of loadtest/loader.yaml (Redpanda Connect,
+# generate -> pipeline -> kafka_franz) each producing RATE/PODS flows/s into flows-raw over the
+# in-cluster TLS + SCRAM listener. Rendered by loadtest/k8s/prepare.sh (render.py fills the @-marked values);
+# do not apply the template itself. The loader config is the ConfigMap @@JOB@@-config.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: @@JOB@@
+  namespace: @@NS@@
+  labels: &labels
+    app.kubernetes.io/name: sanzu-loadgen
+    app.kubernetes.io/instance: @@RELEASE@@
+    app.kubernetes.io/component: loadgen
+    app.kubernetes.io/part-of: sanzu-loadtest
+spec:
+  completionMode: Indexed
+  completions: @@PODS@@
+  parallelism: @@PODS@@
+  # A pod that dies is NOT replaced: a restart would resend its records and the counts would
+  # no longer say what was produced. The run fails instead (measure.sh reports it).
+  backoffLimit: 0
+  activeDeadlineSeconds: @@DEADLINE@@
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+@@NODE_AFFINITY@@      # Even spread over the nodes that may run generators (a node holding all of them
+      # would be the bottleneck, and would starve whatever else lives there).
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: loadgen
+              app.kubernetes.io/instance: @@RELEASE@@
+      containers:
+        - name: loader
+          image: @@LOADGEN_IMAGE@@
+          imagePullPolicy: IfNotPresent
+          args: ["run", "/loadgen/loader.yaml"]
+          env:
+            - {name: KAFKA_BROKERS, value: "@@KAFKA_BOOTSTRAP@@"}
+            - {name: KAFKA_TOPIC, value: "@@KAFKA_TOPIC@@"}
+            - {name: KAFKA_SASL_USER, value: "@@KAFKA_USER@@"}
+            - name: KAFKA_SASL_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: "@@KAFKA_USER@@", key: password}
+            - {name: SSL_CERT_DIR, value: /etc/sanzu/ca}
+          ports:
+            - {name: http, containerPort: 4195}
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 3
+            failureThreshold: 20
+          resources:
+            requests: {cpu: "@@LOADGEN_CPU_REQUEST@@", memory: "@@LOADGEN_MEM_REQUEST@@"}
+            limits: {cpu: "@@LOADGEN_CPU_LIMIT@@", memory: "@@LOADGEN_MEM_LIMIT@@"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /loadgen, readOnly: true}
+            - {name: ca, mountPath: /etc/sanzu/ca, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap: {name: @@JOB@@-config}
+        - name: ca
+          secret:
+            secretName: @@KAFKA_CA_SECRET@@
+            items:
+              - {key: ca.crt, path: kafka-ca.crt}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}

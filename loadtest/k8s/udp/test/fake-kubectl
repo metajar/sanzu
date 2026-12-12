@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Stand-in for kubectl in udp/selftest.sh: answers the calls udp/measure.sh makes with canned output. State (a sample
+# counter) lives in $FAKE_STATE so counters move like a healthy 50k flows/s run, or like FAKE_MODE=producer (goflow2's
+# producer caps at 30k flows/s, buffer full, queue drops) / udploss (the kernel drops 40%).
+set -u
+args="$*"
+st=${FAKE_STATE:?}; n=$(cat "$st" 2>/dev/null || echo 0)
+rate=${FAKE_RATE:-50000}; dt=${FAKE_DT:-30}; mode=${FAKE_MODE:-pass}
+case $mode in producer|udploss) dec=60 ;; *) dec=100 ;; esac      # percent of the sent flows goflow2 decodes
+sent=$((n * rate * dt))
+case $args in
+  *"get ns"*) echo namespace/sanzu ;;
+  *"strimzi.io/kind=Kafka"*) echo -n sanzu-kafka-dual-0 ;;
+  *"clickhouse.altinity.com/chi="*) printf 'chi-sanzu-sanzu-0-0-0\nchi-sanzu-sanzu-1-0-0\n' ;;
+  *"component=goflow2"*"jsonpath"*"args"*|*"component=goflow2"*"containers[0].image"*) echo "sanzu-goflow2-abc-0 node1 sanzu-goflow2:rc"; echo '  ["-transport.kafka.idempotent","-transport.kafka.maxopenrequests=1"]' ;;
+  *"component=goflow2"*"jsonpath"*) printf 'sanzu-goflow2-abc-0\nsanzu-goflow2-abc-1\nsanzu-goflow2-abc-2\n' ;;
+  *"component=udpgen"*"jsonpath"*) for i in 0 1 2 3 4; do echo "sanzu-udpgen-$i-xyz"; done ;;
+  *"get secret"*"jsonpath"*) echo -n secretvalue | base64 ;;
+  *"exec -i"*"sh -s"*) cat >/dev/null ;;
+  *"get --raw"*"/proxy/metrics"*)
+    pod=${args#*pods/}; pod=${pod%%:*}; port=${args#*pods/*:}; port=${port%%/*}
+    # one sample is ~1 call per pod and port; n counts Kafka probes, so these read the state after the previous sample
+    k=${pod##*-}
+    case $port in
+      9102) f=$((sent / 5)); printf 'sanzu_udpgen_flows_sent_total %d\nsanzu_udpgen_packets_sent_total %d\nsanzu_udpgen_send_errors_total 0\nsanzu_udpgen_flows_behind_total 0\n' "$f" $((f / 28)) ;;
+      8080) d=$((sent * dec / 100 / 3)); lbl='{router="10.42.0.9",type="DataFlowSet",version="9"}'
+        printf 'goflow2_flow_process_nf_flowset_records_total%s %d\n' "$lbl" $((d / 2)) ; printf 'goflow2_flow_process_nf_flowset_records_total{router="10.42.0.9",type="DataFlowSet",version="10"} %de+0\n' $((d - d / 2))
+        printf 'goflow2_flow_process_nf_flowset_records_total{router="10.42.0.9",type="TemplateFlowSet",version="9"} 3\n'
+        printf 'goflow2_flow_traffic_packets_total{local_ip="::",local_port="2055",remote_ip="10.42.0.9",type="netflow"} %d\n' $((sent / 28 / 3))
+        [ "$mode" = producer ] && printf 'goflow2_flow_dropped_packets_total{local_ip="::",local_port="2055",remote_ip="10.42.0.9"} %d\n' $(((sent - sent * dec / 100) / 28 / 3))
+        printf 'goflow2_kafka_dropped_flows_total 0\ngoflow2_kafka_buffered_messages %d\ngoflow2_kafka_buffer_capacity_messages 100000\n' "$([ "$mode" = producer ] && echo 100000 || echo 250)" ;;
+      9100) r=0; [ "$mode" = udploss ] && r=$(((sent - sent * dec / 100) / 28 / 3))
+        printf 'node_netstat_Udp_RcvbufErrors %d\nnode_netstat_Udp_InDatagrams %d\nnode_netstat_Udp6_RcvbufErrors 0\n' "$r" $((sent * dec / 100 / 28 / 3)) ;;
+    esac
+    : "$k" ;;
+  *"kafka-get-offsets.sh"*|*"sh -c"*kafka*)
+    n=$((n + 1)); echo $n > "$st"
+    prod=$((1000000 + n * rate * dt * dec / 100)); stored_frac=${FAKE_STORE_FRAC:-100}
+    commit=$((1000000 + n * rate * dt * dec / 100 * stored_frac / 100)); lag=$((prod - commit))
+    echo '#offsets'; echo "flows-raw:0:$((prod / 2))"; echo "flows-raw:1:$((prod - prod / 2))"
+    echo '#group'
+    echo 'GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID'
+    echo "sanzu-connect flows-raw 0 $((commit / 2)) $((prod / 2)) $((lag / 2)) c1 /10.0.0.1 x"
+    echo "sanzu-connect flows-raw 1 $((commit - commit / 2)) $((prod - prod / 2)) $((lag - lag / 2)) c2 /10.0.0.2 x"
+    ;;
+  *"rm -rf"*) ;;
+  *"toStartOfMinute"*) printf 'minute\trows\tper_s\n2026-12-12 10:00:00\t3000000\t50000\n' ;;
+  *"SELECT count()"*)
+    stored_frac=${FAKE_STORE_FRAC:-100}
+    echo $((500000 + n * rate * dt * dec / 100 * stored_frac / 200)) ;;
+  *"top pod"*)
+    printf 'sanzu-goflow2-abc-0   1900m   180Mi\nsanzu-goflow2-abc-1   1800m   170Mi\nsanzu-goflow2-abc-2   1700m   175Mi\nsanzu-connect-abc-1   4800m   900Mi\nchi-sanzu-sanzu-0-0-0   2100m   2Gi\nchi-sanzu-sanzu-1-0-0   2000m   2Gi\nchk-sanzu-keeper-0   120m   200Mi\nsanzu-kafka-dual-0   900m   1500Mi\nsanzu-udpgen-0-xyz   90m   40Mi\n' ;;
+  *"top node"*) echo "node1 8000m 50% 9000Mi 55%" ;;
+  *"get pods"*"custom-columns"*) printf 'POD RESTARTS REASON\nsanzu-connect-abc-1 0 <none>\n' ;;
+  *"get pods"*"component=udpgen"*"-o name"*) echo pod/sanzu-udpgen-0 ;;
+  *"get pods"*) echo "NAME READY" ;;
+  *"get job"*) echo '{}' ;;
+  *"logs"*) echo "line" ;;
+  *) echo "fake-kubectl: unhandled: $args" >&2; exit 1 ;;
+esac

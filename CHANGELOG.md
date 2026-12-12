@@ -17,6 +17,21 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Added
 
+- **Native hot path** (`sanzu_flow`, [docs/enrichment.md](docs/enrichment.md#pipeline-forms)), the new default:
+  one Go processor in the Sanzu builds of Connect and Bento decodes, normalizes and enriches each record and writes
+  the row, about 19 µs of CPU per flow against about 183 µs for the Bloblang form (`BenchmarkPipeline`, 1 core;
+  12-14 µs against 82-92 µs on 4), with about 290 allocations per flow against 1,500. Rows, `enrich_missing` flags, `sanzu_enrich_*` metrics and DLQ records are the same
+  byte for byte: a golden test for both forms, a differential test (fleet data, every field and enum, address
+  lengths, missing, zero and max values, broken and unusual data files) and a fuzz test check it in `make test`.
+  A record it does not model exactly (6 of the 2,044 golden records that fail decode, 5 with a bad address
+  length) is handed to the Bloblang form unchanged; `sanzu_flow_fallback_total{reason}` counts them.
+  `CONNECT_PIPELINE=bloblang` (Docker) or `connect.pipeline.mode: bloblang` (Helm) selects the Bloblang form,
+  for a Bloblang processor of your own in the hot path. A broken data file no longer costs 5-300 ms of CPU per
+  flow in the native form (the Bloblang form still tries to build the processor for every flow).
+  Under `CONNECT_PIPELINE=native` (`connect.pipeline.mode: native`) the `sanzu_enrich_*` series of the four
+  processors carry `label="flow_native"` and that resource's `path` instead of the Bloblang form's per-step
+  `label`/`path` values: aggregate them by `processor` (every shipped rule and dashboard does;
+  `tests/enrich_metric_labels.py` in `make test` keeps it so).
 - **Exactly-once delivery into raw** ([docs/delivery.md](docs/delivery.md)), the new default
   (`connect.delivery: exactly-once`, Docker `SANZU_DELIVERY`). Connect cuts each partition into blocks with a
   gapless sequence, looks up which (partition, offset) pairs ClickHouse already holds (projection `prov_bm`,
@@ -231,8 +246,83 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   a step-by-step move of a Druid NetFlow setup, and what you lose or is still missing, from the
   signed-off study in `docs/research/druid-v2/`, refreshed for the work merged since 0.1.1.
 
+- **Grafana exposure on Kubernetes**: `grafana.service.nodePort` pins the node port (NodePort / LoadBalancer only,
+  30000-32767, refused with ClusterIP) and `grafana.ingress` renders an optional `networking.k8s.io/v1` Ingress
+  (Traefik-compatible, TLS block with `tls.secretName`; `GF_SERVER_ROOT_URL` derived from the host unless set).
+  Production guidance in deploy/helm/README.md "Grafana access" (SSO or an auth proxy in front, no admin login over
+  plain HTTP on an untrusted network).
+- **Production values and checklist**: `deploy/helm/examples/production-values.yaml` (10,000 flows/s, exactly-once,
+  2 shards x 2 replicas, monitoring, backups, Grafana Ingress with TLS; 50,000 flows/s as commented, extrapolated
+  overrides), every size cited to a measurement; Kafka storage from ~110 bytes per `flows-raw` record measured on the
+  k3s lab. deploy/helm/README.md "Production checklist"; `tests/helm/assert_production.py` checks the render.
+- **Connect restarts are diagnosable**: every exit Sanzu causes logs one `sanzu_exit: reason=... code=N` ERROR line and
+  writes it to `/dev/termination-log`, including the engine returning without a stop signal (an input that closed,
+  which stock Connect logs only at INFO); the Helm Connect container has `terminationMessagePolicy:
+  FallbackToLogsOnError` and a startupProbe (5 min) before liveness. New alert `SanzuConnectRestartLoop`
+  (`changes(process_start_time_seconds{job="connect"}[15m]) > 2`, no kube-state-metrics needed) and a runbook section
+  with every exit code. The fault harness reports Connect exits it did not cause.
+- **Backups proven on Kubernetes**: the backup CronJob ran against an in-cluster S3 store (SeaweedFS 4.57, lab manifest
+  `deploy/helm/examples/lab/seaweedfs-s3.yaml`) on a 2 shard x 2 replica k3s cluster, and the backup was restored into a
+  scratch database (own Keeper path, `allow_different_table_def=1`): restored `flows_5m` / `flows_1h` equal the source
+  rollups and the raw count on every replica ([docs/benchmarks/k8s-backup.md](docs/benchmarks/k8s-backup.md)).
+  deploy/helm/README.md "Backups" has the S3 setup, an on-demand backup and the tested verification recipe; the
+  TRUNCATE + RESTORE procedure for live tables is documented but was not run on live tables.
+- **Monitoring proven on Kubernetes**: kube-prometheus-stack 96.2.1 on a 3-node k3s cluster selects the chart's monitors
+  and rules (`monitoring.labels: {release: kube-prometheus-stack}`); every Sanzu scrape job UP, every rule group
+  healthy, both Prometheus dashboards populated, `SanzuSinkConfigError` and `SanzuKafkaLagTimeHigh` fired and resolved
+  in controlled tests ([docs/benchmarks/k8s-monitoring.md](docs/benchmarks/k8s-monitoring.md)); install steps in
+  deploy/helm/README.md "Monitoring hooks".
+- **Collector producer that rides out a Kafka broker restart** ([goflow2/README.md, Producer](goflow2/README.md#producer),
+  [docs/benchmarks/goflow2-producer.md](docs/benchmarks/goflow2-producer.md)): the chart and the Docker stack run a Sanzu build of
+  goflow2 v2.2.7 (`images.goflow2`, default `ghcr.io/metajar/sanzu-goflow2`, `make goflow2-image`) with a patch that adds producer
+  flags and moves to IBM/sarama v1.62.0. Defaults (`goflow2.producer.*`): acks=all, idempotent producer with one in-flight produce
+  per broker, produce and metadata retries covering 60 s (600 x 100 ms), metadata refresh 1 m, a 100,000-flow buffer. A flow the
+  producer still gives up on is counted in `goflow2_kafka_dropped_flows_total` (new alert `SanzuCollectorKafkaDrops`, critical).
+  Stock goflow2 (acks=1, 3 retries in about 0.3 s, failures only logged) lost 24 and 72 flows in 2 of 4 broker-delete / drain runs on
+  the k3s lab; the Sanzu build, in 3 broker kills and 1 node drain on the same lab, gave goflow2's count = Kafka's offsets exactly,
+  0 missing and 0 duplicated rows, drop counter 0, and two SIGTERMs under traffic lost nothing. Measured at a low rate (about 40-70
+  flows/s): the throughput limit of one in-flight produce per broker and a shutdown during a broker outage are not measured. A mock-broker
+  test in the image build (30 runs per failure mode: broker restart, lost reply) checks 0 missing and consistent sequence numbers.
+- **Chaos tests on Kubernetes** (`tests/k8s/chaos.sh`, [docs/benchmarks/k8s-chaos.md](docs/benchmarks/k8s-chaos.md)): node drain, Kafka
+  broker delete and Keeper leader delete against a live release, each audited end to end (goflow2 count = Kafka offsets, raw rows =
+  offsets per partition with none missing or twice, replicas and shards agree, rollups = raw per replica, provenance audit, DLQ,
+  waiting claims, Connect restarts, replication, integrity alerts). On the 3-node k3s lab every record that reached Kafka was stored
+  exactly once in every run; a Keeper leader loss recovered in 10 s. `tests/k8s/restore-drill.sh`
+  ([docs/benchmarks/k8s-restore-drill.md](docs/benchmarks/k8s-restore-drill.md)) scripts the documented rollup restore (backup,
+  TRUNCATE + RESTORE of `flows_5m_local` / `flows_1h_local` with Connect at 0, audit); only its read-only dry run has been run.
+- **ClickHouse and Keeper anti-affinity choices**: `clickhouse.antiAffinity` / `keeper.antiAffinity` (`preferred`, the default, or
+  `required`) with `topologyKey`; `production-values.yaml` uses `required` for both. deploy/helm/README.md "Production checklist" now
+  covers draining a node: with node-pinned volumes and the operator's PodDisruptionBudget (maxUnavailable 1) a drain of a node that
+  holds two ClickHouse pods cannot finish (seen on the lab).
+- **Collector placement** (deploy/helm/README.md "Collector placement",
+  [docs/benchmarks/k8s-collector-placement.md](docs/benchmarks/k8s-collector-placement.md)): `goflow2.kind: DaemonSet` (or `Deployment`,
+  the default) from one shared pod template, with `goflow2.nodeSelector`, `tolerations` and `affinity`; the Service stays
+  `externalTrafficPolicy: Local` so `sampler_address` is the exporter's own. On the k3s lab, deleting one DaemonSet pod lost 2 s of
+  the exporter that sends to that node and nothing of the others. Exporters belong on a VIP that only nodes with a local collector
+  announce (MetalLB documented, not tested): with k3s ServiceLB a node without a goflow2 pod delivers through the svclb pod with that
+  pod's IP as the exporter address, and a flow already open to a node whose pod went away is lost until the pod returns.
+  `hostPort` / `hostNetwork` collectors are not offered: Pod Security `baseline` forbids them and the chart's namespace is
+  `restricted` (on the lab such a DaemonSet created no pods). The README has a MetalLB-beside-ServiceLB recipe (load-balancer class,
+  not tested with MetalLB); on k3s v1.37.3 ServiceLB was measured to ignore a Service that carries a `loadBalancerClass`.
+- **Misattributed or unknown exporters are detected**: new series `sanzu_exporter_unknown_flows{exporter, cluster_address}` in the
+  `clickhouse-exporters` scrape (flows in the last 15 minutes from addresses not in `exporters.csv`; `cluster_address="1"` when the address
+  is inside Helm `monitoring.clusterCIDRs`), alerts `SanzuUnknownExporter` (warning) and `SanzuExporterClusterAddress` (critical: NAT in front
+  of goflow2, per-exporter data attributed to a pod address). On the k3s lab traffic sent through the ServiceLB path made
+  `SanzuExporterClusterAddress` pend at the first scrape and fire about four minutes later. `sanzu_metrics` gains SELECT on
+  `flows_1m(_local).flow_count`. The Docker demo's generators (dynamic addresses) fire `SanzuUnknownExporter`.
 ### Changed
 
+- **The `sanzu_error` of an undecodable record** (DLQ stage `decode`) is now the official protobuf runtime's
+  text, the same for every such record: `unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot
+  parse invalid wire-format data`, in Connect and Bento. It was the text of Connect's `hyperpb` decoder, which named
+  an offset and varied with the records decoded before (Bento's read `failed to unmarshal protobuf message ...`).
+  Match on the stage, not the text. Valid records in encodings goflow2 does not write still decode, now
+  including those with unknown fields numbered 2^22 or more (see Fixed).
+- The flow pipeline moved from `connect/pipeline.yaml` into the resources `flow_native` and `flow_bloblang` of
+  `connect/processors/flow.yaml`; a Bloblang processor of your own goes into `flow_bloblang` (and needs
+  `CONNECT_PIPELINE=bloblang`) or, for both forms, into an enricher. Both delivery modes now run the same
+  `pipeline:` steps: at-least-once also serializes each row in the pipeline (`compact`), as exactly-once did;
+  stored rows are unchanged.
 - **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
   image, the pipeline or the schema, and before a mode change in either direction (`kubectl scale deploy/<release>-connect --replicas=0`,
   then `helm upgrade`; Docker `make up` recreates its one Connect). Old and new pods writing the same partitions can
@@ -264,6 +354,12 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     `clickhouse.auth.existingSecret`, to your own Secret).
   - Set `images.connect` to your copy of the Sanzu Connect image: 0.1.1 ran the stock image, which this
     chart refuses.
+  - If you keep a modified copy of the ClickHouse users file (Docker `users.d/sanzu-users.xml`) or override the chart's
+    `sanzu_metrics` grants, add SELECT on `flow_count` of `sanzu.flows_1m` and `sanzu.flows_1m_local`, or the
+    `clickhouse-exporters` scrape fails. On Kubernetes set `monitoring.clusterCIDRs` to the
+    cluster's pod and service ranges.
+  - Set `images.goflow2` to your copy of the Sanzu goflow2 image (or pull `ghcr.io/metajar/sanzu-goflow2`): the
+    chart passes producer flags the stock `netsampler/goflow2` image does not have, and refuses it.
   - Apply the new ClickHouseInstallation **before** `helm upgrade` and wait until every replica has the
     `sanzu_tiered` policy: the migrations run in a `pre-upgrade` hook against the deployed ClickHouse, and
     `0213` needs the policy there.
@@ -341,6 +437,27 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
+- **Security: one malformed record on `flows-raw` crash-looped Connect** (SIGSEGV in the `hyperpb` protobuf
+  decoder that Connect uses on amd64 and arm64, found by fuzzing; `hyperpb` also read past the end of some
+  records). Anyone able to write to `flows-raw` could stop ingestion: the record is never committed, so Connect
+  crashed on it again after every restart and its partition stopped. Every record is now
+  checked with the official protobuf runtime first, in both pipeline forms and in Bento; one it rejects goes to
+  `flows-dlq` (stage `decode`) and the partition goes on. The check costs the Bloblang form about 7-8 µs of CPU
+  per flow (about 4 %); the native form runs it only on records it hands over. `make test-insert-dlq` checks it
+  on the stack, in both pipeline forms and both delivery modes.
+- **Valid records with an unknown field numbered 2^22 or more went to `flows-dlq`**: `hyperpb` rejects them
+  (`variable length integer overflow`). Such a record (any unknown field numbered 2^18 or more) is now passed to
+  the decoder without its unknown fields, which the decoder discarded anyway, and stored (`sanzu_protobuf_check`
+  option `drop_large_unknown_fields`, on; `SANZU_PROTOBUF_DROP_LARGE_UNKNOWN=false` is for tests only). Such
+  records already in `flows-dlq` (stage `decode`) can be replayed: `make dlq-replay ARGS="--dry-run --class
+  '^decode'"` first ([docs/dlq-replay.md](docs/dlq-replay.md)).
+- Exactly-once rollup heal: a part's age is now judged as of when the sink first saw it, so a heal whose query runs
+  late (every ClickHouse URL down for minutes) can no longer skip a part that was younger than
+  `identical_retry_timeout` when seen; and Keeper's coverage proof takes the records' reach from
+  `deduplication_hashes` only, so legacy `/blocks` records can no longer vouch for it. docs/delivery.md residuals
+  updated (the INSERT-rate bound, about 139 INSERTs/s per shard, remains).
+- `make test-helm` checks each example values file's own documented pull secret (a wrong key in the file now fails),
+  instead of setting the secret on the command line.
 - Exactly-once ingestion stalled on Kubernetes (found on a 3-node k3s cluster, 2 shards x 2 replicas): the sink
   compared ClickHouse's `hostName()` (the pod, `chi-sanzu-sanzu-0-0-0`) with the `system.clusters` host name
   (the Service, `chi-sanzu-sanzu-0-0`), so every stored row looked like another shard's, every healthy
@@ -387,7 +504,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   the row set (counted). Triage: run the provenance audit first; 0 duplicate pairs and
   nothing missing means raw is right, rebuild all three rollups from raw (docs/rollups.md). It can be one rollup, two
   or all three.
-- The provenance audit sees nothing before Kafka (UDP loss, goflow2's `acks=1` producer), nor at a
+- The provenance audit sees nothing before Kafka (UDP loss, flows the collector's producer dropped), nor at a
   window's edges, in a partition with no stored row, or past raw retention, so a clean audit does not
   prove that nothing was lost: it reported 0 missing for a deliberate 150,000-record loss with
   nothing stored around it (docs/schema.md, Audit).

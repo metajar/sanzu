@@ -1,4 +1,8 @@
 {{- if .Values.grafana.enabled }}
+{{- $svc := .Values.grafana.service }}
+{{- if and $svc.nodePort (not (has $svc.type (list "NodePort" "LoadBalancer"))) }}
+{{- fail (printf "grafana.service.nodePort is set but grafana.service.type is %s: nodePort only applies to NodePort or LoadBalancer" $svc.type) }}
+{{- end }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -18,4 +22,7 @@ spec:
       port: {{ .Values.grafana.service.port }}
       targetPort: http
       protocol: TCP
+      {{- if and $svc.nodePort (has $svc.type (list "NodePort" "LoadBalancer")) }}
+      nodePort: {{ $svc.nodePort }}
+      {{- end }}
 {{- end }}

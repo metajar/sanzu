@@ -1,0 +1,86 @@
+# UDP flow senders for the k3s cluster: PODS pods, each sending RATE/PODS flows/s of NetFlow v9 / IPFIX
+# (udp/sender.py) to the collector's ClusterIP Service from inside the cluster. Rendered by
+# loadtest/k8s/udp/prepare.sh (../render.py fills the @-marked values); do not apply the template itself.
+# sender.py and flowgen.py come from the ConfigMap @@JOB@@-code, run by a stock python image: nothing to build.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: @@JOB@@
+  namespace: @@NS@@
+  labels: &labels
+    app.kubernetes.io/name: sanzu-udpgen
+    app.kubernetes.io/instance: @@RELEASE@@
+    app.kubernetes.io/component: udpgen
+    app.kubernetes.io/part-of: sanzu-loadtest
+spec:
+  completionMode: Indexed
+  completions: @@PODS@@
+  parallelism: @@PODS@@
+  # A pod that dies is NOT replaced: a restart would restart its counters and sequence numbers.
+  # The run fails instead (measure.sh reports it).
+  backoffLimit: 0
+  activeDeadlineSeconds: @@DEADLINE@@
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+@@NODE_AFFINITY@@      # Even spread over the nodes that may run senders (the collector pods are spread too; a node
+      # holding all senders would be the bottleneck).
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: udpgen
+              app.kubernetes.io/instance: @@RELEASE@@
+      containers:
+        - name: sender
+          image: @@UDPGEN_IMAGE@@
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-u", "/udp/sender.py"]
+          env:
+            - {name: TARGET, value: "@@UDPGEN_TARGET@@"}
+            - {name: PORT, value: "@@UDPGEN_PORT@@"}
+            - {name: RATE, value: "@@PER_POD@@"}
+            - {name: FORMAT, value: "@@UDPGEN_FORMAT@@"}
+            - {name: RECORDS, value: "@@UDPGEN_RECORDS@@"}
+            - {name: POPULATION, value: "@@UDPGEN_POPULATION@@"}
+            - {name: TEMPLATE_INTERVAL, value: "@@UDPGEN_TEMPLATE_INTERVAL@@"}
+            - {name: DURATION, value: "@@DURATION@@"}
+            - {name: METRICS_PORT, value: "@@UDPGEN_METRICS_PORT@@"}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+          ports:
+            - {name: metrics, containerPort: @@UDPGEN_METRICS_PORT@@}
+          # ready = the flow pool is built and the counters answer (the sender starts sending right after)
+          readinessProbe:
+            httpGet: {path: /metrics, port: metrics}
+            initialDelaySeconds: 3
+            periodSeconds: 3
+            failureThreshold: 60
+          resources:
+            requests: {cpu: "@@UDPGEN_CPU_REQUEST@@", memory: "@@UDPGEN_MEM_REQUEST@@"}
+            limits: {cpu: "@@UDPGEN_CPU_LIMIT@@", memory: "@@UDPGEN_MEM_LIMIT@@"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: code, mountPath: /udp, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: code
+          configMap: {name: @@JOB@@-code}
+        - name: tmp
+          emptyDir: {sizeLimit: 16Mi}

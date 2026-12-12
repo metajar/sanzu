@@ -1,0 +1,28 @@
+{{- /*
+goflow2 as a DaemonSet (goflow2.kind: DaemonSet): one collector on every node the nodeSelector /
+tolerations select, so an exporter aimed at any of those node addresses (or a VIP announced only from
+nodes with a local endpoint) always finds a local goflow2 pod. Same pod template as the Deployment
+(templates/collector/_pod.tpl). Rolling update, one node at a time.
+*/ -}}
+{{- if eq .Values.goflow2.kind "DaemonSet" }}
+{{- if .Values.goflow2.replicas }}
+{{- fail (printf "goflow2.replicas is %v with goflow2.kind DaemonSet: a DaemonSet runs one pod per selected node (goflow2.nodeSelector / tolerations); unset replicas, or use kind: Deployment" .Values.goflow2.replicas) }}
+{{- end }}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "sanzu.fullname" . }}-goflow2
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "sanzu.labels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
+spec:
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "sanzu.selectorLabels" (dict "ctx" $ "component" "goflow2") | nindent 6 }}
+  template:
+    {{- include "sanzu.goflow2.podTemplate" (dict "ctx" $ "kind" "DaemonSet") | nindent 4 }}
+{{- end }}

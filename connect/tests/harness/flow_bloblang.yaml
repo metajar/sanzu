@@ -1,0 +1,6 @@
+# Test harness for flow_bloblang (connect/processors/flow.yaml): one form of the pipeline's
+# decode -> normalize -> enrich -> serialize step, whatever CONNECT_PIPELINE says, so that
+# connect/tests/flow_forms_test.yaml checks both forms in every run.
+pipeline:
+  processors:
+    - resource: flow_bloblang

@@ -118,6 +118,7 @@ type fakeCH struct {
 	noQueryLog               bool                          // part_log/query_log have no entry (PartOrigins incomplete)
 	originsErr               error                         // PartOrigins fails with this (a missing grant)
 	blockReused              bool                          // PartRows: the block number now holds another partition's rows
+	originsSince             []time.Duration               // sinceSeen of every PartOrigins call
 	mvLogLag                 int                           // PartOrigins reports no rollup parts for this many calls (part_log not flushed yet)
 	preBlock                 bool                          // PartRows answers nothing: parts merged before migration 0205
 	mergedNames              bool                          // Detail reports a hit's part under a merged name ("m<id>")
@@ -596,10 +597,11 @@ func (f *fakeCH) rawCount(replica string) map[identity]int {
 }
 
 // PartOrigins: the fake knows every part's token, row count and creation time (part_log + query_log).
-func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts []string) ([]PartOrigin, bool, error) {
+func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts []string, sinceSeen time.Duration) ([]PartOrigin, bool, error) {
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.originsSince = append(f.originsSince, sinceSeen)
 	defer func() {
 		if f.mvLogLag > 0 {
 			f.mvLogLag--

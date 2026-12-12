@@ -1,0 +1,4 @@
+# expect: additional properties
+goflow2:
+  producer:
+    retries: 3

@@ -128,6 +128,7 @@ Settings of exactly-once mode (ignored in at-least-once):
 | `connect.sink.maxInFlightRows` | -1 | rows held in memory by blocks waiting for their turn or for ClickHouse. -1 = derived: 40 % of the Go memory limit / 3 KB per held row (so the memory bound follows the container limit); 0 = no bound; else that many rows |
 | `connect.sink.claimConcurrency` | 1 | blocks of a partition prepared in parallel (experimental; 1 = off) |
 | `connect.pipeline.checkpointLimit` | unset = 20000 | un-acked records per partition (exactly-once: at least `sink.maxRows` + `blocks.count`) |
+| `connect.pipeline.mode` | native | form of the hot path (env `CONNECT_PIPELINE`): `native` (the `sanzu_flow` processor, about 9x less CPU per flow) or `bloblang` (the Bloblang mappings, needed only for a Bloblang processor of your own in the hot path). Same rows, metrics and DLQ records ([docs/enrichment.md](../../docs/enrichment.md#pipeline-forms)); a switch is a normal rolling update |
 
 The Connect pod's `terminationGracePeriodSeconds` is 60 s, above Connect's `shutdown_timeout` of 45 s, so a rolling update lets an INSERT of unknown outcome finish its identical retry; do not lower it. After a hard kill the next owner heals the rollups of such an INSERT (`sanzu_sink_rollup_heals_total`) when `system.part_log` and `system.query_log` are enabled and granted to `sanzu_ingest` (the chart's `chi.yaml` does both); otherwise it counts them. Start-up fails if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice `connect.sink.identicalRetryTimeout`. A merged part heals exactly through `_block_number` (migration 0205); parts merged before it, or with deleted rows, are counted.
 
@@ -300,6 +301,36 @@ Today every Grafana user reads flows as the one ClickHouse user `grafana`, so `s
 
 Decision for the owner (with legal/DPO, PRD X3): is "who searched for which IP" required for the pilot, and if so is option 1 enough or is option 2's proxy worth building?
 
+## Grafana access
+
+The bundled Grafana is a ClusterIP Service by default: reach it with `kubectl -n sanzu port-forward svc/<release>-grafana 3000:3000`. Two ways to expose it:
+
+- **NodePort** (labs, k3s): `grafana.service.type: NodePort` and `grafana.service.nodePort: 32304` (30000-32767; the chart refuses a nodePort with type ClusterIP and the schema refuses one out of range). A fixed port keeps the URL stable across upgrades; unset, Kubernetes picks one. The login is then served over plain HTTP on every node address, so use it only on a trusted network.
+- **Ingress**: `grafana.ingress.enabled: true` with `host` (required), optional `className`, `annotations`, `path` (`/`), `pathType` (`Prefix`) and `tls.secretName`. It renders a `networking.k8s.io/v1` Ingress to the Grafana Service port `http` and needs no annotations on Traefik (k3s default): `className: traefik`. The `tls:` block appears only when `tls.secretName` is set. With `host` set and no `GF_SERVER_ROOT_URL` in `grafana.env`, the chart sets `GF_SERVER_ROOT_URL` to `https://<host>/` (`http://<host>/` without TLS), which Grafana needs for OAuth redirects. A `grafana.env` value wins; set it yourself when Grafana is served under a sub-path.
+
+```yaml
+grafana:
+  ingress:
+    enabled: true
+    className: traefik
+    host: grafana.example.internal
+    tls:
+      secretName: grafana-tls
+```
+
+The TLS Secret is a `kubernetes.io/tls` Secret in the release namespace (or let cert-manager create it with the `cert-manager.io/cluster-issuer` annotation on the Ingress):
+
+```sh
+kubectl -n sanzu create secret tls grafana-tls --cert=tls.crt --key=tls.key
+```
+
+For production:
+
+- Put SSO in front (generic OAuth settings in [Security](#security-prd-x1) and `grafana.env` in values.yaml) or an authenticating proxy, and set `GF_AUTH_DISABLE_LOGIN_FORM: "true"` once SSO works, so the local admin form is not exposed.
+- Never expose the admin login over plain HTTP on an untrusted network: use the Ingress with TLS, not a bare NodePort.
+- Rotate the generated admin password (Secret `<release>-grafana-admin`, key `admin-password`; or bring your own with `grafana.adminSecret`), and restart Grafana after changing the Secret.
+- Viewers need read-only access only: map SSO groups to the `Viewer` role (`GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH`) and give `Admin` to few people. Whatever the role, Grafana reaches ClickHouse as the read-only `grafana` and `grafana_forensics` users.
+
 ## Sizing and scaling
 
 Connect is the tier that needs cores; it is CPU-bound and scales with replicas in one consumer group
@@ -349,6 +380,68 @@ How to scale:
 - **Signals**: lag that grows (`SanzuKafkaConsumerFallingBehind`, `SanzuKafkaLagTimeHigh`; `SanzuConnectScaleCeiling` when more replicas cannot help) while Connect runs at its CPU request means
   add replicas; lag that grows while Connect is idle points at ClickHouse or one hot partition.
 
+## Production checklist
+
+[`deploy/helm/examples/production-values.yaml`](examples/production-values.yaml) is the starting point: 10,000 flows/s, exactly-once, 2 ClickHouse shards x 2 replicas, monitoring, backups and a TLS Ingress for Grafana, with the changes for 50,000 flows/s as comments. Every sizing number in it carries its source in the file's comments (measured: [load-test-b](../../docs/benchmarks/load-test-b.md#sizing), [exactly-once](../../docs/benchmarks/exactly-once.md), [storage](../../docs/benchmarks/storage.md); anything else is marked extrapolated, judgement or chart default). It is one file, not a 10k and a 50k file, because 50,000 flows/s was never measured (the shipped configuration stored about 18,000 rows/s on one host): the 50k lines stay comments until you have ramped to them. `make test-helm` renders the file and `tests/helm/assert_production.py` checks the render (resources on every container, PDBs, monitors and rules, backup, Ingress with TLS, replicas, exactly-once); it does not prove the sizes fit your traffic.
+
+Walk this before go-live. The file does not install as is: the lines marked `REPLACE` / `REPLACE_ME` (image, enrichment data claim, ingress class) fail on purpose.
+
+**Sizing and storage**
+
+- [ ] Peak flows/s measured at the exporters, not guessed; `connect.replicas` x `requests.cpu` from [Sizing and scaling](#sizing-and-scaling) at 70 % CPU. The busiest exporter must fit one Connect replica (~9,800 flows/s at 4 cores).
+- [ ] `clickhouse.storage.size` from your own bytes per flow: `loadtest/study/bytes_per_flow.py --sizes` on a sample of your traffic ([storage.md](../../docs/benchmarks/storage.md)). The file's 6Ti is an upper bound from a synthetic generator; the 1h rollup kept 365 days dominates. A PVC grows but never shrinks: use a StorageClass with `allowVolumeExpansion: true`, and alert on `SanzuClickHouseDiskFillingUp`.
+- [ ] `kafka.storage.size` (250Gi in the file) rests on ~110 bytes per `flows-raw` record, measured on the k3s lab with NetFlow v5 (2026-12-11): 10,000 flows/s x 110 B x 48 h = 190 GB per broker, +30 %. IPFIX / v9 with IPv6 or more fields is larger: re-measure on your traffic (`du -b` of one partition's `*.log` files divided by its current minus oldest offset) and resize before the topic reaches its retention.
+- [ ] Nodes: ClickHouse 2 CPU / 8 GiB x 4 pods, Connect 2 CPU / 1 GiB x 3, Kafka 1 CPU / 4 GiB x 3, Keeper x 3, goflow2 x 3 fit on the nodes you have with room for one node lost; `clickhouse.nodeSelector` / `tolerations` if the data tier gets dedicated nodes.
+- [ ] Enrichment data: `connect.dataVolume` holds your own exporters, interfaces, prefixes and a real GeoIP database; `connect.sampleData` is off. Connect memory raised for the enricher tables ([Memory](#memory)).
+
+**Retention**
+
+- [ ] `kafka.topics.flowsRaw.retentionHours` (48) is the time you have to repair Connect or ClickHouse before unread records are deleted. The chart refuses a value that, plus 24 h, reaches the 15-day raw TTL (exactly-once would store a late record again). Raising it means more Kafka disk.
+- [ ] Raw 15 d, 1m 7 d, 5m 90 d, 1h 365 d, query logs `clickhouse.queryLogTTLDays` (15): agree with your data-retention policy before sending real addresses. The query logs hold the addresses people searched for.
+
+**High availability**
+
+- [ ] At least 3 nodes (3 zones if you have them). Spreading defaults to soft: the chart's topology spread (goflow2, Connect, Kafka) and ClickHouse / Keeper pod anti-affinity are *preferred*, so on fewer nodes than replicas pods share a node and one node loss takes more than one replica. Check `kubectl -n sanzu get pods -o wide` after install. `clickhouse.antiAffinity: required` and `clickhouse.keeper.antiAffinity: required` make it hard (one pod of that kind per node, or per `topologyKey` domain such as `topology.kubernetes.io/zone`): ClickHouse then needs at least `shardsCount` x `replicasCount` schedulable nodes and Keeper at least `replicas`, otherwise the surplus pods stay Pending. `examples/production-values.yaml` sets both, with the node arithmetic.
+- [ ] Node drains with node-pinned storage (local-path, local PVs). A drain of a node that holds **two ClickHouse pods cannot finish**: the operator's PodDisruptionBudget (`maxUnavailable: 1`) is taken by the first evicted pod, which then stays Pending because its volume is pinned to the drained node, so the second eviction is refused for ever (observed on the k3s lab, [k8s-chaos.md](../../docs/benchmarks/k8s-chaos.md), "Drain blocked by a PDB"; the chaos run was aborted by it). Pick one: (a) `clickhouse.antiAffinity: required`, one ClickHouse pod per node, so a drain evicts one pod; (b) network storage that follows the pod; (c) the manual procedure, one ClickHouse pod at a time: `kubectl cordon <node>`, `kubectl -n sanzu delete pod <one clickhouse pod on it>`, wait until replication has caught up (`SYSTEM SYNC REPLICA <table>` returns, and `SELECT sum(queue_size), countIf(is_readonly) FROM system.replicas WHERE database = 'sanzu'` is 0 / 0 on every replica, the convergence check of `tests/k8s/chaos.py`), then the next pod; drain the rest once no ClickHouse pod is left on the node. With (a) or (c) the evicted pod stays Pending until the node is uncordoned (local storage), and its shard runs on one replica meanwhile.
+- [ ] PodDisruptionBudgets: the chart renders goflow2's and Connect's (`maxUnavailable: 1`); the Strimzi and Altinity operators create Kafka's, the ClickHouse cluster's (`chi-<name>-<cluster>`) and Keeper's (observed on the lab cluster, `kubectl -n sanzu get pdb`). Node drains then go one pod at a time.
+- [ ] goflow2 placement and exporter addressing ([Collector placement](#collector-placement)): exporters send to a **VIP** announced only from nodes that run a goflow2 pod (MetalLB L2 or BGP with `externalTrafficPolicy: Local`, set by the chart), not to a fixed node IP: a node without a goflow2 pod does not deliver the packet to goflow2 (on the lab it was refused, and for a while delivered with a wrong exporter address through k3s ServiceLB), so flows are lost or mis-attributed without any sign on the router side. Run goflow2 as a DaemonSet (`goflow2.kind: DaemonSet`, `goflow2.nodeSelector` on the labelled ingress nodes) when exporters must reach every ingress node. The VIP is fixed (`goflow2.service.annotations` / `loadBalancerIP`), exporters refresh their NetFlow v9 / IPFIX templates at least every 60 s, and the nodes receive UDP from the exporters.
+- [ ] The chart ships no egress NetworkPolicy and the pods have no CPU limits; both are cluster policy, set them there if you need them.
+
+**Monitoring and alerts**
+
+- [ ] prometheus-operator CRDs and a Prometheus that selects the chart's monitors and rules: `monitoring.labels` equals the Prometheus' `serviceMonitorSelector` / `podMonitorSelector` / `ruleSelector` labels ([Monitoring hooks](#monitoring-hooks)). `grafana.prometheusUrl` points at it.
+- [ ] Every scrape target is UP (`SanzuTargetDown` silent) and the *Pipeline health* and *Sanzu operations* dashboards show data.
+- [ ] Alertmanager routes `severity` labels to a pager or channel somebody reads, and a test alert reaches it. The runbook for the alerts below is [docs/operations-runbook.md](../../docs/operations-runbook.md).
+- [ ] The capacity alerts are understood by whoever is on call: `SanzuKafkaConsumerFallingBehind`, `SanzuKafkaLagTimeHigh`, `SanzuKafkaRetentionHeadroomLow` / `Critical`, `SanzuConnectScaleCeiling`, `SanzuKafkaDiskFillingUp`, `SanzuClickHouseDiskFillingUp`, `SanzuClickHouseTooManyParts`.
+- [ ] Prometheus keeps enough history for the ops rules (`SanzuPrometheusHistoryTooShort` silent).
+
+**Delivery (exactly-once)**
+
+- [ ] `connect.delivery: exactly-once` (the default). Settings left at the defaults unless a measurement says otherwise (`connect.blocks.*`, `connect.sink.*`); the mechanism and its limits are in [docs/delivery.md](../../docs/delivery.md).
+- [ ] Alerts for the sink are routed: `SanzuSinkConfigError`, `SanzuSinkPartitionBlocked`, `SanzuSinkUnverified`, `SanzuProvenanceDuplicates`, `SanzuRollupMismatch`.
+- [ ] Never switch `connect.delivery` on a running release without scaling Connect to 0 first (install notes).
+
+**Backups and restore**
+
+- [ ] `backup.enabled: true` with a real `s3Endpoint` and `credentialsSecret` ([Backups](#backups-prd-s10)); a bucket lifecycle rule expires old backups. Only `flows_5m` and `flows_1h` are backed up: raw `flows` and the 1m rollup are not.
+- [ ] A backup was run by hand (`kubectl -n sanzu create job --from=cronjob/<release>-clickhouse-backup <name>`) and succeeded, **and a restore was tested** in a scratch environment, with the commands in the Backups section. A backup nobody restored is not a backup.
+- [ ] Kafka and ClickHouse volumes are covered by your cluster's own volume snapshots or a decision that they are not.
+
+**Grafana and secrets**
+
+- [ ] Grafana is reached through the Ingress with TLS (`grafana.ingress`, a `kubernetes.io/tls` Secret), the Service is ClusterIP, no `nodePort` ([Grafana access](#grafana-access)).
+- [ ] SSO (or an authenticating proxy) is in front, `GF_AUTH_DISABLE_LOGIN_FORM` is set once it works, SSO groups map to `Viewer` for most people, the generated admin password is rotated or `grafana.adminSecret` is your own.
+- [ ] Passwords come from your secret store: `clickhouse.auth.existingSecret`, `grafana.adminSecret`, `backup.credentialsSecret`, `grafana.envFromSecrets`; none of them in a values file in git.
+- [ ] ClickHouse TLS from your issuer (`clickhouse.tls.existingSecret` or `certManager.issuerRef`), `clickhouse.tls.interserver: true`; the namespace is labelled `pod-security.kubernetes.io/enforce=restricted` (the pods meet it).
+- [ ] `clickhouse.networkPolicy.metricsFrom` is narrowed from its default (any pod in the cluster may scrape 9363 and Keeper's metrics port) to your Prometheus namespace.
+
+**Images, upgrades and migrations**
+
+- [ ] `images.connect` is your own registry, a pinned tag (never `latest`); the other images are the chart's pinned versions ([docs/versions.md](../../docs/versions.md)), mirrored if the nodes cannot pull the public ones. The pull Secret is named in the top-level `imagePullSecrets` (not under `images:`).
+- [ ] The operators (Strimzi 1.3.1, Altinity 0.27.4) are installed once, at the pinned versions, and upgraded before the chart needs it ([Prerequisites](#prerequisites)).
+- [ ] You have read [Migrations and upgrades](#migrations-and-upgrades): `helm upgrade -f <your values>` with `--timeout 20m`, never `--reuse-values`; migrations run before the upgrade and must stay backward compatible; `helm rollback` does not undo a schema change.
+- [ ] The values file is in version control and the same file is used by every upgrade; `helm template` of it is the diff you review.
+
 ## Example: small k3s cluster
 
 A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.yaml), whose comments explain every sizing choice. It was run on k3s v1.37.3 (above the Kubernetes 1.32 Strimzi requires) with three nodes — a control plane of 4 CPU / 8 GB and two workers of 16 CPU / 16 GB — k3s's default `local-path` StorageClass and its built-in ServiceLB. It is a lab, not a production install: sample enrichment data, no monitoring stack, no backups ([what it is not](#what-it-is-not)).
@@ -384,7 +477,7 @@ A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.y
    helm upgrade sanzu deploy/helm/sanzu -n sanzu -f deploy/helm/examples/k3s-values.yaml --wait --timeout 20m
    ```
 
-4. Send flows. The goflow2 Service is type LoadBalancer, and ServiceLB exposes it on every node IP: exporters send to `<node-ip>:2055/udp` (sFlow: 6343). The chart sets `externalTrafficPolicy: Local` on that Service — not a values knob, every type but ClusterIP gets it — so the exporter's source address survives to `sampler_address` (ClientIP session affinity keeps one exporter on one pod). The cost: only nodes running a goflow2 pod answer, and with `goflow2.replicas: 2` on three nodes one node IP is silent. Traffic without real exporters comes from the repo's demo generator, `TARGET=<node-ip> python3 generator/flowgen.py` (sFlow carries its agent address inside the datagram; NetFlow v9 and IPFIX without `CAP_NET_RAW` use the sending host's address as the exporter, which the sample data does not describe).
+4. Send flows. The goflow2 Service is type LoadBalancer with `externalTrafficPolicy: Local` (not a values knob, every type but ClusterIP gets it), so the exporter's source address survives to `sampler_address` (ClientIP session affinity keeps one exporter on one pod). The cost: **only nodes that run a goflow2 pod answer**; a node IP without a goflow2 pod is not a safe target (lost flows, or on ServiceLB possibly delivered with a wrong exporter address: see [Collector placement](#collector-placement)). Point exporters at the LoadBalancer VIP, not at a node IP (see [Collector placement](#collector-placement)). On k3s, ServiceLB exposes the Service on every node IP, so for a lab with generators aimed at node IPs run goflow2 as a DaemonSet on those nodes. Traffic without real exporters comes from the repo's demo generator, `TARGET=<address> python3 generator/flowgen.py` (sFlow carries its agent address inside the datagram; NetFlow v9 and IPFIX without `CAP_NET_RAW` use the sending host's address as the exporter, which the sample data does not describe).
 
 5. Verify. Per-shard counts, on any ClickHouse replica:
 
@@ -438,7 +531,7 @@ A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.y
 | Connect | 3, one consumer group, PDB maxUnavailable 1 | The group rebalances and uncommitted batches are re-read. Offsets are committed only after ClickHouse acks (E4), so the worst case is duplicates. |
 | ClickHouse | shards x 2 replicas, Keeper x 3 | Inserts go to the other replica. `sanzu_ingest` uses `distributed_foreground_insert=1`, so an ack means the row is in a replicated part on a PVC. |
 
-Known limit: goflow2 v2.2.7 hard-codes its Kafka producer to acks=1, and it has no flag to change that. If a broker crashes (as opposed to a graceful restart, which moves leadership first), it can lose the last few milliseconds of records it had accepted but not yet replicated. Those records were never acknowledged downstream. UDP loss before the collector cannot be recovered either (PRD M4).
+Known limit: stock goflow2 v2.2.7 hard-codes its Kafka producer settings (acks=1, 3 retries 100 ms apart) and has no flag to change them, so a broker restart cost flows: on the k3s lab (2026-12-11, `tests/k8s/chaos.sh`, [docs/benchmarks/k8s-chaos.md](../../docs/benchmarks/k8s-chaos.md)) a graceful broker pod delete lost 24 flows at the collector and a node drain lost 72 (`Failed to produce message to topic flows-raw`), in 2 of 4 runs, while every record that reached Kafka was stored exactly once. The chart therefore runs the Sanzu goflow2 build (`images.goflow2`, [goflow2/README.md, Producer](../../goflow2/README.md#producer)): acks=all, an idempotent producer with one in-flight produce per broker, produce and metadata retries that cover `goflow2.producer.retryMax x retryBackoff` (60 s by default) and an in-memory buffer (`goflow2.producer.bufferMessages`). On the lab, with that build, 3 broker kills and 1 node drain gave goflow2's flow count = Kafka's offsets exactly, with 0 missing and 0 duplicated rows and the producer's drop counter at 0 ([docs/benchmarks/goflow2-producer.md](../../docs/benchmarks/goflow2-producer.md); a low traffic rate, about 40-70 flows/s). What can still lose flows is visible: Kafka unreachable for longer than the retry budget (counted in `goflow2_kafka_dropped_flows_total`, alert `SanzuCollectorKafkaDrops`), a buffer that fills (the excess then drops at the UDP queue, `SanzuCollectorReceiveDrops` / `SanzuCollectorUdpLoss`), and a broker lost beyond its replication. Not measured: the throughput limit of one in-flight produce per broker at high rates, and a pod shutdown during a broker outage. `SanzuCollectorKafkaShortfall` compares goflow2's count with Kafka's. UDP loss before the collector cannot be recovered (PRD M4).
 
 ## Replaying the dead-letter topic
 
@@ -466,11 +559,55 @@ this Job (dry run, replay, second run) against rows ClickHouse rejected on the k
 
 Off by default. `backup.enabled: true` adds a daily CronJob (`backup.schedule`) that runs
 `BACKUP TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>' TO S3(sanzu_backup, '<UTC timestamp>/')`.
-`sanzu_backup` is a ClickHouse named collection holding `backup.s3Endpoint` and the credentials from `backup.credentialsSecret` (keys `access-key-id`, `secret-access-key`). Without that secret, it uses environment or IAM credentials. No credential appears in a query or a log. `flows` itself is not backed up. Expire old backups with a bucket lifecycle rule.
+`sanzu_backup` is a ClickHouse named collection holding `backup.s3Endpoint` and the credentials from `backup.credentialsSecret` (keys `access-key-id`, `secret-access-key`). Without that secret, it uses environment or IAM credentials. No credential appears in a query or a log. Raw `flows` (15-day TTL) and `flows_1m` (7-day TTL) are not backed up. Expire old backups with a bucket lifecycle rule.
 
-`ON CLUSTER` on replicated tables stores each shard's data once. Replicas agree through Keeper on which one writes each part. A backup taken from N shards restores to N shards.
+`ON CLUSTER` on replicated tables stores each shard's data once. Replicas agree through Keeper on which one writes each part. A backup taken from N shards restores to N shards (the bucket holds `shards/<n>/replicas/1/...`).
 
-Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
+**Set up S3** (any S3-compatible store: AWS S3, GCS interoperability, Ceph, SeaweedFS ...):
+
+```sh
+kubectl -n <ns> create secret generic sanzu-backup-s3 \
+  --from-literal=access-key-id=... --from-literal=secret-access-key=...
+# values:
+#   backup: {enabled: true, s3Endpoint: "https://s3.eu-west-1.amazonaws.com/my-bucket/sanzu/", credentialsSecret: sanzu-backup-s3}
+```
+
+The endpoint is `<scheme>://<host>[:port]/<bucket>/<prefix>/` with a trailing slash. Changing it or the Secret rolls the ClickHouse pods one at a time (the operator restarts each replica; ingestion keeps going from Kafka). For a lab store on k3s see `examples/lab/seaweedfs-s3.yaml` (pinned SeaweedFS, not for production).
+
+**Run a backup on demand:**
+
+```sh
+kubectl -n <ns> create job --from=cronjob/<release>-clickhouse-backup backup-manual-1
+kubectl -n <ns> wait --for=condition=complete job/backup-manual-1 --timeout=10m
+kubectl -n <ns> logs job/backup-manual-1      # "BACKUP_CREATED", then "backup: done"
+```
+
+**Verify a backup by restoring it into a scratch database** (never touches `sanzu.*`; tested on the k3s lab, results in [docs/benchmarks/k8s-backup.md](../../docs/benchmarks/k8s-backup.md)).
+Do not run `RESTORE ... AS <other name>` alone: the backup keeps each table's Keeper path, which the live tables already use, so the restored table would claim the live tables' replica path (expected to fail with `REPLICA_ALREADY_EXISTS`; not run on the lab, to keep the live tables' Keeper nodes untouched). Create the scratch tables yourself with their own Keeper path, then restore into them. `allow_different_table_def=1` is needed because the definition differs by that path (without it: `CANNOT_RESTORE_TABLE`).
+
+```sh
+CH="kubectl -n <ns> exec chi-<chi>-<cluster>-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password <password>"
+B=<yyyymmddThhmmssZ>
+$CH -q "CREATE DATABASE scratch_restore ON CLUSTER '<cluster>'"
+for t in flows_5m_local flows_1h_local; do   # same DDL, scratch database + scratch Keeper path
+  $CH --query "$($CH -q "SHOW CREATE TABLE sanzu.$t" --format TSVRaw \
+    | sed -e "s#CREATE TABLE sanzu\.$t#CREATE TABLE scratch_restore.$t ON CLUSTER '<cluster>'#" \
+          -e "s#/sanzu/$t'#/scratch_restore/$t'#")"
+done
+$CH --query "RESTORE TABLE sanzu.flows_5m_local AS scratch_restore.flows_5m_local,
+                   TABLE sanzu.flows_1h_local AS scratch_restore.flows_1h_local ON CLUSTER '<cluster>'
+             FROM S3(sanzu_backup, '$B/') SETTINGS allow_different_table_def=1"
+```
+
+Compare only time buckets that were complete when the backup started (buckets before `toStartOfFiveMinute` / `toStartOfHour` of the backup's start time; newer ones keep changing): `count()` and `sum(flow_count)` of `scratch_restore.flows_5m_local` against `sanzu.flows_5m_local` and against the raw `sanzu.flows_local` row count, per host through `clusterAllReplicas`. Then clean up (`SYNC` removes the tables' Keeper nodes):
+
+```sh
+$CH -q "DROP DATABASE scratch_restore ON CLUSTER '<cluster>' SYNC"
+```
+
+ClickHouse leaves an empty `/clickhouse/tables/<shard>/scratch_restore` Keeper node behind; it is harmless (`clickhouse-keeper-client -q "rm '/clickhouse/tables/<shard>/scratch_restore'"` removes it).
+
+**Real restore** (also in the comment at the top of `templates/clickhouse/backup.yaml`). This is the documented procedure; it was **not run on the live tables** (only the scratch restore above was):
 
 1. Pick the backup: each run writes under `<s3Endpoint><yyyymmddThhmmssZ>/`.
 2. Make sure the schema exists (install/upgrade runs the migrations Job) and the cluster has the same number of shards as when the backup was taken.
@@ -483,7 +620,7 @@ Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
      RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '<cluster>'
        FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/')"
    ```
-   Replication fills the other replicas, and `sanzu.flows_5m` / `sanzu.flows_1h` show the rows straight away. `RESTORE ... AS <other name>` fails with `REPLICA_ALREADY_EXISTS`, because the backup keeps the Keeper paths. To compare, restore into a separate cluster.
+   Replication fills the other replicas, and `sanzu.flows_5m` / `sanzu.flows_1h` show the rows straight away.
 
 ## Monitoring hooks
 
@@ -495,6 +632,48 @@ Restore (also in the comment at the top of `templates/clickhouse/backup.yaml`):
 
 The rules in `prometheus/rules/*.yaml` are shared with Docker. The chart changes only your topic and group names (see [Names](#names)) and the retention constant of the operations rules: `sanzu:kafka_topic_retention_seconds` is `48 * 3600` in `sanzu-ops-retention.yaml`, and the chart puts `kafka.topics.flowsRaw.retentionHours` in its place (rendering fails if that line is no longer there). If you change the topic's retention outside the chart, the lag alerts compare against the wrong number. Every monitor sets the Prometheus `job` label to the Docker job name from `prometheus/prometheus.yaml`: `goflow2`, `goflow2-udp`, `connect`, `kafka` (Kafka Exporter: `kafka_consumergroup_lag`, `kafka_topic_partition_current_offset`), `clickhouse`, `keeper`, `kafka-broker` (Strimzi's broker JMX, with `kafka.metrics.enabled`, default `true`). The PodMonitor `<release>-clickhouse-ops` adds job `clickhouse-ops` on every ClickHouse pod, unless both `monitoring.prometheusRules.ops.enabled` and `grafana.dashboards.operations.enabled` are `false` (only those rules and that dashboard read it): the `system.parts` query of `prometheus/scrape.d/ops.yaml` (newest row, most parts in a partition, table bytes), over HTTPS 8443 as `sanzu_metrics`. There is no `kafka-disk` job on Kubernetes; the disk rules read the kubelet's volume statistics. The `clickhouse-tables` job (`sanzu_clickhouse_table_rows`) is a second endpoint on the ClickHouse PodMonitor. It sends the same SQL, read from `prometheus/prometheus.yaml`, over HTTPS 8443 as `sanzu_metrics`. The `clickhouse-exporters` job (`sanzu_exporter_*`, for the exporter alerts) is a third endpoint with the same access, kept to one pod (shard 0, replica 0) because its query reads the Distributed rollups. The `clickhouse-rollup-reconcile` job (`sanzu_rollup_mismatch_hours`, `sanzu_rollup_check_age_seconds`, for `SanzuRollupMismatch` and `SanzuRollupReconcileStale`) is a fourth endpoint on every ClickHouse pod, because each replica checks its own tables ([docs/rollups.md](../../docs/rollups.md#reconciliation-raw-against-the-rollups)). Grafana's Prometheus datasource (uid `prometheus`, for the Pipeline health and Sanzu operations dashboards) points at `grafana.prometheusUrl`.
 
+### Installing kube-prometheus-stack for it
+
+Proven on k3s v1.37 with chart `prometheus-community/kube-prometheus-stack` **96.2.1** (app version v0.95.2), release `kube-prometheus-stack` in namespace `monitoring`. Sanzu's own Grafana is used, so the stack's Grafana is off:
+
+```yaml
+# kps-values.yaml
+grafana: {enabled: false}
+alertmanager:
+  alertmanagerSpec:
+    resources: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 128Mi}}
+prometheus:
+  prometheusSpec:
+    retention: 2d              # the Sanzu retention alerts want 42 h of history for 48 h topic retention
+    resources: {requests: {cpu: 200m, memory: 1Gi}, limits: {memory: 2Gi}}
+    storageSpec:
+      volumeClaimTemplate:
+        spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 10Gi}}}
+prometheusOperator:
+  resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 256Mi}}
+```
+
+```
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm install kube-prometheus-stack prometheus-community/kube-prometheus-stack --version 96.2.1 \
+  -n monitoring --create-namespace -f kps-values.yaml --wait
+```
+
+**Selector choice: labels, not `selectorNilUsesHelmValues=false`.** The stack's Prometheus selects only ServiceMonitors, PodMonitors and PrometheusRules labelled `release: kube-prometheus-stack` (in every namespace). Sanzu's values carry that label, so nothing else on the cluster is picked up by accident and nothing in the stack's values has to change:
+
+```yaml
+monitoring:
+  labels: {release: kube-prometheus-stack}
+  serviceMonitors: {enabled: true}
+  prometheusRules: {enabled: true}
+grafana:
+  prometheusUrl: http://kube-prometheus-stack-prometheus.monitoring.svc:9090   # the stack's Service
+```
+
+After `helm upgrade` the operator regenerates the Prometheus configuration, and the first Sanzu targets appear after about a minute (the config Secret reaches the pod through the kubelet's sync, then the reloader reloads); targets read `unknown` until their first scrape, rules until their first evaluation. Expect `SanzuPrometheusHistoryTooShort` to fire on a new Prometheus for the first 42 h (it is the designed warning that the retention alerts cannot yet see far back); `SanzuExporterUnknownSamplingRate` fires for any exporter that sends no sampling rate (the nflow-generator test traffic does).
+
+What was proven, with timestamps: [docs/benchmarks/k8s-monitoring.md](../../docs/benchmarks/k8s-monitoring.md).
+
 ### Operations dashboard
 
 **Sanzu operations** answers whether Connect is keeping up and whether flows are being lost ([top row and lag estimate](../../README.md#operations-dashboard-and-alerts)). On Kubernetes it needs:
@@ -503,11 +682,60 @@ The rules in `prometheus/rules/*.yaml` are shared with Docker. The chart changes
 - a Prometheus at `grafana.prometheusUrl` that selects those objects and **keeps at least 42 h of history for the default 48 h topic retention** (time and size retention; in general the smallest lag-ladder step above three quarters of `kafka.topics.flowsRaw.retentionHours`, and up to 224 h keeping the topic retention is always enough). With less, `SanzuKafkaRetentionHeadroomCritical` cannot fire, because an unread record's age cannot be bounded further back than the history held. `SanzuPrometheusHistoryTooShort` fires while the history is shorter, and with `reason="unknown"` when Prometheus does not scrape its own metrics (`prometheus_tsdb_lowest_timestamp_seconds`), so let it scrape itself (kube-prometheus-stack does by default). The [runbook](../../docs/operations-runbook.md#sanzuprometheushistorytooshort) covers rules evaluated by Thanos Ruler or Mimir;
 - from your cluster monitoring, not from this chart: kubelet volume statistics (`kubelet_volume_stats_*`) for the Kafka disk panels and `SanzuKafkaDiskFillingUp`; kube-state-metrics for *Connect autoscaler replicas* and the autoscaler branch of `SanzuConnectScaleCeiling` (which only matches an autoscaler whose name contains `sanzu` and ends in `-connect`); cAdvisor and kube-state-metrics for *CPU vs limit per pod*.
 
-The Kubernetes-only panels and the disk rules' Kubernetes branch have not been run against a real cluster; `make test-helm` checks only what the chart renders.
+The Kubernetes-only panels and the disk rules' Kubernetes branch were run on a 3-node k3s cluster with kube-prometheus-stack ([results](../../docs/benchmarks/k8s-monitoring.md)); `make test-helm` checks only what the chart renders. Three of those panels are empty on a default install for reasons that are not faults: *Connect autoscaler replicas* (needs `connect.autoscaling.enabled`, there is no HorizontalPodAutoscaler otherwise), the CPU-limit series of *CPU vs limit per pod* (`connect.resources.limits.cpu` is unset by default, so the pod has no limit to compare with), and the two *predicted time until full* panels, which stay empty until Prometheus holds 1 h of history (and while the disk is not shrinking).
 
 ### UDP loss ahead of the collector (PRD M4)
 
 With `goflow2.udpMetrics.enabled` (default `true`) each goflow2 pod runs a `udp-metrics` sidecar (node-exporter with only the `netstat` and `udp_queues` collectors, port 9100, image `images.nodeExporter`). The containers of a pod share one network namespace, and the kernel keeps `/proc/net/snmp` per namespace, so the counters cover only that pod's sockets. It needs no `hostNetwork`, `hostPath` or capability.
+
+### Collector placement
+
+`goflow2.kind` chooses how the collectors are placed:
+
+| `goflow2.kind` | Pods | Use when |
+|---|---|---|
+| `Deployment` (default) | `goflow2.replicas` (3), spread softly over nodes, PodDisruptionBudget `maxUnavailable: 1` | Exporters send to a VIP; the LB sends traffic only to nodes with a goflow2 pod. |
+| `DaemonSet` | one per node that `goflow2.nodeSelector` / `tolerations` select, rolling update one node at a time, no PDB, `goflow2.replicas` must be unset (the chart refuses it) | Every ingress node must accept NetFlow: label them (`kubectl label node <n> sanzu.io/ingress=true`) and set `goflow2.nodeSelector: {sanzu.io/ingress: "true"}`. |
+
+Both kinds render the same container, producer flags and volumes (one shared template), so a change to the producer settings applies to both.
+
+**Why the Service stays `externalTrafficPolicy: Local`.** With `Cluster` kube-proxy SNATs the packet to a node address, so goflow2 records the node, not the router, as `sampler_address`, and per-exporter sampling rates (`sampling_rate` joined by exporter) and the exporter dashboards are wrong. With `Local` the source address is kept, and a node with no local endpoint does not forward the packet. What the exporter then sees is not established here. On the k3s lab (ServiceLB) traffic sent to the IP of a node with no goflow2 pod was delivered, not refused: the ServiceLB (`svclb`, klipper-lb) pod DNATs it to the node's NodePort with SNAT, so ClickHouse recorded the exporter as the svclb pod's IP (`10.42.0.10`, `10.42.1.6`, `10.42.2.5`) instead of its own address (`192.168.1.219`). A UDP flow already open to a node whose goflow2 pod went away lost every packet until the pod was back, while a new flow to the same IP was delivered (a stale conntrack entry is suspected, not captured). Refusals (ICMP port unreachable, which makes nflow-generator exit) were seen only once per socket at pod changes ([k8s-chaos.md](../../docs/benchmarks/k8s-chaos.md), "Generators that vanished"; [k8s-collector-placement.md](../../docs/benchmarks/k8s-collector-placement.md), Result 2). `hostPort` is not offered (see below); the DaemonSet plus `Local` gives reach to every ingress node with the usual Service and VIP.
+
+**What a k3s / bare-metal user should do.**
+
+- **A VIP from MetalLB (L2 or BGP) with `externalTrafficPolicy: Local`** (set by the chart), with the collector as a DaemonSet (`goflow2.kind: DaemonSet`, `goflow2.nodeSelector`) on the nodes that can hold the VIP, and exporters aimed at the VIP. The VIP moves to another node with a local goflow2 pod when its node fails (MetalLB's documented behaviour, quoted below). **Not tested here**: the lab runs k3s ServiceLB, not MetalLB.
+- **k3s ServiceLB (svclb) is not suitable for exporters**, as measured on the lab ([k8s-collector-placement.md](../../docs/benchmarks/k8s-collector-placement.md), "Conditions" and Result 2): a node IP with no ready goflow2 pod is delivered through the svclb pod with the svclb pod's IP as `sampler_address`. This is now detected: `SanzuExporterClusterAddress` (critical) fires when flows are stored with an exporter address inside `monitoring.clusterCIDRs` (k3s: `["10.42.0.0/16", "10.43.0.0/16"]`), and `SanzuUnknownExporter` (warning) for any address missing from `exporters.csv`. On the lab it went pending at the first scrape (01:15:49) and firing about four minutes after the traffic started (same page, "Part D proof").
+
+**MetalLB beside k3s ServiceLB (recipe, not tested here: no MetalLB was installed on the lab and no free LAN range was available).** Each step cites the page it comes from.
+1. Install MetalLB with a load-balancer class so it only takes Services that carry it: "the `--lb-class=<CLASS_NAME>` parameter must be provided to both the speaker and the controller", and "the helm charts support it via the `loadBalancerClass` parameter" ([MetalLB, Installation, "Setting the LoadBalancer Class"](https://metallb.io/installation/#setting-the-loadbalancer-class)). The same page says the speaker "requires elevated permission", so MetalLB belongs in its own namespace labelled `pod-security.kubernetes.io/enforce: privileged` (`metallb-system`), never in the `restricted` Sanzu namespace.
+2. Give it an address range and announce it ([MetalLB, Configuration, "Layer 2 configuration"](https://metallb.io/configuration/#layer-2-configuration)); use a free range of your LAN, outside DHCP:
+   ```yaml
+   apiVersion: metallb.io/v1beta1
+   kind: IPAddressPool
+   metadata: {name: sanzu, namespace: metallb-system}
+   spec: {addresses: ["192.168.1.240-192.168.1.241"]}
+   ---
+   apiVersion: metallb.io/v1beta1
+   kind: L2Advertisement
+   metadata: {name: sanzu, namespace: metallb-system}
+   spec: {ipAddressPools: [sanzu]}
+   ```
+3. Set the class and pin the VIP on the goflow2 Service (the chart keeps `externalTrafficPolicy: Local`; with it "kube-proxy on the node that received the traffic sends it only to the service's pod(s) that are on the same node", [MetalLB, Usage, "Traffic policies"](https://metallb.io/usage/#layer2)). MetalLB documents the annotation `metallb.io/loadBalancerIPs` ([Usage, "Requesting specific IPs"](https://metallb.io/usage/#requesting-specific-ips)); the chart's `ha` test case still uses the older `metallb.universe.tf/loadBalancerIPs`, which those pages do not mention, so use the documented one:
+   ```yaml
+   goflow2:
+     kind: DaemonSet
+     nodeSelector: {sanzu.io/ingress: "true"}   # the nodes that may hold the VIP
+     service:
+       type: LoadBalancer
+       loadBalancerClass: metallb               # the value given to --lb-class
+       annotations: {metallb.io/loadBalancerIPs: 192.168.1.240}
+   ```
+4. **ServiceLB and the class (measured on one k3s version).** The k3s documentation says only that the ServiceLB controller "watches Kubernetes Services with the `spec.type` field set to `LoadBalancer`" ([K3s, Networking Services](https://docs.k3s.io/networking/networking-services#how-servicelb-works)) and does not mention `loadBalancerClass`; `servicelb.go` on k3s `master` has only a `spec.type` check (a fetch-tool read, other wiring files not read). **Measured on k3s v1.37.3+k3s1 (lead probe, 2026-12-12 ~01:33 UTC):** in a scratch namespace, two `LoadBalancer` Services with `externalTrafficPolicy: Local`, no endpoints, UDP ports 39991/39992, one with `loadBalancerClass: metallb.io/metallb` and one without. After 20 s ServiceLB had created the DaemonSet `svclb-probe-plain-*` (3/3 pods) for the plain Service and **nothing** for the classed one, which got no ingress address; the namespace was then deleted. So on that version ServiceLB ignores a Service that has a `loadBalancerClass`, and MetalLB started with `--lb-class` can run beside it without changing the node configuration. On other k3s versions check the same way: `kubectl -n kube-system get ds -l svccontroller.k3s.cattle.io/svcname=<service>` must list nothing for the classed Service. MetalLB itself was not installed in that probe. The alternative is to switch ServiceLB off: "To disable ServiceLB, configure all servers in the cluster with the `--disable=servicelb` flag. This is necessary if you wish to run a different LB, such as MetalLB" (same page, "Disabling ServiceLB"); that is a k3s server configuration change.
+5. Exporters send to the VIP; check `SanzuExporterClusterAddress` stays quiet. Behaviour on node failure follows MetalLB's L2 mode ("one node in your cluster will attract traffic for the service IP", Usage page above); the failover time is not documented there and was not measured.
+
+**`hostPort` / `hostNetwork`: not offered.** Pod Security `baseline` and `restricted` both forbid them (Kubernetes "Pod Security Standards"; documentation, not tested here), and the chart puts every component into one namespace labelled `pod-security.kubernetes.io/enforce=restricted`. On the lab a DaemonSet with `hostPort` 2055/6343 (helm revision 18, 2026-12-12 01:23) created **no pods**: `FailedCreate ... violates PodSecurity "restricted:latest": hostPort (container "goflow2" uses hostPorts 2055, 6343)`, and the collector was down for about one minute until the Deployment was restored. Offering it would mean relaxing the namespace of the whole stack to `privileged`, so the chart does not. An operator who wants node-address exporters must run goflow2 outside the chart, in a namespace they relax on purpose. `tests/helm/assert_collector_placement.py` checks that no collector pod renders a `hostPort` or `hostNetwork`.
+
+**Exporter addressing.** Send NetFlow / IPFIX / sFlow to a VIP, never to a fixed node IP: use MetalLB (L2 or BGP) or another load balancer that announces or routes only to nodes with a local endpoint. MetalLB's documented behaviour (its "Layer 2 mode" concept page and the `externalTrafficPolicy: Local` notes of its usage page; **not tested here**, the lab uses k3s ServiceLB, not MetalLB): in L2 mode one node answers ARP/NDP for a VIP, and with `Local` only a node that has a ready local endpoint is eligible; when that node fails, another eligible node takes over the VIP and sends gratuitous ARP, so exporters follow after some seconds (the MetalLB docs give no figure; measure it on your network). Packets sent meanwhile are lost: UDP is not retried. One node per VIP means all exporters of that VIP reach the same node; BGP mode (ECMP) or several VIPs spread the load. Template-based exporters (NetFlow v9 / IPFIX) need until their next template refresh (set it to 60 s or less) to be decodable on the new node. **k3s ServiceLB is not suitable for exporters** (measured on the lab, MetalLB not tested): a node IP without a goflow2 pod is delivered through the svclb pod with the svclb pod's IP as `sampler_address`, and a long-lived UDP flow to a node whose pod went away is dropped until the pod is back. Use MetalLB (or another VIP) for exporters; ServiceLB is fine for the demo generators. Measurements: [k8s-collector-placement.md](../../docs/benchmarks/k8s-collector-placement.md).
 
 ### goflow2's decode queue bound
 

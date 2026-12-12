@@ -203,8 +203,8 @@
             <grants>
                 <query>GRANT SELECT ON system.parts</query>
                 <query>GRANT SHOW TABLES ON sanzu.*</query>
-                <query>GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m</query>
-                <query>GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m_local</query>
+                <query>GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes, flow_count) ON sanzu.flows_1m</query>
+                <query>GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes, flow_count) ON sanzu.flows_1m_local</query>
                 <query>GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h</query>
                 <query>GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local</query>
                 <query>GRANT SELECT ON sanzu.rollup_reconcile</query>

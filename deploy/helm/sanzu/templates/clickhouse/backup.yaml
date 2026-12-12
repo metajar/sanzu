@@ -27,8 +27,10 @@ hosts finish; any host failing makes it fail, and the Job exits non-zero.
            FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/')"
      Each shard restores its data once and replication fills its other replicas; the
      Distributed tables sanzu.flows_5m / sanzu.flows_1h show the rows right away.
-     (Restoring under another name, RESTORE ... AS ..., fails with REPLICA_ALREADY_EXISTS: the
-     backup keeps the tables' Keeper paths. Restore into a separate cluster to compare instead.)
+     (To VERIFY a backup without touching these tables, restore into a scratch database: RESTORE ... AS
+     fails with REPLICA_ALREADY_EXISTS because the backup keeps the Keeper paths, so create the scratch
+     tables with their own Keeper path first and RESTORE ... AS scratch.<t> ... SETTINGS
+     allow_different_table_def=1. Commands: deploy/helm/README.md, "Backups (PRD S10)".)
   4. Not backed up (PRD S10): raw flows (flows_local, 15-day TTL) and flows_1m (7-day TTL).
 ----------------------------------------------------------------------------------------------
 */ -}}

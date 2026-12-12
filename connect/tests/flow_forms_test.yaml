@@ -1,0 +1,150 @@
+# Both forms of the pipeline's hot path (connect/processors/flow.yaml: flow_native, the
+# sanzu_flow processor, and flow_bloblang) give byte-identical rows on the fixtures: the exact
+# stored bytes, with and without Kafka metadata, and the same DLQ branch for undecodable input.
+# The full comparison (random, edge-case and fuzzed records, metrics, degraded data) is the Go
+# differential test: enrichers/build/connect/golden (make test).
+# Data: connect/data/gen. Expected rows: the Bloblang form's output (the reference).
+#
+# Run (repo root, connect/ mounted at /connect; Sanzu builds, which carry sanzu_flow):
+#   docker run --rm -v "$PWD/connect:/connect:ro" sanzu-connect:<version> \
+#     test -r '/connect/processors/*.yaml' /connect/tests/flow_forms_test.yaml
+tests:
+  - name: "native: flow_doc_example.bin with Kafka metadata, exact bytes"
+    target_processors: './harness/flow_native.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_doc_example.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+      - file_content: ./fixtures/flow_doc_example.bin
+    output_batches:
+      - - bloblang: '!errored()'
+          content_equals: '{"bytes":1500,"dst_addr":"::ffff:10.20.2.3","dst_as":0,"dst_country":"","dst_net_name":"office-lan","dst_net_role":"users","dst_net_site":"central","dst_net_tenant":"corp","dst_port":51234,"enrich_missing":[],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":64,"in_if_boundary":"external","in_if_description":"transit-a","in_if_index":3,"in_if_name":"xe-0/0/1","in_if_speed":10000000000,"ip_tos":0,"ip_version":4,"kafka_offset":1224,"kafka_partition":7,"out_if_boundary":"internal","out_if_description":"core-1","out_if_index":7,"out_if_name":"xe-0/0/2","out_if_speed":10000000000,"packets":1,"proto":6,"sampling_rate":1000,"src_addr":"::ffff:198.51.100.7","src_as":64500,"src_country":"US","src_net_name":"","src_net_role":"","src_net_site":"","src_net_tenant":"","src_port":443,"tcp_flags":24,"time_flow_end":1764892799,"time_flow_start":1764892790,"time_received":1764892800}'
+        - bloblang: '!errored()'
+          content_equals: '{"bytes":1500,"dst_addr":"::ffff:10.20.2.3","dst_as":0,"dst_country":"","dst_net_name":"office-lan","dst_net_role":"users","dst_net_site":"central","dst_net_tenant":"corp","dst_port":51234,"enrich_missing":[],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":64,"in_if_boundary":"external","in_if_description":"transit-a","in_if_index":3,"in_if_name":"xe-0/0/1","in_if_speed":10000000000,"ip_tos":0,"ip_version":4,"out_if_boundary":"internal","out_if_description":"core-1","out_if_index":7,"out_if_name":"xe-0/0/2","out_if_speed":10000000000,"packets":1,"proto":6,"sampling_rate":1000,"src_addr":"::ffff:198.51.100.7","src_as":64500,"src_country":"US","src_net_name":"","src_net_role":"","src_net_site":"","src_net_tenant":"","src_port":443,"tcp_flags":24,"time_flow_end":1764892799,"time_flow_start":1764892790,"time_received":1764892800}'
+
+  - name: "native: flow_unknown_exporter.bin with Kafka metadata, exact bytes"
+    target_processors: './harness/flow_native.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_unknown_exporter.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+      - file_content: ./fixtures/flow_unknown_exporter.bin
+    output_batches:
+      - - bloblang: '!errored()'
+          content_equals: '{"bytes":9000,"dst_addr":"2606:4700:0000:0000:0000:0000:0000:1111","dst_as":0,"dst_country":"","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":443,"enrich_missing":["exporter","interface","geoip","prefix"],"exporter_address":"::ffff:192.0.2.99","exporter_name":"","exporter_role":"","exporter_site":"","flow_type":"NETFLOW_V9","forwarding_status":0,"in_if_boundary":"","in_if_description":"","in_if_index":5,"in_if_name":"","in_if_speed":0,"ip_tos":0,"ip_version":6,"kafka_offset":1224,"kafka_partition":7,"out_if_boundary":"","out_if_description":"","out_if_index":6,"out_if_name":"","out_if_speed":0,"packets":6,"proto":6,"sampling_rate":10,"src_addr":"fd99:0000:0000:0000:0000:0000:0000:0005","src_as":0,"src_country":"","src_net_name":"","src_net_role":"","src_net_site":"","src_net_tenant":"","src_port":40000,"tcp_flags":2,"time_flow_end":1733312119,"time_flow_start":1733312110,"time_received":1733312120}'
+        - bloblang: '!errored()'
+          content_equals: '{"bytes":9000,"dst_addr":"2606:4700:0000:0000:0000:0000:0000:1111","dst_as":0,"dst_country":"","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":443,"enrich_missing":["exporter","interface","geoip","prefix"],"exporter_address":"::ffff:192.0.2.99","exporter_name":"","exporter_role":"","exporter_site":"","flow_type":"NETFLOW_V9","forwarding_status":0,"in_if_boundary":"","in_if_description":"","in_if_index":5,"in_if_name":"","in_if_speed":0,"ip_tos":0,"ip_version":6,"out_if_boundary":"","out_if_description":"","out_if_index":6,"out_if_name":"","out_if_speed":0,"packets":6,"proto":6,"sampling_rate":10,"src_addr":"fd99:0000:0000:0000:0000:0000:0000:0005","src_as":0,"src_country":"","src_net_name":"","src_net_role":"","src_net_site":"","src_net_tenant":"","src_port":40000,"tcp_flags":2,"time_flow_end":1733312119,"time_flow_start":1733312110,"time_received":1733312120}'
+
+  - name: "native: flow_unknown_ifindex.bin with Kafka metadata, exact bytes"
+    target_processors: './harness/flow_native.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_unknown_ifindex.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+      - file_content: ./fixtures/flow_unknown_ifindex.bin
+    output_batches:
+      - - bloblang: '!errored()'
+          content_equals: '{"bytes":700,"dst_addr":"::ffff:198.51.100.7","dst_as":64496,"dst_country":"US","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":5353,"enrich_missing":["interface"],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":0,"in_if_boundary":"","in_if_description":"","in_if_index":99,"in_if_name":"","in_if_speed":0,"ip_tos":0,"ip_version":4,"kafka_offset":1224,"kafka_partition":7,"out_if_boundary":"external","out_if_description":"transit-a","out_if_index":3,"out_if_name":"xe-0/0/1","out_if_speed":10000000000,"packets":2,"proto":17,"sampling_rate":100,"src_addr":"::ffff:10.0.1.200","src_as":0,"src_country":"","src_net_name":"dc1-db-replica","src_net_role":"database","src_net_site":"dc1","src_net_tenant":"payments","src_port":5353,"tcp_flags":0,"time_flow_end":1733312179,"time_flow_start":1733312170,"time_received":1733312180}'
+        - bloblang: '!errored()'
+          content_equals: '{"bytes":700,"dst_addr":"::ffff:198.51.100.7","dst_as":64496,"dst_country":"US","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":5353,"enrich_missing":["interface"],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":0,"in_if_boundary":"","in_if_description":"","in_if_index":99,"in_if_name":"","in_if_speed":0,"ip_tos":0,"ip_version":4,"out_if_boundary":"external","out_if_description":"transit-a","out_if_index":3,"out_if_name":"xe-0/0/1","out_if_speed":10000000000,"packets":2,"proto":17,"sampling_rate":100,"src_addr":"::ffff:10.0.1.200","src_as":0,"src_country":"","src_net_name":"dc1-db-replica","src_net_role":"database","src_net_site":"dc1","src_net_tenant":"payments","src_port":5353,"tcp_flags":0,"time_flow_end":1733312179,"time_flow_start":1733312170,"time_received":1733312180}'
+
+  - name: "native: flow_v4.bin with Kafka metadata, exact bytes"
+    target_processors: './harness/flow_native.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_v4.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+      - file_content: ./fixtures/flow_v4.bin
+    output_batches:
+      - - bloblang: '!errored()'
+          content_equals: '{"bytes":1500,"dst_addr":"::ffff:203.0.113.9","dst_as":64497,"dst_country":"AU","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":51234,"enrich_missing":[],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":64,"in_if_boundary":"external","in_if_description":"transit-a","in_if_index":3,"in_if_name":"xe-0/0/1","in_if_speed":10000000000,"ip_tos":16,"ip_version":4,"kafka_offset":1224,"kafka_partition":7,"out_if_boundary":"internal","out_if_description":"core-1","out_if_index":7,"out_if_name":"xe-0/0/2","out_if_speed":10000000000,"packets":3,"proto":6,"sampling_rate":100,"src_addr":"::ffff:10.0.0.1","src_as":64500,"src_country":"","src_net_name":"dc1-servers","src_net_role":"servers","src_net_site":"dc1","src_net_tenant":"core","src_port":443,"tcp_flags":27,"time_flow_end":1733311999,"time_flow_start":1733311990,"time_received":1733312000}'
+        - bloblang: '!errored()'
+          content_equals: '{"bytes":1500,"dst_addr":"::ffff:203.0.113.9","dst_as":64497,"dst_country":"AU","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":51234,"enrich_missing":[],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":64,"in_if_boundary":"external","in_if_description":"transit-a","in_if_index":3,"in_if_name":"xe-0/0/1","in_if_speed":10000000000,"ip_tos":16,"ip_version":4,"out_if_boundary":"internal","out_if_description":"core-1","out_if_index":7,"out_if_name":"xe-0/0/2","out_if_speed":10000000000,"packets":3,"proto":6,"sampling_rate":100,"src_addr":"::ffff:10.0.0.1","src_as":64500,"src_country":"","src_net_name":"dc1-servers","src_net_role":"servers","src_net_site":"dc1","src_net_tenant":"core","src_port":443,"tcp_flags":27,"time_flow_end":1733311999,"time_flow_start":1733311990,"time_received":1733312000}'
+
+  - name: "native: flow_v6.bin with Kafka metadata, exact bytes"
+    target_processors: './harness/flow_native.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_v6.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+      - file_content: ./fixtures/flow_v6.bin
+    output_batches:
+      - - bloblang: '!errored()'
+          content_equals: '{"bytes":18446744073709551615,"dst_addr":"2a00:1450:4001:082a:0000:0000:0000:200e","dst_as":15169,"dst_country":"IE","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":65535,"enrich_missing":[],"exporter_address":"2001:0db8:0000:0000:0000:0000:0000:0001","exporter_name":"core-1","exporter_role":"core","exporter_site":"central","flow_type":"NETFLOW_V9","forwarding_status":0,"in_if_boundary":"","in_if_description":"loopback","in_if_index":4294967295,"in_if_name":"lo0","in_if_speed":0,"ip_tos":0,"ip_version":6,"kafka_offset":1224,"kafka_partition":7,"out_if_boundary":"internal","out_if_description":"uplink edge-1, 100G","out_if_index":1,"out_if_name":"et-0/0/0","out_if_speed":100000000000,"packets":4294967296,"proto":17,"sampling_rate":1,"src_addr":"2001:0db8:0000:0001:0000:0000:0000:0010","src_as":4200000000,"src_country":"DE","src_net_name":"dc2-v6","src_net_role":"servers","src_net_site":"dc2","src_net_tenant":"core","src_port":53,"tcp_flags":0,"time_flow_end":1733312060,"time_flow_start":0,"time_received":1733312061}'
+        - bloblang: '!errored()'
+          content_equals: '{"bytes":18446744073709551615,"dst_addr":"2a00:1450:4001:082a:0000:0000:0000:200e","dst_as":15169,"dst_country":"IE","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":65535,"enrich_missing":[],"exporter_address":"2001:0db8:0000:0000:0000:0000:0000:0001","exporter_name":"core-1","exporter_role":"core","exporter_site":"central","flow_type":"NETFLOW_V9","forwarding_status":0,"in_if_boundary":"","in_if_description":"loopback","in_if_index":4294967295,"in_if_name":"lo0","in_if_speed":0,"ip_tos":0,"ip_version":6,"out_if_boundary":"internal","out_if_description":"uplink edge-1, 100G","out_if_index":1,"out_if_name":"et-0/0/0","out_if_speed":100000000000,"packets":4294967296,"proto":17,"sampling_rate":1,"src_addr":"2001:0db8:0000:0001:0000:0000:0000:0010","src_as":4200000000,"src_country":"DE","src_net_name":"dc2-v6","src_net_role":"servers","src_net_site":"dc2","src_net_tenant":"core","src_port":53,"tcp_flags":0,"time_flow_end":1733312060,"time_flow_start":0,"time_received":1733312061}'
+
+  - name: "native: undecodable payload is errored and keeps its original bytes (DLQ branch)"
+    target_processors: './harness/flow_native.yaml#/pipeline/processors'
+    input_batch:
+      - content: 'this is not a goflow2 record'
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1225" }
+      - content: "\u0005ab"
+    output_batches:
+      - - bloblang: 'errored() && content().string() == "this is not a goflow2 record" && @sanzu_raw.string() == "this is not a goflow2 record"'
+        - bloblang: 'errored() && content().string() == "\u0005ab"'
+
+  - name: "bloblang: flow_doc_example.bin with Kafka metadata, exact bytes"
+    target_processors: './harness/flow_bloblang.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_doc_example.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+      - file_content: ./fixtures/flow_doc_example.bin
+    output_batches:
+      - - bloblang: '!errored()'
+          content_equals: '{"bytes":1500,"dst_addr":"::ffff:10.20.2.3","dst_as":0,"dst_country":"","dst_net_name":"office-lan","dst_net_role":"users","dst_net_site":"central","dst_net_tenant":"corp","dst_port":51234,"enrich_missing":[],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":64,"in_if_boundary":"external","in_if_description":"transit-a","in_if_index":3,"in_if_name":"xe-0/0/1","in_if_speed":10000000000,"ip_tos":0,"ip_version":4,"kafka_offset":1224,"kafka_partition":7,"out_if_boundary":"internal","out_if_description":"core-1","out_if_index":7,"out_if_name":"xe-0/0/2","out_if_speed":10000000000,"packets":1,"proto":6,"sampling_rate":1000,"src_addr":"::ffff:198.51.100.7","src_as":64500,"src_country":"US","src_net_name":"","src_net_role":"","src_net_site":"","src_net_tenant":"","src_port":443,"tcp_flags":24,"time_flow_end":1764892799,"time_flow_start":1764892790,"time_received":1764892800}'
+        - bloblang: '!errored()'
+          content_equals: '{"bytes":1500,"dst_addr":"::ffff:10.20.2.3","dst_as":0,"dst_country":"","dst_net_name":"office-lan","dst_net_role":"users","dst_net_site":"central","dst_net_tenant":"corp","dst_port":51234,"enrich_missing":[],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":64,"in_if_boundary":"external","in_if_description":"transit-a","in_if_index":3,"in_if_name":"xe-0/0/1","in_if_speed":10000000000,"ip_tos":0,"ip_version":4,"out_if_boundary":"internal","out_if_description":"core-1","out_if_index":7,"out_if_name":"xe-0/0/2","out_if_speed":10000000000,"packets":1,"proto":6,"sampling_rate":1000,"src_addr":"::ffff:198.51.100.7","src_as":64500,"src_country":"US","src_net_name":"","src_net_role":"","src_net_site":"","src_net_tenant":"","src_port":443,"tcp_flags":24,"time_flow_end":1764892799,"time_flow_start":1764892790,"time_received":1764892800}'
+
+  - name: "bloblang: flow_unknown_exporter.bin with Kafka metadata, exact bytes"
+    target_processors: './harness/flow_bloblang.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_unknown_exporter.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+      - file_content: ./fixtures/flow_unknown_exporter.bin
+    output_batches:
+      - - bloblang: '!errored()'
+          content_equals: '{"bytes":9000,"dst_addr":"2606:4700:0000:0000:0000:0000:0000:1111","dst_as":0,"dst_country":"","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":443,"enrich_missing":["exporter","interface","geoip","prefix"],"exporter_address":"::ffff:192.0.2.99","exporter_name":"","exporter_role":"","exporter_site":"","flow_type":"NETFLOW_V9","forwarding_status":0,"in_if_boundary":"","in_if_description":"","in_if_index":5,"in_if_name":"","in_if_speed":0,"ip_tos":0,"ip_version":6,"kafka_offset":1224,"kafka_partition":7,"out_if_boundary":"","out_if_description":"","out_if_index":6,"out_if_name":"","out_if_speed":0,"packets":6,"proto":6,"sampling_rate":10,"src_addr":"fd99:0000:0000:0000:0000:0000:0000:0005","src_as":0,"src_country":"","src_net_name":"","src_net_role":"","src_net_site":"","src_net_tenant":"","src_port":40000,"tcp_flags":2,"time_flow_end":1733312119,"time_flow_start":1733312110,"time_received":1733312120}'
+        - bloblang: '!errored()'
+          content_equals: '{"bytes":9000,"dst_addr":"2606:4700:0000:0000:0000:0000:0000:1111","dst_as":0,"dst_country":"","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":443,"enrich_missing":["exporter","interface","geoip","prefix"],"exporter_address":"::ffff:192.0.2.99","exporter_name":"","exporter_role":"","exporter_site":"","flow_type":"NETFLOW_V9","forwarding_status":0,"in_if_boundary":"","in_if_description":"","in_if_index":5,"in_if_name":"","in_if_speed":0,"ip_tos":0,"ip_version":6,"out_if_boundary":"","out_if_description":"","out_if_index":6,"out_if_name":"","out_if_speed":0,"packets":6,"proto":6,"sampling_rate":10,"src_addr":"fd99:0000:0000:0000:0000:0000:0000:0005","src_as":0,"src_country":"","src_net_name":"","src_net_role":"","src_net_site":"","src_net_tenant":"","src_port":40000,"tcp_flags":2,"time_flow_end":1733312119,"time_flow_start":1733312110,"time_received":1733312120}'
+
+  - name: "bloblang: flow_unknown_ifindex.bin with Kafka metadata, exact bytes"
+    target_processors: './harness/flow_bloblang.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_unknown_ifindex.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+      - file_content: ./fixtures/flow_unknown_ifindex.bin
+    output_batches:
+      - - bloblang: '!errored()'
+          content_equals: '{"bytes":700,"dst_addr":"::ffff:198.51.100.7","dst_as":64496,"dst_country":"US","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":5353,"enrich_missing":["interface"],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":0,"in_if_boundary":"","in_if_description":"","in_if_index":99,"in_if_name":"","in_if_speed":0,"ip_tos":0,"ip_version":4,"kafka_offset":1224,"kafka_partition":7,"out_if_boundary":"external","out_if_description":"transit-a","out_if_index":3,"out_if_name":"xe-0/0/1","out_if_speed":10000000000,"packets":2,"proto":17,"sampling_rate":100,"src_addr":"::ffff:10.0.1.200","src_as":0,"src_country":"","src_net_name":"dc1-db-replica","src_net_role":"database","src_net_site":"dc1","src_net_tenant":"payments","src_port":5353,"tcp_flags":0,"time_flow_end":1733312179,"time_flow_start":1733312170,"time_received":1733312180}'
+        - bloblang: '!errored()'
+          content_equals: '{"bytes":700,"dst_addr":"::ffff:198.51.100.7","dst_as":64496,"dst_country":"US","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":5353,"enrich_missing":["interface"],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":0,"in_if_boundary":"","in_if_description":"","in_if_index":99,"in_if_name":"","in_if_speed":0,"ip_tos":0,"ip_version":4,"out_if_boundary":"external","out_if_description":"transit-a","out_if_index":3,"out_if_name":"xe-0/0/1","out_if_speed":10000000000,"packets":2,"proto":17,"sampling_rate":100,"src_addr":"::ffff:10.0.1.200","src_as":0,"src_country":"","src_net_name":"dc1-db-replica","src_net_role":"database","src_net_site":"dc1","src_net_tenant":"payments","src_port":5353,"tcp_flags":0,"time_flow_end":1733312179,"time_flow_start":1733312170,"time_received":1733312180}'
+
+  - name: "bloblang: flow_v4.bin with Kafka metadata, exact bytes"
+    target_processors: './harness/flow_bloblang.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_v4.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+      - file_content: ./fixtures/flow_v4.bin
+    output_batches:
+      - - bloblang: '!errored()'
+          content_equals: '{"bytes":1500,"dst_addr":"::ffff:203.0.113.9","dst_as":64497,"dst_country":"AU","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":51234,"enrich_missing":[],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":64,"in_if_boundary":"external","in_if_description":"transit-a","in_if_index":3,"in_if_name":"xe-0/0/1","in_if_speed":10000000000,"ip_tos":16,"ip_version":4,"kafka_offset":1224,"kafka_partition":7,"out_if_boundary":"internal","out_if_description":"core-1","out_if_index":7,"out_if_name":"xe-0/0/2","out_if_speed":10000000000,"packets":3,"proto":6,"sampling_rate":100,"src_addr":"::ffff:10.0.0.1","src_as":64500,"src_country":"","src_net_name":"dc1-servers","src_net_role":"servers","src_net_site":"dc1","src_net_tenant":"core","src_port":443,"tcp_flags":27,"time_flow_end":1733311999,"time_flow_start":1733311990,"time_received":1733312000}'
+        - bloblang: '!errored()'
+          content_equals: '{"bytes":1500,"dst_addr":"::ffff:203.0.113.9","dst_as":64497,"dst_country":"AU","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":51234,"enrich_missing":[],"exporter_address":"::ffff:192.168.1.1","exporter_name":"edge-1","exporter_role":"edge","exporter_site":"central","flow_type":"IPFIX","forwarding_status":64,"in_if_boundary":"external","in_if_description":"transit-a","in_if_index":3,"in_if_name":"xe-0/0/1","in_if_speed":10000000000,"ip_tos":16,"ip_version":4,"out_if_boundary":"internal","out_if_description":"core-1","out_if_index":7,"out_if_name":"xe-0/0/2","out_if_speed":10000000000,"packets":3,"proto":6,"sampling_rate":100,"src_addr":"::ffff:10.0.0.1","src_as":64500,"src_country":"","src_net_name":"dc1-servers","src_net_role":"servers","src_net_site":"dc1","src_net_tenant":"core","src_port":443,"tcp_flags":27,"time_flow_end":1733311999,"time_flow_start":1733311990,"time_received":1733312000}'
+
+  - name: "bloblang: flow_v6.bin with Kafka metadata, exact bytes"
+    target_processors: './harness/flow_bloblang.yaml#/pipeline/processors'
+    input_batch:
+      - file_content: ./fixtures/flow_v6.bin
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1224" }
+      - file_content: ./fixtures/flow_v6.bin
+    output_batches:
+      - - bloblang: '!errored()'
+          content_equals: '{"bytes":18446744073709551615,"dst_addr":"2a00:1450:4001:082a:0000:0000:0000:200e","dst_as":15169,"dst_country":"IE","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":65535,"enrich_missing":[],"exporter_address":"2001:0db8:0000:0000:0000:0000:0000:0001","exporter_name":"core-1","exporter_role":"core","exporter_site":"central","flow_type":"NETFLOW_V9","forwarding_status":0,"in_if_boundary":"","in_if_description":"loopback","in_if_index":4294967295,"in_if_name":"lo0","in_if_speed":0,"ip_tos":0,"ip_version":6,"kafka_offset":1224,"kafka_partition":7,"out_if_boundary":"internal","out_if_description":"uplink edge-1, 100G","out_if_index":1,"out_if_name":"et-0/0/0","out_if_speed":100000000000,"packets":4294967296,"proto":17,"sampling_rate":1,"src_addr":"2001:0db8:0000:0001:0000:0000:0000:0010","src_as":4200000000,"src_country":"DE","src_net_name":"dc2-v6","src_net_role":"servers","src_net_site":"dc2","src_net_tenant":"core","src_port":53,"tcp_flags":0,"time_flow_end":1733312060,"time_flow_start":0,"time_received":1733312061}'
+        - bloblang: '!errored()'
+          content_equals: '{"bytes":18446744073709551615,"dst_addr":"2a00:1450:4001:082a:0000:0000:0000:200e","dst_as":15169,"dst_country":"IE","dst_net_name":"","dst_net_role":"","dst_net_site":"","dst_net_tenant":"","dst_port":65535,"enrich_missing":[],"exporter_address":"2001:0db8:0000:0000:0000:0000:0000:0001","exporter_name":"core-1","exporter_role":"core","exporter_site":"central","flow_type":"NETFLOW_V9","forwarding_status":0,"in_if_boundary":"","in_if_description":"loopback","in_if_index":4294967295,"in_if_name":"lo0","in_if_speed":0,"ip_tos":0,"ip_version":6,"out_if_boundary":"internal","out_if_description":"uplink edge-1, 100G","out_if_index":1,"out_if_name":"et-0/0/0","out_if_speed":100000000000,"packets":4294967296,"proto":17,"sampling_rate":1,"src_addr":"2001:0db8:0000:0001:0000:0000:0000:0010","src_as":4200000000,"src_country":"DE","src_net_name":"dc2-v6","src_net_role":"servers","src_net_site":"dc2","src_net_tenant":"core","src_port":53,"tcp_flags":0,"time_flow_end":1733312060,"time_flow_start":0,"time_received":1733312061}'
+
+  - name: "bloblang: undecodable payload is errored and keeps its original bytes (DLQ branch)"
+    target_processors: './harness/flow_bloblang.yaml#/pipeline/processors'
+    input_batch:
+      - content: 'this is not a goflow2 record'
+        metadata: { kafka_topic: flows-raw, kafka_partition: "7", kafka_offset: "1225" }
+      - content: "\u0005ab"
+    output_batches:
+      - - bloblang: 'errored() && content().string() == "this is not a goflow2 record" && @sanzu_raw.string() == "this is not a goflow2 record"'
+        - bloblang: 'errored() && content().string() == "\u0005ab"'

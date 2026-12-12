@@ -200,8 +200,8 @@ spec:
       sanzu_metrics/grants/query:
         - GRANT SELECT ON system.parts
         - GRANT SHOW TABLES ON sanzu.*
-        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m
-        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m_local
+        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes, flow_count) ON sanzu.flows_1m
+        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes, flow_count) ON sanzu.flows_1m_local
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local
         - GRANT SELECT ON sanzu.rollup_reconcile
@@ -338,7 +338,7 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           affinity:
-            {{- include "sanzu.clickhouse.antiAffinity" (dict "key" "clickhouse.altinity.com/chi" "value" $chi) | nindent 12 }}
+            {{- include "sanzu.clickhouse.antiAffinity" (dict "key" "clickhouse.altinity.com/chi" "value" $chi "mode" $ch.antiAffinity "topologyKey" $ch.topologyKey) | nindent 12 }}
           automountServiceAccountToken: false
           securityContext:
             {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "clickhouse") | nindent 12 }}
