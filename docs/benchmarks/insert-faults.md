@@ -155,11 +155,7 @@ the attempt misses (and is re-armed); if so, `already_stored` = 0 is a failure. 
 offsets, count of such rows) is in the fault's note. The second Connect must also be frozen with no INSERT
 unanswered (`system.processes` / `query_log` by its address; up to 6 freezes, else a miss): the sink re-sends an
 unanswered INSERT identically, and with the block ids gone that would store it twice, which is the window violation
-itself and not what a replay does. It also stays frozen at least 35 s, longer than the sink's `MaxLookupAge`
-(30 s), so that a claim it looked up before the freeze is looked up again before its first INSERT. Without this, one
-run stored 642 rows twice: the new owner of a partition, resumed after the block ids were gone, inserted from the
-offset where the old owner had inserted 642 rows 12 s earlier (same token). That the lookup predated that INSERT is
-inferred, not observed: lookups under 1 s are not in `query_log`.
+itself and not what a replay does.
 
 **How `mv-race` arms its constraint.** `ADD`/`DROP CONSTRAINT` on a Replicated table runs on one replica per shard
 and the others apply it from the replication log, so writer A's INSERT could land where it was not yet in force.

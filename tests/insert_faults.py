@@ -1530,7 +1530,6 @@ def inserts_unanswered(ip, since_us):
 
 
 FREEZE_TRIES = 6  # all within the group's session timeout: the frozen member keeps its partitions
-STALE_LOOKUP_S = 35  # replay-late: above the sink's MaxLookupAge (30 s, enrichers/sink/types.go)
 
 
 def fault_replay_late(ds, info, meter):
@@ -1542,9 +1541,7 @@ def fault_replay_late(ds, info, meter):
 
     The second Connect must be frozen with no INSERT unanswered: the sink re-sends such an INSERT
     identically when it runs again, and with the block ids gone that stores it twice, which is the window
-    violation itself and not what a replay does. For the same reason it stays frozen longer than the sink's
-    MaxLookupAge (30 s): a claim it looked up before the freeze, while the other one was still inserting the
-    same rows (a rebalance not yet settled), is then looked up again before its first INSERT."""
+    violation itself and not what a replay does."""
     start_backlog(ds)
     name, url = start_clone(meter, "second")
     wait_clone_consuming(url)
@@ -1564,7 +1561,6 @@ def fault_replay_late(ds, info, meter):
         while True:
             since_us = int(ch("SELECT toUnixTimestamp64Micro(now64(6))"))
             run(["docker", "pause", name])
-            frozen_at = time.monotonic()
             time.sleep(3)  # what was sent before the freeze lands: INSERTs finish, a commit in flight is applied
             tries.append(inserts_unanswered(clone_ip, since_us))
             if not tries[-1]:
@@ -1584,9 +1580,7 @@ def fault_replay_late(ds, info, meter):
         stored = ds.stored_ids()
         pending = sum(1 for i in stored if ds.offset[i][0] in owned and ds.offset[i][1] >= committed.get(ds.offset[i][0], 0))
         info["stored_at_fault"] = len(stored)
-        time.sleep(max(0, frozen_at + STALE_LOOKUP_S - time.monotonic()))  # before either unpause below
-        info["window"] = {"second_connect_frozen_s": round(time.monotonic() - frozen_at, 1),
-                          "keeper_block_ids_at_kill": keeper_blocks(), "killed_connect_partitions": sorted(owned),
+        info["window"] = {"keeper_block_ids_at_kill": keeper_blocks(), "killed_connect_partitions": sorted(owned),
                           "committed_at_kill": {p: committed.get(p, 0) for p in sorted(owned)},
                           "stored_but_uncommitted_on_them": pending, "second_connect_freeze_inserts_unanswered": tries}
         log("replay-late precondition: %s" % json.dumps(info["window"]))
