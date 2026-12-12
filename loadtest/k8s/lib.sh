@@ -32,6 +32,25 @@ LOADGEN_MEM_LIMIT=${LOADGEN_MEM_LIMIT:-768Mi}
 LOADGEN_JOB=${LOADGEN_JOB:-sanzu-loadgen}
 LOADGEN_EXCLUDE_CONTROL_PLANE=${LOADGEN_EXCLUDE_CONTROL_PLANE:-1}  # keep generators off nodes labelled control-plane
 
+# ---- UDP load generator (udp/): NetFlow v9 / IPFIX -> the collector Service (RATE, PODS, WARMUP, WINDOW, LOADGEN_SLACK as above)
+UDPGEN_JOB=${UDPGEN_JOB:-sanzu-udpgen}
+UDPGEN_IMAGE=${UDPGEN_IMAGE:-python:3.13.18-alpine3.24}     # stdlib python; sender.py + flowgen.py come from a ConfigMap
+UDPGEN_CPU_REQUEST=${UDPGEN_CPU_REQUEST:-100m}              # ~0.07-0.1 CPU at 5k flows/s (udp/README); start-up builds the flow pool: ~7 CPU-s
+UDPGEN_CPU_LIMIT=${UDPGEN_CPU_LIMIT:-1}
+UDPGEN_MEM_REQUEST=${UDPGEN_MEM_REQUEST:-64Mi}
+UDPGEN_MEM_LIMIT=${UDPGEN_MEM_LIMIT:-192Mi}
+UDPGEN_FORMAT=${UDPGEN_FORMAT:-mixed}                       # mixed | netflow9 | ipfix
+UDPGEN_RECORDS=${UDPGEN_RECORDS:-28}                        # flow records per datagram (1-30)
+UDPGEN_POPULATION=${UDPGEN_POPULATION:-100000}              # distinct flows per pod
+UDPGEN_TEMPLATE_INTERVAL=${UDPGEN_TEMPLATE_INTERVAL:-10}    # s between template datagrams
+UDPGEN_PORT=${UDPGEN_PORT:-2055}                            # chart goflow2.service.netflowPort
+UDPGEN_TARGET=${UDPGEN_TARGET:-$FULLNAME-goflow2.$NS.svc}   # the ClusterIP Service (never the LoadBalancer / ServiceLB address)
+COLLECTOR_SELECTOR=${COLLECTOR_SELECTOR:-app.kubernetes.io/component=goflow2}   # Deployment or DaemonSet pods
+COLLECTOR_METRICS_PORT=${COLLECTOR_METRICS_PORT:-8080}      # goflow2 /metrics
+COLLECTOR_UDP_PORT=${COLLECTOR_UDP_PORT:-9100}              # udp-metrics sidecar (node_netstat_Udp_*); "" = not deployed
+UDPGEN_METRICS_PORT=${UDPGEN_METRICS_PORT:-9102}            # sender /metrics
+SCRAPE_CMD=${SCRAPE_CMD:-}                                  # default: kubectl get --raw .../pods/<pod>:<port>/proxy/metrics; else "$SCRAPE_CMD <pod> <port>" prints the metrics
+
 die() { echo "$(basename "$0"): $*" >&2; exit 2; }
 kc() { kubectl ${KUBE_CONTEXT:+--context "$KUBE_CONTEXT"} -n "$NS" "$@"; }
 kcc() { kubectl ${KUBE_CONTEXT:+--context "$KUBE_CONTEXT"} "$@"; }   # no namespace

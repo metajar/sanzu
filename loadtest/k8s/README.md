@@ -146,3 +146,22 @@ Built with no cluster access, so these are from the chart's source, not observed
   (`idempotent_write: false`), the Redpanda Connect 4.121.0 image running as uid 10001.
 - Everything tested offline: `loadtest/k8s/selftest.sh` (needs python3; uses shellcheck, kubeconform and
   helm from `~/.cache/sanzu/tools` when present).
+
+## UDP load generator (PP4b): `udp/`
+
+The same cluster, the other half of the pipeline: `udp/` sends **NetFlow v9 / IPFIX over UDP from inside the cluster to the
+collector's ClusterIP Service** at 50,000 flows/s (25 pods x 2,000/s, 28 records per datagram, templates every 10 s) and
+measures goflow2 (decoded flows, drop counters, producer buffer, kernel UDP loss, per collector pod), the flows-raw
+produce rate, Connect lag, the ClickHouse stored rate and CPU per component. The verdict names the first stage that
+falls short (sender, kernel/UDP, goflow2 decode, goflow2 Kafka producer, Connect, ClickHouse). One CPU sends about
+1.1 M flows/s unpaced; a 2,000 flows/s pod needs ~0.1 CPU. Details, sizing, caveats (`sampler_address` is the pod IP, so
+enrichment hit ratios differ from this directory's Kafka-direct run) and the "Not verified" list: `udp/README.md`.
+
+```sh
+export KUBE_CONTEXT=<k3s context> NS=sanzu RELEASE=sanzu PODS=25
+RATE=5000 WARMUP=30 WINDOW=120 LOADGEN_SLACK=60 loadtest/k8s/udp/prepare.sh   # smoke: 5k flows/s, 2 min
+RATE=5000 WARMUP=30 WINDOW=120 loadtest/k8s/udp/run.sh all
+RATE=50000 loadtest/k8s/udp/prepare.sh                                        # the window: 50k flows/s, 15 min
+RATE=50000 loadtest/k8s/udp/run.sh all                                        # exit 0 PASS, 1 FAIL
+```
+
