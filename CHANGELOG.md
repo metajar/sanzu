@@ -279,6 +279,13 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   `required`) with `topologyKey`; `production-values.yaml` uses `required` for both. deploy/helm/README.md "Production checklist" now
   covers draining a node: with node-pinned volumes and the operator's PodDisruptionBudget (maxUnavailable 1) a drain of a node that
   holds two ClickHouse pods cannot finish (seen on the lab).
+- **Collector placement** (deploy/helm/README.md "Collector placement",
+  [docs/benchmarks/k8s-collector-placement.md](docs/benchmarks/k8s-collector-placement.md)): `goflow2.kind: DaemonSet` (or `Deployment`,
+  the default) from one shared pod template, with `goflow2.nodeSelector`, `tolerations` and `affinity`; the Service stays
+  `externalTrafficPolicy: Local` so `sampler_address` is the exporter's own. On the k3s lab, deleting one DaemonSet pod lost 2 s of
+  the exporter that sends to that node and nothing of the others. Exporters belong on a VIP that only nodes with a local collector
+  announce (MetalLB documented, not tested): with k3s ServiceLB a node without a goflow2 pod delivers through the svclb pod with that
+  pod's IP as the exporter address, and a flow already open to a node whose pod went away is lost until the pod returns.
 ### Changed
 
 - **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
