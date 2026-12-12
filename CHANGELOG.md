@@ -245,7 +245,10 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   which stock Connect logs only at INFO); the Helm Connect container has `terminationMessagePolicy:
   FallbackToLogsOnError` and a startupProbe (5 min) before liveness. New alert `SanzuConnectRestartLoop`
   (`changes(process_start_time_seconds{job="connect"}[15m]) > 2`, no kube-state-metrics needed) and a runbook section
-  with every exit code. The fault harness reports Connect exits it did not cause.
+  with every exit code. The fault harness reports Connect exits it did not cause. The restart loop of one earlier
+  fault run was not reproduced (two warm runs of its four faults, a consumer-group delete, a Kafka broker restart:
+  every Connect exit was one the harness caused); its cause is unknown
+  ([insert-faults.md](docs/benchmarks/insert-faults.md)).
 - **Backups proven on Kubernetes**: the backup CronJob ran against an in-cluster S3 store (SeaweedFS 4.57, lab manifest
   `deploy/helm/examples/lab/seaweedfs-s3.yaml`) on a 2 shard x 2 replica k3s cluster, and the backup was restored into a
   scratch database (own Keeper path, `allow_different_table_def=1`): restored `flows_5m` / `flows_1h` equal the source
