@@ -293,7 +293,7 @@ func TestHostFiltersUseHostNames(t *testing.T) {
 	if !slices.Equal(answered, allServices) || f.count(filter) != 1 {
 		t.Errorf("PartRows: answered %v, %d queries with %q", answered, f.count(filter), filter)
 	}
-	origins, complete, err := b.PartOrigins(ctx, 20261210, []string{podPart}, shard)
+	origins, complete, err := b.PartOrigins(ctx, 20261210, []string{podPart}, shard, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +320,7 @@ func TestDownReplica(t *testing.T) {
 		t.Fatalf("answered %v, want %v", res.Answered, want)
 	}
 	// no replica of the asked hosts is known: nothing is read, least of all unfiltered
-	_, complete, err := b.PartOrigins(ctx, 20261210, []string{podPart}, []string{"chi-x-0-1"})
+	_, complete, err := b.PartOrigins(ctx, 20261210, []string{podPart}, []string{"chi-x-0-1"}, 0)
 	if err != nil || complete || f.count("system.part_log") != 0 {
 		t.Fatalf("complete=%v err=%v part_log queries=%d", complete, err, f.count("system.part_log"))
 	}

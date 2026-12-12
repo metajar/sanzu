@@ -1,0 +1,4 @@
+# expect: retryBackoff
+goflow2:
+  producer:
+    retryBackoff: soon

@@ -50,6 +50,19 @@ groups:
           summary: "goflow2 {{ $labels.instance }} dropped {{ $value }} packets in 5 minutes"
           description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Packets the kernel dropped before goflow2 read them are counted separately (alert SanzuCollectorUdpLoss)."
 
+      # goflow2's Kafka producer gave up on flows after exhausting its retries (the Sanzu build,
+      # goflow2/build/): each one is lost. The counter has no labels, so it exists from the
+      # start at 0 and increase() sees the first drop. After a broker restart the retries cover
+      # (goflow2.producer.*, 60 s) this stays at 0; it moves only when Kafka was unreachable for
+      # longer, or for a partition that lost its leader for good.
+      - alert: SanzuCollectorKafkaDrops
+        expr: sum by (instance) (increase(goflow2_kafka_dropped_flows_total[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "goflow2 {{ $labels.instance }} dropped {{ $value }} flows it could not write to Kafka"
+          description: "The goflow2 Kafka producer gave up on flows after its retries ran out (goflow2_kafka_dropped_flows_total). Those flows are lost. Check that Kafka is reachable from the collector and has a leader for every flows-raw partition; goflow2/README.md, Producer."
+
       # M4: the kernel dropped datagrams on goflow2's sockets (receive buffer full) before
       # goflow2 read them. 0.1% is the PRD loss budget (section 2 goal 4). A single burst
       # stays in the 5 minute window for less than the 5 minute hold, so it does not fire.
@@ -91,6 +104,18 @@ groups:
         annotations:
           summary: "Connect output {{ $labels.label }} is failing ({{ printf \"%.2f\" $value }} errors/s)"
           description: "Connect output {{ $labels.label }} has reported errors for 5 minutes. Writes are retried, so lag grows until the output recovers."
+
+      # A Connect process that exits and is started again by Docker or Kubernetes. Needs no kube-state-metrics:
+      # Connect's own process_start_time_seconds changes at every start (a restarted container keeps its pod IP,
+      # so `instance` is the same; a rolling update gives the new pod a new instance and does not count).
+      # 3 starts in 15 minutes: one restart is a deploy or a node event; a loop is a bug or a limit.
+      - alert: SanzuConnectRestartLoop
+        expr: changes(process_start_time_seconds{job="connect"}[15m]) > 2
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connect {{ $labels.instance }} restarted {{ $value }} times in 15 minutes"
+          description: "The Connect process on {{ $labels.instance }} started again {{ $value }} times in 15 minutes. Find out why it exits: Kubernetes: `kubectl -n <ns> describe pod <pod>` (Last State, Exit Code, Reason OOMKilled, Message = the sanzu_exit line); Docker: `docker inspect <container>` (State.ExitCode, State.OOMKilled) and `docker logs <container> | grep sanzu_exit`. Exit code 137 with OOMKilled is the memory limit; docs/operations-runbook.md#sanzuconnectrestartloop lists every exit code."
 
       # N4, PRD risk 3: an enrichment processor serves old data. Per-processor
       # thresholds: DB-IP/GeoLite publish monthly, so geoip gets 35 days (a

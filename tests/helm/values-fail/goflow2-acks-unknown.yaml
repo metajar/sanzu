@@ -1,0 +1,4 @@
+# expect: acks
+goflow2:
+  producer:
+    acks: some

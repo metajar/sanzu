@@ -546,4 +546,20 @@ for case, want in (("default", 2), ("ha", 4)):
         t.eq(len(env.get("HOSTS", "").split()), want, f"[{case}] wait-cluster checks every replica")
         t.ok(f"want={want}" in w[0]["command"][-1], f"[{case}] wait-cluster wants {want} hosts")
 
+# Placement knob (H10): clickhouse.antiAffinity / keeper.antiAffinity = required renders a hard term on the
+# topologyKey and no soft one; the default (preferred, hostname) is asserted per EXPECT case above.
+PL = "clickhouse-placement-required"
+if t.ok(PL in t.cases(), f"values case {PL} was rendered"):
+    pdocs = t.load(PL)
+    for kind, name, label, lval, topo, shape in (
+            ("ClickHouseInstallation", CHI, "clickhouse.altinity.com/chi", CHI, "kubernetes.io/hostname", "CH"),
+            ("ClickHouseKeeperInstallation", CHK, "clickhouse-keeper.altinity.com/chk", CHK,
+             "topology.kubernetes.io/zone", "Keeper")):
+        o = t.one(pdocs, kind, name)
+        aff = dig(o, "spec", "templates", "podTemplates", 0, "spec", "affinity", "podAntiAffinity", default={})
+        t.eq(aff.get("requiredDuringSchedulingIgnoredDuringExecution"),
+             [{"topologyKey": topo, "labelSelector": {"matchLabels": {label: lval}}}],
+             f"{PL}: {shape} hard anti-affinity on {topo}")
+        t.ok("preferredDuringSchedulingIgnoredDuringExecution" not in aff, f"{PL}: {shape} has no soft anti-affinity")
+
 t.done()

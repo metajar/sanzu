@@ -1,0 +1,5 @@
+# expect: value must be one of 'preferred', 'required'
+connect:
+  sampleData: true
+clickhouse:
+  antiAffinity: hard

@@ -76,7 +76,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 	for attempt := 0; ; attempt++ {
 		denied, cause, err := s.healQuery(ctx, ci, "part_log", func(ctx context.Context) error {
 			var e error
-			origins, complete, e = s.be.PartOrigins(ctx, ci.day, parts, myHostsOf(s.topology(), ci.shard))
+			origins, complete, e = s.be.PartOrigins(ctx, ci.day, parts, myHostsOf(s.topology(), ci.shard), s.cfg.Now().Sub(seenAt))
 			return e
 		})
 		if err != nil {

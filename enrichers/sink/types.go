@@ -332,7 +332,8 @@ type Backend interface {
 	// PartOrigins traces the given parts (of the day partition) back through merges to the parts
 	// the INSERTs created and returns their rows and tokens. complete is false when part_log has no
 	// entry for some name (not flushed yet, disabled, expired) or query_log has none for a leaf.
-	PartOrigins(ctx context.Context, day int, parts []string, hosts []string) (origins []PartOrigin, complete bool, err error)
+	// sinceSeen is the time elapsed since the sink first saw the parts: ages are judged as of then.
+	PartOrigins(ctx context.Context, day int, parts []string, hosts []string, sinceSeen time.Duration) (origins []PartOrigin, complete bool, err error)
 	// PartRows returns the rows of the INSERT that created the level-0 part with this block number
 	// (rows with _block_number = block in the day partition, over the given replicas: the claim's
 	// shard). _block_number is persisted per row from migration 0205 on, so it survives merges; a part

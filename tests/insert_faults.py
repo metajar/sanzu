@@ -162,11 +162,118 @@ def log(msg):
 
 
 def run(cmd, data=None, timeout=120):
+    CONNECT_WATCH.note_command(cmd)
     p = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
     if p.returncode:
         raise Fail("%s: exit %d: %s" % (" ".join(cmd[:8]), p.returncode,
                                          p.stderr.decode(errors="replace")[-600:]))
     return p.stdout
+
+
+class ConnectWatch:
+    """Diagnostics (H3): every Connect container exit during the run, from `docker events` (die, oom), and a
+    report of the ones this harness did not cause, with the exit code, the OOM flag and the last log lines
+    before the exit. An exit is the harness's own when, in the CAUSE_S seconds before it, run() issued a
+    command that stops, kills, restarts or recreates that container (named by id or name in the command, or
+    the `connect` service in a compose command). Everything else (the process exited by itself, or the
+    kernel killed it) is printed as it happens and again at the end."""
+    CAUSE_S = 150
+    STOPPING = {"kill", "stop", "restart", "rm", "up", "down", "pause", "create", "recreate"}
+
+    def __init__(self):
+        self.marks = []  # (time, argument tokens of the command)
+        self.events = []  # dicts: time, name, id, event, exit_code
+        self.unexpected = []
+        self.lock = threading.Lock()
+        self.proc = None
+        self.thread = None
+
+    def note_command(self, cmd):
+        try:
+            if cmd[0] == "env":  # env A=b docker compose ...
+                cmd = [c for c in cmd if "=" not in c or c.startswith("-")][1:]
+            if cmd[0] == "docker" and self.STOPPING & set(cmd[1:3]) or (
+                    cmd[:2] == ["docker", "compose"] and self.STOPPING & set(cmd)):
+                with self.lock:
+                    self.marks.append((time.time(), set(cmd)))
+        except (IndexError, TypeError):
+            pass
+
+    def _caused(self, when, cid, name, service):
+        with self.lock:
+            return any(when - self.CAUSE_S <= t <= when + 5 and (cid in toks or name in toks or (
+                service == "connect" and "connect" in toks)) for t, toks in self.marks)
+
+    def start(self):
+        self.proc = subprocess.Popen(
+            ["docker", "events", "--since", str(int(time.time())), "--format", "{{json .}}", "--filter", "type=container",
+             "--filter", "event=die", "--filter", "event=oom"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.thread = threading.Thread(target=self._read, daemon=True)
+        self.thread.start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            try:
+                e = json.loads(line)
+                a = e["Actor"]["Attributes"]
+                name, service = a.get("name", ""), a.get("com.docker.compose.service", "")
+                project = a.get("com.docker.compose.project", "")
+            except (ValueError, KeyError):
+                continue
+            ours = (service == "connect" and project == prefix()) or name in CLONES
+            if not ours:
+                continue
+            when = e.get("time") or time.time()
+            ev = {"time": when, "name": name, "id": e["id"], "event": e["Action"], "exit_code": a.get("exitCode")}
+            self.events.append(ev)
+            if e["Action"] == "oom" or self._caused(time.time(), e["id"], name, service):
+                if e["Action"] == "oom":
+                    log("CONNECT OOM: %s was killed by the kernel for memory (docker event oom)" % name)
+                    self.unexpected.append(dict(ev, tail=self._tail(name, when, a.get("exitCode"))))
+                continue
+            ev["tail"] = self._tail(name, when, a.get("exitCode"))
+            self.unexpected.append(ev)
+            log("CONNECT EXIT NOT CAUSED BY THE HARNESS: %s exit code %s at %s; last log lines:\n%s"
+                % (name, ev["exit_code"], time.strftime("%H:%M:%S", time.localtime(when)), ev["tail"]))
+
+    FATAL = re.compile(r"fatal error:|unexpected fault address|SIGSEGV|^panic:|goroutine \d+ \[running\]")
+
+    @classmethod
+    def _tail(cls, name, when, exit_code=None):
+        """The last 15 log lines before the exit. For exit 2 (a Go panic or a runtime fatal error: "fatal error:",
+        "unexpected fault address", SIGSEGV; the runtime prints those to stderr only, with no sanzu_exit line) the
+        block from the last such line on (up to 40 lines), since the stack comes after the message."""
+        try:
+            out = subprocess.run(["docker", "logs", "--until", str(int(when) + 1), "--tail", "300", name],
+                                 capture_output=True, text=True, timeout=30)
+            lines = (out.stdout + out.stderr).splitlines()
+            if str(exit_code) == "2":
+                hits = [i for i, l in enumerate(lines) if cls.FATAL.search(l)]
+                if hits:
+                    # the last crash block: its first fatal line (hits within 60 lines of each other are one block)
+                    start = hits[-1]
+                    for h in reversed(hits):
+                        if start - h <= 60:
+                            start = h
+                    return "    (runtime fatal error / panic, exit 2, no sanzu_exit line)\n" + "\n".join(
+                        "    " + l for l in lines[start:start + 40])
+            return "\n".join("    " + l for l in lines[-15:])
+        except Exception as e:  # noqa: BLE001 - diagnostics must not fail the run
+            return "    (no log: %s)" % e
+
+    def report(self):
+        if self.proc:
+            self.proc.terminate()
+        stops = [e for e in self.events if e["event"] == "die"]
+        log("Connect container exits during the run: %d (%d the harness's own, %d not: %s)" % (
+            len(stops), len(stops) - len([u for u in self.unexpected if u["event"] == "die"]),
+            len([u for u in self.unexpected if u["event"] == "die"]),
+            ", ".join("%s exit %s" % (u["name"], u["exit_code"]) for u in self.unexpected) or "none"))
+        return {"exits": len(stops), "unexpected": [{k: v for k, v in u.items() if k != "tail"} for u in self.unexpected]}
+
+
+CONNECT_WATCH = ConnectWatch()
+
 
 
 def ch(sql, data=None, user=None, timeout=120, params=""):
@@ -2522,6 +2629,7 @@ def main(definitions):
         raise Fail("unknown FAULTS %s (known: %s)" % (unknown, " ".join(ALL_FAULTS)))
     wait_healthy(*(s for s in SERVICES if s != "connect"))
     ensure_mode()
+    CONNECT_WATCH.start()
     names = ("async_insert", "wait_for_async_insert", "deduplicate_insert",
              "deduplicate_blocks_in_dependent_materialized_views", "distributed_foreground_insert")
     settings = dict(zip(names, ch("SELECT %s FORMAT TSV" % ", ".join(
@@ -2579,6 +2687,7 @@ def main(definitions):
                 break
     finally:
         meter.close()
+        report["connect_exits"] = CONNECT_WATCH.report()
     report.update(load_end=os.getloadavg(), seconds=round(time.time() - t_start), problems=problems)
     print(table(result))
     print(sink_table(report))

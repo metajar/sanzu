@@ -96,7 +96,8 @@ def check_goflow2(docs, case):
         return
     t.eq(dep["spec"]["replicas"], EXPECT_REPLICAS.get(case, (3, 3))[0], f"{case}: goflow2 replicas")
     c = container(dep, "goflow2")
-    t.eq(c.get("image"), "netsampler/goflow2:v2.2.7", f"{case}: goflow2 image")
+    # the Sanzu build (goflow2/build/): a bare repository gets the chart's appVersion
+    t.eq(c.get("image"), "ghcr.io/metajar/sanzu-goflow2:" + lib.repo_file("VERSION").decode().strip(), f"{case}: goflow2 image")
     args = c.get("args", [])
     # goflow2.queueSize bounds the per-listener decode queue (goflow2/README.md, "Queue bound");
     # default 1500, ingest-options sets 4096. Same flags as deploy/docker/collector.yaml.
@@ -113,6 +114,18 @@ def check_goflow2(docs, case):
               "-transport.kafka.flushfreq=1s", "-transport.kafka.tls",
               "-transport.kafka.sasl=scram-sha512"]:
         t.ok(a in args, f"{case}: goflow2 arg {a}")
+    # Producer that rides out a broker restart (goflow2/README.md, "Producer"): the same flags and
+    # values as deploy/docker/collector.yaml. The retry budgets must cover >= 60 s of leader movement.
+    producer = ["-transport.kafka.acks=all", "-transport.kafka.idempotent", "-transport.kafka.maxopenrequests=1",
+                "-transport.kafka.retry.max=600", "-transport.kafka.retry.backoff=100ms",
+                "-transport.kafka.metadata.retry.max=600", "-transport.kafka.metadata.retry.backoff=100ms",
+                "-transport.kafka.metadata.refresh=1m", "-transport.kafka.buffer.messages=100000"]
+    for a in producer:
+        t.ok(a in args, f"{case}: goflow2 producer arg {a}")
+    t.eq(sorted(a for a in args if a.startswith("-transport.kafka.") and args.count(a) > 1), [], f"{case}: no goflow2 transport flag twice")
+    if case == "default":
+        dflags = [l.strip()[2:] for l in docker.splitlines() if l.strip().startswith("- -transport.kafka.")]
+        t.ok(all(a in dflags for a in producer), f"{case}: goflow2 producer flags match Docker ({dflags})")
     ca = [a for a in args if a.startswith("-transport.kafka.tls.ca=")]
     t.eq(len(ca), 1, f"{case}: goflow2 tls.ca flag")
     env = envmap(c)
