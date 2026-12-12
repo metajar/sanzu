@@ -328,8 +328,9 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     `clickhouse.auth.existingSecret`, to your own Secret).
   - Set `images.connect` to your copy of the Sanzu Connect image: 0.1.1 ran the stock image, which this
     chart refuses.
-  - With your own ClickHouse users (not the chart's `chi.yaml`), grant `sanzu_metrics` SELECT on `flow_count` of `sanzu.flows_1m`
-    and `sanzu.flows_1m_local`, or the `clickhouse-exporters` scrape fails. On Kubernetes set `monitoring.clusterCIDRs` to the
+  - If you keep a modified copy of the ClickHouse users file (Docker `users.d/sanzu-users.xml`) or override the chart's
+    `sanzu_metrics` grants, add SELECT on `flow_count` of `sanzu.flows_1m` and `sanzu.flows_1m_local`, or the
+    `clickhouse-exporters` scrape fails. On Kubernetes set `monitoring.clusterCIDRs` to the
     cluster's pod and service ranges.
   - Set `images.goflow2` to your copy of the Sanzu goflow2 image (or pull `ghcr.io/metajar/sanzu-goflow2`): the
     chart passes producer flags the stock `netsampler/goflow2` image does not have, and refuses it.
