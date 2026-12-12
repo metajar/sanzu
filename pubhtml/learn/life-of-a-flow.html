@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Learn</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>4 of 5</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/<wbr>pipeline.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/schema.md">docs/<wbr>schema.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/rollups.md">docs/<wbr>rollups.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/enrichment.md">docs/<wbr>enrichment.md</a><a href="https://github.com/metajar/sanzu/blob/main/grafana/dashboards/README.md">grafana/<wbr>dashboards/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -192,7 +192,7 @@
     </svg>
   </div>
 </figure>
-<p>goflow2 decodes the datagram with the template it learned earlier from this exporter. It writes a protobuf <code>FlowMessage</code> to the topic <code>flows-raw</code>. These are the fields Sanzu uses:</p>
+<p>goflow2 (the Sanzu build) decodes the datagram with the template it learned earlier from this exporter. It writes a protobuf <code>FlowMessage</code> to the topic <code>flows-raw</code>. These are the fields Sanzu uses:</p>
 <div class="table-wrap">
 <table>
   <thead><tr><th><code>FlowMessage</code> field</th><th>Meaning</th></tr></thead>
@@ -210,6 +210,7 @@
   </tbody>
 </table>
 </div>
+<p>It waits for every in-sync Kafka replica to acknowledge the record, and counts any flow it gives up on (<a href="../architecture/delivery.html#collector-producer">producer</a>).</p>
 <p>The message <strong>key</strong> is a 4-byte FNV-32 hash of <code>sampler_address</code>. Every record from <code>edge-1</code> gets the same key and so lands in the same one of the 24 partitions.</p>
 
 <h2 id="3-connect-reads-and-processes-it"><span class="stream">3</span> Connect reads and processes it</h2>
@@ -232,7 +233,7 @@
     </svg>
   </div>
 </figure>
-<p>One Redpanda Connect replica, a member of the consumer group <code>sanzu-connect</code>, owns that partition and reads the message. Then, in order:</p>
+<p>One Redpanda Connect replica, a member of the consumer group <code>sanzu-connect</code>, owns that partition and reads the message. Then, in order, the steps below run. By default one native Go processor, <code>sanzu_flow</code>, performs all of them; the step names are those of the Bloblang form, which gives the same row.</p>
 <ol class="steps">
   <li><span class="step-title">Decode</span><p>Connect puts one byte (<code>0x0A</code>) in front of the record, which makes it a valid <code>sanzu.FlowEnvelope</code>, and decodes it with the stock <code>protobuf</code> processor. The original bytes are kept aside in case something fails.</p></li>
   <li><span class="step-title">Normalize</span><p>The fields are renamed to the columns of <code>sanzu.flows</code>. Nanosecond times become unix seconds. <code>sampler_address</code> becomes <code>exporter_address</code>, <code>in_if</code> becomes <code>in_if_index</code>. Addresses become IPv6 text, so IPv4 <code>198.51.100.7</code> is written <code>::ffff:198.51.100.7</code>. <code>ip_version</code> is derived from <code>etype</code>. Every enrichment column starts empty, and <code>enrich_missing</code> starts as an empty list.</p></li>
@@ -241,7 +242,7 @@
   <li><span class="step-title">enrich_geoip</span><p>Looks up the public source address and fills <code>src_country</code> <code>US</code>. The router already sent source AS 64500, so that is kept. <code>10.20.2.3</code> is a private address, so it is not looked up.</p></li>
   <li><span class="step-title">enrich_prefix</span><p>Matches addresses against your own prefixes. <code>10.20.2.3</code> falls in one, giving <code>dst_net_name</code> <code>office-lan</code>, site <code>central</code>, role <code>users</code>, tenant <code>corp</code>. The public source matches none, which means it is external.</p></li>
 </ol>
-<p>All lookups are answered from data loaded into memory at start. No processor calls out over the network. See <a href="../architecture/enrichment.html">Enrichment design</a>.</p>
+<p>These four lookups are answered from data loaded into memory at start, with no network calls. <a href="../operate/enrichers.html">Enrichers</a>, off by default, add columns from external sources and are cached inside Connect. See <a href="../architecture/enrichment.html">Enrichment design</a>.</p>
 
 <h2 id="4-it-is-inserted-into-clickhouse"><span class="stream">4</span> It is inserted into ClickHouse</h2>
 <figure class="diagram diagram-strip">
@@ -263,7 +264,7 @@
     </svg>
   </div>
 </figure>
-<p>Connect collects rows into a batch of up to 10,000 or one second, whichever comes first, and sends it as one HTTP request: <code>INSERT INTO sanzu.flows FORMAT JSONEachRow</code>. Each row is one line of JSON. Ours, wrapped here to be readable:</p>
+<p>In the default exactly-once mode Connect cuts the partition into blocks, asks ClickHouse which of the block's Kafka offsets it already holds, and sends the rest as one HTTP request with a deduplication token: <code>INSERT INTO sanzu.flows FORMAT JSONEachRow</code>. (The at-least-once mode sends batches of up to 10,000 rows or one second.) Each row is one line of JSON. Ours, wrapped here to be readable:</p>
 <figure class="code"><figcaption>docs/schema.md, example row</figcaption>
 <pre><code>{"time_received":1764892800,"time_flow_start":1764892790,"time_flow_end":1764892799,
  "sampling_rate":1000,"flow_type":"IPFIX",
@@ -365,11 +366,11 @@ ORDER BY time</code></pre>
     <tr><td>A lookup that should succeed finds nothing</td><td>Stored, with the processor's name in <code>enrich_missing</code>.</td></tr>
     <tr><td>ClickHouse is down or overloaded</td><td>Retried, 1 to 10 s apart, without limit. The offset stays uncommitted. Nothing goes to the dead-letter topic.</td></tr>
     <tr><td>ClickHouse rejects the data</td><td>The batch is split and each row inserted alone. A row that is still rejected goes to <code>flows-dlq</code>, marked as an insert failure.</td></tr>
-    <tr><td>Connect crashes after the insert, before the commit</td><td>The record is read and inserted again: a duplicate, not a loss.</td></tr>
+    <tr><td>Connect crashes after the insert, before the commit</td><td>The record is read again. In exactly-once mode the sink sees it is already in raw and does not store it twice; in at-least-once mode it is stored again: a duplicate, not a loss.</td></tr>
   </tbody>
 </table>
 </div>
-<p>A record in <code>flows-dlq</code> carries three headers, named values stored with the message: <code>sanzu_error</code> (what went wrong), <code>sanzu_stage</code> (<code>decode</code> or <code>insert</code>) and <code>sanzu_input_batch</code> (the input batch size configured when it was written, 1 by default). Once the cause is fixed, you can <a href="../operate/dlq-replay.html">replay</a> it.</p>
+<p>A record in <code>flows-dlq</code> carries headers, named values stored with the message, among them: <code>sanzu_error</code> (what went wrong), <code>sanzu_stage</code> (<code>decode</code> or <code>insert</code>) <code>sanzu_source</code> (the <code>topic:partition:offset</code> it came from) and <code>sanzu_input_batch</code>. Once the cause is fixed, you can <a href="../operate/dlq-replay.html">replay</a> it.</p>
 <p>The reasoning behind each of these: <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</p>
 
 <h2 id="next">Next</h2>
@@ -381,7 +382,7 @@ ORDER BY time</code></pre>
   <a class="pager-prev" href="../learn/components.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">The components</span></a>
   <a class="pager-next" href="../learn/glossary.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Glossary</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/learn/life-of-a-flow.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/learn/life-of-a-flow.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/learn/life-of-a-flow.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/learn/life-of-a-flow.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
