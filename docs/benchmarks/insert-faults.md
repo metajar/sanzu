@@ -426,9 +426,10 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
     - **Reproduction attempt (H3, Dec 12, 1 x 2, exactly-once, `make up` then 15 minutes of generator traffic, then
       `FAULTS="ch-kill connect-kill sigterm-during-unknown-insert replica-down-wait"`).** Not reproduced. Two runs of the four
       faults (the first only after `make up`'s 15-minute warm-up; the second 20 minutes later on the same stack):
-      - Both exited 0: 0 missing, 0 duplicates, rollups = raw, in every fault (`ch-kill` took effect on attempt 2 in the first run, 2 in the second).
-        `replica-down-wait` held its partition for visibility as designed (10 waits) and counted 280 and 20,194 `no_log` rows
-        (`connect-kill` 6,942 and 21,154 stored-before-restart rows); `rollups_unverified` 3 and 6.
+      - Both exited 0: 0 missing, 0 duplicates, rollups = raw, in every fault (`ch-kill` took effect on attempt 2 in both runs).
+        `replica-down-wait` held its partition for visibility as designed; the `stored` column (rows found already stored
+        by the restarted Connect) was 280 and 20,194 for it, 6,942 and 21,154 for `connect-kill`; `rollups_unverified`
+        was 3 (`connect-kill`) in the first run and 6 (`replica-down-wait`) in the second.
       - **Connect exits seen.** The first run's `ConnectWatch` saw none because its event parser read a top-level `id` that
         `docker events` does not have (the container id is `Actor.ID`); it died silently on the first event and reported
         "0 exits" for a run that had several. Fixed, with a selftest that feeds it a real event line. The second run saw
