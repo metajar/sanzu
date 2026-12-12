@@ -2280,7 +2280,7 @@ def localize_shortfall(table, hour):
             "SELECT p.event_time, p.part_name, p.rows, p.query_id, q.exception_code, q.type, "
             "q.Settings['insert_deduplication_token'] FROM system.part_log p LEFT JOIN system.query_log q "
             "ON q.query_id = p.query_id AND q.type != 'QueryStart' WHERE p.table = 'flows_local' AND "
-            "p.event_type = 'NewPart' AND p.min_block_number >= 0 AND p.event_time >= toDateTime(%d) - 3600*3 "
+            "p.event_type = 'NewPart' AND p.event_time >= toDateTime(%d) - 3600*3 "
             "AND p.partition_id >= '' AND p.query_id != '' AND p.rows > 0 AND p.event_time >= now() - INTERVAL 8 HOUR "
             "AND toStartOfMinute(p.event_time) >= toDateTime(%d) - 600 AND toStartOfMinute(p.event_time) <= "
             "toDateTime(%d) + 3600 ORDER BY p.event_time LIMIT 40" % (m, m, m))
