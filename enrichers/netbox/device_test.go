@@ -61,8 +61,8 @@ func TestDeviceListAndLookup(t *testing.T) {
 	_, url := double(t, netboxtest.Options{Demo: true})
 	s := devices(t, url)
 	listed, _ := collect(t, s.List)
-	if len(listed) != 9 {
-		t.Fatalf("listed %d keys, want 9", len(listed))
+	if len(listed) != 10 {
+		t.Fatalf("listed %d keys, want 10", len(listed))
 	}
 	want := DeviceOut{Name: "edge-2", Site: "north", Role: "edge", Tenant: "sanzu-demo", Platform: "junos"}
 	// The forms a row and NetBox use for one address are one key.

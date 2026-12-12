@@ -39,6 +39,8 @@ func (s *Server) addDemo() {
 			demoInterface(20, "Vlan20", "users", 1_000_000, "internal"),
 		}},
 		{ip4: "10.255.0.2/32", name: "dist-2", site: "north", role: "distribution"},
+		// the k3s lab's generator host (connect/data/exporters.csv)
+		{ip4: "192.168.1.219/32", name: "lab-gen-host", site: "lab", role: "edge"},
 		{ip6: "2001:db8:ffff::10/128", name: "dc-fw-1", site: "dc-east", role: "firewall", interfaces: []Interface{
 			demoInterface(5, "ethernet1/1", "untrust", 10_000_000, "external"),
 			demoInterface(6, "ethernet1/2", "trust", 10_000_000, "internal"),
