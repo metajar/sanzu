@@ -1,0 +1,9 @@
+target pod sanzu-goflow2-79d7b964d8-lwdgx
+baseline at rest: Kafka 1071752.0, goflow2 flows (both pods) 2320.0
+after pause: flows counted 3072.0, dropped_counter 0.0, buffered 0.0
+pod delete (SIGTERM) sent 0.66s after the pause
+last scrape after SIGTERM: (0, 0)
+container restartCount/reason/exit: sanzu-goflow2-79d7b964d8-sw5zf   2/2   Running   0     10s
+sanzu-goflow2-79d7b964d8-xjtmh   2/2   Running   0     38m
+
+RESULT goflow2 counted 752 flows in the window (read 0.4 s after the pause, before SIGTERM); Kafka gained 752; Kafka - goflow2 = 0
