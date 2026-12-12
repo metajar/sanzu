@@ -172,14 +172,17 @@ up from 0). Alerts about Connect and consumer lag are expected until it is back.
 helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
 kubectl -n $NS scale deployment/$REL-connect --replicas="$N"   # or the new connect.replicas, if you changed it
 kubectl -n $NS rollout status deployment/$REL-connect --timeout=10m
-sleep 30      # let the operator start on the Keeper change below
+sleep 30      # let the operators start on the label changes below
+kubectl -n $NS wait kafka/$REL-kafka --for=condition=Ready --timeout=15m
 kubectl -n $NS wait chk/$REL-keeper --for=jsonpath='{.status.status}'=Completed --timeout=15m
 kubectl -n $NS wait chi/$REL --for=jsonpath='{.status.status}'=Completed --timeout=15m
 kubectl -n $NS wait pod -l clickhouse.altinity.com/chi=$REL --for=condition=Ready --timeout=15m
 ```
 
-`helm upgrade` changes the chart version labels of the Keeper pods, so the operator restarts the Keeper replicas one at
-a time (the quorum holds; Connect keeps writing). The ClickHouse replicas are not restarted again if step 6 completed.
+`helm upgrade` changes the chart version labels of every component, so Strimzi rolls the Kafka brokers and the Altinity
+operator the Keeper replicas, one at a time (the quorums hold; the collector's producer and Connect retry), and goflow2,
+Connect and Grafana get new pods. The ClickHouse replicas are not restarted again if step 6 completed. Exporters keep
+sending to the goflow2 Service; UDP sent while no goflow2 pod is ready is lost.
 
 If `helm upgrade` fails, leave Connect stopped, read the migration Job
 (`kubectl -n $NS logs job/$REL-clickhouse-migrate --all-containers`), fix the cause and run the same command again.
