@@ -88,8 +88,8 @@ monitoring:
 # Exporters on a VIP with MetalLB beside (or instead of) k3s ServiceLB: deploy/helm/README.md,
 # "MetalLB beside k3s ServiceLB". NOT TESTED on this lab. MetalLB is installed separately (own
 # namespace, restricted does not apply to it) with --lb-class / Helm loadBalancerClass set to the
-# same class, plus an IPAddressPool and L2Advertisement. Whether ServiceLB ignores a Service with a
-# loadBalancerClass is not established; the documented route is k3s --disable=servicelb.
+# same class, plus an IPAddressPool and L2Advertisement. On k3s v1.37.3 ServiceLB ignored a Service with a
+# loadBalancerClass (probe in the README recipe, step 4); the alternative is k3s --disable=servicelb.
 # goflow2:
 #   kind: DaemonSet
 #   nodeSelector: {sanzu.io/ingress: "true"}     # kubectl label node <n> sanzu.io/ingress=true

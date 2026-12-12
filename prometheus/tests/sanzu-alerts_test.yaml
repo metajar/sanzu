@@ -735,7 +735,7 @@ tests:
               exporter: 10.42.1.6
             exp_annotations:
               summary: "Flows recorded with cluster address 10.42.1.6 as exporter: NAT in front of goflow2"
-              description: "Flows arrived with 10.42.1.6, an address inside monitoring.clusterCIDRs (a pod or service), as exporter_address. The real exporter's address was replaced on the way to goflow2 (k3s ServiceLB when the target node has no ready goflow2 pod, or externalTrafficPolicy Cluster), so per-exporter sampling rates, names and dashboards are wrong for that traffic, and nothing else shows it. Send exporters only to node addresses that run a goflow2 pod (goflow2.hostPort) or to a VIP with externalTrafficPolicy Local: deploy/helm/README.md, Collector placement. Runbook: docs/operations-runbook.md#sanzuexporterclusteraddress."
+              description: "Flows arrived with 10.42.1.6, an address inside monitoring.clusterCIDRs (a pod or service), as exporter_address. The real exporter's address was replaced on the way to goflow2 (k3s ServiceLB when the target node has no ready goflow2 pod, or externalTrafficPolicy Cluster), so per-exporter sampling rates, names and dashboards are wrong for that traffic, and nothing else shows it. Send exporters to a VIP with externalTrafficPolicy Local (MetalLB, see Collector placement), or only to node addresses that run a ready goflow2 pod (with k3s ServiceLB the latter is not reliable): deploy/helm/README.md, Collector placement. Runbook: docs/operations-runbook.md#sanzuexporterclusteraddress."
       - eval_time: 20m
         alertname: SanzuUnknownExporter
         exp_alerts:
