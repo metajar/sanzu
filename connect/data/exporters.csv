@@ -20,6 +20,3 @@ address,name,site,role,sampling_rate
 10.255.0.1,dist-1,central,distribution,
 10.255.0.2,dist-2,north,distribution,
 2001:db8:ffff::10,dc-fw-1,dc-east,firewall,
-# the k3s lab's NetFlow generators (sanzu-k3s-gen-*, deploy/helm/README.md "Example: small k3s cluster"):
-# their source address is the host that runs them, so they are a known exporter there
-192.168.1.219,lab-gen-host,lab,edge,

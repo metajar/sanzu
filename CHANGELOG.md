@@ -298,6 +298,13 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   of goflow2, per-exporter data attributed to a pod address). On the k3s lab traffic sent through the ServiceLB path made
   `SanzuExporterClusterAddress` pend at the first scrape and fire about four minutes later. `sanzu_metrics` gains SELECT on
   `flows_1m(_local).flow_count`. The Docker demo's generators (dynamic addresses) fire `SanzuUnknownExporter`.
+  The shipped sample `exporters.csv` holds no lab addresses: the k3s lab keeps its generator host in its own enrichment data
+  (`connect.dataVolume`). Its fixture row `192.168.1.1` (`edge-1`, sampling rate 1000), older than this release, is a common
+  LAN address: it is sample data only (`connect.sampleData`, the Docker demo), and a real device at that address would be
+  labelled `edge-1` and kept out of `SanzuUnknownExporter` by it. Use your own `exporters.csv` for real traffic.
+- **Install notes warn when `monitoring.clusterCIDRs` is empty** with ServiceMonitors on: `SanzuExporterClusterAddress` cannot
+  fire then. The production example and checklist set it (REPLACE placeholder), name both Sanzu-built images
+  (`images.connect`, `images.goflow2`, REPLACE_ME placeholders) and route the collector alerts.
 ### Changed
 
 - **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
