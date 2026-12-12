@@ -110,8 +110,29 @@ DaemonSet (00:12:21-23) lost a packet for each exporter, 1 refusal each.
 
 ## Result 3: hostPort DaemonSet (H11)
 
-**PENDING**: not yet run. Run only after the lead's CLUSTER GO. Chart evidence so far: `make test-helm` render tests only (case
-`goflow2-hostport`, fail cases `goflow2-hostport-deployment` / `-loadbalancer`); nothing about packet behaviour is claimed.
+**Attempt 2026-12-12 01:23:05 UTC (helm revision 18): the pods were never created.** `helm upgrade ... --set goflow2.kind=DaemonSet
+--set goflow2.hostPort=true --set goflow2.service.type=ClusterIP` with nodes worker-1/-2 labelled `sanzu.io/ingress=true`: the DaemonSet
+rendered (container ports `hostPort` 2055/6343, Service ClusterIP, svclb gone) but `kubectl -n sanzu describe ds sanzu-goflow2` shows
+`FailedCreate ... violates PodSecurity "restricted:latest": hostPort (container "goflow2" uses hostPorts 2055, 6343)`; namespace `sanzu` is
+labelled `pod-security.kubernetes.io/enforce=restricted` (`kubectl get ns sanzu --show-labels`). DESIRED 2, CURRENT 0. The old Deployment pods had
+already been replaced, so goflow2 ingest was down about one minute until the lab-values Deployment was restored (revision 19, 01:24:20, pods Running).
+By the Pod Security Standards (kubernetes.io docs, "Pod Security Standards", HostPorts row) `baseline` forbids hostPort as well as `restricted`;
+that is documentation, **not tested here**. So: **a hostPort goflow2 needs a namespace with `enforce=privileged`** (or an exemption), which is a
+conscious relaxation of the chart's `restricted` posture for every pod in the namespace. No packet measurements for hostPort were taken.
+
+## Part D proof: a wrong sampler_address is detected (Deployment state, 2026-12-12)
+
+Release at helm revision 17 (this branch's chart with `lab-values.yaml` only, `monitoring.clusterCIDRs` 10.42.0.0/16, 10.43.0.0/16): Deployment, goflow2 pods on worker-1
+and worker-2, so **cp-1 (192.168.1.24) has none**.
+- Query check: the Helm exporters query (CIDRs filled in) and the Docker form (`CAST([], 'Array(String)')`) both run with `clickhouse-client` on
+  `chi-sanzu-sanzu-0-0-0` (as the default user: they return the `sanzu_exporter_unknown_flows` series); the scrape job `clickhouse-exporters`, run as `sanzu_metrics` with the new
+  `flow_count` column grant, is `up` = 1 and returns the series in the lab Prometheus (checked 01:14 UTC).
+- Proof: `nflow-generator -t 192.168.1.24 -p 2055` (docker container on this host) started 01:14:14. At the 01:15:44 query:
+  `sanzu_exporter_unknown_flows{exporter="10.42.0.10",cluster_address="1"}` = 1832 (10.42.0.10 is cp-1's svclb pod, as in Result 2). Alert `SanzuExporterClusterAddress`
+  (`for: 5m`): pending at the first poll, 01:15:49; firing at the poll of 01:19:50 (the previous poll, 01:19:20, still said pending). Generator removed 01:22:57.
+- `SanzuUnknownExporter` for 192.168.1.219 (the lab generators' address): pending during the proof. It is expected: the lab Connect rolled with the rebuilt inventory (which has a row for
+  192.168.1.219) at ~01:13, but the 15-minute window still held rows stored before; after that the series stops. Final state of this alert: see the end state.
+- **Not tested:** `SanzuUnknownExporter` firing in the lab (the proof window was shorter than its 15 m + 15 m window); the fixed-IP Docker demo; Docker stack checks.
 
 ## nflow-generator
 
