@@ -7,18 +7,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
-- Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
-  `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
-  record that has a non-minimal tag or length anywhere Connect's decoder reads, whatever `drop_large_unknown_fields` says
-  (minimal tags and lengths, unknown fields left out; no output uses them). Rows are unchanged; `sanzu_raw` and DLQ payloads keep
-  the original bytes. Tags of 2 to 9 bytes decoded before and still do. Replay such records with
-  `make dlq-replay ARGS="--class '^decode'"` (`--dry-run` first). New counter
-  `sanzu_protobuf_reencoded_total{reason="overlong_varint"|"large_field_number"}`.
-- Alert `SanzuFlowNativeFallback` (warning, 10 minutes): stored flows keep taking the Bloblang path (6.9x the Connect CPU per
-  stored row): reason `enum`, `metadata`, `data` or `data_file` at any rate, or `decode` beyond the malformed records sent to
-  `flows-dlq`. Runbook section and a Pipeline health row "Connect hot path" (fallbacks and re-encodings by reason).
-- k3s load kit: node CPU steal per run (INVALID verdict above 5 %), CPU per stored row and a replica-scaling driver (`loadtest/k8s/p3.sh`).
-- Benchmarks: the k3s lab's ceiling at a 50,000 flows/s target (`docs/benchmarks/k8s-lab-ceiling.md`): 50k is not reachable on that lab. It stores 8.6k rows/s with the loader running and 14.1-14.6k rows/s from a backlog, the same with 2, 4 or 6 Connect replicas, under 17-47 % CPU steal. The limit is hypervisor CPU, driven by ClickHouse's per-part cost on 2 shards x 2 replicas (1,073-2,120 CPU-us per row at 8.6-14.6k rows/s, 3,930 at 4.5k: mostly a per-part cost; Connect 70-142). goflow2 took 50k flows/s of NetFlow/IPFIX into Kafka with 0 drops. Includes a per-part cost breakdown and ranked levers (not implemented).
+## [0.2.0] - 2026-12-12
+
+Upgrading from 0.1.1: follow [docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md).
 
 Operations monitoring (Kafka lag in records and time, retention headroom, 23 operations alerts and the
 "Sanzu operations" dashboard) and accuracy guards: the collector's decode queue is bounded, Connect's ClickHouse insert settings are
@@ -352,6 +343,12 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   the same level (ClickHouse's own default for it is `trace`). On the k3s lab at `debug`, text_log took about 5,700 lines/s and
   1 GiB per replica. Checked by `tests/helm/assert_clickhouse.py` (render), `tests/security_docker.sh` (every system `*_log`
   table on both replicas, text_log free of debug lines) and `tests/helm_kind.sh`.
+- Alert `SanzuFlowNativeFallback` (warning, 10 minutes): stored flows keep taking the Bloblang path (6.9x the Connect CPU per
+  stored row): reason `enum`, `metadata`, `data` or `data_file` at any rate, or `decode` beyond the malformed records sent to
+  `flows-dlq`. Runbook section and a Pipeline health row "Connect hot path" (fallbacks and re-encodings by reason).
+- k3s load kit: node CPU steal per run (INVALID verdict above 5 %), CPU per stored row and a replica-scaling driver (`loadtest/k8s/p3.sh`).
+- Benchmarks: the k3s lab's ceiling at a 50,000 flows/s target (`docs/benchmarks/k8s-lab-ceiling.md`): 50k is not reachable on that lab. It stores 8.6k rows/s with the loader running and 14.1-14.6k rows/s from a backlog, the same with 2, 4 or 6 Connect replicas, under 17-47 % CPU steal. The limit is hypervisor CPU, driven by ClickHouse's per-part cost on 2 shards x 2 replicas (1,073-2,120 CPU-us per row at 8.6-14.6k rows/s, 3,930 at 4.5k: mostly a per-part cost; Connect 70-142). goflow2 took 50k flows/s of NetFlow/IPFIX into Kafka with 0 drops. Includes a per-part cost breakdown and ranked levers (not implemented).
+
 ### Changed
 
 - **The `sanzu_error` of an undecodable record** (DLQ stage `decode`) is now the official protobuf runtime's
@@ -390,8 +387,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   `clickhouse-forensics` (Docker sets all of them; restart ClickHouse and Grafana, as `make up` does when
   the files changed). The `grafana` user's time and memory limits can no longer be lifted by setting
   them to 0.
-- **Upgrade, Helm** (commands: [deploy/helm/README.md](deploy/helm/README.md#upgrading-an-existing-release);
-  run from 0.1.1 on kind, [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). In this order:
+- **Upgrade, Helm** (commands: [docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md#helm);
+  an earlier form of them was run from 0.1.1 on kind, [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). In this order:
   - Add the key `forensics-password` to the ClickHouse users Secret **first** (with
     `clickhouse.auth.existingSecret`, to your own Secret).
   - Set `images.connect` to your copy of the Sanzu Connect image: 0.1.1 ran the stock image, which this
@@ -490,9 +487,34 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   `make test` refuses a migration that ALTERs an insert view without that rename
   (`tests/migrations_mv_alter.sh`); `FAULTS=retry-block-restart` in `tests/insert_faults.py` re-sends one
   token across the migration and a one-replica restart, through both replicas.
+- **Migrations added since 0.1.1** (the upgrade applies them; steps in the upgrade guide): `0200` provenance columns, `0201`
+  and `0202` rollup reconciliation, `0203` exactly-once, `0204` provenance check, `0205` block numbers, `0211`
+  distinct-address sketches, `0212` address skip indexes, `0213` tiered raw storage, `0214` 5-minute sketch TTL,
+  `0300`-`0302` enricher columns, `0303` enricher rollup keys.
+- **Helm values changed since 0.1.1** (upgrade step for each):
+  - `images.connect`: `redpandadata/connect:4.121.0` to `ghcr.io/metajar/sanzu-connect`; `images.goflow2`:
+    `netsampler/goflow2:v2.2.7` to `ghcr.io/metajar/sanzu-goflow2`. Set both to images you can pull; the stock images fail the render.
+  - `connect.pipeline.inputBatchCount`, `inputBatchPeriod`: removed. Delete them from your values (see Removed).
+  - `connect.resources.limits.memory`: `3Gi` to unset (1Gi exactly-once, 3Gi at-least-once). If your values set it, decide whether to keep it.
+  - `connect.pipeline.checkpointLimit`: `20000` to unset (the pipeline's own default, 20000). No step.
+  - `goflow2.replicas`: `3` to unset (still 3 for a Deployment). No step.
+  - Added, with defaults (no step unless you want other values): `clickhouse.coldStorage.*`, `clickhouse.antiAffinity` /
+    `topologyKey` and the same under `clickhouse.keeper`, `clickhouse.forensicsLimits.*`, `clickhouse.queryCache.*`,
+    `clickhouse.systemLogTTLDays`, `clickhouse.logger.*`, `goflow2.kind` / `nodeSelector` / `tolerations` / `affinity`,
+    `goflow2.producer.*`, `goflow2.queueSize`, `goflow2.terminationGracePeriodSeconds`, `connect.delivery`, `connect.blocks.*`,
+    `connect.sink.*`, `connect.pipeline.mode`, `connect.extraCaSecrets`, `connect.goMemLimit`, `connect.enrichSnapshots.*`,
+    `enrichers.*`, `grafana.ingress.*`, `grafana.dashboards.operations.enabled`, `monitoring.clusterCIDRs` (set it: see the
+    guide), `monitoring.prometheusRules.ops.enabled`.
 
 ### Fixed
 
+- Valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
+  `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
+  record that has a non-minimal tag or length anywhere Connect's decoder reads, whatever `drop_large_unknown_fields` says
+  (minimal tags and lengths, unknown fields left out; no output uses them). Rows are unchanged; `sanzu_raw` and DLQ payloads keep
+  the original bytes. Tags of 2 to 9 bytes decoded before and still do. Replay such records with
+  `make dlq-replay ARGS="--class '^decode'"` (`--dry-run` first). New counter
+  `sanzu_protobuf_reencoded_total{reason="overlong_varint"|"large_field_number"}`.
 - **Security: one malformed record on `flows-raw` crash-looped Connect** (SIGSEGV in the `hyperpb` protobuf
   decoder that Connect uses on amd64 and arm64, found by fuzzing; `hyperpb` also read past the end of some
   records). Anyone able to write to `flows-raw` could stop ingestion: the record is never committed, so Connect
@@ -542,6 +564,11 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   the `sanzu_metrics` user is listed.
 - docs/rollups.md, `SanzuRollupMismatch`: before rebuilding a rollup from raw, run the provenance
   audit; if raw holds duplicate rows, rebuilding would copy them into the rollups.
+
+### Removed
+
+- Helm values `connect.pipeline.inputBatchCount` and `connect.pipeline.inputBatchPeriod` (`connect.blocks.*` replaces
+  them); setting either fails the render. Delete them from your values before upgrading.
 
 ### Known limitations
 

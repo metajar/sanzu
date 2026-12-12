@@ -15,7 +15,7 @@
 #      SANZU_KIND_UPGRADE=0  skip the upgrade phase
 #      SANZU_KIND_REPLAY=0   skip the DLQ replay Job phase
 #      SANZU_KIND_FROM=v0.1.1 instead of the phases above: install that ref, upgrade it to this tree by
-#                             the steps in deploy/helm/README.md, check data and tiered storage
+#                             the Helm steps of docs/upgrade-0.2.0.md, check data and tiered storage
 #      SANZU_KIND_COLD=1      instead: fresh install with coldStorage.enabled, check tiered storage
 #                             (both: tests/helm/kind/storage_check.sh)
 set -Eeuo pipefail
