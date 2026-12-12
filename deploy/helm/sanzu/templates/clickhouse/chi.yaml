@@ -200,8 +200,8 @@ spec:
       sanzu_metrics/grants/query:
         - GRANT SELECT ON system.parts
         - GRANT SHOW TABLES ON sanzu.*
-        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m
-        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes) ON sanzu.flows_1m_local
+        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes, flow_count) ON sanzu.flows_1m
+        - GRANT SELECT(time_received, exporter_address, exporter_name, sampling_rate, bytes, flow_count) ON sanzu.flows_1m_local
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h
         - GRANT SELECT(time_received, exporter_address, exporter_name) ON sanzu.flows_1h_local
         - GRANT SELECT ON sanzu.rollup_reconcile

@@ -301,6 +301,15 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   the exporter that sends to that node and nothing of the others. Exporters belong on a VIP that only nodes with a local collector
   announce (MetalLB documented, not tested): with k3s ServiceLB a node without a goflow2 pod delivers through the svclb pod with that
   pod's IP as the exporter address, and a flow already open to a node whose pod went away is lost until the pod returns.
+  `hostPort` / `hostNetwork` collectors are not offered: Pod Security `baseline` forbids them and the chart's namespace is
+  `restricted` (on the lab such a DaemonSet created no pods). The README has a MetalLB-beside-ServiceLB recipe (load-balancer class,
+  not tested with MetalLB); on k3s v1.37.3 ServiceLB was measured to ignore a Service that carries a `loadBalancerClass`.
+- **Misattributed or unknown exporters are detected**: new series `sanzu_exporter_unknown_flows{exporter, cluster_address}` in the
+  `clickhouse-exporters` scrape (flows in the last 15 minutes from addresses not in `exporters.csv`; `cluster_address="1"` when the address
+  is inside Helm `monitoring.clusterCIDRs`), alerts `SanzuUnknownExporter` (warning) and `SanzuExporterClusterAddress` (critical: NAT in front
+  of goflow2, per-exporter data attributed to a pod address). On the k3s lab traffic sent through the ServiceLB path made
+  `SanzuExporterClusterAddress` pend at the first scrape and fire about four minutes later. `sanzu_metrics` gains SELECT on
+  `flows_1m(_local).flow_count`. The Docker demo's generators (dynamic addresses) fire `SanzuUnknownExporter`.
 ### Changed
 
 - **The `sanzu_error` of an undecodable record** (DLQ stage `decode`) is now the official protobuf runtime's
@@ -345,6 +354,10 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     `clickhouse.auth.existingSecret`, to your own Secret).
   - Set `images.connect` to your copy of the Sanzu Connect image: 0.1.1 ran the stock image, which this
     chart refuses.
+  - If you keep a modified copy of the ClickHouse users file (Docker `users.d/sanzu-users.xml`) or override the chart's
+    `sanzu_metrics` grants, add SELECT on `flow_count` of `sanzu.flows_1m` and `sanzu.flows_1m_local`, or the
+    `clickhouse-exporters` scrape fails. On Kubernetes set `monitoring.clusterCIDRs` to the
+    cluster's pod and service ranges.
   - Set `images.goflow2` to your copy of the Sanzu goflow2 image (or pull `ghcr.io/metajar/sanzu-goflow2`): the
     chart passes producer flags the stock `netsampler/goflow2` image does not have, and refuses it.
   - Apply the new ClickHouseInstallation **before** `helm upgrade` and wait until every replica has the
