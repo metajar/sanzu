@@ -1,0 +1,6 @@
+window 33.4 s, rows stored 1047173 (31333/s), consumed (input_received) 1035497 (30983/s), host load 18.59 -> 22.14, lag 1514695.0 -> 1993350.0
+Connect CPU 144.6 s = 4.33 cores; CPU-us per stored row 138.1, per consumed row 139.6; alloc bytes/row 9112, mallocs/row 201.0
+sanzu_flow_fallback_total over the window: 0.0 (counter at window end per replica: [0.0, 0.0])
+ClickHouse cgroup CPU 170.0 s = 162.4 CPU-s per 1M rows (attributed from the logs 136.2 s); Keeper 10.9 s
+r1: cores 2.03, gc cycles 23 (0.69/s) pause 0.094 s, throttled 0 of 334 periods (0.0 s), GOGC 100.0 GOMEMLIMIT 819.1999969482422 MiB GOMAXPROCS 5.0, heap_inuse 491 MiB next_gc 553 MiB rss 840 MiB cgroup mem 845938688/1073741824, goroutines 76427
+r2: cores 2.29, gc cycles 27 (0.81/s) pause 0.114 s, throttled 0 of 334 periods (0.0 s), GOGC 100.0 GOMEMLIMIT 819.1999969482422 MiB GOMAXPROCS 5.0, heap_inuse 558 MiB next_gc 572 MiB rss 823 MiB cgroup mem 828706816/1073741824, goroutines 83133

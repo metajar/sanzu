@@ -1,0 +1,860 @@
+{
+ "t0": 1797052980,
+ "t1": 1797053014,
+ "replicas": {
+  "clickhouse-01": {
+   "queries": [
+    {
+     "user": "sanzu_ingest",
+     "kind": "Insert",
+     "initial": 1,
+     "n": 78,
+     "cpu_s": 23.759,
+     "wall_s": 41.45,
+     "read_rows": 1660188,
+     "written_rows": 1647831,
+     "sample": "INSERT INTO sanzu.flows FORMAT JSONEachRow\n"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 1,
+     "cpu_s": 0.09,
+     "wall_s": 0.1,
+     "read_rows": 55,
+     "written_rows": 0,
+     "sample": "SELECT name, value, labels, help, type FROM ( SELECT 'sanzu_rollup_mismatch_hours' AS name"
+    },
+    {
+     "user": "default",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.056,
+     "wall_s": 0.06,
+     "read_rows": 1688230,
+     "written_rows": 0,
+     "sample": "SELECT count() FROM sanzu.flows WHERE time_received >= toDateTime(1797052879)"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 1,
+     "cpu_s": 0.048,
+     "wall_s": 0.05,
+     "read_rows": 180394,
+     "written_rows": 0,
+     "sample": "SELECT name, value, labels, help, type FROM ( SELECT 'sanzu_exporter_last_flow_age_seconds"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 3,
+     "cpu_s": 0.037,
+     "wall_s": 0.05,
+     "read_rows": 126,
+     "written_rows": 0,
+     "sample": "SELECT name, value, map('database', database, 'table', table) AS labels, help, 'gauge' AS "
+    },
+    {
+     "user": "default",
+     "kind": "Select",
+     "initial": 1,
+     "n": 11,
+     "cpu_s": 0.019,
+     "wall_s": 0.03,
+     "read_rows": 11,
+     "written_rows": 0,
+     "sample": "SELECT 1"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 3,
+     "cpu_s": 0.012,
+     "wall_s": 0.01,
+     "read_rows": 111,
+     "written_rows": 0,
+     "sample": "SELECT 'sanzu_clickhouse_table_rows' AS name, sum(rows) AS value, map('database', database"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 1,
+     "cpu_s": 0.006,
+     "wall_s": 0.01,
+     "read_rows": 8,
+     "written_rows": 0,
+     "sample": "SELECT name, value, labels, help, type FROM ( SELECT 'sanzu_provenance_duplicate_rows' AS "
+    }
+   ],
+   "views": [
+    {
+     "view_name": "sanzu.flows_5m_mv",
+     "view_type": "Materialized",
+     "n": 78,
+     "cpu_s": 4.581,
+     "wall_s": 7.17,
+     "read_rows": 276698,
+     "written_rows": 226252
+    },
+    {
+     "view_name": "sanzu.flows_1h_mv",
+     "view_type": "Materialized",
+     "n": 78,
+     "cpu_s": 4.435,
+     "wall_s": 7,
+     "read_rows": 276698,
+     "written_rows": 226252
+    },
+    {
+     "view_name": "sanzu.flows_1m_mv",
+     "view_type": "Materialized",
+     "n": 78,
+     "cpu_s": 4.202,
+     "wall_s": 6.65,
+     "read_rows": 276698,
+     "written_rows": 226661
+    },
+    {
+     "view_name": "sanzu.flows_distinct_1h_mv",
+     "view_type": "Materialized",
+     "n": 78,
+     "cpu_s": 1.185,
+     "wall_s": 3.52,
+     "read_rows": 276698,
+     "written_rows": 207635
+    },
+    {
+     "view_name": "sanzu.flows_distinct_5m_mv",
+     "view_type": "Materialized",
+     "n": 78,
+     "cpu_s": 1.137,
+     "wall_s": 3.34,
+     "read_rows": 276698,
+     "written_rows": 207635
+    }
+   ],
+   "part_log": [
+    {
+     "event_type": "MergeParts",
+     "table": "flows_1m_local",
+     "n": 14,
+     "cpu_s": 7.026,
+     "wall_s": 7.9,
+     "rows": 698801,
+     "read_rows": 915657,
+     "bytes": 25075047
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_local",
+     "n": 13,
+     "cpu_s": 6.223,
+     "wall_s": 7.34,
+     "rows": 925457,
+     "read_rows": 925457,
+     "bytes": 30423166
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_5m_local",
+     "n": 15,
+     "cpu_s": 4.151,
+     "wall_s": 5.07,
+     "rows": 292292,
+     "read_rows": 507695,
+     "bytes": 10900375
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_1h_local",
+     "n": 15,
+     "cpu_s": 4.051,
+     "wall_s": 4.92,
+     "rows": 292292,
+     "read_rows": 507695,
+     "bytes": 10900375
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_distinct_1h_local",
+     "n": 16,
+     "cpu_s": 0.905,
+     "wall_s": 1.58,
+     "rows": 256195,
+     "read_rows": 469813,
+     "bytes": 7471526
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "metric_log",
+     "n": 1,
+     "cpu_s": 1.036,
+     "wall_s": 1.25,
+     "rows": 124,
+     "read_rows": 124,
+     "bytes": 446857
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_distinct_5m_local",
+     "n": 15,
+     "cpu_s": 0.683,
+     "wall_s": 1.21,
+     "rows": 239854,
+     "read_rows": 437620,
+     "bytes": 6994390
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "text_log",
+     "n": 2,
+     "cpu_s": 0.343,
+     "wall_s": 0.36,
+     "rows": 112960,
+     "read_rows": 112960,
+     "bytes": 5119158
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "query_log",
+     "n": 1,
+     "cpu_s": 0.059,
+     "wall_s": 0.07,
+     "rows": 1053,
+     "read_rows": 1053,
+     "bytes": 265154
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "query_views_log",
+     "n": 1,
+     "cpu_s": 0.037,
+     "wall_s": 0.05,
+     "rows": 1290,
+     "read_rows": 1290,
+     "bytes": 223530
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "asynchronous_metric_log",
+     "n": 1,
+     "cpu_s": 0.048,
+     "wall_s": 0.05,
+     "rows": 59638,
+     "read_rows": 59638,
+     "bytes": 73845
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "aggregated_zookeeper_log",
+     "n": 1,
+     "cpu_s": 0.024,
+     "wall_s": 0.04,
+     "rows": 17765,
+     "read_rows": 17765,
+     "bytes": 306185
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "part_log",
+     "n": 1,
+     "cpu_s": 0.035,
+     "wall_s": 0.04,
+     "rows": 2575,
+     "read_rows": 2575,
+     "bytes": 488659
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "processors_profile_log",
+     "n": 1,
+     "cpu_s": 0.03,
+     "wall_s": 0.03,
+     "rows": 4736,
+     "read_rows": 4736,
+     "bytes": 178089
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "background_schedule_pool_log",
+     "n": 1,
+     "cpu_s": 0.006,
+     "wall_s": 0.01,
+     "rows": 1089,
+     "read_rows": 1089,
+     "bytes": 56811
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "aggregated_zookeeper_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "metric_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "query_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "asynchronous_metric_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "background_schedule_pool_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_local",
+     "n": 14,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "text_log",
+     "n": 2,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_1h_local",
+     "n": 15,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_distinct_5m_local",
+     "n": 15,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "query_views_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "part_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "processors_profile_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_1m_local",
+     "n": 14,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_5m_local",
+     "n": 15,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_distinct_1h_local",
+     "n": 16,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    }
+   ],
+   "new_parts": [
+    {
+     "n": 520,
+     "rows": 1425519
+    }
+   ],
+   "parts": [
+    {
+     "max_parts_per_partition": 6
+    }
+   ]
+  },
+  "clickhouse-02": {
+   "queries": [
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.03,
+     "wall_s": 0.03,
+     "read_rows": 71,
+     "written_rows": 0,
+     "sample": "SELECT name, value, map('database', database, 'table', table) AS labels, help, 'gauge' AS "
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 1,
+     "cpu_s": 0.02,
+     "wall_s": 0.02,
+     "read_rows": 55,
+     "written_rows": 0,
+     "sample": "SELECT name, value, labels, help, type FROM ( SELECT 'sanzu_rollup_mismatch_hours' AS name"
+    },
+    {
+     "user": "default",
+     "kind": "Select",
+     "initial": 1,
+     "n": 11,
+     "cpu_s": 0.019,
+     "wall_s": 0.03,
+     "read_rows": 11,
+     "written_rows": 0,
+     "sample": "SELECT 1"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.01,
+     "wall_s": 0.01,
+     "read_rows": 69,
+     "written_rows": 0,
+     "sample": "SELECT 'sanzu_clickhouse_table_rows' AS name, sum(rows) AS value, map('database', database"
+    }
+   ],
+   "views": [],
+   "part_log": [
+    {
+     "event_type": "MergeParts",
+     "table": "flows_local",
+     "n": 13,
+     "cpu_s": 6.72,
+     "wall_s": 7.81,
+     "rows": 925457,
+     "read_rows": 925457,
+     "bytes": 30423166
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_1m_local",
+     "n": 14,
+     "cpu_s": 6.889,
+     "wall_s": 7.71,
+     "rows": 698801,
+     "read_rows": 915657,
+     "bytes": 25075047
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_1h_local",
+     "n": 15,
+     "cpu_s": 3.841,
+     "wall_s": 4.57,
+     "rows": 292292,
+     "read_rows": 507695,
+     "bytes": 10900375
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_1m_local",
+     "n": 78,
+     "cpu_s": 0,
+     "wall_s": 4.42,
+     "rows": 226661,
+     "read_rows": 0,
+     "bytes": 9846861
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_distinct_1h_local",
+     "n": 79,
+     "cpu_s": 0,
+     "wall_s": 4.31,
+     "rows": 210273,
+     "read_rows": 0,
+     "bytes": 6097483
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_5m_local",
+     "n": 78,
+     "cpu_s": 0,
+     "wall_s": 4.25,
+     "rows": 226252,
+     "read_rows": 0,
+     "bytes": 9830242
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_5m_local",
+     "n": 15,
+     "cpu_s": 3.497,
+     "wall_s": 4.21,
+     "rows": 292292,
+     "read_rows": 507695,
+     "bytes": 10900375
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_1h_local",
+     "n": 78,
+     "cpu_s": 0,
+     "wall_s": 4.1,
+     "rows": 226252,
+     "read_rows": 0,
+     "bytes": 9830246
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_distinct_5m_local",
+     "n": 78,
+     "cpu_s": 0,
+     "wall_s": 3.5,
+     "rows": 207635,
+     "read_rows": 0,
+     "bytes": 6021334
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_local",
+     "n": 79,
+     "cpu_s": 0,
+     "wall_s": 3.5,
+     "rows": 281134,
+     "read_rows": 0,
+     "bytes": 18671034
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_distinct_1h_local",
+     "n": 16,
+     "cpu_s": 0.833,
+     "wall_s": 1.61,
+     "rows": 256195,
+     "read_rows": 469813,
+     "bytes": 7471526
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "metric_log",
+     "n": 1,
+     "cpu_s": 1.327,
+     "wall_s": 1.48,
+     "rows": 124,
+     "read_rows": 124,
+     "bytes": 435167
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_distinct_5m_local",
+     "n": 15,
+     "cpu_s": 0.586,
+     "wall_s": 1.12,
+     "rows": 239854,
+     "read_rows": 437620,
+     "bytes": 6994390
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "query_log",
+     "n": 1,
+     "cpu_s": 0.048,
+     "wall_s": 0.06,
+     "rows": 276,
+     "read_rows": 276,
+     "bytes": 68082
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "asynchronous_metric_log",
+     "n": 1,
+     "cpu_s": 0.043,
+     "wall_s": 0.05,
+     "rows": 59519,
+     "read_rows": 59519,
+     "bytes": 70156
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "part_log",
+     "n": 1,
+     "cpu_s": 0.036,
+     "wall_s": 0.05,
+     "rows": 2547,
+     "read_rows": 2547,
+     "bytes": 406900
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "trace_log",
+     "n": 1,
+     "cpu_s": 0.038,
+     "wall_s": 0.04,
+     "rows": 8296,
+     "read_rows": 8296,
+     "bytes": 325448
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "aggregated_zookeeper_log",
+     "n": 1,
+     "cpu_s": 0.027,
+     "wall_s": 0.03,
+     "rows": 20771,
+     "read_rows": 20771,
+     "bytes": 362652
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "processors_profile_log",
+     "n": 1,
+     "cpu_s": 0.012,
+     "wall_s": 0.02,
+     "rows": 1007,
+     "read_rows": 1007,
+     "bytes": 43092
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "background_schedule_pool_log",
+     "n": 1,
+     "cpu_s": 0.015,
+     "wall_s": 0.02,
+     "rows": 1000,
+     "read_rows": 1000,
+     "bytes": 52782
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "processors_profile_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_1h_local",
+     "n": 15,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_distinct_5m_local",
+     "n": 15,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "part_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "background_schedule_pool_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "asynchronous_metric_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_local",
+     "n": 14,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "aggregated_zookeeper_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "query_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "metric_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_1m_local",
+     "n": 14,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_5m_local",
+     "n": 15,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_distinct_1h_local",
+     "n": 16,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "trace_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    }
+   ],
+   "new_parts": [
+    {
+     "n": 44,
+     "rows": 39181
+    }
+   ],
+   "parts": [
+    {
+     "max_parts_per_partition": 9
+    }
+   ]
+  }
+ }
+}
