@@ -38,7 +38,8 @@ check() {
 up() {
   need_out
   kc get job "$LOADGEN_JOB" >/dev/null 2>&1 && die "Job $LOADGEN_JOB exists: run.sh down first"
-  kc apply -f "$OUT/configmap.yaml"
+  # server-side: a client-side apply stores the whole ConfigMap again in an annotation (256 KiB limit)
+  kc apply --server-side --force-conflicts -f "$OUT/configmap.yaml"
   kc apply -f "$OUT/loadgen-job.yaml"
   echo "waiting for $PODS generator pods (image pull on first use)..."
   kc wait --for=condition=Ready pod -l app.kubernetes.io/component=loadgen --timeout=600s
