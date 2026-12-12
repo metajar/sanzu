@@ -42,6 +42,8 @@ spec:
   {{- end }}
   # goflow2 never calls the Kubernetes API.
   automountServiceAccountToken: false
+  # Room to flush queued flows on SIGTERM (values.yaml, goflow2.terminationGracePeriodSeconds).
+  terminationGracePeriodSeconds: {{ $v.terminationGracePeriodSeconds }}
   securityContext:
     {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "goflow2") | nindent 4 }}
   containers:

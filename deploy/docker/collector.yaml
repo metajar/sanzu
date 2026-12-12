@@ -19,6 +19,8 @@ services:
       context: ../../goflow2/build
       dockerfile: Dockerfile
     restart: unless-stopped
+    # Time to flush queued flows on SIGTERM before SIGKILL (Docker's default is 10 s; goflow2/README.md, "Producer").
+    stop_grace_period: 90s
     depends_on:
       kafka-init:
         condition: service_completed_successfully

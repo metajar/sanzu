@@ -18,7 +18,7 @@ do not use its `latest` or `v2` tags, which are not release builds.
 | `-transport.kafka.brokers` | `kafka:9092` | Internal PLAINTEXT listener. |
 | `-transport.kafka.topic` | `flows-raw` | Created by `kafka-init` (24 partitions). |
 | `-transport.kafka.hashing` | on | Partition by key, so one exporter -> one partition. |
-| `-transport.kafka.version` | `2.8.0` | sarama (v1.38.1 in goflow2) protocol level. Verified against apache/kafka 4.4.0: produce works. Kafka 4 dropped only very old API versions, which 2.8.0 does not use. |
+| `-transport.kafka.version` | `2.8.0` | sarama protocol level (the Sanzu build uses IBM/sarama v1.62.0). Verified against apache/kafka 4.4.0: produce works. Kafka 4 dropped only very old API versions, which 2.8.0 does not use. |
 | `-transport.kafka.flushfreq` | `1s` | Default is 5 s; shorter keeps end-to-end latency low. |
 | `-transport.kafka.acks` | `all` | Sanzu build. Upstream is hard-wired to acks=1 ([Producer](#producer)). |
 | `-transport.kafka.idempotent` | on | Sanzu build. A retried produce is not written twice ([Producer](#producer)). |
@@ -223,8 +223,17 @@ loses or duplicates flows in the short version is not built. 30 runs per cell (`
 
 The idempotent rows count with the modelled dedupe described above. The mock stores whatever it receives, so this shows the producer's behaviour, not a real broker's; the cluster runs
 ([docs/benchmarks/goflow2-producer.md](../docs/benchmarks/goflow2-producer.md)) are the proof against Kafka. The drop
-counter can also count flows at shutdown during an outage (`message received by producer in process of shutting down`)
-that were stored: it over-counts, never under-counts.
+counter counts every flow the producer gave up on, those given up during shutdown included, and at shutdown goflow2
+logs `kafka producer closed` with `flows_not_delivered` (ERROR when above 0). The bounds:
+
+- Flows are lost **uncounted** (and without that line) if the process is SIGKILLed before the producer's `Close`
+  returns: the grace period is shorter than the remaining retries, an OOM kill, or node loss.
+- `Close` during an outage can take far longer than 60 s (`retry.max` x `retry.backoff`), because metadata retries
+  nest inside it: with the shipped settings and a mock broker that stays down, `Close` took 4 min 8 s with a single
+  queued flow. The 90 s grace period (`goflow2.terminationGracePeriodSeconds`, `stop_grace_period`) does **not** cover
+  a shutdown during a long outage.
+- It can over-count: a flow reported as failed (e.g. `message received by producer in process of shutting down`)
+  may have been stored.
 
 **Rebuilding.** `make goflow2-image` builds `sanzu-goflow2:<version>` (Docker's `up` builds it too).
 To move to another upstream tag, change `GOFLOW2_TAG` and `GOFLOW2_COMMIT` in `build/Dockerfile`,

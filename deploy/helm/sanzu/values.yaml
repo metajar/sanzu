@@ -284,6 +284,12 @@ goflow2:
   # ~9.3 kB x N per listener when changing it; the queue is per -listen URL, shared
   # by its sockets (`count`), so `count` does not change the memory bound.
   queueSize: 1500
+  # Time between SIGTERM and SIGKILL. goflow2 flushes its queued flows on SIGTERM; flows still
+  # queued at SIGKILL are lost, not counted and not logged. Keep it above the produce retry
+  # budget (producer.retryMax x retryBackoff = 60 s; the Kubernetes default is 30 s). It does not
+  # cover a shutdown during a long broker outage, when giving up can take minutes (goflow2/README.md,
+  # "Producer").
+  terminationGracePeriodSeconds: 90
   resources:
     requests: {cpu: 500m, memory: 256Mi}
     limits: {memory: 512Mi}

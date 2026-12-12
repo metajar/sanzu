@@ -57,8 +57,13 @@ The exiting pod's own counter cannot be read after it is gone, so "the drop coun
 
 (A first attempt used `kill -TERM 1` through `kubectl exec`; it was refused, "Permission denied", so no signal was sent and it is not counted.)
 No flow went missing and the log has no error line: the shutdown flushes the buffer (two runs). The over-count in the mock test (`message received by producer in
-process of shutting down`) needs a retry still pending at the signal, i.e. a signal during a broker outage; that case was not run here. The counter can still count
-flows at shutdown during an outage that were in fact stored; it never under-counts.
+process of shutting down`) needs a retry still pending at the signal, i.e. a signal during a broker outage; that case was not run here.
+
+These two runs used the earlier build, whose `Close` did not count the flows it gave up on at shutdown. The current build counts every flow the producer gave up on,
+shutdown included, and logs `flows_not_delivered`. It was checked by a mock-broker test, not on the cluster. The bounds: flows are still lost uncounted if the process is
+SIGKILLed before `Close` returns (grace period shorter than the remaining retries, OOM kill, node loss); and the counter can over-count (a flow stored but reported as
+failed). In a mock test with the shipped settings and a broker that stayed down, `Close` took 4 min 8 s with one queued flow, so the 90 s grace period does not cover
+a shutdown during a long outage.
 
 ## Latency and throughput
 
@@ -72,5 +77,5 @@ tens of thousands of flows/s per collector. The measured part: while a broker wa
   (the exact-equality check above is what would catch a producer duplicate). On the stock image, 2 of the 4 H8 runs lost flows (24 and 72).
 - The stock image lost nothing in 2 of its 4 runs, so 4 clean runs here do not prove the loss is gone; they are consistent with it and the mock test (30 runs per failure mode,
   with a failure injected while a request is in flight) is the larger sample. A real-Kafka lost-reply case (a reply dropped between a live broker and the producer) was not run.
-- Not proven: behaviour at high rates, a signal during a broker outage, an outage longer than 60 s (the retries then run out, the flows are counted in the drop counter and the alert fires),
+- Not proven: behaviour at high rates, a signal during a broker outage, an outage long enough for the retries to run out (in the mock test that took minutes, not the nominal 60 s; the flows are then counted in the drop counter),
   and a broker lost beyond its replication.

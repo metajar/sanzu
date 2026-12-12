@@ -538,14 +538,28 @@ index 0000000..6daba26
 +	}
 +}
 diff --git a/transport/kafka/kafka.go b/transport/kafka/kafka.go
-index 8faa0a5..f42a1fc 100644
+index 8faa0a5..8a7c07d 100644
 --- a/transport/kafka/kafka.go
 +++ b/transport/kafka/kafka.go
-@@ -13,11 +13,24 @@ import (
+@@ -2,6 +2,7 @@
+ package kafka
+ 
+ import (
++	"context"
+ 	"crypto/tls"
+ 	"crypto/x509"
+ 	"encoding/pem"
+@@ -9,15 +10,30 @@ import (
+ 	"flag"
+ 	"fmt"
+ 	"io"
++	"log/slog"
+ 	"net"
  	"os"
  	"strconv"
  	"strings"
 +	"sync"
++	"sync/atomic"
  	"time"
  
  	"github.com/netsampler/goflow2/v2/transport"
@@ -561,13 +575,13 @@ index 8faa0a5..f42a1fc 100644
 +	droppedFlows = prometheus.NewCounter(prometheus.CounterOpts{
 +		Namespace: "goflow2",
 +		Name:      "kafka_dropped_flows_total",
-+		Help:      "Flows the Kafka producer gave up on after exhausting its retries (the flow is lost).",
++		Help:      "Flows the Kafka producer gave up on (retries exhausted, or failed during shutdown).",
 +	})
 +	registerMetrics sync.Once
  )
  
  // KafkaDriver sends formatted messages to Kafka topics.
-@@ -40,7 +53,20 @@ type KafkaDriver struct {
+@@ -40,9 +56,24 @@ type KafkaDriver struct {
  	kafkaVersion          string
  	kafkaCompressionCodec string
  
@@ -586,9 +600,14 @@ index 8faa0a5..f42a1fc 100644
 +	buf      chan *sarama.ProducerMessage
 +	bufDone  chan struct{}
  
- 	q chan bool
+-	q chan bool
++	// Sanzu patch: flows the producer gave up on, and closed when both producer channels are.
++	failed  atomic.Uint64
++	drained chan struct{}
  
-@@ -111,6 +137,17 @@ func (d *KafkaDriver) Prepare() error {
+ 	errors chan error
+ }
+@@ -111,6 +142,17 @@ func (d *KafkaDriver) Prepare() error {
  	flag.IntVar(&d.kafkaFlushBytes, "transport.kafka.flushbytes", int(sarama.MaxRequestSize), "Kafka flush bytes")
  	flag.DurationVar(&d.kafkaFlushFrequency, "transport.kafka.flushfreq", time.Second*5, "Kafka flush frequency")
  
@@ -606,7 +625,7 @@ index 8faa0a5..f42a1fc 100644
  	flag.BoolVar(&d.kafkaHashing, "transport.kafka.hashing", false, "Enable partition hashing")
  
  	flag.StringVar(&d.kafkaVersion, "transport.kafka.version", "2.8.0", "Kafka version")
-@@ -140,6 +177,35 @@ func (d *KafkaDriver) Init() error {
+@@ -140,6 +182,35 @@ func (d *KafkaDriver) Init() error {
  	kafkaConfig.Producer.Flush.Frequency = d.kafkaFlushFrequency
  	kafkaConfig.Producer.Partitioner = sarama.NewRoundRobinPartitioner
  
@@ -642,10 +661,11 @@ index 8faa0a5..f42a1fc 100644
  	if d.kafkaCompressionCodec != "" {
  		/*
  			// when upgrading sarama, replace with:
-@@ -270,12 +336,39 @@ func (d *KafkaDriver) Init() error {
+@@ -268,26 +339,57 @@ func (d *KafkaDriver) Init() error {
+ 	}
+ 	d.producer = kafkaProducer
  
- 	d.q = make(chan bool)
- 
+-	d.q = make(chan bool)
 +	if d.kafkaBufferMessages > 0 {
 +		d.buf = make(chan *sarama.ProducerMessage, d.kafkaBufferMessages)
 +		d.bufDone = make(chan struct{})
@@ -656,7 +676,7 @@ index 8faa0a5..f42a1fc 100644
 +			}
 +		}()
 +	}
-+
+ 
 +	registerMetrics.Do(func() {
 +		prometheus.MustRegister(droppedFlows)
 +		prometheus.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
@@ -671,18 +691,47 @@ index 8faa0a5..f42a1fc 100644
 +		}, func() float64 { return float64(cap(d.buf)) }))
 +	})
 +
++	// Sanzu patch. The only reader of the producer's channels, from Init until sarama closes
++	// them, so that every failure is counted, those at shutdown included. sarama's own Close()
++	// reads Errors() itself and would take some of them from us: Close uses AsyncClose().
++	d.failed.Store(0)
++	d.drained = make(chan struct{})
  	go func() {
- 		for {
+-		for {
++		defer close(d.drained)
++		failures, successes := kafkaProducer.Errors(), kafkaProducer.Successes()
++		for failures != nil || successes != nil {
  			select {
- 			case msg := <-kafkaProducer.Errors():
- 				var err error
- 				if msg != nil {
-+					// Every ProducerError is one flow sarama has given up on.
-+					droppedFlows.Inc()
- 					err = &KafkaTransportError{msg}
+-			case msg := <-kafkaProducer.Errors():
+-				var err error
+-				if msg != nil {
+-					err = &KafkaTransportError{msg}
++			case msg, ok := <-failures:
++				if !ok {
++					failures = nil
++					continue
  				}
++				// Every ProducerError is one flow sarama has given up on.
++				droppedFlows.Inc()
++				d.failed.Add(1)
  				select {
-@@ -297,16 +390,26 @@ func (d *KafkaDriver) Init() error {
+-				case d.errors <- err:
++				case d.errors <- &KafkaTransportError{msg}:
+ 				default:
+ 				}
+-
+-				if msg == nil {
+-					return
++			case _, ok := <-successes: // Return.Successes is false: only ever closed
++				if !ok {
++					successes = nil
+ 				}
+-			case <-d.q:
+-				return
+ 			}
+ 		}
+ 	}()
+@@ -297,21 +399,40 @@ func (d *KafkaDriver) Init() error {
  
  // Send publishes a message to Kafka.
  func (d *KafkaDriver) Send(key, data []byte) error {
@@ -700,25 +749,48 @@ index 8faa0a5..f42a1fc 100644
  	return nil
  }
  
- // Close stops the producer and releases resources.
+-// Close stops the producer and releases resources.
++// Close stops the producer and releases resources. It returns when every queued flow has been
++// delivered or given up on, which during a broker outage takes as long as the retries do: a
++// process killed before that loses the rest uncounted.
  func (d *KafkaDriver) Close() error {
+-	if err := d.producer.Close(); err != nil {
+-		close(d.q)
+-		return err
++	before := d.failed.Load()
 +	if d.buf != nil {
 +		// Flush what is queued before the producer is closed (Send is not called after Close).
 +		close(d.buf)
 +		<-d.bufDone
 +	}
- 	if err := d.producer.Close(); err != nil {
- 		close(d.q)
- 		return err
++	d.producer.AsyncClose()
++	<-d.drained
++
++	total := d.failed.Load()
++	level := slog.LevelInfo
++	if total > before {
++		level = slog.LevelError
+ 	}
+-	close(d.q)
++	slog.Log(context.Background(), level, "kafka producer closed",
++		slog.Uint64("flows_not_delivered", total-before),
++		slog.Uint64("flows_dropped_since_start", total))
+ 	return nil
+ }
+ 
 diff --git a/transport/kafka/resilience_test.go b/transport/kafka/resilience_test.go
 new file mode 100644
-index 0000000..226d62a
+index 0000000..b92b01f
 --- /dev/null
 +++ b/transport/kafka/resilience_test.go
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,179 @@
 +package kafka
 +
 +import (
++	"bytes"
++	"fmt"
++	"log/slog"
++	"strings"
 +	"testing"
 +	"time"
 +
@@ -814,6 +886,47 @@ index 0000000..226d62a
 +	}
 +	if dropped := restart(t, d, 3000, 5*time.Second); dropped == 0 {
 +		t.Fatal("goflow2 v2.2.7 defaults dropped nothing: the test does not reproduce the loss")
++	}
++}
++
++// Close with the broker gone and flows still queued: every one of them is given up on during
++// Close, and each must be in the drop counter (and in the one ERROR line Close logs).
++func TestCloseDuringOutageCountsEveryFlow(t *testing.T) {
++	const n = 200
++	var logged bytes.Buffer
++	old := slog.Default()
++	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
++	defer slog.SetDefault(old)
++
++	b := mockBroker(t, "", 3)
++	d := sanzu()
++	d.kafkaRetryMax, d.kafkaRetryBackoff = 5, 50*time.Millisecond
++	d.kafkaMetaRetryMax, d.kafkaMetaBackoff = 5, 50*time.Millisecond
++	d.kafkaBufferMessages = n
++	d.kafkaBrk, d.kafkaTopic, d.kafkaVersion = b.Addr(), "flows", "2.8.0"
++	d.kafkaFlushFrequency = 20 * time.Millisecond
++	d.kafkaFlushBytes = 1 << 20
++	d.kafkaMaxMsgBytes = 1000000
++	d.errors = make(chan error, 1) // nobody reads it: counting must not depend on that
++	before := dropped()
++	if err := d.Init(); err != nil {
++		t.Fatal(err)
++	}
++	b.Close() // nothing sent from here on can be delivered
++	for i := 0; i < n; i++ {
++		if err := d.Send([]byte("k"), []byte("v")); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if err := d.Close(); err != nil {
++		t.Logf("close: %.200v", err)
++	}
++	if got := dropped() - before; got != n {
++		t.Errorf("drop counter moved by %v, want %d (none of them was delivered)", got, n)
++	}
++	want := fmt.Sprintf("level=ERROR msg=\"kafka producer closed\" flows_not_delivered=%d ", n)
++	if !strings.Contains(logged.String(), want) {
++		t.Errorf("log %q does not contain %q", logged.String(), want)
 +	}
 +}
 +

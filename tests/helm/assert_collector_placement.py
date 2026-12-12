@@ -22,6 +22,8 @@ t.eq(dep["spec"]["replicas"], 3, "default: goflow2 Deployment replicas")
 t.ok(t.all(dflt, "PodDisruptionBudget", NAME), "default: goflow2 PDB")
 t.eq(t.all(dflt, "DaemonSet", NAME), [], "default: no goflow2 DaemonSet")
 dpod = dep["spec"]["template"]["spec"]
+# above the produce retry budget (600 x 100 ms); the Kubernetes default of 30 s is below it
+t.eq(dpod.get("terminationGracePeriodSeconds"), 90, "default: terminationGracePeriodSeconds")
 t.ok(dpod.get("topologySpreadConstraints"), "default: topology spread")
 for k in ("nodeSelector", "tolerations", "affinity"):
     t.ok(k not in dpod, f"default: no {k}")
@@ -38,7 +40,8 @@ t.eq(spod.get("nodeSelector"), {"sanzu.io/ingress": "true"}, "daemonset: nodeSel
 t.eq(spod.get("tolerations"), [{"key": "sanzu-ingress", "operator": "Exists", "effect": "NoSchedule"}],
      "daemonset: tolerations")
 t.ok("topologySpreadConstraints" not in spod, "daemonset: no topology spread")
-for k in ("containers", "volumes", "securityContext", "automountServiceAccountToken", "imagePullSecrets"):
+for k in ("containers", "volumes", "securityContext", "automountServiceAccountToken", "imagePullSecrets",
+          "terminationGracePeriodSeconds"):
     t.eq(spod.get(k), dpod.get(k), f"daemonset: pod spec {k} identical to the Deployment's")
 t.eq(dig(ds, "spec", "template", "metadata"), dig(dep, "spec", "template", "metadata"),
      "daemonset: pod labels and annotations identical to the Deployment's")
