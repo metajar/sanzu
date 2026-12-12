@@ -71,6 +71,13 @@ Connect memory limit 1G = the shipped default, no overrides):
   part; `keeper-stall`: the sink counted a failed INSERT; `ch-kill`: unfinished INSERT parts or a counted failed
   INSERT; `connect-kill`: a stored record with an uncommitted offset; `replica-down-*`: a partition held with
   `reason=visibility`; `group-reset`/`replay-late`: `already_stored` at least the replayed records.
+- **Connect's logs are kept by default**, in `EO_LOG_DIR` or `.ci-logs/eo-faults/<UTC yyyymmddTHHMMSSZ>/`
+  (git-ignored). The directory is printed at the start, on the summary lines and in the `FAIL` block, where each
+  failing fault's line names its files. Per fault and attempt (`replay-late#2` is the second), passed, missed or
+  failed: `<fault>.connect.log` (the stack's Connect at the end of the attempt), `<fault>.<clone>.log` (each
+  extra Connect) and `<fault>.connect.<n>.log` for a container that was about to be removed (every recreate, e.g.
+  `midnight`'s two; `setup.connect.1.log` is the one found at the start of the run). Each is one `docker logs -t`,
+  stdout and stderr in order.
 - **Midnight datasets** `midnight` (rising `time_received`, +-2 s skew, one day crossing per partition, Connect
   killed mid-run and restarted with other block boundaries, 2 day partitions required) and `midnight-alt` (200 rows,
   the day alternating on every record = the worst case). The provenance audit's gap counts are **not judged** for
@@ -79,10 +86,15 @@ Connect memory limit 1G = the shipped default, no overrides):
 - **Dead-lettered records are accounted for**: `missing > dead_lettered` fails, not `missing`.
 - **Interleaved days in one partition cost one INSERT per run** (one claim = one day partition, design 3.2):
   `midnight-alt` made 93 INSERTs for 200 rows.
+  With `midnight`'s +-2 s skew this is about 1,810 day runs, each 1 INSERT + 1 detail lookup, serial per partition:
+  at about 7 INSERTs/s the drain after the kill takes about 250 s. So the wait for the commit is by progress, not a
+  fixed time: it fails after `NO_PROGRESS_S` (120) with no committed offset of a partition still behind advancing and
+  no `sanzu_sink_inserts_total` / `detail_lookups_total` increase in any Connect, or at `DRAIN_MAX_S` (900); the
+  message says which and lists the partitions behind. The note records `drain_seconds`.
 - **Rollup shortfalls are findings, never silent**: after a fault the harness compares raw with each rollup for the
   last 6 hours at rest (Connect stopped), records the difference per hour and rollup, the differing minutes, the
   parts near them (`part_log`), every INSERT with the same `insert_deduplication_token` and the sink counters in
-  `$EO_LOG_DIR/rollup-findings.jsonl` and as a `FINDING:` line, and only then rebuilds the hour from raw
+  `rollup-findings.jsonl` in the run's log directory (below) and as a `FINDING:` line, and only then rebuilds the hour from raw
   (`docs/rollups.md`: `SET deduplicate_insert = 'disable'`, `ALTER TABLE … DELETE … SETTINGS mutations_sync = 2`,
   `INSERT … SELECT … GROUP BY ALL`; a lightweight DELETE is refused on `flows_local` since migration 0203).
   The test hour is the newest **closed** hour (the 15-minute `rollup_reconcile_mv` never looks at the current
@@ -125,13 +137,31 @@ Connect memory limit 1G = the shipped default, no overrides):
 | `zombie-late` | a Connect whose replies are delayed writes after its partition moved | a late writer cannot duplicate |
 | `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold; after `CONNECT_SINK_VISIBILITY_TIMEOUT` the block is stored again and counted (`unverified_blocks`) |
 | `group-reset` | offsets reset to each partition's **first test record** (`GROUP_RESET_TO=start`, not the topic start; `earliest` is the topic start) | every replayed row `already_stored`, raw and rollups unchanged |
-| `replay-late` | window 0 + a second consumer replays | `already_stored` >= 1, 0 duplicates |
+| `replay-late` | both consumers frozen, window 0, one killed, the other replays its partitions (below) | `already_stored` >= 1, 0 duplicates |
 | `data-error-bisect` | one record violates a CHECK constraint | the block bisects: 9,999 stored, 1 in the DLQ, `unexplained` 0 |
 | `dlq-replay-twice` | the DLQ record is replayed twice | stored once |
 | `sigterm-during-unknown-insert` | an INSERT hangs on the Keeper failpoint (armed before Connect starts); Connect is stopped (SIGTERM, or SIGKILL with `SIGTERM_FAULT_KILL=1`) while it hangs; restart; drain | raw 0 missing / 0 duplicates; rollups equal raw; heals/counts match the difference (see table) |
 | `catch-up` | 900,000-record backlog, Connect started at the shipped limit | no OOM kill, 0 restarts, peak RSS, drain rate, 0 missing / 0 duplicates |
-| `mv-race` | writer A's INSERT (token T) commits raw, an MV push fails and is never healed; writer B sends T with longer content | rollups end over raw (the sink is not involved); the reconciliation reports it; rebuild heals it |
+| `mv-race` | (constraint checked on every replica, below) writer A's INSERT (token T) commits raw, an MV push fails and is never healed; writer B sends T with longer content | rollups end over raw (the sink is not involved); the reconciliation reports it; rebuild heals it |
 | `mv-modify-query` (retry-block after `ALTER … MODIFY QUERY` of the three MVs) | | cancelled: wave-b found the cause (an MV push's dedup id carries the view UUID after any ALTER of the MV in that process); covered by wave-b's regression test; with the ALTER alone my re-sends (all sent after it) deduplicate |
+
+**How `replay-late` is injected.** Kafka stays up: a paused Kafka's kernel still accepts the commits Connect sends
+and applies them at the unpause, so nothing is left to replay (the reason `freeze_kill_connect` freezes Connect). A
+second Connect joins; the partitions of the first are read from the group (`--members --verbose`); at 30 % of a
+600,000-record backlog both are frozen (`docker pause`), 3 s pass, `replicated_deduplication_window` is set to 0,
+Keeper's block ids are waited away and the first is SIGKILLed. Before the second runs again, the precondition is
+checked: some stored test row on the dead one's partitions is at or above its partition's committed offset. If not,
+the attempt misses (and is re-armed); if so, `already_stored` = 0 is a failure. The evidence (partitions, committed
+offsets, count of such rows) is in the fault's note. The second Connect must also be frozen with no INSERT
+unanswered (`system.processes` / `query_log` by its address; up to 6 freezes, else a miss): the sink re-sends an
+unanswered INSERT identically, and with the block ids gone that would store it twice, which is the window violation
+itself and not what a replay does.
+
+**How `mv-race` arms its constraint.** `ADD`/`DROP CONSTRAINT` on a Replicated table runs on one replica per shard
+and the others apply it from the replication log, so writer A's INSERT could land where it was not yet in force.
+Both run with `SETTINGS alter_sync = 2`, and every replica's table definition is then checked (present before A,
+absent before B; 60 s, else a failure naming the replica). The seconds until each replica showed it are in the note
+(`constraint_present_after_s`, `constraint_absent_after_s`).
 
 ### Results
 
