@@ -22,8 +22,10 @@ t.eq(dep["spec"]["replicas"], 3, "default: goflow2 Deployment replicas")
 t.ok(t.all(dflt, "PodDisruptionBudget", NAME), "default: goflow2 PDB")
 t.eq(t.all(dflt, "DaemonSet", NAME), [], "default: no goflow2 DaemonSet")
 dpod = dep["spec"]["template"]["spec"]
-# above the produce retry budget (600 x 100 ms); the Kubernetes default of 30 s is below it
+# above the producer's shutdown deadline (closetimeout); the Kubernetes default of 30 s is not
 t.eq(dpod.get("terminationGracePeriodSeconds"), 90, "default: terminationGracePeriodSeconds")
+args = next(c for c in dpod["containers"] if c["name"] == "goflow2")["args"]
+t.ok("-transport.kafka.closetimeout=60s" in args, "default: closetimeout 60s, below the grace period")
 t.ok(dpod.get("topologySpreadConstraints"), "default: topology spread")
 for k in ("nodeSelector", "tolerations", "affinity"):
     t.ok(k not in dpod, f"default: no {k}")

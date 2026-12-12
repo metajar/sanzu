@@ -20,6 +20,7 @@
             "retryBackoff": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
             "metadataRetryMax": {"type": "integer", "minimum": 0},
             "metadataRetryBackoff": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
+            "closeTimeout": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
             "metadataRefresh": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
             "bufferMessages": {"type": "integer", "minimum": 0}
           }

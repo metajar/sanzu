@@ -270,6 +270,10 @@ goflow2:
     metadataRetryMax: 600     # ... and the same for finding the new leader (a flow is dropped,
     metadataRetryBackoff: 100ms  # and counted, only when this is exhausted)
     metadataRefresh: 1m
+    # Shutdown deadline: this long after SIGTERM, the flows not yet delivered are given up, counted
+    # and logged. Must be below goflow2.terminationGracePeriodSeconds (the chart refuses otherwise):
+    # at SIGKILL the rest is lost uncounted.
+    closeTimeout: 60s
     # Flows held in memory while the producer is stalled (~0.4 kB each, so 100000 = ~40 MB; keep
     # it well under resources.limits.memory). When it is full the UDP receive queue fills and
     # the excess is counted by goflow2_flow_dropped_packets_total / SanzuCollectorUdpLoss.
@@ -284,11 +288,8 @@ goflow2:
   # ~9.3 kB x N per listener when changing it; the queue is per -listen URL, shared
   # by its sockets (`count`), so `count` does not change the memory bound.
   queueSize: 1500
-  # Time between SIGTERM and SIGKILL. goflow2 flushes its queued flows on SIGTERM; flows still
-  # queued at SIGKILL are lost, not counted and not logged. Keep it above the produce retry
-  # budget (producer.retryMax x retryBackoff = 60 s; the Kubernetes default is 30 s). It does not
-  # cover a shutdown during a long broker outage, when giving up can take minutes (goflow2/README.md,
-  # "Producer").
+  # Time between SIGTERM and SIGKILL (the Kubernetes default is 30 s). Above producer.closeTimeout,
+  # so that goflow2 has logged what it could not deliver before it is killed.
   terminationGracePeriodSeconds: 90
   resources:
     requests: {cpu: 500m, memory: 256Mi}

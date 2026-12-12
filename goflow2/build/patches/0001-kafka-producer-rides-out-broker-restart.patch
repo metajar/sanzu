@@ -220,6 +220,32 @@ index 5fe4250..4fc6f8f 100644
  golang.org/x/tools v0.0.0-20180917221912-90fa682c2a6e/go.mod h1:n7NCudcB/nEzxVGmLbDWY5pfWTLqBcC2KZ6jyYvM4mQ=
  golang.org/x/tools v0.0.0-20191119224855-298f0cb1881e/go.mod h1:b+2E5dAYhXwXZwtnZ6UAqBI28+e2cm9otk0dWdXHAEo=
  golang.org/x/tools v0.1.12/go.mod h1:hNGJHUnrk76NpqgfD5Aqm5Crs+Hm0VOH/i9J2+nxYbc=
+diff --git a/pkg/goflow2/app/app.go b/pkg/goflow2/app/app.go
+index a275374..0b0b88c 100644
+--- a/pkg/goflow2/app/app.go
++++ b/pkg/goflow2/app/app.go
+@@ -15,6 +15,7 @@ import (
+ 	"github.com/netsampler/goflow2/v2/pkg/goflow2/httpserver"
+ 	"github.com/netsampler/goflow2/v2/pkg/goflow2/listen"
+ 	"github.com/netsampler/goflow2/v2/pkg/goflow2/logging"
++	"github.com/netsampler/goflow2/v2/transport"
+ 	"github.com/netsampler/goflow2/v2/utils/debug"
+ )
+ 
+@@ -158,6 +159,13 @@ func (a *App) Wait() <-chan error {
+ func (a *App) Shutdown(ctx context.Context) {
+ 	a.collecting.Store(false)
+ 
++	// Sanzu patch: start the transport's shutdown deadline first. Stopping the collector waits for
++	// decoders that may be blocked in Send (Kafka down, queue full).
++	if t, ok := a.transport.(*transport.Transport); ok {
++		if d, ok := t.TransportDriver.(interface{ BeginClose() }); ok {
++			d.BeginClose()
++		}
++	}
+ 	a.collector.Stop()
+ 	a.producer.Close()
+ 	if err := a.transport.Close(); err != nil {
 diff --git a/transport/kafka/duplicates_test.go b/transport/kafka/duplicates_test.go
 new file mode 100644
 index 0000000..6daba26
@@ -538,7 +564,7 @@ index 0000000..6daba26
 +	}
 +}
 diff --git a/transport/kafka/kafka.go b/transport/kafka/kafka.go
-index 8faa0a5..8a7c07d 100644
+index 8faa0a5..0f675d7 100644
 --- a/transport/kafka/kafka.go
 +++ b/transport/kafka/kafka.go
 @@ -2,6 +2,7 @@
@@ -581,10 +607,11 @@ index 8faa0a5..8a7c07d 100644
  )
  
  // KafkaDriver sends formatted messages to Kafka topics.
-@@ -40,9 +56,24 @@ type KafkaDriver struct {
+@@ -40,9 +56,37 @@ type KafkaDriver struct {
  	kafkaVersion          string
  	kafkaCompressionCodec string
  
+-	producer sarama.AsyncProducer
 +	// Sanzu patch.
 +	kafkaAcks           string
 +	kafkaRetryMax       int
@@ -595,19 +622,32 @@ index 8faa0a5..8a7c07d 100644
 +	kafkaIdempotent     bool
 +	kafkaMaxOpen        int
 +	kafkaBufferMessages int
-+
- 	producer sarama.AsyncProducer
-+	buf      chan *sarama.ProducerMessage
-+	bufDone  chan struct{}
  
 -	q chan bool
-+	// Sanzu patch: flows the producer gave up on, and closed when both producer channels are.
-+	failed  atomic.Uint64
-+	drained chan struct{}
++	producer sarama.AsyncProducer
++	buf      chan *sarama.ProducerMessage
++	bufDone  chan struct{}
++
++	// Sanzu patch: accounting of the flows handed to the producer, and the shutdown deadline.
++	kafkaCloseTimeout time.Duration
++	accepted          atomic.Int64  // flows taken by Send (queued here or in sarama)
++	lost              atomic.Uint64 // flows counted in droppedFlows
++	drained           chan struct{} // closed when both producer channels are
++
++	mu          sync.Mutex // guards succeeded, failed, abandoned
++	succeeded   int64
++	failed      int64
++	abandoned   bool // the deadline expired: the flows still in flight have been counted
++	beginClose  *sync.Once
++	abort       chan struct{} // closed kafkaCloseTimeout after BeginClose
++	lostAtBegin uint64
++
++	sendMu sync.RWMutex // Send holds it shared, Close takes it to stop further Sends
++	closed bool
  
  	errors chan error
  }
-@@ -111,6 +142,17 @@ func (d *KafkaDriver) Prepare() error {
+@@ -111,6 +155,18 @@ func (d *KafkaDriver) Prepare() error {
  	flag.IntVar(&d.kafkaFlushBytes, "transport.kafka.flushbytes", int(sarama.MaxRequestSize), "Kafka flush bytes")
  	flag.DurationVar(&d.kafkaFlushFrequency, "transport.kafka.flushfreq", time.Second*5, "Kafka flush frequency")
  
@@ -621,11 +661,20 @@ index 8faa0a5..8a7c07d 100644
 +	flag.BoolVar(&d.kafkaIdempotent, "transport.kafka.idempotent", false, "Idempotent producer (forces acks=all and one in-flight request per broker): a produce retried after a lost reply is not written twice. Needs sarama >= 1.61.1")
 +	flag.IntVar(&d.kafkaMaxOpen, "transport.kafka.maxopenrequests", 5, "Unacknowledged produce requests per broker. 1 keeps the order of retried batches and, with acks=all, stops a retry from reordering")
 +	flag.IntVar(&d.kafkaBufferMessages, "transport.kafka.buffer.messages", 0, "Messages queued in memory between the decoder and the producer (0: none). When it is full Send blocks, so the UDP receive queue fills and drops are counted there")
++	flag.DurationVar(&d.kafkaCloseTimeout, "transport.kafka.closetimeout", time.Minute, "Time from the start of shutdown after which the flows not yet delivered are given up, counted in goflow2_kafka_dropped_flows_total and logged (0: no limit). Keep it below the time between SIGTERM and SIGKILL")
 +
  	flag.BoolVar(&d.kafkaHashing, "transport.kafka.hashing", false, "Enable partition hashing")
  
  	flag.StringVar(&d.kafkaVersion, "transport.kafka.version", "2.8.0", "Kafka version")
-@@ -140,6 +182,35 @@ func (d *KafkaDriver) Init() error {
+@@ -133,13 +189,45 @@ func (d *KafkaDriver) Init() error {
+ 
+ 	kafkaConfig := sarama.NewConfig()
+ 	kafkaConfig.Version = kafkaConfigVersion
+-	kafkaConfig.Producer.Return.Successes = false
++	kafkaConfig.Producer.Return.Successes = true // Sanzu patch: needed to know what is in flight
+ 	kafkaConfig.Producer.Return.Errors = true
+ 	kafkaConfig.Producer.MaxMessageBytes = d.kafkaMaxMsgBytes
+ 	kafkaConfig.Producer.Flush.Bytes = d.kafkaFlushBytes
  	kafkaConfig.Producer.Flush.Frequency = d.kafkaFlushFrequency
  	kafkaConfig.Producer.Partitioner = sarama.NewRoundRobinPartitioner
  
@@ -654,6 +703,9 @@ index 8faa0a5..8a7c07d 100644
 +		kafkaConfig.Producer.RequiredAcks = sarama.WaitForAll
 +		kafkaConfig.Net.MaxOpenRequests = 1
 +	}
++	if d.kafkaCloseTimeout < 0 {
++		return fmt.Errorf("transport.kafka.closetimeout must be >= 0")
++	}
 +	if d.kafkaBufferMessages < 0 {
 +		return fmt.Errorf("transport.kafka.buffer.messages must be >= 0")
 +	}
@@ -661,11 +713,17 @@ index 8faa0a5..8a7c07d 100644
  	if d.kafkaCompressionCodec != "" {
  		/*
  			// when upgrading sarama, replace with:
-@@ -268,26 +339,57 @@ func (d *KafkaDriver) Init() error {
+@@ -268,26 +356,70 @@ func (d *KafkaDriver) Init() error {
  	}
  	d.producer = kafkaProducer
  
 -	d.q = make(chan bool)
++	d.accepted.Store(0)
++	d.lost.Store(0)
++	d.succeeded, d.failed, d.abandoned, d.closed, d.lostAtBegin = 0, 0, false, false, 0
++	d.beginClose = new(sync.Once)
++	d.abort = make(chan struct{})
++
 +	if d.kafkaBufferMessages > 0 {
 +		d.buf = make(chan *sarama.ProducerMessage, d.kafkaBufferMessages)
 +		d.bufDone = make(chan struct{})
@@ -694,7 +752,6 @@ index 8faa0a5..8a7c07d 100644
 +	// Sanzu patch. The only reader of the producer's channels, from Init until sarama closes
 +	// them, so that every failure is counted, those at shutdown included. sarama's own Close()
 +	// reads Errors() itself and would take some of them from us: Close uses AsyncClose().
-+	d.failed.Store(0)
 +	d.drained = make(chan struct{})
  	go func() {
 -		for {
@@ -710,10 +767,14 @@ index 8faa0a5..8a7c07d 100644
 +				if !ok {
 +					failures = nil
 +					continue
- 				}
++				}
 +				// Every ProducerError is one flow sarama has given up on.
-+				droppedFlows.Inc()
-+				d.failed.Add(1)
++				d.mu.Lock()
++				if !d.abandoned {
++					d.failed++
++					d.drop(1)
+ 				}
++				d.mu.Unlock()
  				select {
 -				case d.errors <- err:
 +				case d.errors <- &KafkaTransportError{msg}:
@@ -722,16 +783,20 @@ index 8faa0a5..8a7c07d 100644
 -
 -				if msg == nil {
 -					return
-+			case _, ok := <-successes: // Return.Successes is false: only ever closed
++			case _, ok := <-successes:
 +				if !ok {
 +					successes = nil
++					continue
  				}
 -			case <-d.q:
 -				return
++				d.mu.Lock()
++				d.succeeded++
++				d.mu.Unlock()
  			}
  		}
  	}()
-@@ -297,21 +399,40 @@ func (d *KafkaDriver) Init() error {
+@@ -297,21 +429,113 @@ func (d *KafkaDriver) Init() error {
  
  // Send publishes a message to Kafka.
  func (d *KafkaDriver) Send(key, data []byte) error {
@@ -741,49 +806,122 @@ index 8faa0a5..8a7c07d 100644
  		Key:   sarama.ByteEncoder(key),
  		Value: sarama.ByteEncoder(data),
  	}
-+	if d.buf != nil {
-+		d.buf <- msg
-+	} else {
-+		d.producer.Input() <- msg
++	// Sanzu patch: a flow refused here (after the shutdown deadline, or after Close) is counted.
++	d.sendMu.RLock()
++	defer d.sendMu.RUnlock()
++	if d.closed {
++		d.drop(1)
++		return nil
++	}
++	var in chan<- *sarama.ProducerMessage = d.buf
++	if d.buf == nil {
++		in = d.producer.Input()
++	}
++	select {
++	case <-d.abort:
++		d.drop(1)
++		return nil
++	default:
++	}
++	d.accepted.Add(1)
++	select {
++	case in <- msg:
++	case <-d.abort:
++		d.accepted.Add(-1)
++		d.drop(1)
 +	}
  	return nil
  }
  
 -// Close stops the producer and releases resources.
-+// Close stops the producer and releases resources. It returns when every queued flow has been
-+// delivered or given up on, which during a broker outage takes as long as the retries do: a
-+// process killed before that loses the rest uncounted.
++// drop counts flows that are not delivered.
++func (d *KafkaDriver) drop(n uint64) {
++	droppedFlows.Add(float64(n))
++	d.lost.Add(n)
++}
++
++// BeginClose starts the shutdown deadline (transport.kafka.closetimeout). The application calls it
++// before it stops the collector: with a full queue the decoders are blocked in Send, and stopping
++// them waits for that. When the deadline passes, Send stops blocking.
++func (d *KafkaDriver) BeginClose() {
++	d.beginClose.Do(func() {
++		d.lostAtBegin = d.lost.Load()
++		if d.kafkaCloseTimeout > 0 {
++			abort := d.abort
++			time.AfterFunc(d.kafkaCloseTimeout, func() { close(abort) })
++		}
++	})
++}
++
++// Close stops the producer. It returns when every flow has been delivered or given up on, or at
++// the shutdown deadline: what is then still in flight is counted as not delivered (some of it may
++// in fact be stored) and lost when the process exits. Sarama is left running until then.
  func (d *KafkaDriver) Close() error {
 -	if err := d.producer.Close(); err != nil {
 -		close(d.q)
 -		return err
-+	before := d.failed.Load()
-+	if d.buf != nil {
-+		// Flush what is queued before the producer is closed (Send is not called after Close).
-+		close(d.buf)
-+		<-d.bufDone
-+	}
-+	d.producer.AsyncClose()
-+	<-d.drained
++	d.BeginClose()
++	d.sendMu.Lock()
++	d.closed = true
++	d.sendMu.Unlock()
 +
-+	total := d.failed.Load()
++	go func() {
++		if d.buf != nil {
++			// Flush what is queued before the producer is closed (nothing sends on buf any more).
++			close(d.buf)
++			<-d.bufDone
++		}
++		// Not producer.Close(): it reads Errors() itself and would take some from the counter.
++		d.producer.AsyncClose()
++	}()
++
++	expired := false
++	select {
++	case <-d.drained:
++	case <-d.abort:
++		select {
++		case <-d.drained:
++		default:
++			expired = true
++		}
++	}
++	if expired {
++		d.mu.Lock()
++		d.abandoned = true
++		if inFlight := d.accepted.Load() - d.succeeded - d.failed; inFlight > 0 {
++			d.drop(uint64(inFlight))
++		}
++		d.mu.Unlock()
++	}
++
++	total := d.lost.Load()
++	notDelivered := total - d.lostAtBegin
++	// Sends refused by the deadline while the collector was stopping count too.
++	deadline := false
++	select {
++	case <-d.abort:
++		deadline = true
++	default:
++	}
 +	level := slog.LevelInfo
-+	if total > before {
++	if notDelivered > 0 {
 +		level = slog.LevelError
  	}
 -	close(d.q)
 +	slog.Log(context.Background(), level, "kafka producer closed",
-+		slog.Uint64("flows_not_delivered", total-before),
-+		slog.Uint64("flows_dropped_since_start", total))
++		slog.Uint64("flows_not_delivered", notDelivered),
++		slog.Uint64("flows_dropped_since_start", total),
++		slog.Bool("close_deadline_expired", deadline),
++		slog.Duration("close_timeout", d.kafkaCloseTimeout))
  	return nil
  }
  
 diff --git a/transport/kafka/resilience_test.go b/transport/kafka/resilience_test.go
 new file mode 100644
-index 0000000..b92b01f
+index 0000000..2530c87
 --- /dev/null
 +++ b/transport/kafka/resilience_test.go
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,254 @@
 +package kafka
 +
 +import (
@@ -889,44 +1027,119 @@ index 0000000..b92b01f
 +	}
 +}
 +
-+// Close with the broker gone and flows still queued: every one of them is given up on during
-+// Close, and each must be in the drop counter (and in the one ERROR line Close logs).
-+func TestCloseDuringOutageCountsEveryFlow(t *testing.T) {
-+	const n = 200
-+	var logged bytes.Buffer
++// outage returns a driver whose broker is gone, and the log it writes to.
++func outage(t *testing.T, retries, buffer int, closeTimeout time.Duration) (*KafkaDriver, *bytes.Buffer) {
++	t.Helper()
++	logged := &bytes.Buffer{}
 +	old := slog.Default()
-+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
-+	defer slog.SetDefault(old)
++	slog.SetDefault(slog.New(slog.NewTextHandler(logged, nil)))
++	t.Cleanup(func() { slog.SetDefault(old) })
 +
 +	b := mockBroker(t, "", 3)
 +	d := sanzu()
-+	d.kafkaRetryMax, d.kafkaRetryBackoff = 5, 50*time.Millisecond
-+	d.kafkaMetaRetryMax, d.kafkaMetaBackoff = 5, 50*time.Millisecond
-+	d.kafkaBufferMessages = n
++	d.kafkaRetryMax, d.kafkaRetryBackoff = retries, 50*time.Millisecond
++	d.kafkaMetaRetryMax, d.kafkaMetaBackoff = retries, 50*time.Millisecond
++	d.kafkaBufferMessages = buffer
++	d.kafkaCloseTimeout = closeTimeout
 +	d.kafkaBrk, d.kafkaTopic, d.kafkaVersion = b.Addr(), "flows", "2.8.0"
 +	d.kafkaFlushFrequency = 20 * time.Millisecond
 +	d.kafkaFlushBytes = 1 << 20
 +	d.kafkaMaxMsgBytes = 1000000
 +	d.errors = make(chan error, 1) // nobody reads it: counting must not depend on that
-+	before := dropped()
 +	if err := d.Init(); err != nil {
 +		t.Fatal(err)
 +	}
 +	b.Close() // nothing sent from here on can be delivered
++	return d, logged
++}
++
++func send(t *testing.T, d *KafkaDriver, n int) {
 +	for i := 0; i < n; i++ {
 +		if err := d.Send([]byte("k"), []byte("v")); err != nil {
-+			t.Fatal(err)
++			t.Error(err)
 +		}
 +	}
++}
++
++func checkNotDelivered(t *testing.T, logged *bytes.Buffer, got float64, n int, expired bool) {
++	t.Helper()
++	if got != float64(n) {
++		t.Errorf("drop counter moved by %v, want %d (none of them was delivered)", got, n)
++	}
++	for _, want := range []string{
++		fmt.Sprintf("level=ERROR msg=\"kafka producer closed\" flows_not_delivered=%d ", n),
++		fmt.Sprintf("close_deadline_expired=%v", expired),
++	} {
++		if !strings.Contains(logged.String(), want) {
++			t.Errorf("log %q does not contain %q", logged.String(), want)
++		}
++	}
++}
++
++// Close with the broker gone and flows still queued: every one of them is given up on by sarama
++// during Close, and each must be in the drop counter, once.
++func TestCloseDuringOutageCountsEveryFlow(t *testing.T) {
++	const n = 200
++	d, logged := outage(t, 5, n, 0)
++	before := dropped()
++	send(t, d, n)
 +	if err := d.Close(); err != nil {
 +		t.Logf("close: %.200v", err)
 +	}
-+	if got := dropped() - before; got != n {
-+		t.Errorf("drop counter moved by %v, want %d (none of them was delivered)", got, n)
++	checkNotDelivered(t, logged, dropped()-before, n, false)
++}
++
++// Retries that outlast the deadline: Close returns at the deadline and counts what is in flight.
++// A Send after Close neither panics nor blocks, and is counted.
++func TestCloseDeadline(t *testing.T) {
++	const n = 200
++	d, logged := outage(t, 100, n, time.Second)
++	before := dropped()
++	send(t, d, n)
++	start := time.Now()
++	if err := d.Close(); err != nil {
++		t.Logf("close: %.200v", err)
 +	}
-+	want := fmt.Sprintf("level=ERROR msg=\"kafka producer closed\" flows_not_delivered=%d ", n)
-+	if !strings.Contains(logged.String(), want) {
-+		t.Errorf("log %q does not contain %q", logged.String(), want)
++	if took := time.Since(start); took > 2*time.Second {
++		t.Errorf("Close took %v with closetimeout 1s", took)
++	}
++	checkNotDelivered(t, logged, dropped()-before, n, true)
++	send(t, d, 1)
++	if got := dropped() - before; got != n+1 {
++		t.Errorf("after a late Send the counter moved by %v, want %d", got, n+1)
++	}
++}
++
++// A full queue blocks Send, and the collector cannot stop (so Close is not reached) while it
++// does: the deadline started by BeginClose releases it.
++func TestCloseDeadlineReleasesBlockedSend(t *testing.T) {
++	for _, buffer := range []int{0, 10} {
++		const n = 20000 // more than sarama and the queue take with the broker gone
++		d, logged := outage(t, 100, buffer, time.Second)
++		before := dropped()
++		done := make(chan struct{})
++		go func() {
++			defer close(done)
++			send(t, d, n)
++		}()
++		time.Sleep(200 * time.Millisecond)
++		select {
++		case <-done:
++			t.Fatalf("buffer %d: Send never blocked: the test does not reproduce the stall", buffer)
++		default:
++		}
++		start := time.Now()
++		d.BeginClose()
++		select {
++		case <-done:
++		case <-time.After(3 * time.Second):
++			t.Fatalf("buffer %d: Send still blocked after the deadline", buffer)
++		}
++		_ = d.Close()
++		if took := time.Since(start); took > 2*time.Second {
++			t.Errorf("buffer %d: shutdown took %v with closetimeout 1s", buffer, took)
++		}
++		checkNotDelivered(t, logged, dropped()-before, n, true)
 +	}
 +}
 +

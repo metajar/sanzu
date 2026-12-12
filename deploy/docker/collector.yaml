@@ -19,7 +19,7 @@ services:
       context: ../../goflow2/build
       dockerfile: Dockerfile
     restart: unless-stopped
-    # Time to flush queued flows on SIGTERM before SIGKILL (Docker's default is 10 s; goflow2/README.md, "Producer").
+    # Above -transport.kafka.closetimeout: time to flush, or to count and log what cannot be, before SIGKILL (default 10 s; goflow2/README.md, "Producer").
     stop_grace_period: 90s
     depends_on:
       kafka-init:
@@ -44,6 +44,7 @@ services:
       - -transport.kafka.metadata.retry.backoff=100ms
       - -transport.kafka.metadata.refresh=1m
       - -transport.kafka.buffer.messages=100000
+      - -transport.kafka.closetimeout=60s # keep below stop_grace_period
     volumes:
       - ../../goflow2/mapping.yaml:/etc/goflow2/mapping.yaml:ro
     ports:

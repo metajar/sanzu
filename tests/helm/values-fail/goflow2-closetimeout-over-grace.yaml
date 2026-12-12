@@ -1,0 +1,7 @@
+# expect: must be above 0 and below goflow2.terminationGracePeriodSeconds
+goflow2:
+  terminationGracePeriodSeconds: 60
+  producer:
+    closeTimeout: 1m
+connect:
+  sampleData: true
