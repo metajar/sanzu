@@ -9,6 +9,12 @@ Only the topology spread differs (a DaemonSet already runs one pod per selected 
 {{- $kind := .kind }}
 {{- $files := dict "ctx" $ "globs" (list "files/goflow2/mapping.yaml") "prefix" "files/goflow2/" }}
 {{- $v := $.Values.goflow2 -}}
+{{- /* The producer's shutdown deadline must pass before SIGKILL; 0 would mean no deadline. */ -}}
+{{- $unitMs := dict "ms" 1 "s" 1000 "m" 60000 "h" 3600000 }}
+{{- $closeMs := mul (regexFind "^[0-9]+" $v.producer.closeTimeout | atoi) (get $unitMs (regexFind "[a-z]+$" $v.producer.closeTimeout)) }}
+{{- if or (le (int $closeMs) 0) (ge (int $closeMs) (mul (int $v.terminationGracePeriodSeconds) 1000 | int)) }}
+{{- fail (printf "goflow2.producer.closeTimeout (%s) must be above 0 and below goflow2.terminationGracePeriodSeconds (%v s)" $v.producer.closeTimeout $v.terminationGracePeriodSeconds) }}
+{{- end }}
 metadata:
   labels:
     {{- include "sanzu.labels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
@@ -42,6 +48,8 @@ spec:
   {{- end }}
   # goflow2 never calls the Kubernetes API.
   automountServiceAccountToken: false
+  # Room to flush queued flows on SIGTERM (values.yaml, goflow2.terminationGracePeriodSeconds).
+  terminationGracePeriodSeconds: {{ $v.terminationGracePeriodSeconds }}
   securityContext:
     {{- include "sanzu.podSecurity" (dict "ctx" $ "key" "goflow2") | nindent 4 }}
   containers:
@@ -70,6 +78,7 @@ spec:
         - -transport.kafka.metadata.retry.backoff={{ $v.producer.metadataRetryBackoff }}
         - -transport.kafka.metadata.refresh={{ $v.producer.metadataRefresh }}
         - -transport.kafka.buffer.messages={{ $v.producer.bufferMessages }}
+        - -transport.kafka.closetimeout={{ $v.producer.closeTimeout }}
         - -transport.kafka.tls
         - -transport.kafka.tls.ca=/etc/sanzu/kafka-ca/ca.crt
         - -transport.kafka.sasl=scram-sha512

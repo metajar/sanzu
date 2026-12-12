@@ -22,6 +22,10 @@ t.eq(dep["spec"]["replicas"], 3, "default: goflow2 Deployment replicas")
 t.ok(t.all(dflt, "PodDisruptionBudget", NAME), "default: goflow2 PDB")
 t.eq(t.all(dflt, "DaemonSet", NAME), [], "default: no goflow2 DaemonSet")
 dpod = dep["spec"]["template"]["spec"]
+# above the producer's shutdown deadline (closetimeout); the Kubernetes default of 30 s is not
+t.eq(dpod.get("terminationGracePeriodSeconds"), 90, "default: terminationGracePeriodSeconds")
+args = next(c for c in dpod["containers"] if c["name"] == "goflow2")["args"]
+t.ok("-transport.kafka.closetimeout=60s" in args, "default: closetimeout 60s, below the grace period")
 t.ok(dpod.get("topologySpreadConstraints"), "default: topology spread")
 for k in ("nodeSelector", "tolerations", "affinity"):
     t.ok(k not in dpod, f"default: no {k}")
@@ -38,7 +42,8 @@ t.eq(spod.get("nodeSelector"), {"sanzu.io/ingress": "true"}, "daemonset: nodeSel
 t.eq(spod.get("tolerations"), [{"key": "sanzu-ingress", "operator": "Exists", "effect": "NoSchedule"}],
      "daemonset: tolerations")
 t.ok("topologySpreadConstraints" not in spod, "daemonset: no topology spread")
-for k in ("containers", "volumes", "securityContext", "automountServiceAccountToken", "imagePullSecrets"):
+for k in ("containers", "volumes", "securityContext", "automountServiceAccountToken", "imagePullSecrets",
+          "terminationGracePeriodSeconds"):
     t.eq(spod.get(k), dpod.get(k), f"daemonset: pod spec {k} identical to the Deployment's")
 t.eq(dig(ds, "spec", "template", "metadata"), dig(dep, "spec", "template", "metadata"),
      "daemonset: pod labels and annotations identical to the Deployment's")
