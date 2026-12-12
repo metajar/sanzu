@@ -1,0 +1,6 @@
+# expect: takes the same hostPort 2055/6343 on every node
+connect:
+  sampleData: true
+goflow2:
+  kind: DaemonSet
+  hostPort: true

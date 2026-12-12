@@ -697,3 +697,51 @@ tests:
             exp_annotations:
               summary: "No provenance duplicate check on clickhouse-02 for 1h 30m 0s"
               description: "sanzu.provenance_check_mv should write a check every 15 minutes, and has not for over an hour on clickhouse-02, so a duplicate stored there would go unnoticed. On that replica look at status and exception in system.view_refreshes (view provenance_check_mv); SYSTEM REFRESH VIEW sanzu.provenance_check_mv runs a check now. A very large age means no check has ever been recorded."
+
+  # SanzuUnknownExporter (warning, 15 m) and SanzuExporterClusterAddress (critical, 5 m):
+  # sanzu_exporter_unknown_flows{cluster_address="0|1"} from the clickhouse-exporters scrape.
+  - interval: 1m
+    input_series:
+      # an unregistered address, flows for 30 minutes: fires after 15 m
+      - series: 'sanzu_exporter_unknown_flows{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="192.0.2.99", cluster_address="0"}'
+        values: '500x30'
+      # a 10-minute appearance only: does not fire
+      - series: 'sanzu_exporter_unknown_flows{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="192.0.2.98", cluster_address="0"}'
+        values: '500x9 _x21'
+      # a pod address as exporter: critical after 5 m, and NOT the warning
+      - series: 'sanzu_exporter_unknown_flows{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="10.42.1.6", cluster_address="1"}'
+        values: '_x3 800x27'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuUnknownExporter
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: SanzuUnknownExporter
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exporter: 192.0.2.99
+            exp_annotations:
+              summary: "Flows from exporter address 192.0.2.99, which the exporter inventory does not know"
+              description: "Address 192.0.2.99 sent flows for at least 15 minutes and is not in connect/data/exporters.csv, so its flows have no exporter name, site or role and no inventory sampling rate. Either it is a real exporter: add it to the inventory (run make enrich-data, restart Connect), or its address is not the router's own (the router exports from another interface, or a NAT / proxy sits in front of goflow2): fix the export source address. A dual-stack exporter must keep exporting from the address configured in the inventory; a v4 row does not match its v6 address. Demo and test generators on dynamic addresses fire this too."
+      - eval_time: 7m
+        alertname: SanzuExporterClusterAddress
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: SanzuExporterClusterAddress
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              exporter: 10.42.1.6
+            exp_annotations:
+              summary: "Flows recorded with cluster address 10.42.1.6 as exporter: NAT in front of goflow2"
+              description: "Flows arrived with 10.42.1.6, an address inside monitoring.clusterCIDRs (a pod or service), as exporter_address. The real exporter's address was replaced on the way to goflow2 (k3s ServiceLB when the target node has no ready goflow2 pod, or externalTrafficPolicy Cluster), so per-exporter sampling rates, names and dashboards are wrong for that traffic, and nothing else shows it. Send exporters only to node addresses that run a goflow2 pod (goflow2.hostPort) or to a VIP with externalTrafficPolicy Local: deploy/helm/README.md, Collector placement. Runbook: docs/operations-runbook.md#sanzuexporterclusteraddress."
+      - eval_time: 20m
+        alertname: SanzuUnknownExporter
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exporter: 192.0.2.99
+            exp_annotations:
+              summary: "Flows from exporter address 192.0.2.99, which the exporter inventory does not know"
+              description: "Address 192.0.2.99 sent flows for at least 15 minutes and is not in connect/data/exporters.csv, so its flows have no exporter name, site or role and no inventory sampling rate. Either it is a real exporter: add it to the inventory (run make enrich-data, restart Connect), or its address is not the router's own (the router exports from another interface, or a NAT / proxy sits in front of goflow2): fix the export source address. A dual-stack exporter must keep exporting from the address configured in the inventory; a v4 row does not match its v6 address. Demo and test generators on dynamic addresses fire this too."

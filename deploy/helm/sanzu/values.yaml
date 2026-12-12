@@ -240,6 +240,13 @@ goflow2:
   # stays right), so a node without a goflow2 pod drops that traffic (deploy/helm/README.md,
   # "Send flows" and "Collector placement", docs/benchmarks/k8s-collector-placement.md).
   kind: Deployment
+  # DaemonSet only: publish udp 2055 / 6343 (goflow2.service.netflowPort / sflowPort) on the node
+  # address of every node that runs a goflow2 pod (container hostPort). For k3s and bare metal
+  # without a VIP: exporters send to node IPs, the source address is kept (no NAT). Needs
+  # service.type ClusterIP or NodePort (a LoadBalancer Service on k3s ServiceLB takes the same host
+  # ports). hostNetwork is not offered: it would put the 8080 / 9100 metrics ports on the node and
+  # make the udp-metrics sidecar count the whole node's UDP (deploy/helm/README.md, "Collector placement").
+  hostPort: false
   # Deployment only; unset = 3. The chart refuses it with kind: DaemonSet.
   replicas: null
   # Pod placement, both kinds. With kind: DaemonSet these choose the ingress nodes.
@@ -538,6 +545,11 @@ grafana:
 monitoring:
   # Extra labels so the cluster's Prometheus selects these objects (e.g. release: kube-prometheus-stack).
   labels: {}
+  # Address ranges (CIDR) that are pods or services of this cluster, e.g. ["10.42.0.0/16",
+  # "10.43.0.0/16"] on k3s. A flow whose exporter address lies in one of them means NAT in front
+  # of goflow2 (the exporter shows as a pod or svclb address): alert SanzuExporterClusterAddress
+  # (deploy/helm/README.md, "Collector placement"). Empty: only SanzuUnknownExporter can fire.
+  clusterCIDRs: []
   serviceMonitors:
     enabled: false
     interval: 30s

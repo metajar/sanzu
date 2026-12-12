@@ -213,4 +213,13 @@ try:
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
+# monitoring.clusterCIDRs (H11 part D): the Helm exporters query is Docker's with the empty CIDR list
+# filled in, and nothing else changed
+EMPTY = "CAST([], 'Array(String)')"
+dq = dig(docker_jobs, "clickhouse-exporters", "params", "query", 0, default="")
+t.ok(EMPTY in dq and "sanzu_exporter_unknown_flows" in dq, "Docker exporters query has sanzu_exporter_unknown_flows and the empty CIDR literal")
+cq = dig(t.one(t.load("monitoring-cluster-cidrs"), "PodMonitor", "sanzu-clickhouse"), "spec", "podMetricsEndpoints", 2, "params", "query", 0, default="")
+t.eq(cq, dq.replace(EMPTY, "['10.42.0.0/16','10.43.0.0/16']"), "[cidrs] exporters query = Docker's with the cluster CIDRs filled in")
+t.ok(EMPTY not in cq, "[cidrs] no empty CIDR literal left")
+
 t.done()

@@ -164,6 +164,30 @@ groups:
           summary: "{{ $value | humanizePercentage }} of bytes from exporter {{ $labels.exporter }} ({{ $labels.exporter_name }}) have no sampling rate"
           description: "Over the last 15 minutes more than 1% of the bytes reported by {{ $labels.exporter }} ({{ $labels.exporter_name }}) arrived with sampling_rate 0 and the exporter inventory has no rate for it, so dashboards under-count that traffic by the real sampling rate. Check that the router sends its sampler option table (Cisco: option sampler-table; refresh <= 60 s), or set its sampling_rate in connect/data/exporters.csv, run make enrich-data and restart Connect. Stored rows are not rescaled."
 
+      # An address the inventory does not know: a new router nobody registered, or a source
+      # address that is not the router's (NAT, a second interface). The series covers the last
+      # 15 minutes of flows_1m, so `for: 15m` means 15 to 30 minutes of such flows.
+      - alert: SanzuUnknownExporter
+        expr: max by (exporter) (sanzu_exporter_unknown_flows{cluster_address="0"}) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Flows from exporter address {{ $labels.exporter }}, which the exporter inventory does not know"
+          description: "Address {{ $labels.exporter }} sent flows for at least 15 minutes and is not in connect/data/exporters.csv, so its flows have no exporter name, site or role and no inventory sampling rate. Either it is a real exporter: add it to the inventory (run make enrich-data, restart Connect), or its address is not the router's own (the router exports from another interface, or a NAT / proxy sits in front of goflow2): fix the export source address. A dual-stack exporter must keep exporting from the address configured in the inventory; a v4 row does not match its v6 address. Demo and test generators on dynamic addresses fire this too."
+      # Flows whose exporter address is a pod or service address: the router's address was lost
+      # to NAT in front of goflow2 (k3s ServiceLB / svclb, kube-proxy SNAT with externalTrafficPolicy
+      # Cluster), so every per-exporter number (sampling rate, name, interface, exporter dashboards) is
+      # attributed to the wrong exporter. Needs Helm monitoring.clusterCIDRs.
+      - alert: SanzuExporterClusterAddress
+        expr: max by (exporter) (sanzu_exporter_unknown_flows{cluster_address="1"}) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Flows recorded with cluster address {{ $labels.exporter }} as exporter: NAT in front of goflow2"
+          description: "Flows arrived with {{ $labels.exporter }}, an address inside monitoring.clusterCIDRs (a pod or service), as exporter_address. The real exporter's address was replaced on the way to goflow2 (k3s ServiceLB when the target node has no ready goflow2 pod, or externalTrafficPolicy Cluster), so per-exporter sampling rates, names and dashboards are wrong for that traffic, and nothing else shows it. Send exporters only to node addresses that run a goflow2 pod (goflow2.hostPort) or to a VIP with externalTrafficPolicy Local: deploy/helm/README.md, Collector placement. Runbook: docs/operations-runbook.md#sanzuexporterclusteraddress."
+
   # Raw flows against the rollups, per closed hour (sanzu.rollup_reconcile, migration 0201;
   # scrape job clickhouse-rollup-reconcile). The view already requires two checks 15 minutes
   # apart to agree on a difference, so `for` only rides out a missed scrape.

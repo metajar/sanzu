@@ -19,6 +19,27 @@ with the exporter recorded as `10.42.1.6` (a pod IP). This unit adds `goflow2.ki
 `maxUnavailable: 1`; no PDB; `goflow2.replicas` refused. The Service keeps `externalTrafficPolicy: Local`
 (reasons: [deploy/helm/README.md, "Collector placement"](../../deploy/helm/README.md#collector-placement)).
 
+## Conditions: which address goflow2 sees on k3s ServiceLB (H11)
+
+Read-only checks by the lead on the lab, 2026-12-12 ~00:40 UTC (`kubectl`, no node access), release in the Deployment state of `lab-values.yaml`.
+
+Observed:
+- `kubectl -n sanzu get svc sanzu-goflow2`: `LoadBalancer`, `externalTrafficPolicy: Local`, `sessionAffinity: ClientIP`,
+  `status.loadBalancer.ingress` = `[192.168.1.115 (ipMode VIP), 192.168.1.24 (ipMode VIP)]`. ServiceLB lists **only the nodes that run a goflow2
+  pod** (worker-1, cp-1), not worker-2.
+- The svclb pods (klipper-lb, not hostNetwork) hold hostPort 2055/6343 on **every** node. Inside them (nft): PREROUTING `udp dport 2055 DNAT` to
+  `<node IP>:31440` (the NodePort) and POSTROUTING `ip daddr <node IP> MASQUERADE`. The nat counters count new flows only: worker-1 26,
+  worker-2 1+1, cp-1 1+3.
+
+Condition derived from that (an inference consistent with H8, H10 and the 12-11 observation router = 192.168.1.219 with the Deployment; **not captured at packet level**):
+- Traffic to a node IP that is in the ingress list (= the node has a **ready** local goflow2 pod) is taken by kube-proxy (ipMode VIP) before it reaches
+  the svclb hostPort and DNATed to the local pod, **source kept**: `sampler_address` is the exporter.
+- Traffic to a node IP **not** in the list falls through to the svclb hostPort, is DNATed to the NodePort and masqueraded: goflow2 sees the svclb pod IP as
+  source, which for NetFlow is `sampler_address` (sFlow's agent address inside the datagram is unaffected).
+- It is **not** about Deployment vs DaemonSet, nor about eTP Cluster: it is "the target node has no ready goflow2 pod".
+- Hypothesis for the black-holed established flows (Result 2): the flow's conntrack entry (DNAT to the removed pod) outlives the pod; a new flow misses
+  kube-proxy's rule (node gone from the ingress list) and takes the svclb path. Conntrack needs node access, which these runs did not have: **not tested**.
+
 ## Method
 
 - Nodes labelled `sanzu.io/ingress=true` (worker-1, worker-2); `helm upgrade sanzu deploy/helm/sanzu -n sanzu -f lab-values.yaml
@@ -86,6 +107,11 @@ DaemonSet (00:12:21-23) lost a packet for each exporter, 1 refusal each.
 - **Consequence for the README checklist**: with k3s ServiceLB a node IP is not a safe exporter target in any case (wrong
   address or black-holed flow), so the checklist says: exporters on a VIP from MetalLB (or another LB that announces only
   from nodes with a local endpoint), and a DaemonSet on the nodes the VIP can land on. MetalLB itself was **not** tested.
+
+## Result 3: hostPort DaemonSet (H11)
+
+**PENDING**: not yet run. Run only after the lead's CLUSTER GO. Chart evidence so far: `make test-helm` render tests only (case
+`goflow2-hostport`, fail cases `goflow2-hostport-deployment` / `-loadbalancer`); nothing about packet behaviour is claimed.
 
 ## nflow-generator
 

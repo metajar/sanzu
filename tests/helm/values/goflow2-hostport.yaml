@@ -1,0 +1,11 @@
+# goflow2 DaemonSet publishing udp 2055 / 6343 on the node address (k3s / bare metal).
+connect:
+  sampleData: true
+goflow2:
+  kind: DaemonSet
+  hostPort: true
+  nodeSelector: {sanzu.io/ingress: "true"}
+  service:
+    type: ClusterIP
+    netflowPort: 2055
+    sflowPort: 6343
