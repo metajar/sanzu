@@ -625,7 +625,8 @@ build_flag=--build
 } >"$out/RUNINFO.txt"
 
 # PROFILE_CELLS="mode:rate[:pipeline] ..." (e.g. "exactly-once:8000:bloblang exactly-once:8000:native") replaces modes x rates;
-# the pipeline (CONNECT_PIPELINE, reaches Connect through compose.override.yaml) is then part of the directory name.
+# the pipeline (CONNECT_PIPELINE, reaches Connect through compose.override.yaml) is then part of the directory name;
+# PROFILE_TAG=<text> is appended to it (e.g. a CONNECT_INPUT_BATCH_COUNT=10000 run exported by the caller).
 cells=${PROFILE_CELLS:-}
 if [ -z "$cells" ]; then
   for mode in $modes; do for rate in $rates; do cells="$cells $mode:$rate:"; done; done
@@ -634,6 +635,7 @@ for cell in $cells; do
     mode=${cell%%:*}; rest=${cell#*:}; rate=${rest%%:*}; pipe=${rest#*:}
     name=$(echo "$mode" | sed 's/exactly-once/eo/;s/at-least-once/alo/')-$rate
     if [ -n "$pipe" ]; then name=$name-$pipe; CONNECT_PIPELINE=$pipe; else CONNECT_PIPELINE=; fi
+    [ -n "${PROFILE_TAG:-}" ] && name=$name-$PROFILE_TAG
     export CONNECT_PIPELINE
     rd=$out/$name
     mkdir -p "$rd"
