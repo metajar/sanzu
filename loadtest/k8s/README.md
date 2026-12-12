@@ -139,7 +139,7 @@ The lab's VMs share a hypervisor, so a run is only valid if the nodes got their 
 container). `steal.tsv` has per node and interval `steal_pct` = d(steal) / d(all jiffies) and
 `total_cpu_busy_pct` (everything but idle and iowait, steal included). The verdict is **INVALID** (exit 3,
 beats PASS and FAIL: repeat the run) when a node has more than one interval, or its window mean, above
-`STEAL_MAX_PCT` (5), or its data is missing (no readings, the window not covered, three or more reads in a row
+`STEAL_MAX_PCT` (5), or its data is missing (no readings, the window not covered, two or more reads in a row
 lost). `STEAL_MAX_PCT=off` records without judging. A node without a Running release pod is "not measured"
 (a note, not INVALID): check the summary names all the nodes you expect.
 
