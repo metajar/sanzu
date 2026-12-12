@@ -1,0 +1,10 @@
+# Hard pod anti-affinity for ClickHouse (hostname) and Keeper (zone).
+connect:
+  sampleData: true
+clickhouse:
+  shardsCount: 2
+  replicasCount: 2
+  antiAffinity: required
+  keeper:
+    antiAffinity: required
+    topologyKey: topology.kubernetes.io/zone

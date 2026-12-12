@@ -1,0 +1,6 @@
+# expect: images.goflow2 is "netsampler/goflow2:v2.2.7"
+# The stock goflow2 image has no -transport.kafka.acks/retry/idempotent/buffer flags that the chart passes.
+images:
+  goflow2: netsampler/goflow2:v2.2.7
+connect:
+  sampleData: true

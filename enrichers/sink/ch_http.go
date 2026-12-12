@@ -665,6 +665,23 @@ type recentCommits struct {
 // skipped. Anything else (a block of a recent INSERT, an unparsable name, records that do not reach back that
 // far: a young table or a window too small, no shard hosts, no zookeeper_path) is not provably old: counted.
 // Assumes every INSERT into the table deduplicates (exactly-once mode; the sink checks it at start-up).
+//
+// The age is judged as of when the sink first saw the part (seenAt), not when this query runs: healAge is
+// identical_retry_timeout + the time elapsed since seenAt, so a part younger than identical_retry_timeout at
+// seenAt stays "recent" however late the query runs (every ClickHouse URL down, slow Keeper).
+//
+// The records' reach ("oldest") is read from <zookeeper_path>/deduplication_hashes only. /blocks is the legacy
+// record set (ClickHouse before 26.8, or kept by an outside migration) that is never evicted by the current
+// window, so its old records must not vouch for coverage; /blocks is still read for the young records, which
+// can only make a part count, never be skipped.
+//
+// Bound (INSERT rate): deduplication_hashes is evicted by age (replicated_deduplication_window_seconds, at
+// least twice identical_retry_timeout) and by count (replicated_deduplication_window = 100000, migration
+// 0203). The oldest-record test proves coverage only while count eviction has not reached into the period:
+// at about 139 INSERTs/s per shard (100000 / 720 s) the 100000 newest records span only the last 12 minutes,
+// and a heal reading between two batches of a cleanup can see records that look old (the oldest one is) but
+// miss a young one that was evicted: the part is then skipped as old. Below that rate the records reach back
+// further than the period. A table created with a smaller window narrows the bound in proportion.
 func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, name, hostFilter string, healAge time.Duration, params url.Values, rc *recentCommits) (bool, error) {
 	lo, hi, ok := partBlocks(name)
 	if !ok || hostFilter == "" { // without the shard's hosts another shard's Keeper path could be read
@@ -683,9 +700,10 @@ func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, 
 		}
 		path := jstr(zp[0], "p")
 		period := int((healAge + oldRefMargin) / time.Second)
-		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT count() AS n, max(dateDiff('second', ctime, now())) AS oldest, `+
+		hashes := sqlStr(path + "/deduplication_hashes")
+		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT countIf(path = %s) AS n, maxIf(dateDiff('second', ctime, now()), path = %s) AS oldest, `+
 			`groupArrayIf(value, ctime > now() - %d AND startsWith(name, %s)) AS young FROM system.zookeeper WHERE path IN (%s, %s)`,
-			period, sqlStr(strconv.Itoa(day)+"_"), sqlStr(path+"/deduplication_hashes"), sqlStr(path+"/blocks")),
+			hashes, hashes, period, sqlStr(strconv.Itoa(day)+"_"), hashes, sqlStr(path+"/blocks")),
 			params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return false, err
@@ -722,7 +740,9 @@ func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, 
 // from system.query_log (the row of the part's query_id; a secondary query forwarded by a Distributed
 // INSERT carries the settings too, else its initial query does). complete is false when a part has no
 // part_log history or a leaf has no token (logs disabled, expired, not flushed yet).
-func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, hosts []string) ([]PartOrigin, bool, error) {
+// sinceSeen is the time elapsed since the sink first saw the parts: the part_log window and the age
+// Keeper's records must cover are widened by it, so a part's age is judged as of that moment (negative: 0).
+func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, hosts []string, sinceSeen time.Duration) ([]PartOrigin, bool, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
 		return nil, false, err
@@ -753,6 +773,10 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	if b.cfg.MinDedupSeconds > 0 {
 		healAge = time.Duration(b.cfg.MinDedupSeconds) * time.Second / 2 // the sink's identical_retry_timeout
 	}
+	if sinceSeen < 0 {
+		sinceSeen = 0
+	}
+	healAge += sinceSeen // ages are judged as of seenAt: a part young then is young now
 	var leaves []leaf
 	complete := true
 	var recent recentCommits // see provablyOld

@@ -17,6 +17,9 @@
   "SANZU_CLICKHOUSE_USER" "grafana"
   "SANZU_CLICKHOUSE_FORENSICS_USER" "grafana_forensics"
   "SANZU_PROMETHEUS_URL" $g.prometheusUrl }}
+{{- if and $g.ingress.enabled $g.ingress.host (not (hasKey ($g.env | default dict) "GF_SERVER_ROOT_URL")) }}
+{{- $_ := set $defaults "GF_SERVER_ROOT_URL" (printf "%s://%s/" (ternary "https" "http" (not (empty $g.ingress.tls.secretName))) $g.ingress.host) }}
+{{- end }}
 {{- $env := merge (deepCopy ($g.env | default dict)) $defaults }}
 apiVersion: apps/v1
 kind: Deployment

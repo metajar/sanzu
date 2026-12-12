@@ -6,9 +6,27 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+var (
+	periodRe = regexp.MustCompile(`ctime > now\(\) - (\d+)`)
+	windowRe = regexp.MustCompile(`event_time >= now\(\) - (\d+)`)
+)
+
+// sqlInt returns the first capture of re in q.
+func sqlInt(re *regexp.Regexp, q string) int64 {
+	m := re.FindStringSubmatch(q)
+	if m == nil {
+		return -1
+	}
+	n, _ := strconv.ParseInt(m[1], 10, 64)
+	return n
+}
 
 // partLogCH is a fake ClickHouse for PartOrigins. It answers the part_log walk with events, the shard's
 // zookeeper_path lookup with zkPath ("" none), the Keeper deduplication records with n records whose oldest is
@@ -21,6 +39,11 @@ type partLogCH struct {
 	young     []string
 	hosts     []string // nil: PartOrigins gets no shard hosts
 	queries   []string
+
+	since        time.Duration    // elapsed since the sink first saw the parts, as the heal passes it
+	youngAge     map[string]int64 // when set: young = the records younger (seconds) than the period the query asks for
+	eventAge     map[string]int64 // part name -> age of its part_log events (s); older than the query's window: not returned
+	blocksOldest int64            // age of the oldest legacy /blocks record; the query must not let it vouch for coverage
 }
 
 func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
@@ -35,7 +58,11 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 		}
 		switch {
 		case strings.Contains(q, "system.part_log") && strings.Contains(q, "merged_from"):
+			win := sqlInt(windowRe, q)
 			for _, e := range f.events {
+				if age, ok := f.eventAge[e["part_name"].(string)]; ok && win >= 0 && age > win {
+					continue // a part_log event the query's window does not reach
+				}
 				write(e)
 			}
 		case strings.Contains(q, "system.replicas") && strings.Contains(q, "zookeeper_path"):
@@ -44,10 +71,25 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 			}
 		case strings.Contains(q, "system.zookeeper") && strings.Contains(q, "deduplication_hashes"):
 			y := f.young
+			if f.youngAge != nil {
+				y = nil
+				per := sqlInt(periodRe, q)
+				for n, age := range f.youngAge {
+					if age < per {
+						y = append(y, n)
+					}
+				}
+			}
 			if y == nil {
 				y = []string{}
 			}
-			write(map[string]any{"n": f.n, "oldest": f.oldest, "young": y})
+			oldest := f.oldest
+			// the records of /blocks count for the reach only when the query does not restrict "oldest" to the
+			// deduplication_hashes path
+			if !strings.Contains(q, "maxIf(dateDiff('second', ctime, now()), path = '"+f.zkPath+"/deduplication_hashes')") && f.blocksOldest > oldest {
+				oldest = f.blocksOldest
+			}
+			write(map[string]any{"n": f.n, "oldest": oldest, "young": y})
 		case strings.Contains(q, "system.query_log") && strings.Contains(q, "initial_query_id"):
 			for _, e := range f.events {
 				if id, _ := e["query_id"].(string); id != "" && e["event_type"] == "NewPart" {
@@ -61,7 +103,7 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, complete, err := b.PartOrigins(context.Background(), 20261210, names, f.hosts)
+	o, complete, err := b.PartOrigins(context.Background(), 20261210, names, f.hosts, f.since)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,5 +270,76 @@ func TestPartBlocks(t *testing.T) {
 		if _, _, ok := partBlocks(name); ok {
 			t.Errorf("%s parsed", name)
 		}
+	}
+}
+
+// EO-N1: a part's age is judged as of when the sink first saw it, not when the heal's query runs. A part
+// committed 9 min before the sink saw it (younger than identical_retry_timeout, 600 s) is still recent when the
+// query runs 5 min later (14 min old by then, past the 720 s period): it must be counted, not skipped as old.
+// The part_log window is widened the same way, so the INSERT's events are still found.
+func TestHealAgeAnchoredAtSeenAt(t *testing.T) {
+	mk := func(since time.Duration) *partLogCH {
+		return &partLogCH{
+			events: []map[string]any{ev("ch-01", "20261210_21_21_0", "NewPart", "q21", 1000)},
+			zkPath: "/z", n: 500, oldest: 7200, hosts: shard1, since: since,
+			youngAge: map[string]int64{"20261210_21_21_0": 840},
+			eventAge: map[string]int64{"20261210_21_21_0": 840},
+		}
+	}
+	// the query runs right away: 840 s old = older than the 720 s period, and its events are out of the
+	// 720 s window: the only moment the old code was right, and it stays a skip (nothing is recent)
+	if o, _ := mk(0).run(t, []string{"20261210_21_21_0"}); len(o) != 0 {
+		t.Fatalf("control: a part 14 min old at seenAt has origins %v", origParts(o))
+	}
+	// seen 9 min after its commit, the query 5 min later: 840 s old at the query, 540 s at seenAt
+	f := mk(5 * time.Minute)
+	f.youngAge["20261210_21_21_0"] = 840
+	f.eventAge["20261210_21_21_0"] = 840
+	o, _ := f.run(t, []string{"20261210_21_21_0"})
+	if len(o) != 1 {
+		t.Fatalf("the part's INSERT events are outside the part_log window although the part was young at seenAt: origins %v", origParts(o))
+	}
+}
+
+// The Keeper side of EO-N1: a part with no creating event is judged by the records as of seenAt.
+func TestHealAgeAnchoredAtSeenAtKeeper(t *testing.T) {
+	g := &partLogCH{zkPath: "/z", n: 500, oldest: 7200, hosts: shard1, since: 5 * time.Minute,
+		youngAge: map[string]int64{"20261210_21_21_0": 840}}
+	if _, complete := g.run(t, []string{"20261210_21_21_0"}); complete {
+		t.Fatal("a part young at seenAt was judged old because the heal's query ran 5 min late (skipped, neither healed nor counted)")
+	}
+	var rec string
+	for _, q := range g.queries {
+		if strings.Contains(q, "system.zookeeper") {
+			rec = q
+		}
+	}
+	if !strings.Contains(rec, "ctime > now() - 1020 ") { // 600 + 120 + 300
+		t.Errorf("the Keeper period is not widened by the time since seenAt:\n%s", rec)
+	}
+}
+
+// EO-N2: Keeper's reach ("oldest") comes from deduplication_hashes only. Legacy /blocks records (a migrated
+// instance) are old forever and would make records that stop 3 min back look like they reach 2 h back.
+func TestKeeperReachFromDeduplicationHashesOnly(t *testing.T) {
+	f := keeper(nil)
+	f.oldest = 180 // deduplication_hashes reaches back 3 min only: not covered
+	f.blocksOldest = 7200
+	f.youngAge = map[string]int64{} // no young record is listed: a recent INSERT may be missing
+	if _, complete := f.run(t, []string{"20261210_21_21_0"}); complete {
+		t.Fatal("a legacy /blocks record vouched for coverage: a part with no young record was skipped as old")
+	}
+	var rec string
+	for _, q := range f.queries {
+		if strings.Contains(q, "system.zookeeper") {
+			rec = q
+		}
+	}
+	if !strings.Contains(rec, "maxIf(dateDiff('second', ctime, now()), path = '/clickhouse/tables/01/d/t_local/deduplication_hashes')") {
+		t.Errorf("oldest is not restricted to deduplication_hashes:\n%s", rec)
+	}
+	// /blocks stays in the read for young records: they can only make a part count
+	if !strings.Contains(rec, "/blocks'") {
+		t.Errorf("young records are no longer read from /blocks:\n%s", rec)
 	}
 }

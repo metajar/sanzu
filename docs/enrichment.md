@@ -43,6 +43,14 @@ address,name,site,role,sampling_rate
 
 The Prometheus alert `SanzuExporterUnknownSamplingRate` fires when more than 1% of an exporter's bytes still have rate 0; [docs/rollups.md](rollups.md#sampling-rate) has the query-time side.
 
+## The inventory also guards attribution
+
+`exporters.csv` is what tells a real exporter from an address that only looks like one. Flows from an address not in it are counted by `sanzu_exporter_unknown_flows{exporter, cluster_address}` (flows over the last 15 minutes, from `flows_1m` rows with an empty `exporter_name`) and raise `SanzuUnknownExporter` (warning, 15 minutes). When the address is inside `monitoring.clusterCIDRs` (Helm; pod and service ranges, e.g. `10.42.0.0/16`, `10.43.0.0/16` on k3s) the series has `cluster_address="1"` and `SanzuExporterClusterAddress` (critical, 5 minutes) fires: a pod or service address as exporter means NAT in front of goflow2 ([Collector placement](../deploy/helm/README.md#collector-placement)). The Docker stack has no CIDR list, so only the warning exists there. The Docker demo's NetFlow `generator` containers get dynamic addresses, so the demo fires `SanzuUnknownExporter` (as it does `SanzuExporterUnknownSamplingRate`) until you add their addresses to `exporters.csv`.
+
+A dual-stack exporter must keep sending from the address (and family) it is registered under: its exporter address is the source address it uses, and a v4 inventory row does not match its v6 address (the flows then count as unknown). Register both addresses if it can use either.
+
+Not tested here: the query's `isIPAddressInRange` on a live ClickHouse (no Docker/ClickHouse window for this unit; run in the cluster window).
+
 ## Metrics (N4)
 
 Connect serves them on `/metrics` (port `CONNECT_HTTP_PORT`, default 4195). Each series has the label `processor` = `exporter|interface|geoip|prefix`. Connect adds its own `label` and `path` labels, and a processor that reports through several `switch` branches exposes one series per branch, so always aggregate: `sum by (processor) (rate(sanzu_enrich_lookups_total[5m]))`, `max by (processor) (sanzu_enrich_data_age_seconds)`. The age gauge is refreshed on the first flow, every 1000th flow and every flagged flow.

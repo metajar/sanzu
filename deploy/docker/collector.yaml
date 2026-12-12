@@ -12,8 +12,15 @@
 
 services:
   goflow2:
-    image: netsampler/goflow2:v2.2.7
+    # The Sanzu build of goflow2 v2.2.7 (goflow2/build/): a Kafka producer that rides out a broker
+    # restart. `make up` builds it.
+    image: sanzu-goflow2:${SANZU_VERSION:-dev}
+    build:
+      context: ../../goflow2/build
+      dockerfile: Dockerfile
     restart: unless-stopped
+    # Above -transport.kafka.closetimeout: time to flush, or to count and log what cannot be, before SIGKILL (default 10 s; goflow2/README.md, "Producer").
+    stop_grace_period: 90s
     depends_on:
       kafka-init:
         condition: service_completed_successfully
@@ -28,6 +35,16 @@ services:
       - -transport.kafka.hashing
       - -transport.kafka.version=2.8.0
       - -transport.kafka.flushfreq=1s
+      - -transport.kafka.acks=all
+      - -transport.kafka.idempotent
+      - -transport.kafka.maxopenrequests=1
+      - -transport.kafka.retry.max=600
+      - -transport.kafka.retry.backoff=100ms
+      - -transport.kafka.metadata.retry.max=600
+      - -transport.kafka.metadata.retry.backoff=100ms
+      - -transport.kafka.metadata.refresh=1m
+      - -transport.kafka.buffer.messages=100000
+      - -transport.kafka.closetimeout=60s # keep below stop_grace_period
     volumes:
       - ../../goflow2/mapping.yaml:/etc/goflow2/mapping.yaml:ro
     ports:

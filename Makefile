@@ -12,7 +12,7 @@ endif
 export SANZU_VERSION
 
 .DEFAULT_GOAL := help
-.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-sampling-error test-distinct-sketch test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image test-enrichers test-enrichers-newcomer test-sink-property enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance test-exactly-once-schema audit-provenance lag-drill
+.PHONY: help up down smoke test test-rollups test-dashboards test-dashboards-boundary test-sampling-error test-distinct-sketch test-monitoring test-monitoring-rules test-helm test-security helm-kind ps logs enrich-data test-enrichment test-enrichment-degraded test-enrichment-e2e bench-enrichment bench-loadtest test-insert-dlq test-flowgen test-udp-loss test-release check dlq-replay test-dlq-replay connect-image goflow2-image test-enrichers test-enrichers-newcomer test-sink-property enrichers-gen up-enrichers test-enrichers-e2e test-insert-faults test-provenance test-exactly-once-schema audit-provenance lag-drill
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9-]+:.*## / {printf "  %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -38,6 +38,7 @@ test: ## Unit-level checks that need no running stack
 	python3 tests/sampling_error.py --static
 	python3 generator/flowgen.py --selftest
 	python3 tests/eo_lib.py --selftest
+	python3 tests/connect_watch_selftest.py
 	tests/loadtest_static.sh
 	tests/site_check.sh
 	python3 tests/provenance.py --static
@@ -131,6 +132,9 @@ test-dlq-replay: up ## Start the stack, then check DLQ replay: dry run, exact ro
 
 test-flowgen: up ## Start the stack, then check sFlow, NetFlow v9 and IPFIX flows arrive with exporter, sampling rate, interfaces and enrichment
 	python3 tests/flowgen_e2e.py
+
+goflow2-image: ## Build sanzu-goflow2:<VERSION>, goflow2 v2.2.7 + the Kafka producer patch (goflow2/build/)
+	DOCKER_BUILDKIT=1 docker build -t sanzu-goflow2:$(SANZU_VERSION) goflow2/build
 
 test-udp-loss: up ## Start the stack, then flood goflow2 and check the kernel UDP drop metric rises (leaves it running)
 	tests/udp_loss.sh

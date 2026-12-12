@@ -1,0 +1,13 @@
+# Grafana exposure: fixed NodePort + TLS Ingress (Traefik class, no annotations); root URL derived from the host.
+grafana:
+  service:
+    type: NodePort
+    nodePort: 32304
+  ingress:
+    enabled: true
+    className: traefik
+    host: grafana.example.com
+    tls:
+      secretName: grafana-tls
+connect:
+  sampleData: true

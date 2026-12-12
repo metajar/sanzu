@@ -1,0 +1,743 @@
+{
+ "experiment": "kafka-broker",
+ "start": {
+  "label": "start",
+  "time": 1797032184.0633063,
+  "kafka": {
+   "hw": {
+    "0": 0,
+    "1": 0,
+    "10": 982496,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 23352,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "oldest": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "committed": {
+    "0": -1,
+    "1": -1,
+    "10": 982496,
+    "11": -1,
+    "12": -1,
+    "13": -1,
+    "14": -1,
+    "15": -1,
+    "16": -1,
+    "17": -1,
+    "18": -1,
+    "19": -1,
+    "2": -1,
+    "20": 23352,
+    "21": -1,
+    "22": -1,
+    "23": -1,
+    "3": -1,
+    "4": -1,
+    "5": -1,
+    "6": -1,
+    "7": -1,
+    "8": -1,
+    "9": -1
+   },
+   "leader": {
+    "0": 1,
+    "1": 0,
+    "10": 0,
+    "11": 1,
+    "12": 0,
+    "13": 1,
+    "14": 0,
+    "15": 0,
+    "16": 1,
+    "17": 1,
+    "18": 0,
+    "19": 1,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 1,
+    "23": 1,
+    "3": 1,
+    "4": 0,
+    "5": 1,
+    "6": 0,
+    "7": 1,
+    "8": 0,
+    "9": 0
+   },
+   "dlq_hw": {
+    "0": 0
+   },
+   "pending": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "total": 1005848
+  },
+  "counts": {
+   "per_replica": {
+    "0-0": {
+     "partitions": {},
+     "raw_total": 502924,
+     "rollup_total": {
+      "flows_1m": 502924,
+      "flows_5m": 502924,
+      "flows_1h": 502924
+     }
+    },
+    "0-1": {
+     "partitions": {},
+     "raw_total": 502924,
+     "rollup_total": {
+      "flows_1m": 502924,
+      "flows_5m": 502924,
+      "flows_1h": 502924
+     }
+    },
+    "1-0": {
+     "partitions": {},
+     "raw_total": 502924,
+     "rollup_total": {
+      "flows_1m": 502924,
+      "flows_5m": 502924,
+      "flows_1h": 502924
+     }
+    },
+    "1-1": {
+     "partitions": {},
+     "raw_total": 502924,
+     "rollup_total": {
+      "flows_1m": 502924,
+      "flows_5m": 502924,
+      "flows_1h": 502924
+     }
+    }
+   },
+   "union": {}
+  },
+  "replicas": {
+   "0-0": {
+    "pod": "chi-sanzu-sanzu-0-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "0-1": {
+    "pod": "chi-sanzu-sanzu-0-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-0": {
+    "pod": "chi-sanzu-sanzu-1-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-1": {
+    "pod": "chi-sanzu-sanzu-1-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   }
+  },
+  "connect": {
+   "sanzu-connect-74974f78d8-6vjvp": {
+    "uid": "84b28e3d-deaa-4414-a402-4b4829b50c9a",
+    "node": "k8s-worker-1",
+    "restarts": 0,
+    "ready": true
+   },
+   "sanzu-connect-74974f78d8-nhsjm": {
+    "uid": "26bcaf86-c612-4005-9e58-2450abc01dd2",
+    "node": "k8s-cp-1",
+    "restarts": 0,
+    "ready": true
+   }
+  },
+  "goflow": {
+   "sanzu-goflow2-79d7b964d8-2pwwl": 13296.0,
+   "sanzu-goflow2-79d7b964d8-xjtmh": 0
+  }
+ },
+ "end": {
+  "label": "end",
+  "time": 1797032482.385756,
+  "kafka": {
+   "hw": {
+    "0": 0,
+    "1": 0,
+    "10": 982496,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 35768,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "oldest": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "committed": {
+    "0": -1,
+    "1": -1,
+    "10": 982496,
+    "11": -1,
+    "12": -1,
+    "13": -1,
+    "14": -1,
+    "15": -1,
+    "16": -1,
+    "17": -1,
+    "18": -1,
+    "19": -1,
+    "2": -1,
+    "20": 35768,
+    "21": -1,
+    "22": -1,
+    "23": -1,
+    "3": -1,
+    "4": -1,
+    "5": -1,
+    "6": -1,
+    "7": -1,
+    "8": -1,
+    "9": -1
+   },
+   "leader": {
+    "0": 1,
+    "1": 0,
+    "10": 0,
+    "11": 1,
+    "12": 0,
+    "13": 1,
+    "14": 0,
+    "15": 0,
+    "16": 1,
+    "17": 1,
+    "18": 0,
+    "19": 1,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 1,
+    "23": 1,
+    "3": 1,
+    "4": 0,
+    "5": 1,
+    "6": 0,
+    "7": 1,
+    "8": 0,
+    "9": 0
+   },
+   "dlq_hw": {
+    "0": 0
+   },
+   "pending": {
+    "0": 0,
+    "1": 0,
+    "10": 0,
+    "11": 0,
+    "12": 0,
+    "13": 0,
+    "14": 0,
+    "15": 0,
+    "16": 0,
+    "17": 0,
+    "18": 0,
+    "19": 0,
+    "2": 0,
+    "20": 0,
+    "21": 0,
+    "22": 0,
+    "23": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    "6": 0,
+    "7": 0,
+    "8": 0,
+    "9": 0
+   },
+   "total": 1018264
+  },
+  "counts": {
+   "per_replica": {
+    "0-0": {
+     "partitions": {
+      "20": {
+       "rows": 6208,
+       "distinct": 6208,
+       "min": 23352,
+       "max": 35766
+      }
+     },
+     "raw_total": 509132,
+     "rollup_total": {
+      "flows_1m": 509132,
+      "flows_5m": 509132,
+      "flows_1h": 509132
+     }
+    },
+    "0-1": {
+     "partitions": {
+      "20": {
+       "rows": 6208,
+       "distinct": 6208,
+       "min": 23352,
+       "max": 35766
+      }
+     },
+     "raw_total": 509132,
+     "rollup_total": {
+      "flows_1m": 509132,
+      "flows_5m": 509132,
+      "flows_1h": 509132
+     }
+    },
+    "1-0": {
+     "partitions": {
+      "20": {
+       "rows": 6208,
+       "distinct": 6208,
+       "min": 23353,
+       "max": 35767
+      }
+     },
+     "raw_total": 509132,
+     "rollup_total": {
+      "flows_1m": 509132,
+      "flows_5m": 509132,
+      "flows_1h": 509132
+     }
+    },
+    "1-1": {
+     "partitions": {
+      "20": {
+       "rows": 6208,
+       "distinct": 6208,
+       "min": 23353,
+       "max": 35767
+      }
+     },
+     "raw_total": 509132,
+     "rollup_total": {
+      "flows_1m": 509132,
+      "flows_5m": 509132,
+      "flows_1h": 509132
+     }
+    }
+   },
+   "union": {
+    "20": {
+     "rows": 12416,
+     "distinct": 12416,
+     "min": 23352,
+     "max": 35767
+    }
+   }
+  },
+  "replicas": {
+   "0-0": {
+    "pod": "chi-sanzu-sanzu-0-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "0-1": {
+    "pod": "chi-sanzu-sanzu-0-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-0": {
+    "pod": "chi-sanzu-sanzu-1-0-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   },
+   "1-1": {
+    "pod": "chi-sanzu-sanzu-1-1-0",
+    "tables": 7,
+    "readonly": 0,
+    "queue": 0,
+    "delay": 0.0
+   }
+  },
+  "connect": {
+   "sanzu-connect-74974f78d8-6vjvp": {
+    "uid": "84b28e3d-deaa-4414-a402-4b4829b50c9a",
+    "node": "k8s-worker-1",
+    "restarts": 0,
+    "ready": true
+   },
+   "sanzu-connect-74974f78d8-nhsjm": {
+    "uid": "26bcaf86-c612-4005-9e58-2450abc01dd2",
+    "node": "k8s-cp-1",
+    "restarts": 0,
+    "ready": true
+   }
+  },
+  "goflow": {
+   "sanzu-goflow2-79d7b964d8-2pwwl": 25712.0,
+   "sanzu-goflow2-79d7b964d8-xjtmh": 0
+  }
+ },
+ "provenance": {
+  "ok": true,
+  "totals": {
+   "duplicate_rows": 0,
+   "duplicate_pairs": 0,
+   "conflicting_pairs": 0,
+   "reused_offsets": 0,
+   "missing": 0,
+   "dead_lettered": null,
+   "pending": 0,
+   "unexplained": 0
+  },
+  "detail": "rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}"
+ },
+ "info": {
+  "alerts": {
+   "KubeControllerManagerDown": {
+    "first": "23:36:28",
+    "last": "23:41:19",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "KubeMemoryOvercommit": {
+    "first": "23:36:28",
+    "last": "23:41:19",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "KubeProxyDown": {
+    "first": "23:36:28",
+    "last": "23:41:19",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "KubeSchedulerDown": {
+    "first": "23:36:28",
+    "last": "23:41:19",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "SanzuClickHouseDiskFillingUp": {
+    "first": "23:36:28",
+    "last": "23:41:19",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{\"instance\": \"10.42.1.29:9363\"}",
+     "{\"instance\": \"10.42.1.39:9363\"}"
+    ]
+   },
+   "SanzuCollectorKafkaShortfall": {
+    "first": "23:37:48",
+    "last": "23:39:08",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "SanzuExporterSilent": {
+    "first": "23:38:18",
+    "last": "23:41:19",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{\"exporter\": \"192.168.1.219\"}"
+    ]
+   },
+   "SanzuKafkaConsumerFallingBehind": {
+    "first": "23:39:59",
+    "last": "23:40:19",
+    "states": [
+     "pending"
+    ],
+    "labels": [
+     "{}"
+    ]
+   },
+   "SanzuKafkaDiskFillingUp": {
+    "first": "23:36:28",
+    "last": "23:41:19",
+    "states": [
+     "firing"
+    ],
+    "labels": [
+     "{\"instance\": \"data-sanzu-kafka-dual-0\"}",
+     "{\"instance\": \"data-sanzu-kafka-dual-1\"}"
+    ]
+   }
+  },
+  "pod_events": [
+   "23:38:01 sanzu-kafka-dual-2: Running/ready=True/restarts=0@k8s-cp-1 -> Running/ready=False/restarts=0@k8s-cp-1",
+   "23:38:23 sanzu-kafka-dual-2: Running/ready=False/restarts=0@k8s-cp-1 -> Running/ready=True/restarts=0@k8s-cp-1"
+  ],
+  "connect_incarnations": {
+   "sanzu-connect-74974f78d8-6vjvp": {
+    "uid": "84b28e3d-deaa-4414-a402-4b4829b50c9a",
+    "restarts": 0,
+    "last_terminated": null,
+    "node": "k8s-worker-1"
+   },
+   "sanzu-connect-74974f78d8-nhsjm": {
+    "uid": "26bcaf86-c612-4005-9e58-2450abc01dd2",
+    "restarts": 0,
+    "last_terminated": null,
+    "node": "k8s-cp-1"
+   }
+  },
+  "goflow": {
+   "sanzu-goflow2-79d7b964d8-2pwwl": {
+    "first": 13296.0,
+    "last": 25712.0,
+    "last_seen": 1797032487.0194721,
+    "gone": null,
+    "late": false
+   },
+   "sanzu-goflow2-79d7b964d8-xjtmh": {
+    "first": 0,
+    "last": 0,
+    "last_seen": 1797032487.1178992,
+    "gone": null,
+    "late": false
+   }
+  },
+  "monitor_errors": [],
+  "fault": {
+   "pod": "sanzu-kafka-dual-2",
+   "busiest_partition": 20,
+   "partition_leaders": {
+    "0": 1,
+    "1": 2,
+    "10": 0,
+    "11": 1,
+    "12": 0,
+    "13": 1,
+    "14": 2,
+    "15": 0,
+    "16": 2,
+    "17": 1,
+    "18": 0,
+    "19": 1,
+    "2": 0,
+    "20": 2,
+    "21": 0,
+    "22": 2,
+    "23": 1,
+    "3": 1,
+    "4": 0,
+    "5": 2,
+    "6": 0,
+    "7": 1,
+    "8": 2,
+    "9": 2
+   },
+   "kubectl": "pod \"sanzu-kafka-dual-2\" deleted from sanzu namespace",
+   "recovery_seconds_after_fault_end": 28.4,
+   "fault_to_all_ready_seconds": 29.1
+  },
+  "audit_attempts": 1,
+  "audit_seconds": 7.2
+ },
+ "checks": [
+  {
+   "name": "kafka: records produced during the experiment",
+   "ok": true,
+   "detail": "12416 records, partitions {20: 12416}"
+  },
+  {
+   "name": "kafka: consumer lag 0 on every partition",
+   "ok": true,
+   "detail": "pending per partition {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0, 8: 0, 9: 0, 10: 0, 11: 0, 12: 0, 13: 0, 14: 0, 15: 0, 16: 0, 17: 0, 18: 0, 19: 0, 20: 0, 21: 0, 22: 0, 23: 0}"
+  },
+  {
+   "name": "DLQ: nothing dead-lettered",
+   "ok": true,
+   "detail": "flows-dlq end offsets moved by 0"
+  },
+  {
+   "name": "goflow2 sent = Kafka offsets",
+   "ok": true,
+   "detail": "goflow2 12416 (sanzu-goflow2-79d7b964d8-2pwwl=12416, sanzu-goflow2-79d7b964d8-xjtmh=0), Kafka 12416, Kafka - goflow2 = 0"
+  },
+  {
+   "name": "raw rows = Kafka offsets (0 missing, 0 duplicates, contiguous per partition)",
+   "ok": true,
+   "detail": "raw rows 12416, distinct (partition,offset) 12416, Kafka 12416; missing 0, duplicates 0"
+  },
+  {
+   "name": "replicas of each shard hold the same rows; shards add up to Kafka",
+   "ok": true,
+   "detail": "rows per replica {'0-0': 6208, '0-1': 6208, '1-0': 6208, '1-1': 6208}, shard sum 12416, Kafka 12416, duplicates per replica {'0-0': 0, '0-1': 0, '1-0': 0, '1-1': 0}"
+  },
+  {
+   "name": "rollups flows_1m/5m/1h = raw, per shard and replica",
+   "ok": true,
+   "detail": "{'0-0': {'raw': 6208, 'flows_1m': 6208, 'flows_5m': 6208, 'flows_1h': 6208, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '0-1': {'raw': 6208, 'flows_1m': 6208, 'flows_5m': 6208, 'flows_1h': 6208, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '1-0': {'raw': 6208, 'flows_1m': 6208, 'flows_5m': 6208, 'flows_1h': 6208, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}, '1-1': {'raw': 6208, 'flows_1m': 6208, 'flows_5m': 6208, 'flows_1h': 6208, 'absolute_raw_minus_rollup_1m/5m/1h': [0, 0, 0]}}"
+  },
+  {
+   "name": "replication: no read-only replica, queues empty",
+   "ok": true,
+   "detail": "{'0-0': {'pod': 'chi-sanzu-sanzu-0-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '0-1': {'pod': 'chi-sanzu-sanzu-0-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '1-0': {'pod': 'chi-sanzu-sanzu-1-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, '1-1': {'pod': 'chi-sanzu-sanzu-1-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}}"
+  },
+  {
+   "name": "clickhouse/audit/provenance.py: 0 duplicates, 0 missing, 0 unexplained",
+   "ok": true,
+   "detail": "rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}"
+  },
+  {
+   "name": "no waiting claims in the Connect logs",
+   "ok": true,
+   "detail": "0 'claim is waiting' lines"
+  },
+  {
+   "name": "sanzu_sink_partition_blocked_seconds = 0 at the end",
+   "ok": true,
+   "detail": "max 0.0"
+  },
+  {
+   "name": "no Connect container restarted",
+   "ok": true,
+   "detail": "restarted containers: none"
+  },
+  {
+   "name": "no integrity alert fired",
+   "ok": true,
+   "detail": "integrity alerts that fired: none"
+  }
+ ]
+}

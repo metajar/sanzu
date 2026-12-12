@@ -10,7 +10,11 @@ nameOverride: ""
 images:
   clickhouse: clickhouse/clickhouse-server:26.8.55.16
   keeper: clickhouse/clickhouse-keeper:26.8.55.16
-  goflow2: netsampler/goflow2:v2.2.7
+  # The Sanzu build of goflow2 v2.2.7 (goflow2/build/): the same collector with a Kafka producer
+  # that rides out a broker restart. Without a tag the chart's appVersion is used. Until it is
+  # published, build it (`make goflow2-image`), push it to your registry and set this. The stock
+  # netsampler/goflow2 image is refused (it has no -transport.kafka.acks/retry flags).
+  goflow2: ghcr.io/metajar/sanzu-goflow2
   # The Sanzu build of Redpanda Connect 4.121.0 (enrichers/build/). Without a tag the chart's
   # appVersion is used. Until it is published, build it (`make connect-image`), push it to your
   # registry and set this. The stock redpandadata/connect image is refused.
@@ -102,8 +106,20 @@ clickhouse:
   resources:
     requests: {cpu: "2", memory: 8Gi}
     limits: {memory: 8Gi}
+  # Pod anti-affinity of the ClickHouse pods. preferred (default): soft, pods share a node when
+  # there are fewer nodes than pods. required: one ClickHouse pod per node (per topologyKey
+  # domain), which needs at least shardsCount x replicasCount schedulable nodes; surplus pods stay
+  # Pending. Required is what lets a node drain finish on node-pinned local storage: the operator's
+  # PodDisruptionBudget (maxUnavailable 1) cannot be held by a pod that cannot reschedule
+  # (deploy/helm/README.md, "Production checklist", High availability).
+  antiAffinity: preferred
+  # Spreading domain: kubernetes.io/hostname (default) or e.g. topology.kubernetes.io/zone.
+  topologyKey: kubernetes.io/hostname
   keeper:
     replicas: 3
+    # Same two keys for the Keeper pods; required needs at least `replicas` nodes.
+    antiAffinity: preferred
+    topologyKey: kubernetes.io/hostname
     storage:
       size: 10Gi
       storageClass: ""
@@ -216,7 +232,20 @@ backup:
 
 # ---------------------------------------------------------------- Collector (C4-C7)
 goflow2:
-  replicas: 3
+  # Deployment (default): `replicas` pods spread over any nodes, PDB maxUnavailable 1. DaemonSet:
+  # one collector on every node that nodeSelector / tolerations select (label the ingress nodes),
+  # rolling update one node at a time, no replicas, no PDB. Use the DaemonSet when exporters send
+  # to node addresses or to a VIP that is announced from nodes with a local endpoint: the Service
+  # keeps externalTrafficPolicy: Local (the exporter's source address is kept, sampler_address
+  # stays right), so a node without a goflow2 pod drops that traffic (deploy/helm/README.md,
+  # "Send flows" and "Collector placement", docs/benchmarks/k8s-collector-placement.md).
+  kind: Deployment
+  # Deployment only; unset = 3. The chart refuses it with kind: DaemonSet.
+  replicas: null
+  # Pod placement, both kinds. With kind: DaemonSet these choose the ingress nodes.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
   service:
     type: LoadBalancer
     # MetalLB / Cilium BGP annotations, e.g. metallb.universe.tf/loadBalancerIPs: 192.0.2.10
@@ -226,6 +255,29 @@ goflow2:
     netflowPort: 2055
     sflowPort: 6343
   flushFreq: 1s
+  # Kafka producer (goflow2/README.md, "Producer"): what lets a broker restart (Strimzi rolling
+  # update, node drain, pod delete) pass without losing a flow. goflow2 v2.2.7 itself uses
+  # acks=1 and gives up on a flow after ~0.3 s.
+  producer:
+    acks: all                 # every in-sync replica; none | local | all
+    # Idempotent producer (needs the Sanzu build on sarama v1.62, goflow2/README.md, "Producer"):
+    # a produce retried after a lost acknowledgement is not written twice. Forces acks=all and
+    # one in-flight request per broker.
+    idempotent: true
+    maxOpenRequests: 1        # one unacknowledged produce per broker: a retry cannot reorder batches
+    retryMax: 600             # produce retries x retryBackoff = 60 s of leader movement ...
+    retryBackoff: 100ms
+    metadataRetryMax: 600     # ... and the same for finding the new leader (a flow is dropped,
+    metadataRetryBackoff: 100ms  # and counted, only when this is exhausted)
+    metadataRefresh: 1m
+    # Shutdown deadline: this long after SIGTERM, the flows not yet delivered are given up, counted
+    # and logged. Must be below goflow2.terminationGracePeriodSeconds (the chart refuses otherwise):
+    # at SIGKILL the rest is lost uncounted.
+    closeTimeout: 60s
+    # Flows held in memory while the producer is stalled (~0.4 kB each, so 100000 = ~40 MB; keep
+    # it well under resources.limits.memory). When it is full the UDP receive queue fills and
+    # the excess is counted by goflow2_flow_dropped_packets_total / SanzuCollectorUdpLoss.
+    bufferMessages: 100000
   # Bounds goflow2's in-memory decode queue per listener (goflow2/README.md, "Queue bound").
   # goflow2's default is 1,000,000 queued packets x ~9 kB each, which OOM-kills the
   # collector under a UDP flood; with the bound the excess is dropped and counted
@@ -236,6 +288,9 @@ goflow2:
   # ~9.3 kB x N per listener when changing it; the queue is per -listen URL, shared
   # by its sockets (`count`), so `count` does not change the memory bound.
   queueSize: 1500
+  # Time between SIGTERM and SIGKILL (the Kubernetes default is 30 s). Above producer.closeTimeout,
+  # so that goflow2 has logged what it could not deliver before it is killed.
+  terminationGracePeriodSeconds: 90
   resources:
     requests: {cpu: 500m, memory: 256Mi}
     limits: {memory: 512Mi}
@@ -426,6 +481,22 @@ grafana:
     type: ClusterIP
     port: 3000
     annotations: {}
+    # Fixed node port (30000-32767) so the URL survives upgrades; only rendered for type
+    # NodePort/LoadBalancer, and refused with ClusterIP. Unset: Kubernetes picks one.
+    # nodePort: 32304
+  # Optional Ingress (networking.k8s.io/v1) to the Grafana Service; works with className traefik and
+  # no annotations. host is required when enabled. With host set and no GF_SERVER_ROOT_URL in env,
+  # GF_SERVER_ROOT_URL becomes https://<host>/ (http:// without tls.secretName). tls block only
+  # with tls.secretName (a kubernetes.io/tls Secret in this namespace). See README "Grafana access".
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""
+    path: /
+    pathType: Prefix
+    tls:
+      secretName: ""
   # SSO: put GF_AUTH_* settings here (generic OAuth or auth proxy), secrets via envFromSecrets.
   # Merged over the chart's env (analytics off, SANZU_CLICKHOUSE_* for the datasource).
   # Generic OAuth example (client secret from a Secret named in envFromSecrets):
@@ -474,6 +545,11 @@ grafana:
 monitoring:
   # Extra labels so the cluster's Prometheus selects these objects (e.g. release: kube-prometheus-stack).
   labels: {}
+  # Address ranges (CIDR) that are pods or services of this cluster, e.g. ["10.42.0.0/16",
+  # "10.43.0.0/16"] on k3s. A flow whose exporter address lies in one of them means NAT in front
+  # of goflow2 (the exporter shows as a pod or svclb address): alert SanzuExporterClusterAddress
+  # (deploy/helm/README.md, "Collector placement"). Empty: only SanzuUnknownExporter can fire.
+  clusterCIDRs: []
   serviceMonitors:
     enabled: false
     interval: 30s

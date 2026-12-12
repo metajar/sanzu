@@ -93,6 +93,31 @@ tests:
               summary: "goflow2 goflow2:8080 dropped 21 packets in 5 minutes"
               description: "goflow2 dropped received UDP packets before decoding (goflow2_flow_dropped_packets_total). Those flows are lost. Packets the kernel dropped before goflow2 read them are counted separately (alert SanzuCollectorUdpLoss)."
 
+  # SanzuCollectorKafkaDrops: the counter is unlabelled, so it is 0 from the start and the first
+  # drops are a rise. A pod restart (counter back to 0) is not a drop.
+  - name: kafka producer drops
+    interval: 15s
+    input_series:
+      - series: 'goflow2_kafka_dropped_flows_total{job="goflow2", instance="goflow2:8080"}'
+        values: '0x8 0+5x12'
+      - series: 'goflow2_kafka_dropped_flows_total{job="goflow2", instance="goflow2:9090"}'
+        values: '0x20'
+      - series: 'goflow2_kafka_dropped_flows_total{job="goflow2", instance="goflow2:7070"}'
+        values: '7x8 0x12'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: SanzuCollectorKafkaDrops
+        exp_alerts: []
+      - eval_time: 2m30s
+        alertname: SanzuCollectorKafkaDrops
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: goflow2:8080
+            exp_annotations:
+              summary: "goflow2 goflow2:8080 dropped 5 flows it could not write to Kafka"
+              description: "The goflow2 Kafka producer gave up on flows after its retries ran out (goflow2_kafka_dropped_flows_total). Those flows are lost. Check that Kafka is reachable from the collector and has a leader for every flows-raw partition; goflow2/README.md, Producer. Drops at a goflow2 shutdown are logged (kafka producer closed, flows_not_delivered) and may never reach this alert."
+
   # A drop burst inside one scrape interval: goflow2 creates the labelled series on its first
   # drop, so the series is born already at its final value and increase() sees no rise. The
   # alert counts a series that did not exist 5 minutes ago by its whole value.
@@ -213,6 +238,40 @@ tests:
             exp_annotations:
               summary: "Connect output clickhouse is failing (0.10 errors/s)"
               description: "Connect output clickhouse has reported errors for 5 minutes. Writes are retried, so lag grows until the output recovers."
+
+  # SanzuConnectRestartLoop: more than 2 starts (changes of process_start_time_seconds) in 15 minutes, per
+  # instance. A single restart, a start-time series that appears once (a rolling update gives a new
+  # instance) and a stable process stay silent.
+  - name: connect restart loop
+    interval: 1m
+    input_series:
+      # connect:4195 restarts at minutes 2, 5, 8 (3 starts)
+      - series: 'process_start_time_seconds{job="connect", instance="connect:4195"}'
+        values: '1000x1 2000x2 3000x2 4000x2 5000x20'
+      # connect-b: one restart (a deploy)
+      - series: 'process_start_time_seconds{job="connect", instance="connect-b:4195"}'
+        values: '1000x5 2000x25'
+      # connect-c: a new instance born at minute 10 (rolling update): no change
+      - series: 'process_start_time_seconds{job="connect", instance="connect-c:4195"}'
+        values: '_x10 7000x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SanzuConnectRestartLoop
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: SanzuConnectRestartLoop
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: connect
+              instance: connect:4195
+            exp_annotations:
+              summary: "Connect connect:4195 restarted 3 times in 15 minutes"
+              description: "The Connect process on connect:4195 started again 3 times in 15 minutes. Find out why it exits: Kubernetes: `kubectl -n <ns> describe pod <pod>` (Last State, Exit Code, Reason OOMKilled, Message = the sanzu_exit line); Docker: `docker inspect <container>` (State.ExitCode, State.OOMKilled) and `docker logs <container> | grep sanzu_exit`. Exit code 137 with OOMKilled is the memory limit; docs/operations-runbook.md#sanzuconnectrestartloop lists every exit code."
+      # the changes leave the 15-minute window: resolved
+      - eval_time: 25m
+        alertname: SanzuConnectRestartLoop
+        exp_alerts: []
 
   # SanzuEnrichmentDataStale: geoip older than 35 days, the inventories (exporter,
   # interface, prefix) older than 90 days, for 15 minutes. A weekly-stable
@@ -638,3 +697,51 @@ tests:
             exp_annotations:
               summary: "No provenance duplicate check on clickhouse-02 for 1h 30m 0s"
               description: "sanzu.provenance_check_mv should write a check every 15 minutes, and has not for over an hour on clickhouse-02, so a duplicate stored there would go unnoticed. On that replica look at status and exception in system.view_refreshes (view provenance_check_mv); SYSTEM REFRESH VIEW sanzu.provenance_check_mv runs a check now. A very large age means no check has ever been recorded."
+
+  # SanzuUnknownExporter (warning, 15 m) and SanzuExporterClusterAddress (critical, 5 m):
+  # sanzu_exporter_unknown_flows{cluster_address="0|1"} from the clickhouse-exporters scrape.
+  - interval: 1m
+    input_series:
+      # an unregistered address, flows for 30 minutes: fires after 15 m
+      - series: 'sanzu_exporter_unknown_flows{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="192.0.2.99", cluster_address="0"}'
+        values: '500x30'
+      # a 10-minute appearance only: does not fire
+      - series: 'sanzu_exporter_unknown_flows{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="192.0.2.98", cluster_address="0"}'
+        values: '500x9 _x21'
+      # a pod address as exporter: critical after 5 m, and NOT the warning
+      - series: 'sanzu_exporter_unknown_flows{job="clickhouse-exporters", instance="clickhouse-01:8123", exporter="10.42.1.6", cluster_address="1"}'
+        values: '_x3 800x27'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: SanzuUnknownExporter
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: SanzuUnknownExporter
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exporter: 192.0.2.99
+            exp_annotations:
+              summary: "Flows from exporter address 192.0.2.99, which the exporter inventory does not know"
+              description: "Address 192.0.2.99 sent flows for at least 15 minutes and is not in connect/data/exporters.csv, so its flows have no exporter name, site or role and no inventory sampling rate. Either it is a real exporter: add it to the inventory (run make enrich-data, restart Connect), or its address is not the router's own (the router exports from another interface, or a NAT / proxy sits in front of goflow2): fix the export source address. A dual-stack exporter must keep exporting from the address configured in the inventory; a v4 row does not match its v6 address. Demo and test generators on dynamic addresses fire this too."
+      - eval_time: 7m
+        alertname: SanzuExporterClusterAddress
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: SanzuExporterClusterAddress
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              exporter: 10.42.1.6
+            exp_annotations:
+              summary: "Flows recorded with cluster address 10.42.1.6 as exporter: NAT in front of goflow2"
+              description: "Flows arrived with 10.42.1.6, an address inside monitoring.clusterCIDRs (a pod or service), as exporter_address. The real exporter's address was replaced on the way to goflow2 (k3s ServiceLB when the target node has no ready goflow2 pod, or externalTrafficPolicy Cluster), so per-exporter sampling rates, names and dashboards are wrong for that traffic, and nothing else shows it. Send exporters to a VIP with externalTrafficPolicy Local (MetalLB, see Collector placement), or only to node addresses that run a ready goflow2 pod (with k3s ServiceLB the latter is not reliable): deploy/helm/README.md, Collector placement. Runbook: docs/operations-runbook.md#sanzuexporterclusteraddress."
+      - eval_time: 20m
+        alertname: SanzuUnknownExporter
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              exporter: 192.0.2.99
+            exp_annotations:
+              summary: "Flows from exporter address 192.0.2.99, which the exporter inventory does not know"
+              description: "Address 192.0.2.99 sent flows for at least 15 minutes and is not in connect/data/exporters.csv, so its flows have no exporter name, site or role and no inventory sampling rate. Either it is a real exporter: add it to the inventory (run make enrich-data, restart Connect), or its address is not the router's own (the router exports from another interface, or a NAT / proxy sits in front of goflow2): fix the export source address. A dual-stack exporter must keep exporting from the address configured in the inventory; a v4 row does not match its v6 address. Demo and test generators on dynamic addresses fire this too."

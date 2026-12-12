@@ -3,9 +3,76 @@
   "title": "Sanzu chart values (constrained: the enrichers block, which templates check against enrichers/manifest.json; the exactly-once delivery keys; clickhouse's coldStorage, grafanaLimits, forensicsLimits and queryCache; every other key is left to the templates)",
   "type": "object",
   "properties": {
+    "goflow2": {
+      "type": "object",
+      "properties": {
+        "kind": {"enum": ["Deployment", "DaemonSet"]},
+        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 1},
+        "replicas": {"type": ["integer", "null"], "minimum": 1},
+        "producer": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "acks": {"enum": ["none", "local", "all"]},
+            "idempotent": {"type": "boolean"},
+            "maxOpenRequests": {"type": "integer", "minimum": 1},
+            "retryMax": {"type": "integer", "minimum": 0},
+            "retryBackoff": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
+            "metadataRetryMax": {"type": "integer", "minimum": 0},
+            "metadataRetryBackoff": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
+            "closeTimeout": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
+            "metadataRefresh": {"type": "string", "pattern": "^[0-9]+(ms|s|m|h)$"},
+            "bufferMessages": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "monitoring": {
+      "type": "object",
+      "properties": {
+        "clusterCIDRs": {"type": "array", "items": {"type": "string", "pattern": "^[0-9a-fA-F:.]+/[0-9]{1,3}$"}}
+      }
+    },
+    "grafana": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "type": "object",
+          "properties": {
+            "nodePort": {"type": "integer", "minimum": 30000, "maximum": 32767}
+          }
+        },
+        "ingress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "className": {"type": "string"},
+            "annotations": {"type": "object"},
+            "host": {"type": "string"},
+            "path": {"type": "string", "pattern": "^/"},
+            "pathType": {"enum": ["Prefix", "Exact", "ImplementationSpecific"]},
+            "tls": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {"secretName": {"type": "string"}}
+            }
+          }
+        }
+      }
+    },
     "clickhouse": {
       "type": "object",
       "properties": {
+        "antiAffinity": {"enum": ["preferred", "required"]},
+        "topologyKey": {"type": "string", "minLength": 1},
+        "keeper": {
+          "type": "object",
+          "properties": {
+            "antiAffinity": {"enum": ["preferred", "required"]},
+            "topologyKey": {"type": "string", "minLength": 1}
+          }
+        },
         "grafanaLimits": {
           "type": "object",
           "additionalProperties": false,
