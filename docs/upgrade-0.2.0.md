@@ -182,7 +182,9 @@ kubectl -n $NS wait pod -l clickhouse.altinity.com/chi=$REL --for=condition=Read
 `helm upgrade` changes the chart version labels of every component, so Strimzi rolls the Kafka brokers and the Altinity
 operator the Keeper replicas, one at a time (the quorums hold; the collector's producer and Connect retry), and goflow2,
 Connect and Grafana get new pods. The ClickHouse replicas are not restarted again if step 6 completed. Exporters keep
-sending to the goflow2 Service; UDP sent while no goflow2 pod is ready is lost.
+sending to the goflow2 Service; UDP sent while no goflow2 pod is ready is lost, and the sender may get ICMP port
+unreachable ("connection refused"). Routers keep sending; some test generators (for example nflow-generator) exit on the
+first refusal and must be started again.
 
 If `helm upgrade` fails, leave Connect stopped, read the migration Job
 (`kubectl -n $NS logs job/$REL-clickhouse-migrate --all-containers`), fix the cause and run the same command again.
@@ -202,6 +204,7 @@ them on every replica (no output: nothing to do):
 ```sh
 for p in $(chi_pods); do
   echo "== $p"
+  until chq $p "SELECT 1" >/dev/null; do echo "   $p not answering yet, waiting"; sleep 10; done
   chq $p "SYSTEM FLUSH LOGS" &&     # a table is renamed at its next flush
   chq $p "SELECT name, formatReadableSize(total_bytes) FROM system.tables WHERE database = 'system' AND match(name, '_log_[0-9]+$') ORDER BY name" ||
     echo "!! $p did not answer: wait until it is Ready, then run this again"
@@ -213,14 +216,15 @@ tables named `system.<something>_log_<number>`:
 
 ```sh
 for p in $(chi_pods); do
+  until chq $p "SELECT 1" >/dev/null; do echo "   $p not answering yet, waiting"; sleep 10; done
   for t in $(chq $p "SELECT name FROM system.tables WHERE database = 'system' AND match(name, '_log_[0-9]+$')"); do
     chq $p "DROP TABLE system.\`$t\` SYNC" && echo "$p: dropped system.$t"
   done
 done
 ```
 
-Then run the listing above again: it must print only the `==` lines. A replica that did not answer (an error such as
-`Cannot connect`) was skipped; run both blocks again once it is Ready.
+Each loop waits for a replica that is restarting. Then run the listing above again: it must print only the `==` lines;
+if it shows a table or a `!!` line, run both blocks again.
 
 For about 12 minutes after the ClickHouse restart, the sink may count rollup heals it could not check
 (`SanzuSinkUnverified`, `no_log`) because `part_log` was renamed too. Nothing is lost or blocked.
