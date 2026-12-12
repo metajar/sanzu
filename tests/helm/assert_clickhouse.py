@@ -51,7 +51,21 @@ SECRET_RE = re.compile(r"(?i)(password|secret|access[_-]?key)\s*[=:]\s*\S|--pass
 # System logs that the Altinity operator (0.27.4, pinned in tests/helm_kind.sh) defines with an
 # <engine> in its own config.d/01-clickhouse-0{3,4,5}-*.xml. A chart entry for one of these merges
 # with the operator's unless it has replace="1".
-OPERATOR_ENGINE_LOGS = {"query_log", "part_log", "trace_log"}
+# opentelemetry_span_log: ClickHouse's own config.xml defines it with an <engine>.
+OPERATOR_ENGINE_LOGS = {"query_log", "part_log", "trace_log", "opentelemetry_span_log"}
+QUERY_TEXT_LOGS = {"query_log", "query_thread_log", "query_views_log"}
+
+
+def log_ttl_days(el):
+    """Days of a system-log entry's TTL, from <ttl> or from the TTL clause of <engine>; None if none."""
+    text = (el.findtext("ttl") or "") + " " + (el.findtext("engine") or "")
+    m = re.search(r"\b(?:event|finish)_date \+ INTERVAL (\d+) DAY DELETE\b", text)
+    return int(m.group(1)) if m else None
+
+
+def docker_system_logs():
+    root = ET.fromstring(lib.repo_file("clickhouse/config/server/config.d/sanzu.xml").decode())
+    return {el.tag: el for el in root if el.tag.endswith("_log")}
 
 
 def check_system_log_merge(case, name, body):
@@ -225,29 +239,35 @@ for case, e in EXPECT.items():
     for k, want in (("max_execution_time", 120), ("max_memory_usage", 4000000000)):
         t.eq(prof.get(f"grafana/{k}"), want, f"{case}: grafana {k}")
         t.eq(prof.get(f"grafana/constraints/{k}/max"), want, f"{case}: grafana {k} capped by a constraint")
-    # Query-text system logs expire with raw flows, as in the Docker config.
-    qlog = files.get("config.d/sanzu-query-log.xml", "")
+    # Every system log expires: the query-text ones with raw flows (queryLogTTLDays 15), the others
+    # after systemLogTTLDays (7); the same set of logs as the Docker config, which has the same days.
+    slog = files.get("config.d/sanzu-system-logs.xml", "")
     try:
-        qroot = ET.fromstring(qlog)
+        sroot = ET.fromstring(slog)
     except ET.ParseError as err:
-        t.fail(f"{case}: config.d/sanzu-query-log.xml is not XML: {err}")
-        qroot = ET.Element("clickhouse")
-    # query_log: the operator defines it with an <engine>, so the chart replaces that entry and
-    # puts the TTL inside its own <engine> (a <ttl> next to an <engine> stops ClickHouse).
-    ql = qroot.find("query_log")
-    t.ok(ql is not None and ql.get("replace") == "1", f"{case}: query_log replaces the operator's entry")
-    t.ok(ql is not None and ql.find("ttl") is None, f"{case}: query_log has no <ttl> (TTL goes in <engine>)")
-    t.ok(ql is not None and re.search(r"^ENGINE = MergeTree .*\bTTL event_date \+ INTERVAL 15 DAY DELETE$",
-                                       (ql.findtext("engine") or "").strip()),
-         f"{case}: system.query_log engine TTL 15 days")
-    for lt in ("query_thread_log", "query_views_log"):
-        el = qroot.find(lt)
-        t.ok(el is not None and (el.findtext("ttl") or "").strip() == "event_date + INTERVAL 15 DAY DELETE",
-             f"{case}: system.{lt} TTL 15 days")
-    for lt in ("query_log", "query_thread_log", "query_views_log"):
-        t.ok(re.search(rf"<{lt}>.*?<ttl>event_date \+ INTERVAL 15 DAY DELETE</ttl>.*?</{lt}>",
-                       lib.repo_file("clickhouse/config/server/config.d/sanzu.xml").decode(), re.S),
-             f"Docker config: system.{lt} TTL 15 days")
+        t.fail(f"{case}: config.d/sanzu-system-logs.xml is not XML: {err}")
+        sroot = ET.Element("clickhouse")
+    helm_logs = {el.tag: el for el in sroot}
+    docker_logs = docker_system_logs()
+    t.eq(sorted(helm_logs), sorted(docker_logs), f"{case}: the chart sets a TTL on the same system logs as Docker")
+    t.ok(len(helm_logs) >= 23, f"{case}: every system log ClickHouse 26.8 enables ({len(helm_logs)} of 23)")
+    for name, el in sorted(helm_logs.items()):
+        want = 15 if name in QUERY_TEXT_LOGS else 7
+        t.eq(log_ttl_days(el), want, f"{case}: system.{name} TTL days")
+        t.eq(log_ttl_days(docker_logs.get(name, ET.Element(name))), want, f"Docker config: system.{name} TTL days")
+        t.ok(name not in OPERATOR_ENGINE_LOGS or (el.get("replace") == "1" and el.find("ttl") is None),
+             f"{case}: {name} replaces the entry that has an <engine> and puts the TTL inside it")
+    # The server log: information, bounded files (the operator's default is debug, 10 x 1000M);
+    # text_log at the same level (ClickHouse's default for it is trace).
+    try:
+        lroot = ET.fromstring(files.get("config.d/sanzu-logger.xml", ""))
+    except ET.ParseError as err:
+        t.fail(f"{case}: config.d/sanzu-logger.xml is not XML: {err}")
+        lroot = ET.Element("clickhouse")
+    t.eq(lroot.findtext("logger/level"), "information", f"{case}: ClickHouse logger level")
+    t.eq(lroot.findtext("logger/size"), "100M", f"{case}: ClickHouse log file size")
+    t.eq(lroot.findtext("logger/count"), "5", f"{case}: ClickHouse log files kept")
+    t.eq(sroot.findtext("text_log/level"), "information", f"{case}: system.text_log level = logger level")
     # No chart system-log entry may end up with both <engine> and <ttl> once merged with the
     # operator's own config.d files (ClickHouse exits with BAD_ARGUMENTS, code 36).
     for name, body in files.items():
@@ -448,6 +468,21 @@ t.ok(sroot.find("storage_configuration/policies/sanzu_tiered/volumes/cold") is n
      "storage.xml: policy sanzu_tiered with volume cold (the wait-cluster check asks for it)")
 COLD_CASES = {"cold-storage": ("4Ti", "cold-hdd")}  # values cases with coldStorage.enabled
 t.ok(set(COLD_CASES) <= set(t.cases()), f"values cases {sorted(COLD_CASES)} were rendered")
+# Logger and system-log TTLs follow the values (clickhouse-logging case).
+if "clickhouse-logging" in t.cases():
+    chi = by_kind(t.load("clickhouse-logging"), "ClickHouseInstallation")[0]
+    f = dig(chi, "spec", "configuration", "files", default={})
+    sroot = ET.fromstring(f.get("config.d/sanzu-system-logs.xml", "<clickhouse/>"))
+    lroot = ET.fromstring(f.get("config.d/sanzu-logger.xml", "<clickhouse/>"))
+    for el in sroot:
+        t.eq(log_ttl_days(el), 30 if el.tag in QUERY_TEXT_LOGS else 3, f"clickhouse-logging: system.{el.tag} TTL days")
+    t.eq([lroot.findtext("logger/" + k) for k in ("level", "size", "count")], ["warning", "50M", "2"],
+         "clickhouse-logging: logger level, size, count")
+    t.eq(sroot.findtext("text_log/level"), "warning", "clickhouse-logging: text_log level")
+else:
+    t.fail("values case clickhouse-logging was not rendered")
+
+
 for case in t.cases():
     for sub in ("", "upgrade/"):
         docs = t.load(sub + case)

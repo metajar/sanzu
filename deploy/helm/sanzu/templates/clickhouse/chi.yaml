@@ -237,31 +237,115 @@ spec:
                 </client>
             </openSSL>
         </clickhouse>
-      # Query-text system logs expire with raw flows (clickhouse.queryLogTTLDays), as in
-      # clickhouse/config/server/config.d/sanzu.xml (Docker). The Altinity operator ships its own
-      # query_log with an <engine> (config.d/01-clickhouse-03-query_log.xml); ClickHouse refuses to
-      # start when a merged entry has both <engine> and <ttl>, so query_log replaces the operator's
-      # entry and carries the TTL inside <engine>. The operator gives the other two no <engine>.
-      config.d/sanzu-query-log.xml: |
+      # Server log: clickhouse.logger (the operator's 01-clickhouse-02-logger.xml says debug with
+      # 10 x 1000M files; this file sorts after it and wins). Docker: config.d/sanzu.xml.
+      config.d/sanzu-logger.xml: |
+        <clickhouse>
+            <logger>
+                <level>{{ $ch.logger.level }}</level>
+                <size>{{ $ch.logger.size }}</size>
+                <count>{{ int $ch.logger.count }}</count>
+            </logger>
+        </clickhouse>
+      # Every system log expires, as in clickhouse/config/server/config.d/sanzu.xml (Docker): the
+      # query-text logs with raw flows (clickhouse.queryLogTTLDays), every other one after
+      # clickhouse.systemLogTTLDays. The Altinity operator ships query_log, part_log and trace_log
+      # with an <engine> (config.d/01-clickhouse-0[345]-*.xml); ClickHouse refuses to start when a
+      # merged entry has both <engine> and <ttl>, so those entries replace the operator's and carry
+      # the TTL inside <engine>; so does opentelemetry_span_log (ClickHouse's own <engine>). A
+      # changed TTL makes ClickHouse rename the old table to <name>_0 at its next flush (upgrade notes).
+      config.d/sanzu-system-logs.xml: |
+        {{- $q := int $ch.queryLogTTLDays }}
+        {{- $sys := int $ch.systemLogTTLDays }}
         <clickhouse>
             <query_log replace="1">
                 <database>system</database>
                 <table>query_log</table>
-                <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</engine>
+                <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_date + INTERVAL {{ $q }} DAY DELETE</engine>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_log>
             <query_thread_log>
                 <database>system</database>
                 <table>query_thread_log</table>
-                <ttl>event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</ttl>
+                <ttl>event_date + INTERVAL {{ $q }} DAY DELETE</ttl>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_thread_log>
             <query_views_log>
                 <database>system</database>
                 <table>query_views_log</table>
-                <ttl>event_date + INTERVAL {{ int $ch.queryLogTTLDays }} DAY DELETE</ttl>
+                <ttl>event_date + INTERVAL {{ $q }} DAY DELETE</ttl>
                 <flush_interval_milliseconds>7500</flush_interval_milliseconds>
             </query_views_log>
+            <text_log>
+                <level>{{ $ch.logger.level }}</level>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </text_log>
+            <part_log replace="1">
+                <database>system</database>
+                <table>part_log</table>
+                <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_date + INTERVAL {{ $sys }} DAY DELETE</engine>
+                <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+            </part_log>
+            <trace_log replace="1">
+                <database>system</database>
+                <table>trace_log</table>
+                <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_date + INTERVAL {{ $sys }} DAY DELETE</engine>
+                <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+            </trace_log>
+            <metric_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </metric_log>
+            <asynchronous_metric_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </asynchronous_metric_log>
+            <error_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </error_log>
+            <query_metric_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </query_metric_log>
+            <processors_profile_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </processors_profile_log>
+            <background_schedule_pool_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </background_schedule_pool_log>
+            <instrumentation_trace_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </instrumentation_trace_log>
+            <crash_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </crash_log>
+            <asynchronous_insert_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </asynchronous_insert_log>
+            <backup_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </backup_log>
+            <s3queue_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </s3queue_log>
+            <blob_storage_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </blob_storage_log>
+            <aggregated_zookeeper_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </aggregated_zookeeper_log>
+            <zookeeper_connection_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </zookeeper_connection_log>
+            <iceberg_metadata_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </iceberg_metadata_log>
+            <delta_lake_metadata_log>
+                <ttl>event_date + INTERVAL {{ $sys }} DAY DELETE</ttl>
+            </delta_lake_metadata_log>
+            <opentelemetry_span_log replace="1">
+                <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(finish_date) ORDER BY (finish_date, finish_time_us) TTL finish_date + INTERVAL {{ $sys }} DAY DELETE</engine>
+                <database>system</database>
+                <table>opentelemetry_span_log</table>
+                <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+            </opentelemetry_span_log>
         </clickhouse>
       # Memory for the dashboard lane's cached results, per replica (clickhouse.queryCache).
       config.d/sanzu-query-cache.xml: |

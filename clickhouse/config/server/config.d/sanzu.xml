@@ -1,8 +1,12 @@
 <!-- Sanzu server settings shared by every replica: cluster, Keeper, query cache, metrics. -->
 <clickhouse>
+    <!-- Server log: information (debug writes thousands of lines per second under ingest), log files
+         bounded to 5 x 100 MiB. Same as the Helm chart (clickhouse.logger). -->
     <logger>
         <level>information</level>
         <console>1</console>
+        <size>100M</size>
+        <count>5</count>
     </logger>
 
     <!-- Hostname is set per service in compose so replicas can fetch parts from each other. -->
@@ -36,10 +40,13 @@
         <path>/clickhouse/task_queue/ddl</path>
     </distributed_ddl>
 
-    <!-- System logs that keep query text (IP literals from flow searches) expire with the raw
-         flows (sanzu.flows TTL 15 days, PRD X3). Same settings in the Helm chart (chi.yaml).
-         Changing an existing log table's TTL makes ClickHouse rename the old table to
-         <name>_0 at start; drop that by hand. -->
+    <!-- Every system log expires (the Helm chart sets the same: clickhouse.queryLogTTLDays,
+         clickhouse.systemLogTTLDays; tests/security_docker.sh checks every system *_log table).
+         The logs that keep query text (IP literals from flow searches) expire with the raw flows
+         (sanzu.flows TTL 15 days, PRD X3); every other log after 7 days. A log table whose
+         definition changes (a new TTL) is renamed to <name>_0 by ClickHouse the next time it
+         flushes, and a new one is created: the old rows stay in <name>_0 until dropped by hand
+         (CHANGELOG, upgrade notes). -->
     <query_log>
         <database>system</database>
         <table>query_log</table>
@@ -58,6 +65,74 @@
         <ttl>event_date + INTERVAL 15 DAY DELETE</ttl>
         <flush_interval_milliseconds>7500</flush_interval_milliseconds>
     </query_views_log>
+    <!-- text_log stores the server log at its own level (ClickHouse's default: trace, which makes
+         every component log at trace): the server log's level. -->
+    <text_log>
+        <level>information</level>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </text_log>
+    <part_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </part_log>
+    <trace_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </trace_log>
+    <metric_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </metric_log>
+    <asynchronous_metric_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </asynchronous_metric_log>
+    <error_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </error_log>
+    <query_metric_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </query_metric_log>
+    <processors_profile_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </processors_profile_log>
+    <background_schedule_pool_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </background_schedule_pool_log>
+    <instrumentation_trace_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </instrumentation_trace_log>
+    <crash_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </crash_log>
+    <asynchronous_insert_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </asynchronous_insert_log>
+    <backup_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </backup_log>
+    <s3queue_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </s3queue_log>
+    <blob_storage_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </blob_storage_log>
+    <aggregated_zookeeper_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </aggregated_zookeeper_log>
+    <zookeeper_connection_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </zookeeper_connection_log>
+    <iceberg_metadata_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </iceberg_metadata_log>
+    <delta_lake_metadata_log>
+        <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
+    </delta_lake_metadata_log>
+    <!-- ClickHouse defines this one with an <engine> (no event_date: finish_date), so the entry is
+         replaced, TTL inside the engine (an entry with both <engine> and <ttl> stops the server). -->
+    <opentelemetry_span_log replace="1">
+        <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(finish_date) ORDER BY (finish_date, finish_time_us) TTL finish_date + INTERVAL 7 DAY DELETE</engine>
+        <database>system</database>
+        <table>opentelemetry_span_log</table>
+        <flush_interval_milliseconds>7500</flush_interval_milliseconds>
+    </opentelemetry_span_log>
 
     <!-- Memory for cached SELECT results (use_query_cache, the dashboard profile in users.d),
          per replica. Sized for the 2 GB containers; ClickHouse's default is 1 GiB. Dashboard

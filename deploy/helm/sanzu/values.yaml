@@ -169,6 +169,18 @@ clickhouse:
   # system.query_log / query_thread_log / query_views_log keep the text of every query (the IPs a
   # user searched for): keep them as long as raw flows (sanzu.flows TTL, PRD X3).
   queryLogTTLDays: 15
+  # Every other system log (text_log, metric_log, asynchronous_metric_log, part_log, trace_log,
+  # processors_profile_log, ... all that ClickHouse 26.8 enables) expires after this many days.
+  # ClickHouse's defaults keep most of them forever. Changing either TTL on an existing install:
+  # ClickHouse renames the old table to <name>_0 when it next flushes it and starts a new one;
+  # drop the _0 tables by hand (CHANGELOG, upgrade notes).
+  systemLogTTLDays: 7
+  # The server log (and system.text_log, which logs at the same level). The Altinity operator's
+  # default is debug with 10 x 1000M files: thousands of lines per second under ingest.
+  logger:
+    level: information    # trace, debug, information, warning, error
+    size: 100M            # per log file
+    count: 5              # rotated files kept
   tls:
     # Secret with tls.crt, tls.key, ca.crt. Takes precedence when set.
     existingSecret: ""
