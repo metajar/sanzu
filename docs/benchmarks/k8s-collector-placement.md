@@ -132,6 +132,8 @@ and worker-2, so **cp-1 (192.168.1.24) has none**.
   (`for: 5m`): pending at the first poll, 01:15:49; firing at the poll of 01:19:50 (the previous poll, 01:19:20, still said pending). Generator removed 01:22:57.
 - `SanzuUnknownExporter` for 192.168.1.219 (the lab generators' address): pending during the proof. It is expected: the lab Connect rolled with the rebuilt inventory (which has a row for
   192.168.1.219) at ~01:13, but the 15-minute window still held rows stored before; after that the series stops. Final state of this alert: see the end state.
+  (That row has since moved out of the shipped sample `exporters.csv` into the lab's own enrichment data, a `connect.dataVolume` ConfigMap:
+  the lab still knows the address, a demo install no longer does.)
 - **Not tested:** `SanzuUnknownExporter` firing in the lab (the proof window was shorter than its 15 m + 15 m window); the fixed-IP Docker demo; Docker stack checks.
 
 ## nflow-generator

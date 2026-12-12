@@ -3,7 +3,7 @@
 Date: 2026-12-11/12. Cluster: the k3s lab (3 nodes, Kubernetes v1.37.3+k3s1, Strimzi Kafka 4.3.2, 3 brokers, `flows-raw` 24 partitions,
 TLS + SCRAM-SHA-512), release `sanzu` rev 10, `lab-values.yaml` with `images.goflow2: ghcr.io/metajar/sanzu-goflow2:rc-2bcace8`.
 Code: [goflow2/README.md, Producer](../../goflow2/README.md#producer): goflow2 v2.2.7 + IBM/sarama v1.62.0, acks=all, idempotent,
-`maxopenrequests=1`, 600 x 100 ms produce and metadata retries, 100,000-flow buffer.
+`maxopenrequests=1`, 600 x 100 ms produce and metadata retries (not a 60 s bound, see [goflow2/README.md](../../goflow2/README.md#producer)), 100,000-flow buffer.
 Traffic: the two nflow generators of the lab, about 40-70 flows/s in total, all of it landing on one of the two goflow2 pods
 (ClientIP affinity). **This is a low rate**: it shows correctness, not throughput.
 
@@ -57,8 +57,14 @@ The exiting pod's own counter cannot be read after it is gone, so "the drop coun
 
 (A first attempt used `kill -TERM 1` through `kubectl exec`; it was refused, "Permission denied", so no signal was sent and it is not counted.)
 No flow went missing and the log has no error line: the shutdown flushes the buffer (two runs). The over-count in the mock test (`message received by producer in
-process of shutting down`) needs a retry still pending at the signal, i.e. a signal during a broker outage; that case was not run here. The counter can still count
-flows at shutdown during an outage that were in fact stored; it never under-counts.
+process of shutting down`) needs a retry still pending at the signal, i.e. a signal during a broker outage; that case was not run here.
+
+These two runs used an earlier build, whose `Close` did not count the flows it gave up on at shutdown and had no deadline. The current build counts every flow
+the producer gave up on, and `-transport.kafka.closetimeout` (60 s, below the 90 s grace period, which it must stay under) ends the wait after SIGTERM: what is not
+delivered by then is counted and logged (`flows_not_delivered`, `close_deadline_expired=true`). It was checked with a mock broker (unit tests, and the built binary
+with a 5 s deadline: 42,000 of 42,000 flows counted, exit after 5.1 s), not on the cluster. Without the deadline, `Close` took over 4 min with one queued flow and the
+broker down. The bounds: flows are lost uncounted only if the process dies before `Close` returns for a reason other than the grace period (OOM kill, node loss,
+`kill -9`); and the counter can over-count (a flow stored but reported as failed or still unacknowledged).
 
 ## Latency and throughput
 
@@ -72,5 +78,5 @@ tens of thousands of flows/s per collector. The measured part: while a broker wa
   (the exact-equality check above is what would catch a producer duplicate). On the stock image, 2 of the 4 H8 runs lost flows (24 and 72).
 - The stock image lost nothing in 2 of its 4 runs, so 4 clean runs here do not prove the loss is gone; they are consistent with it and the mock test (30 runs per failure mode,
   with a failure injected while a request is in flight) is the larger sample. A real-Kafka lost-reply case (a reply dropped between a live broker and the producer) was not run.
-- Not proven: behaviour at high rates, a signal during a broker outage, an outage longer than 60 s (the retries then run out, the flows are counted in the drop counter and the alert fires),
+- Not proven: behaviour at high rates, a signal during a broker outage, an outage long enough for flows to be given up (measured only with a mock broker: 3 min 3 s for one flow, not the nominal 60 s; the flows are then counted in the drop counter),
   and a broker lost beyond its replication.

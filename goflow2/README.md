@@ -18,13 +18,14 @@ do not use its `latest` or `v2` tags, which are not release builds.
 | `-transport.kafka.brokers` | `kafka:9092` | Internal PLAINTEXT listener. |
 | `-transport.kafka.topic` | `flows-raw` | Created by `kafka-init` (24 partitions). |
 | `-transport.kafka.hashing` | on | Partition by key, so one exporter -> one partition. |
-| `-transport.kafka.version` | `2.8.0` | sarama (v1.38.1 in goflow2) protocol level. Verified against apache/kafka 4.4.0: produce works. Kafka 4 dropped only very old API versions, which 2.8.0 does not use. |
+| `-transport.kafka.version` | `2.8.0` | sarama protocol level (the Sanzu build uses IBM/sarama v1.62.0). Verified against apache/kafka 4.4.0: produce works. Kafka 4 dropped only very old API versions, which 2.8.0 does not use. |
 | `-transport.kafka.flushfreq` | `1s` | Default is 5 s; shorter keeps end-to-end latency low. |
 | `-transport.kafka.acks` | `all` | Sanzu build. Upstream is hard-wired to acks=1 ([Producer](#producer)). |
 | `-transport.kafka.idempotent` | on | Sanzu build. A retried produce is not written twice ([Producer](#producer)). |
 | `-transport.kafka.maxopenrequests` | `1` | Sanzu build. One unacknowledged produce per broker, so a retry cannot reorder batches (sarama default 5). |
-| `-transport.kafka.retry.max`, `.retry.backoff` | `600`, `100ms` | Sanzu build. 60 s of produce retries (upstream: 3 x 100 ms). |
-| `-transport.kafka.metadata.retry.max`, `.retry.backoff`, `.refresh` | `600`, `100ms`, `1m` | Sanzu build. 60 s to find the new leader (upstream: 3 x 250 ms), refresh every minute. |
+| `-transport.kafka.retry.max`, `.retry.backoff` | `600`, `100ms` | Sanzu build (upstream: 3 x 100 ms). Not a time bound by itself ([Producer](#producer)). |
+| `-transport.kafka.metadata.retry.max`, `.retry.backoff`, `.refresh` | `600`, `100ms`, `1m` | Sanzu build. About 60 s per leader lookup (upstream: 3 x 250 ms), refresh every minute. |
+| `-transport.kafka.closetimeout` | `60s` | Sanzu build. Shutdown deadline: what is not delivered by then is counted and logged. Must be below the stop grace period ([Producer](#producer)). |
 | `-transport.kafka.buffer.messages` | `100000` | Sanzu build. Flows held in memory while the producer waits (about 40 MB). |
 
 Host ports: `${NETFLOW_PORT:-2055}/udp`, `${SFLOW_PORT:-6343}/udp`,
@@ -223,8 +224,28 @@ loses or duplicates flows in the short version is not built. 30 runs per cell (`
 
 The idempotent rows count with the modelled dedupe described above. The mock stores whatever it receives, so this shows the producer's behaviour, not a real broker's; the cluster runs
 ([docs/benchmarks/goflow2-producer.md](../docs/benchmarks/goflow2-producer.md)) are the proof against Kafka. The drop
-counter can also count flows at shutdown during an outage (`message received by producer in process of shutting down`)
-that were stored: it over-counts, never under-counts.
+counter counts every flow the producer gave up on, those given up during shutdown included.
+
+**How long it rides out an outage.** Not "600 x 100 ms = 60 s". That is one metadata (leader lookup) refresh, and
+sarama v1.62.0 runs several in a row before it gives a flow up. Measured with the shipped settings, one flow in flight and
+a mock broker that drops the connection and then refuses new ones: the flow was given up after 3 min 3 s (a refresh after
+the lost connection, the background refresh that the retry's leader lookup waits behind, then that lookup; each about
+61 s), and `retry.max` was never reached. `Close` returned after 4 min 3 s to 4 min 8 s, waiting for one more background
+refresh. Connections that hang instead of being refused add sarama's dial timeout (30 s by default) per attempt: read
+from the code, not measured. Do not rely on the figure for other failures.
+
+**Shutdown.** `-transport.kafka.closetimeout` (60 s) starts when shutdown begins. When it passes, `Send` stops blocking,
+`Close` returns, and every flow not delivered (queued, in flight, or decoded afterwards) is counted and logged as
+`kafka producer closed` with `flows_not_delivered` (ERROR when above 0) and `close_deadline_expired=true`. That log line
+is the record: the process exits before Prometheus is likely to scrape the counter again. The deadline must stay below
+the grace period (`goflow2.terminationGracePeriodSeconds` 90 s, which the chart enforces; compose `stop_grace_period`
+90s, which nothing checks). So a restart during a broker outage gives up after 60 s what a running process would have
+kept trying to deliver. The bounds:
+
+- Flows are lost **uncounted** (and without that line) only if the process dies before `Close` returns for another
+  reason: an OOM kill, node loss, `kill -9`, or a grace period set below the deadline by hand.
+- UDP packets still in the kernel's receive buffer at shutdown were never flows to goflow2 and are not counted.
+- It can over-count: a flow reported as failed, or still unacknowledged at the deadline, may have been stored.
 
 **Rebuilding.** `make goflow2-image` builds `sanzu-goflow2:<version>` (Docker's `up` builds it too).
 To move to another upstream tag, change `GOFLOW2_TAG` and `GOFLOW2_COMMIT` in `build/Dockerfile`,

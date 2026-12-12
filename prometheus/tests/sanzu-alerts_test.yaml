@@ -116,7 +116,7 @@ tests:
               instance: goflow2:8080
             exp_annotations:
               summary: "goflow2 goflow2:8080 dropped 5 flows it could not write to Kafka"
-              description: "The goflow2 Kafka producer gave up on flows after its retries ran out (goflow2_kafka_dropped_flows_total). Those flows are lost. Check that Kafka is reachable from the collector and has a leader for every flows-raw partition; goflow2/README.md, Producer."
+              description: "The goflow2 Kafka producer gave up on flows after its retries ran out (goflow2_kafka_dropped_flows_total). Those flows are lost. Check that Kafka is reachable from the collector and has a leader for every flows-raw partition; goflow2/README.md, Producer. Drops at a goflow2 shutdown are logged (kafka producer closed, flows_not_delivered) and may never reach this alert."
 
   # A drop burst inside one scrape interval: goflow2 creates the labelled series on its first
   # drop, so the series is born already at its final value and increase() sees no rise. The

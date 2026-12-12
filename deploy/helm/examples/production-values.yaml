@@ -20,16 +20,19 @@
 #   ST    docs/benchmarks/storage.md                        bytes per flow on disk, GB/day and TB per retention at 10,000 and 50,000 flows/s
 # Everything else is the chart's default (deploy/helm/sanzu/values.yaml), unchanged.
 #
-# Before installing: set images.connect, the pull secret (or none for a public package), the
+# Before installing: set images.connect and images.goflow2, the pull secret (or none for a public package), the
 # Grafana host and TLS Secret, the backup endpoint and Secret, the Prometheus URL, the enrichment
-# data volume.
+# data volume, monitoring.clusterCIDRs.
 
-# The Sanzu build of Connect: build, tag with a version, push to YOUR registry and PIN the tag
-# (never :latest). The placeholder is on purpose: left as is, the pods fail image pull instead of
-# running some other image. The other images are pinned by the chart (docs/versions.md); mirror them
-# to your registry and override images.* if the cluster cannot pull from the public ones.
+# The Sanzu builds of Connect (`make connect-image`) and goflow2 (`make goflow2-image`, goflow2/build/:
+# the idempotent acks=all producer; the stock netsampler/goflow2 image is refused): build, tag with a
+# version, push to YOUR registry and PIN the tags (never :latest). The placeholders are on purpose:
+# left as is, the pods fail image pull instead of running some other image. The other images are
+# pinned by the chart (docs/versions.md); mirror them to your registry and override images.* if the
+# cluster cannot pull from the public ones.
 images:
   connect: REPLACE_ME/sanzu-connect:REPLACE_ME
+  goflow2: REPLACE_ME/sanzu-goflow2:REPLACE_ME
 
 # A private registry: create the Secret in the namespace and name it here (top-level key, not
 # under images:); Connect, goflow2, Grafana, ClickHouse, Keeper and the migration Job get it (Kafka
@@ -221,6 +224,11 @@ backup:
 monitoring:
   labels:
     release: kube-prometheus-stack
+  # REPLACE: this cluster's pod and service CIDRs (e.g. ["10.42.0.0/16", "10.43.0.0/16"] on k3s;
+  # `kubectl cluster-info dump | grep -m1 -e --cluster-cidr -e --service-cluster-ip-range`, or your
+  # CNI's config). An exporter address inside them means NAT in front of goflow2 (critical alert
+  # SanzuExporterClusterAddress). Left empty, that alert cannot fire and the install notes warn.
+  clusterCIDRs: []
   serviceMonitors:
     enabled: true
   prometheusRules:
