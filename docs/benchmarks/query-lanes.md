@@ -195,7 +195,7 @@ a dashboard whose refresh is shorter than 60 s.
 
 ## Proposed docs text
 
-**CHANGELOG (Unreleased)**
+**CHANGELOG (0.2.0)**
 
 > - Query lanes: a second ClickHouse user `grafana_forensics` (profile `forensics`) and Grafana
 >   datasource **ClickHouse (forensics)** for raw-flow search, with its own time, memory, thread and

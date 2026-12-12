@@ -2,14 +2,14 @@
 
 ClickHouse image: `clickhouse/clickhouse-server:26.8.55.16` and `clickhouse/clickhouse-keeper:26.8.55.16` (26.8 LTS), pinned in `deploy/docker/clickhouse.yaml`.
 
-This file publishes the column contract that the Connect pipeline writes and the dashboards read. The DDL is in `clickhouse/migrations/0001_flows.sql` and, for the provenance columns, `0200_provenance.sql`, and for what exactly-once delivery needs (the `prov_bm` projection, the deduplication window, the sharding key), `0203_exactly_once.sql`, `0204_provenance_check.sql` and `0205_block_number.sql` (**unreleased**, see [Exactly-once delivery: what it needs from the schema](#exactly-once-delivery-what-it-needs-from-the-schema)).
+This file publishes the column contract that the Connect pipeline writes and the dashboards read. The DDL is in `clickhouse/migrations/0001_flows.sql` and, for the provenance columns, `0200_provenance.sql`, and for what exactly-once delivery needs (the `prov_bm` projection, the deduplication window, the sharding key), `0203_exactly_once.sql`, `0204_provenance_check.sql` and `0205_block_number.sql` (since 0.2.0, see [Exactly-once delivery: what it needs from the schema](#exactly-once-delivery-what-it-needs-from-the-schema)).
 
 ## Tables
 
 | Table | Engine | Notes |
 |---|---|---|
-| `sanzu.flows_local` | `ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')` | One per replica. `PARTITION BY toYYYYMMDD(time_received)`, `ORDER BY (toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)`, `TTL time_received + INTERVAL 3 DAY TO VOLUME 'cold', time_received + INTERVAL 15 DAY DELETE`, `ttl_only_drop_parts = 1`, storage policy `sanzu_tiered` (0213): 3 days on the data disk, then the `cold` disk; queries read both unchanged ([tiered retention](benchmarks/tiered-retention.md); tested on a Docker stack; installed on kind, single node). Since 0203 (unreleased): projection `prov_bm`, `replicated_deduplication_window = 100000`. |
-| `sanzu.flows` | `Distributed(sanzu, sanzu, flows_local, kafka_partition + kafka_offset)` (before 0203, unreleased: `rand()`) | Queries read here. Connect in at-least-once mode inserts here (PRD S3); in exactly-once mode (unreleased) the sink inserts into `flows_local` of the shard it computes from the same key. |
+| `sanzu.flows_local` | `ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')` | One per replica. `PARTITION BY toYYYYMMDD(time_received)`, `ORDER BY (toStartOfFiveMinute(time_received), exporter_address, in_if_index, out_if_index)`, `TTL time_received + INTERVAL 3 DAY TO VOLUME 'cold', time_received + INTERVAL 15 DAY DELETE`, `ttl_only_drop_parts = 1`, storage policy `sanzu_tiered` (0213): 3 days on the data disk, then the `cold` disk; queries read both unchanged ([tiered retention](benchmarks/tiered-retention.md); tested on a Docker stack; installed on kind, single node). Since 0203 (0.2.0): projection `prov_bm`, `replicated_deduplication_window = 100000`. |
+| `sanzu.flows` | `Distributed(sanzu, sanzu, flows_local, kafka_partition + kafka_offset)` (before 0203, i.e. 0.1.x: `rand()`) | Queries read here. Connect in at-least-once mode inserts here (PRD S3); in exactly-once mode (the default since 0.2.0) the sink inserts into `flows_local` of the shard it computes from the same key. |
 | `sanzu.schema_migrations` | `ReplicatedMergeTree`, `version String, applied_at DateTime` | Written by `clickhouse/migrate.sh`. |
 | `sanzu.flows_distinct_5m_local` / `flows_distinct_1h_local` | `ReplicatedAggregatingMergeTree`, `replicated_deduplication_window = 100000` | Migration 0211. Per time bucket, exporter, interface pair and boundary pair: `src_addrs`, `dst_addrs` as `AggregateFunction(uniqCombined64(14), IPv6)`. `PARTITION BY toYYYYMMDD(time_received)`, `TTL` 30 days (5m; 0214) / 365 days (1h). Filled by materialized views on `flows_local`, new rows only. |
 | `sanzu.flows_distinct_5m` / `flows_distinct_1h` | `Distributed(sanzu, sanzu, flows_distinct_*_local, rand())` | Queries read here: `uniqCombined64Merge(14)(src_addrs)`. Estimates, not counts; not covered by the rollup reconciliation. [Rollups: sketch tables](rollups.md#distinct-addresses-beyond-15-days-sketch-tables). |
@@ -22,7 +22,7 @@ The three rollup tables also have seven enricher key columns (migration 0303): `
 
 Bytes on disk per flow (3,000,000 zipf flows, enrichers on): 38.6 in `flows_local`; 16.0, 14.5 and 13.8 per row in `flows_1m`, `flows_5m` and `flows_1h`. The rollup figures are an upper bound for the independent-dimension zipf generator, not a forecast ([rollups.md](rollups.md#sizing-rows-and-disk-per-flow)). Per-column codecs were measured and not adopted, so no codec migration exists (no `0210`).
 
-Cluster `sanzu`: 1 shard (`{shard}` = `01`), replicas `clickhouse-01` and `clickhouse-02`, coordinated by `clickhouse-keeper:9181`. `sanzu.provenance_check` (one per replica, 30 days, unreleased) holds the duplicate check of [Exactly-once delivery](#exactly-once-delivery-what-it-needs-from-the-schema). All DDL uses `IF NOT EXISTS` and `ON CLUSTER '{cluster}'` (the `cluster` macro, `sanzu` in Docker, `clickhouse.cluster` in Helm); `Distributed` tables name `'{cluster}'` too.
+Cluster `sanzu`: 1 shard (`{shard}` = `01`), replicas `clickhouse-01` and `clickhouse-02`, coordinated by `clickhouse-keeper:9181`. `sanzu.provenance_check` (one per replica, 30 days) holds the duplicate check of [Exactly-once delivery](#exactly-once-delivery-what-it-needs-from-the-schema). All DDL uses `IF NOT EXISTS` and `ON CLUSTER '{cluster}'` (the `cluster` macro, `sanzu` in Docker, `clickhouse.cluster` in Helm); `Distributed` tables name `'{cluster}'` too.
 
 ## Columns
 
@@ -109,7 +109,7 @@ It is what the pipeline makes of `connect/tests/fixtures/flow_doc_example.json` 
 
 Every raw row names the `flows-raw` Kafka record it came from. goflow2 writes one record per flow, so `(kafka_partition, kafka_offset)` identifies a flow:
 
-- the same pair stored twice is the same flow stored twice (in at-least-once mode a redelivery after a retry, restart or rebalance; in exactly-once mode, **unreleased**, it should not happen: [delivery.md](delivery.md));
+- the same pair stored twice is the same flow stored twice (in at-least-once mode a redelivery after a retry, restart or rebalance; in exactly-once mode it should not happen: [delivery.md](delivery.md));
 - an offset between a partition's first and last that no row has is a record that was not stored: dead-lettered to `flows-dlq`, or lost.
 
 The rollups do not have these columns. In at-least-once mode duplicate rows are counted twice in the rollups too, since they fire on insert.
@@ -118,7 +118,7 @@ The rollups do not have these columns. In at-least-once mode duplicate rows are 
 
 **What it can and cannot see.** The audit covers flows that got a `flows-raw` offset, over the window you give it, while both the raw rows (15-day TTL) and, for the dead-letter split, the `flows-dlq` records are retained. Within that scope it finds redelivered duplicates exactly, and acknowledged records that are neither stored nor dead-lettered (a record dropped inside Connect without a DLQ record shows as `unexplained`), as long as they lie between stored rows of their partition in the window. Offsets before the first or after the last stored row of a partition in the window are not seen, except that a window reaching the newest stored row is extended to Connect's committed offset when Kafka is read (`--docker` or `--committed`); a partition with no stored row in the window is not seen at all (see below). **A clean audit does not prove nothing was lost:** if records were lost with nothing of theirs stored around them (for example Connect committing offsets before ClickHouse had the rows and then dying), the audit reports 0 missing. Measured: a deliberately early-committing pipeline lost all 150,000 records of a fault and the audit reported nothing ([benchmarks/insert-faults.md](benchmarks/insert-faults.md)). Loss of that kind shows as a gap between Kafka's offsets and the stored rows only when the window holds stored rows on both sides. It cannot see:
 
-- **loss before Kafka**: UDP drops ahead of or inside goflow2 (counted separately: `goflow2/README.md`), and records goflow2 had produced with `acks=1` that a crashing broker lost before replicating them (the new leader reuses those offsets, so no gap appears; `deploy/helm/README.md`, known limit);
+- **loss before Kafka**: UDP drops ahead of or inside goflow2 (counted separately: `goflow2/README.md`), and records that goflow2 up to 0.1.1 had produced with `acks=1` and that a crashing broker lost before replicating them (the new leader reuses those offsets, so no gap appears; `deploy/helm/README.md`, known limit);
 - **duplicates made before Kafka**: an exporter or goflow2 sending a flow twice gives two offsets;
 - **anything outside the scope above**: offsets lost at a window's edges, a partition with no stored row in the window, rows past the raw TTL, and dead-letter records past `flows-dlq` retention (those then count as `unexplained`);
 - **another topic incarnation**: the pair is only unique within one `flows-raw` topic. Deleting and recreating the topic (or losing Kafka's data) restarts offsets, and two Kafka clusters writing into one table share them; the audit warns when different flows share a pair (`conflicting_pairs`), and then its other counts cannot be trusted.
@@ -193,7 +193,7 @@ Measured 2026-12-08 on 1,200,000 rows of load-test traffic (`make bench-loadtest
 
 ## Exactly-once delivery: what it needs from the schema
 
-**Unreleased.** Migrations 0203, 0204 and 0205 (persist `_block_number` per row on `flows_local`, +0.17 % of its compressed size, so that the sink can identify an INSERT's rows after a merge) belong to exactly-once delivery ([delivery.md](delivery.md)); they are applied by the same migrator as every other and are safe to run twice.
+Migrations 0203, 0204 and 0205 (persist `_block_number` per row on `flows_local`, +0.17 % of its compressed size, so that the sink can identify an INSERT's rows after a merge) belong to exactly-once delivery ([delivery.md](delivery.md)); they are applied by the same migrator as every other and are safe to run twice.
 
 | Piece | What it is | Why |
 |---|---|---|
@@ -237,7 +237,7 @@ Each replica serves Prometheus metrics on `:9363/metrics`.
 
 ## Migrations
 
-`clickhouse/migrate.sh` (service `clickhouse-migrate`) waits for Keeper and every replica in cluster `sanzu`, creates database `sanzu` and `sanzu.schema_migrations` ON CLUSTER, then applies `clickhouse/migrations/NNNN_*.sql` in numeric order. It skips files already recorded and stops with a non-zero exit at the first failure. Env vars: `CLICKHOUSE_HOST` (`clickhouse-01`), `CLICKHOUSE_PORT` (`9000`), `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `MIGRATIONS_DIR` (`/migrations`). Changes are additive (PRD S9), except that 0203 (unreleased) replaces `sanzu.flows` with a Distributed table that has a different sharding key.
+`clickhouse/migrate.sh` (service `clickhouse-migrate`) waits for Keeper and every replica in cluster `sanzu`, creates database `sanzu` and `sanzu.schema_migrations` ON CLUSTER, then applies `clickhouse/migrations/NNNN_*.sql` in numeric order. It skips files already recorded and stops with a non-zero exit at the first failure. Env vars: `CLICKHOUSE_HOST` (`clickhouse-01`), `CLICKHOUSE_PORT` (`9000`), `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `MIGRATIONS_DIR` (`/migrations`). Changes are additive (PRD S9), except that 0203 (0.2.0) replaces `sanzu.flows` with a Distributed table that has a different sharding key.
 
 Migrations from this release (wave B), besides `0200`-`0202` (provenance, rollup reconciliation) and `0300`-`0302` (enrichers):
 
