@@ -7,6 +7,16 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+- Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
+  `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
+  record that has a non-minimal tag or length anywhere Connect's decoder reads, whatever `drop_large_unknown_fields` says
+  (minimal tags and lengths, unknown fields left out; no output uses them). Rows are unchanged; `sanzu_raw` and DLQ payloads keep
+  the original bytes. Tags of 2 to 9 bytes decoded before and still do. Replay such records with
+  `make dlq-replay ARGS="--class '^decode'"` (`--dry-run` first). New counter
+  `sanzu_protobuf_reencoded_total{reason="overlong_varint"|"large_field_number"}`.
+- Alert `SanzuFlowNativeFallback` (warning, 10 minutes): stored flows keep taking the Bloblang path (6.9x the Connect CPU per
+  stored row): reason `enum`, `metadata`, `data` or `data_file` at any rate, or `decode` beyond the malformed records sent to
+  `flows-dlq`. Runbook section and a Pipeline health row "Connect hot path" (fallbacks and re-encodings by reason).
 - k3s load kit: node CPU steal per run (INVALID verdict above 5 %), CPU per stored row and a replica-scaling driver (`loadtest/k8s/p3.sh`).
 - Benchmarks: the k3s lab's ceiling at a 50,000 flows/s target (`docs/benchmarks/k8s-lab-ceiling.md`): 50k is not reachable on that lab. It stores 8.6k rows/s with the loader running and 14.1-14.6k rows/s from a backlog, the same with 2, 4 or 6 Connect replicas, under 17-47 % CPU steal. The limit is hypervisor CPU, driven by ClickHouse's per-part cost on 2 shards x 2 replicas (1,073-2,120 CPU-us per row at 8.6-14.6k rows/s, 3,930 at 4.5k: mostly a per-part cost; Connect 70-142). goflow2 took 50k flows/s of NetFlow/IPFIX into Kafka with 0 drops. Includes a per-part cost breakdown and ranked levers (not implemented).
 
