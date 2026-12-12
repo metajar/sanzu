@@ -52,7 +52,11 @@ minutes, i.e. more than about 139 INSERTs/s per shard, and a heal reads between 
 **Counted without a shortfall:** for about 12 minutes after a ClickHouse replica crash (`identical_retry_timeout` + 2 min; the alert then
 stays up to 30 minutes), a heal that meets parts committed shortly before the crash, whose log rows the crash lost, cannot prove their
 pushes and counts them (`SanzuSinkUnverified`, `kind="rollups"`), even when the rollups are right. A count later than that is not explained
-by the crash. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
+by the crash. Also counted: a heal whose Keeper query runs more than about `replicated_deduplication_window_seconds` -
+`identical_retry_timeout` - 2 min after the sink first saw the part (8 minutes at the smallest window the sink accepts, twice
+`identical_retry_timeout`; the heal's wait for every ClickHouse URL or a slow Keeper can take that long) can no longer prove any part old,
+because the records it must see reach back further than the window keeps them: every part it meets with no log entry is then counted
+(`no_log`), even when the rollups are right. It errs toward counting and cannot hide a short rollup. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
 Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion; a heal read that fails is retried and after 3 failures counted as `no_log`.
 
 The fault evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md#exactly-once-mode), and the
