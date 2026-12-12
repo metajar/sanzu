@@ -367,7 +367,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     '_log_[0-9]+$')`, then `DROP TABLE system.<name>_0 SYNC` for each once you no longer need its history. Measured on
     Docker (26.8.55.16, upgrade from the previous config): 19 tables renamed `_0` with their rows, the new ones with the TTL.
     `part_log` is among them: for about 12 minutes after the restart, a rollup heal of a part written before it finds no
-    log entry and counts it (`no_log`, `SanzuSinkUnverified`), as after any ClickHouse restart; nothing is lost or blocked.
+    log entry and counts it (`no_log`, `SanzuSinkUnverified`) even when the rollups are right; nothing is lost or blocked.
   - Apply the new ClickHouseInstallation **before** `helm upgrade` and wait until every replica has the
     `sanzu_tiered` policy: the migrations run in a `pre-upgrade` hook against the deployed ClickHouse, and
     `0213` needs the policy there.
