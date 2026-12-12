@@ -1,0 +1,10 @@
+# ClickHouse server logger and system-log TTLs set by values (assert_clickhouse.py).
+connect:
+  sampleData: true
+clickhouse:
+  queryLogTTLDays: 30
+  systemLogTTLDays: 3
+  logger:
+    level: warning
+    size: 50M
+    count: 2

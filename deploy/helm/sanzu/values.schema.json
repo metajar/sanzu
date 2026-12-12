@@ -95,6 +95,18 @@
             "priority": {"type": "integer", "minimum": 2}
           }
         },
+        "queryLogTTLDays": {"type": "integer", "minimum": 1},
+        "systemLogTTLDays": {"type": "integer", "minimum": 1},
+        "logger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["level", "size", "count"],
+          "properties": {
+            "level": {"enum": ["fatal", "critical", "error", "warning", "notice", "information", "debug", "trace", "test"]},
+            "size": {"type": "string", "pattern": "^[0-9]+[KMG]?$"},
+            "count": {"type": "integer", "minimum": 1}
+          }
+        },
         "queryCache": {
           "type": "object",
           "additionalProperties": false,

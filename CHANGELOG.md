@@ -313,6 +313,14 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 - **Install notes warn when `monitoring.clusterCIDRs` is empty** with ServiceMonitors on: `SanzuExporterClusterAddress` cannot
   fire then. The production example and checklist set it (REPLACE placeholder), name both Sanzu-built images
   (`images.connect`, `images.goflow2`, REPLACE_ME placeholders) and route the collector alerts.
+- **Every ClickHouse system log expires, and the server logs at information on Kubernetes too**: TTLs on all 23 system logs
+  ClickHouse 26.8 enables (text_log, metric_log, asynchronous_metric_log, part_log, trace_log, processors_profile_log, error_log,
+  ...; before, most had none and grew forever): the query-text logs after `clickhouse.queryLogTTLDays` (15, as before), every other
+  one after the new `clickhouse.systemLogTTLDays` (7); Docker the same (config.d/sanzu.xml). New `clickhouse.logger` (level
+  `information`, 5 files of 100M) replaces the Altinity operator's `debug` with 10 x 1000M files, and `system.text_log` logs at
+  the same level (ClickHouse's own default for it is `trace`). On the k3s lab at `debug`, text_log took about 5,700 lines/s and
+  1 GiB per replica. Checked by `tests/helm/assert_clickhouse.py` (render), `tests/security_docker.sh` (every system `*_log`
+  table on both replicas, text_log free of debug lines) and `tests/helm_kind.sh`.
 ### Changed
 
 - **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
@@ -352,6 +360,11 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     cluster's pod and service ranges.
   - Set `images.goflow2` to your copy of the Sanzu goflow2 image (or pull `ghcr.io/metajar/sanzu-goflow2`): the
     chart passes producer flags the stock `netsampler/goflow2` image does not have, and refuses it.
+  - System log TTLs (Helm and Docker): a system log table whose definition changes is not altered in place. At its next
+    flush after the restart ClickHouse renames the existing table to `<name>_0` (`_1`, ... if that exists) and creates a new
+    one with the TTL; the renamed tables keep their rows, with no TTL, until you drop them. After the upgrade, on every
+    replica: `SELECT name, formatReadableSize(total_bytes) FROM system.tables WHERE database = 'system' AND match(name,
+    '_log_[0-9]+$')`, then `DROP TABLE system.<name>_0 SYNC` for each once you no longer need its history.
   - Apply the new ClickHouseInstallation **before** `helm upgrade` and wait until every replica has the
     `sanzu_tiered` policy: the migrations run in a `pre-upgrade` hook against the deployed ClickHouse, and
     `0213` needs the policy there.
@@ -387,7 +400,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   `Code: 117 ... Unknown field` as transient). Lag rises meanwhile; `flows-raw` retention (48 h)
   is the deadline. A column added to `flows` but not `flows_local` is still a data error and
   dead-letters, so migrations add to `flows_local` first. See docs/schema.md "Upgrading".
-- Upgrade, Docker: after `make up`, restart Connect (`docker compose -f deploy/docker/compose.yaml
+- Upgrade, Docker: the system log TTLs leave the old tables renamed `system.<name>_0` (see the Helm note above; `make up`
+  restarts ClickHouse with the new config). After `make up`, restart Connect (`docker compose -f deploy/docker/compose.yaml
   restart connect`) so it loads the new pipeline. Rows stored before then have no provenance.
 - With `async_insert=1` (the 26.x default) concurrent INSERTs into the Distributed table were flushed
   as one block with one hash, so a retried batch was stored again; with `async_insert=0` an identical

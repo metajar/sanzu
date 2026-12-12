@@ -3,7 +3,8 @@
 #   tests/security_docker.sh static   no stack: every published port binds to 127.0.0.1 by
 #                                     default and BIND_ADDR / FLOW_BIND_ADDR override it
 #   tests/security_docker.sh live     running stack (make up): published ports on loopback,
-#                                     query-text system logs have a TTL, the Prometheus user
+#                                     every system log has a TTL (query text 15 d, others 7 d),
+#                                     text_log has no debug lines, the Prometheus user
 #                                     sanzu_metrics sees system.parts and runs the
 #                                     clickhouse-exporters scrape query but reads no raw flows,
 #                                     no other rollup columns and no query_log, the Grafana
@@ -78,8 +79,24 @@ for line in sys.stdin:
         # and query_log (written by the queries above) must exist on both.
         rows=$(echo "$got" | grep -c . || true); ok=$(echo "$got" | grep -c 'TTL event_date + toIntervalDay(15)' || true)
         [ "$rows" = "$ok" ] || fail "system.$t without the 15-day TTL on a replica: $got"
-        [ "$t" != query_log ] || [ "$ok" = 2 ] || fail "system.query_log: TTL on $ok of 2 replicas"
+        [ "$t" != query_log ] || [ "$ok" = 2 ] || fail "system.$t: TTL on $ok of 2 replicas"
     done
+    # Every other system log expires after 7 days (config.d/sanzu.xml): any *_log MergeTree table
+    # on any replica without it fails, so a log a new ClickHouse version adds is caught too. Tables
+    # renamed by ClickHouse after a definition change (<name>_0, _1, ...) are left to the operator.
+    bad=$(q default: "SELECT hostName(), name, engine_full FROM clusterAllReplicas(sanzu, system.tables)
+                      WHERE database = 'system' AND endsWith(name, '_log') AND engine LIKE '%MergeTree'
+                        AND name NOT IN ('query_log', 'query_thread_log', 'query_views_log')
+                        AND position(engine_full, '_date + toIntervalDay(7)') = 0
+                      FORMAT TSV")
+    [ -z "$bad" ] || fail "system logs without the 7-day TTL: $bad"
+    n=$(q default: "SELECT count() FROM clusterAllReplicas(sanzu, system.tables)
+                    WHERE database = 'system' AND endsWith(name, '_log') AND engine LIKE '%MergeTree'")
+    [ "$n" -ge 30 ] || fail "only $n system log tables on the two replicas: is SYSTEM FLUSH LOGS creating them?"
+    # The server log level is information: text_log (same level) has nothing below it.
+    dbg=$(q default: "SELECT count() FROM clusterAllReplicas(sanzu, system.text_log)
+                      WHERE level IN ('Debug', 'Trace', 'Test') AND event_time > now() - INTERVAL 10 MINUTE")
+    [ "$dbg" = 0 ] || fail "system.text_log holds $dbg debug/trace lines from the last 10 minutes (logger level not information?)"
 
     m=sanzu_metrics:sanzu_metrics
     n=$(q "$m" "SELECT count() FROM system.parts WHERE database = 'sanzu' AND active") ||
