@@ -531,7 +531,7 @@ No `sanzu_exit` line and exit 137 with `OOMKilled=false`: look at the events (`k
 
 **Check.** `sanzu_exporter_unknown_flows{cluster_address="1"}` in Prometheus names the address. Which node does the traffic enter on? Exporters must send only to a node that runs a ready goflow2 pod (`kubectl -n sanzu get pods -l app.kubernetes.io/component=goflow2 -o wide`) or to a VIP with `externalTrafficPolicy: Local`.
 
-**Act.** Point the exporter at a node with a goflow2 pod, or run goflow2 as a DaemonSet with `goflow2.hostPort: true` on the nodes the exporters send to ([README, Collector placement](../deploy/helm/README.md#collector-placement)). The alert clears about 15 minutes after the last such flow. Stored rows keep the wrong address.
+**Act.** Send exporters only to a VIP with `externalTrafficPolicy: Local` (MetalLB, not tested here) whose node has a ready goflow2 pod, or to an address that reaches a goflow2 pod without NAT ([README, Collector placement](../deploy/helm/README.md#collector-placement); `hostPort` is not offered). The alert clears about 15 minutes after the last such flow. Stored rows keep the wrong address.
 
 ## SanzuUnknownExporter
 

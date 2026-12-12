@@ -240,13 +240,6 @@ goflow2:
   # stays right), so a node without a goflow2 pod drops that traffic (deploy/helm/README.md,
   # "Send flows" and "Collector placement", docs/benchmarks/k8s-collector-placement.md).
   kind: Deployment
-  # DaemonSet only: publish udp 2055 / 6343 (goflow2.service.netflowPort / sflowPort) on the node
-  # address of every node that runs a goflow2 pod (container hostPort). For k3s and bare metal
-  # without a VIP: exporters send to node IPs, the source address is kept (no NAT). Needs
-  # service.type ClusterIP or NodePort (a LoadBalancer Service on k3s ServiceLB takes the same host
-  # ports). hostNetwork is not offered: it would put the 8080 / 9100 metrics ports on the node and
-  # make the udp-metrics sidecar count the whole node's UDP (deploy/helm/README.md, "Collector placement").
-  hostPort: false
   # Deployment only; unset = 3. The chart refuses it with kind: DaemonSet.
   replicas: null
   # Pod placement, both kinds. With kind: DaemonSet these choose the ingress nodes.

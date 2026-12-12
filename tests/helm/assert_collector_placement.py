@@ -47,4 +47,11 @@ for name, docs in (("default", dflt), ("daemonset", dset)):
     svc = t.one(docs, "Service", NAME)
     t.eq(dig(svc, "spec", "externalTrafficPolicy"), "Local", f"{name}: Service externalTrafficPolicy Local")
     t.eq(dig(svc, "spec", "selector"), dep["spec"]["selector"]["matchLabels"], f"{name}: Service selects the pods")
+# H11: no hostPort / hostNetwork in any collector pod. Pod Security baseline and restricted forbid them and the
+# chart's namespace is restricted: a hostPort goflow2 was admitted to NO pod on the lab (docs/benchmarks/k8s-collector-placement.md)
+for name, wl in (("default", dep), ("daemonset", ds)):
+    pod = wl["spec"]["template"]["spec"]
+    t.ok(not pod.get("hostNetwork"), f"{name}: collector pod has no hostNetwork")
+    for c in pod["containers"]:
+        t.ok(all("hostPort" not in p for p in c.get("ports", [])), f"{name}: collector container {c['name']} has no hostPort")
 t.done()

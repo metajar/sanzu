@@ -8,7 +8,6 @@
       "properties": {
         "kind": {"enum": ["Deployment", "DaemonSet"]},
         "replicas": {"type": ["integer", "null"], "minimum": 1},
-        "hostPort": {"type": "boolean"},
         "producer": {
           "type": "object",
           "additionalProperties": false,

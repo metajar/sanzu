@@ -108,7 +108,7 @@ DaemonSet (00:12:21-23) lost a packet for each exporter, 1 refusal each.
   address or black-holed flow), so the checklist says: exporters on a VIP from MetalLB (or another LB that announces only
   from nodes with a local endpoint), and a DaemonSet on the nodes the VIP can land on. MetalLB itself was **not** tested.
 
-## Result 3: hostPort DaemonSet (H11)
+## Result 3: hostPort DaemonSet (H11): refused by Pod Security, option removed from the chart
 
 **Attempt 2026-12-12 01:23:05 UTC (helm revision 18): the pods were never created.** `helm upgrade ... --set goflow2.kind=DaemonSet
 --set goflow2.hostPort=true --set goflow2.service.type=ClusterIP` with nodes worker-1/-2 labelled `sanzu.io/ingress=true`: the DaemonSet
@@ -118,7 +118,7 @@ labelled `pod-security.kubernetes.io/enforce=restricted` (`kubectl get ns sanzu 
 already been replaced, so goflow2 ingest was down about one minute until the lab-values Deployment was restored (revision 19, 01:24:20, pods Running).
 By the Pod Security Standards (kubernetes.io docs, "Pod Security Standards", HostPorts row) `baseline` forbids hostPort as well as `restricted`;
 that is documentation, **not tested here**. So: **a hostPort goflow2 needs a namespace with `enforce=privileged`** (or an exemption), which is a
-conscious relaxation of the chart's `restricted` posture for every pod in the namespace. No packet measurements for hostPort were taken.
+conscious relaxation of the chart's `restricted` posture for every pod in the namespace. No packet measurements for hostPort were taken. Lead decision (2026-12-12): the `goflow2.hostPort` option was removed from the chart; the namespace was not relabelled. Side effect: the nflow-generator containers `sanzu-k3s-gen-1/2` exited during the minute without a collector (refused writes) and were restarted at 01:27 UTC.
 
 ## Part D proof: a wrong sampler_address is detected (Deployment state, 2026-12-12)
 

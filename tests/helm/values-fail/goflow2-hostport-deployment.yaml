@@ -1,6 +1,0 @@
-# expect: goflow2.hostPort needs goflow2.kind: DaemonSet
-connect:
-  sampleData: true
-goflow2:
-  hostPort: true
-  service: {type: ClusterIP}

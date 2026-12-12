@@ -9,14 +9,6 @@ Only the topology spread differs (a DaemonSet already runs one pod per selected 
 {{- $kind := .kind }}
 {{- $files := dict "ctx" $ "globs" (list "files/goflow2/mapping.yaml") "prefix" "files/goflow2/" }}
 {{- $v := $.Values.goflow2 -}}
-{{- if $v.hostPort }}
-{{- if ne $kind "DaemonSet" }}
-{{- fail "goflow2.hostPort needs goflow2.kind: DaemonSet: a hostPort binds the node's port, so a second pod on the same node could not start; a Deployment cannot guarantee one pod per node" }}
-{{- end }}
-{{- if eq $v.service.type "LoadBalancer" }}
-{{- fail "goflow2.hostPort is set with goflow2.service.type LoadBalancer: on k3s ServiceLB (and any LB that opens host ports) the load balancer's own pod takes the same hostPort 2055/6343 on every node, so the two conflict and one of them stays Pending. Use goflow2.service.type ClusterIP or NodePort with hostPort and send the exporters to the node addresses (deploy/helm/README.md, Collector placement)" }}
-{{- end }}
-{{- end }}
 metadata:
   labels:
     {{- include "sanzu.labels" (dict "ctx" $ "component" "goflow2") | nindent 4 }}
@@ -95,15 +87,9 @@ spec:
       ports:
         - name: netflow
           containerPort: 2055
-          {{- if $v.hostPort }}
-          hostPort: {{ $v.service.netflowPort }}
-          {{- end }}
           protocol: UDP
         - name: sflow
           containerPort: 6343
-          {{- if $v.hostPort }}
-          hostPort: {{ $v.service.sflowPort }}
-          {{- end }}
           protocol: UDP
         - name: metrics
           containerPort: 8080
