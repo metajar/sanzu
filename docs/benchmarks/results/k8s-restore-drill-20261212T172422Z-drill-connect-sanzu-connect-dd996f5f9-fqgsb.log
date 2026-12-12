@@ -1,0 +1,9 @@
+2026-12-12T10:25:12.417358269-07:00 time="2026-12-12T17:25:12Z" level=info msg="Running main config from specified file" @service=benthos benthos_version=4.121.0-sanzu path=/connect/pipeline.yaml
+2026-12-12T10:25:12.430431371-07:00 time="2026-12-12T17:25:12Z" level=info msg="Listening for HTTP requests at: http://0.0.0.0:4195" @service=benthos
+2026-12-12T10:25:12.430757311-07:00 time="2026-12-12T17:25:12Z" level=info msg="sanzu_block: max_in_flight_rows derived from the memory limit: 114504" @service=benthos label="" path=root.input.processors.0
+2026-12-12T10:25:12.435842595-07:00 time="2026-12-12T17:25:12Z" level=info msg="Launching a Redpanda Connect (Sanzu build) instance, use CTRL+C to close" @service=benthos
+2026-12-12T10:25:12.457884210-07:00 time="2026-12-12T17:25:12Z" level=info msg="Output type kafka_franz is now active" @service=benthos label=insert_dlq path=root.output.retry.output.fallback.1.switch.cases.1.output
+2026-12-12T10:25:12.463828431-07:00 time="2026-12-12T17:25:12Z" level=info msg="Input type kafka_franz is now active" @service=benthos label=flows_raw path=root.input
+2026-12-12T10:25:12.465513543-07:00 time="2026-12-12T17:25:12Z" level=info msg="Output type kafka_franz is now active" @service=benthos label=dlq path=root.output.retry.output.fallback.1.switch.cases.0.output
+2026-12-12T10:25:12.649582485-07:00 time="2026-12-12T17:25:12Z" level=info msg="Output type sanzu_clickhouse is now active" @service=benthos label=clickhouse path=root.output.retry.output.fallback.0
+=== 17:25:13 attach sanzu-connect-dd996f5f9-fqgsb

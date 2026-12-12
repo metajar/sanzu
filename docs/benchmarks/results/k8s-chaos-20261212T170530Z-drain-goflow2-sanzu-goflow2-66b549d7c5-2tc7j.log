@@ -1,0 +1,3 @@
+2026-12-12T10:08:02.417978753-07:00 time=2026-12-12T17:08:02.414Z level=INFO msg="kafka producer closed" flows_not_delivered=0 flows_dropped_since_start=0 close_deadline_expired=false close_timeout=1m0s
+2026-12-12T10:08:02.418000915-07:00 time=2026-12-12T17:08:02.416Z level=INFO msg="transporter closed"
+=== 17:06:31 attach sanzu-goflow2-66b549d7c5-2tc7j

@@ -1,9 +1,8 @@
-# Rollup disaster-recovery drill on Kubernetes (script, dry-run result, exactly-once notes)
+# Rollup disaster-recovery drill on Kubernetes (script, results, exactly-once notes)
 
 `tests/k8s/restore-drill.sh` runs the documented rollup restore end to end on a live cluster and audits the result. The
-destructive part is **not run** in this document's session: the cluster went to another unit. What was run is the
-dry-run (read-only half), shown below. The destructive half is written from the two procedures the repository
-already documents and has not been executed; its first real run is the release-0.2.0 run on the final RC.
+destructive part first ran on the 0.2.0 release candidate on the k3s lab (below, 2026-12-12); the dry run of
+2026-12-11 follows it.
 
 ## Usage
 
@@ -41,6 +40,22 @@ no `claim is waiting` in the Connect logs of the drill and `sanzu_sink_partition
 (Kafka produced, committed offsets and raw rows all grew during `--advance-wait`).
 
 `flows_1m` has a 7-day TTL and is not in the backup, so it is not touched; raw is neither in the backup nor touched.
+
+## Destructive drill on the 0.2.0 release candidate (k3s lab, 2026-12-12 17:24 UTC)
+
+Release `sanzu` on chart 0.2.0, `rc-704beae` images, exactly-once, 2 shards x 2 replicas, traffic running; a dry run at 17:23
+passed first. `tests/k8s/restore-drill.sh --yes-destroy-rollups`, exit 0, every check PASS
+(`results/k8s-restore-drill-20261212T172422Z-drill.{txt,json}`):
+
+- backup `20261212T172426Z` by the CronJob, on demand, in 8 s; before: rollups = raw, 1,256 cells, 0 differ;
+- Connect to 0 at 17:24:38; `TRUNCATE ... SYNC` + `RESTORE` of `flows_5m_local` and `flows_1h_local` in 4 s; every bucket complete at
+  the backup back (1,264 cells, 0 differ);
+- gap rebuilt from raw for the hour 17:00-18:00 by the docs/rollups.md block; Connect back to 2 at 17:25:11 (stopped 33 s);
+- after: rollups = raw for every complete bucket on every replica (1,260 cells, 0 differ), restored buckets hold what they held
+  before the TRUNCATE (1,264 cells, 0 differ), `provenance.py` 0 duplicates / 0 missing / 0 unexplained, no read-only replica and empty
+  queues, 0 `claim is waiting`, `sanzu_sink_partition_blocked_seconds` 0, ingestion advancing (Kafka +3,168, raw +3,024 in 60 s).
+
+Not covered: raw is not in the backup and was not touched; `flows_1m` neither; one backup, minutes old, at tens of flows per second.
 
 ## Dry-run on the lab (2026-12-11 20:02 UTC, release `sanzu`, 2 shards x 2 replicas, traffic running)
 

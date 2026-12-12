@@ -78,6 +78,24 @@ The generators are resumed at the end of every experiment, always.
 The lab traffic generators (`nflow-generator`, started with `docker run --rm`) are **a lab convenience, not part of Sanzu**: if one
 has exited the script starts it again (`--gen-run`, `--gen-target`) and says so in the report. See "Generators that vanished" below.
 
+## Results on the 0.2.0 release candidate (k3s lab, 2026-12-12, UTC)
+
+Same lab, after upgrading release `sanzu` to chart 0.2.0 with `ghcr.io/metajar/sanzu-connect:rc-704beae` and
+`ghcr.io/metajar/sanzu-goflow2:rc-704beae` by docs/upgrade-0.2.0.md (exactly-once, native pipeline, Connect 2, goflow2 2,
+ClickHouse 2 shards x 2 replicas). `tests/k8s/chaos.sh drain kafka-broker`, exit 0, every check PASS in both runs.
+
+| run (results file `k8s-chaos-<id>`) | fault | all pods Ready after | Kafka records | raw rows per replica x shards | goflow2 vs Kafka |
+|---|---|---|---|---|---|
+| `20261212T170530Z-drain` | drain `k8s-worker-1` (7 Sanzu pods), stopped after the 240 s hold (the PDB kept `chi-sanzu-sanzu-0-0-0`: its shard partner `1-1-0` could not leave the node-pinned volume), uncordon | 286 s | 22,976 | 11,488 x 2 | Kafka 32 above goflow2's last scrapes (unscraped final 3 s of the evicted pod); that pod logged `flows_not_delivered=0 flows_dropped_since_start=0` |
+| `20261212T171552Z-kafka-broker` | delete `sanzu-kafka-dual-1` (leader of the busiest partition) | 36 s | 12,192 | 6,096 x 2 | 12,192 = 12,192 |
+
+Both runs: `provenance.py` 0 duplicates / 0 missing / 0 unexplained, rollups `flows_1m/5m/1h` = raw per shard and replica, DLQ +0,
+0 `claim is waiting`, `sanzu_sink_partition_blocked_seconds` 0, no Connect restart, no integrity alert; `goflow2_kafka_dropped_flows_total`
++0 over the runs and no `goflow2_flow_dropped_packets_total` series. The lab's nflow generators exited when the drain evicted the
+goflow2 pod (ICMP refused) and were started again during the fault. After the drain no goflow2 pod ran on `k8s-worker-1`, where the
+generators send: ServiceLB then forwarded with SNAT and `SanzuExporterClusterAddress` fired (as designed; see
+k8s-collector-placement.md) until a goflow2 pod was placed there again after the runs.
+
 ## Results (k3s lab, 2026-12-11, UTC)
 
 Cluster: k3s v1.37.3, 1 control plane + 2 workers; release `sanzu` (chart 0.1.1), Connect image

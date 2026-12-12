@@ -1,0 +1,36 @@
+17:23:03 ===== restore drill (dry-run) =====
+17:23:03 waiting[preflight]: not ready: none; ClickHouse pods ready 4/4
+17:23:04 preflight ok: 3 nodes Ready, ClickHouse 2 shards x 2 replicas, 2 Connect pods
+17:23:04   PASS  backup CronJob exists, Connect has no autoscaler
+17:23:04         cronjob sanzu-clickhouse-backup schedule 30 2 * * *; ClickHouse cluster sanzu; Connect replicas 2; HPAs []
+17:23:05   PASS  docs/rollups.md rebuild block fits flows_5m_local
+17:23:05         44 columns from the block, 44 in the table
+17:23:05   PASS  docs/rollups.md rebuild block fits flows_1h_local
+17:23:05         44 columns from the block, 44 in the table
+17:23:05 PLAN (dry run: only the read-only checks below run)
+17:23:05   1. kubectl create job --from=cronjob/sanzu-clickhouse-backup, wait up to 900s, take the backup id from its log
+17:23:05   2. record flows_5m / flows_1h / raw counts per bucket on every replica
+17:23:05   3. kubectl scale deploy/sanzu-connect --replicas=0; TRUNCATE TABLE sanzu.flows_5m_local, flows_1h_local ON CLUSTER 'sanzu' SYNC; RESTORE TABLE ... FROM S3(sanzu_backup, '<backup id>/')
+17:23:05   4. rebuild whole hours (hour of the backup .. hour of now) of flows_5m and flows_1h from raw: docs/rollups.md rebuild block, on one replica per shard after SYSTEM SYNC REPLICA sanzu.flows_local
+17:23:05   5. kubectl scale deploy/sanzu-connect --replicas=<original>, wait for the backlog, audit (rollups = raw, restored buckets unchanged, provenance, claims, ingestion)
+17:23:05 AUDIT (dry run: the live system, read only)
+17:23:09   PASS  rollups = raw for every complete bucket on every replica
+17:23:09         1256 (replica, rollup, bucket) cells compared up to 20261212T171805Z; 0 differ: []
+17:23:11   PASS  provenance.py: 0 duplicates, 0 missing, 0 unexplained
+17:23:11         rc=0 totals {'duplicate_rows': 0, 'duplicate_pairs': 0, 'conflicting_pairs': 0, 'reused_offsets': 0, 'missing': 0, 'dead_lettered': None, 'pending': 0, 'unexplained': 0}
+17:23:12   PASS  replication: no read-only replica, queues empty
+17:23:12         {(0, 0): {'pod': 'chi-sanzu-sanzu-0-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, (0, 1): {'pod': 'chi-sanzu-sanzu-0-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, (1, 0): {'pod': 'chi-sanzu-sanzu-1-0-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}, (1, 1): {'pod': 'chi-sanzu-sanzu-1-1-0', 'tables': 7, 'readonly': 0, 'queue': 0, 'delay': 0.0}}
+17:24:13   PASS  ingestion advancing
+17:24:13         in 60s: Kafka +3376, committed +3536, raw rows +3408 (lag now 352); needs the traffic generators running
+17:24:14   PASS  no waiting claims
+17:24:14         0 'claim is waiting' lines in the Connect logs of the drill; sanzu_sink_partition_blocked_seconds max 0.0
+
+17:24:14 RESULTS dry-run
+17:24:14   PASS  backup CronJob exists, Connect has no autoscaler
+17:24:14   PASS  docs/rollups.md rebuild block fits flows_5m_local
+17:24:14   PASS  docs/rollups.md rebuild block fits flows_1h_local
+17:24:14   PASS  rollups = raw for every complete bucket on every replica
+17:24:14   PASS  provenance.py: 0 duplicates, 0 missing, 0 unexplained
+17:24:14   PASS  replication: no read-only replica, queues empty
+17:24:14   PASS  ingestion advancing
+17:24:14   PASS  no waiting claims

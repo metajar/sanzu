@@ -305,9 +305,13 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   broker delete and Keeper leader delete against a live release, each audited end to end (goflow2 count = Kafka offsets, raw rows =
   offsets per partition with none missing or twice, replicas and shards agree, rollups = raw per replica, provenance audit, DLQ,
   waiting claims, Connect restarts, replication, integrity alerts). On the 3-node k3s lab every record that reached Kafka was stored
-  exactly once in every run; a Keeper leader loss recovered in 10 s. `tests/k8s/restore-drill.sh`
-  ([docs/benchmarks/k8s-restore-drill.md](docs/benchmarks/k8s-restore-drill.md)) scripts the documented rollup restore (backup,
-  TRUNCATE + RESTORE of `flows_5m_local` / `flows_1h_local` with Connect at 0, audit); only its read-only dry run has been run.
+  exactly once in every run; a Keeper leader loss recovered in 10 s. Repeated on the 0.2.0 release candidate (`rc-704beae`,
+  after the upgrade by docs/upgrade-0.2.0.md), node drain and broker delete: 0 missing, 0 duplicates, rollups = raw, goflow2 0 drops
+  (22,976 and 12,192 records). `tests/k8s/restore-drill.sh`
+  ([docs/benchmarks/k8s-restore-drill.md](docs/benchmarks/k8s-restore-drill.md)) runs the documented rollup restore (backup,
+  TRUNCATE + RESTORE of `flows_5m_local` / `flows_1h_local` with Connect at 0, gap rebuilt from raw, audit). Run destructively on
+  the lab on the 0.2.0 release candidate: every restored bucket held what it held before (1,264 cells), rollups = raw on every
+  replica, provenance 0 missing / 0 duplicates, Connect stopped 33 s.
 - **ClickHouse and Keeper anti-affinity choices**: `clickhouse.antiAffinity` / `keeper.antiAffinity` (`preferred`, the default, or
   `required`) with `topologyKey`; `production-values.yaml` uses `required` for both. deploy/helm/README.md "Production checklist" now
   covers draining a node: with node-pinned volumes and the operator's PodDisruptionBudget (maxUnavailable 1) a drain of a node that
@@ -604,8 +608,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   50,000 flows/s pairs, one shard).
 - The full exactly-once fault matrix ran on one shard x two replicas; on two shards x two replicas a subset ran
   (docs/benchmarks/insert-faults.md#exactly-once-mode). A real dedup-window expiry was emulated
-  (`replicated_deduplication_window=0`), not waited for; the faults were not run on Kubernetes (the Helm upgrade from
-  0.1.1 was, without faults).
+  (`replicated_deduplication_window=0`), not waited for; that fault matrix was not run on Kubernetes (the Kubernetes chaos
+  tests, node drain, broker and Keeper delete, are separate: see Added).
 
 ## [0.1.1] - 2026-12-08
 
