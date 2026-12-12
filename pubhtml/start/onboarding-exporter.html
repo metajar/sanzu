@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Get started</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 3</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/onboarding-exporter.md">docs/<wbr>onboarding-exporter.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/data/README.md">connect/<wbr>data/<wbr>README.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -159,7 +159,7 @@
 <table>
   <thead><tr><th>Rule</th><th>Value</th><th>Why</th></tr></thead>
   <tbody>
-    <tr><td>Collector address</td><td>Docker: the host, UDP <code>2055</code> (NetFlow v5/v9, IPFIX) and UDP <code>6343</code> (sFlow). Kubernetes: the external IP of Service <code>&lt;release&gt;-goflow2</code> (type LoadBalancer, same ports; <code>goflow2.service</code> in the Helm values).</td><td>goflow2 listens on <code>netflow://:2055,sflow://:6343</code>.</td></tr>
+    <tr><td>Collector address</td><td>Docker: the host, UDP <code>2055</code> (NetFlow v5/v9, IPFIX) and UDP <code>6343</code> (sFlow). Kubernetes: the external IP of Service <code>&lt;release&gt;-goflow2</code> (type LoadBalancer, same ports; <code>goflow2.service</code> in the Helm values). Read <a href="../operate/helm-install.html">Install on Kubernetes</a>, collector placement, first: traffic sent to the wrong node can arrive with a pod address as the exporter address.</td><td>goflow2 listens on <code>netflow://:2055,sflow://:6343</code>.</td></tr>
     <tr><td>Export source address</td><td>A loopback or other stable address, the same one you put in <code>exporters.csv</code>.</td><td>Sanzu identifies a NetFlow or IPFIX exporter by the UDP source address of its export packets (for sFlow, by the <a href="#arista-eos-sflow">agent address</a>). A source that changes with the outgoing interface splits one router into several unknown exporters.</td></tr>
     <tr><td>Sample on ingress only</td><td>Enable sampling in the <strong>input</strong> direction on every monitored interface, and never also on output.</td><td>goflow2 v2.2.7 records no flow direction. With both, each packet is recorded twice and cannot be told apart, so every total doubles.</td></tr>
     <tr><td>Active timeout</td><td>60 s or less</td><td>A long conversation is reported once per active timeout. The dashboards never draw time steps finer than their <em>Flow export interval</em> setting (default 60 s). You may lower that setting for shorter timeouts, never below the real timeout.</td></tr>
@@ -284,6 +284,7 @@ make test</code></pre>
     <tr><td>Sampling rate known</td><td>Same table, columns <em>sampling rates</em> and <em>unknown sampling share</em></td><td>The configured rate; unknown share 0; <code>SanzuExporterUnknownSamplingRate</code> not firing.</td></tr>
     <tr><td>Interfaces known</td><td>Exporters and interfaces, table <em>Interfaces</em></td><td>Every interface with traffic has a name and a boundary. On Pipeline health, the miss ratio for <code>interface</code> and <code>exporter</code> is about 0.</td></tr>
     <tr><td>Boundary set</td><td>Traffic overview, <em>Traffic not counted: unknown boundary</em>, with Count set to <em>Entering</em> and then <em>Leaving</em></td><td>Does not rise when the exporter is added.</td></tr>
+    <tr><td>Address is the device's own</td><td>Alerts <code>SanzuUnknownExporter</code> and, on Kubernetes with <code>monitoring.clusterCIDRs</code> set, <code>SanzuExporterClusterAddress</code></td><td>Neither fires. A pod or service address means NAT in front of goflow2.</td></tr>
     <tr><td>No silence</td><td>Alert <code>SanzuExporterSilent</code></td><td>Not firing for this exporter.</td></tr>
     <tr><td>Numbers match SNMP</td><td>Exporters and interfaces, <em>Inbound traffic per interface</em>, 5-minute averages</td><td>Within 5-10% of the SNMP <code>ifHCInOctets</code> rate of the same interface.</td></tr>
     <tr><td>Survives a collector restart</td><td>Kubernetes: delete one goflow2 pod</td><td>Flows resume within 60 s, with no rise in the unknown sampling share.</td></tr>
@@ -300,7 +301,7 @@ make test</code></pre>
        count() AS flows, countIf(sampling_rate = 0) AS rate_0
 FROM sanzu.flows WHERE time_received &gt; now() - 3600
 GROUP BY exporter_name, flag ORDER BY exporter_name, flag</code></pre>
-<p>Every exporter should show only <code>ok</code>. <code>exporter</code> means the source address is not in the inventory, <code>interface</code> means an ifIndex is missing from <code>interfaces.csv</code>, and <code>sampling</code> means neither the flow nor the inventory gave a rate. <code>geoip</code> and <code>prefix</code> flag address lookups; <a href="../operate/enrichment-data.html">Refresh enrichment data</a> covers their data.</p>
+<p>Every exporter should show only <code>ok</code>. <code>exporter</code> means the source address is not in the inventory, <code>interface</code> means an ifIndex is missing from <code>interfaces.csv</code>, and <code>sampling</code> means neither the flow nor the inventory gave a rate. <code>geoip</code> and <code>prefix</code> flag address lookups; <a href="../operate/enrichment-data.html">Refresh enrichment data</a> covers their data. Enrichers, when on, add <code>&lt;name&gt;</code>, <code>&lt;name&gt;:unavailable</code> and <code>&lt;name&gt;:stale</code> flags: <a href="../operate/enrichers.html">Enrichers</a>.</p>
 
 </article>
 <!-- site:pagefoot -->
@@ -308,7 +309,7 @@ GROUP BY exporter_name, flag ORDER BY exporter_name, flag</code></pre>
   <a class="pager-prev" href="../start/your-own-flows.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Send your own flows</span></a>
   <a class="pager-next" href="../druid/index.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Sanzu for Druid users</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/start/onboarding-exporter.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/start/onboarding-exporter.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/start/onboarding-exporter.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/start/onboarding-exporter.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->

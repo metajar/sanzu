@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Architecture</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>5 of 5</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/values.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>values.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/clickhouse/migrations.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>clickhouse/<wbr>migrations.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/sanzu/templates/clickhouse/backup.yaml">deploy/<wbr>helm/<wbr>sanzu/<wbr>templates/<wbr>clickhouse/<wbr>backup.yaml</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -154,9 +154,9 @@
 <table>
   <thead><tr><th>Tier</th><th>Chart default</th><th>Notes</th></tr></thead>
   <tbody>
-    <tr><td>goflow2</td><td>Deployment, 3 replicas</td><td>Behind a UDP LoadBalancer Service, ports 2055 and 6343. Spread over nodes; disruption budget allows 1 unavailable. Each pod has a <code>udp-metrics</code> sidecar (a second container) that counts datagrams the kernel dropped before goflow2 read them.</td></tr>
+    <tr><td>goflow2</td><td>Deployment, 3 replicas (or a DaemonSet)</td><td>The Sanzu build. Behind a UDP LoadBalancer Service, ports 2055 and 6343. As a Deployment: spread over nodes, disruption budget allows 1 unavailable. Each pod has a <code>udp-metrics</code> sidecar (a second container) that counts datagrams the kernel dropped before goflow2 read them.</td></tr>
     <tr><td>Kafka</td><td>3 combined controller and broker nodes (KRaft)</td><td>Replication factor 3, <code>min.insync.replicas</code> 2. One TLS listener with SCRAM-SHA-512 logins and per-user permissions. <code>flows-raw</code>: 24 partitions, 48 h. <code>flows-dlq</code>: 168 h.</td></tr>
-    <tr><td>Connect</td><td>Deployment, 3 replicas</td><td>One consumer group, <code>sanzu-connect</code>. Disruption budget allows 1 unavailable. Optional CPU autoscaler.</td></tr>
+    <tr><td>Connect</td><td>Deployment, 3 replicas</td><td>The Sanzu build, exactly-once by default. One consumer group, <code>sanzu-connect</code>. Disruption budget allows 1 unavailable. Optional CPU autoscaler.</td></tr>
     <tr><td>ClickHouse</td><td>1 shard of 2 replicas (<code>shardsCount</code> x <code>replicasCount</code>)</td><td>Clients connect over TLS.</td></tr>
     <tr><td>Keeper</td><td>3 nodes</td><td>Coordinates replication.</td></tr>
     <tr><td>Grafana</td><td>Bundled, 1 replica, can be disabled</td><td>Reads ClickHouse over TLS as a read-only user.</td></tr>
@@ -165,7 +165,7 @@
   </tbody>
 </table>
 </div>
-<p>The chart does not install Prometheus; it can add monitors and rules for the one you run. The chart also refuses to render until you choose the enrichment data. Users, certificates and network policy: <a href="../operate/security.html">Security model</a>. Every value: <a href="../reference/helm-values.html">Helm values</a>.</p>
+<p>The chart does not install Prometheus; it can add monitors and rules for the one you run. The chart also refuses to render until you choose the enrichment data, and refuses the stock Connect and goflow2 images. ClickHouse and Keeper pods take <code>antiAffinity</code> <code>preferred</code> (default) or <code>required</code>. Users, certificates and network policy: <a href="../operate/security.html">Security model</a>. Every value: <a href="../reference/helm-values.html">Helm values</a>.</p>
 
 <p>The topic and consumer group names above are the defaults. Since 0.1.1 you can choose other topic, group and ClickHouse cluster names <a href="../operate/helm-install.html#names">at install time</a>.</p>
 
@@ -178,29 +178,30 @@
   <li><code>sessionAffinity: ClientIP</code> keeps packets from one source address on one pod.</li>
   <li><code>externalTrafficPolicy: Local</code> preserves the exporter's source address. goflow2 records that address as the exporter's identity, and enrichment looks it up. Without it, the address could be rewritten on the way.</li>
 </ul>
-<p>This assumes a load balancer that hashes on the source address and preserves it.</p>
+<p>This assumes a load balancer that hashes on the source address and preserves it. k3s ServiceLB does not: a node without a goflow2 pod delivers with the ServiceLB pod's address as the exporter. Placement choices, the ServiceLB conditions, MetalLB (documented, not tested) and the alerts that detect a misattributed exporter: <a href="../operate/helm-install.html#collector-placement">Collector placement</a>.</p>
 
 <h2 id="what-survives-which-failure">What survives which failure</h2>
 <div class="table-wrap">
 <table>
   <thead><tr><th>You lose</th><th>What happens</th><th>Data effect</th></tr></thead>
   <tbody>
-    <tr><td>One goflow2 pod</td><td>The load balancer moves its exporters to another pod.</td><td>Packets in flight are lost, and v9/IPFIX data is dropped until the exporter re-sends templates. Keep template refresh at 60 s or less.</td></tr>
-    <tr><td>One Kafka node</td><td>Partitions fail over. Connect's offsets live in Kafka.</td><td>After a crash, the last few milliseconds of records can be lost (goflow2 uses <code>acks=1</code>).</td></tr>
-    <tr><td>One Connect pod</td><td>The group rebalances and uncommitted batches are read again.</td><td>Possible duplicates, no loss.</td></tr>
+    <tr><td>One goflow2 pod</td><td>The load balancer moves its exporters to another pod.</td><td>Packets in flight are lost, and v9/IPFIX data is dropped until the exporter re-sends templates. Keep template refresh at 60 s or less. On a graceful stop goflow2 delivers its buffer for up to 60 s and counts what it cannot (<a href="delivery.html#collector-producer">producer</a>).</td></tr>
+    <tr><td>One Kafka node</td><td>Partitions fail over. Connect's offsets live in Kafka.</td><td>goflow2 waits for every in-sync replica (<code>acks=all</code>) and retries; a flow it gives up on is counted (<code>SanzuCollectorKafkaDrops</code>).</td></tr>
+    <tr><td>One Connect pod</td><td>The group rebalances and uncommitted batches are read again.</td><td>No loss. Raw stays exact in exactly-once mode; duplicates are possible in at-least-once mode.</td></tr>
     <tr><td>One ClickHouse replica</td><td>Inserts go to the other replica.</td><td>Acknowledged rows are in a replicated part on persistent storage.</td></tr>
     <tr><td>One Keeper node</td><td>Two of three remain.</td><td>Covered by the pod-kill test below.</td></tr>
   </tbody>
 </table>
 </div>
-<p>Two losses cannot be undone in any layout: datagrams that never reached a collector, and the <code>acks=1</code> window above. Of the first kind, drops at a full goflow2 socket buffer are counted, and with <a href="../operate/helm-install.html#monitoring-hooks">monitoring</a> turned on they raise the alert <code>SanzuCollectorUdpLoss</code>; loss on the network, on the node or in the load balancer path is not. The delivery guarantee in detail: <a href="delivery.html">Delivery, retries and the DLQ</a>.</p>
-
+<p>Two kinds of loss cannot be undone in any layout: datagrams that never reached a collector, and flows a collector held or gave up on (an OOM kill, node loss or SIGKILL loses them uncounted). Of the first kind, drops at a full goflow2 socket buffer are counted, and with <a href="../operate/helm-install.html#monitoring-hooks">monitoring</a> turned on they raise the alert <code>SanzuCollectorUdpLoss</code>; loss on the network, on the node or in the load balancer path is not. The delivery guarantee in detail: <a href="delivery.html">Delivery, retries and the DLQ</a>.</p>
+<p>ClickHouse and Keeper volumes on node-pinned storage and the operator's PodDisruptionBudget (<code>maxUnavailable: 1</code>) mean a drain of a node that holds two ClickHouse pods cannot finish (seen on the lab).</p>
 <h2 id="what-has-been-tested">What has been tested</h2>
 <p><code>make test-helm</code> lints and renders the chart and validates the output against the schemas, with no cluster; every case is rendered both as an install and as an upgrade. <code>make helm-kind</code> installs it on a throwaway one-node kind cluster (Kubernetes 1.35.8) and kills one pod at a time: goflow2, Connect, a Kafka broker, a ClickHouse replica and a Keeper node, each by a normal delete and, except goflow2, also by a hard kill. A test producer writes marked records to <code>flows-raw</code> with <code>acks=all</code> and counts the acknowledgements.</p>
 <p>The run of 2026-12-05 with hard kills <span class="badge badge-measured">measured</span>: 15,364 acknowledged records over all 24 partitions, all 15,364 in ClickHouse, 0.67% duplicates, about 10.5 minutes. The test also checks that the DLQ is empty, that Grafana can query over TLS, that the read-only user cannot write and that a triggered backup holds both rollup tables.</p>
 <p>Since 0.1.1 <code>make helm-kind</code> has two more phases. The upgrade phase upgrades with a migration that adds a column and a Connect that writes it: the migration Job must complete before any new Connect pod is created, and no record may reach <code>flows-dlq</code>. The replay phase runs the <a href="../operate/dlq-replay.html">DLQ replay</a> Job over TLS: a dry run writes nothing, a replay stores each rejected row exactly once, and a second run replays none.</p>
 <div class="callout callout-warning">
 <p class="callout-title">Not proven by that test</p>
+<p>Node drains and sizing were looked at separately on a k3s lab (<a href="#chaos-on-k3s">chaos tests</a>, <a href="../operate/sizing.html">Sizing</a>).</p>
 <ul>
   <li>The UDP load balancer path: MetalLB or Cilium BGP, <code>externalTrafficPolicy: Local</code>, the source address preserved, one exporter staying on one pod. kind has no LoadBalancer, so the test runs the Service as ClusterIP.</li>
   <li>Pod spreading over nodes, and disruption budgets during node drains.</li>
@@ -212,6 +213,8 @@
 <p>The records also enter at Kafka, so the exporter-to-collector hop is outside the count.</p>
 </div>
 
+<h3 id="chaos-on-k3s">Chaos tests on a 3-node k3s cluster</h3>
+<p><code>tests/k8s/chaos.sh</code> drains a node, deletes a Kafka broker and deletes the Keeper leader against a live release, and audits end to end. On the k3s lab (2 shards x 2 replicas, about 45 flows/s), Kafka to ClickHouse was exact in every run: 0 missing, 0 duplicate rows, rollups equal to raw on all four replicas; a Keeper leader loss recovered in 10&nbsp;s <span class="badge badge-measured">measured</span>. With the stock goflow2 collector, flows were lost before Kafka in 2 of the runs; the <a href="delivery.html#collector-producer">Sanzu build</a> was tested afterwards. See <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-chaos.md">k8s-chaos.md</a>. Separately, kube-prometheus-stack 96.2.1 on that cluster selected the chart's monitors and rules with every Sanzu scrape job up (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-monitoring.md">k8s-monitoring.md</a>).</p>
 <h2 id="backups">Backups</h2>
 <p>Only the long-lived summaries are backed up: <code>flows_5m</code> and <code>flows_1h</code>. Raw <code>flows</code> (15-day TTL) and <code>flows_1m</code> (7-day TTL) are not.</p>
 <p>With <code>backup.enabled: true</code>, a daily CronJob (default schedule <code>30 2 * * *</code>, time zone <code>Etc/UTC</code>) runs a ClickHouse <code>BACKUP</code> of the two local tables <code>ON CLUSTER</code> (the cluster named by <code>clickhouse.cluster</code>) to S3-compatible object storage, under a folder named by the UTC time. Each shard's data is stored once.</p>
@@ -221,7 +224,7 @@
   s3Endpoint: https://s3.eu-west-1.amazonaws.com/my-bucket/sanzu/   # trailing slash
   credentialsSecret: my-s3-credentials   # keys access-key-id, secret-access-key</code></pre>
 </figure>
-<p>Without <code>credentialsSecret</code>, environment or IAM credentials are used. The chart does not delete old backups: set a lifecycle rule on the bucket.</p>
+<p>Backups were run on the k3s lab (2 shards x 2 replicas) against an in-cluster SeaweedFS S3 store, and a restore into a scratch database equalled the source rollups and the raw count on every replica (<a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-backup.md">k8s-backup.md</a>). Without <code>credentialsSecret</code>, environment or IAM credentials are used. The chart does not delete old backups: set a lifecycle rule on the bucket.</p>
 
 <h2 id="restore">Restore</h2>
 <ol class="steps">
@@ -236,7 +239,8 @@
   RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '&lt;cluster&gt;'
     FROM S3(sanzu_backup, '&lt;yyyymmddThhmmssZ&gt;/')"</code></pre>
 <p><code>&lt;cluster&gt;</code> is <code>clickhouse.cluster</code> (default <code>sanzu</code>) and <code>&lt;chi&gt;</code> is the ClickHouseInstallation name (<code>clickhouse.name</code>, by default the release name).</p>
-<p>Replication fills the other replicas, and the rows show in <code>sanzu.flows_5m</code> and <code>sanzu.flows_1h</code> straight away. Restoring under another table name fails with <code>REPLICA_ALREADY_EXISTS</code>; to compare, restore into a separate cluster.</p>
+<p>Replication fills the other replicas, and the rows show in <code>sanzu.flows_5m</code> and <code>sanzu.flows_1h</code> straight away. This <code>TRUNCATE</code> + <code>RESTORE</code> procedure is documented but was not run on live tables; <code>tests/k8s/restore-drill.sh</code> scripts it, and only its read-only dry run has been run.</p>
+<p>To check a backup without touching <code>sanzu.*</code>, restore into a scratch database whose tables have their own Keeper path, with <code>allow_different_table_def=1</code>; <code>RESTORE ... AS</code> another name alone is expected to fail with <code>REPLICA_ALREADY_EXISTS</code>. The tested recipe is in <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a> under Backups.</p>
 <p>Source: <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>.</p>
 
 </article>
@@ -245,7 +249,7 @@
   <a class="pager-prev" href="../architecture/storage.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Schema, rollups and retention</span></a>
   <a class="pager-next" href="../start/quick-start.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Docker quick start</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/architecture/kubernetes.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/architecture/kubernetes.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/architecture/kubernetes.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/architecture/kubernetes.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
@@ -256,7 +260,11 @@
     <li><a href="#migrations-before-rollout">Migrations before rollout</a></li>
     <li><a href="#why-the-collector-s-load-balancer-is-configured-that-way">Why the collector&#x27;s load balancer is configured that way</a></li>
     <li><a href="#what-survives-which-failure">What survives which failure</a></li>
-    <li><a href="#what-has-been-tested">What has been tested</a></li>
+    <li><a href="#what-has-been-tested">What has been tested</a>
+      <ol>
+        <li><a href="#chaos-on-k3s">Chaos tests on a 3-node k3s cluster</a></li>
+      </ol>
+    </li>
     <li><a href="#backups">Backups</a></li>
     <li><a href="#restore">Restore</a></li>
   </ol>

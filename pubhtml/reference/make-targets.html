@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Reference</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>2 of 5</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/Makefile">Makefile</a><a href="https://github.com/metajar/sanzu/blob/main/ci/run.sh">ci/<wbr>run.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a><a href="https://github.com/metajar/sanzu/blob/main/tests/helm_kind.sh">tests/<wbr>helm_kind.sh</a><a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/insert-faults.md">docs/<wbr>benchmarks/<wbr>insert-faults.md</a><a href="https://github.com/metajar/sanzu/blob/main/clickhouse/audit/provenance.py">clickhouse/<wbr>audit/<wbr>provenance.py</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -159,12 +159,16 @@
   <tbody>
     <tr><td><code>help</code></td><td>Show the list of targets.</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
     <tr><td><code>up</code></td><td>Start the full stack and wait until it is healthy.</td><td>yes</td><td>starts it</td><td>no</td><td>through <code>smoke</code></td></tr>
+    <tr><td><code>up-enrichers</code></td><td><code>up</code> plus the enrichers demo: a NetBox test double, with <code>netbox_device</code>, <code>netbox_interface</code> and <code>customer</code> on. See <a href="../operate/enrichers.html">Enrichers</a>.</td><td>yes</td><td>starts it</td><td>no</td><td>no</td></tr>
     <tr><td><code>down</code></td><td>Stop the stack and delete its containers, networks and volumes.</td><td>yes</td><td>no</td><td>no</td><td>before and after</td></tr>
     <tr><td><code>smoke</code></td><td>Start the stack, check that flows reach ClickHouse with the insert settings the <code>sanzu_ingest</code> profile pins (<code>tests/smoke_clickhouse.sh</code>, which also removes its marker row afterwards), then check flows end to end (<code>tests/smoke.sh</code>); leaves it running.</td><td>yes</td><td>starts it</td><td>no</td><td>yes (first)</td></tr>
     <tr><td><code>ps</code></td><td>List the stack's containers.</td><td>yes</td><td>lists it</td><td>no</td><td>no</td></tr>
     <tr><td><code>logs</code></td><td>Follow logs; <code>SERVICE=name</code> picks one service.</td><td>yes</td><td>reads it</td><td>no</td><td>no</td></tr>
     <tr><td><code>dlq-replay</code></td><td>Inspect or re-send <code>flows-dlq</code>, the dead-letter topic, on the running stack, for example <code>ARGS="--dry-run --class insert:469"</code>. Without <code>--dry-run</code> it writes. See <a href="../operate/dlq-replay.html">Replay the DLQ</a>.</td><td>yes</td><td>must already run</td><td>no</td><td>no</td></tr>
     <tr><td><code>enrich-data</code></td><td>Compile the sources in <code>connect/data</code> into <code>connect/data/gen</code>. Restart Connect afterwards.</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
+    <tr><td><code>enrichers-gen</code></td><td>Write everything derived from the enrichers: imports, YAML, migrations, docs, environment variables, Compose and Helm values. Needs Go.</td><td>no</td><td>no</td><td>no</td><td>no</td></tr>
+    <tr><td><code>connect-image</code></td><td>Build <code>sanzu-connect:&lt;VERSION&gt;</code>, Redpanda Connect with the Sanzu enrichers (<code>enrichers/build/</code>). Publish it for Kubernetes.</td><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
+    <tr><td><code>goflow2-image</code></td><td>Build <code>sanzu-goflow2:&lt;VERSION&gt;</code>, goflow2 v2.2.7 with the Kafka producer patch (<code>goflow2/build/</code>). Publish it for Kubernetes.</td><td>yes</td><td>no</td><td>no</td><td>no</td></tr>
   </tbody>
 </table>
 </div>
@@ -176,10 +180,13 @@
 <table>
   <thead><tr><th>Target</th><th>What it does</th><th>Docker</th><th>Stack or cluster</th><th>In <code>make check</code></th><th>In <code>ci/run.sh suite</code></th></tr></thead>
   <tbody>
-    <tr><td><code>check</code></td><td>The stack-free checks CI runs on each push: runs <code>ci/run.sh check</code> (<code>make test</code>, <code>test-enrichment-degraded</code>, <code>test-helm</code>, <code>test-monitoring-rules</code>, <code>test-release</code>).</td><td>yes</td><td>no</td><td>is the check</td><td>no</td></tr>
-    <tr><td><code>test</code></td><td>Connect lint and unit tests (also under Bento), Compose port and fragment checks, enrichment checks, dashboard static check, demo sender (<code>flowgen.py</code>) encoder self-test, load test overlay check, provenance static check, site check.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
+    <tr><td><code>check</code></td><td>The stack-free checks CI runs on each push: runs <code>ci/run.sh check</code> (<code>make test</code>, <code>test-enrichment-degraded</code>, <code>test-helm</code>, <code>test-monitoring-rules</code>, <code>test-release</code>, <code>test-enrichers</code>).</td><td>yes</td><td>no</td><td>is the check</td><td>no</td></tr>
+    <tr><td><code>test</code></td><td>Connect lint and unit tests (also under Bento), Compose port and fragment checks, enrichment checks, dashboard static check, sampling error Monte Carlo, demo sender encoder self-test, test-harness self-tests, load test overlay check, Go golden tests of the native and Bloblang pipeline forms, site check, and static checks of provenance, migrations, tiered retention, query lanes and metric labels.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
     <tr><td><code>test-enrichment</code></td><td>Enrichment data in sync with its sources, data tool tests, each processor independent of the others.</td><td>yes</td><td>no</td><td>via <code>test</code></td><td>yes</td></tr>
     <tr><td><code>test-enrichment-degraded</code></td><td>A missing or corrupt data file per processor: flows are flagged, never errored or sent to the dead-letter topic.</td><td>yes</td><td>no</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-enrichers</code></td><td>Enricher checks without a stack: Go vet and tests with <code>-race</code>, licences, broken sources, the hit-path gate, and a new enricher's Go checks.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
+    <tr><td><code>test-enrichers-newcomer</code></td><td><code>make check</code> of a throwaway copy with a newly scaffolded and generated enricher. About 10 minutes.</td><td>yes</td><td>no</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-sink-property</code></td><td>The exactly-once sink's property tests at full size under <code>-race</code>, with no time budget. About 30&ndash;60 minutes.</td><td>yes</td><td>no</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-monitoring-rules</code></td><td>Prometheus config check and rule unit tests with <code>promtool</code>, plus static checks of the Pipeline health and Sanzu operations dashboards and mutation tests of the operations alerts.</td><td>yes</td><td>no</td><td>yes</td><td>yes</td></tr>
     <tr><td><code>test-helm</code></td><td>Helm chart checks without a cluster: lint, render, kubeconform with the operator CRDs, assertions. Downloads pinned <code>helm</code> and <code>kubeconform</code>.</td><td>no</td><td>no</td><td>yes</td><td>yes</td></tr>
     <tr><td><code>test-release</code></td><td><code>VERSION</code> equals the chart <code>version</code> and <code>appVersion</code>, <code>CHANGELOG.md</code> has the entry, the CI config is consistent.</td><td>no</td><td>no</td><td>yes</td><td>yes</td></tr>
@@ -194,12 +201,16 @@
   <thead><tr><th>Target</th><th>What it does</th><th>Docker</th><th>Stack or cluster</th><th>In <code>make check</code></th><th>In <code>ci/run.sh suite</code></th></tr></thead>
   <tbody>
     <tr><td><code>test-enrichment-e2e</code></td><td>Fixture flows are enriched end to end, nothing reaches <code>flows-dlq</code>, enrichment metrics exist.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-enrichers-e2e</code></td><td>Enrichers end to end with a NetBox test double: columns, flags, outage, snapshot, nothing in the dead-letter topic.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-rollups</code></td><td>Rollup schema on both replicas, exact sums, live rows; the reconciliation records a deliberate double count and a repaired hour, and catches a rebuild without the delete first.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
-    <tr><td><code>test-distinct-sketch</code></td><td>The distinct-address sketch tables <code>flows_distinct_5m</code> and <code>flows_distinct_1h</code> (unreleased) against <code>uniqExact</code> on both replicas, including edge rows: <a href="benchmarks.html#distinct-sketch">Distinct-address sketch</a>.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
-    <tr><td><code>test-insert-dlq</code></td><td>Rows ClickHouse rejects go to <code>flows-dlq</code> and the rest are stored; while ClickHouse is down nothing goes there.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
-    <tr><td><code>test-insert-faults</code></td><td>Kills and stalls ClickHouse, Connect and Keeper during inserts, then compares acknowledged records with the stored ones and the rollups, and runs the provenance audit and reconciliation. About 11 minutes: <a href="benchmarks.html#insert-faults">Insert fault injection</a>.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
-    <tr><td><code>test-query-cache</code></td><td>Unreleased. The two query lanes and that a cached dashboard answer is never older than the 60 s TTL: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/query-lanes.md">docs/benchmarks/query-lanes.md</a>.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
-    <tr><td><code>test-tiered-retention</code></td><td>Unreleased. Raw flows move between the data and cold disks with raw equal to the rollups before and after: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/tiered-retention.md">docs/benchmarks/tiered-retention.md</a>.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-distinct-sketch</code></td><td>The distinct-address sketch tables <code>flows_distinct_5m</code> and <code>flows_distinct_1h</code> against <code>uniqExact</code> on both replicas, including edge rows: <a href="benchmarks.html#distinct-sketch">Distinct-address sketch</a>.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-insert-dlq</code></td><td>Rows ClickHouse rejects go to <code>flows-dlq</code> and the rest are stored; while ClickHouse is down nothing goes there; undecodable records, in both pipeline forms and both delivery modes.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-insert-faults</code></td><td>The at-least-once control of the fault matrix: nothing missing, rollups equal raw, duplicates reported. About 6 minutes: <a href="benchmarks.html#insert-faults">Insert fault injection</a>.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-eo-faults</code></td><td>The exactly-once fault matrix: nothing missing, no duplicate in raw or the rollups, provenance audit 0/0. About 1.5 hours.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-eo-2shard</code></td><td>Recreate the stack as 2 shards x 2 replicas, run a subset of the faults and the shard balance, then remove it (<code>down -v</code>). About 25 minutes.</td><td>yes</td><td>recreates it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-exactly-once-schema</code></td><td>The exactly-once schema: provenance projection, deduplication window, sharding key, scheduled duplicate check and its alert.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-query-cache</code></td><td>The two query lanes, their limits, and that a cached dashboard answer is never older than the 60 s TTL: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/query-lanes.md">docs/benchmarks/query-lanes.md</a>.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-tiered-retention</code></td><td>Raw flows move between the data and cold disks with raw equal to the rollups before and after every move: <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/tiered-retention.md">docs/benchmarks/tiered-retention.md</a>.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-provenance</code></td><td>Every stored row names its <code>flows-raw</code> record; the audit finds injected duplicates and gaps; a row with an unknown column is held, not dead-lettered.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>audit-provenance</code></td><td>The provenance audit on the running stack, for example <code>ARGS="--from 2026-12-07T00:00:00Z --to 2026-12-08T00:00:00Z"</code>: duplicate rows and missing <code>flows-raw</code> offsets. See <a href="schema.html#provenance">Schema columns, Provenance</a>.</td><td>yes</td><td>must already run</td><td>no</td><td>no</td></tr>
     <tr><td><code>test-dlq-replay</code></td><td>DLQ replay: dry run, exact row counts after the fix, no duplicates on re-runs.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
@@ -208,6 +219,7 @@
     <tr><td><code>test-security</code></td><td>Ports bind to loopback, query logs have a TTL, ClickHouse read users are limited.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-dashboards</code></td><td>Waits for rollup rows, then runs every dashboard query through Grafana.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-dashboards-boundary</code></td><td>Totals of the <code>Count</code> (boundary) filter and 60 s time bucketing on synthetic rows.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
+    <tr><td><code>test-sampling-error</code></td><td>The sampling-error (±% at 95&nbsp;%) panel SQL against the formula on synthetic rows, on <code>flows</code> and every rollup.</td><td>yes</td><td>starts it</td><td>no</td><td>yes</td></tr>
     <tr><td><code>test-monitoring</code></td><td>Prometheus targets are up, each tier has series, every health dashboard panel has data. Does not start the stack.</td><td>yes</td><td>must already run</td><td>no</td><td>yes</td></tr>
   </tbody>
 </table>
@@ -230,8 +242,8 @@
 <div class="callout callout-warning"><p class="callout-title">bench-loadtest and lag-drill reset the stack</p><p>Both start from a fresh stack (<code>down -v</code> first) and remove it with its volumes at the end unless <code>LOADTEST_KEEP=1</code> or <code>DRILL_KEEP=1</code>. Run it only where no other Sanzu stack holds data you need.</p></div>
 
 <h2 id="what-check-and-suite-run">What check and suite run</h2>
-<p><code>make check</code> calls <code>ci/run.sh check</code>, which runs <code>make test</code>, <code>test-enrichment-degraded</code>, <code>test-helm</code>, <code>test-monitoring-rules</code> and <code>test-release</code>. It needs Docker (for the pinned tool images), <code>python3</code> and <code>curl</code>.</p>
-<p><code>ci/run.sh suite</code> is the full run: <code>make down</code>, then <code>make smoke</code>, then every Makefile target whose name starts with <code>test</code> in sorted order, then <code>make down</code>. It needs Docker and Compose and brings the whole stack up on the host. The script's header estimates 5 to 10 minutes.</p>
+<p><code>make check</code> calls <code>ci/run.sh check</code>, which runs <code>make test</code>, <code>test-enrichment-degraded</code>, <code>test-helm</code>, <code>test-monitoring-rules</code>, <code>test-release</code> and <code>test-enrichers</code>. It needs Docker (for the pinned tool images), <code>python3</code> and <code>curl</code>.</p>
+<p><code>ci/run.sh suite</code> is the full run: <code>make down</code>, then <code>make smoke</code>, then every Makefile target whose name starts with <code>test</code> in sorted order, then <code>make down</code>. It needs Docker and Compose and brings the whole stack up on the host. The list includes the long targets above (<code>test-eo-faults</code>, about 1.5 hours; <code>test-sink-property</code>, about 30&ndash;60 minutes), so a full run takes hours, not minutes.</p>
 <pre><code>make check
 ci/run.sh suite</code></pre>
 <p>Both print one line per target and a summary, and exit 1 if any target failed. When the <code>CI</code> variable is set, <code>ci/run.sh</code> first copies <code>ci/env</code> to <code>.env</code>, so a CI run uses its own project name and ports. When CI runs these: <a href="../contributing/index.html">Source, tests and CI</a>.</p>
@@ -242,7 +254,7 @@ ci/run.sh suite</code></pre>
   <a class="pager-prev" href="../reference/schema.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Schema columns</span></a>
   <a class="pager-next" href="../reference/helm-values.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Helm values</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/make-targets.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/make-targets.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/reference/make-targets.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/reference/make-targets.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->

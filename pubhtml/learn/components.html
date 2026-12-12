@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Learn</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>3 of 5</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/versions.md">docs/<wbr>versions.md</a><a href="https://github.com/metajar/sanzu/blob/main/README.md">README.md</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/proto/README.md">connect/<wbr>proto/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/collector.yaml">deploy/<wbr>docker/<wbr>collector.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -171,7 +171,7 @@
   <li>The Kafka key is a 4-byte hash of the exporter address, so one exporter's records stay together.</li>
   <li>It serves Prometheus metrics on port 8080.</li>
 </ul>
-<p>Sanzu runs the stock binary, configured by flags. The only mapping file it passes, <code>goflow2/mapping.yaml</code>, sets the Kafka key.</p>
+<p>Sanzu runs its own build of goflow2 v2.2.7, patched to add Kafka producer flags (<code>acks=all</code>, idempotent, retries, a buffer and a counter for flows it gives up on; <a href="../architecture/delivery.html#collector-producer">guarantees and limits</a>), configured by flags. The only mapping file it passes, <code>goflow2/mapping.yaml</code>, sets the Kafka key.</p>
 <p><strong>Why it was chosen:</strong> proven, BSD-3-Clause licensed, and it decodes all five exporter platforms the requirements name.</p>
 
 <h2 id="kafka-the-buffer">Kafka: the buffer</h2>
@@ -190,8 +190,8 @@
 <p><strong>Why it was chosen:</strong> it decouples the tiers and provides the replay buffer. It is dedicated to Sanzu.</p>
 
 <h2 id="redpanda-connect-decode-and-enrich">Redpanda Connect: decode and enrich</h2>
-<p><a href="glossary.html#redpanda-connect">Redpanda Connect</a> is a stream processor driven by configuration: you declare an input, a list of <a href="glossary.html#processor">processors</a> and an output in YAML, with transformations written in its mapping language, Bloblang. Sanzu's whole pipeline is <code>connect/pipeline.yaml</code> plus one file per enrichment in <code>connect/processors/</code>.</p>
-<p>It reads <code>flows-raw</code>, decodes the protobuf, normalizes fields, runs four <a href="glossary.html#enrichment">enrichment</a> processors (exporter, interface, GeoIP/ASN, own prefix) and inserts batches into ClickHouse over HTTP. The same image also runs the <a href="../operate/dlq-replay.html">DLQ replay tool</a> on demand. Records goflow2 wrote start with a length prefix; the pipeline uses a small wrapper message, <code>connect/proto/sanzu_envelope.proto</code>, so the stock protobuf processor can read them.</p>
+<p><a href="glossary.html#redpanda-connect">Redpanda Connect</a> is a stream processor driven by configuration: you declare an input, a list of <a href="glossary.html#processor">processors</a> and an output in YAML, with transformations written in its mapping language, Bloblang. Sanzu's pipeline is <code>connect/pipeline.yaml</code> plus the resources in <code>connect/processors/</code>. Sanzu runs its own build of it, which adds the exactly-once blocks and sink, the enrichers and the native processor <code>sanzu_flow</code>.</p>
+<p>It reads <code>flows-raw</code>, decodes the protobuf, normalizes fields, runs four <a href="glossary.html#enrichment">enrichment</a> processors (exporter, interface, GeoIP/ASN, own prefix) and any enrichers you turn on, and inserts batches into ClickHouse over HTTP. By default one native Go processor does the decoding and enrichment; the Bloblang form stays selectable (<a href="../architecture/enrichment.html#pipeline-forms">two forms</a>). The same image also runs the <a href="../operate/dlq-replay.html">DLQ replay tool</a> on demand. Records goflow2 wrote start with a length prefix; the pipeline uses a small wrapper message, <code>connect/proto/sanzu_envelope.proto</code>, so the stock protobuf processor can read them.</p>
 <p><strong>Why it was chosen:</strong> enrichment is configuration, not code, and there is a way out if its licensing changes. Only Apache-2.0 components are used.</p>
 
 <h3 id="the-bento-exit-path">The Bento exit path</h3>
@@ -201,7 +201,7 @@
 <p><a href="glossary.html#clickhouse">ClickHouse</a> is a database for analytics. It is columnar: it stores each column separately, so a query that sums <code>bytes</code> by <code>dst_as</code> reads those columns and not the rest.</p>
 <dl class="defs">
   <dt>MergeTree</dt>
-  <dd>ClickHouse's main table engine family. Inserts are written as sorted "parts" that are merged in the background. This favors large batches over single rows, which is why Sanzu inserts up to 10,000 rows at a time.</dd>
+  <dd>ClickHouse's main table engine family. Inserts are written as sorted "parts" that are merged in the background. This favors large batches over single rows, which is why Sanzu inserts rows in blocks of thousands.</dd>
   <dt>Replica and shard</dt>
   <dd>A replica is a full copy of the data. A shard is a slice of it. Sanzu runs two replicas per shard, and one shard by default.</dd>
   <dt>Keeper</dt>
@@ -215,7 +215,7 @@
 <p><strong>Why it was chosen:</strong> flow data has very many distinct values (addresses, ports, AS numbers), and ClickHouse handles that. It is self-hosted with the Altinity operator on Kubernetes, for control and cost at scale.</p>
 
 <h2 id="grafana-dashboards">Grafana: dashboards</h2>
-<p><a href="glossary.html#grafana">Grafana</a> draws charts and tables from data sources. Sanzu uses the official ClickHouse data source with a read-only user, and a Prometheus data source for the pipeline's own health. Five dashboards are provisioned from the repo: Traffic overview, Top talkers, Exporters and interfaces, Raw flow search, and Pipeline health. See <a href="../operate/dashboards.html">Dashboards tour</a>.</p>
+<p><a href="glossary.html#grafana">Grafana</a> draws charts and tables from data sources. Sanzu uses the official ClickHouse data source with a read-only user, and a Prometheus data source for the pipeline's own health. Six dashboards are provisioned from the repo: Traffic overview, Top talkers, Exporters and interfaces, Raw flow search, Pipeline health, and Sanzu operations. Raw flow search reads through a second user with its own limits. See <a href="../operate/dashboards.html">Dashboards tour</a>.</p>
 <p><strong>Why it was chosen:</strong> there is no user interface to build. On Kubernetes you can put it behind your existing single sign-on through <code>grafana.env</code>; until you do, only the local admin login is configured.</p>
 
 <h2 id="prometheus-watching-the-pipeline">Prometheus: watching the pipeline</h2>
@@ -233,7 +233,7 @@
   <a class="pager-prev" href="../learn/why-a-pipeline.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Why a pipeline</span></a>
   <a class="pager-next" href="../learn/life-of-a-flow.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">The life of one flow</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/learn/components.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/learn/components.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/learn/components.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/learn/components.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->

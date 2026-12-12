@@ -34,7 +34,7 @@
   <div class="masthead-row">
     <button class="nav-toggle js-only" type="button" aria-controls="sidebar" aria-expanded="false"><svg class="icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false"><path d="M3 5h14M3 10h14M3 15h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span class="visually-hidden">Menu</span></button>
     <a class="brand" href="../index.html"><picture><source media="(max-width: 640px)" srcset="../assets/sanzu-mark.svg" width="36" height="36"><img src="../assets/sanzu-logo-dark.svg" alt="Sanzu" width="124" height="36"></picture></a>
-    <span class="brand-rev" title="This site documents Sanzu 0.1.1">rev 0.1.1</span>
+    <span class="brand-rev" title="This site documents Sanzu 0.2.0">rev 0.2.0</span>
     <div class="search js-only" role="search">
       <label class="visually-hidden" for="search-input">Search the documentation</label>
       <span class="search-icon"><svg class="icon" viewBox="0 0 20 20" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12.6 12.6 17 17" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
@@ -142,7 +142,7 @@
 <dl class="sheet">
   <div class="sheet-cell sheet-cell-wide"><dt>Section</dt><dd>Architecture</dd></div>
   <div class="sheet-cell"><dt>Sheet</dt><dd>1 of 5</dd></div>
-  <div class="sheet-cell"><dt>Revision</dt><dd>0.1.1</dd></div>
+  <div class="sheet-cell"><dt>Revision</dt><dd>0.2.0</dd></div>
   <div class="sheet-cell sheet-cell-wide"><dt>Sources</dt><dd><a href="https://github.com/metajar/sanzu/blob/main/docs/prd-netflow-pipeline.md">docs/<wbr>prd-netflow-pipeline.md</a><a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/<wbr>pipeline.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/goflow2/README.md">goflow2/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/generator/README.md">generator/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/demo.yaml">deploy/<wbr>docker/<wbr>demo.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/docker/collector.yaml">deploy/<wbr>docker/<wbr>collector.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/<wbr>helm/<wbr>README.md</a><a href="https://github.com/metajar/sanzu/blob/main/prometheus/prometheus.yaml">prometheus/<wbr>prometheus.yaml</a><a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/<wbr>dlq-replay.md</a></dd></div>
 </dl>
 <!-- /site:sheet -->
@@ -154,7 +154,7 @@
   <li><strong>No custom services.</strong> Every running program is an existing open-source project. The repository holds configuration, SQL, pipelines, dashboards and deployment manifests. (The one planned exception, a Go consumer to replace Connect if it was too slow, was decided against in 0.1.0: see <a href="../operate/sizing.html">Sizing and scaling</a>.)</li>
   <li><strong>Every tier scales by adding units</strong>: collector replicas, Kafka partitions, Connect replicas, ClickHouse shards. None needs a redesign or a schema change to grow.</li>
   <li><strong>Target: queryable within 60 seconds</strong> of receipt, with under 0.1% loss between the collector and ClickHouse.</li>
-  <li><strong>At-least-once delivery.</strong> Rare duplicates are accepted; exactly-once is not worth its cost for sampled data. Details: <a href="delivery.html">Delivery, retries and the DLQ</a>.</li>
+  <li><strong>Exactly-once into raw by default.</strong> The PRD accepted at-least-once; since 0.2.0 the default stores each <code>flows-raw</code> record once in the raw table, with stated limits, and at-least-once stays selectable. Details: <a href="delivery.html">Delivery, retries and the DLQ</a>.</li>
   <li><strong>Time received is the time basis.</strong> Exporter clocks and long-lived flows are unreliable for bucketing, so rows are placed by when Sanzu received them.</li>
 </ul>
 
@@ -164,9 +164,9 @@
 <table>
   <thead><tr><th>Tier</th><th>Program</th><th>Job</th><th>Docker stack</th><th>Kubernetes chart</th></tr></thead>
   <tbody>
-    <tr><td>Collection</td><td>goflow2 v2.2.7</td><td>Receive NetFlow, IPFIX and sFlow over UDP, decode, publish one record per flow</td><td>1 container, plus <code>goflow2-netstat</code> for its UDP counters</td><td>Deployment, 3 replicas by default, behind a UDP LoadBalancer; each pod has a <code>udp-metrics</code> sidecar</td></tr>
+    <tr><td>Collection</td><td>goflow2 v2.2.7 (Sanzu build, with producer flags)</td><td>Receive NetFlow, IPFIX and sFlow over UDP, decode, publish one record per flow</td><td>1 container, plus <code>goflow2-netstat</code> for its UDP counters</td><td>Deployment (3 replicas by default) or DaemonSet, behind a UDP LoadBalancer; each pod has a <code>udp-metrics</code> sidecar</td></tr>
     <tr><td>Transport</td><td>Apache Kafka (KRaft)</td><td>Buffer every flow for replay; decouple collection from processing</td><td>1 broker, 4.4.0</td><td>Strimzi, 3 KRaft nodes, replication factor 3, Kafka 4.3.2</td></tr>
-    <tr><td>Processing</td><td>Redpanda Connect 4.121.0</td><td>Decode, normalise, enrich, batch and insert</td><td>1 container</td><td>Deployment, 3 replicas in one consumer group, optional autoscaling</td></tr>
+    <tr><td>Processing</td><td>Redpanda Connect 4.121.0 (Sanzu build)</td><td>Decode, normalise, enrich, batch and insert</td><td>1 container</td><td>Deployment, 3 replicas in one consumer group, optional autoscaling</td></tr>
     <tr><td>Storage</td><td>ClickHouse 26.8 LTS + Keeper</td><td>Store raw flows and rollups, answer queries</td><td>1 shard × 2 replicas, 1 Keeper</td><td>Altinity operator, shards × 2 replicas, 3 Keepers</td></tr>
     <tr><td>Visualisation</td><td>Grafana 13.3</td><td>Dashboards over ClickHouse</td><td>1 container</td><td>Bundled (can be turned off)</td></tr>
     <tr><td>Monitoring</td><td>Prometheus 3.16, kafka-exporter, <a href="../learn/glossary.html#node-exporter">node-exporter</a> 1.13.1</td><td>Scrape every tier, evaluate alert rules</td><td>1 container each</td><td>Optional ServiceMonitors, PodMonitors and PrometheusRules for your Prometheus</td></tr>
@@ -199,19 +199,18 @@
   <li><strong>Key</strong>: a 4-byte FNV-32 hash of <code>sampler_address</code>, the UDP source address of the export packet (for sFlow, the agent address carried inside the datagram). With key hashing on, every record from one exporter lands in the same partition, in order.</li>
   <li><strong>Topic</strong>: 24 partitions, kept 48 hours, so a stopped processing tier can catch up on two days of flows. Replication factor 1 in Docker, 3 on Kubernetes.</li>
 </ul>
-<p>goflow2 flushes to Kafka every second (<code>-transport.kafka.flushfreq=1s</code>) to keep end-to-end latency low.</p>
+<p>goflow2 is the Sanzu build: <code>acks=all</code>, an idempotent producer, retries, a 100,000-flow buffer and a counter for flows it gives up on (<a href="delivery.html#collector-producer">guarantees and limits</a>). goflow2 flushes to Kafka every second (<code>-transport.kafka.flushfreq=1s</code>) to keep end-to-end latency low.</p>
 <p>The topic names <code>flows-raw</code> and <code>flows-dlq</code> and the group name <code>sanzu-connect</code> are defaults. Connect reads them from <code>KAFKA_TOPIC_RAW</code>, <code>KAFKA_TOPIC_DLQ</code> and <code>KAFKA_CONSUMER_GROUP</code>; on Kubernetes the chart sets all three from your values, <a href="../operate/helm-install.html#names">chosen at install time</a>. This site uses the default names.</p>
 
 <h3 id="stream-3">Stream 3: Kafka to Connect</h3>
-<p><span class="stream">3</span> Connect reads <code>flows-raw</code> as consumer group <code>sanzu-connect</code>. Kafka hands each partition to one member of the group, so adding Connect replicas spreads the partitions across them; more than 24 replicas would leave some idle. Connect commits a record's offset only after ClickHouse has acknowledged the row it became, so a crash means re-reading, never losing.</p>
-<p>Inside Connect each record is decoded from protobuf, normalised into exactly the columns of <code>sanzu.flows</code> (addresses as IPv6 text, times as unix seconds), then passed through four enrichment processors in turn: exporter, interface, GeoIP/ASN, own prefix. A processor writes only its own columns and adds its name to <code>enrich_missing</code> when it has no answer; the flow is stored either way. Design: <a href="enrichment.html">Enrichment design</a>.</p>
-
+<p><span class="stream">3</span> Connect reads <code>flows-raw</code> as consumer group <code>sanzu-connect</code>. Kafka hands each partition to one member of the group, so adding Connect replicas spreads the partitions across them; more than 24 replicas would leave some idle. Connect commits a record's offset only after ClickHouse has acknowledged the row it became, so a crash means re-reading, never losing. In exactly-once mode Connect also looks up which offsets ClickHouse already holds, so a re-read is not stored twice.</p>
+<p>Inside Connect each record is decoded from protobuf, normalised into exactly the columns of <code>sanzu.flows</code> (addresses as IPv6 text, times as unix seconds, plus the Kafka partition and offset it came from), then passed through four enrichment processors in turn (exporter, interface, GeoIP/ASN, own prefix) and any enrichers you turned on. By default one native Go processor, <code>sanzu_flow</code>, does this; a Bloblang form of the same steps is selectable. A processor writes only its own columns and adds its name to <code>enrich_missing</code> when it has no answer; the flow is stored either way. Design: <a href="enrichment.html">Enrichment design</a>.</p>
 <h3 id="stream-4">Stream 4: Connect to ClickHouse</h3>
-<p><span class="stream">4</span> Rows are sent in batches of up to 10,000 (or every second), each batch as one HTTP <code>INSERT INTO sanzu.flows FORMAT JSONEachRow</code>, with up to 4 inserts in flight (<a href="https://github.com/metajar/sanzu/blob/main/connect/pipeline.yaml">connect/pipeline.yaml</a>). The ClickHouse user is <code>sanzu_ingest</code>. <code>sanzu.flows</code> is a Distributed table that spreads rows at random across shards; inserts run with <code>distributed_foreground_insert=1</code>, so an acknowledgement means the rows are on every target shard.</p>
-<p>On each insert, materialized views fill three rollup tables, <code>flows_1m</code>, <code>flows_5m</code> and <code>flows_1h</code>. Retention: raw flows 15 days, rollups 7 days, 90 days and 365 days. Design: <a href="storage.html">Schema, rollups and retention</a>.</p>
+<p><span class="stream">4</span> In the default exactly-once mode Connect cuts each partition into blocks and sends each claim (rows of one day, at most 50,000) as one HTTP <code>INSERT INTO sanzu.flows FORMAT JSONEachRow</code> with a deterministic deduplication token (<a href="delivery.html#exactly-once-mode">how</a>). The at-least-once pipeline sends batches of up to 10,000 rows (or every second) with up to 4 inserts in flight. The ClickHouse user is <code>sanzu_ingest</code>. <code>sanzu.flows</code> is a Distributed table that spreads rows across shards by Kafka partition and offset; inserts run with <code>distributed_foreground_insert=1</code>, so an acknowledgement means the rows are on every target shard.</p>
+<p>On each insert, materialized views fill three rollup tables, <code>flows_1m</code>, <code>flows_5m</code> and <code>flows_1h</code>. Retention: raw flows 15 days (on a cold disk after 3), rollups 7 days, 90 days and 365 days. Design: <a href="storage.html">Schema, rollups and retention</a>.</p>
 
 <h3 id="stream-5">Stream 5: ClickHouse to Grafana</h3>
-<p><span class="stream">5</span> Grafana reads with the read-only ClickHouse user <code>grafana</code> through the official ClickHouse data source (native protocol). Traffic overview, Top talkers, and Exporters and interfaces pick the raw table or a rollup from the selected time range; Raw flow search reads raw flows only (unreleased: as a second user, <code>grafana_forensics</code>, with its own limits). By default, Traffic overview and Top talkers count each packet once, where it enters the network. Tour: <a href="../operate/dashboards.html">Dashboards tour</a>.</p>
+<p><span class="stream">5</span> Grafana reads with the read-only ClickHouse user <code>grafana</code> through the official ClickHouse data source (native protocol). Traffic overview, Top talkers, and Exporters and interfaces pick the raw table or a rollup from the selected time range; Raw flow search reads raw flows only, as a second user, <code>grafana_forensics</code>, with its own limits. By default, Traffic overview and Top talkers count each packet once, where it enters the network. Tour: <a href="../operate/dashboards.html">Dashboards tour</a>.</p>
 
 <h3 id="stream-e">Stream E: the dead-letter topic</h3>
 <p><span class="stream">E</span> Two kinds of record go to Kafka topic <code>flows-dlq</code>, each with Kafka headers (named values carried beside a record) that say what happened:</p>
@@ -225,7 +224,8 @@
   <tbody>
     <tr><td><code>sanzu_error</code></td><td>The error text.</td></tr>
     <tr><td><code>sanzu_stage</code></td><td><code>decode</code>: the payload is the record as received from <code>flows-raw</code>. <code>insert</code>: the payload is the JSON row ClickHouse rejected.</td></tr>
-    <tr><td><code>sanzu_input_batch</code></td><td><code>CONNECT_INPUT_BATCH_COUNT</code> when the record was written. Above 1, an <code>insert</code> record may be a good row of a rejected batch that was stored.</td></tr>
+    <tr><td><code>sanzu_input_batch</code></td><td>In at-least-once mode, <code>CONNECT_INPUT_BATCH_COUNT</code> when the record was written; above 1, an <code>insert</code> record may be a good row of a rejected batch that was stored. Always 1 in exactly-once mode.</td></tr>
+    <tr><td><code>sanzu_source</code></td><td><code>topic:partition:offset</code> of the <code>flows-raw</code> record the dead-lettered record came from.</td></tr>
     <tr><td><code>sanzu_replay_run</code>, <code>sanzu_replay_of</code></td><td>Only on a replayed record that fails again.</td></tr>
   </tbody>
 </table>
@@ -234,12 +234,12 @@
 <p>Transient failures (ClickHouse down, timeouts, too many parts) never reach the DLQ: they are retried until they succeed, and the offset stays uncommitted meanwhile. Alert <code>SanzuDLQRateNonZero</code> fires when anything is written to <code>flows-dlq</code>. Details: <a href="delivery.html">Delivery, retries and the DLQ</a>.</p>
 
 <h2 id="monitoring">Monitoring across tiers</h2>
-<p>In the Docker stack, Prometheus scrapes goflow2, node-exporter (goflow2's kernel UDP counters), kafka-exporter, Connect and both ClickHouse replicas every 15 seconds, plus two read-only SQL scrapes of ClickHouse for table sizes and per-exporter freshness. Recording rules turn these into one flows-per-second series per tier, so a gap between two tiers shows where flows are lost or delayed. UDP datagrams dropped before goflow2 could read them are recorded separately. Every alert and what to do about it: <a href="../operate/monitoring.html">Monitoring and alerts</a>.</p>
+<p>In the Docker stack, Prometheus scrapes goflow2, node-exporter (goflow2's kernel UDP counters), kafka-exporter, Connect and both ClickHouse replicas every 15 seconds, the Kafka broker, Keeper and disks, plus read-only SQL scrapes of ClickHouse for table sizes, per-exporter freshness, rollup reconciliation and operations figures. Recording rules turn these into one flows-per-second series per tier, so a gap between two tiers shows where flows are lost or delayed. UDP datagrams dropped before goflow2 could read them are recorded separately. Every alert and what to do about it: <a href="../operate/monitoring.html">Monitoring and alerts</a>.</p>
 
 <h2 id="where-next">Where to go next</h2>
 <ul>
   <li><a href="delivery.html">Delivery, retries and the DLQ</a>: what happens when something fails.</li>
-  <li><a href="enrichment.html">Enrichment design</a>: the four processors and their data.</li>
+  <li><a href="enrichment.html">Enrichment design</a>: the processors, the two pipeline forms and enrichers.</li>
   <li><a href="storage.html">Schema, rollups and retention</a>: tables, retention, boundary counting.</li>
   <li><a href="kubernetes.html">High availability and backups</a>: the production layout.</li>
 </ul>
@@ -250,7 +250,7 @@
   <a class="pager-prev" href="../learn/glossary.html" rel="prev"><span class="pager-dir">Previous</span><span class="pager-title">Glossary</span></a>
   <a class="pager-next" href="../architecture/delivery.html" rel="next"><span class="pager-dir">Next</span><span class="pager-title">Delivery, retries and the DLQ</span></a>
 </nav>
-<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/architecture/index.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/architecture/index.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.1.1</span></p>
+<p class="billing"><a href="https://github.com/metajar/sanzu/edit/main/pubhtml/architecture/index.html">Edit this page on GitHub</a><span class="billing-sep" aria-hidden="true"></span><a href="https://github.com/metajar/sanzu/blob/main/pubhtml/architecture/index.html">View page source</a><span class="billing-sep" aria-hidden="true"></span><span>Documents Sanzu 0.2.0</span></p>
 <!-- /site:pagefoot -->
 </main>
 <!-- site:toc -->
