@@ -837,6 +837,20 @@ def toxi():
     return TOXI.up()
 
 
+def clear_proxy():
+    """after_fault: the proxy's toxics removed, verified. If they cannot be, the proxy goes and Connect is put
+    back on its own URLs at once, so the heal never waits on a Connect whose replies are still cut."""
+    if TOXI is None or not TOXI.running:
+        return
+    try:
+        TOXI.clear()
+    except Exception:
+        TOXI.down()
+        if CONNECT_OVERRIDDEN:
+            ensure_connect_default()
+        raise
+
+
 def via_proxy(t):
     """Connect inserts through the proxy to clickhouse-01 (clickhouse-02 gets the parts by replication)."""
     # only the proxy: with a second URL the sink sends part of its INSERTs straight to clickhouse-02, past the toxic
@@ -903,9 +917,12 @@ def fault_lost_reply(ds, info):
         "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE 'INSERT INTO sanzu.flows%'"
     )[0][0]) > 0, 120, every=0.2)
     t.toxic("limit_data", "downstream", bytes=0)
+    cut_at = time.time()
     info["stored_at_fault"] = wait_part_stored(ds)
     time.sleep(LOST_REPLY_S)
-    t.clear()
+    clear_s = t.clear()  # verified: raises ToxicsStuck rather than leave the replies cut
+    info["reply_cut_s"] = round(time.time() - cut_at)
+    log("lost-reply: replies cut for %d s (clearing the toxics took %.1f s)" % (info["reply_cut_s"], clear_s))
     wait_healthy("connect")
     # the replies were lost, the server finished fine: the proof is the resend that ClickHouse deduplicated
     info["evidence"] = lambda: dict(server_inserts(since), deduplicated_resends=max(
@@ -1286,6 +1303,12 @@ def fault_replay_late(ds, info, meter):
     name, url = start_clone(meter, "second")
     wait_clone_consuming(url)
     wait("not 90% stored", lambda: ds.stored() >= ds.n * 0.9, 300, every=1)
+    # nothing left uncommitted means nothing to replay: already_stored stays 0 with no fault in the sink
+    # (a fast drain on a quiet host: the 150k all committed before the pause). Read before the pause;
+    # a commit between this read and the pause only makes a miss look like a hit, never the reverse.
+    committed = committed_offsets()
+    if all(committed.get(p, 0) >= ds.next_offset[p] for p in ds.partitions):
+        raise Miss("replay-late missed its window: every record was committed before Kafka was paused")
     kafka = container("kafka")
     run(["docker", "pause", kafka])  # no commit from here on
     try:
@@ -1949,9 +1972,13 @@ def after_fault(fault, meter):
         ("constraint", lambda: ch("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_bad_port")
          if fault in BAD_FAULTS else None),
         ("clones", lambda: stop_clones(meter)),
-        ("proxy", lambda: TOXI.down() if TOXI else None),
+        # the toxics go first, verified, and the proxy only after Connect is back on its own URLs:
+        # deleting the proxy here left Connect pointed at a host that no longer exists for the whole
+        # heal (900 s of "lag stays above 2000", every later fault starting from that backlog)
+        ("toxics", clear_proxy),
         ("rollups", lambda: heal_rollups(fault, meter)),
         ("connect", ensure_connect_default),
+        ("proxy", lambda: TOXI.down() if TOXI else None),
     ]
     for what, fn in steps:
         try:
