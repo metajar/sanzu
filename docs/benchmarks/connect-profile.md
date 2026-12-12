@@ -203,7 +203,7 @@ What is left of Connect CPU in the native cells:
   748 / 698 MiB with next-GC targets of 736 / 732 MiB, RSS 851 / 830 MiB of 1,024: the rows held for in-flight blocks (the sink's `max_in_flight_rows` budget plus the raw backlog) again fill the memory limit
   (GOMEMLIMIT 819 MiB), although each row now allocates only 14 KB. At-least-once holds less: GC 37 % at 31k rows/s, heap 491-558 MiB.
 - **The sink is now 23 us per row (41 % of the exactly-once 8,000 flows/s profile) and 19 us at 50,000 flows/s:** JSON field scan (`toRow`, `intField`) 7 us, HTTP body 8 us (8k) / 4 us (50k), claims and scheduling 7-8 us, lookups 1 us. At-least-once has no such stage (0.7).
-- The pipeline's processor work (decode, normalize, three lookups, plugins, compact) is **7-10 us per row together** in exactly-once, against 190 in the Bloblang cell.
+- The pipeline's processor work (decode, normalize, three lookups, plugins, compact) is **6-8 us per row together** in exactly-once, against 180 in the Bloblang cell.
 - At-least-once at 31k rows/s: framework + timing metrics 37 us (27 %), Kafka input 12 us (the input path that exactly-once batches per 1,000), GC 46 us; goroutine count 38-63k (one per in-flight message).
 - In the native runs the Prometheus timing summaries are gone from the profile (0.1 us per row in eo-8000; 4.7 in alo-50000), because the processors that carried them (decode, normalize, 5 enrichers, compact) are one.
 
@@ -231,7 +231,7 @@ ClickHouse containers together are at 4.9-5.5 of the 6 cores. Connect has headro
 in each mode. So the first measurement's "limited by Connect" for exactly-once was ClickHouse-bound already (in the earlier runs clickhouse-01 was throttled 346/348 periods in eo-50000 and 326/326 in eo-8000; at-least-once was
 not throttled there: 28-30 of 331, Connect-bound).
 This is a limit of the bench's container sizing, not a statement about production ClickHouse sizing: raising `LOADTEST_CH_CPUS` and measuring again is the next step to find where Connect limits (it would be near
-60k-100k flows/s with 10 cores at 84-138 us per row, extrapolated, not measured).
+70k-120k flows/s with 10 cores at 84-138 us per row, extrapolated, not measured).
 
 Exactly-once spends 2.5-3 ClickHouse cores in "the rest" (79-97 CPU-s per 33 s window), **independent of the row rate** (84 s at 8.1k rows/s, 79 s at 17.9k), and at-least-once 34 s. A cost that does not scale with rows is per part or per
 INSERT (parts replicated, Keeper), not per row.
@@ -241,7 +241,7 @@ INSERT (parts replicated, Keeper), not per row.
 One extra cell, exactly-once native 50,000 flows/s ([results/profile-chtrace-20261212T055031Z/](results/profile-chtrace-20261212T055031Z/), run with `PROFILE_CH_TRACE=1 PROFILE_CH_PROFILER_NS=10000000`):
 `profile.override.yaml` mounts an inline extra `config.d` file (nothing shipped is edited) that sets `global_profiler_cpu_time_period_ns` to 10 ms for every server thread, and
 `system.trace_log` (CPU samples) is grouped by `thread_name` and leaf symbol. (That run stored 19.8k rows/s, 20 % above the cell (c) value, with host load 29-34 against 8: more host load did not reduce throughput there, so the cell-to-cell differences of 10-20 % are noise-level.)
-The trace log holds only 730 (clickhouse-01) and 1,040 (clickhouse-02) CPU samples for about 100 CPU-s per replica, so the sampling is sparse (the timer misses most of the work); read the shares as proportions, not as CPU-s.
+The trace log holds only 730 (clickhouse-01) and 1,040 (clickhouse-02) CPU samples for 50-100 CPU-s per replica, so the sampling is sparse (the timer misses most of the work); read the shares as proportions, not as CPU-s.
 
 | thread (share of samples) | clickhouse-01 (receives the INSERTs) | clickhouse-02 (fetches the parts) |
 |---|---:|---:|
@@ -255,7 +255,7 @@ The trace log holds only 730 (clickhouse-01) and 1,040 (clickhouse-02) CPU sampl
 | `MergeMutate` | 1.5 % | 3.2 % |
 
 Reading: replication of parts (`IntersrvHandler` on the sender plus `Fetch` on the receiver, 32 % and 46 % of the sampled CPU) and Keeper client traffic (16-18 %) dominate the "rest"; with the six tables each INSERT feeds (raw + five rollups) every
-INSERT creates 6 parts that the second replica fetches. `AsyncMetrics` at 7-13 % (`__send`) is the server's own asynchronous metrics and metric_log work (a bench cost of ClickHouse's default system logs). Leaf symbols are
+INSERT creates 6 parts that the second replica fetches. `AsyncMetrics` at 7-13 % (leaf `__send`) is a server-internal thread, not examined further. Leaf symbols are
 mostly `__send`, `__madvise`, `recv`, `__open`, `__xstat64`, `readlink`: syscalls of replication and file handling, not compute. Not established: the exact CPU-s per thread group (sampling too sparse), and whether a different
 replication setting (for example fewer, larger parts: `blocks.period`, `max_rows`) lowers it; that is a ClickHouse/sink tuning measurement, not done here.
 
