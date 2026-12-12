@@ -15,6 +15,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--tail", type=int, default=15, help="lines of output shown per failure")
+    ap.add_argument("--keep-on-fail", action="store_true", help="leave the stack up if any target failed, for investigation")
     a = ap.parse_args()
     try:
         mk = open("Makefile").read()
@@ -35,9 +36,12 @@ def main():
             hits = [l for l in out.splitlines() if re.search(r"FAIL|panic|precondition|Error \d|missing [1-9]", l)][:10]
             print(f"FAIL {t} (exit {rc}); full output: {os.path.abspath(log)}\n"
                   + "\n".join(hits + ["..."] + out.splitlines()[-a.tail:]))
-    rc, _ = run("down", a.verbose)
-    if rc:
-        failed.append("down")
+    if failed and a.keep_on_fail:
+        print("suite: --keep-on-fail: stack left up for investigation; run `make down` when done")
+    else:
+        rc, _ = run("down", a.verbose)
+        if rc:
+            failed.append("down")
     n = len(tests) + 1
     print(f"suite: {'FAILED ' + ','.join(failed) if failed else 'OK'} ({n - len([f for f in failed if f != 'down'])}/{n} targets, {time.time() - t0:.0f}s)")
     sys.exit(1 if failed else 0)
