@@ -32,7 +32,7 @@ ClickHouse storage driver that ignores `fsGroup`, GitOps tools, MetalLB.
 
 ## Helm
 
-The commands are for bash, release `sanzu` in namespace `sanzu`, with no `fullnameOverride`, `clickhouse.name` or
+The commands are for bash, release `sanzu` in namespace `sanzu`, with no `fullnameOverride`, `kafka.name`, `clickhouse.name` or
 `clickhouse.cluster` of your own. Change `NS` and `REL` if yours differ. Keep one shell open for all steps; if you lose
 it, run step 1 again.
 
