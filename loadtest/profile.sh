@@ -171,7 +171,18 @@ def chbreak(out):
         newp = chq(rep, "SELECT count() AS n, sum(rows) AS rows FROM system.part_log WHERE %s AND event_type = 'NewPart'" % w)
         parts = chq(rep, "SELECT max(c) AS max_parts_per_partition FROM (SELECT count() AS c FROM system.parts WHERE active AND database = 'sanzu' "
                          "AND table = 'flows_local' GROUP BY partition)")
-        res["replicas"][rep] = {"queries": q, "views": v, "part_log": pl, "new_parts": newp, "parts": parts}
+        trace = []
+        if os.environ.get("PROFILE_CH_TRACE") == "1":
+            pre = ["clickhouse-client", "--allow_introspection_functions=1", "-q"]
+            def tq(query):
+                txt = sh(COMPOSE + ["exec", "-T", rep] + pre + [query + " FORMAT JSONEachRow"], check=False)
+                return [json.loads(l) for l in txt.splitlines() if l.strip()]
+            tw = "trace_type = 'CPU' AND %s" % w
+            by_thread = tq("SELECT thread_name, count() AS samples, round(100 * count() / (SELECT count() FROM system.trace_log WHERE %s), 1) AS pct FROM system.trace_log WHERE %s GROUP BY thread_name ORDER BY samples DESC LIMIT 25" % (tw, tw))
+            top_sym = tq("SELECT thread_name, demangle(addressToSymbol(trace[1])) AS leaf, count() AS samples FROM system.trace_log WHERE %s GROUP BY thread_name, leaf ORDER BY samples DESC LIMIT 40" % tw)
+            trace = {"by_thread": by_thread, "top_leaf_symbols": top_sym,
+                     "period_ns": ENV.get("PROFILE_CH_PROFILER_NS", "")}
+        res["replicas"][rep] = {"trace": trace, "queries": q, "views": v, "part_log": pl, "new_parts": newp, "parts": parts}
     json.dump(res, open(os.path.join(out, "clickhouse.json"), "w"), indent=1)
     print("clickhouse.json written")
 
@@ -310,7 +321,8 @@ def summary(out):
              "cgroup_memory_max": cb.get("memory.max"), "cgroup_cpu_max": cb.get("cpu.max"),
              "sink_inserted": d("sanzu_sink_rows_total", 'result="inserted"'),
              "sink_already_stored": d("sanzu_sink_rows_total", 'result="already_stored"'),
-             "sink_inserts": d("sanzu_sink_inserts_total"), "processors": {}}
+             "sink_inserts": d("sanzu_sink_inserts_total"), "processors": {},
+             "flow_fallback": d("sanzu_flow_fallback_total"), "flow_fallback_total_end": num(mb, "sanzu_flow_fallback_total")}
         for k in mb:
             mo = re.match(r'processor_latency_ns_sum\{label="([^"]*)",path="([^"]*)"\}$', k)
             if mo:
@@ -322,6 +334,7 @@ def summary(out):
             x["goroutine_profile_total"] = int(m.group(1)) if m else None
         tot_cpu += (cpu if cpu is not None else proc)
         S["replicas"][r] = x
+    S["flow_fallback_window"] = sum(x["flow_fallback"] for x in S["replicas"].values())
     S["connect_cpu_s"] = round(tot_cpu, 2)
     S["connect_cores"] = round(tot_cpu / wall, 2)
     S["connect_cpu_us_per_row_stored"] = round(tot_cpu * 1e6 / rows, 1) if rows else None
@@ -339,6 +352,8 @@ def summary(out):
         "Connect CPU %.1f s = %.2f cores; CPU-us per stored row %s, per consumed row %s; alloc bytes/row %s, mallocs/row %s" % (
             tot_cpu, tot_cpu / wall, S["connect_cpu_us_per_row_stored"], S["connect_cpu_us_per_row_consumed"],
             S["alloc_bytes_per_row"], S["mallocs_per_row"])]
+    L.append("sanzu_flow_fallback_total over the window: %s (counter at window end per replica: %s)" % (
+        S["flow_fallback_window"], [x["flow_fallback_total_end"] for x in S["replicas"].values()]))
     if "clickhouse" in S:
         L.append("ClickHouse cgroup CPU %.1f s = %.1f CPU-s per 1M rows (attributed from the logs %.1f s); Keeper %.1f s" % (
             S["clickhouse"]["clickhouse_cgroup_cpu_s"], S["clickhouse"]["cpu_s_per_1M_rows"] or 0, S["clickhouse"]["attributed_cpu_s"], S["clickhouse"]["keeper_cpu_s"]))
@@ -363,6 +378,12 @@ GC_RE = re.compile(r"runtime\.(gcBgMarkWorker|gcDrain|gcAssistAlloc|gcAssistAllo
                    r"markroot|markrootBlock|markrootSpans|scanobject|scanblock|scanstack|greyobject|gcResetMarkState|gcSweep|gcControllerState|finishsweep_m|"
                    r"\(\*sweepLocked\)|\(\*mspan\)\.sweep|gcWakeAllAssists|freeSpecial|gcMarkRootPrepare|gcParkAssist)")
 RULES = [
+    ("native sanzu_flow: protobuf decode", re.compile(r"build/connect/flow\.(decodeRecord|decodeFlow|varint|lenDelimited|hasLargeField|\(\*check\))")),
+    ("native sanzu_flow: enrich_geoip lookup", re.compile(r"build/connect/flow\.(\(\*proc\)\.geoLook|geoSpecial|v4Special|asn|toIP|geoBucket)")),
+    ("native sanzu_flow: enrich_prefix lookup", re.compile(r"build/connect/flow\.(\(\*proc\)\.prefLook|prefBucket)")),
+    ("native sanzu_flow: enrich_plugins (Bloblang plugins run)", re.compile(r"build/connect/flow\.run\b")),
+    ("native sanzu_flow: normalize + exporter/interface lookups + row JSON build", re.compile(r"build/connect/flow\.(\(\*proc\)\.(build|apply|flush|setAge)|appendIP|appendJSONString|key|secs|metaInt|\(\*scratch\))")),
+    ("native sanzu_flow: other (batch plumbing, fallback)", re.compile(r"build/connect/flow\.")),
     ("sink: ClickHouse lookups", re.compile(r"sanzu/enrichers/sink\.\(\*HTTPBackend\)\.(Lookup|Detail|selectJSON|lookupParams|PartRows|PartOrigins|FetchesPending|provablyOld)|sink\..*[Ll]ookup")),
     ("sink: HTTP body (INSERT)", re.compile(r"sanzu/enrichers/sink\.\(\*HTTPBackend\)\.(do|once|Insert)\b|net/http\.|crypto/tls\.|compress/(gzip|flate)|net\.\(\*(netFD|conn|TCPConn)\)|internal/poll\.")),
     ("sink: JSON field scan", re.compile(r"sinkout\.(intField|timeReceived|\(\*output\)\.toRow)|encoding/json\.(Unmarshal|\(\*decodeState\)|checkValid|\(\*scanner\)|stateInString|stateBeginValue)")),
@@ -460,6 +481,13 @@ def analyze(d):
             md += ["### Allocation (top 15 by alloc_space since process start, both replicas)", "```", fmt_top(rel(allocs), False, "alloc_space", 15), "```", ""]
         if os.path.exists(os.path.join(rd, "clickhouse.json")):
             md += ["### ClickHouse CPU breakdown", "", ch_table(rd)[0], ""]
+            cj = json.load(open(os.path.join(rd, "clickhouse.json")))
+            for rep, dd in cj["replicas"].items():
+                tr_ = dd.get("trace")
+                if tr_:
+                    md += ["#### %s system.trace_log CPU samples (server-wide, period %s ns)" % (rep, tr_["period_ns"]), "", "| thread name | samples | % |", "|---|---:|---:|"]
+                    md += ["| %s | %s | %s |" % (x["thread_name"], x["samples"], x["pct"]) for x in tr_["by_thread"][:15]]
+                    md += ["", "Top leaf symbols: " + "; ".join("%s `%s` %s" % (x["thread_name"], x["leaf"][:70], x["samples"]) for x in tr_["top_leaf_symbols"][:12]), ""]
         tr = traces(rel(cpu))
         total = sum(v for v, _ in tr) or 1.0
         by = {}
@@ -596,9 +624,17 @@ build_flag=--build
   echo "other containers up: $(docker ps --format '{{.Names}}' | grep -v "^$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env)-" | tr '\n' ' ')"
 } >"$out/RUNINFO.txt"
 
-for mode in $modes; do
-  for rate in $rates; do
+# PROFILE_CELLS="mode:rate[:pipeline] ..." (e.g. "exactly-once:8000:bloblang exactly-once:8000:native") replaces modes x rates;
+# the pipeline (CONNECT_PIPELINE, reaches Connect through compose.override.yaml) is then part of the directory name.
+cells=${PROFILE_CELLS:-}
+if [ -z "$cells" ]; then
+  for mode in $modes; do for rate in $rates; do cells="$cells $mode:$rate:"; done; done
+fi
+for cell in $cells; do
+    mode=${cell%%:*}; rest=${cell#*:}; rate=${rest%%:*}; pipe=${rest#*:}
     name=$(echo "$mode" | sed 's/exactly-once/eo/;s/at-least-once/alo/')-$rate
+    if [ -n "$pipe" ]; then name=$name-$pipe; CONNECT_PIPELINE=$pipe; else CONNECT_PIPELINE=; fi
+    export CONNECT_PIPELINE
     rd=$out/$name
     mkdir -p "$rd"
     echo "=== $name: SANZU_DELIVERY=$mode, $rate flows/s ($(date -u +%H:%M:%S), host load $(cut -d' ' -f1 /proc/loadavg))"
@@ -611,7 +647,7 @@ for mode in $modes; do
     build_flag=""
     # since = a second before the loader starts: rows of this run are time_received >= since (the generator is off)
     since=$(( $(date +%s) - 1 ))
-    printf '{"since": %s, "mode": "%s", "rate": %s}\n' "$since" "$mode" "$rate" >"$rd/meta.json"
+    printf '{"since": %s, "mode": "%s", "rate": %s, "pipeline": "%s"}\n' "$since" "$mode" "$rate" "${CONNECT_PIPELINE:-default}" >"$rd/meta.json"
     $LOADTEST_COMPOSE --profile loadtest up -d --no-deps loader
     # production starts at the loader's first sent record (it parses its record pool first)
     t0=$(date +%s); producing=0
@@ -632,7 +668,6 @@ for mode in $modes; do
     $LOADTEST_COMPOSE logs --no-color --tail 20 connect >"$rd/connect-log-tail.txt" 2>&1 || true
     $LOADTEST_COMPOSE --profile loadtest stop loader >/dev/null 2>&1 || true
     teardown
-  done
 done
 echo "profile: captured under $out"
 py analyze "$out"

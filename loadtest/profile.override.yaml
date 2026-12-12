@@ -6,3 +6,23 @@
 services:
   connect:
     command: [ "run", "--chilled", "--set", "http.debug_endpoints=true", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-exactly-once}.yaml" ]
+
+  # Optional ClickHouse trace (loadtest/profile.sh, PROFILE_CH_TRACE=1): server-wide CPU sampling of every thread
+  # (system.trace_log, trace_type CPU) at PROFILE_CH_PROFILER_NS (default 10000000000 = the server default, 10 s, i.e. effectively off).
+  # Bench-local: an extra config.d file made from the inline config below; nothing shipped is edited.
+  clickhouse-01:
+    configs:
+      - source: profile_ch
+        target: /etc/clickhouse-server/config.d/zz-profile.xml
+  clickhouse-02:
+    configs:
+      - source: profile_ch
+        target: /etc/clickhouse-server/config.d/zz-profile.xml
+
+configs:
+  profile_ch:
+    content: |
+      <clickhouse>
+        <global_profiler_cpu_time_period_ns>${PROFILE_CH_PROFILER_NS:-10000000000}</global_profiler_cpu_time_period_ns>
+        <global_profiler_real_time_period_ns>10000000000</global_profiler_real_time_period_ns>
+      </clickhouse>
