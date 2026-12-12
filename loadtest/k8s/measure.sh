@@ -7,26 +7,30 @@
 #   CPU/memory per pod, grouped connect / clickhouse / keeper / kafka / loadgen   (kubectl top pod)
 # then the per-minute stored rows by time_received, pod restarts and the Connect "claim is waiting"
 # lines, and the verdict (summarize.py): PASS = produced and stored >= 0.98 x target and lag not growing
-# over the last 10 min. Results: loadtest/k8s/results/<stamp>/ (or RESULTS_DIR). Exit 0 PASS, 1 FAIL, 2 error.
+# over the last 10 min. Every sample also reads /proc/stat on every node (steal.tsv): node CPU steal over
+# STEAL_MAX_PCT (default 5; "off" to only record it) or no steal data makes the run INVALID.
+# Results: loadtest/k8s/results/<stamp>/ (or RESULTS_DIR). Exit 0 PASS, 1 FAIL, 2 error, 3 INVALID.
 #
 #   RATE=50000 loadtest/k8s/measure.sh [--window 900] [--interval 30] [--no-wait-loadgen]
+#   loadtest/k8s/measure.sh --lag      only print "<lag> <uncommitted partitions>" of the group now (p3.sh)
 #
 # Reads the cluster only (get, exec running read-only tools, top, logs); changes nothing. Knobs: lib.sh
 # (NS RELEASE KUBE_CONTEXT KAFKA_NAME CHI_NAME ...); RATE = the target flows/s; RESULTS_DIR; TAIL (600 s);
 # CH_PODS="pod0 pod1" (one replica per shard, if label discovery fails); KAFKA_PROBE_POD.
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
-INTERVAL=${SAMPLE_INTERVAL:-30}; TAIL=${TAIL:-600}; NOWAIT=0
+INTERVAL=${SAMPLE_INTERVAL:-30}; TAIL=${TAIL:-600}; NOWAIT=0; LAG_ONLY=0
 while [ $# -gt 0 ]; do
   case $1 in
     --window) WINDOW=$2; shift 2 ;;
     --interval) INTERVAL=$2; shift 2 ;;
     --no-wait-loadgen) NOWAIT=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    --lag) LAG_ONLY=1; shift ;;
+    -h|--help) sed -n '2,/^set /{/^set /!p}' "$0"; exit 0 ;;
     *) die "unknown argument $1" ;;
   esac
 done
-RESULTS_DIR=${RESULTS_DIR:-$K8S_DIR/results/$(stamp)}
+if [ "$LAG_ONLY" = 1 ]; then RESULTS_DIR=$(mktemp -d); else RESULTS_DIR=${RESULTS_DIR:-$K8S_DIR/results/$(stamp)}; fi
 mkdir -p "$RESULTS_DIR"
 LOG=$RESULTS_DIR/measure.log
 say() { echo "$(date -u +%H:%M:%S) $*" | tee -a "$LOG" >&2; }
@@ -36,15 +40,6 @@ kc get ns "$NS" >/dev/null || die "cannot reach namespace $NS (context '${KUBE_C
 kafka_pod=${KAFKA_PROBE_POD:-$(kc get pods -l "strimzi.io/cluster=$KAFKA_NAME,strimzi.io/kind=Kafka" \
   --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')}
 [ -n "$kafka_pod" ] || die "no running Kafka broker pod (strimzi.io/cluster=$KAFKA_NAME)"
-if [ -n "${CH_PODS:-}" ]; then read -r -a ch_pods <<<"$CH_PODS"; else
-  mapfile -t ch_pods < <(kc get pods -l "clickhouse.altinity.com/chi=$CHI_NAME,clickhouse.altinity.com/replica=0" \
-    --sort-by='.metadata.labels.clickhouse\.altinity\.com/shard' -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
-fi
-[ "${#ch_pods[@]}" -ge 2 ] || die "expected one ClickHouse pod per shard (>= 2), found ${#ch_pods[@]}; set CH_PODS"
-say "kafka probe pod $kafka_pod; ClickHouse shard pods: ${ch_pods[*]}; window ${WINDOW}s every ${INTERVAL}s; target $RATE/s"
-ch_pw=$(kc get secret "$CH_SECRET" -o jsonpath='{.data.admin-password}' | base64 -d)
-[ -n "$ch_pw" ] || die "no admin-password in secret $CH_SECRET"
-
 # ---- Kafka client config inside the probe pod (CA + the Connect user's SCRAM login; removed on exit) ----
 bootstrap="$KAFKA_NAME-kafka-bootstrap.$NS.svc:9093"
 kpw=$(kc get secret "$KAFKA_CONSUMER_USER" -o jsonpath='{.data.password}' | base64 -d)
@@ -102,6 +97,24 @@ top_sample() {   # t component pod cpu_m mem_mi
       printf "%s\t%s\t%s\t%d\t%d\n", t, c, n, cpu, mi($3) }'
 }
 
+if [ "$LAG_ONLY" = 1 ]; then
+  probe=$(kafka_probe "$KAFKA_TOPIC" | parse_probe) || die "Kafka probe failed: $(tail -n 3 "$RESULTS_DIR/kafka.err")"
+  read -r produced committed lag uncommitted <<<"$probe"
+  rm -rf "$RESULTS_DIR"
+  [ "$produced" -gt 0 ] && [ "$committed" -gt 0 ] || die "Kafka probe returned no offsets"
+  echo "$lag $uncommitted"
+  exit 0
+fi
+
+if [ -n "${CH_PODS:-}" ]; then read -r -a ch_pods <<<"$CH_PODS"; else
+  mapfile -t ch_pods < <(kc get pods -l "clickhouse.altinity.com/chi=$CHI_NAME,clickhouse.altinity.com/replica=0" \
+    --sort-by='.metadata.labels.clickhouse\.altinity\.com/shard' -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+fi
+[ "${#ch_pods[@]}" -ge 2 ] || die "expected one ClickHouse pod per shard (>= 2), found ${#ch_pods[@]}; set CH_PODS"
+say "kafka probe pod $kafka_pod; ClickHouse shard pods: ${ch_pods[*]}; window ${WINDOW}s every ${INTERVAL}s; target $RATE/s"
+ch_pw=$(kc get secret "$CH_SECRET" -o jsonpath='{.data.admin-password}' | base64 -d)
+[ -n "$ch_pw" ] || die "no admin-password in secret $CH_SECRET"
+
 if [ "$NOWAIT" != 1 ]; then
   running=$(kc get pods -l app.kubernetes.io/component=loadgen --field-selector=status.phase=Running -o name 2>/dev/null | wc -l)
   [ "$running" -gt 0 ] || say "WARNING: no loadgen pods running; measuring whatever is flowing (--no-wait-loadgen silences this)"
@@ -118,9 +131,11 @@ kc get pods -o wide >"$RESULTS_DIR/pods-start.txt"
 kc top node >"$RESULTS_DIR/nodes-top-start.txt" 2>&1 || true
 
 # ---- sampling ---------------------------------------------------------------------------------
+steal_discover "$RESULTS_DIR" 2>>"$LOG" || say "WARNING: cannot list nodes: no steal data"
 t0=$(date +%s); end=$((t0 + WINDOW)); next=$t0; n=0
 while :; do
   t=$(date +%s)
+  [ ! -f "$RESULTS_DIR/steal-nodes.tsv" ] || steal_sample "$RESULTS_DIR" "$t"
   if probe=$(kafka_probe "$KAFKA_TOPIC" | parse_probe) && [ -n "$probe" ]; then
     counts=""; ok=1
     for p in "${ch_pods[@]}"; do c=$(ch_count "$p" 2>>"$LOG") && [[ $c =~ ^[0-9]+$ ]] || { ok=0; break; }; counts="$counts"$'\t'"$c"; done
@@ -149,7 +164,8 @@ echo "end=$(date -u +%FT%TZ)" >>"$RESULTS_DIR/params.txt"
 
 say "results in $RESULTS_DIR"
 set +e
-python3 -I "$K8S_DIR/summarize.py" "$RESULTS_DIR" --target "$RATE" --tail "$TAIL" | tee -a "$LOG"
+python3 -I "$K8S_DIR/summarize.py" "$RESULTS_DIR" --target "$RATE" --tail "$TAIL" \
+  --steal-max "$STEAL_MAX_PCT" --interval "$INTERVAL" | tee -a "$LOG"
 rc=${PIPESTATUS[0]}
 echo "restarts: $(awk 'NR>1 && $2 ~ /[1-9]/' "$RESULTS_DIR/restarts.txt" | wc -l) pod(s) restarted (restarts.txt); 'claim is waiting' lines: $(cat "$RESULTS_DIR/connect-claim-waiting.count" 2>/dev/null || echo ?)" | tee -a "$LOG"
 exit "$rc"

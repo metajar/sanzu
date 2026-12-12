@@ -4,7 +4,7 @@
 #
 #   run.sh check      read-only preflight: namespace, Connect ready, enrichment data mounted, topic, secrets
 #   run.sh up         create the loader ConfigMap + Job, wait until every generator pod is ready
-#   run.sh measure    sleep WARMUP s, then measure.sh for WINDOW s (verdict, exit 0 PASS / 1 FAIL)
+#   run.sh measure    sleep WARMUP s, then measure.sh for WINDOW s (exit 0 PASS / 1 FAIL / 3 INVALID)
 #   run.sh down       delete the Job and ConfigMap this run created (nothing else)
 #   run.sh all        check, up, measure, down (down also after a FAIL; Connect then drains the backlog)
 #   run.sh status     generator pods and the Job
