@@ -918,17 +918,19 @@ index 8faa0a5..0f675d7 100644
  
 diff --git a/transport/kafka/resilience_test.go b/transport/kafka/resilience_test.go
 new file mode 100644
-index 0000000..2530c87
+index 0000000..45a6661
 --- /dev/null
 +++ b/transport/kafka/resilience_test.go
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,315 @@
 +package kafka
 +
 +import (
 +	"bytes"
 +	"fmt"
 +	"log/slog"
++	"net"
 +	"strings"
++	"sync/atomic"
 +	"testing"
 +	"time"
 +
@@ -1053,6 +1055,44 @@ index 0000000..2530c87
 +	return d, logged
 +}
 +
++// hang listens on addr after the mock broker has gone and accepts connections without ever
++// answering: sarama waits on its first request (Net.ReadTimeout, 30 s), its channels fill and
++// Send blocks. A refusing broker does not make Send block reliably: sarama fails fast and keeps
++// what it retries in an unbounded queue, so whether Send ever blocks depends on timing.
++func hang(t *testing.T, addr string) {
++	t.Helper()
++	var ln net.Listener
++	var err error
++	for i := 0; i < 50; i++ { // the mock broker's port is freed asynchronously
++		if ln, err = net.Listen("tcp", addr); err == nil {
++			break
++		}
++		time.Sleep(20 * time.Millisecond)
++	}
++	if err != nil {
++		t.Fatalf("listen %s: %v", addr, err)
++	}
++	var conns []net.Conn
++	accepted := make(chan struct{})
++	go func() {
++		defer close(accepted)
++		for {
++			c, err := ln.Accept()
++			if err != nil {
++				return
++			}
++			conns = append(conns, c) // held open, never read or answered
++		}
++	}()
++	t.Cleanup(func() {
++		ln.Close()
++		<-accepted
++		for _, c := range conns {
++			c.Close()
++		}
++	})
++}
++
 +func send(t *testing.T, d *KafkaDriver, n int) {
 +	for i := 0; i < n; i++ {
 +		if err := d.Send([]byte("k"), []byte("v")); err != nil {
@@ -1114,29 +1154,50 @@ index 0000000..2530c87
 +// does: the deadline started by BeginClose releases it.
 +func TestCloseDeadlineReleasesBlockedSend(t *testing.T) {
 +	for _, buffer := range []int{0, 10} {
-+		const n = 20000 // more than sarama and the queue take with the broker gone
++		// far more than sarama and the queue take with the broker gone; once the deadline has passed
++		// each Send only counts its flow, so the rest takes well under a second
++		const n = 300000
 +		d, logged := outage(t, 100, buffer, time.Second)
++		hang(t, d.kafkaBrk)
 +		before := dropped()
++		var sent atomic.Int64
 +		done := make(chan struct{})
 +		go func() {
 +			defer close(done)
-+			send(t, d, n)
++			for i := 0; i < n; i++ {
++				if err := d.Send([]byte("k"), []byte("v")); err != nil {
++					t.Error(err)
++				}
++				sent.Add(1)
++			}
 +		}()
-+		time.Sleep(200 * time.Millisecond)
-+		select {
-+		case <-done:
-+			t.Fatalf("buffer %d: Send never blocked: the test does not reproduce the stall", buffer)
-+		default:
++		// Wait until Send stops making progress (blocked), not a fixed time: how soon the queue fills
++		// depends on the machine.
++		blocked := false
++		for last, still, limit := int64(-1), 0, time.Now().Add(10*time.Second); time.Now().Before(limit); {
++			time.Sleep(50 * time.Millisecond)
++			cur := sent.Load()
++			if cur == last {
++				if still++; still >= 6 { // no progress for 300 ms
++					blocked = true
++					break
++				}
++			} else {
++				last, still = cur, 0
++			}
++		}
++		if !blocked {
++			t.Fatalf("buffer %d: Send never blocked within 10 s (%d sent): the test does not reproduce the stall", buffer, sent.Load())
 +		}
 +		start := time.Now()
 +		d.BeginClose()
 +		select {
 +		case <-done:
-+		case <-time.After(3 * time.Second):
++		case <-time.After(5 * time.Second):
 +			t.Fatalf("buffer %d: Send still blocked after the deadline", buffer)
 +		}
 +		_ = d.Close()
-+		if took := time.Since(start); took > 2*time.Second {
++		if took := time.Since(start); took > 3*time.Second {
 +			t.Errorf("buffer %d: shutdown took %v with closetimeout 1s", buffer, took)
 +		}
 +		checkNotDelivered(t, logged, dropped()-before, n, true)
