@@ -1,0 +1,247 @@
+goroutine profile: total 19995
+9912 @ 0x49196a 0x4697d7 0xb1ac39 0x499201
+#	0xb1ac38	github.com/redpanda-data/benthos/v4/internal/component/input.(*AsyncReader).loop.func4+0x138	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/input/async_reader.go:244
+
+9911 @ 0x49196a 0x4697d7 0xf1a865 0x499201
+#	0xf1a864	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*indefiniteRetry).loop.func2+0x1a4	github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/output_retry.go:192
+
+29 @ 0x49196a 0x4697d7 0xb20b3a 0x499201
+#	0xb20b39	github.com/redpanda-data/benthos/v4/internal/component/output.(*AsyncWriter).loop.func4+0x1b9	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/output/async_writer.go:211
+
+25 @ 0x49196a 0x4697d7 0x8c0e0d 0x499201
+#	0x8c0e0c	github.com/Jeffail/shutdown.(*Signaller).HardStopCtx.func1+0x6c	github.com/Jeffail/shutdown@v1.1.0/signaller.go:162
+
+20 @ 0x49196a 0x4697d7 0x8c0c2c 0x499201
+#	0x8c0c2b	github.com/Jeffail/shutdown.(*Signaller).SoftStopCtx.func1+0x6b	github.com/Jeffail/shutdown@v1.1.0/signaller.go:103
+
+17 @ 0x49196a 0x4697d7 0xb54ff2 0x499201
+#	0xb54ff1	github.com/redpanda-data/benthos/v4/internal/pipeline.(*Processor).loop+0x191	github.com/redpanda-data/benthos/v4@v4.85.0/internal/pipeline/processor.go:73
+
+16 @ 0x49196a 0x4697d7 0xb55c25 0x499201
+#	0xb55c24	github.com/redpanda-data/benthos/v4/internal/pipeline.(*Pool).loop.func2+0x144	github.com/redpanda-data/benthos/v4@v4.85.0/internal/pipeline/pool.go:108
+
+12 @ 0x49196a 0x4697d7 0x1348b85 0x499201
+#	0x1348b84	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*partitionTracker).loop+0x1c4	github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/franz_reader_unordered.go:257
+
+6 @ 0x49196a 0x46a572 0x46a549 0x49374e 0x4a4045 0xb1de93 0x499201
+#	0x49374d	sync.runtime_SemacquireWaitGroup+0x2d							runtime/sema.go:114
+#	0x4a4044	sync.(*WaitGroup).Wait+0x84								sync/waitgroup.go:206
+#	0xb1de92	github.com/redpanda-data/benthos/v4/internal/component/output.(*AsyncWriter).loop+0x9b2	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/output/async_writer.go:331
+
+3 @ 0x49196a 0x4697d7 0x1068768 0x499201
+#	0x1068767	github.com/twmb/franz-go/pkg/kgo.(*Client).reapConnectionsLoop+0x147	github.com/twmb/franz-go@v1.22.2/pkg/kgo/broker.go:823
+
+3 @ 0x49196a 0x4697d7 0x10f8e51 0x499201
+#	0x10f8e50	github.com/twmb/franz-go/pkg/kgo.(*Client).updateMetadataLoop+0x1d0	github.com/twmb/franz-go@v1.22.2/pkg/kgo/metadata.go:223
+
+3 @ 0x49196a 0x4697d7 0xec65c5 0x499201
+#	0xec65c4	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*switchOutput).loop+0x1a4	github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/output_switch.go:420
+
+3 @ 0x499201
+
+2 @ 0x1490641 0x499201
+#	0x1490640	github.com/prometheus/client_golang/prometheus.(*summary).asyncFlush.func1+0x0	github.com/prometheus/client_golang@v1.25.0/prometheus/summary.go:379
+
+2 @ 0x49196a 0x450257 0x490b65 0x524187 0x525208 0x5251f6 0x5d8f45 0x5e92c5 0x766127 0x4e3003 0x4e3132 0x766cde 0x499201
+#	0x490b64	internal/poll.runtime_pollWait+0x84		runtime/netpoll.go:351
+#	0x524186	internal/poll.(*pollDesc).wait+0x26		internal/poll/fd_poll_runtime.go:84
+#	0x525207	internal/poll.(*pollDesc).waitRead+0x2a7	internal/poll/fd_poll_runtime.go:89
+#	0x5251f5	internal/poll.(*FD).Read+0x295			internal/poll/fd_unix.go:170
+#	0x5d8f44	net.(*netFD).Read+0x24				net/fd_posix.go:68
+#	0x5e92c4	net.(*conn).Read+0x44				net/net.go:196
+#	0x766126	net/http.(*persistConn).Read+0x46		net/http/transport.go:2300
+#	0x4e3002	bufio.(*Reader).fill+0x102			bufio/bufio.go:113
+#	0x4e3131	bufio.(*Reader).Peek+0x51			bufio/bufio.go:152
+#	0x766cdd	net/http.(*persistConn).readLoop+0x17d		net/http/transport.go:2493
+
+2 @ 0x49196a 0x4697d7 0x1100c0e 0x499201
+#	0x1100c0d	github.com/twmb/franz-go/pkg/kgo.(*Client).pushMetrics+0xcd	github.com/twmb/franz-go@v1.22.2/pkg/kgo/metrics_714.go:29
+
+2 @ 0x49196a 0x4697d7 0x7685c6 0x499201
+#	0x7685c5	net/http.(*persistConn).writeLoop+0xe5	net/http/transport.go:2833
+
+2 @ 0xcc03e1 0x499201
+#	0xcc03e0	github.com/redpanda-data/benthos/v4/internal/autoretry.(*List[...]).Shift.func1+0x0	github.com/redpanda-data/benthos/v4@v4.85.0/internal/autoretry/auto_retry_list.go:148
+
+1 @ 0x422be9 0x494378 0xc3b993 0x499201
+#	0x494377	os/signal.signal_recv+0x97	runtime/sigqueue.go:152
+#	0xc3b992	os/signal.loop+0x12		os/signal/signal_unix.go:23
+
+1 @ 0x44c931 0x4906dd 0xad3771 0xad3445 0xad03a9 0xb7c954 0xb9858d 0x74d329 0xb82023 0x77086e 0x74b65c 0x499201
+#	0xad3770	runtime/pprof.writeRuntimeProfile+0xb0							runtime/pprof/pprof.go:848
+#	0xad3444	runtime/pprof.writeGoroutine+0x44							runtime/pprof/pprof.go:781
+#	0xad03a8	runtime/pprof.(*Profile).WriteTo+0x148							runtime/pprof/pprof.go:405
+#	0xb7c953	net/http/pprof.handler.ServeHTTP+0x553							net/http/pprof/pprof.go:272
+#	0xb9858c	github.com/redpanda-data/benthos/v4/internal/api.(*Type).RegisterEndpoint.func1+0xcc	github.com/redpanda-data/benthos/v4@v4.85.0/internal/api/api.go:257
+#	0x74d328	net/http.HandlerFunc.ServeHTTP+0x28							net/http/server.go:2362
+#	0xb82022	github.com/gorilla/mux.(*Router).ServeHTTP+0x1e2					github.com/gorilla/mux@v1.8.1/mux.go:212
+#	0x77086d	net/http.serverHandler.ServeHTTP+0x8d							net/http/server.go:3440
+#	0x74b65b	net/http.(*conn).serve+0x6db								net/http/server.go:2161
+
+1 @ 0x455854 0x49a32b 0x1472a8a 0x1472750 0x14723a5 0x1472058 0x1471fbe 0x1489708 0x149065c 0x499201
+#	0x1472a89	github.com/beorn7/perks/quantile.(*stream).compress+0x1a9			github.com/beorn7/perks@v1.0.1/quantile/stream.go:301
+#	0x147274f	github.com/beorn7/perks/quantile.(*stream).merge+0x34f				github.com/beorn7/perks@v1.0.1/quantile/stream.go:265
+#	0x14723a4	github.com/beorn7/perks/quantile.(*Stream).flush+0x64				github.com/beorn7/perks@v1.0.1/quantile/stream.go:204
+#	0x1472057	github.com/beorn7/perks/quantile.(*Stream).insert+0xb7				github.com/beorn7/perks@v1.0.1/quantile/stream.go:145
+#	0x1471fbd	github.com/beorn7/perks/quantile.(*Stream).Insert+0x1d				github.com/beorn7/perks@v1.0.1/quantile/stream.go:138
+#	0x1489707	github.com/prometheus/client_golang/prometheus.(*summary).flushColdBuf+0x87	github.com/prometheus/client_golang@v1.25.0/prometheus/summary.go:402
+#	0x149065b	github.com/prometheus/client_golang/prometheus.(*summary).asyncFlush.func1+0x1b	github.com/prometheus/client_golang@v1.25.0/prometheus/summary.go:380
+
+1 @ 0x455854 0x49a32b 0x65895e 0x65870c 0x6587aa 0x6563d4 0x1472385 0x1472354 0x1472058 0x1471fbe 0x1489708 0x149065c 0x499201
+#	0x65895d	sort.partition+0x11d								sort/zsortinterface.go:163
+#	0x65870b	sort.pdqsort+0x22b								sort/zsortinterface.go:114
+#	0x6587a9	sort.pdqsort+0x2c9								sort/zsortinterface.go:125
+#	0x6563d3	sort.Sort+0x53									sort/sort.go:56
+#	0x1472384	github.com/beorn7/perks/quantile.(*Stream).maybeSort+0x44			github.com/beorn7/perks@v1.0.1/quantile/stream.go:211
+#	0x1472353	github.com/beorn7/perks/quantile.(*Stream).flush+0x13				github.com/beorn7/perks@v1.0.1/quantile/stream.go:203
+#	0x1472057	github.com/beorn7/perks/quantile.(*Stream).insert+0xb7				github.com/beorn7/perks@v1.0.1/quantile/stream.go:145
+#	0x1471fbd	github.com/beorn7/perks/quantile.(*Stream).Insert+0x1d				github.com/beorn7/perks@v1.0.1/quantile/stream.go:138
+#	0x1489707	github.com/prometheus/client_golang/prometheus.(*summary).flushColdBuf+0x87	github.com/prometheus/client_golang@v1.25.0/prometheus/summary.go:402
+#	0x149065b	github.com/prometheus/client_golang/prometheus.(*summary).asyncFlush.func1+0x1b	github.com/prometheus/client_golang@v1.25.0/prometheus/summary.go:380
+
+1 @ 0x455854 0x49a32b 0x6589c3 0x65870c 0x6587aa 0x6563d4 0x1472385 0x1472354 0x1472058 0x1471fbe 0x1489708 0x149065c 0x499201
+#	0x6589c2	sort.partition+0x182								sort/zsortinterface.go:157
+#	0x65870b	sort.pdqsort+0x22b								sort/zsortinterface.go:114
+#	0x6587a9	sort.pdqsort+0x2c9								sort/zsortinterface.go:125
+#	0x6563d3	sort.Sort+0x53									sort/sort.go:56
+#	0x1472384	github.com/beorn7/perks/quantile.(*Stream).maybeSort+0x44			github.com/beorn7/perks@v1.0.1/quantile/stream.go:211
+#	0x1472353	github.com/beorn7/perks/quantile.(*Stream).flush+0x13				github.com/beorn7/perks@v1.0.1/quantile/stream.go:203
+#	0x1472057	github.com/beorn7/perks/quantile.(*Stream).insert+0xb7				github.com/beorn7/perks@v1.0.1/quantile/stream.go:145
+#	0x1471fbd	github.com/beorn7/perks/quantile.(*Stream).Insert+0x1d				github.com/beorn7/perks@v1.0.1/quantile/stream.go:138
+#	0x1489707	github.com/prometheus/client_golang/prometheus.(*summary).flushColdBuf+0x87	github.com/prometheus/client_golang@v1.25.0/prometheus/summary.go:402
+#	0x149065b	github.com/prometheus/client_golang/prometheus.(*summary).asyncFlush.func1+0x1b	github.com/prometheus/client_golang@v1.25.0/prometheus/summary.go:380
+
+1 @ 0x49196a 0x41cd2e 0x41c852 0x10c490b 0x10c245b 0x499201
+#	0x10c490a	github.com/twmb/franz-go/pkg/kgo.(*groupConsumer).setupAssignedAndHeartbeat+0x78a	github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer_group.go:1159
+#	0x10c245a	github.com/twmb/franz-go/pkg/kgo.(*groupConsumer).manage+0x31a				github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer_group.go:565
+
+1 @ 0x49196a 0x41cd2e 0x41c852 0xcc040c 0x499201
+#	0xcc040b	github.com/redpanda-data/benthos/v4/internal/autoretry.(*List[...]).Shift.func1+0x2b	github.com/redpanda-data/benthos/v4@v4.85.0/internal/autoretry/auto_retry_list.go:149
+
+1 @ 0x49196a 0x450257 0x490b65 0x524187 0x528c1d 0x528c0b 0x5dabe9 0x5f285b 0x5f1b70 0x7507f9 0x750391 0xb94996 0xc4c22d 0x499201
+#	0x490b64	internal/poll.runtime_pollWait+0x84							runtime/netpoll.go:351
+#	0x524186	internal/poll.(*pollDesc).wait+0x26							internal/poll/fd_poll_runtime.go:84
+#	0x528c1c	internal/poll.(*pollDesc).waitRead+0x27c						internal/poll/fd_poll_runtime.go:89
+#	0x528c0a	internal/poll.(*FD).Accept+0x26a							internal/poll/fd_unix.go:618
+#	0x5dabe8	net.(*netFD).accept+0x28								net/fd_unix.go:149
+#	0x5f285a	net.(*TCPListener).accept+0x1a								net/tcpsock_posix.go:159
+#	0x5f1b6f	net.(*TCPListener).Accept+0x2f								net/tcpsock.go:387
+#	0x7507f8	net/http.(*Server).Serve+0x378								net/http/server.go:3578
+#	0x750390	net/http.(*Server).ListenAndServe+0x70							net/http/server.go:3489
+#	0xb94995	github.com/redpanda-data/benthos/v4/internal/api.(*Type).ListenAndServe+0xf5		github.com/redpanda-data/benthos/v4@v4.85.0/internal/api/api.go:282
+#	0xc4c22c	github.com/redpanda-data/benthos/v4/internal/cli/common.newStoppableManager.func1+0x2c	github.com/redpanda-data/benthos/v4@v4.85.0/internal/cli/common/manager.go:242
+
+1 @ 0x49196a 0x4697d7 0x10b64f8 0x499201
+#	0x10b64f7	github.com/twmb/franz-go/pkg/kgo.(*fetchManager).manageFetchConcurrency+0x177	github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer.go:1805
+
+1 @ 0x49196a 0x4697d7 0x10c4d25 0x114cea5 0x499201
+#	0x10c4d24	github.com/twmb/franz-go/pkg/kgo.(*groupConsumer).heartbeat+0x364			github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer_group.go:1229
+#	0x114cea4	github.com/twmb/franz-go/pkg/kgo.(*groupConsumer).setupAssignedAndHeartbeat.func1+0x144	github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer_group.go:1101
+
+1 @ 0x49196a 0x4697d7 0x10cff39 0x499201
+#	0x10cff38	github.com/twmb/franz-go/pkg/kgo.(*groupConsumer).loopCommit+0xd8	github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer_group.go:2846
+
+1 @ 0x49196a 0x4697d7 0x112d7f4 0x499201
+#	0x112d7f3	github.com/twmb/franz-go/pkg/kgo.(*source).loopFetch+0x233	github.com/twmb/franz-go@v1.22.2/pkg/kgo/source.go:914
+
+1 @ 0x49196a 0x4697d7 0x12ec31d 0x499201
+#	0x12ec31c	github.com/redpanda-data/connect/v4/internal/asyncroutine.runBackgroundLoop+0x15c	github.com/redpanda-data/connect/v4@v4.121.0/internal/asyncroutine/periodic.go:91
+
+1 @ 0x49196a 0x4697d7 0x1348fbd 0x134914a 0x1349925 0x137e866 0x499201
+#	0x1348fbc	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*partitionTracker).sendBatch+0x31c		github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/franz_reader_unordered.go:298
+#	0x1349149	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*partitionTracker).add+0xe9			github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/franz_reader_unordered.go:352
+#	0x1349924	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*checkpointTracker).addRecord+0x324		github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/franz_reader_unordered.go:455
+#	0x137e865	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*FranzReaderUnordered).Connect.func5+0x685	github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/franz_reader_unordered.go:664
+
+1 @ 0x49196a 0x4697d7 0x134ae67 0xcbe562 0xcc1e4e 0x499201
+#	0x134ae66	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*FranzReaderUnordered).ReadBatch+0x106	github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/franz_reader_unordered.go:698
+#	0xcbe561	github.com/redpanda-data/benthos/v4/public/service.AutoRetryNacksBatched.func1+0x41		github.com/redpanda-data/benthos/v4@v4.85.0/public/service/input_auto_retry_batched.go:40
+#	0xcc1e4d	github.com/redpanda-data/benthos/v4/internal/autoretry.(*List[...]).dispatchReader+0x4d		github.com/redpanda-data/benthos/v4@v4.85.0/internal/autoretry/auto_retry_list.go:130
+
+1 @ 0x49196a 0x4697d7 0x7693cb 0x75cf3a 0x770798 0x72acd4 0x72a510 0x72c6b7 0xd28a05 0xd289fb 0xd27d19 0xd28c27 0xf662ed 0xcb5eac 0xb1d445 0xb20d85 0x499201
+#	0x7693ca	net/http.(*persistConn).roundTrip+0x84a									net/http/transport.go:3092
+#	0x75cf39	net/http.(*Transport).roundTrip+0xad9									net/http/transport.go:725
+#	0x770797	net/http.(*Transport).RoundTrip+0x17									net/http/roundtrip.go:33
+#	0x72acd3	net/http.send+0x653											net/http/client.go:266
+#	0x72a50f	net/http.(*Client).send+0x24f										net/http/client.go:187
+#	0x72c6b6	net/http.(*Client).do+0x9f6										net/http/client.go:745
+#	0xd28a04	net/http.(*Client).Do+0x24										net/http/client.go:604
+#	0xd289fa	github.com/redpanda-data/benthos/v4/internal/httpclient.(*Client).do+0x1a				github.com/redpanda-data/benthos/v4@v4.85.0/internal/httpclient/client.go:514
+#	0xd27d18	github.com/redpanda-data/benthos/v4/internal/httpclient.(*Client).SendToResponse+0x5d8			github.com/redpanda-data/benthos/v4@v4.85.0/internal/httpclient/client.go:422
+#	0xd28c26	github.com/redpanda-data/benthos/v4/internal/httpclient.(*Client).Send+0x26				github.com/redpanda-data/benthos/v4@v4.85.0/internal/httpclient/client.go:537
+#	0xf662ec	github.com/redpanda-data/benthos/v4/internal/impl/io.(*httpClientWriter).WriteBatch+0x6c		github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/io/output_http_client.go:151
+#	0xcb5eab	github.com/redpanda-data/benthos/v4/public/service.(*airGapBatchWriter).WriteBatch+0x1ab		github.com/redpanda-data/benthos/v4@v4.85.0/public/service/output.go:139
+#	0xb1d444	github.com/redpanda-data/benthos/v4/internal/component/output.(*AsyncWriter).latencyMeasuringWrite+0x84	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/output/async_writer.go:94
+#	0xb20d84	github.com/redpanda-data/benthos/v4/internal/component/output.(*AsyncWriter).loop.func4+0x404		github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/output/async_writer.go:291
+
+1 @ 0x49196a 0x4697d7 0xb5489b 0x499201
+#	0xb5489a	github.com/redpanda-data/benthos/v4/internal/pipeline.(*Pool).loop+0x37a	github.com/redpanda-data/benthos/v4@v4.85.0/internal/pipeline/pool.go:126
+
+1 @ 0x49196a 0x4697d7 0xbc2d6b 0x499201
+#	0xbc2d6a	github.com/redpanda-data/benthos/v4/internal/component/output/batcher.(*Impl).loop+0x1ea	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/output/batcher/batcher.go:114
+
+1 @ 0x49196a 0x4697d7 0xbc39a9 0x499201
+#	0xbc39a8	github.com/redpanda-data/benthos/v4/internal/component/output/batcher.(*Impl).loop.func4+0x88	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/output/batcher/batcher.go:176
+
+1 @ 0x49196a 0x4697d7 0xc47079 0xc49f6c 0xc91a50 0xc28b88 0xc28df9 0xc25505 0xcbb39b 0xcbb166 0x1aa72ad 0x457267 0x499201
+#	0xc47078	github.com/redpanda-data/benthos/v4/internal/cli/common.RunManagerUntilStopped+0x418	github.com/redpanda-data/benthos/v4@v4.85.0/internal/cli/common/manager.go:212
+#	0xc49f6b	github.com/redpanda-data/benthos/v4/internal/cli/common.RunService+0xbeb		github.com/redpanda-data/benthos/v4@v4.85.0/internal/cli/common/service.go:118
+#	0xc91a4f	github.com/redpanda-data/benthos/v4/internal/cli.runCliCommand.func2+0xaf		github.com/redpanda-data/benthos/v4@v4.85.0/internal/cli/run.go:35
+#	0xc28b87	github.com/urfave/cli/v2.(*Command).Run+0x7e7						github.com/urfave/cli/v2@v2.27.7/command.go:276
+#	0xc28df8	github.com/urfave/cli/v2.(*Command).Run+0xa58						github.com/urfave/cli/v2@v2.27.7/command.go:269
+#	0xc25504	github.com/urfave/cli/v2.(*App).RunContext+0x5a4					github.com/urfave/cli/v2@v2.27.7/app.go:333
+#	0xcbb39a	github.com/redpanda-data/benthos/v4/public/service.RunCLIToCode+0x17a			github.com/redpanda-data/benthos/v4@v4.85.0/public/service/service.go:79
+#	0xcbb165	github.com/redpanda-data/benthos/v4/public/service.RunCLI+0x25				github.com/redpanda-data/benthos/v4@v4.85.0/public/service/service.go:37
+#	0x1aa72ac	main.main+0x20c										github.com/metajar/sanzu/enrichers/build/connect/cmd/sanzu-connect/main.go:42
+#	0x457266	runtime.main+0x426									runtime/proc.go:302
+
+1 @ 0x49196a 0x4697d7 0xebcf65 0x499201
+#	0xebcf64	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*fallbackBroker).loop+0x124	github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/output_fallback.go:183
+
+1 @ 0x49196a 0x4697d7 0xec2e47 0x499201
+#	0xec2e46	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*indefiniteRetry).loop+0x286	github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/output_retry.go:154
+
+1 @ 0x49196a 0x4697d7 0xec6ff3 0xb594bc 0x499201
+#	0xec6ff2	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*switchOutput).WaitForClose+0x72	github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/output_switch.go:490
+#	0xb594bb	github.com/redpanda-data/benthos/v4/internal/stream.(*Type).init.func1+0x3b			github.com/redpanda-data/benthos/v4@v4.85.0/internal/stream/type.go:195
+
+1 @ 0x49196a 0x4939d3 0x4939b3 0x4a23b3 0xcc1a70 0xcaf37f 0x135684e 0xcad8ca 0xb18289 0x499201
+#	0x4939b2	sync.runtime_notifyListWait+0x192								runtime/sema.go:617
+#	0x4a23b2	sync.(*Cond).Wait+0x72										sync/cond.go:71
+#	0xcc1a6f	github.com/redpanda-data/benthos/v4/internal/autoretry.(*List[...]).Shift+0x24f			github.com/redpanda-data/benthos/v4@v4.85.0/internal/autoretry/auto_retry_list.go:198
+#	0xcaf37e	github.com/redpanda-data/benthos/v4/public/service.(*autoRetryInputBatched).ReadBatch+0x3e	github.com/redpanda-data/benthos/v4@v4.85.0/public/service/input_auto_retry_batched.go:127
+#	0x135684d	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*nackWarningInput).ReadBatch+0x2d	github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/input_nack_warnings.go:123
+#	0xcad8c9	github.com/redpanda-data/benthos/v4/public/service.(*airGapBatchReader).ReadBatch+0x29		github.com/redpanda-data/benthos/v4@v4.85.0/public/service/input.go:166
+#	0xb18288	github.com/redpanda-data/benthos/v4/internal/component/input.(*AsyncReader).loop+0x468		github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/input/async_reader.go:173
+
+1 @ 0x90ffad 0x90ebde 0x914afb 0x93056b 0x9307a5 0xb14f1f 0xf1ec6f 0xb47c2e 0xb4d6ee 0xb4c2f5 0xb44ef9 0xef372e 0xb1670a 0xef9e05 0xb15132 0xb1670a 0xef1e53 0xb15132 0xf1ec6f 0xb47c2e 0xb4d6ee 0xb4c2f5 0xb44ef9 0xef372e 0xb16b72 0xefb845 0xb15132 0xb1670a 0xb5515c 0x499201
+#	0x90ffac	go.opentelemetry.io/otel/trace.TraceState.String+0x6cc								go.opentelemetry.io/otel/trace@v1.47.0/tracestate.go:228
+#	0x90ebdd	go.opentelemetry.io/otel/trace.SpanContext.Equal+0x9d								go.opentelemetry.io/otel/trace@v1.47.0/trace.go:430
+#	0x914afa	go.opentelemetry.io/otel/trace/noop.Tracer.Start+0xfa								go.opentelemetry.io/otel/trace@v1.47.0/noop/noop.go:61
+#	0x93056a	github.com/redpanda-data/benthos/v4/internal/tracing.WithChildSpan+0x20a					github.com/redpanda-data/benthos/v4@v4.85.0/internal/tracing/otel.go:59
+#	0x9307a4	github.com/redpanda-data/benthos/v4/internal/tracing.WithChildSpans+0xe4					github.com/redpanda-data/benthos/v4@v4.85.0/internal/tracing/otel.go:81
+#	0xb14f1e	github.com/redpanda-data/benthos/v4/internal/component/processor.(*v2BatchedToV1Processor).ProcessBatch+0x23e	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/processor/auto_observed.go:249
+#	0xf1ec6e	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*resourceProcessor).ProcessBatch.func1+0x4e		github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/processor_resource.go:83
+#	0xb47c2d	github.com/redpanda-data/benthos/v4/internal/manager.(*Type).AccessProcessor.func1+0x6d				github.com/redpanda-data/benthos/v4@v4.85.0/internal/manager/type.go:782
+#	0xb4d6ed	github.com/redpanda-data/benthos/v4/internal/manager.(*liveResource[...]).RAccess+0x24d				github.com/redpanda-data/benthos/v4@v4.85.0/internal/manager/live_resources.go:95
+#	0xb4c2f4	github.com/redpanda-data/benthos/v4/internal/manager.(*liveResources[...]).RAccess+0xd4				github.com/redpanda-data/benthos/v4@v4.85.0/internal/manager/live_resources.go:303
+#	0xb44ef8	github.com/redpanda-data/benthos/v4/internal/manager.(*Type).AccessProcessor+0x78				github.com/redpanda-data/benthos/v4@v4.85.0/internal/manager/type.go:777
+#	0xef372d	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*resourceProcessor).ProcessBatch+0x12d			github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/processor_resource.go:82
+#	0xb16709	github.com/redpanda-data/benthos/v4/internal/component/processor.ExecuteAll+0x309				github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/processor/execute.go:48
+#	0xef9e04	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*switchProc).ProcessBatch+0x8c4				github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/processor_switch.go:215
+#	0xb15131	github.com/redpanda-data/benthos/v4/internal/component/processor.(*v2BatchedToV1Processor).ProcessBatch+0x451	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/processor/auto_observed.go:251
+#	0xb16709	github.com/redpanda-data/benthos/v4/internal/component/processor.ExecuteAll+0x309				github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/processor/execute.go:48
+#	0xef1e52	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*processorProc).ProcessBatch+0x52			github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/processor_processors.go:82
+#	0xb15131	github.com/redpanda-data/benthos/v4/internal/component/processor.(*v2BatchedToV1Processor).ProcessBatch+0x451	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/processor/auto_observed.go:251
+#	0xf1ec6e	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*resourceProcessor).ProcessBatch.func1+0x4e		github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/processor_resource.go:83
+#	0xb47c2d	github.com/redpanda-data/benthos/v4/internal/manager.(*Type).AccessProcessor.func1+0x6d				github.com/redpanda-data/benthos/v4@v4.85.0/internal/manager/type.go:782
+#	0xb4d6ed	github.com/redpanda-data/benthos/v4/internal/manager.(*liveResource[...]).RAccess+0x24d				github.com/redpanda-data/benthos/v4@v4.85.0/internal/manager/live_resources.go:95
+#	0xb4c2f4	github.com/redpanda-data/benthos/v4/internal/manager.(*liveResources[...]).RAccess+0xd4				github.com/redpanda-data/benthos/v4@v4.85.0/internal/manager/live_resources.go:303
+#	0xb44ef8	github.com/redpanda-data/benthos/v4/internal/manager.(*Type).AccessProcessor+0x78				github.com/redpanda-data/benthos/v4@v4.85.0/internal/manager/type.go:777
+#	0xef372d	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*resourceProcessor).ProcessBatch+0x12d			github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/processor_resource.go:82
+#	0xb16b71	github.com/redpanda-data/benthos/v4/internal/component/processor.ExecuteTryAll+0x251				github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/processor/execute.go:82
+#	0xefb844	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*tryProc).ProcessBatch+0x244				github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/processor_try.go:104
+#	0xb15131	github.com/redpanda-data/benthos/v4/internal/component/processor.(*v2BatchedToV1Processor).ProcessBatch+0x451	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/processor/auto_observed.go:251
+#	0xb16709	github.com/redpanda-data/benthos/v4/internal/component/processor.ExecuteAll+0x309				github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/processor/execute.go:48
+#	0xb5515b	github.com/redpanda-data/benthos/v4/internal/pipeline.(*Processor).loop+0x2fb					github.com/redpanda-data/benthos/v4@v4.85.0/internal/pipeline/processor.go:84
+

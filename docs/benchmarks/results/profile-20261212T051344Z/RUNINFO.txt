@@ -1,0 +1,4 @@
+profile run 2026-12-12T05:13:50Z  commit 1ce00ee366d7db9a395b38c1d7801bef6d9cf9a7  image sanzu-connect:pp1-1ce00ee
+modes: exactly-once at-least-once  rates: 8000 50000  warm-up 90s after the loader's first record  profile 30s  connect 2 x 5 CPUs, 1G
+host 1-min load at start: 4.46  cpus: 16  kernel: 7.0.0-44-generic  go: go version go1.27.3 linux/amd64
+other containers up: sanzu-k3s-gen-2 sanzu-k3s-gen-1 condescending_sanderson nervous_pasteur salt woodpecker-woodpecker-agent-1 
