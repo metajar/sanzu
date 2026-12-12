@@ -321,11 +321,18 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   the default) from one shared pod template, with `goflow2.nodeSelector`, `tolerations` and `affinity`; the Service stays
   `externalTrafficPolicy: Local` so `sampler_address` is the exporter's own. On the k3s lab, deleting one DaemonSet pod lost 2 s of
   the exporter that sends to that node and nothing of the others. Exporters belong on a VIP that only nodes with a local collector
-  announce (MetalLB documented, not tested): with k3s ServiceLB a node without a goflow2 pod delivers through the svclb pod with that
+  announce (MetalLB layer 2 tested, below): with k3s ServiceLB a node without a goflow2 pod delivers through the svclb pod with that
   pod's IP as the exporter address, and a flow already open to a node whose pod went away is lost until the pod returns.
   `hostPort` / `hostNetwork` collectors are not offered: Pod Security `baseline` forbids them and the chart's namespace is
-  `restricted` (on the lab such a DaemonSet created no pods). The README has a MetalLB-beside-ServiceLB recipe (load-balancer class,
-  not tested with MetalLB); on k3s v1.37.3 ServiceLB was measured to ignore a Service that carries a `loadBalancerClass`.
+  `restricted` (on the lab such a DaemonSet created no pods). The README has a MetalLB-beside-ServiceLB recipe (load-balancer class);
+  on k3s v1.37.3 ServiceLB was measured to ignore a Service that carries a `loadBalancerClass`.
+- **MetalLB layer 2 tested on the k3s lab**
+  ([docs/benchmarks/k8s-collector-placement.md](docs/benchmarks/k8s-collector-placement.md#metallb-l2-on-the-k3s-lab)): MetalLB 0.16.2,
+  goflow2 as a Deployment with 2 replicas behind one VIP. The exporter's own address was stored for all 172,704 flows, through 6 pod
+  deletions. Deleting the pod behind the VIP moved it in 0.55-0.61 s (4 runs); a fixed-source-port sender at 20 packets/s lost
+  0.30-0.45 s of flows (6-9 packets, 3 runs), 0 duplicates. Deleting the other pod lost nothing. The exactly-once audit afterwards
+  passed. An existing release cannot switch in place: delete the `<release>-goflow2` Service, then `helm upgrade` (ingest pauses; 12 s
+  until the VIP was assigned on the lab).
 - **Misattributed or unknown exporters are detected**: new series `sanzu_exporter_unknown_flows{exporter, cluster_address}` in the
   `clickhouse-exporters` scrape (flows in the last 15 minutes from addresses not in `exporters.csv`; `cluster_address="1"` when the address
   is inside Helm `monitoring.clusterCIDRs`), alerts `SanzuUnknownExporter` (warning) and `SanzuExporterClusterAddress` (critical: NAT in front
@@ -610,6 +617,12 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   (docs/benchmarks/insert-faults.md#exactly-once-mode). A real dedup-window expiry was emulated
   (`replicated_deduplication_window=0`), not waited for; that fault matrix was not run on Kubernetes (the Kubernetes chaos
   tests, node drain, broker and Keeper delete, are separate: see Added).
+- **MetalLB L2: a short gap when the collector pod behind the VIP is deleted**, 0.30-0.45 s of flows in 3 runs, because goflow2
+  closes its UDP socket at once on SIGTERM, before the VIP moves. Seen once in 5 failovers and not confirmed on the node: a test
+  generator that restarted with a new source port during the ~1 s re-election was blackholed until it stopped sending for 45 s
+  (consistent with a stale UDP conntrack entry); a sender that keeps one source port was never blackholed. `SanzuExporterSilent`
+  shows such an exporter. Untested: MetalLB BGP, Cilium (L2 or BGP), a DaemonSet collector behind MetalLB, a node failure,
+  throughput through the VIP.
 
 ## [0.1.1] - 2026-12-08
 

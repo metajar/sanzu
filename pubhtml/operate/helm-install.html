@@ -171,14 +171,14 @@
   <li>Kubernetes 1.32 or later (a Strimzi 1.3.1 requirement). The chart is tested with kind and Kubernetes 1.35.</li>
   <li>The Strimzi operator 1.3.1 and the Altinity clickhouse-operator 0.27.4, installed once per cluster.</li>
   <li>The two Sanzu images, <code>images.connect</code> and <code>images.goflow2</code>, in a registry your cluster can pull from. Until they are published, build them with <code>make connect-image goflow2-image</code> and push them. The chart refuses the stock <code>redpandadata/connect</code> and <code>netsampler/goflow2</code> images.</li>
-  <li>A LoadBalancer that can carry UDP for the collectors: MetalLB, or Cilium in BGP mode.</li>
+  <li>A LoadBalancer that can carry UDP for the collectors: MetalLB, or Cilium in BGP mode. Only MetalLB in layer 2 mode has been tested.</li>
   <li>A checkout of the repository (the chart is installed from it).</li>
   <li>Optional: prometheus-operator CRDs for <code>monitoring.*</code>, cert-manager for <code>clickhouse.tls.certManager</code>, metrics-server for Connect autoscaling.</li>
 </ul>
 
 <div class="callout callout-warning">
   <p class="callout-title">What has and has not been tested on a real cluster</p>
-  <p>The repository's scripted cluster test runs on a single kind node. Separately, a lab cluster of three k3s VMs (v1.37.3, ClickHouse 2 shards x 2 replicas) ran monitoring, a backup with a restore into a scratch database and, on the 0.2.0 release candidate, a restore over the live rollups, a node drain, a Kafka broker delete, a Keeper leader delete and collector placement (the reports are linked from the sections below); its storage is k3s <code>local-path</code> and its load balancer is k3s ServiceLB. Still untested: MetalLB or Cilium as the UDP load balancer, cert-manager issuance, SSO, Helm 3, a storage driver that ignores <code>fsGroup</code>, and throughput on real hardware (the lab's <a href="sizing.html#the-k3s-lab-ceiling">ceiling</a> is not a capacity figure).</p>
+  <p>The repository's scripted cluster test runs on a single kind node. Separately, a lab cluster of three k3s VMs (v1.37.3, ClickHouse 2 shards x 2 replicas) ran monitoring, a backup with a restore into a scratch database and, on the 0.2.0 release candidate, a restore over the live rollups, a node drain, a Kafka broker delete, a Keeper leader delete and collector placement (the reports are linked from the sections below); its storage is k3s <code>local-path</code> and its load balancer is k3s ServiceLB, with MetalLB 0.16.2 in layer 2 mode added for the <a href="#collector-placement">collector VIP</a>. Still untested: MetalLB BGP or Cilium as the UDP load balancer, a node failure behind MetalLB, cert-manager issuance, SSO, Helm 3, a storage driver that ignores <code>fsGroup</code>, and throughput on real hardware (the lab's <a href="sizing.html#the-k3s-lab-ceiling">ceiling</a> is not a capacity figure).</p>
 </div>
 
 <h2 id="install">Install</h2>
@@ -341,7 +341,7 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 </ol>
 <div class="callout callout-warning">
   <p class="callout-title">What was tested</p>
-  <p>An earlier form of the guide's Helm commands took 0.1.1 to an unreleased build on kind (single node, 1 shard x 2 replicas, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">results</a>), and the system log rename was measured on Docker. Untested: the guide as a whole, Helm 3, several nodes or shards by these exact commands, a ClickHouse storage driver that ignores <code>fsGroup</code>, GitOps tools and MetalLB.</p>
+  <p>An earlier form of the guide's Helm commands took 0.1.1 to an unreleased build on kind (single node, 1 shard x 2 replicas, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">results</a>), and the system log rename was measured on Docker. Untested: the guide as a whole, Helm 3, several nodes or shards by these exact commands, a ClickHouse storage driver that ignores <code>fsGroup</code>, GitOps tools. The guide does not cover moving to MetalLB (<a href="#collector-placement">Collector placement</a>).</p>
 </div>
 
 <h3 id="upgrading-from-0-1-0">Upgrading from 0.1.0</h3>
@@ -373,12 +373,31 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 </div>
 <p>On the lab, deleting one DaemonSet pod lost 2 seconds of the exporter that sends to that node and nothing of the others (one sFlow sender per node, one packet a second).</p>
 <ul>
-  <li><strong>Send exporters to a VIP</strong>, never a fixed node address: MetalLB (L2 or BGP) or another load balancer that announces only from nodes with a local goflow2 pod. <strong>MetalLB is untested here.</strong></li>
+  <li><strong>Send exporters to a VIP</strong>, never a fixed node address: MetalLB or another load balancer that announces only from nodes with a local goflow2 pod. <strong>Tested: MetalLB 0.16.2 in layer 2 mode with a 2-replica <code>Deployment</code>.</strong> MetalLB BGP and Cilium are untested.</li>
   <li><strong>k3s ServiceLB is not suitable for exporters</strong>, as measured on the lab: traffic to a node without a ready goflow2 pod is delivered through the ServiceLB pod, so the exporter is recorded as that pod's address, and a UDP flow already open to a node whose goflow2 pod went away lost every packet until the pod was back. It is fine for the demo generators.</li>
   <li><strong>A wrong address is now detected.</strong> <a href="monitoring.html#sanzuexporterclusteraddress"><code>SanzuExporterClusterAddress</code></a> (critical) fires when flows are stored with an exporter address inside <code>monitoring.clusterCIDRs</code> (on a default k3s <code>["10.42.0.0/16", "10.43.0.0/16"]</code>); <a href="monitoring.html#sanzuunknownexporter"><code>SanzuUnknownExporter</code></a> (warning) for any address not in <code>exporters.csv</code>. The install notes warn when the CIDRs are empty.</li>
   <li><strong><code>hostPort</code> and <code>hostNetwork</code> are not offered:</strong> Pod Security <code>baseline</code> and <code>restricted</code> forbid them, and the whole namespace is <code>restricted</code>.</li>
 </ul>
-<p>Measurements, and a recipe for MetalLB beside ServiceLB (not tested with MetalLB): <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#collector-placement">chart README, Collector placement</a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-collector-placement.md">docs/benchmarks/k8s-collector-placement.md</a>.</p>
+<h3 id="metallb">MetalLB beside k3s ServiceLB</h3>
+<p>Install settings used on k3s:</p>
+<ul>
+  <li>MetalLB chart value <code>loadBalancerClass: metallb.io/metallb</code>, so ServiceLB and MetalLB do not both claim a Service; ServiceLB keeps the others.</li>
+  <li><code>frrk8s.enabled: false</code>: layer 2 does not need frr-k8s.</li>
+  <li>MetalLB in its own namespace labelled Pod Security <code>privileged</code>; the Sanzu namespace stays <code>restricted</code>.</li>
+  <li>An <code>IPAddressPool</code> and an <code>L2Advertisement</code>.</li>
+  <li>Sanzu values: <code>goflow2.service.loadBalancerClass: metallb.io/metallb</code> and the annotation <code>metallb.io/loadBalancerIPs</code> with the VIP.</li>
+</ul>
+<p>An existing release cannot switch in place: <code>spec.loadBalancerClass</code> cannot be added to an existing Service. Delete the Service, then upgrade, which recreates it. Ingest pauses meanwhile (on the lab, 12&nbsp;s from the delete until the VIP was assigned). Then point the exporters at the VIP.</p>
+<pre><code>kubectl -n &lt;namespace&gt; delete svc &lt;release&gt;-goflow2
+helm upgrade &lt;release&gt; &lt;chart&gt; -n &lt;namespace&gt; -f &lt;your values&gt;.yaml</code></pre>
+<p>Measured on the lab:</p>
+<ul>
+  <li>The exporter's own address was stored for all 172,704 flows, through 6 pod deletions.</li>
+  <li>Deleting the goflow2 pod behind the VIP: the VIP moved in 0.55&ndash;0.61&nbsp;s (4 runs); a sender with a fixed source port at 20 packets/s lost 0.30&ndash;0.45&nbsp;s of flows (6&ndash;9 packets, 3 runs), with no duplicates. Deleting the other pod lost nothing.</li>
+  <li>Seen once in 5 failovers, not confirmed on the node: a test generator that restarted with a new source port during the ~1&nbsp;s re-election was blackholed until it stopped sending for 45&nbsp;s (consistent with a stale UDP conntrack entry). A sender that keeps one source port was never blackholed. <code>SanzuExporterSilent</code> shows such an exporter.</li>
+  <li>Not tested: MetalLB BGP, Cilium (L2 or BGP), a DaemonSet behind MetalLB, a node failure, throughput through the VIP.</li>
+</ul>
+<p>Details: <a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md#collector-placement">chart README, Collector placement</a> and <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/k8s-collector-placement.md#metallb-l2-on-the-k3s-lab">the measurements and procedure</a>.</p>
 
 <h2 id="system-logs">ClickHouse system logs</h2>
 <p>Every system log ClickHouse enables now expires: the three that hold query text (<code>query_log</code>, <code>query_thread_log</code>, <code>query_views_log</code>) after <code>clickhouse.queryLogTTLDays</code> (15), all others after <code>clickhouse.systemLogTTLDays</code> (7). The server log and <code>system.text_log</code> are at <code>information</code> (<code>clickhouse.logger</code>: 5 files of 100M); the Altinity operator's default is <code>debug</code> with 10 files of 1000M. Changing a TTL on an existing install makes ClickHouse rename the old table to <code>&lt;name&gt;_0</code> and start a new one; drop the <code>_0</code> tables by hand (<a href="#upgrading-from-0-1-1">upgrade</a>).</p>
@@ -463,7 +482,11 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
       </ol>
     </li>
     <li><a href="#replaying-the-dead-letter-topic">Replaying the dead-letter topic</a></li>
-    <li><a href="#collector-placement">Collector placement</a></li>
+    <li><a href="#collector-placement">Collector placement</a>
+      <ol>
+        <li><a href="#metallb">MetalLB beside k3s ServiceLB</a></li>
+      </ol>
+    </li>
     <li><a href="#system-logs">ClickHouse system logs</a></li>
     <li><a href="#grafana-access">Grafana access</a></li>
     <li><a href="#production">Before production</a></li>

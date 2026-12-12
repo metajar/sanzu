@@ -214,7 +214,7 @@
   <li><strong>Preferred: send the exporters' UDP to Sanzu's collectors.</strong>
     <ul>
       <li>Sanzu's pipeline expects goflow2's framed protobuf on <code>flows-raw</code>. It cannot consume the JSON your Druid supervisor reads.</li>
-      <li>Preserve the exporter source address through the load balancer: <code>externalTrafficPolicy: Local</code> and ClientIP affinity. k3s ServiceLB is not suitable for exporters; put them on a VIP (MetalLB is documented but untested) (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>).</li>
+      <li>Preserve the exporter source address through the load balancer: <code>externalTrafficPolicy: Local</code> and ClientIP affinity. k3s ServiceLB is not suitable for exporters; put them on a VIP (MetalLB layer 2 was tested on k3s; BGP was not) (<a href="https://github.com/metajar/sanzu/blob/main/deploy/helm/README.md">deploy/helm/README.md</a>).</li>
     </ul>
   </li>
   <li><strong>For a parallel run,</strong> duplicate the UDP stream with a UDP fan-out or an exporter-side second destination, so Druid and Sanzu see the same packets. Kafka-level fan-out works only if both consume goflow2 protobuf. Not verified for your collector.</li>

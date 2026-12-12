@@ -330,9 +330,9 @@
     <tr><td><code>goflow2.tolerations</code></td><td><code>[]</code></td><td>Tolerations, both kinds.</td></tr>
     <tr><td><code>goflow2.affinity</code></td><td><code>{}</code></td><td>Affinity, both kinds.</td></tr>
     <tr><td><code>goflow2.service.type</code></td><td><code>LoadBalancer</code></td><td>Service type in front of the collectors.</td></tr>
-    <tr><td><code>goflow2.service.annotations</code></td><td><code>{}</code></td><td>Service annotations, for example MetalLB or Cilium BGP.</td></tr>
+    <tr><td><code>goflow2.service.annotations</code></td><td><code>{}</code></td><td>Service annotations, for example <code>metallb.io/loadBalancerIPs</code> (MetalLB) or Cilium BGP.</td></tr>
     <tr><td><code>goflow2.service.loadBalancerIP</code></td><td><code>""</code></td><td>Requested load balancer address.</td></tr>
-    <tr><td><code>goflow2.service.loadBalancerClass</code></td><td><code>""</code></td><td>Load balancer class.</td></tr>
+    <tr><td><code>goflow2.service.loadBalancerClass</code></td><td><code>""</code></td><td>Load balancer class, for example <code>metallb.io/metallb</code>. Cannot be added to an existing Service.</td></tr>
     <tr><td><code>goflow2.service.netflowPort</code></td><td><code>2055</code></td><td>UDP port for NetFlow and IPFIX.</td></tr>
     <tr><td><code>goflow2.service.sflowPort</code></td><td><code>6343</code></td><td>UDP port for sFlow.</td></tr>
     <tr><td><code>goflow2.flushFreq</code></td><td><code>1s</code></td><td>How often goflow2 flushes records to Kafka (<code>-transport.kafka.flushfreq</code>).</td></tr>
