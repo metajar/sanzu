@@ -338,7 +338,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Panels.** *ClickHouse disk free*, *ClickHouse disk: predicted time until full*, *Table size on disk*.
 
-**Act.** Grow the volume, or shorten TTLs (this deletes history). Remember detached parts and large system logs.
+**Act.** Grow the volume, or shorten TTLs (this deletes history). Remember detached parts and system logs: every system log has a TTL (`clickhouse.queryLogTTLDays` 15, `clickhouse.systemLogTTLDays` 7; Docker the same), but tables ClickHouse renamed after a TTL change (`system.<name>_0`) keep their rows until dropped (`SELECT name, total_bytes FROM system.tables WHERE database = 'system' AND match(name, '_log_[0-9]+$')`). A logger level of `debug` or `trace` (`clickhouse.logger.level`) fills `system.text_log` fast.
 
 ## SanzuDataStale
 

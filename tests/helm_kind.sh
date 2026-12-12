@@ -249,9 +249,16 @@ for p in $(chi_pods); do
         grep -q 'TTL event_date + toIntervalDay(15)' <<<"$eng" || die "$p: system.$t has no 15-day TTL: $eng"
         ttl_report+=" $p/$t"
     done
+    # every other system log: 7 days (clickhouse.systemLogTTLDays), merged with the operator's files
+    bad=$(chq "$p" "SELECT name FROM system.tables WHERE database = 'system' AND endsWith(name, '_log')
+                    AND engine LIKE '%MergeTree' AND name NOT IN ('query_log', 'query_thread_log', 'query_views_log')
+                    AND position(engine_full, '_date + toIntervalDay(7)') = 0")
+    [ -z "$bad" ] || die "$p: system logs without the 7-day TTL: $bad"
+    dbg=$(chq "$p" "SELECT count() FROM system.text_log WHERE level IN ('Debug', 'Trace', 'Test') AND event_time > now() - INTERVAL 5 MINUTE")
+    [ "$dbg" = 0 ] || die "$p: system.text_log has $dbg debug/trace lines (logger level not information?)"
 done
-log "15-day TTL on:$ttl_report"
-SUMMARY+=("query-text log TTL 15 days on:$ttl_report")
+log "15-day TTL on:$ttl_report; every other system log 7 days, no debug lines"
+SUMMARY+=("query-text log TTL 15 days on:$ttl_report; other system logs 7 days; logger information")
 
 # ------------------------------------------------------------------------------- traffic
 phase "generator rows"
