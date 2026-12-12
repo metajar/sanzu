@@ -1,0 +1,26 @@
+FAIL  target 50000 flows/s, need >= 49000/s   FIRST STAGE SHORT: Connect
+  senders sent                     50046 flows/s    1787 datagrams/s  (25 pods, per pod 2001-2002)
+  goflow2 decoded (v9/IPFIX)       50043 flows/s  = 99.99% of sent
+  goflow2 dropped packets              0    kafka dropped flows 0    decoder errors 0
+  kernel UDP RcvbufErrors              0    (0.000% of datagrams)
+  producer buffer peak                27 flows (0.0% of capacity)
+  produced (flows-raw offsets)     50131 /s over 180s
+  consumed (group, last 600s)           0 /s
+  stored (ClickHouse, last 600s)        0 /s   (window 0 /s)
+  lag: end 12514114, max 12514114 rows; slope 50001 rows/s over the tail (limit 250)
+  produced - stored - lag growth over the window: 10146 rows (about 0 once drained)
+  per collector pod (decoded/s, queue drops, kafka drops, RcvbufErrors, buffer peak, CPU mean/max cores):
+    sanzu-goflow2-79d7b964d8-bs4zd       28032      0     0      0      27  0.74/0.78
+    sanzu-goflow2-79d7b964d8-tdc9z       22011      0     0      0      12  0.61/0.64
+  CPU / memory per component (cores mean / max, MiB max, summed over its pods):
+    clickhouse  4 pods    0.77 /   0.81 cores     3770 MiB
+    goflow2     2 pods    1.35 /   1.41 cores      114 MiB
+    kafka       3 pods    0.61 /   0.96 cores     4607 MiB
+    kafka-ops   2 pods    0.01 /   0.01 cores      571 MiB
+    keeper      3 pods    0.13 /   0.20 cores      844 MiB
+    other       1 pods    0.02 /   0.02 cores      452 MiB
+    udpgen     25 pods    0.61 /   0.66 cores      855 MiB
+  FAIL Connect: consumer lag grows 50001 rows/s over the last 600s (limit 250 rows/s)
+  FAIL Connect: consumer group advanced 0/s over the last 600s < 49000/s
+  FAIL Connect: stored 0/s over the last 600s < 49000/s (consumption is short too)
+  note: window 180s is shorter than the 600s tail: whole window used for the tail checks

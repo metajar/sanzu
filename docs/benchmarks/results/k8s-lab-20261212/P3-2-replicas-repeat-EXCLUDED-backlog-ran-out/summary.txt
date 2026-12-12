@@ -1,0 +1,26 @@
+FAIL  target 50000 flows/s, need >= 49000/s
+  produced (kafka offsets)            44 /s over 180s
+  stored   (ClickHouse, window)     8159 /s
+  stored   (last 600s)              8159 /s
+  consumed (group, last 600s)       8300 /s
+  lag: start-of-tail 1634635, end 148710, max 1634635 rows; slope -8155 rows/s (limit 250)
+  produced - stored - lag growth over the window: 25300 rows (about 0 once drained; rows still in flight or lost show here)
+  CPU / memory per component (cores mean / max, MiB max, summed over its pods):
+    clickhouse  4 pods    2.84 /   4.07 cores     4093 MiB
+    connect     2 pods    0.38 /   0.67 cores      804 MiB
+    kafka       3 pods    0.40 /   0.73 cores     4397 MiB
+    kafka-ops   2 pods    0.01 /   0.01 cores      570 MiB
+    keeper      3 pods    0.41 /   0.56 cores      865 MiB
+    other       3 pods    0.02 /   0.03 cores      496 MiB
+  CPU per stored row over the window (mean cores, CPU-us per row):
+    connect        0.38 cores     46.15 us/row
+    clickhouse     2.84 cores    348.05 us/row
+    keeper         0.41 cores     49.92 us/row
+    kafka          0.40 cores     48.96 us/row
+  CPU steal per node (%, mean / max interval):
+    k8s-cp-1               1.20 /   1.43
+    k8s-worker-1           1.35 /   1.80
+    k8s-worker-2           1.48 /   2.02
+  FAIL: produced 44/s < 49000/s: the generators did not deliver the target (Kafka or the loader pods are the limit)
+  FAIL: stored 8159/s over the last 600s < 49000/s
+  note: window 180s is shorter than the 600s tail: whole window used for the tail checks

@@ -1,0 +1,119 @@
+{
+  "verdict": "INVALID",
+  "invalid": [
+    "steal above 5% on node k8s-cp-1 in 4 intervals: t=1797079277 20.3%, t=1797079307 18.1%, t=1797079337 24.1%, t=1797079367 22.7%",
+    "steal mean 21.3% over the window on node k8s-cp-1 is above 5%",
+    "steal above 5% on node k8s-worker-1 in 4 intervals: t=1797079277 35.6%, t=1797079307 36.7%, t=1797079337 38.3%, t=1797079367 38.4%",
+    "steal mean 37.3% over the window on node k8s-worker-1 is above 5%",
+    "steal above 5% on node k8s-worker-2 in 4 intervals: t=1797079277 39.0%, t=1797079307 38.4%, t=1797079337 41.9%, t=1797079367 42.3%",
+    "steal mean 40.4% over the window on node k8s-worker-2 is above 5%"
+  ],
+  "problems": [
+    "produced 4551/s < 4900/s: the generators did not deliver the target (Kafka or the loader pods are the limit)",
+    "stored 4491/s over the last 600s < 4900/s",
+    "consumer lag grows 191 rows/s over the last 600s (limit 25 rows/s)"
+  ],
+  "notes": [
+    "window 120s is shorter than the 600s tail: whole window used for the tail checks"
+  ],
+  "steal_max_pct_limit": 5.0,
+  "steal": {
+    "k8s-cp-1": {
+      "status": "measured",
+      "intervals": 4,
+      "mean_pct": 21.28,
+      "max_pct": 24.08
+    },
+    "k8s-worker-1": {
+      "status": "measured",
+      "intervals": 4,
+      "mean_pct": 37.26,
+      "max_pct": 38.41
+    },
+    "k8s-worker-2": {
+      "status": "measured",
+      "intervals": 4,
+      "mean_pct": 40.41,
+      "max_pct": 42.27
+    }
+  },
+  "steal_max_node_pct": 42.27,
+  "cpu_per_row": {
+    "connect": {
+      "cpu_cores_mean": 1.176,
+      "cpu_us_per_row": 261.84
+    },
+    "clickhouse": {
+      "cpu_cores_mean": 17.65,
+      "cpu_us_per_row": 3930.44
+    },
+    "keeper": {
+      "cpu_cores_mean": 0.968,
+      "cpu_us_per_row": 215.65
+    },
+    "kafka": {
+      "cpu_cores_mean": 2.808,
+      "cpu_us_per_row": 625.4
+    }
+  },
+  "target_per_s": 5000.0,
+  "threshold_per_s": 4900.0,
+  "window_s": 120,
+  "tail_s": 600,
+  "samples": 5,
+  "produced_per_s": 4551,
+  "stored_per_s_window": 4491,
+  "stored_per_s_tail": 4491,
+  "consumed_per_s_tail": 4417,
+  "lag_start_tail": 81814.0,
+  "lag_end_tail": 110797.0,
+  "lag_slope_per_s_tail": 191.1,
+  "lag_slope_limit_per_s": 25.0,
+  "lag_max": 114814.0,
+  "lag_end": 110797.0,
+  "rows_unaccounted": -21772,
+  "cpu": {
+    "clickhouse": {
+      "pods": 4,
+      "cpu_cores_mean": 17.65,
+      "cpu_cores_max": 18.19,
+      "mem_mi_max": 3822
+    },
+    "connect": {
+      "pods": 2,
+      "cpu_cores_mean": 1.18,
+      "cpu_cores_max": 1.21,
+      "mem_mi_max": 925
+    },
+    "kafka": {
+      "pods": 3,
+      "cpu_cores_mean": 2.81,
+      "cpu_cores_max": 3.0,
+      "mem_mi_max": 4371
+    },
+    "kafka-ops": {
+      "pods": 2,
+      "cpu_cores_mean": 0.04,
+      "cpu_cores_max": 0.05,
+      "mem_mi_max": 559
+    },
+    "keeper": {
+      "pods": 3,
+      "cpu_cores_mean": 0.97,
+      "cpu_cores_max": 1.0,
+      "mem_mi_max": 829
+    },
+    "loadgen": {
+      "pods": 5,
+      "cpu_cores_mean": 1.32,
+      "cpu_cores_max": 1.37,
+      "mem_mi_max": 500
+    },
+    "other": {
+      "pods": 3,
+      "cpu_cores_mean": 0.07,
+      "cpu_cores_max": 0.08,
+      "mem_mi_max": 431
+    }
+  }
+}

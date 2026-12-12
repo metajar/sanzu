@@ -1,0 +1,7 @@
+# stored rows per minute of time_received (sanzu.flows, both shards)
+minute	rows	per_s
+2026-12-12 13:07:00	2160	36
+2026-12-12 13:08:00	2960	49
+2026-12-12 13:09:00	3064	51
+2026-12-12 13:10:00	3496	58
+2026-12-12 13:11:00	1616	27

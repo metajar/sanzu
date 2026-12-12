@@ -1,0 +1,3 @@
+target=50000 window=180 interval=30 tail=600 ns=sanzu release=sanzu context=current
+start=2026-12-12T13:04:07Z kafka_probe=sanzu-kafka-dual-0 ch_pods=chi-sanzu-sanzu-0-0-0 chi-sanzu-sanzu-1-0-0
+end=2026-12-12T13:07:13Z

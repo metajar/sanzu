@@ -1,0 +1,106 @@
+{
+  "verdict": "FAIL",
+  "first_short_stage": "Connect",
+  "problems": [
+    "Connect: consumer lag grows 50001 rows/s over the last 600s (limit 250 rows/s)",
+    "Connect: consumer group advanced 0/s over the last 600s < 49000/s",
+    "Connect: stored 0/s over the last 600s < 49000/s (consumption is short too)"
+  ],
+  "notes": [
+    "window 180s is shorter than the 600s tail: whole window used for the tail checks"
+  ],
+  "target_per_s": 50000.0,
+  "threshold_per_s": 49000.0,
+  "window_s": 180,
+  "tail_s": 600,
+  "samples": 7,
+  "sent_per_s": 50046,
+  "sent_packets_per_s": 1787,
+  "sender_pods": 25,
+  "sender_per_pod_per_s_min_max": [
+    2001,
+    2002
+  ],
+  "decoded_per_s": 50043,
+  "decoded_over_sent": 0.9999,
+  "goflow2_dropped_packets": 0.0,
+  "goflow2_kafka_dropped_flows": 0.0,
+  "decoder_errors": 0.0,
+  "kernel_udp_rcvbuf_errors": 0.0,
+  "kernel_udp_loss_ratio": 0.0,
+  "producer_buffer_peak_flows": 27.0,
+  "producer_buffer_peak_frac": 0.0003,
+  "produced_per_s": 50131,
+  "consumed_per_s_tail": 0,
+  "stored_per_s_tail": 0,
+  "stored_per_s_window": 0,
+  "lag_slope_per_s_tail": 50001.1,
+  "lag_slope_limit_per_s": 250.0,
+  "lag_max": 12514114.0,
+  "lag_end": 12514114.0,
+  "rows_unaccounted": 10146,
+  "collectors": {
+    "sanzu-goflow2-79d7b964d8-bs4zd": {
+      "decoded_per_s": 28032,
+      "dropped_packets": 0.0,
+      "kafka_dropped": 0.0,
+      "rcvbuf_errors": 0.0,
+      "buffered_max": 27.0,
+      "cpu_cores_mean": 0.74,
+      "cpu_cores_max": 0.78
+    },
+    "sanzu-goflow2-79d7b964d8-tdc9z": {
+      "decoded_per_s": 22011,
+      "dropped_packets": 0.0,
+      "kafka_dropped": 0.0,
+      "rcvbuf_errors": 0.0,
+      "buffered_max": 12.0,
+      "cpu_cores_mean": 0.61,
+      "cpu_cores_max": 0.64
+    }
+  },
+  "cpu": {
+    "clickhouse": {
+      "pods": 4,
+      "cpu_cores_mean": 0.77,
+      "cpu_cores_max": 0.81,
+      "mem_mi_max": 3770
+    },
+    "goflow2": {
+      "pods": 2,
+      "cpu_cores_mean": 1.35,
+      "cpu_cores_max": 1.41,
+      "mem_mi_max": 114
+    },
+    "kafka": {
+      "pods": 3,
+      "cpu_cores_mean": 0.61,
+      "cpu_cores_max": 0.96,
+      "mem_mi_max": 4607
+    },
+    "kafka-ops": {
+      "pods": 2,
+      "cpu_cores_mean": 0.01,
+      "cpu_cores_max": 0.01,
+      "mem_mi_max": 571
+    },
+    "keeper": {
+      "pods": 3,
+      "cpu_cores_mean": 0.13,
+      "cpu_cores_max": 0.2,
+      "mem_mi_max": 844
+    },
+    "other": {
+      "pods": 1,
+      "cpu_cores_mean": 0.02,
+      "cpu_cores_max": 0.02,
+      "mem_mi_max": 452
+    },
+    "udpgen": {
+      "pods": 25,
+      "cpu_cores_mean": 0.61,
+      "cpu_cores_max": 0.66,
+      "mem_mi_max": 855
+    }
+  }
+}
