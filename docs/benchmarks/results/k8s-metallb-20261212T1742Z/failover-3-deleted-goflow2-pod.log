@@ -1,0 +1,6 @@
+2026-12-12T10:47:25.549333406-07:00 time=2026-12-12T17:47:25.549Z level=INFO msg="starting GoFlow2"
+2026-12-12T10:47:25.549391682-07:00 time=2026-12-12T17:47:25.549Z level=INFO msg="starting collection" scheme=netflow hostname="" port=2055 count=1 workers=2 blocking=false queue_size=1500
+2026-12-12T10:47:25.549692452-07:00 time=2026-12-12T17:47:25.549Z level=INFO msg="starting collection" scheme=sflow hostname="" port=6343 count=1 workers=2 blocking=false queue_size=1500
+2026-12-12T10:55:49.343546102-07:00 time=2026-12-12T17:55:49.343Z level=INFO msg="kafka producer closed" flows_not_delivered=0 flows_dropped_since_start=0 close_deadline_expired=false close_timeout=1m0s
+2026-12-12T10:55:49.343581664-07:00 time=2026-12-12T17:55:49.343Z level=INFO msg="transporter closed"
+2026-12-12T10:55:49.343585674-07:00 time=2026-12-12T17:55:49.343Z level=INFO msg="closed HTTP server" http=:8080

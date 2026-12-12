@@ -1,0 +1,4 @@
+# MetalLB 0.16.2 on the k3s lab (R7): L2 only, only Services that ask for this class.
+loadBalancerClass: metallb.io/metallb
+frrk8s:
+  enabled: false

@@ -1,0 +1,16 @@
+17:51:58.075 announcing node k8s-worker-1, goflow2 pod there sanzu-goflow2-66b549d7c5-t7ldq, VIP MAC bc:24:11:f6:20:04
+17:51:58.102 VIP MAC bc:24:11:f6:20:04
+17:52:01.092 DELETE pod sanzu-goflow2-66b549d7c5-t7ldq
+17:52:01.254 event IPAllocated   Assigned IP ["192.168.1.240"]
+17:52:01.265 event nodeAssigned   announcing from node "k8s-worker-2" with protocol "layer2"
+17:52:01.272 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:52:01.504 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:52:01.510 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:52:01.517 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:52:02.265 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:52:02.282 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:52:02.293 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:52:02.302 event UnAvailableLoadBalancer   There are no available nodes for LoadBalancer
+17:52:02.312 event IPAllocated               Assigned IP ["192.168.1.240"]
+17:52:02.322 event nodeAssigned              announcing from node "k8s-worker-2" with protocol "layer2"
+17:54:28.610 end; goflow2 pods: sanzu-goflow2-66b549d7c5-gwghg@k8s-worker-1(2/2) sanzu-goflow2-66b549d7c5-zqldn@k8s-worker-2(2/2) 
