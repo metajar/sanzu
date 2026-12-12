@@ -157,6 +157,14 @@ unanswered (`system.processes` / `query_log` by its address; up to 6 freezes, el
 unanswered INSERT identically, and with the block ids gone that would store it twice, which is the window violation
 itself and not what a replay does.
 
+**Open finding (sink, 2026-12-12): a second consumer joining under backlog can store rows twice.** Seen in 3 of the
+`replay-late` attempts, once with sink DEBUG logs (`EO_LOG_LEVEL=DEBUG`) on an attempt that missed before anything
+was frozen or the window changed. The old owner of partitions 12 and 13 was still writing its buffered blocks after
+the new owner had started on them. The new owner looked up stored rows, spent 9 s confirming the hits, then sent an
+INSERT that still held 647 + 358 rows the old owner had inserted after that lookup. Its first offset differs from
+the old owner's, so the token differs and the dedup window does not catch it: 1,005 duplicate rows. `replay-late`
+keeps failing on this until the sink is fixed.
+
 **How `mv-race` arms its constraint.** `ADD`/`DROP CONSTRAINT` on a Replicated table runs on one replica per shard
 and the others apply it from the replication log, so writer A's INSERT could land where it was not yet in force.
 Both run with `SETTINGS alter_sync = 2`, and every replica's table definition is then checked (present before A,
