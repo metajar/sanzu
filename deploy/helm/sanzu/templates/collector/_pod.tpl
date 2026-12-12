@@ -63,6 +63,7 @@ spec:
         {{- if $v.producer.idempotent }}
         - -transport.kafka.idempotent
         {{- end }}
+        - -transport.kafka.maxopenrequests={{ $v.producer.maxOpenRequests }}
         - -transport.kafka.retry.max={{ $v.producer.retryMax }}
         - -transport.kafka.retry.backoff={{ $v.producer.retryBackoff }}
         - -transport.kafka.metadata.retry.max={{ $v.producer.metadataRetryMax }}

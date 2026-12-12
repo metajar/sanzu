@@ -260,10 +260,11 @@ goflow2:
   # acks=1 and gives up on a flow after ~0.3 s.
   producer:
     acks: all                 # every in-sync replica; none | local | all
-    # Off on purpose: sarama v1.38.1's idempotent producer fails a flow with "message out of
-    # sequence added to a batch" after a retry (goflow2/README.md, "Producer"), so it loses flows
-    # where it should not. Turn it on only with a goflow2 build on a newer sarama.
-    idempotent: false
+    # Idempotent producer (needs the Sanzu build on sarama v1.62, goflow2/README.md, "Producer"):
+    # a produce retried after a lost acknowledgement is not written twice. Forces acks=all and
+    # one in-flight request per broker.
+    idempotent: true
+    maxOpenRequests: 1        # one unacknowledged produce per broker: a retry cannot reorder batches
     retryMax: 600             # produce retries x retryBackoff = 60 s of leader movement ...
     retryBackoff: 100ms
     metadataRetryMax: 600     # ... and the same for finding the new leader (a flow is dropped,

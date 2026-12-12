@@ -116,13 +116,13 @@ def check_goflow2(docs, case):
         t.ok(a in args, f"{case}: goflow2 arg {a}")
     # Producer that rides out a broker restart (goflow2/README.md, "Producer"): the same flags and
     # values as deploy/docker/collector.yaml. The retry budgets must cover >= 60 s of leader movement.
-    producer = ["-transport.kafka.acks=all",
+    producer = ["-transport.kafka.acks=all", "-transport.kafka.idempotent", "-transport.kafka.maxopenrequests=1",
                 "-transport.kafka.retry.max=600", "-transport.kafka.retry.backoff=100ms",
                 "-transport.kafka.metadata.retry.max=600", "-transport.kafka.metadata.retry.backoff=100ms",
                 "-transport.kafka.metadata.refresh=1m", "-transport.kafka.buffer.messages=100000"]
     for a in producer:
         t.ok(a in args, f"{case}: goflow2 producer arg {a}")
-    t.ok("-transport.kafka.idempotent" not in args, f"{case}: goflow2 idempotent producer is off (sarama v1.38.1 bug)")
+    t.eq(sorted(a for a in args if a.startswith("-transport.kafka.") and args.count(a) > 1), [], f"{case}: no goflow2 transport flag twice")
     if case == "default":
         dflags = [l.strip()[2:] for l in docker.splitlines() if l.strip().startswith("- -transport.kafka.")]
         t.ok(all(a in dflags for a in producer), f"{case}: goflow2 producer flags match Docker ({dflags})")

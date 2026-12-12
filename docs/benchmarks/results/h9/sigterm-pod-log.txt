@@ -1,0 +1,2 @@
+time=2026-12-12T00:03:44.738Z level=INFO msg="transporter closed"
+time=2026-12-12T00:03:44.738Z level=INFO msg="closed HTTP server" http=:8080
