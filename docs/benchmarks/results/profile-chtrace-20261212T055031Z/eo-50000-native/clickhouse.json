@@ -1,0 +1,1511 @@
+{
+ "t0": 1797054772,
+ "t1": 1797054805,
+ "replicas": {
+  "clickhouse-01": {
+   "trace": {
+    "by_thread": [
+     {
+      "thread_name": "IntersrvHandler",
+      "samples": 224,
+      "pct": 30.8
+     },
+     {
+      "thread_name": "BgSchPool",
+      "samples": 100,
+      "pct": 13.8
+     },
+     {
+      "thread_name": "AsyncMetrics",
+      "samples": 92,
+      "pct": 12.7
+     },
+     {
+      "thread_name": "ThreadPool",
+      "samples": 68,
+      "pct": 9.4
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "samples": 68,
+      "pct": 9.4
+     },
+     {
+      "thread_name": "ZooKeeperSend",
+      "samples": 48,
+      "pct": 6.6
+     },
+     {
+      "thread_name": "HTTPHandler",
+      "samples": 38,
+      "pct": 5.2
+     },
+     {
+      "thread_name": "RuntimeData",
+      "samples": 22,
+      "pct": 3
+     },
+     {
+      "thread_name": "PoolDelayExec",
+      "samples": 14,
+      "pct": 1.9
+     },
+     {
+      "thread_name": "Fetch",
+      "samples": 12,
+      "pct": 1.7
+     },
+     {
+      "thread_name": "MergeMutate",
+      "samples": 11,
+      "pct": 1.5
+     },
+     {
+      "thread_name": "MemoryWorker",
+      "samples": 9,
+      "pct": 1.2
+     },
+     {
+      "thread_name": "BgStrmSchPool",
+      "samples": 8,
+      "pct": 1.1
+     },
+     {
+      "thread_name": "DistrOutStrProc",
+      "samples": 4,
+      "pct": 0.6
+     },
+     {
+      "thread_name": "ExternalLoader",
+      "samples": 2,
+      "pct": 0.3
+     },
+     {
+      "thread_name": "ErrorLog",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "ConfigReloader",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "Collector",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "AggrZooLog",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "BgMBSchPool",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "Formatter",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "BgBufSchPool",
+      "samples": 1,
+      "pct": 0.1
+     }
+    ],
+    "top_leaf_symbols": [
+     {
+      "thread_name": "IntersrvHandler",
+      "leaf": "__send",
+      "samples": 83
+     },
+     {
+      "thread_name": "AsyncMetrics",
+      "leaf": "__send",
+      "samples": 59
+     },
+     {
+      "thread_name": "ThreadPool",
+      "leaf": "",
+      "samples": 48
+     },
+     {
+      "thread_name": "ZooKeeperSend",
+      "leaf": "__send",
+      "samples": 36
+     },
+     {
+      "thread_name": "IntersrvHandler",
+      "leaf": "__madvise",
+      "samples": 32
+     },
+     {
+      "thread_name": "IntersrvHandler",
+      "leaf": "__xstat64",
+      "samples": 21
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "__madvise",
+      "samples": 20
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "__madvise",
+      "samples": 20
+     },
+     {
+      "thread_name": "AsyncMetrics",
+      "leaf": "pread",
+      "samples": 19
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "",
+      "samples": 10
+     },
+     {
+      "thread_name": "IntersrvHandler",
+      "leaf": "poll",
+      "samples": 10
+     },
+     {
+      "thread_name": "HTTPHandler",
+      "leaf": "__madvise",
+      "samples": 8
+     },
+     {
+      "thread_name": "IntersrvHandler",
+      "leaf": "__open",
+      "samples": 8
+     },
+     {
+      "thread_name": "MemoryWorker",
+      "leaf": "__read",
+      "samples": 7
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "je_sallocx",
+      "samples": 7
+     },
+     {
+      "thread_name": "ThreadPool",
+      "leaf": "__madvise",
+      "samples": 6
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "pthread_cond_signal",
+      "samples": 6
+     },
+     {
+      "thread_name": "PoolDelayExec",
+      "leaf": "",
+      "samples": 5
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "recv",
+      "samples": 5
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "pthread_cond_broadcast",
+      "samples": 5
+     },
+     {
+      "thread_name": "IntersrvHandler",
+      "leaf": "__llvm_libc::memcpy_ge64_baseline(__llvm_libc::cpp::byte*, __llvm_libc::cpp::byte const*, unsigned long)",
+      "samples": 5
+     },
+     {
+      "thread_name": "IntersrvHandler",
+      "leaf": "syscall",
+      "samples": 4
+     },
+     {
+      "thread_name": "RuntimeData",
+      "leaf": "__madvise",
+      "samples": 4
+     },
+     {
+      "thread_name": "ThreadPool",
+      "leaf": "__sched_yield",
+      "samples": 4
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "",
+      "samples": 4
+     },
+     {
+      "thread_name": "PoolDelayExec",
+      "leaf": "pthread_cond_signal",
+      "samples": 4
+     },
+     {
+      "thread_name": "ThreadPool",
+      "leaf": "void std::__1::__function::__policy_func<void ()>::__call_func[abi:fqe220101]<ThreadFromGlobalPoolImpl<true, true>::ThreadFromGlobalPoolImpl<DB::AsynchronousInsertQueue::AsynchronousInsertQueue(std::__1::shared_ptr<DB::Context const>, unsigned long, bool)::$_0>(DB::AsynchronousInsertQueue::AsynchronousInsertQueue(std::__1::shared_ptr<DB::Context const>, unsigned long, bool)::$_0&&)::'lambda'()>(std::__1::__function::__policy_storage const*)",
+      "samples": 3
+     },
+     {
+      "thread_name": "HTTPHandler",
+      "leaf": "CurrentMemoryTracker::allocImpl(long, bool)",
+      "samples": 3
+     },
+     {
+      "thread_name": "IntersrvHandler",
+      "leaf": "",
+      "samples": 3
+     },
+     {
+      "thread_name": "IntersrvHandler",
+      "leaf": "memmove",
+      "samples": 3
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "__statfs",
+      "samples": 3
+     },
+     {
+      "thread_name": "BgStrmSchPool",
+      "leaf": "",
+      "samples": 3
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "je_sallocx",
+      "samples": 3
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "arena_ptr_array_flush",
+      "samples": 3
+     },
+     {
+      "thread_name": "RuntimeData",
+      "leaf": "DB::ColumnString::index(DB::IColumn const&, unsigned long) const",
+      "samples": 3
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "DB::MergeTreeData::getDataPartsVectorForInternalUsage(std::initializer_list<DB::MergeTreeDataPartState> const&, std::initializer_list<DB::MergeTreePartInfo::Kind> const&, DB::DataPartsAnyLock const&, std::__1::vector<DB::MergeTreeDataPartState, std::__1::allocator<DB::MergeTreeDataPartState>>*) const",
+      "samples": 3
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "DB::ReplicatedMergeTreeQueue::isCoveredByFuturePartsImpl(DB::ReplicatedMergeTreeLogEntry const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const&, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>&, std::__1::unique_lock<DB::SharedMutex>&, std::__1::vector<std::__1::shared_ptr<DB::ReplicatedMergeTreeLogEntry>, std::__1::allocator<std::__1::shared_ptr<DB::ReplicatedMergeTreeLogEntry>>>*) const",
+      "samples": 2
+     },
+     {
+      "thread_name": "IntersrvHandler",
+      "leaf": "je_sallocx",
+      "samples": 2
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "void fmt::v12::detail::parse_format_string<char, fmt::v12::detail::format_handler<char>>(fmt::v12::basic_string_view<char>, fmt::v12::detail::format_handler<char>&&)",
+      "samples": 2
+     },
+     {
+      "thread_name": "AsyncMetrics",
+      "leaf": "DB::MergeTreeData::getMaxPartsCountAndSizeForPartitionWithState(DB::MergeTreeDataPartState) const",
+      "samples": 2
+     }
+    ],
+    "period_ns": "10000000"
+   },
+   "queries": [
+    {
+     "user": "sanzu_ingest",
+     "kind": "Insert",
+     "initial": 1,
+     "n": 108,
+     "cpu_s": 39.326,
+     "wall_s": 282.5,
+     "read_rows": 3995640,
+     "written_rows": 1717159,
+     "sample": "INSERT INTO sanzu.flows FORMAT JSONEachRow\n"
+    },
+    {
+     "user": "sanzu_ingest",
+     "kind": "Select",
+     "initial": 1,
+     "n": 15,
+     "cpu_s": 1.91,
+     "wall_s": 17.7,
+     "read_rows": 5686,
+     "written_rows": 0,
+     "sample": "SELECT h, bitmapToArray(bitmapAnd(groupBitmapMergeState(s), bitmapBuild(CAST([15796,15797,"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 1,
+     "cpu_s": 0.257,
+     "wall_s": 1.04,
+     "read_rows": 245243,
+     "written_rows": 0,
+     "sample": "SELECT name, value, labels, help, type FROM ( SELECT 'sanzu_exporter_last_flow_age_seconds"
+    },
+    {
+     "user": "default",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.114,
+     "wall_s": 0.73,
+     "read_rows": 4166524,
+     "written_rows": 0,
+     "sample": "SELECT count() FROM sanzu.flows WHERE time_received >= toDateTime(1797054670)"
+    },
+    {
+     "user": "sanzu_ingest",
+     "kind": "Select",
+     "initial": 1,
+     "n": 1,
+     "cpu_s": 0.1,
+     "wall_s": 1.09,
+     "read_rows": 302959,
+     "written_rows": 0,
+     "sample": "SELECT hostName() AS h, _part AS part, kafka_offset AS o, toUnixTimestamp(time_received) A"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 3,
+     "cpu_s": 0.037,
+     "wall_s": 0.33,
+     "read_rows": 1169,
+     "written_rows": 0,
+     "sample": "SELECT name, value, map('database', database, 'table', table) AS labels, help, 'gauge' AS "
+    },
+    {
+     "user": "sanzu_ingest",
+     "kind": "Select",
+     "initial": 1,
+     "n": 4,
+     "cpu_s": 0.036,
+     "wall_s": 0.24,
+     "read_rows": 7296,
+     "written_rows": 0,
+     "sample": "SELECT value FROM system.settings WHERE name = 'deduplicate_blocks_in_dependent_materializ"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 1,
+     "cpu_s": 0.027,
+     "wall_s": 0.11,
+     "read_rows": 55,
+     "written_rows": 0,
+     "sample": "SELECT name, value, labels, help, type FROM ( SELECT 'sanzu_rollup_mismatch_hours' AS name"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.015,
+     "wall_s": 0.19,
+     "read_rows": 487,
+     "written_rows": 0,
+     "sample": "SELECT 'sanzu_clickhouse_table_rows' AS name, sum(rows) AS value, map('database', database"
+    },
+    {
+     "user": "default",
+     "kind": "Select",
+     "initial": 1,
+     "n": 8,
+     "cpu_s": 0.014,
+     "wall_s": 0.17,
+     "read_rows": 8,
+     "written_rows": 0,
+     "sample": "SELECT 1"
+    },
+    {
+     "user": "sanzu_ingest",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.013,
+     "wall_s": 0.29,
+     "read_rows": 4,
+     "written_rows": 0,
+     "sample": "SELECT shard_num, shard_weight, replica_num, host_name, port FROM system.clusters WHERE cl"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 1,
+     "cpu_s": 0.013,
+     "wall_s": 0.1,
+     "read_rows": 8,
+     "written_rows": 0,
+     "sample": "SELECT name, value, labels, help, type FROM ( SELECT 'sanzu_provenance_duplicate_rows' AS "
+    },
+    {
+     "user": "sanzu_ingest",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.011,
+     "wall_s": 0.1,
+     "read_rows": 2,
+     "written_rows": 0,
+     "sample": "SELECT timezone() AS tz FORMAT JSONEachRow"
+    },
+    {
+     "user": "sanzu_ingest",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.009,
+     "wall_s": 0.12,
+     "read_rows": 736,
+     "written_rows": 0,
+     "sample": "SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window"
+    },
+    {
+     "user": "sanzu_ingest",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.008,
+     "wall_s": 0.02,
+     "read_rows": 2,
+     "written_rows": 0,
+     "sample": "SELECT engine_full FROM system.tables WHERE database = 'sanzu' AND name = 'flows_local' FO"
+    }
+   ],
+   "views": [
+    {
+     "view_name": "sanzu.flows_5m_mv",
+     "view_type": "Materialized",
+     "n": 108,
+     "cpu_s": 5.893,
+     "wall_s": 45.09,
+     "read_rows": 665940,
+     "written_rows": 81769
+    },
+    {
+     "view_name": "sanzu.flows_1h_mv",
+     "view_type": "Materialized",
+     "n": 108,
+     "cpu_s": 5.645,
+     "wall_s": 44.1,
+     "read_rows": 665940,
+     "written_rows": 81769
+    },
+    {
+     "view_name": "sanzu.flows_1m_mv",
+     "view_type": "Materialized",
+     "n": 108,
+     "cpu_s": 5.541,
+     "wall_s": 38.51,
+     "read_rows": 665940,
+     "written_rows": 84555
+    },
+    {
+     "view_name": "sanzu.flows_distinct_1h_mv",
+     "view_type": "Materialized",
+     "n": 108,
+     "cpu_s": 1.695,
+     "wall_s": 20.74,
+     "read_rows": 665940,
+     "written_rows": 68593
+    },
+    {
+     "view_name": "sanzu.flows_distinct_5m_mv",
+     "view_type": "Materialized",
+     "n": 108,
+     "cpu_s": 1.68,
+     "wall_s": 21.22,
+     "read_rows": 665940,
+     "written_rows": 68593
+    }
+   ],
+   "part_log": [
+    {
+     "event_type": "MergeParts",
+     "table": "flows_local",
+     "n": 3,
+     "cpu_s": 2.358,
+     "wall_s": 12.32,
+     "rows": 341203,
+     "read_rows": 341203,
+     "bytes": 6622049
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_1m_local",
+     "n": 3,
+     "cpu_s": 1.436,
+     "wall_s": 7.83,
+     "rows": 82030,
+     "read_rows": 94750,
+     "bytes": 3077622
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "query_metric_log",
+     "n": 1,
+     "cpu_s": 1.118,
+     "wall_s": 5.6,
+     "rows": 986,
+     "read_rows": 986,
+     "bytes": 578213
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_local",
+     "n": 3,
+     "cpu_s": 0,
+     "wall_s": 2.09,
+     "rows": 573641,
+     "read_rows": 0,
+     "bytes": 8688505
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_5m_local",
+     "n": 1,
+     "cpu_s": 0.351,
+     "wall_s": 1.62,
+     "rows": 19975,
+     "read_rows": 24093,
+     "bytes": 750932
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_1h_local",
+     "n": 1,
+     "cpu_s": 0.145,
+     "wall_s": 0.92,
+     "rows": 4115,
+     "read_rows": 4115,
+     "bytes": 168379
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_1m_local",
+     "n": 2,
+     "cpu_s": 0,
+     "wall_s": 0.71,
+     "rows": 60665,
+     "read_rows": 0,
+     "bytes": 2286806
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "part_log",
+     "n": 1,
+     "cpu_s": 0.084,
+     "wall_s": 0.61,
+     "rows": 2302,
+     "read_rows": 2302,
+     "bytes": 438724
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "processors_profile_log",
+     "n": 1,
+     "cpu_s": 0.123,
+     "wall_s": 0.6,
+     "rows": 56712,
+     "read_rows": 56712,
+     "bytes": 1972523
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_5m_local",
+     "n": 2,
+     "cpu_s": 0,
+     "wall_s": 0.55,
+     "rows": 39950,
+     "read_rows": 0,
+     "bytes": 1509559
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_distinct_1h_local",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0.37,
+     "rows": 16341,
+     "read_rows": 0,
+     "bytes": 477214
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "query_log",
+     "n": 1,
+     "cpu_s": 0.069,
+     "wall_s": 0.3,
+     "rows": 1234,
+     "read_rows": 1234,
+     "bytes": 1223015
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_distinct_5m_local",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0.22,
+     "rows": 16341,
+     "read_rows": 0,
+     "bytes": 477214
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "query_views_log",
+     "n": 1,
+     "cpu_s": 0.035,
+     "wall_s": 0.2,
+     "rows": 1470,
+     "read_rows": 1470,
+     "bytes": 264797
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "aggregated_zookeeper_log",
+     "n": 2,
+     "cpu_s": 0.041,
+     "wall_s": 0.15,
+     "rows": 19941,
+     "read_rows": 19941,
+     "bytes": 365873
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "background_schedule_pool_log",
+     "n": 1,
+     "cpu_s": 0.019,
+     "wall_s": 0.03,
+     "rows": 1635,
+     "read_rows": 1635,
+     "bytes": 90358
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "query_metric_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "background_schedule_pool_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_local",
+     "n": 3,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "query_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "aggregated_zookeeper_log",
+     "n": 2,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "part_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "query_views_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_1h_local",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_1m_local",
+     "n": 3,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "processors_profile_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_5m_local",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    }
+   ],
+   "new_parts": [
+    {
+     "n": 701,
+     "rows": 1163347
+    }
+   ],
+   "parts": [
+    {
+     "max_parts_per_partition": 9
+    }
+   ]
+  },
+  "clickhouse-02": {
+   "trace": {
+    "by_thread": [
+     {
+      "thread_name": "Fetch",
+      "samples": 470,
+      "pct": 45
+     },
+     {
+      "thread_name": "ThreadPool",
+      "samples": 126,
+      "pct": 12.1
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "samples": 99,
+      "pct": 9.5
+     },
+     {
+      "thread_name": "BgSchPool",
+      "samples": 87,
+      "pct": 8.3
+     },
+     {
+      "thread_name": "ZooKeeperSend",
+      "samples": 84,
+      "pct": 8
+     },
+     {
+      "thread_name": "AsyncMetrics",
+      "samples": 77,
+      "pct": 7.4
+     },
+     {
+      "thread_name": "MergeMutate",
+      "samples": 33,
+      "pct": 3.2
+     },
+     {
+      "thread_name": "PoolDelayExec",
+      "samples": 16,
+      "pct": 1.5
+     },
+     {
+      "thread_name": "MemoryWorker",
+      "samples": 13,
+      "pct": 1.2
+     },
+     {
+      "thread_name": "TCPHandler",
+      "samples": 10,
+      "pct": 1
+     },
+     {
+      "thread_name": "BgStrmSchPool",
+      "samples": 7,
+      "pct": 0.7
+     },
+     {
+      "thread_name": "IntersrvHandler",
+      "samples": 6,
+      "pct": 0.6
+     },
+     {
+      "thread_name": "QueryPullPipeEx",
+      "samples": 4,
+      "pct": 0.4
+     },
+     {
+      "thread_name": "ConfigReloader",
+      "samples": 2,
+      "pct": 0.2
+     },
+     {
+      "thread_name": "AggrZooLog",
+      "samples": 2,
+      "pct": 0.2
+     },
+     {
+      "thread_name": "ExternalLoader",
+      "samples": 2,
+      "pct": 0.2
+     },
+     {
+      "thread_name": "Common",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "MetricLog",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "PrometheusHndlr",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "BgMBSchPool",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "BgDistSchPool",
+      "samples": 1,
+      "pct": 0.1
+     },
+     {
+      "thread_name": "BgBufSchPool",
+      "samples": 1,
+      "pct": 0.1
+     }
+    ],
+    "top_leaf_symbols": [
+     {
+      "thread_name": "ThreadPool",
+      "leaf": "",
+      "samples": 104
+     },
+     {
+      "thread_name": "AsyncMetrics",
+      "leaf": "__send",
+      "samples": 56
+     },
+     {
+      "thread_name": "ZooKeeperSend",
+      "leaf": "__send",
+      "samples": 49
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "recv",
+      "samples": 45
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "__xstat64",
+      "samples": 39
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "readlink",
+      "samples": 36
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "__open",
+      "samples": 35
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "__madvise",
+      "samples": 30
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "poll",
+      "samples": 26
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "",
+      "samples": 24
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "recv",
+      "samples": 20
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "je_sallocx",
+      "samples": 17
+     },
+     {
+      "thread_name": "AsyncMetrics",
+      "leaf": "pread",
+      "samples": 14
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "poll",
+      "samples": 14
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "",
+      "samples": 13
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "__write",
+      "samples": 13
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "pthread_cond_signal",
+      "samples": 12
+     },
+     {
+      "thread_name": "ZooKeeperSend",
+      "leaf": "",
+      "samples": 11
+     },
+     {
+      "thread_name": "ThreadPool",
+      "leaf": "void std::__1::__function::__policy_func<void ()>::__call_func[abi:fqe220101]<ThreadFromGlobalPoolImpl<true, true>::ThreadFromGlobalPoolImpl<DB::AsynchronousInsertQueue::AsynchronousInsertQueue(std::__1::shared_ptr<DB::Context const>, unsigned long, bool)::$_0>(DB::AsynchronousInsertQueue::AsynchronousInsertQueue(std::__1::shared_ptr<DB::Context const>, unsigned long, bool)::$_0&&)::'lambda'()>(std::__1::__function::__policy_storage const*)",
+      "samples": 11
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "je_sallocx",
+      "samples": 11
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "mkdir",
+      "samples": 10
+     },
+     {
+      "thread_name": "PoolDelayExec",
+      "leaf": "",
+      "samples": 10
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "pthread_cond_broadcast",
+      "samples": 10
+     },
+     {
+      "thread_name": "MemoryWorker",
+      "leaf": "__read",
+      "samples": 8
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "pthread_cond_signal",
+      "samples": 7
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "__madvise",
+      "samples": 6
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "DB::AggregatedZooKeeperLog::observe(long, int, std::__1::filesystem::path const&, unsigned long, Coordination::Error, DB::StaticString, bool)",
+      "samples": 6
+     },
+     {
+      "thread_name": "ZooKeeperSend",
+      "leaf": "void std::__1::__function::__policy_func<void ()>::__call_func[abi:fqe220101]<ThreadFromGlobalPoolImpl<true, true>::ThreadFromGlobalPoolImpl<Coordination::ZooKeeper::ZooKeeper(std::__1::vector<zkutil::ShuffleHost, std::__1::allocator<zkutil::ShuffleHost>> const&, zkutil::ZooKeeperArgs const&, std::__1::shared_ptr<DB::ZooKeeperLog>, std::__1::shared_ptr<DB::AggregatedZooKeeperLog>)::$_0>(Coordination::ZooKeeper::ZooKeeper(std::__1::vector<zkutil::ShuffleHost, std::__1::allocator<zkutil::ShuffleHost>> const&, zkutil::ZooKeeperArgs const&, std::__1::shared_ptr<DB::ZooKeeperLog>, std::__1::shared_ptr<DB::AggregatedZooKeeperLog>)::$_0&&)::'lambda'()>(std::__1::__function::__policy_storage const*)",
+      "samples": 6
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "__llvm_libc::memcpy_ge64_baseline(__llvm_libc::cpp::byte*, __llvm_libc::cpp::byte const*, unsigned long)",
+      "samples": 6
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "je_sallocx",
+      "samples": 5
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "memmove",
+      "samples": 5
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "pread",
+      "samples": 5
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "faccessat",
+      "samples": 4
+     },
+     {
+      "thread_name": "Fetch",
+      "leaf": "CurrentMemoryTracker::allocImpl(long, bool)",
+      "samples": 4
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "void std::__1::vector<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>, std::__1::allocator<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>>::__init_with_size[abi:fqe220101]<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>*, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>*>(std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>*, std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>*, unsigned long)",
+      "samples": 4
+     },
+     {
+      "thread_name": "PoolDelayExec",
+      "leaf": "pthread_cond_signal",
+      "samples": 3
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "ProfileEvents::Counters::increment(StrongTypedef<unsigned long, ProfileEvents::EventTag>, unsigned long)",
+      "samples": 3
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "",
+      "samples": 3
+     },
+     {
+      "thread_name": "BgSchPool",
+      "leaf": "LogSeriesLimiter::LogSeriesLimiter(std::__1::shared_ptr<Poco::Logger>, unsigned long, long)",
+      "samples": 3
+     },
+     {
+      "thread_name": "ZooKeeperRecv",
+      "leaf": "Coordination::ZooKeeper::observeOperation(Coordination::ZooKeeperRequest const*, Coordination::Response const*, unsigned long, DB::StaticString, bool)",
+      "samples": 3
+     }
+    ],
+    "period_ns": "10000000"
+   },
+   "queries": [
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.017,
+     "wall_s": 0.02,
+     "read_rows": 78,
+     "written_rows": 0,
+     "sample": "SELECT name, value, map('database', database, 'table', table) AS labels, help, 'gauge' AS "
+    },
+    {
+     "user": "default",
+     "kind": "Select",
+     "initial": 1,
+     "n": 10,
+     "cpu_s": 0.014,
+     "wall_s": 0.02,
+     "read_rows": 10,
+     "written_rows": 0,
+     "sample": "SELECT 1"
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 1,
+     "cpu_s": 0.009,
+     "wall_s": 0.02,
+     "read_rows": 8,
+     "written_rows": 0,
+     "sample": "SELECT name, value, labels, help, type FROM ( SELECT 'sanzu_provenance_duplicate_rows' AS "
+    },
+    {
+     "user": "sanzu_metrics",
+     "kind": "Select",
+     "initial": 1,
+     "n": 2,
+     "cpu_s": 0.008,
+     "wall_s": 0.01,
+     "read_rows": 59,
+     "written_rows": 0,
+     "sample": "SELECT 'sanzu_clickhouse_table_rows' AS name, sum(rows) AS value, map('database', database"
+    }
+   ],
+   "views": [],
+   "part_log": [
+    {
+     "event_type": "MergeParts",
+     "table": "flows_local",
+     "n": 20,
+     "cpu_s": 12.495,
+     "wall_s": 14.07,
+     "rows": 4157716,
+     "read_rows": 4157716,
+     "bytes": 55661500
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_local",
+     "n": 107,
+     "cpu_s": 0,
+     "wall_s": 10.26,
+     "rows": 656305,
+     "read_rows": 0,
+     "bytes": 15781258
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_distinct_5m_local",
+     "n": 108,
+     "cpu_s": 0,
+     "wall_s": 9.56,
+     "rows": 68400,
+     "read_rows": 0,
+     "bytes": 2341620
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_5m_local",
+     "n": 109,
+     "cpu_s": 0,
+     "wall_s": 9.51,
+     "rows": 82220,
+     "read_rows": 0,
+     "bytes": 5439071
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_1m_local",
+     "n": 106,
+     "cpu_s": 0,
+     "wall_s": 9,
+     "rows": 83137,
+     "read_rows": 0,
+     "bytes": 5384241
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_1h_local",
+     "n": 109,
+     "cpu_s": 0,
+     "wall_s": 8.92,
+     "rows": 82220,
+     "read_rows": 0,
+     "bytes": 5439068
+    },
+    {
+     "event_type": "DownloadPart",
+     "table": "flows_distinct_1h_local",
+     "n": 109,
+     "cpu_s": 0,
+     "wall_s": 8.74,
+     "rows": 69250,
+     "read_rows": 0,
+     "bytes": 2367909
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_1m_local",
+     "n": 20,
+     "cpu_s": 5.061,
+     "wall_s": 6.15,
+     "rows": 582811,
+     "read_rows": 659829,
+     "bytes": 21954888
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_5m_local",
+     "n": 21,
+     "cpu_s": 4.239,
+     "wall_s": 5.26,
+     "rows": 419475,
+     "read_rows": 500398,
+     "bytes": 15862358
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_1h_local",
+     "n": 22,
+     "cpu_s": 4.123,
+     "wall_s": 5.22,
+     "rows": 423590,
+     "read_rows": 507668,
+     "bytes": 16033835
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_distinct_1h_local",
+     "n": 21,
+     "cpu_s": 0.831,
+     "wall_s": 1.56,
+     "rows": 330033,
+     "read_rows": 399818,
+     "bytes": 9644474
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "flows_distinct_5m_local",
+     "n": 22,
+     "cpu_s": 0.733,
+     "wall_s": 1.4,
+     "rows": 359502,
+     "read_rows": 430168,
+     "bytes": 10498708
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "metric_log",
+     "n": 1,
+     "cpu_s": 0.785,
+     "wall_s": 0.9,
+     "rows": 124,
+     "read_rows": 124,
+     "bytes": 455840
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "text_log",
+     "n": 1,
+     "cpu_s": 0.103,
+     "wall_s": 0.12,
+     "rows": 66574,
+     "read_rows": 66574,
+     "bytes": 2778117
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "processors_profile_log",
+     "n": 1,
+     "cpu_s": 0.059,
+     "wall_s": 0.08,
+     "rows": 34317,
+     "read_rows": 34317,
+     "bytes": 1211439
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "asynchronous_metric_log",
+     "n": 1,
+     "cpu_s": 0.039,
+     "wall_s": 0.04,
+     "rows": 59515,
+     "read_rows": 59515,
+     "bytes": 72099
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "query_log",
+     "n": 1,
+     "cpu_s": 0.024,
+     "wall_s": 0.03,
+     "rows": 276,
+     "read_rows": 276,
+     "bytes": 68660
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "part_log",
+     "n": 1,
+     "cpu_s": 0.02,
+     "wall_s": 0.02,
+     "rows": 3646,
+     "read_rows": 3646,
+     "bytes": 599586
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "query_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "text_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "background_schedule_pool_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "asynchronous_metric_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_local",
+     "n": 20,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_1h_local",
+     "n": 22,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "part_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergeParts",
+     "table": "background_schedule_pool_log",
+     "n": 1,
+     "cpu_s": 0.003,
+     "wall_s": 0,
+     "rows": 1476,
+     "read_rows": 1476,
+     "bytes": 81322
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "processors_profile_log",
+     "n": 1,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_distinct_5m_local",
+     "n": 22,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_1m_local",
+     "n": 21,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_5m_local",
+     "n": 21,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    },
+    {
+     "event_type": "MergePartsStart",
+     "table": "flows_distinct_1h_local",
+     "n": 21,
+     "cpu_s": 0,
+     "wall_s": 0,
+     "rows": 0,
+     "read_rows": 0,
+     "bytes": 0
+    }
+   ],
+   "new_parts": [
+    {
+     "n": 43,
+     "rows": 80411
+    }
+   ],
+   "parts": [
+    {
+     "max_parts_per_partition": 12
+    }
+   ]
+  }
+ }
+}

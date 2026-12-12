@@ -1,0 +1,21 @@
+connect-2  | time="2026-12-12T05:47:27Z" level=info msg="Running main config from specified file" @service=benthos benthos_version=4.121.0-sanzu path=/connect/pipeline-at-least-once.yaml
+connect-2  | time="2026-12-12T05:47:27Z" level=info msg="Listening for HTTP requests at: http://0.0.0.0:4195" @service=benthos
+connect-2  | time="2026-12-12T05:47:27Z" level=info msg="Launching a Redpanda Connect (Sanzu build) instance, use CTRL+C to close" @service=benthos
+connect-2  | time="2026-12-12T05:47:27Z" level=info msg="Output type http_client is now active" @service=benthos label=clickhouse path=root.output.switch.cases.1.output.retry.output.fallback.0
+connect-2  | time="2026-12-12T05:47:27Z" level=info msg="Output type reject is now active" @service=benthos label=insert_retry path=root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output
+connect-2  | time="2026-12-12T05:47:27Z" level=info msg="Output type http_client is now active" @service=benthos label=clickhouse_row path=root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output
+connect-2  | time="2026-12-12T05:47:27Z" level=info msg="Output type reject is now active" @service=benthos label=row_retry path=root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output
+connect-2  | time="2026-12-12T05:47:27Z" level=info msg="Output type kafka_franz is now active" @service=benthos label=insert_dlq path=root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output
+connect-2  | time="2026-12-12T05:47:27Z" level=info msg="Input type kafka_franz is now active" @service=benthos label=flows_raw path=root.input
+connect-2  | time="2026-12-12T05:47:27Z" level=info msg="Output type kafka_franz is now active" @service=benthos label=dlq path=root.output.switch.cases.0.output
+connect-2  | time="2026-12-12T05:47:29Z" level=warning msg="Kafka broker read failed" @service=benthos addr="kafka:9092" broker=1 err="context canceled" label=flows_raw path=root.input request=Fetch
+connect-1  | time="2026-12-12T05:47:27Z" level=info msg="Running main config from specified file" @service=benthos benthos_version=4.121.0-sanzu path=/connect/pipeline-at-least-once.yaml
+connect-1  | time="2026-12-12T05:47:27Z" level=info msg="Listening for HTTP requests at: http://0.0.0.0:4195" @service=benthos
+connect-1  | time="2026-12-12T05:47:27Z" level=info msg="Launching a Redpanda Connect (Sanzu build) instance, use CTRL+C to close" @service=benthos
+connect-1  | time="2026-12-12T05:47:27Z" level=info msg="Output type http_client is now active" @service=benthos label=clickhouse path=root.output.switch.cases.1.output.retry.output.fallback.0
+connect-1  | time="2026-12-12T05:47:27Z" level=info msg="Output type http_client is now active" @service=benthos label=clickhouse_row path=root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.0.output
+connect-1  | time="2026-12-12T05:47:27Z" level=info msg="Output type reject is now active" @service=benthos label=row_retry path=root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.1.output
+connect-1  | time="2026-12-12T05:47:27Z" level=info msg="Output type reject is now active" @service=benthos label=insert_retry path=root.output.switch.cases.1.output.retry.output.fallback.1.switch.cases.1.output
+connect-1  | time="2026-12-12T05:47:27Z" level=info msg="Output type kafka_franz is now active" @service=benthos label=insert_dlq path=root.output.switch.cases.1.output.retry.output.fallback.2.switch.cases.0.output
+connect-1  | time="2026-12-12T05:47:27Z" level=info msg="Input type kafka_franz is now active" @service=benthos label=flows_raw path=root.input
+connect-1  | time="2026-12-12T05:47:27Z" level=info msg="Output type kafka_franz is now active" @service=benthos label=dlq path=root.output.switch.cases.0.output

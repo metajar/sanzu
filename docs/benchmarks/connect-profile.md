@@ -142,10 +142,126 @@ Per-table merge lines, per-view tables and the sample statements of each run are
   decomposed: candidates are replicated-table work around deduplicated INSERTs (Keeper round trips, `DownloadPart` fetches and their decompression: 465-958 fetches per window, wall 24-105 s, CPU not recorded by `part_log`), background pools and the system log tables. Needs `query_thread_log`/`trace_log` or per-thread CPU to split.
 - Keeper itself: 9-11 CPU-s per window (about 0.3 core), 27-43 us per row, in both modes.
 
+## Native sanzu_flow vs Bloblang (same host state)
+
+Second measurement, after merging `am/lead-prod-perf` (commit `51d8445`: the native `sanzu_flow` processor, `CONNECT_PIPELINE=native|bloblang`, default native). Same
+harness, same method and warm-up, image `sanzu-connect:pp1-dd88778`, in [results/profile-native-20261212T053620Z/](results/profile-native-20261212T053620Z/)
+(`CONNECT_PIPELINE` reaches Connect through `loadtest/compose.override.yaml`; the directory name carries the pipeline). Cell (a) is the control on this
+image and this host state: the Bloblang pipeline at exactly-once 8,000 flows/s, 464 CPU-us per row (the first measurement on the old image: 418; host load
+22-26 against 13-20, so the host state is about 11 % slower than during the first runs). The 4 cells ran back to back (14 minutes).
+
+| | (a) eo-8000 bloblang | (b) eo-8000 native | (c) eo-50000 native | (d) alo-50000 native |
+|---|---:|---:|---:|---:|
+| rows stored/s in the window (target) | 8,123 (8,000) | 8,142 (8,000) | 17,939 (50,000) | 31,333 (50,000) |
+| Kafka lag start -> end | 92,173 -> 92,109 | 103,249 -> 86,648 | 2.75M -> 3.62M | 1.51M -> 1.99M |
+| host load 1 min, start -> end | 22.5 -> 25.7 | 24.8 -> 26.5 | 7.8 -> 8.5 | 18.6 -> 22.1 |
+| Connect cores (both replicas, of 10) | 3.77 | **0.54** | **1.51** | **4.33** |
+| **Connect CPU-us per stored row** | **464** | **67** | **84** | **138** |
+| mallocs per row / bytes allocated per row | 1,510 / 74 KB | 145 / 14.4 KB | 140 / 14.5 KB | 201 / 9.1 KB |
+| GC cycles per second per replica | 1.4 / 1.2 | 0.37 / 0.34 | 0.89 / 0.89 | 0.69 / 0.81 |
+| heap in use at window end (r1 / r2) | 388 / 595 MiB | 274 / 335 MiB | 748 / 698 MiB | 491 / 558 MiB |
+| next GC target at window end (r1 / r2) | 440 / 722 MiB | 319 / 468 MiB | 736 / 732 MiB | 553 / 572 MiB |
+| RSS (r1 / r2), limit 1,024 MiB | 488 / 708 MiB | 372 / 499 MiB | 851 / 830 MiB | 840 / 823 MiB |
+| GC share of the Connect profile | 21.1 % | 26.1 % | **56.0 %** | 36.7 % |
+| `sanzu_flow_fallback_total` over the window (both replicas) | 0 (not used) | **0** | **0** | **0** |
+| goroutines (r1 / r2) | 1,292 / 1,361 | 1,290 / 1,354 | 1,559 / 1,556 | 37,890 / 63,342 |
+| ClickHouse cores, both replicas (of 6) | 5.45 | 4.99 | 4.92 | 5.09 |
+| **clickhouse-01 cores (limit 3), periods CPU-throttled** | 3.07, 337 / 339 | 3.02, 324 / 324 | 3.05, 330 / 330 | 2.96, 327 / 331 |
+
+`sanzu_flow_fallback_total` stayed 0 on both replicas in all three native cells (the counter did not exist as a series: no record went to the Bloblang fallback). GOGC 100,
+GOMEMLIMIT 819 MiB, GOMAXPROCS 5 in every cell. No Connect CPU throttling in any cell.
+
+**Result.** The native processor cuts Connect CPU per row by **86 %** at 8,000 flows/s (464 -> 67), allocations by 90 % (1,510 -> 145 mallocs, 74 -> 14 KB per row)
+and the Connect cores from 3.8 to 0.5. At 50,000 flows/s exactly-once uses 84 CPU-us per row (old pipeline at the same target in the first measurement: 651) and stored
+**17.9k rows/s (was 10.0k)**, at-least-once 31.3k rows/s (was 10.6k) at 138 CPU-us per row (was 663). Connect used 1.5 of 10 cores (exactly-once) and 4.3 (at-least-once).
+(Throughput comparison with the first measurement is across host states; the factor is far larger than the 11 % host difference.)
+
+### Stage table, native vs Bloblang (CPU-us per stored row, stage groups)
+
+Same attribution as above (stack frames; the Bloblang cell's `normalize`, exporter and interface rows are a latency-ratio split of the interpreter bucket, so they are one row here).
+The native processor's own functions are separated by stack: decode, normalize + lookups + JSON build, geoip, prefix.
+
+| stage (CPU-us per stored row) | eo-8000-bloblang | eo-8000-native | eo-50000-native | alo-50000-native |
+|---|---:|---:|---:|---:|
+| GC (mark, sweep, assist) | 85.7 | 14.8 | 41.9 | 45.6 |
+| pipeline framework + prometheus timing metrics | 101.1 | 1.6 | 2.0 | 36.7 |
+| kafka input | 7.4 | 7.4 | 1.8 | 12.3 |
+| protobuf decode (Bloblang path: protobuf processor; native: hand-written decoder) | 18.9 | 0.3 | 0.4 | 0.8 |
+| normalize + exporter + interface + interpreter overhead (Bloblang: by latency ratio; native: build row) | 67.7 | 2.5 | 3.4 | 9.7 |
+| enrich_geoip (interpreter share, mmdb, native lookup) | 28.3 | 1.4 | 1.6 | 3.1 |
+| enrich_prefix | 25.3 | 0.4 | 0.4 | 0.7 |
+| enrich_plugins + Sanzu engine | 3.7 | 0.0 | 0.0 | 0.0 |
+| compact: JSON serialize | 36.3 | 1.5 | 2.1 | 4.6 |
+| sink (field scan, HTTP body, lookups, claims) | 26.2 | 23.4 | 19.3 | 0.7 |
+| native sanzu_flow plumbing, runtime scheduler, unattributed, sanzu_block | 5.2 | 3.2 | 1.8 | 10.0 |
+| **profile total** | 405.8 | 56.5 | 74.7 | 124.2 |
+| Connect cgroup CPU per stored row | 463.8 | 66.9 | 84.1 | 138.1 |
+
+What is left of Connect CPU in the native cells:
+
+- **GC is the largest stage in the exactly-once native runs: 26 % at 8,000 flows/s (15 us per row) and 56 % at 50,000 flows/s (42 us per row).** At 50,000 flows/s the heap in use is
+  748 / 698 MiB with next-GC targets of 736 / 732 MiB, RSS 851 / 830 MiB of 1,024: the rows held for in-flight blocks (the sink's `max_in_flight_rows` budget plus the raw backlog) again fill the memory limit
+  (GOMEMLIMIT 819 MiB), although each row now allocates only 14 KB. At-least-once holds less: GC 37 % at 31k rows/s, heap 491-558 MiB.
+- **The sink is now 23 us per row (41 % of the exactly-once 8,000 flows/s profile) and 19 us at 50,000 flows/s:** JSON field scan (`toRow`, `intField`) 7 us, HTTP body 8 us (8k) / 4 us (50k), claims and scheduling 7-8 us, lookups 1 us. At-least-once has no such stage (0.7).
+- The pipeline's processor work (decode, normalize, three lookups, plugins, compact) is **7-10 us per row together** in exactly-once, against 190 in the Bloblang cell.
+- At-least-once at 31k rows/s: framework + timing metrics 37 us (27 %), Kafka input 12 us (the input path that exactly-once batches per 1,000), GC 46 us; goroutine count 38-63k (one per in-flight message).
+- In the native runs the Prometheus timing summaries are gone from the profile (0.1 us per row in eo-8000; 4.7 in alo-50000), because the processors that carried them (decode, normalize, 5 enrichers, compact) are one.
+
+### ClickHouse CPU, same cells
+
+| ClickHouse CPU over the window | eo-8000-bloblang | eo-8000-native | eo-50000-native | alo-50000-native |
+|---|---:|---:|---:|---:|
+| INSERTs by the sink (incl. the five view pushes) | 37.1 s (138 us/row) | 36.5 s (139 us/row) | 40.5 s (69 us/row) | 67.8 s (65 us/row) |
+| merges of `flows_local` | 14.2 s (53 us/row) | 11.2 s (43 us/row) | 17.2 s (30 us/row) | 36.2 s (35 us/row) |
+| merges of rollup tables | 29.1 s (108 us/row) | 23.8 s (91 us/row) | 17.4 s (30 us/row) | 29.5 s (28 us/row) |
+| merges of system log tables | 3.4 s (13 us/row) | 3.7 s (14 us/row) | 2.7 s (5 us/row) | 2.1 s (2 us/row) |
+| sink lookups / Detail selects | 0.5 s (2 us/row) | 0.1 s (0 us/row) | 2.3 s (4 us/row) | 0.0 s (0 us/row) |
+| other queries | 0.2 s (1 us/row) | 0.6 s (2 us/row) | 0.3 s (1 us/row) | 0.6 s (1 us/row) |
+| the rest (replication, background, server) | 96.5 s (357 us/row) | 84.4 s (322 us/row) | 79.4 s (136 us/row) | 33.8 s (32 us/row) |
+| **ClickHouse cgroup CPU, both replicas** | 181.1 s (671 us/row) | 160.3 s (612 us/row) | 159.9 s (274 us/row) | 170.0 s (162 us/row) |
+| Keeper | 11.7 s (43 us/row) | 10.0 s (38 us/row) | 8.8 s (15 us/row) | 10.9 s (10 us/row) |
+| rows stored in the window | 269921 | 261746 | 583532 | 1047173 |
+| ClickHouse cores, both replicas (of 6) | 5.45 | 4.99 | 4.92 | 5.09 |
+| clickhouse-01 cores (limit 3), periods throttled | 3.07, 337/339 | 3.02, 324/324 | 3.05, 330/330 | 2.96, 327/331 |
+| clickhouse-02 cores (limit 3), periods throttled | 2.03, 25/339 | 1.65, 10/324 | 1.60, 19/330 | 1.80, 6/331 |
+
+**ClickHouse is now the ceiling at 50,000 flows/s, in both modes, and in this bench it is clickhouse-01's CPU limit.** All INSERTs go to clickhouse-01; its 3-CPU container limit (`LOADTEST_CH_CPUS=3`) was **CPU-throttled in 98-100 % of
+the 100 ms periods in every cell**, including (a) and (b) at 8,000 flows/s with 0.5-3.8 Connect cores. The replica clickhouse-02 (fetching the parts) runs at 1.6-2.0 cores and is not throttled. Both
+ClickHouse containers together are at 4.9-5.5 of the 6 cores. Connect has headroom (1.5 of 10 cores in exactly-once, 4.3 in at-least-once); the stored rate (17.9k exactly-once, 31.3k at-least-once) is what one 3-core clickhouse-01 can take
+in each mode. So the first measurement's "limited by Connect" for exactly-once was ClickHouse-bound already (in the earlier runs clickhouse-01 was throttled 346/348 periods in eo-50000 and 326/326 in eo-8000; at-least-once was
+not throttled there: 28-30 of 331, Connect-bound).
+This is a limit of the bench's container sizing, not a statement about production ClickHouse sizing: raising `LOADTEST_CH_CPUS` and measuring again is the next step to find where Connect limits (it would be near
+60k-100k flows/s with 10 cores at 84-138 us per row, extrapolated, not measured).
+
+Exactly-once spends 2.5-3 ClickHouse cores in "the rest" (79-97 CPU-s per 33 s window), **independent of the row rate** (84 s at 8.1k rows/s, 79 s at 17.9k), and at-least-once 34 s. A cost that does not scale with rows is per part or per
+INSERT (parts replicated, Keeper), not per row.
+
+### Decomposing the exactly-once "rest" (system.trace_log, bench-local)
+
+One extra cell, exactly-once native 50,000 flows/s ([results/profile-chtrace-20261212T055031Z/](results/profile-chtrace-20261212T055031Z/), run with `PROFILE_CH_TRACE=1 PROFILE_CH_PROFILER_NS=10000000`):
+`profile.override.yaml` mounts an inline extra `config.d` file (nothing shipped is edited) that sets `global_profiler_cpu_time_period_ns` to 10 ms for every server thread, and
+`system.trace_log` (CPU samples) is grouped by `thread_name` and leaf symbol. (That run stored 19.8k rows/s, 20 % above the cell (c) value, with host load 29-34 against 8: more host load did not reduce throughput there, so the cell-to-cell differences of 10-20 % are noise-level.)
+The trace log holds only 730 (clickhouse-01) and 1,040 (clickhouse-02) CPU samples for about 100 CPU-s per replica, so the sampling is sparse (the timer misses most of the work); read the shares as proportions, not as CPU-s.
+
+| thread (share of samples) | clickhouse-01 (receives the INSERTs) | clickhouse-02 (fetches the parts) |
+|---|---:|---:|
+| `IntersrvHandler` (serving parts to the other replica) | 30.8 % | 0.6 % |
+| `Fetch` (fetching parts from the other replica) | 1.7 % | 45.0 % |
+| `ZooKeeperRecv` + `ZooKeeperSend` (Keeper client I/O) | 16.0 % | 17.5 % |
+| `BgSchPool` (background schedule pool: replication queue, cleanup) | 13.8 % | 8.3 % |
+| `AsyncMetrics` | 12.7 % | 7.4 % |
+| `ThreadPool` (unnamed) | 9.4 % | 12.1 % |
+| `HTTPHandler` (the INSERT/SELECT connections) | 5.2 % | 0 |
+| `MergeMutate` | 1.5 % | 3.2 % |
+
+Reading: replication of parts (`IntersrvHandler` on the sender plus `Fetch` on the receiver, 32 % and 46 % of the sampled CPU) and Keeper client traffic (16-18 %) dominate the "rest"; with the six tables each INSERT feeds (raw + five rollups) every
+INSERT creates 6 parts that the second replica fetches. `AsyncMetrics` at 7-13 % (`__send`) is the server's own asynchronous metrics and metric_log work (a bench cost of ClickHouse's default system logs). Leaf symbols are
+mostly `__send`, `__madvise`, `recv`, `__open`, `__xstat64`, `readlink`: syscalls of replication and file handling, not compute. Not established: the exact CPU-s per thread group (sampling too sparse), and whether a different
+replication setting (for example fewer, larger parts: `blocks.period`, `max_rows`) lowers it; that is a ClickHouse/sink tuning measurement, not done here.
+
 ## Not done / limits
 
 - One run per cell, no repetition: the four profiles are one sample each of a loaded, slower-than-before host. Differences below about 10 % between cells are not established.
 - The stage rules (`RULES` in `loadtest/profile.sh`) were written from package names before seeing real profiles; the "other (unattributed)" row stays below 0.5 % of samples, but a frame can sit in a wrong
   bucket (for example Bloblang's message copy-on-write is counted as interpreter).
-- The 50,000 flows/s runs do not show a sustained ceiling (10,000 rows/s stored; backlog grows by 30,000-45,000 rows/s). Whether Connect (6.5-7 of 10 cores, no throttling) or ClickHouse (5.1 of 6 cores in exactly-once) limits is not separated here;
-  at-least-once at 50,000 flows/s has ClickHouse at 3.5 cores and Connect at 7.1, so there Connect or the host.
+- The 50,000 flows/s runs of the first measurement do not show a sustained ceiling (10,000 rows/s stored). In exactly-once clickhouse-01 was already at its 3-CPU limit there (see the native section, which corrects the "Connect limits" reading of exactly-once.md for exactly-once); at-least-once was Connect-bound.
