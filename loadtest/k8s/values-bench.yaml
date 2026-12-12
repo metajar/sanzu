@@ -1,0 +1,25 @@
+# Helm values overlay for the k3s load run. Apply AFTER the cluster's own values:
+#   helm upgrade --install sanzu deploy/helm/sanzu -n sanzu \
+#     -f deploy/helm/examples/k3s-values.yaml -f loadtest/k8s/values-bench.yaml \
+#     --set images.connect=<registry>/sanzu-connect:<tag> \
+#     --set connect.dataVolume.image.reference=<registry>/sanzu-bench-data:<tag>
+#
+# 1. Enrichment data: the bench fleet (240 exporters, 8,277 interfaces, 50 prefixes), the same
+#    files the Docker load tests use, so the hit ratios match them. The chart takes it as a volume
+#    mounted at /connect/data; a ConfigMap cannot (interfaces.blobl is 1.27 MB, the limit 1 MiB),
+#    a PVC would need ReadWriteMany (k3s local-path is node-local), so: an IMAGE volume
+#    (Kubernetes ImageVolume; k3s v1.37 has it) built by build-data-image.sh. No chart change.
+#    GeoIP is the synthetic DB of connect/data/gen, as in the Docker runs.
+# 2. Connect sizing as docs/benchmarks/exactly-once.md: 2 replicas x 5 CPU, 1 GiB.
+#    Exactly-once is the chart default. For at-least-once: --set connect.delivery=at-least-once
+#    --set connect.resources.limits.memory=3Gi (scale Connect to 0 first, deploy/helm/README.md).
+connect:
+  sampleData: false
+  dataVolume:
+    image:
+      reference: REPLACE_ME/sanzu-bench-data:REPLACE_ME
+      pullPolicy: IfNotPresent
+  replicas: 2
+  resources:
+    requests: {cpu: "5", memory: 1Gi}
+    limits: {cpu: "5", memory: 1Gi}

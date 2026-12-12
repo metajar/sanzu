@@ -143,7 +143,10 @@ ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT pe
 active partitions / `blocks.period` INSERTs per second. The extra storage for `prov_bm` is about 0.007 bytes per row. Measured against at-least-once
 ([benchmarks/exactly-once.md](benchmarks/exactly-once.md), unreleased, one shard): at 8,000 flows/s the same throughput, about 40 % less
 Connect CPU and about twice the ClickHouse CPU per row (about +5 % across Connect, ClickHouse and Keeper); at a 50,000 flows/s target
-both modes stop at about 18,000 rows/s, limited by Connect CPU.
+both modes stop at about 18,000 rows/s: at-least-once limited by Connect CPU, exactly-once most likely by ClickHouse (its
+INSERT replica at its CPU limit; correction in [benchmarks/exactly-once.md](benchmarks/exactly-once.md) and
+[benchmarks/connect-profile.md](benchmarks/connect-profile.md)). With the native `sanzu_flow` pipeline ClickHouse limits both
+modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmarks/k8s-lab-ceiling.md](benchmarks/k8s-lab-ceiling.md)).
 
 ## Metrics and alerts
 

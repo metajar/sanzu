@@ -1,0 +1,124 @@
+chi-sanzu-sanzu-0-0-0	insert initial=0	38	8936	235	2.3	456
+chi-sanzu-sanzu-0-0-0	select sanzu_ingest	18	12105	0	0.1	0
+chi-sanzu-sanzu-0-0-0	select sanzu_metrics	55	10319802	0	1.3	0
+chi-sanzu-sanzu-0-0-0	select sanzu_admin	7	7	0	0	0
+chi-sanzu-sanzu-0-0-0	part MergeParts flows_local	18	12049776	15477	14.5	0
+chi-sanzu-sanzu-0-0-0	part NewPart flows_local	37	4708	1230	0	0
+chi-sanzu-sanzu-0-0-0	part MergePartsStart flows_local	18	0	0	0	0
+chi-sanzu-sanzu-0-0-0	part MergeParts sanzu rollups	102	2391907	16371	13.6	0
+chi-sanzu-sanzu-0-0-0	part DownloadPart sanzu rollups	255	126836	12040	0	0
+chi-sanzu-sanzu-0-0-0	part MergePartsStart sanzu rollups	102	0	0	0	0
+chi-sanzu-sanzu-0-0-0	part NewPart sanzu rollups	185	4010	4835	0	0
+chi-sanzu-sanzu-0-0-0	part RemovePart system	362	1556181	0	0	0
+chi-sanzu-sanzu-0-0-0	part NewPart system	249	200269	2422	0	0
+chi-sanzu-sanzu-0-0-0	part RemovePart sanzu rollups	1316	3999205	0	0	0
+chi-sanzu-sanzu-0-0-0	part MergeParts system	57	11452436	7713	7.5	0
+chi-sanzu-sanzu-0-0-0	part DownloadPart flows_local	51	424443	1951	0	0
+chi-sanzu-sanzu-0-0-0	part MergePartsStart system	57	0	0	0	0
+chi-sanzu-sanzu-0-0-0	part RemovePart flows_local	174	3350289	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper Watch	672	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper TryRemove	96	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper Remove	3069	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper MultiRead	827	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper Multi	3872	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper CheckNotExists	228	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper Get	4240	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper Set	2256	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper Check	1338	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper Exists	3119	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper Create	2252	0	0	0	0
+chi-sanzu-sanzu-0-0-0	keeper List	3385	0	0	0	0
+chi-sanzu-sanzu-0-0-0	text_log lines	85306	0	0	0	0
+chi-sanzu-sanzu-0-1-0	insert initial=0	50	549950	10999	6.5	600
+chi-sanzu-sanzu-0-1-0	select sanzu_ingest	6	4035	0	0	0
+chi-sanzu-sanzu-0-1-0	select sanzu_metrics	24	21394	0	0.3	0
+chi-sanzu-sanzu-0-1-0	part MergeParts flows_local	18	12049776	17607	15.8	0
+chi-sanzu-sanzu-0-1-0	part NewPart flows_local	50	424190	2499	0	0
+chi-sanzu-sanzu-0-1-0	part MergePartsStart flows_local	18	0	0	0	0
+chi-sanzu-sanzu-0-1-0	part MergeParts sanzu rollups	101	2388939	17803	14.3	0
+chi-sanzu-sanzu-0-1-0	part DownloadPart sanzu rollups	185	4010	8620	0	0
+chi-sanzu-sanzu-0-1-0	part MergePartsStart sanzu rollups	101	0	0	0	0
+chi-sanzu-sanzu-0-1-0	part NewPart sanzu rollups	250	125760	7262	0	0
+chi-sanzu-sanzu-0-1-0	part RemovePart system	319	45765253	0	0	0
+chi-sanzu-sanzu-0-1-0	part NewPart system	243	176225	2001	0	0
+chi-sanzu-sanzu-0-1-0	part RemovePart sanzu rollups	1130	3470142	0	0	0
+chi-sanzu-sanzu-0-1-0	part MergeParts system	86	33255792	16567	15.7	0
+chi-sanzu-sanzu-0-1-0	part DownloadPart flows_local	37	4708	1117	0	0
+chi-sanzu-sanzu-0-1-0	part MergePartsStart system	86	0	0	0	0
+chi-sanzu-sanzu-0-1-0	part RemovePart flows_local	339	6689295	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper Watch	656	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper TryRemove	109	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper Remove	2873	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper MultiRead	862	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper Multi	3669	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper CheckNotExists	300	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper Get	4015	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper Set	2223	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper Check	1302	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper Exists	2843	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper Create	2376	0	0	0	0
+chi-sanzu-sanzu-0-1-0	keeper List	3091	0	0	0	0
+chi-sanzu-sanzu-0-1-0	text_log lines	81855	0	0	0	0
+chi-sanzu-sanzu-1-0-0	insert initial=1	74	9416	127	0.6	0
+chi-sanzu-sanzu-1-0-0	insert initial=0	37	8715	236	2.6	444
+chi-sanzu-sanzu-1-0-0	select sanzu_ingest	24	16140	0	0.1	0
+chi-sanzu-sanzu-1-0-0	select sanzu_metrics	50	3444495	0	0.9	0
+chi-sanzu-sanzu-1-0-0	select sanzu_admin	6	6	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper Watch	654	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper TryRemove	90	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper Remove	2830	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper MultiRead	1444	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper Multi	3653	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper CheckNotExists	228	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper Get	213432	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper Set	2230	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper Check	1301	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper Exists	2967	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper Create	2204	0	0	0	0
+chi-sanzu-sanzu-1-0-0	keeper List	3664	0	0	0	0
+chi-sanzu-sanzu-1-0-0	part MergeParts flows_local	16	3483939	8117	7.5	0
+chi-sanzu-sanzu-1-0-0	part NewPart flows_local	38	4852	1574	0	0
+chi-sanzu-sanzu-1-0-0	part MergePartsStart flows_local	16	0	0	0	0
+chi-sanzu-sanzu-1-0-0	part MergeParts sanzu rollups	94	3505835	21333	18.9	0
+chi-sanzu-sanzu-1-0-0	part DownloadPart sanzu rollups	250	126955	14272	0	0
+chi-sanzu-sanzu-1-0-0	part MergePartsStart sanzu rollups	94	0	0	0	0
+chi-sanzu-sanzu-1-0-0	part NewPart sanzu rollups	190	4081	6683	0	0
+chi-sanzu-sanzu-1-0-0	part RemovePart system	195	10704067	0	0	0
+chi-sanzu-sanzu-1-0-0	part NewPart system	254	257314	2045	0	0
+chi-sanzu-sanzu-1-0-0	part RemovePart sanzu rollups	1214	2486894	0	0	0
+chi-sanzu-sanzu-1-0-0	part MergeParts system	75	7698957	6887	6.7	0
+chi-sanzu-sanzu-1-0-0	part DownloadPart flows_local	50	424443	1489	0	0
+chi-sanzu-sanzu-1-0-0	part MergePartsStart system	75	0	0	0	0
+chi-sanzu-sanzu-1-0-0	part RemovePart flows_local	313	3773508	0	0	0
+chi-sanzu-sanzu-1-0-0	text_log lines	114510	0	0	0	0
+chi-sanzu-sanzu-1-1-0	insert initial=1	101	848886	8405	8.4	0
+chi-sanzu-sanzu-1-1-0	insert initial=0	50	551398	11028	6.3	600
+chi-sanzu-sanzu-1-1-0	select sanzu_ingest	36	24210	0	0.1	0
+chi-sanzu-sanzu-1-1-0	select sanzu_metrics	25	24912	0	0.3	0
+chi-sanzu-sanzu-1-1-0	text_log lines	124839	0	0	0	0
+chi-sanzu-sanzu-1-1-0	part MergeParts flows_local	15	3291576	7471	6.6	0
+chi-sanzu-sanzu-1-1-0	part NewPart flows_local	49	424190	2660	0	0
+chi-sanzu-sanzu-1-1-0	part MergePartsStart flows_local	15	0	0	0	0
+chi-sanzu-sanzu-1-1-0	part MergeParts sanzu rollups	94	3505835	21570	18.6	0
+chi-sanzu-sanzu-1-1-0	part DownloadPart sanzu rollups	185	4007	10917	0	0
+chi-sanzu-sanzu-1-1-0	part MergePartsStart sanzu rollups	94	0	0	0	0
+chi-sanzu-sanzu-1-1-0	part NewPart sanzu rollups	245	125915	9815	0	0
+chi-sanzu-sanzu-1-1-0	part RemovePart system	277	1768956	0	0	0
+chi-sanzu-sanzu-1-1-0	part NewPart system	244	277198	2281	0	0
+chi-sanzu-sanzu-1-1-0	part RemovePart sanzu rollups	1299	2440652	0	0	0
+chi-sanzu-sanzu-1-1-0	part MergeParts system	78	8759395	13701	13	0
+chi-sanzu-sanzu-1-1-0	part DownloadPart flows_local	37	4708	1224	0	0
+chi-sanzu-sanzu-1-1-0	part MergePartsStart system	77	0	0	0	0
+chi-sanzu-sanzu-1-1-0	part RemovePart flows_local	175	2478896	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper Watch	646	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper TryRemove	110	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper Remove	2895	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper MultiRead	1612	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper Multi	3653	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper CheckNotExists	300	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper Get	290649	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper Set	2195	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper Check	1300	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper Exists	2765	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper Create	2388	0	0	0	0
+chi-sanzu-sanzu-1-1-0	keeper List	3397	0	0	0	0

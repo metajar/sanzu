@@ -1,0 +1,187 @@
+# The Connect pipeline's hot path, in two interchangeable forms. connect/pipeline.yaml and
+# connect/pipeline-at-least-once.yaml run `resource: flow_${CONNECT_PIPELINE:native}`.
+#
+#   flow_native    (CONNECT_PIPELINE=native, the default) one Go processor, `sanzu_flow`
+#                  (enrichers/build/connect/flow; the Sanzu builds of Connect and Bento), that
+#                  decodes, normalizes and enriches each record and writes the row bytes.
+#   flow_bloblang  (CONNECT_PIPELINE=bloblang) the same steps as Bloblang mappings and the
+#                  protobuf processor: decode_prepare, decode_check, decode, normalize, the
+#                  enrich_* resources (exporter, interface, geoip, prefix, plugins), dlq_restore,
+#                  compact.
+#
+# Both write the same bytes for every row, the same enrich_missing flags, the same
+# sanzu_enrich_* metrics and the same DLQ records (enrichers/build/connect/golden: golden and
+# differential tests, FuzzFlow). sanzu_flow hands every record it does not model exactly to
+# flow_bloblang as it arrived: a record that fails decode or normalize (so its error text, DLQ
+# bytes and sanzu_raw are flow_bloblang's own), an encoding goflow2 does not write, unusual
+# metadata or data records, and every record while a data file is in a shape it does not read.
+# sanzu_flow_fallback_total{reason} counts those records. A data file missing or corrupt (its
+# enrich_*_core cannot be built) sanzu_flow handles itself, as the enrich_* guard does: flows
+# flagged and counted, the other processors enrich as usual.
+#
+# Change a column or a rule in BOTH forms: the four enrich_* resources and normalize are the
+# reference, and the golden/differential tests fail until sanzu_flow does the same. A custom
+# field belongs in an enricher (enrich_plugins, both forms run it) or, Bloblang only, in
+# flow_bloblang with CONNECT_PIPELINE=bloblang (docs/enrichment.md#pipeline-forms).
+#
+# Data is read once, at the first flow (both forms), and never reloaded: refresh = rebuild
+# connect/data/gen, restart Connect. Only a data file that could not be read is tried again
+# while running (Connect at every flow, sanzu_flow when the file changes).
+processor_resources:
+  - label: flow_bloblang
+    processors:
+      - try:
+          # decode + normalize (one `try`: stop at the first failure so the DLQ header
+          # carries its error). The original record is kept in metadata sanzu_raw and
+          # put back below if anything fails, so the DLQ gets the bytes as received.
+          # (A `branch` did the same but cost ~10 us/flow.)
+          - label: decode_prepare
+            # 0x0A = protobuf tag of FlowEnvelope.flow (field 1, length-delimited);
+            # the record's own varint prefix then serves as the field length.
+            mapping: |
+              meta sanzu_raw = content()
+              root = "\n" + content().string()
+          # The official protobuf runtime first: a record it rejects is errored here with its
+          # error text (DLQ, stage decode) and never reaches the protobuf processor, whose
+          # parser on amd64/arm64 (hyperpb) crashes the process on some malformed records.
+          - label: decode_check
+            sanzu_protobuf_check:
+              message: sanzu.FlowEnvelope
+              import_paths: [ /connect/proto ]
+              # A valid record with a non-minimal (overlong) tag or length, or with a field
+              # numbered 2^18 or more (unknown to flow.proto), goes to `decode` re-encoded by the
+              # official runtime (minimal tags and lengths, without its unknown fields, which
+              # `decode` discards anyway), so it is stored instead of going to the DLQ: hyperpb
+              # rejects some of these (a 10-byte tag, numbers from 2^22 on).
+              # sanzu_protobuf_reencoded_total{reason} counts them.
+              # SANZU_PROTOBUF_DROP_LARGE_UNKNOWN=false stops re-encoding for large numbers alone,
+              # as before (tests only).
+              drop_large_unknown_fields: ${SANZU_PROTOBUF_DROP_LARGE_UNKNOWN:true}
+          - label: decode
+            protobuf:
+              # decode (Connect) builds the structured message directly, ~35 us/flow
+              # cheaper than to_json + JSON parse. Bento has only to_json: run Bento
+              # with SANZU_PROTOBUF_OPERATOR=to_json (normalize accepts both).
+              operator: ${SANZU_PROTOBUF_OPERATOR:decode}
+              message: sanzu.FlowEnvelope
+              import_paths: [ /connect/proto ]
+              use_proto_names: true
+              discard_unknown: true
+          - label: normalize
+            mapping: |
+              # `decode` gives bytes fields as bytes and integers as numbers; `to_json`
+              # (Bento) gives base64 strings and 64-bit ints as strings. Both are
+              # accepted. Enums are names; zero values are omitted (hence .or()).
+              map ip {
+                let b = if this.type() == "string" { this.decode("base64") } else { this }
+                root = match $b.length() {
+                  0 => "::"
+                  4 => "::ffff:" + $b.index(0).string() + "." + $b.index(1).string() + "." + $b.index(2).string() + "." + $b.index(3).string()
+                  16 => $b.encode("hex").apply("hex_ip")
+                  _ => throw("address has %d bytes, want 4 or 16".format($b.length()))
+                }
+              }
+              map hex_ip {
+                # 32 hex digits -> 8 groups (no regex: this runs up to 3 times per flow)
+                root = this.slice(0, 4) + ":" + this.slice(4, 8) + ":" + this.slice(8, 12) + ":" + this.slice(12, 16) + ":" + this.slice(16, 20) + ":" + this.slice(20, 24) + ":" + this.slice(24, 28) + ":" + this.slice(28, 32)
+              }
+              map secs {
+                # integer division: float division would round up near a second boundary
+                let n = this.int64()
+                root = (($n - $n % 1000000000) / 1000000000).int64()
+              }
+
+              let f = this.flow.or(throw("record holds no FlowMessage"))
+
+              root.time_received = $f.time_received_ns.or("0").apply("secs")
+              root.time_flow_start = $f.time_flow_start_ns.or("0").apply("secs")
+              root.time_flow_end = $f.time_flow_end_ns.or("0").apply("secs")
+              root.sampling_rate = $f.sampling_rate.or("0").uint64()
+              root.flow_type = $f.type.or("FLOWUNKNOWN").string()
+
+              root.exporter_address = $f.sampler_address.or("").apply("ip")
+              root.exporter_name = ""
+              root.exporter_site = ""
+              root.exporter_role = ""
+
+              root.in_if_index = $f.in_if.or(0).uint32()
+              root.out_if_index = $f.out_if.or(0).uint32()
+              root.in_if_name = ""
+              root.in_if_description = ""
+              root.in_if_boundary = ""
+              root.out_if_name = ""
+              root.out_if_description = ""
+              root.out_if_boundary = ""
+              root.in_if_speed = 0
+              root.out_if_speed = 0
+
+              root.src_addr = $f.src_addr.or("").apply("ip")
+              root.dst_addr = $f.dst_addr.or("").apply("ip")
+              root.src_port = $f.src_port.or(0).uint16()
+              root.dst_port = $f.dst_port.or(0).uint16()
+              root.src_as = $f.src_as.or(0).uint32()
+              root.dst_as = $f.dst_as.or(0).uint32()
+              root.src_country = ""
+              root.dst_country = ""
+              root.src_net_name = ""
+              root.src_net_site = ""
+              root.src_net_role = ""
+              root.src_net_tenant = ""
+              root.dst_net_name = ""
+              root.dst_net_site = ""
+              root.dst_net_role = ""
+              root.dst_net_tenant = ""
+
+              root.ip_version = match $f.etype.or(0) {
+                2048 => 4
+                34525 => 6
+                _ => 0
+              }
+              root.proto = $f.proto.or(0).uint8()
+              root.tcp_flags = $f.tcp_flags.or(0).uint16()
+              root.ip_tos = $f.ip_tos.or(0).uint8()
+              root.forwarding_status = $f.forwarding_status.or(0).uint8()
+              root.bytes = $f.bytes.or("0").uint64()
+              root.packets = $f.packets.or("0").uint64()
+
+              # Provenance: where this flow sits in flows-raw. A redelivery has the same pair.
+              root.kafka_partition = if @kafka_partition != null { @kafka_partition.int64() } else { deleted() }
+              root.kafka_offset = if @kafka_offset != null { @kafka_offset.int64() } else { deleted() }
+
+              root.enrich_missing = []
+              meta sanzu_raw = deleted()
+          - resource: enrich_exporter
+          - resource: enrich_interface
+          - resource: enrich_geoip
+          - resource: enrich_prefix
+          # Sanzu enrichers (connect/enrichers/*.yaml; does nothing while none is enabled).
+          - resource: enrich_plugins
+      - label: dlq_restore
+        switch:
+          - check: errored()
+            processors:
+              - mapping: 'root = @sanzu_raw'
+      # Serialize the decoded row: a row held until its block is inserted costs about 2.0 KB serialized
+      # against 7.0 KB structured (enrichers/build/connect/sink/mem_test.go). The output reads the JSON.
+      - label: compact
+        mapping: 'root = content()'
+
+  - label: flow_native
+    sanzu_flow:
+      # The data files of the enrich_* resources (same paths, same environment variables).
+      exporters: /connect/data/gen/exporters.blobl
+      exporters_meta: /connect/data/gen/exporters_meta.blobl
+      interfaces: /connect/data/gen/interfaces.blobl
+      interfaces_meta: /connect/data/gen/interfaces_meta.blobl
+      geoip_db: "${GEOIP_DB:/connect/data/gen/geoip.mmdb}"
+      geoip_db_epoch: "${GEOIP_DB_EPOCH:}"
+      geoip_meta: /connect/data/gen/geoip.blobl
+      prefixes_db: /connect/data/gen/prefixes.mmdb
+      prefixes_meta: /connect/data/gen/prefixes.blobl
+      # Run on the native rows, as flow_bloblang runs it inside its try. Without enrich_plugins
+      # (its file and both of its lines deleted) write `plugins: []`.
+      plugins:
+        - resource: enrich_plugins
+      # Records sanzu_flow does not model exactly, unchanged.
+      fallback:
+        - resource: flow_bloblang

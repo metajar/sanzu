@@ -1,0 +1,2 @@
+# stored rows per minute of time_received (sanzu.flows, both shards)
+minute	rows	per_s

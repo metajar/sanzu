@@ -1,0 +1,308 @@
+goroutine profile: total 1292
+1012 @ 0x49196a 0x4697d7 0xa8a07a 0x499201
+#	0xa8a079	github.com/redpanda-data/benthos/v4/internal/component/output.(*AsyncWriter).loop.func4+0x1b9	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/output/async_writer.go:211
+
+32 @ 0x49196a 0x4697d7 0xa84179 0x499201
+#	0xa84178	github.com/redpanda-data/benthos/v4/internal/component/input.(*AsyncReader).loop.func4+0x138	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/input/async_reader.go:244
+
+32 @ 0x49196a 0x4697d7 0xc484c7 0xc604e5 0x499201
+#	0xc484c6	github.com/metajar/sanzu/enrichers/sink.(*Sink).Write+0x766				github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:224
+#	0xc604e4	github.com/metajar/sanzu/enrichers/build/connect/sink.(*output).WriteBatch.func2+0x2e4	github.com/metajar/sanzu/enrichers/build/connect/sink/sink.go:269
+
+32 @ 0x49196a 0x4697d7 0xf50225 0x499201
+#	0xf50224	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*indefiniteRetry).loop.func2+0x1a4	github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/output_retry.go:192
+
+32 @ 0x49196a 0x46a572 0x46a549 0x49374e 0x4a7be5 0xc5b3ca 0xc1ec6c 0xa86985 0xa8a2c5 0x499201
+#	0x49374d	sync.runtime_SemacquireWaitGroup+0x2d									runtime/sema.go:114
+#	0x4a7be4	sync.(*WaitGroup).Wait+0x84										sync/waitgroup.go:206
+#	0xc5b3c9	github.com/metajar/sanzu/enrichers/build/connect/sink.(*output).WriteBatch+0x769			github.com/metajar/sanzu/enrichers/build/connect/sink/sink.go:273
+#	0xc1ec6b	github.com/redpanda-data/benthos/v4/public/service.(*airGapBatchWriter).WriteBatch+0x1ab		github.com/redpanda-data/benthos/v4@v4.85.0/public/service/output.go:139
+#	0xa86984	github.com/redpanda-data/benthos/v4/internal/component/output.(*AsyncWriter).latencyMeasuringWrite+0x84	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/output/async_writer.go:94
+#	0xa8a2c4	github.com/redpanda-data/benthos/v4/internal/component/output.(*AsyncWriter).loop.func4+0x404		github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/output/async_writer.go:291
+
+23 @ 0x49196a 0x4697d7 0x5c8fad 0x499201
+#	0x5c8fac	github.com/Jeffail/shutdown.(*Signaller).HardStopCtx.func1+0x6c	github.com/Jeffail/shutdown@v1.1.0/signaller.go:162
+
+19 @ 0x49196a 0x4697d7 0xabe5b2 0x499201
+#	0xabe5b1	github.com/redpanda-data/benthos/v4/internal/pipeline.(*Processor).loop+0x191	github.com/redpanda-data/benthos/v4@v4.85.0/internal/pipeline/processor.go:73
+
+17 @ 0x49196a 0x4697d7 0x5c8dcc 0x499201
+#	0x5c8dcb	github.com/Jeffail/shutdown.(*Signaller).SoftStopCtx.func1+0x6b	github.com/Jeffail/shutdown@v1.1.0/signaller.go:103
+
+16 @ 0x49196a 0x4697d7 0xabf1e5 0x499201
+#	0xabf1e4	github.com/redpanda-data/benthos/v4/internal/pipeline.(*Pool).loop.func2+0x144	github.com/redpanda-data/benthos/v4@v4.85.0/internal/pipeline/pool.go:108
+
+12 @ 0x49196a 0x4697d7 0x137e485 0x499201
+#	0x137e484	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*partitionTracker).loop+0x1c4	github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/franz_reader_unordered.go:257
+
+8 @ 0x49196a 0x450257 0x490b65 0x50e3a7 0x50f428 0x50f416 0x6830a5 0x693425 0x854e07 0x7a42c3 0x7a43f2 0x8559be 0x499201
+#	0x490b64	internal/poll.runtime_pollWait+0x84		runtime/netpoll.go:351
+#	0x50e3a6	internal/poll.(*pollDesc).wait+0x26		internal/poll/fd_poll_runtime.go:84
+#	0x50f427	internal/poll.(*pollDesc).waitRead+0x2a7	internal/poll/fd_poll_runtime.go:89
+#	0x50f415	internal/poll.(*FD).Read+0x295			internal/poll/fd_unix.go:170
+#	0x6830a4	net.(*netFD).Read+0x24				net/fd_posix.go:68
+#	0x693424	net.(*conn).Read+0x44				net/net.go:196
+#	0x854e06	net/http.(*persistConn).Read+0x46		net/http/transport.go:2300
+#	0x7a42c2	bufio.(*Reader).fill+0x102			bufio/bufio.go:113
+#	0x7a43f1	bufio.(*Reader).Peek+0x51			bufio/bufio.go:152
+#	0x8559bd	net/http.(*persistConn).readLoop+0x17d		net/http/transport.go:2493
+
+8 @ 0x49196a 0x4697d7 0x8572a6 0x499201
+#	0x8572a5	net/http.(*persistConn).writeLoop+0xe5	net/http/transport.go:2833
+
+3 @ 0x49196a 0x4697d7 0x109e0a8 0x499201
+#	0x109e0a7	github.com/twmb/franz-go/pkg/kgo.(*Client).reapConnectionsLoop+0x147	github.com/twmb/franz-go@v1.22.2/pkg/kgo/broker.go:823
+
+3 @ 0x49196a 0x4697d7 0x112e791 0x499201
+#	0x112e790	github.com/twmb/franz-go/pkg/kgo.(*Client).updateMetadataLoop+0x1d0	github.com/twmb/franz-go@v1.22.2/pkg/kgo/metadata.go:223
+
+3 @ 0x49196a 0x4697d7 0x8580ab 0x84bc1a 0x85f478 0x8199b4 0x8191f0 0x81b397 0xc2d5e9 0xc2d5ce 0xc2d116 0xc31ca5 0xc42c6e 0xc456a6 0xc4a13a 0xc48c55 0x499201
+#	0x8580aa	net/http.(*persistConn).roundTrip+0x84a					net/http/transport.go:3092
+#	0x84bc19	net/http.(*Transport).roundTrip+0xad9					net/http/transport.go:725
+#	0x85f477	net/http.(*Transport).RoundTrip+0x17					net/http/roundtrip.go:33
+#	0x8199b3	net/http.send+0x653							net/http/client.go:266
+#	0x8191ef	net/http.(*Client).send+0x24f						net/http/client.go:187
+#	0x81b396	net/http.(*Client).do+0x9f6						net/http/client.go:745
+#	0xc2d5e8	net/http.(*Client).Do+0x3c8						net/http/client.go:604
+#	0xc2d5cd	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).once+0x3ad	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:135
+#	0xc2d115	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).do+0x135		github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:110
+#	0xc31ca4	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).Insert+0x6e4	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:395
+#	0xc42c6d	github.com/metajar/sanzu/enrichers/sink.(*Sink).sendIdentical+0x1cd	github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:265
+#	0xc456a5	github.com/metajar/sanzu/enrichers/sink.(*Sink).resolve+0x2605		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:563
+#	0xc4a139	github.com/metajar/sanzu/enrichers/sink.(*Sink).processGroup+0x1039	github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:369
+#	0xc48c54	github.com/metajar/sanzu/enrichers/sink.(*Sink).pump+0x474		github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:297
+
+3 @ 0x49196a 0x46a572 0x46a549 0x49374e 0x4a7be5 0xa873d3 0x499201
+#	0x49374d	sync.runtime_SemacquireWaitGroup+0x2d							runtime/sema.go:114
+#	0x4a7be4	sync.(*WaitGroup).Wait+0x84								sync/waitgroup.go:206
+#	0xa873d2	github.com/redpanda-data/benthos/v4/internal/component/output.(*AsyncWriter).loop+0x9b2	github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/output/async_writer.go:331
+
+2 @ 0x49196a 0x4697d7 0x113654e 0x499201
+#	0x113654d	github.com/twmb/franz-go/pkg/kgo.(*Client).pushMetrics+0xcd	github.com/twmb/franz-go@v1.22.2/pkg/kgo/metrics_714.go:29
+
+2 @ 0x49196a 0x4697d7 0x8580ab 0x84bc1a 0x85f478 0x8199b4 0x8191f0 0x81b397 0xc2d5e9 0xc2d5ce 0xc2d116 0xc2e43b 0xc32292 0xc4d17e 0xc40a55 0xc40dfd 0xc4355e 0xc4a13a 0xc48c55 0x499201
+#	0x8580aa	net/http.(*persistConn).roundTrip+0x84a					net/http/transport.go:3092
+#	0x84bc19	net/http.(*Transport).roundTrip+0xad9					net/http/transport.go:725
+#	0x85f477	net/http.(*Transport).RoundTrip+0x17					net/http/roundtrip.go:33
+#	0x8199b3	net/http.send+0x653							net/http/client.go:266
+#	0x8191ef	net/http.(*Client).send+0x24f						net/http/client.go:187
+#	0x81b396	net/http.(*Client).do+0x9f6						net/http/client.go:745
+#	0xc2d5e8	net/http.(*Client).Do+0x3c8						net/http/client.go:604
+#	0xc2d5cd	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).once+0x3ad	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:135
+#	0xc2d115	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).do+0x135		github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:110
+#	0xc2e43a	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).selectJSON+0x9a	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:192
+#	0xc32291	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).Lookup+0x311	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:448
+#	0xc4d17d	github.com/metajar/sanzu/enrichers/sink.(*Sink).lookup.func1+0x19d	github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:85
+#	0xc40a54	github.com/metajar/sanzu/enrichers/sink.(*Sink).withRetry+0x94		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:45
+#	0xc40dfc	github.com/metajar/sanzu/enrichers/sink.(*Sink).lookup+0x19c		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:82
+#	0xc4355d	github.com/metajar/sanzu/enrichers/sink.(*Sink).resolve+0x4bd		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:356
+#	0xc4a139	github.com/metajar/sanzu/enrichers/sink.(*Sink).processGroup+0x1039	github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:369
+#	0xc48c54	github.com/metajar/sanzu/enrichers/sink.(*Sink).pump+0x474		github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:297
+
+2 @ 0x49196a 0x4697d7 0x8580ab 0x84bc1a 0x85f478 0x8199b4 0x8191f0 0x81b397 0xc2d5e9 0xc2d5ce 0xc2d116 0xc2e43b 0xc33e58 0xc4d4b7 0xc40a55 0xc417f9 0xc43934 0xc4a13a 0xc48c55 0x499201
+#	0x8580aa	net/http.(*persistConn).roundTrip+0x84a					net/http/transport.go:3092
+#	0x84bc19	net/http.(*Transport).roundTrip+0xad9					net/http/transport.go:725
+#	0x85f477	net/http.(*Transport).RoundTrip+0x17					net/http/roundtrip.go:33
+#	0x8199b3	net/http.send+0x653							net/http/client.go:266
+#	0x8191ef	net/http.(*Client).send+0x24f						net/http/client.go:187
+#	0x81b396	net/http.(*Client).do+0x9f6						net/http/client.go:745
+#	0xc2d5e8	net/http.(*Client).Do+0x3c8						net/http/client.go:604
+#	0xc2d5cd	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).once+0x3ad	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:135
+#	0xc2d115	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).do+0x135		github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:110
+#	0xc2e43a	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).selectJSON+0x9a	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:192
+#	0xc33e57	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).Detail+0x1577	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:591
+#	0xc4d4b6	github.com/metajar/sanzu/enrichers/sink.(*Sink).confirm.func1+0x176	github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:143
+#	0xc40a54	github.com/metajar/sanzu/enrichers/sink.(*Sink).withRetry+0x94		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:45
+#	0xc417f8	github.com/metajar/sanzu/enrichers/sink.(*Sink).confirm+0x518		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:141
+#	0xc43933	github.com/metajar/sanzu/enrichers/sink.(*Sink).resolve+0x893		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:371
+#	0xc4a139	github.com/metajar/sanzu/enrichers/sink.(*Sink).processGroup+0x1039	github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:369
+#	0xc48c54	github.com/metajar/sanzu/enrichers/sink.(*Sink).pump+0x474		github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:297
+
+2 @ 0x49196a 0x4697d7 0xc4bf9e 0xc40a30 0xc40dfd 0xc4355e 0xc4a13a 0xc48c55 0x499201
+#	0xc4bf9d	github.com/metajar/sanzu/enrichers/sink.(*Sink).slot+0x7d		github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:540
+#	0xc40a2f	github.com/metajar/sanzu/enrichers/sink.(*Sink).withRetry+0x6f		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:41
+#	0xc40dfc	github.com/metajar/sanzu/enrichers/sink.(*Sink).lookup+0x19c		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:82
+#	0xc4355d	github.com/metajar/sanzu/enrichers/sink.(*Sink).resolve+0x4bd		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:356
+#	0xc4a139	github.com/metajar/sanzu/enrichers/sink.(*Sink).processGroup+0x1039	github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:369
+#	0xc48c54	github.com/metajar/sanzu/enrichers/sink.(*Sink).pump+0x474		github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:297
+
+2 @ 0x49196a 0x4697d7 0xc4bf9e 0xc42b4c 0xc456a6 0xc4a13a 0xc48c55 0x499201
+#	0xc4bf9d	github.com/metajar/sanzu/enrichers/sink.(*Sink).slot+0x7d		github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:540
+#	0xc42b4b	github.com/metajar/sanzu/enrichers/sink.(*Sink).sendIdentical+0xab	github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:255
+#	0xc456a5	github.com/metajar/sanzu/enrichers/sink.(*Sink).resolve+0x2605		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:563
+#	0xc4a139	github.com/metajar/sanzu/enrichers/sink.(*Sink).processGroup+0x1039	github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:369
+#	0xc48c54	github.com/metajar/sanzu/enrichers/sink.(*Sink).pump+0x474		github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:297
+
+1 @ 0x422be9 0x494378 0x53c113 0x499201
+#	0x494377	os/signal.signal_recv+0x97	runtime/sigqueue.go:152
+#	0x53c112	os/signal.loop+0x12		os/signal/signal_unix.go:23
+
+1 @ 0x44c931 0x4906dd 0xa3ccb1 0xa3c985 0xa398e9 0xae5fd4 0xb01c0d 0x83c009 0xaeb6a3 0x85f54e 0x83a33c 0x499201
+#	0xa3ccb0	runtime/pprof.writeRuntimeProfile+0xb0							runtime/pprof/pprof.go:848
+#	0xa3c984	runtime/pprof.writeGoroutine+0x44							runtime/pprof/pprof.go:781
+#	0xa398e8	runtime/pprof.(*Profile).WriteTo+0x148							runtime/pprof/pprof.go:405
+#	0xae5fd3	net/http/pprof.handler.ServeHTTP+0x553							net/http/pprof/pprof.go:272
+#	0xb01c0c	github.com/redpanda-data/benthos/v4/internal/api.(*Type).RegisterEndpoint.func1+0xcc	github.com/redpanda-data/benthos/v4@v4.85.0/internal/api/api.go:257
+#	0x83c008	net/http.HandlerFunc.ServeHTTP+0x28							net/http/server.go:2362
+#	0xaeb6a2	github.com/gorilla/mux.(*Router).ServeHTTP+0x1e2					github.com/gorilla/mux@v1.8.1/mux.go:212
+#	0x85f54d	net/http.serverHandler.ServeHTTP+0x8d							net/http/server.go:3440
+#	0x83a33b	net/http.(*conn).serve+0x6db								net/http/server.go:2161
+
+1 @ 0x49196a 0x41cd2e 0x41c852 0x10fa24b 0x10f7d9b 0x499201
+#	0x10fa24a	github.com/twmb/franz-go/pkg/kgo.(*groupConsumer).setupAssignedAndHeartbeat+0x78a	github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer_group.go:1159
+#	0x10f7d9a	github.com/twmb/franz-go/pkg/kgo.(*groupConsumer).manage+0x31a				github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer_group.go:565
+
+1 @ 0x49196a 0x41cd2e 0x41c852 0xc28fcc 0x499201
+#	0xc28fcb	github.com/redpanda-data/benthos/v4/internal/autoretry.(*List[...]).Shift.func1+0x2b	github.com/redpanda-data/benthos/v4@v4.85.0/internal/autoretry/auto_retry_list.go:149
+
+1 @ 0x49196a 0x41cd2e 0x41c872 0x1aba3ac 0x499201
+#	0x1aba3ab	main.runMain.func1+0x6b	github.com/metajar/sanzu/enrichers/build/connect/cmd/sanzu-connect/exit.go:41
+
+1 @ 0x49196a 0x450257 0x490b65 0x50e3a7 0x50f428 0x50f416 0x6830a5 0x693425 0x7a47f3 0x4e1983 0x10a453c 0x10a4518 0x10a41c9 0x10a4c1d 0x10a6e7b 0x10a6665 0x499201
+#	0x490b64	internal/poll.runtime_pollWait+0x84					runtime/netpoll.go:351
+#	0x50e3a6	internal/poll.(*pollDesc).wait+0x26					internal/poll/fd_poll_runtime.go:84
+#	0x50f427	internal/poll.(*pollDesc).waitRead+0x2a7				internal/poll/fd_poll_runtime.go:89
+#	0x50f415	internal/poll.(*FD).Read+0x295						internal/poll/fd_unix.go:170
+#	0x6830a4	net.(*netFD).Read+0x24							net/fd_posix.go:68
+#	0x693424	net.(*conn).Read+0x44							net/net.go:196
+#	0x7a47f2	bufio.(*Reader).Read+0x192						bufio/bufio.go:245
+#	0x4e1982	io.ReadAtLeast+0x82							io/io.go:335
+#	0x10a453b	io.ReadFull+0x3b							io/io.go:354
+#	0x10a4517	github.com/twmb/franz-go/pkg/kgo.(*brokerCxn).readSizeAndBody+0x17	github.com/twmb/franz-go@v1.22.2/pkg/kgo/broker.go:1577
+#	0x10a41c8	github.com/twmb/franz-go/pkg/kgo.(*brokerCxn).readConn+0x248		github.com/twmb/franz-go@v1.22.2/pkg/kgo/broker.go:1561
+#	0x10a4c1c	github.com/twmb/franz-go/pkg/kgo.(*brokerCxn).readResponse+0x7c		github.com/twmb/franz-go@v1.22.2/pkg/kgo/broker.go:1649
+#	0x10a6e7a	github.com/twmb/franz-go/pkg/kgo.(*brokerCxn).handleResp+0xda		github.com/twmb/franz-go@v1.22.2/pkg/kgo/broker.go:1977
+#	0x10a6664	github.com/twmb/franz-go/pkg/kgo.(*brokerCxn).handleResps+0x144		github.com/twmb/franz-go@v1.22.2/pkg/kgo/broker.go:1913
+
+1 @ 0x49196a 0x450257 0x490b65 0x50e3a7 0x50f428 0x50f416 0x6830a5 0x693425 0x834210 0x7a42c3 0x7a43f2 0x83a493 0x499201
+#	0x490b64	internal/poll.runtime_pollWait+0x84		runtime/netpoll.go:351
+#	0x50e3a6	internal/poll.(*pollDesc).wait+0x26		internal/poll/fd_poll_runtime.go:84
+#	0x50f427	internal/poll.(*pollDesc).waitRead+0x2a7	internal/poll/fd_poll_runtime.go:89
+#	0x50f415	internal/poll.(*FD).Read+0x295			internal/poll/fd_unix.go:170
+#	0x6830a4	net.(*netFD).Read+0x24				net/fd_posix.go:68
+#	0x693424	net.(*conn).Read+0x44				net/net.go:196
+#	0x83420f	net/http.(*connReader).Read+0x14f		net/http/server.go:852
+#	0x7a42c2	bufio.(*Reader).fill+0x102			bufio/bufio.go:113
+#	0x7a43f1	bufio.(*Reader).Peek+0x51			bufio/bufio.go:152
+#	0x83a492	net/http.(*conn).serve+0x832			net/http/server.go:2197
+
+1 @ 0x49196a 0x450257 0x490b65 0x50e3a7 0x512e3d 0x512e2b 0x684d49 0x69c9bb 0x69bcd0 0x83f4d9 0x83f071 0xafe016 0xbb4fed 0x499201
+#	0x490b64	internal/poll.runtime_pollWait+0x84							runtime/netpoll.go:351
+#	0x50e3a6	internal/poll.(*pollDesc).wait+0x26							internal/poll/fd_poll_runtime.go:84
+#	0x512e3c	internal/poll.(*pollDesc).waitRead+0x27c						internal/poll/fd_poll_runtime.go:89
+#	0x512e2a	internal/poll.(*FD).Accept+0x26a							internal/poll/fd_unix.go:618
+#	0x684d48	net.(*netFD).accept+0x28								net/fd_unix.go:149
+#	0x69c9ba	net.(*TCPListener).accept+0x1a								net/tcpsock_posix.go:159
+#	0x69bccf	net.(*TCPListener).Accept+0x2f								net/tcpsock.go:387
+#	0x83f4d8	net/http.(*Server).Serve+0x378								net/http/server.go:3578
+#	0x83f070	net/http.(*Server).ListenAndServe+0x70							net/http/server.go:3489
+#	0xafe015	github.com/redpanda-data/benthos/v4/internal/api.(*Type).ListenAndServe+0xf5		github.com/redpanda-data/benthos/v4@v4.85.0/internal/api/api.go:282
+#	0xbb4fec	github.com/redpanda-data/benthos/v4/internal/cli/common.newStoppableManager.func1+0x2c	github.com/redpanda-data/benthos/v4@v4.85.0/internal/cli/common/manager.go:242
+
+1 @ 0x49196a 0x4697d7 0x10e5093 0x13b3f6f 0x13b3f51 0x499201
+#	0x10e5092	github.com/twmb/franz-go/pkg/kgo.(*Client).PollRecords+0x472						github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer.go:705
+#	0x13b3f6e	github.com/twmb/franz-go/pkg/kgo.(*Client).PollFetches+0x48e						github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer.go:523
+#	0x13b3f50	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*FranzReaderUnordered).Connect.func5+0x470	github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/franz_reader_unordered.go:613
+
+1 @ 0x49196a 0x4697d7 0x10ebe38 0x499201
+#	0x10ebe37	github.com/twmb/franz-go/pkg/kgo.(*fetchManager).manageFetchConcurrency+0x177	github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer.go:1805
+
+1 @ 0x49196a 0x4697d7 0x10fa665 0x11827e5 0x499201
+#	0x10fa664	github.com/twmb/franz-go/pkg/kgo.(*groupConsumer).heartbeat+0x364			github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer_group.go:1229
+#	0x11827e4	github.com/twmb/franz-go/pkg/kgo.(*groupConsumer).setupAssignedAndHeartbeat.func1+0x144	github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer_group.go:1101
+
+1 @ 0x49196a 0x4697d7 0x1105879 0x499201
+#	0x1105878	github.com/twmb/franz-go/pkg/kgo.(*groupConsumer).loopCommit+0xd8	github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer_group.go:2846
+
+1 @ 0x49196a 0x4697d7 0x1163955 0x11632aa 0x499201
+#	0x1163954	github.com/twmb/franz-go/pkg/kgo.(*source).fetch+0x2f4		github.com/twmb/franz-go@v1.22.2/pkg/kgo/source.go:1031
+#	0x11632a9	github.com/twmb/franz-go/pkg/kgo.(*source).loopFetch+0x3a9	github.com/twmb/franz-go@v1.22.2/pkg/kgo/source.go:942
+
+1 @ 0x49196a 0x4697d7 0x1321c1d 0x499201
+#	0x1321c1c	github.com/redpanda-data/connect/v4/internal/asyncroutine.runBackgroundLoop+0x15c	github.com/redpanda-data/connect/v4@v4.121.0/internal/asyncroutine/periodic.go:91
+
+1 @ 0x49196a 0x4697d7 0x1380767 0xc272c2 0xc2aa0e 0x499201
+#	0x1380766	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*FranzReaderUnordered).ReadBatch+0x106	github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/franz_reader_unordered.go:698
+#	0xc272c1	github.com/redpanda-data/benthos/v4/public/service.AutoRetryNacksBatched.func1+0x41		github.com/redpanda-data/benthos/v4@v4.85.0/public/service/input_auto_retry_batched.go:40
+#	0xc2aa0d	github.com/redpanda-data/benthos/v4/internal/autoretry.(*List[...]).dispatchReader+0x4d		github.com/redpanda-data/benthos/v4@v4.85.0/internal/autoretry/auto_retry_list.go:130
+
+1 @ 0x49196a 0x4697d7 0x8580ab 0x84bc1a 0x85f478 0x8199b4 0x8191f0 0x81b397 0xc2d5e9 0xc2d5ce 0xc2d116 0xc2e43b 0xc32d47 0xc4d4b7 0xc40a55 0xc417f9 0xc43934 0xc4a13a 0xc48c55 0x499201
+#	0x8580aa	net/http.(*persistConn).roundTrip+0x84a					net/http/transport.go:3092
+#	0x84bc19	net/http.(*Transport).roundTrip+0xad9					net/http/transport.go:725
+#	0x85f477	net/http.(*Transport).RoundTrip+0x17					net/http/roundtrip.go:33
+#	0x8199b3	net/http.send+0x653							net/http/client.go:266
+#	0x8191ef	net/http.(*Client).send+0x24f						net/http/client.go:187
+#	0x81b396	net/http.(*Client).do+0x9f6						net/http/client.go:745
+#	0xc2d5e8	net/http.(*Client).Do+0x3c8						net/http/client.go:604
+#	0xc2d5cd	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).once+0x3ad	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:135
+#	0xc2d115	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).do+0x135		github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:110
+#	0xc2e43a	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).selectJSON+0x9a	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:192
+#	0xc32d46	github.com/metajar/sanzu/enrichers/sink.(*HTTPBackend).Detail+0x466	github.com/metajar/sanzu/enrichers/sink@v0.0.0/ch_http.go:523
+#	0xc4d4b6	github.com/metajar/sanzu/enrichers/sink.(*Sink).confirm.func1+0x176	github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:143
+#	0xc40a54	github.com/metajar/sanzu/enrichers/sink.(*Sink).withRetry+0x94		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:45
+#	0xc417f8	github.com/metajar/sanzu/enrichers/sink.(*Sink).confirm+0x518		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:141
+#	0xc43933	github.com/metajar/sanzu/enrichers/sink.(*Sink).resolve+0x893		github.com/metajar/sanzu/enrichers/sink@v0.0.0/loop.go:371
+#	0xc4a139	github.com/metajar/sanzu/enrichers/sink.(*Sink).processGroup+0x1039	github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:369
+#	0xc48c54	github.com/metajar/sanzu/enrichers/sink.(*Sink).pump+0x474		github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:297
+
+1 @ 0x49196a 0x4697d7 0xabde5b 0x499201
+#	0xabde5a	github.com/redpanda-data/benthos/v4/internal/pipeline.(*Pool).loop+0x37a	github.com/redpanda-data/benthos/v4@v4.85.0/internal/pipeline/pool.go:126
+
+1 @ 0x49196a 0x4697d7 0xbafe39 0xbb2d2c 0xbfa810 0xb924c8 0xb92739 0xb8ee45 0xc240fb 0x1aba685 0x1ab9ef2 0x1aba208 0x457267 0x499201
+#	0xbafe38	github.com/redpanda-data/benthos/v4/internal/cli/common.RunManagerUntilStopped+0x418	github.com/redpanda-data/benthos/v4@v4.85.0/internal/cli/common/manager.go:212
+#	0xbb2d2b	github.com/redpanda-data/benthos/v4/internal/cli/common.RunService+0xbeb		github.com/redpanda-data/benthos/v4@v4.85.0/internal/cli/common/service.go:118
+#	0xbfa80f	github.com/redpanda-data/benthos/v4/internal/cli.runCliCommand.func2+0xaf		github.com/redpanda-data/benthos/v4@v4.85.0/internal/cli/run.go:35
+#	0xb924c7	github.com/urfave/cli/v2.(*Command).Run+0x7e7						github.com/urfave/cli/v2@v2.27.7/command.go:276
+#	0xb92738	github.com/urfave/cli/v2.(*Command).Run+0xa58						github.com/urfave/cli/v2@v2.27.7/command.go:269
+#	0xb8ee44	github.com/urfave/cli/v2.(*App).RunContext+0x5a4					github.com/urfave/cli/v2@v2.27.7/app.go:333
+#	0xc240fa	github.com/redpanda-data/benthos/v4/public/service.RunCLIToCode+0x17a			github.com/redpanda-data/benthos/v4@v4.85.0/public/service/service.go:79
+#	0x1aba684	main.main.func1+0x284									github.com/metajar/sanzu/enrichers/build/connect/cmd/sanzu-connect/main.go:46
+#	0x1ab9ef1	main.runMain+0x211									github.com/metajar/sanzu/enrichers/build/connect/cmd/sanzu-connect/exit.go:52
+#	0x1aba207	main.main+0x27										github.com/metajar/sanzu/enrichers/build/connect/cmd/sanzu-connect/main.go:45
+#	0x457266	runtime.main+0x426									runtime/proc.go:302
+
+1 @ 0x49196a 0x4697d7 0xc4c405 0xc4a65a 0xc4a620 0x499201
+#	0xc4c404	github.com/metajar/sanzu/enrichers/sink.realSleep+0xe4		github.com/metajar/sanzu/enrichers/sink@v0.0.0/types.go:176
+#	0xc4a659	github.com/metajar/sanzu/enrichers/sink.(*Sink).sleep+0x99	github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:165
+#	0xc4a61f	github.com/metajar/sanzu/enrichers/sink.(*Sink).reporter+0x5f	github.com/metajar/sanzu/enrichers/sink@v0.0.0/sink.go:434
+
+1 @ 0x49196a 0x4697d7 0xc60135 0x499201
+#	0xc60134	github.com/metajar/sanzu/enrichers/build/connect/sink.(*output).watchSignals.func1.2+0x54	github.com/metajar/sanzu/enrichers/build/connect/sink/sink.go:189
+
+1 @ 0x49196a 0x4697d7 0xef2925 0x499201
+#	0xef2924	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*fallbackBroker).loop+0x124	github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/output_fallback.go:183
+
+1 @ 0x49196a 0x4697d7 0xef8807 0x499201
+#	0xef8806	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*indefiniteRetry).loop+0x286	github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/output_retry.go:154
+
+1 @ 0x49196a 0x4697d7 0xef8eb0 0xac2a7c 0x499201
+#	0xef8eaf	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*indefiniteRetry).WaitForClose+0x6f	github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/output_retry.go:275
+#	0xac2a7b	github.com/redpanda-data/benthos/v4/internal/stream.(*Type).init.func1+0x3b			github.com/redpanda-data/benthos/v4@v4.85.0/internal/stream/type.go:195
+
+1 @ 0x49196a 0x4697d7 0xefbf85 0x499201
+#	0xefbf84	github.com/redpanda-data/benthos/v4/internal/impl/pure.(*switchOutput).loop+0x1a4	github.com/redpanda-data/benthos/v4@v4.85.0/internal/impl/pure/output_switch.go:420
+
+1 @ 0x49196a 0x4939d3 0x4939b3 0x4a5f53 0x117f09b 0x499201
+#	0x4939b2	sync.runtime_notifyListWait+0x192					runtime/sema.go:617
+#	0x4a5f52	sync.(*Cond).Wait+0x72							sync/cond.go:71
+#	0x117f09a	github.com/twmb/franz-go/pkg/kgo.(*Client).PollRecords.func4+0xba	github.com/twmb/franz-go@v1.22.2/pkg/kgo/consumer.go:694
+
+1 @ 0x49196a 0x4939d3 0x4939b3 0x4a5f53 0xc2a630 0xc1813f 0x138c14e 0xc1668a 0xa817c9 0x499201
+#	0x4939b2	sync.runtime_notifyListWait+0x192								runtime/sema.go:617
+#	0x4a5f52	sync.(*Cond).Wait+0x72										sync/cond.go:71
+#	0xc2a62f	github.com/redpanda-data/benthos/v4/internal/autoretry.(*List[...]).Shift+0x24f			github.com/redpanda-data/benthos/v4@v4.85.0/internal/autoretry/auto_retry_list.go:198
+#	0xc1813e	github.com/redpanda-data/benthos/v4/public/service.(*autoRetryInputBatched).ReadBatch+0x3e	github.com/redpanda-data/benthos/v4@v4.85.0/public/service/input_auto_retry_batched.go:127
+#	0x138c14d	github.com/redpanda-data/connect/v4/internal/impl/kafka.(*nackWarningInput).ReadBatch+0x2d	github.com/redpanda-data/connect/v4@v4.121.0/internal/impl/kafka/input_nack_warnings.go:123
+#	0xc16689	github.com/redpanda-data/benthos/v4/public/service.(*airGapBatchReader).ReadBatch+0x29		github.com/redpanda-data/benthos/v4@v4.85.0/public/service/input.go:166
+#	0xa817c8	github.com/redpanda-data/benthos/v4/internal/component/input.(*AsyncReader).loop+0x468		github.com/redpanda-data/benthos/v4@v4.85.0/internal/component/input/async_reader.go:173
+
+1 @ 0x4ef3a5 0x4ed118 0x50f394 0x50f37f 0x50f2c1 0x6830a5 0x693425 0x833df2 0x499201
+#	0x4ef3a4	syscall.Syscall+0x24				syscall/syscall_linux.go:74
+#	0x4ed117	syscall.read+0x37				syscall/zsyscall_linux_amd64.go:736
+#	0x50f393	syscall.Read+0x213				syscall/syscall_unix.go:183
+#	0x50f37e	internal/poll.ignoringEINTRIO+0x1fe		internal/poll/fd_unix.go:743
+#	0x50f2c0	internal/poll.(*FD).Read+0x140			internal/poll/fd_unix.go:166
+#	0x6830a4	net.(*netFD).Read+0x24				net/fd_posix.go:68
+#	0x693424	net.(*conn).Read+0x44				net/net.go:196
+#	0x833df1	net/http.(*connReader).backgroundRead+0x31	net/http/server.go:742
+

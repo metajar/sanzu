@@ -1,0 +1,32 @@
+INVALID  target 50000 flows/s, need >= 49000/s
+  produced (kafka offsets)            49 /s over 180s
+  stored   (ClickHouse, window)    14509 /s
+  stored   (last 600s)             14509 /s
+  consumed (group, last 600s)      14628 /s
+  lag: start-of-tail 5555993, end 2931457, max 5555993 rows; slope -14765 rows/s (limit 250)
+  produced - stored - lag growth over the window: 21747 rows (about 0 once drained; rows still in flight or lost show here)
+  CPU / memory per component (cores mean / max, MiB max, summed over its pods):
+    clickhouse  4 pods   20.46 /  22.33 cores     4197 MiB
+    connect     6 pods    1.24 /   1.44 cores     3300 MiB
+    kafka       3 pods    1.26 /   1.60 cores     4414 MiB
+    kafka-ops   2 pods    0.04 /   0.07 cores      571 MiB
+    keeper      3 pods    1.18 /   1.27 cores      849 MiB
+    other       3 pods    0.08 /   0.10 cores      488 MiB
+  CPU per stored row over the window (mean cores, CPU-us per row):
+    connect        1.24 cores     85.31 us/row
+    clickhouse    20.46 cores   1409.92 us/row
+    keeper         1.19 cores     81.65 us/row
+    kafka          1.26 cores     86.80 us/row
+  CPU steal per node (%, mean / max interval):
+    k8s-cp-1              31.83 /  37.42
+    k8s-worker-1          34.69 /  39.23
+    k8s-worker-2          35.34 /  40.12
+  INVALID: steal above 5% on node k8s-cp-1 in 6 intervals: t=1797081882 35.7%, t=1797081912 37.4%, t=1797081942 30.8%, t=1797081972 31.8%, t=1797082002 29.2%
+  INVALID: steal mean 31.8% over the window on node k8s-cp-1 is above 5%
+  INVALID: steal above 5% on node k8s-worker-1 in 6 intervals: t=1797081882 38.4%, t=1797081912 39.2%, t=1797081942 35.4%, t=1797081972 33.9%, t=1797082002 32.1%
+  INVALID: steal mean 34.7% over the window on node k8s-worker-1 is above 5%
+  INVALID: steal above 5% on node k8s-worker-2 in 6 intervals: t=1797081882 40.1%, t=1797081912 38.8%, t=1797081942 36.2%, t=1797081972 34.8%, t=1797082002 32.5%
+  INVALID: steal mean 35.3% over the window on node k8s-worker-2 is above 5%
+  FAIL: produced 49/s < 49000/s: the generators did not deliver the target (Kafka or the loader pods are the limit)
+  FAIL: stored 14509/s over the last 600s < 49000/s
+  note: window 180s is shorter than the 600s tail: whole window used for the tail checks

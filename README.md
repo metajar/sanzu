@@ -130,10 +130,13 @@ There are two sets of alerts, and thresholds in both are starting points. The [o
 | `SanzuTargetDown` | a scrape target is down for 2 m |
 | `SanzuKafkaConsumerLagHigh` | group `sanzu-connect` lags > 100000 records on `flows-raw` for 10 m |
 | `SanzuCollectorReceiveDrops` | goflow2 dropped any received packet in the last 5 m |
+| `SanzuCollectorKafkaDrops` | goflow2's Kafka producer gave up on flows after its retries (`goflow2_kafka_dropped_flows_total` rose in the last 5 m): those flows are lost (critical) |
 | `SanzuCollectorUdpLoss` | the kernel drops > 0.1% of the datagrams arriving for goflow2 (full socket receive buffer) for 5 m |
 | `SanzuCollectorDecodeErrors` | goflow2 decode errors keep rising for 10 m |
 | `SanzuDLQRateNonZero` | Connect writes to `flows-dlq` (decode failures, or rows ClickHouse rejected as bad data) |
 | `SanzuConnectOutputErrors` | a Connect output reports errors for 5 m |
+| `SanzuConnectRestartLoop` | a Connect process started more than twice in 15 m ([runbook](docs/operations-runbook.md#sanzuconnectrestartloop)) |
+| `SanzuFlowNativeFallback` | the native hot path hands flows that are stored to the Bloblang path (6.9x the Connect CPU per stored row, exactly-once at 8,000 flows/s) for 10 m: reason `enum`, `metadata`, `data` or `data_file` at any rate, or `decode` beyond the malformed records sent to `flows-dlq` ([runbook](docs/operations-runbook.md#sanzuflownativefallback)) |
 | `SanzuEnrichmentDataStale` | `sanzu_enrich_data_age_seconds` > 35 days for `geoip` (missed monthly DB refresh) or > 90 days for `exporter`, `interface`, `prefix` (inventory not rebuilt), for 15 m |
 | `SanzuExporterSilent` | an exporter seen in the last 7 days has had no flows in `flows_1m` for > 10 min, for 5 m |
 | `SanzuExporterUnknownSamplingRate` | > 1% of an exporter's reported bytes (unscaled) in the last 15 min have `sampling_rate` 0 (not reported and not in `exporters.csv`), for 15 m. Fires in the Docker demo for the two NetFlow generator exporters: they send rate 0 and are not in the inventory. |
@@ -144,6 +147,7 @@ There are two sets of alerts, and thresholds in both are starting points. The [o
 | `SanzuSinkPartitionBlocked` | **unreleased, exactly-once mode.** The sink holds one `flows-raw` partition back for > 2 m (critical after 15 m); the `reason` label says why ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)) |
 | `SanzuSinkUnverified` | **unreleased, exactly-once mode.** The sink inserted a block it could not prove was not stored (`kind="blocks"`), or could not confirm the rollups of an INSERT (`kind="rollups"`), in the last 30 m |
 | `SanzuSinkConfigError` | **unreleased, exactly-once mode.** The ClickHouse sink got a configuration-class error (grant, table, credentials) |
+| `SanzuSinkForeignOffsets` | **unreleased, exactly-once mode.** In the last 15 m the sink found a block's `flows-raw` partition and offset already held by another row in `sanzu.flows` ([runbook](docs/operations-runbook.md#sanzusinkforeignoffsets)) |
 | `SanzuProvenanceDuplicates` | **unreleased.** A replica's raw table holds a row beyond the first for one `flows-raw` record in the closed hours of the last 3 days, for 5 m |
 | `SanzuProvenanceCheckStale` | **unreleased.** A replica has recorded no provenance duplicate check for over 1 h |
 

@@ -273,6 +273,82 @@ tests:
         alertname: SanzuConnectRestartLoop
         exp_alerts: []
 
+  # SanzuFlowNativeFallback, valid flows: reasons enum, metadata, data, data_file at any sustained
+  # rate, held 10 minutes, per instance and reason. A single enum record stays silent (its rate is
+  # above 0 for less than 10 minutes), and so do malformed decode/value records the DLQ gets.
+  - name: native fallback, valid flows
+    interval: 1m
+    input_series:
+      - series: 'sanzu_flow_fallback_total{job="connect", instance="connect:4195", label="flow_native", path="root.pipeline.processors.0", reason="data_file"}'
+        values: '0+60x30'
+      - series: 'sanzu_flow_fallback_total{job="connect", instance="connect:4195", label="flow_native", path="root.pipeline.processors.0", reason="enum"}'
+        values: '0x5 1x25'
+      - series: 'sanzu_flow_fallback_total{job="connect", instance="connect:4195", label="flow_native", path="root.pipeline.processors.0", reason="decode"}'
+        values: '0+30x30'
+      - series: 'sanzu_flow_fallback_total{job="connect", instance="connect:4195", label="flow_native", path="root.pipeline.processors.0", reason="value"}'
+        values: '0+6x30'
+      - series: 'output_sent{job="connect", instance="connect:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '0+36x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuFlowNativeFallback
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SanzuFlowNativeFallback
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: connect:4195
+              reason: data_file
+            exp_annotations:
+              summary: "Connect connect:4195 runs 1.00 flows/s through the Bloblang path (sanzu_flow fallback, reason data_file)"
+              description: "The native hot path (CONNECT_PIPELINE=native, sanzu_flow) hands these flows to flow_bloblang. They are stored exactly as the native form would store them, but at 6.9x the Connect CPU per stored row (464 against 67 CPU-us, exactly-once, 8,000 flows/s, Docker load-test stack with 2 Connect replicas x 5 CPUs: docs/benchmarks/connect-profile.md, Native sanzu_flow vs Bloblang). reason data_file: every flow, while a data file in connect/data/gen is in a shape the native form does not read (the Connect log says which: 'data not read natively'); enum: flow type numbers without a name in flow.proto (a newer goflow2?); metadata: Kafka metadata in an unusual shape; data: a data record the native form does not read (a prefix organization without four fields); decode: valid records in an encoding goflow2 does not write, beyond the malformed ones sent to flows-dlq (another producer on flows-raw?). sum by (reason) (rate(sanzu_flow_fallback_total[10m])) shows them all. Runbook: docs/operations-runbook.md#sanzuflownativefallback"
+
+  # SanzuFlowNativeFallback, decode: decode/value/errored fallbacks beyond the records sent to the
+  # DLQ (valid records in an encoding the native decoder does not read), over 0.01/s for 10
+  # minutes. connect-a: 2/s fall back, 1/s goes to the DLQ; connect-c: no DLQ series at all.
+  # connect-b: every one goes to the DLQ (malformed); connect-d: 0.005/s more than the DLQ gets.
+  - name: native fallback, decode beyond the DLQ
+    interval: 1m
+    input_series:
+      - series: 'sanzu_flow_fallback_total{job="connect", instance="connect-a:4195", label="flow_native", path="root.pipeline.processors.0", reason="decode"}'
+        values: '0+120x30'
+      - series: 'output_sent{job="connect", instance="connect-a:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '0+60x30'
+      - series: 'sanzu_flow_fallback_total{job="connect", instance="connect-b:4195", label="flow_native", path="root.pipeline.processors.0", reason="decode"}'
+        values: '0+60x30'
+      - series: 'sanzu_flow_fallback_total{job="connect", instance="connect-b:4195", label="flow_native", path="root.pipeline.processors.0", reason="errored"}'
+        values: '0+6x30'
+      - series: 'output_sent{job="connect", instance="connect-b:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '0+66x30'
+      - series: 'sanzu_flow_fallback_total{job="connect", instance="connect-c:4195", label="flow_native", path="root.pipeline.processors.0", reason="decode"}'
+        values: '0+30x30'
+      - series: 'sanzu_flow_fallback_total{job="connect", instance="connect-d:4195", label="flow_native", path="root.pipeline.processors.0", reason="decode"}'
+        values: '0+60.3x30'
+      - series: 'output_sent{job="connect", instance="connect-d:4195", label="dlq", path="root.output.switch.cases.0.output"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuFlowNativeFallback
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SanzuFlowNativeFallback
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: connect-a:4195
+              reason: decode
+            exp_annotations:
+              summary: "Connect connect-a:4195 runs 1.00 flows/s through the Bloblang path (sanzu_flow fallback, reason decode)"
+              description: "The native hot path (CONNECT_PIPELINE=native, sanzu_flow) hands these flows to flow_bloblang. They are stored exactly as the native form would store them, but at 6.9x the Connect CPU per stored row (464 against 67 CPU-us, exactly-once, 8,000 flows/s, Docker load-test stack with 2 Connect replicas x 5 CPUs: docs/benchmarks/connect-profile.md, Native sanzu_flow vs Bloblang). reason data_file: every flow, while a data file in connect/data/gen is in a shape the native form does not read (the Connect log says which: 'data not read natively'); enum: flow type numbers without a name in flow.proto (a newer goflow2?); metadata: Kafka metadata in an unusual shape; data: a data record the native form does not read (a prefix organization without four fields); decode: valid records in an encoding goflow2 does not write, beyond the malformed ones sent to flows-dlq (another producer on flows-raw?). sum by (reason) (rate(sanzu_flow_fallback_total[10m])) shows them all. Runbook: docs/operations-runbook.md#sanzuflownativefallback"
+          - exp_labels:
+              severity: warning
+              instance: connect-c:4195
+              reason: decode
+            exp_annotations:
+              summary: "Connect connect-c:4195 runs 0.50 flows/s through the Bloblang path (sanzu_flow fallback, reason decode)"
+              description: "The native hot path (CONNECT_PIPELINE=native, sanzu_flow) hands these flows to flow_bloblang. They are stored exactly as the native form would store them, but at 6.9x the Connect CPU per stored row (464 against 67 CPU-us, exactly-once, 8,000 flows/s, Docker load-test stack with 2 Connect replicas x 5 CPUs: docs/benchmarks/connect-profile.md, Native sanzu_flow vs Bloblang). reason data_file: every flow, while a data file in connect/data/gen is in a shape the native form does not read (the Connect log says which: 'data not read natively'); enum: flow type numbers without a name in flow.proto (a newer goflow2?); metadata: Kafka metadata in an unusual shape; data: a data record the native form does not read (a prefix organization without four fields); decode: valid records in an encoding goflow2 does not write, beyond the malformed ones sent to flows-dlq (another producer on flows-raw?). sum by (reason) (rate(sanzu_flow_fallback_total[10m])) shows them all. Runbook: docs/operations-runbook.md#sanzuflownativefallback"
+
   # SanzuEnrichmentDataStale: geoip older than 35 days, the inventories (exporter,
   # interface, prefix) older than 90 days, for 15 minutes. A weekly-stable
   # inventory (8 days) and a monthly GeoIP DB (30 days) stay silent.

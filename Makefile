@@ -40,11 +40,14 @@ test: ## Unit-level checks that need no running stack
 	python3 tests/eo_lib.py --selftest
 	python3 tests/connect_watch_selftest.py
 	tests/loadtest_static.sh
+	cd enrichers/build/connect && go test -count=1 ./golden/ ./flow/
+	cd enrichers/build/bento && go test -count=1 -run TestBentoForms ./flow/
 	tests/site_check.sh
 	python3 tests/provenance.py --static
 	tests/migrations_mv_alter.sh
 	python3 tests/retention_static.py
 	python3 tests/query_lanes_static.py
+	python3 tests/enrich_metric_labels.py
 
 check: ## Every test target that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check
@@ -98,8 +101,9 @@ lag-drill: ## Kafka lag drill: throttle, stop and recover Connect until Kafka de
 test-rollups: up ## Start the stack, then check the rollup tables (leaves it running)
 	tests/rollups.sh
 
-test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to flows-dlq (rest stored, no endless retry; ClickHouse down => no DLQ)
+test-insert-dlq: up ## Start the stack, then check rows ClickHouse rejects go to flows-dlq (rest stored, no endless retry; ClickHouse down => no DLQ), and undecodable records (both CONNECT_PIPELINE forms, both delivery modes)
 	tests/insert_dlq.sh
+	tests/decode_dlq.sh
 
 dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-run --class insert:469" (docs/dlq-replay.md)
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \

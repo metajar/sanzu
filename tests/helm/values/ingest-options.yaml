@@ -1,5 +1,5 @@
 # Ingest options: Cilium/MetalLB LB settings, extra goflow2 flags, a bigger goflow2 decode
-# queue (goflow2.queueSize), Connect extra env and batch size, and a dataVolume replacing
+# queue (goflow2.queueSize), Connect extra env, batch size and the Bloblang pipeline form, and a dataVolume replacing
 # /connect/data (data/** then stays out of the ConfigMap). sampleData is also set: dataVolume
 # wins, so no sample data is packaged and NOTES has no sample-data warning.
 goflow2:
@@ -11,6 +11,8 @@ goflow2:
 connect:
   output:
     batchCount: 5000
+  pipeline:
+    mode: bloblang
   env:
     - name: GEOIP_DB
       value: /connect/data/geoip/geoip.mmdb

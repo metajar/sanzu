@@ -19,6 +19,7 @@ services:
     environment:
       # Pipeline tuning knobs (connect/pipeline.yaml); empty = the pipeline's default.
       CONNECT_THREADS: ${CONNECT_THREADS:-}
+      CONNECT_PIPELINE: ${CONNECT_PIPELINE:-}
       CONNECT_BATCH_COUNT: ${CONNECT_BATCH_COUNT:-}
       CONNECT_MAX_IN_FLIGHT: ${CONNECT_MAX_IN_FLIGHT:-}
       CONNECT_CHECKPOINT_LIMIT: ${CONNECT_CHECKPOINT_LIMIT:-}

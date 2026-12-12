@@ -247,6 +247,12 @@
             "threads": {
               "type": "integer"
             },
+            "mode": {
+              "enum": [
+                "native",
+                "bloblang"
+              ]
+            },
             "checkpointLimit": {
               "type": [
                 "integer",

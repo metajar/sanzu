@@ -7,6 +7,19 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+- Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
+  `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
+  record that has a non-minimal tag or length anywhere Connect's decoder reads, whatever `drop_large_unknown_fields` says
+  (minimal tags and lengths, unknown fields left out; no output uses them). Rows are unchanged; `sanzu_raw` and DLQ payloads keep
+  the original bytes. Tags of 2 to 9 bytes decoded before and still do. Replay such records with
+  `make dlq-replay ARGS="--class '^decode'"` (`--dry-run` first). New counter
+  `sanzu_protobuf_reencoded_total{reason="overlong_varint"|"large_field_number"}`.
+- Alert `SanzuFlowNativeFallback` (warning, 10 minutes): stored flows keep taking the Bloblang path (6.9x the Connect CPU per
+  stored row): reason `enum`, `metadata`, `data` or `data_file` at any rate, or `decode` beyond the malformed records sent to
+  `flows-dlq`. Runbook section and a Pipeline health row "Connect hot path" (fallbacks and re-encodings by reason).
+- k3s load kit: node CPU steal per run (INVALID verdict above 5 %), CPU per stored row and a replica-scaling driver (`loadtest/k8s/p3.sh`).
+- Benchmarks: the k3s lab's ceiling at a 50,000 flows/s target (`docs/benchmarks/k8s-lab-ceiling.md`): 50k is not reachable on that lab. It stores 8.6k rows/s with the loader running and 14.1-14.6k rows/s from a backlog, the same with 2, 4 or 6 Connect replicas, under 17-47 % CPU steal. The limit is hypervisor CPU, driven by ClickHouse's per-part cost on 2 shards x 2 replicas (1,073-2,120 CPU-us per row at 8.6-14.6k rows/s, 3,930 at 4.5k: mostly a per-part cost; Connect 70-142). goflow2 took 50k flows/s of NetFlow/IPFIX into Kafka with 0 drops. Includes a per-part cost breakdown and ranked levers (not implemented).
+
 Operations monitoring (Kafka lag in records and time, retention headroom, 23 operations alerts and the
 "Sanzu operations" dashboard) and accuracy guards: the collector's decode queue is bounded, Connect's ClickHouse insert settings are
 pinned and fault-tested, rollups are reconciled against raw flows, and every raw flow records the
@@ -17,6 +30,23 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Added
 
+- **Native hot path** (`sanzu_flow`, [docs/enrichment.md](docs/enrichment.md#pipeline-forms)), the new default:
+  one Go processor in the Sanzu builds of Connect and Bento decodes, normalizes and enriches each record and writes
+  the row. Connect CPU per stored row: 67 CPU-µs against 464 for the Bloblang form (6.9x less), exactly-once at 8,000
+  flows/s on the Docker load-test stack, same host state (docs/benchmarks/connect-profile.md); mallocs per row 145
+  against 1,510. (The processor alone, in-process `BenchmarkPipeline` on the golden records: about 19 against 183 µs per
+  flow on 1 core.) Rows, `enrich_missing` flags, `sanzu_enrich_*` metrics and DLQ records are the same
+  byte for byte: a golden test for both forms, a differential test (fleet data, every field and enum, address
+  lengths, missing, zero and max values, broken and unusual data files) and a fuzz test check it in `make test`.
+  A record it does not model exactly (6 of the 2,044 golden records that fail decode, 5 with a bad address
+  length) is handed to the Bloblang form unchanged; `sanzu_flow_fallback_total{reason}` counts them.
+  `CONNECT_PIPELINE=bloblang` (Docker) or `connect.pipeline.mode: bloblang` (Helm) selects the Bloblang form,
+  for a Bloblang processor of your own in the hot path. A broken data file no longer costs 5-300 ms of CPU per
+  flow in the native form (the Bloblang form still tries to build the processor for every flow).
+  Under `CONNECT_PIPELINE=native` (`connect.pipeline.mode: native`) the `sanzu_enrich_*` series of the four
+  processors carry `label="flow_native"` and that resource's `path` instead of the Bloblang form's per-step
+  `label`/`path` values: aggregate them by `processor` (every shipped rule and dashboard does;
+  `tests/enrich_metric_labels.py` in `make test` keeps it so).
 - **Exactly-once delivery into raw** ([docs/delivery.md](docs/delivery.md)), the new default
   (`connect.delivery: exactly-once`, Docker `SANZU_DELIVERY`). Connect cuts each partition into blocks with a
   gapless sequence, looks up which (partition, offset) pairs ClickHouse already holds (projection `prov_bm`,
@@ -30,7 +60,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode; throughput
   and CPU against at-least-once in docs/benchmarks/exactly-once.md: at 8,000 flows/s both modes keep up, exactly-once uses about 40 %
   less Connect CPU and about twice the ClickHouse CPU per row (about +5 % in total); at a 50,000 flows/s target both stop at
-  about 18,000 rows/s (Connect CPU). The single-block INSERT makes a 50,000-row INSERT about 28 % slower and halves its memory.
+  about 18,000 rows/s (at-least-once limited by Connect CPU, exactly-once most likely by ClickHouse: its INSERT replica was
+  CPU-throttled in 98-100 % of periods in the later profile runs, docs/benchmarks/connect-profile.md). The single-block INSERT makes a 50,000-row INSERT about 28 % slower and halves its memory.
   - A stop of Connect during an INSERT of unknown outcome no longer leaves the rollups short uncounted. A graceful stop keeps
     the identical retry (`shutdown_timeout` 45 s; compose `stop_grace_period` and Helm `terminationGracePeriodSeconds` 60 s).
     After a hard stop the next owner heals: for rows stored in a part younger than `identical_retry_timeout` that it did not
@@ -323,6 +354,17 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   table on both replicas, text_log free of debug lines) and `tests/helm_kind.sh`.
 ### Changed
 
+- **The `sanzu_error` of an undecodable record** (DLQ stage `decode`) is now the official protobuf runtime's
+  text, the same for every such record: `unmarshalling protobuf message: 'sanzu.FlowEnvelope': proto: cannot
+  parse invalid wire-format data`, in Connect and Bento. It was the text of Connect's `hyperpb` decoder, which named
+  an offset and varied with the records decoded before (Bento's read `failed to unmarshal protobuf message ...`).
+  Match on the stage, not the text. Valid records in encodings goflow2 does not write still decode, now
+  including those with unknown fields numbered 2^22 or more (see Fixed).
+- The flow pipeline moved from `connect/pipeline.yaml` into the resources `flow_native` and `flow_bloblang` of
+  `connect/processors/flow.yaml`; a Bloblang processor of your own goes into `flow_bloblang` (and needs
+  `CONNECT_PIPELINE=bloblang`) or, for both forms, into an enricher. Both delivery modes now run the same
+  `pipeline:` steps: at-least-once also serializes each row in the pipeline (`compact`), as exactly-once did;
+  stored rows are unchanged.
 - **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
   image, the pipeline or the schema, and before a mode change in either direction (`kubectl scale deploy/<release>-connect --replicas=0`,
   then `helm upgrade`; Docker `make up` recreates its one Connect). Old and new pods writing the same partitions can
@@ -451,6 +493,20 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
+- **Security: one malformed record on `flows-raw` crash-looped Connect** (SIGSEGV in the `hyperpb` protobuf
+  decoder that Connect uses on amd64 and arm64, found by fuzzing; `hyperpb` also read past the end of some
+  records). Anyone able to write to `flows-raw` could stop ingestion: the record is never committed, so Connect
+  crashed on it again after every restart and its partition stopped. Every record is now
+  checked with the official protobuf runtime first, in both pipeline forms and in Bento; one it rejects goes to
+  `flows-dlq` (stage `decode`) and the partition goes on. The check costs the Bloblang form about 7-8 µs of CPU
+  per flow (about 4 %); the native form runs it only on records it hands over. `make test-insert-dlq` checks it
+  on the stack, in both pipeline forms and both delivery modes.
+- **Valid records with an unknown field numbered 2^22 or more went to `flows-dlq`**: `hyperpb` rejects them
+  (`variable length integer overflow`). Such a record (any unknown field numbered 2^18 or more) is now passed to
+  the decoder without its unknown fields, which the decoder discarded anyway, and stored (`sanzu_protobuf_check`
+  option `drop_large_unknown_fields`, on; `SANZU_PROTOBUF_DROP_LARGE_UNKNOWN=false` is for tests only). Such
+  records already in `flows-dlq` (stage `decode`) can be replayed: `make dlq-replay ARGS="--dry-run --class
+  '^decode'"` first ([docs/dlq-replay.md](docs/dlq-replay.md)).
 - Exactly-once rollup heal: a part's age is now judged as of when the sink first saw it, so a heal whose query runs
   late (every ClickHouse URL down for minutes) can no longer skip a part that was younger than
   `identical_retry_timeout` when seen; and Keeper's coverage proof takes the records' reach from

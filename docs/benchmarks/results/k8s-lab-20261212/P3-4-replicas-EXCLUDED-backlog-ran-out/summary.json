@@ -1,0 +1,105 @@
+{
+  "verdict": "FAIL",
+  "invalid": [],
+  "problems": [
+    "produced 51/s < 49000/s: the generators did not deliver the target (Kafka or the loader pods are the limit)",
+    "stored 4759/s over the last 600s < 49000/s"
+  ],
+  "notes": [
+    "window 180s is shorter than the 600s tail: whole window used for the tail checks"
+  ],
+  "steal_max_pct_limit": 5.0,
+  "steal": {
+    "k8s-cp-1": {
+      "status": "measured",
+      "intervals": 6,
+      "mean_pct": 1.33,
+      "max_pct": 1.74
+    },
+    "k8s-worker-1": {
+      "status": "measured",
+      "intervals": 6,
+      "mean_pct": 1.34,
+      "max_pct": 1.69
+    },
+    "k8s-worker-2": {
+      "status": "measured",
+      "intervals": 6,
+      "mean_pct": 1.32,
+      "max_pct": 1.71
+    }
+  },
+  "steal_max_node_pct": 1.74,
+  "cpu_per_row": {
+    "connect": {
+      "cpu_cores_mean": 0.207,
+      "cpu_us_per_row": 43.46
+    },
+    "clickhouse": {
+      "cpu_cores_mean": 2.442,
+      "cpu_us_per_row": 513.01
+    },
+    "keeper": {
+      "cpu_cores_mean": 0.345,
+      "cpu_us_per_row": 72.49
+    },
+    "kafka": {
+      "cpu_cores_mean": 0.605,
+      "cpu_us_per_row": 127.06
+    }
+  },
+  "target_per_s": 50000.0,
+  "threshold_per_s": 49000.0,
+  "window_s": 180,
+  "tail_s": 600,
+  "samples": 7,
+  "produced_per_s": 51,
+  "stored_per_s_window": 4759,
+  "stored_per_s_tail": 4759,
+  "consumed_per_s_tail": 4760,
+  "lag_start_tail": 1100423.0,
+  "lag_end_tail": 252839.0,
+  "lag_slope_per_s_tail": -4895.4,
+  "lag_slope_limit_per_s": 250.0,
+  "lag_max": 1100423.0,
+  "lag_end": 252839.0,
+  "rows_unaccounted": 133,
+  "cpu": {
+    "clickhouse": {
+      "pods": 4,
+      "cpu_cores_mean": 2.44,
+      "cpu_cores_max": 3.07,
+      "mem_mi_max": 3962
+    },
+    "connect": {
+      "pods": 4,
+      "cpu_cores_mean": 0.21,
+      "cpu_cores_max": 0.28,
+      "mem_mi_max": 870
+    },
+    "kafka": {
+      "pods": 3,
+      "cpu_cores_mean": 0.6,
+      "cpu_cores_max": 0.9,
+      "mem_mi_max": 4332
+    },
+    "kafka-ops": {
+      "pods": 2,
+      "cpu_cores_mean": 0.01,
+      "cpu_cores_max": 0.01,
+      "mem_mi_max": 569
+    },
+    "keeper": {
+      "pods": 3,
+      "cpu_cores_mean": 0.34,
+      "cpu_cores_max": 0.41,
+      "mem_mi_max": 837
+    },
+    "other": {
+      "pods": 3,
+      "cpu_cores_mean": 0.03,
+      "cpu_cores_max": 0.03,
+      "mem_mi_max": 480
+    }
+  }
+}

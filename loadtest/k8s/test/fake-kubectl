@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Stand-in for kubectl in selftest.sh: answers the calls measure.sh makes with canned output. State
+# (a sample counter) lives in $FAKE_STATE so produced/stored/lag move like a healthy run, or like a
+# slow one when FAKE_MODE=slow (Connect stores 60% of the target and the lag grows).
+# Steal: three nodes; /proc/stat of a node advances 3000 jiffies per read, FAKE_STEAL="node:pct ..." of them
+# stolen (default 1), from read FAKE_STEAL_FROM to FAKE_STEAL_TO (default: all; else 1). FAKE_NOEXEC="pod ..."
+# fail to exec, FAKE_EMPTY_NODE has no release pod. Calls are appended to FAKE_CALLS (p3.sh).
+set -u
+args="$*"
+st=${FAKE_STATE:?}; n=$(cat "$st" 2>/dev/null || echo 0)
+rate=${FAKE_RATE:-50000}; dt=${FAKE_DT:-30}
+[ -z "${FAKE_CALLS:-}" ] || echo "kubectl $args" >>"$FAKE_CALLS"
+pods='sanzu-goflow2-x k8s-cp-1
+sanzu-kafka-dual-0 k8s-cp-1
+sanzu-connect-abc-1 k8s-worker-1
+chi-sanzu-sanzu-0-0-0 k8s-worker-1
+sanzu-connect-abc-2 k8s-worker-2
+chi-sanzu-sanzu-1-0-0 k8s-worker-2'
+case $args in
+  *"get nodes"*) printf 'k8s-cp-1\nk8s-worker-1\nk8s-worker-2\n' ;;
+  *"get pods"*".spec.nodeName"*) awk -v skip="${FAKE_EMPTY_NODE:-}" '$2 != skip { print $1 "\t" $2 }' <<<"$pods" ;;
+  *"cat /proc/stat"*)
+    pod=${args#*exec }; pod=${pod%% *}
+    case " ${FAKE_NOEXEC:-} " in *" $pod "*) echo 'exec failed: "cat": not found' >&2; exit 126 ;; esac
+    node=$(awk -v p="$pod" '$1 == p { print $2 }' <<<"$pods")
+    c=$(($(cat "$st.stat.$node" 2>/dev/null || echo 0) + 1)); echo $c >"$st.stat.$node"
+    pct=1
+    for s in ${FAKE_STEAL:-}; do
+      if [ "${s%:*}" = "$node" ] && [ $c -ge "${FAKE_STEAL_FROM:-0}" ] && [ $c -le "${FAKE_STEAL_TO:-1000000}" ]; then pct=${s#*:}; fi
+    done
+    sf="$st.steal.$node"; stolen=$(($(cat "$sf" 2>/dev/null || echo 0) + pct * 30)); echo $stolen >"$sf"
+    echo "cpu  $((c * 1500)) 0 0 $((c * 1500 - stolen)) 0 0 0 $stolen 0 0" ;;
+  *"create configmap"*) printf 'apiVersion: v1\nkind: ConfigMap\n' ;;
+  *" scale "*"--replicas="[1-9]*) echo -n "${args##*--replicas=}" >"$st.replicas" ;;
+  *"apply"*|*"delete "*|*"wait --for"*|*" scale "*|*"rollout status"*) ;;
+  *"get deploy"*"readyReplicas"*|*"get deploy"*"spec.replicas"*) cat "$st.replicas" 2>/dev/null || echo -n "${FAKE_REPLICAS:-2}" ;;
+  *"get deploy"*|*"get kafkatopic"*) echo ok ;;
+  *"-- ls /connect"*) ;;
+  *"wc -c"*) echo 1265213 ;;
+  *"get ns"*) echo namespace/sanzu ;;
+  *"strimzi.io/kind=Kafka"*) echo -n sanzu-kafka-dual-0 ;;
+  *"clickhouse.altinity.com/chi="*) printf 'chi-sanzu-sanzu-0-0-0\nchi-sanzu-sanzu-1-0-0\n' ;;
+  *"get secret"*"jsonpath"*) echo -n secretvalue | base64 ;;
+  *"get secret"*) echo ok ;;
+  *"component=connect,"*"-o name"*) ;;
+  *"get pods"*"component=connect"*"jsonpath"*) echo -n sanzu-connect-abc-1 ;;
+  *"exec -i"*"sh -s"*) cat >/dev/null ;;
+  *"kafka-get-offsets.sh"*|*"sh -c"*kafka*)
+    n=$((n + 1)); echo $n > "$st"
+    prod=$((1000000 + n * rate * dt)); stored_frac=${FAKE_STORE_FRAC:-100}
+    commit=$((1000000 + n * rate * dt * stored_frac / 100)); lag=$((prod - commit))
+    echo '#offsets'; echo "flows-raw:0:$((prod / 2))"; echo "flows-raw:1:$((prod - prod / 2))"
+    echo '#group'
+    echo 'GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG CONSUMER-ID HOST CLIENT-ID'
+    echo "sanzu-connect flows-raw 0 $((commit / 2)) $((prod / 2)) $((lag / 2)) c1 /10.0.0.1 x"
+    echo "sanzu-connect flows-raw 1 $((commit - commit / 2)) $((prod - prod / 2)) $((lag - lag / 2)) c2 /10.0.0.2 x"
+    ;;
+  *"rm -rf"*) ;;
+  *"toStartOfMinute"*) printf 'minute\trows\tper_s\n2026-12-11 10:00:00\t3000000\t50000\n' ;;
+  *"SELECT count()"*)
+    stored_frac=${FAKE_STORE_FRAC:-100}
+    echo $((500000 + n * rate * dt * stored_frac / 200)) ;;
+  *"top pod"*)
+    printf 'sanzu-connect-abc-1   4800m   900Mi\nsanzu-connect-abc-2   4700m   880Mi\nchi-sanzu-sanzu-0-0-0   2100m   2Gi\nchi-sanzu-sanzu-1-0-0   2000m   2Gi\nchk-sanzu-keeper-0   120m   200Mi\nsanzu-kafka-dual-0   900m   1500Mi\nsanzu-kafka-entity-operator-x   5m   300Mi\nsanzu-loadgen-0-xyz   600m   150Mi\n' ;;
+  *"top node"*) echo "node1 8000m 50% 9000Mi 55%" ;;
+  *"get pods"*"custom-columns"*) printf 'POD RESTARTS REASON\nsanzu-connect-abc-1 0 <none>\n' ;;
+  *"get pods"*"component=loadgen"*) echo pod/sanzu-loadgen-0 ;;
+  *"get pods"*) echo "NAME READY" ;;
+  *"get job"*jsonpath*) echo '{}' ;;
+  *"get job"*) exit 1 ;;
+  *"logs"*) echo "line" ;;
+  *) echo "fake-kubectl: unhandled: $args" >&2; exit 1 ;;
+esac

@@ -16,6 +16,8 @@ import (
 	_ "github.com/warpstreamlabs/bento/public/components/pure/extended"
 
 	_ "github.com/metajar/sanzu/enrichers/build/bento/engine"
+	// sanzu_flow: the native pipeline hot path (connect/processors/flow.yaml).
+	_ "github.com/metajar/sanzu/enrichers/build/bento/flow"
 	// sanzu_clickhouse output and sanzu_block input processor (exactly-once delivery).
 	_ "github.com/metajar/sanzu/enrichers/build/bento/sink"
 )

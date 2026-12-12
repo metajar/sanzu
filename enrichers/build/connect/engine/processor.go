@@ -60,8 +60,23 @@ func newProcessor(conf *service.ParsedConfig, res *service.Resources) (service.B
 	if err != nil {
 		return nil, err
 	}
-	return &processor{rt: rt, passThrough: len(rt.Columns()) == 0}, nil
+	p := &processor{rt: rt, passThrough: len(rt.Columns()) == 0}
+	// Built: say whether it returns every batch untouched (the enabled enrichers are read here,
+	// once, never at runtime). One with columns wins over any pass-through one.
+	if p.passThrough {
+		res.GetOrSetGeneric(PassThroughKey{}, true)
+	} else {
+		res.SetGeneric(PassThroughKey{}, false)
+	}
+	return p, nil
 }
+
+// PassThroughKey is the key, in the stream's resources (Resources.GetGeneric), of whether the
+// sanzu_enrichers processors that have been built return every batch untouched (no enabled
+// enricher has a column): true or false once one has built; absent before that or when the build
+// failed. sanzu_flow (enrichers/build/connect/flow) then skips its plugins list, which can only
+// call such a processor through the enrich_plugins guard.
+type PassThroughKey struct{}
 
 // clickHouse reads the same variables, with the same defaults, as the output of
 // connect/pipeline.yaml.

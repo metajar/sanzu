@@ -1,0 +1,43 @@
+Sanzu load test B (T5) 20261212T052829Z: FAIL
+  FAIL: sustained 7737.0 rows/s < 0.98 x 8000
+target            8000 flows/s x 150 s
+knobs             CONNECT_REPLICAS=2 CONNECT_CPUS=5 CH_CPUS=3 KAFKA_CPUS=2 LOADER_CPUS=1 CONNECT_THREADS=default CONNECT_BATCH_COUNT=default CONNECT_MAX_IN_FLIGHT=default CONNECT_CHECKPOINT_LIMIT=default CONNECT_INPUT_BATCH_COUNT=default CONNECT_INPUT_BATCH_PERIOD=default CONNECT_MEM=1G SANZU_DELIVERY=exactly-once CONNECT_MEMORY_LIMIT=1G
+fleet             240 known + 20 unknown exporters (90% known, Zipf s=1.0: top1 14.8%, top10 43.5% of flows), 8277 interfaces, 50 own prefixes
+produced          1200000, loader ran 160.3 s (first 11.0 s: start-up) = 8001.0 flows/s (loader exit 0)
+stored            1200000 (loss 0.0000%, duplicates 0)
+sustained         7737.0 rows/s into ClickHouse (steady window [51.0, 161.0] s)
+consumer lag      max 137670.0, avg 99770.0 (Prometheus kafka_consumergroup_lag, 15 s scrape)
+time-to-queryable p50 4.1 s, p99 5.6 s, max 5.6 s (now - newest time_received, while producing)
+drain             15.9 s after the loader stopped
+cpu cores         loader avg 0.28 max 0.42  kafka avg 0.73 max 1.96  connect avg 3.61 max 6.83  clickhouse avg 5.82 max 6.82  other avg 0.17 max 0.26
+connect image    sanzu-connect:pp1-ctl-1ce00ee sha256:c4b6fe338946; sanzu-connect:pp1-ctl-1ce00ee sha256:c4b6fe338946
+memory.peak     clickhouse-01-1 1599 MiB  clickhouse-02-1 1765 MiB  clickhouse-keeper-1 174 MiB  clickhouse-ready-1 6 MiB  connect-1 615 MiB  connect-2 815 MiB  kafka-1 821 MiB  kafka-disk-1 13 MiB  kafka-exporter-1 17 MiB
+host load 1m    start 6.52, end 14.01; containers up at start: condescending_sanderson x1, nervous_pasteur x1, salt x1, sanzu-k3s x2, sanzu-s70 x13, woodpecker x1
+exact cpu        steady window 109.5 s, 851035 rows: connect 426.45 CPU-s/1M rows, clickhouse 627.64, keeper 41.78
+sink metrics/s  inserts=4.05 rows_inserted=7739.59 rows_already_stored=0.0 rows_dlq=0.0 detail_lookups=4.03 lookup_rows_read=2447.57 claims_lost=0.0 settles=0.0 unverified_blocks=0.0 rollups_unverified=0.0 errors=0.0
+query_log clickhouse-01 rows 1096; sanzu_ingest/Insert n=452 cpu=111.478s; sanzu_ingest/Select n=39 cpu=3.432s; sanzu_metrics/Select n=20 cpu=0.846s; default/Select n=50 cpu=0.815s; default/Insert n=2 cpu=0.262s
+query_log clickhouse-02 rows 112; default/Insert n=2 cpu=0.253s; sanzu_metrics/Select n=19 cpu=0.231s; default/Select n=35 cpu=0.058s
+partitions        24/24 non-empty, min 5608 max 203279 mean 50000.0, skew max/mean 4.066 (K5)
+enrich miss ratio exporter 9.89%  geoip 0.00%  interface 15.23%  prefix 4.98%
+dlq               0 records
+timeline (t s, rows, lag, ttq s, cpu loader/kafka/connect/clickhouse):
+      11 produce          0        ?     ?  0.30/1.24/3.73/3.41
+      21 produce      52430    33600   1.0  0.29/0.47/2.88/5.60
+      31 produce     129607    33600   2.1  0.30/1.56/2.83/6.04
+      41 produce     186468    97028   4.4  0.28/0.48/2.68/5.21
+      51 produce     274381   125794   3.1  0.29/0.37/2.51/5.85
+      61 produce     357240   125794   4.2  0.30/1.95/4.21/4.88
+      71 produce     431265   109304   4.1  0.36/0.48/3.68/5.80
+      81 produce     509177   118308   3.1  0.29/0.33/3.80/5.44
+      91 produce     575854   118308   3.2  0.29/0.40/3.20/6.50
+     101 produce     664009   126011   4.3  0.27/1.96/3.76/6.00
+     111 produce     744440   121997   5.3  0.27/0.32/3.70/5.25
+     121 produce     818453   121997   4.1  0.30/0.40/2.48/5.45
+     131 produce     907301   118697   3.2  0.31/1.84/2.86/6.82
+     141 produce     984502   124824   4.2  0.32/0.29/4.75/6.13
+     151 produce    1053901   124824   5.6  0.42/0.46/6.83/6.68
+     161 produce    1125416   137670   4.3  0.00/0.02/1.55/5.05
+     173 drain      1199751    79054  13.1  0.00/0.39/0.01/0.91
+     181 drain      1200000    79054  20.9  0.00/0.02/0.05/0.47
+     189 drain      1200000        0  28.8  0.00/0.03/0.00/0.33
+results           loadtest/results/20261212T052829Z

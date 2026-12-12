@@ -1,0 +1,4 @@
+# rendered manifests, generated loader config, data copy (run.sh / gen-config.sh)
+out/
+# measurement results
+results/

@@ -120,6 +120,40 @@ groups:
           summary: "Connect {{ $labels.instance }} restarted {{ $value }} times in 15 minutes"
           description: "The Connect process on {{ $labels.instance }} started again {{ $value }} times in 15 minutes. Find out why it exits: Kubernetes: `kubectl -n <ns> describe pod <pod>` (Last State, Exit Code, Reason OOMKilled, Message = the sanzu_exit line); Docker: `docker inspect <container>` (State.ExitCode, State.OOMKilled) and `docker logs <container> | grep sanzu_exit`. Exit code 137 with OOMKilled is the memory limit; docs/operations-runbook.md#sanzuconnectrestartloop lists every exit code."
 
+      # The native hot path (CONNECT_PIPELINE=native) hands a record it does not model exactly to
+      # the Bloblang path (sanzu_flow_fallback_total{reason}), at 6.9x the Connect CPU per stored
+      # row (docs/benchmarks/connect-profile.md: 464 vs 67 CPU-us, exactly-once, 8,000 flows/s,
+      # Docker load-test stack, 2 replicas x 5 CPUs). Rows and DLQ records are the same either
+      # way: this is a cost alert.
+      # Reasons enum, metadata, data, data_file are valid flows stored that way (data_file: every
+      # flow), so any sustained rate fires (a single record does not: its rate stays above 0 for
+      # less than the 10 minutes held). decode, value and errored are mostly malformed records,
+      # which go to flows-dlq in both forms (SanzuDLQRateNonZero): the second part fires only for
+      # those beyond the records Connect sends to the DLQ (output dlq), i.e. valid records in an
+      # encoding the native decoder does not read, stored at Bloblang cost; only decode can be
+      # such a record (value and errored ones are always dead-lettered), hence reason="decode".
+      # Its 0.01/s margin covers the lag between counting a record and the DLQ's acknowledgement.
+      # (One rule: the two parts have different reason labels.)
+      - alert: SanzuFlowNativeFallback
+        expr: |
+          sum by (instance, reason) (rate(sanzu_flow_fallback_total{job="connect", reason=~"enum|metadata|data|data_file"}[10m])) > 0
+          or
+          label_replace(
+            sum by (instance) (rate(sanzu_flow_fallback_total{job="connect", reason=~"decode|value|errored"}[10m]))
+            - on (instance) (
+              sum by (instance) (rate(output_sent{job="connect", label="dlq"}[10m]))
+              or on (instance)
+              0 * sum by (instance) (rate(sanzu_flow_fallback_total{job="connect"}[10m]))
+            ),
+            "reason", "decode", "", ""
+          ) > 0.01
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connect {{ $labels.instance }} runs {{ printf \"%.2f\" $value }} flows/s through the Bloblang path (sanzu_flow fallback, reason {{ $labels.reason }})"
+          description: "The native hot path (CONNECT_PIPELINE=native, sanzu_flow) hands these flows to flow_bloblang. They are stored exactly as the native form would store them, but at 6.9x the Connect CPU per stored row (464 against 67 CPU-us, exactly-once, 8,000 flows/s, Docker load-test stack with 2 Connect replicas x 5 CPUs: docs/benchmarks/connect-profile.md, Native sanzu_flow vs Bloblang). reason data_file: every flow, while a data file in connect/data/gen is in a shape the native form does not read (the Connect log says which: 'data not read natively'); enum: flow type numbers without a name in flow.proto (a newer goflow2?); metadata: Kafka metadata in an unusual shape; data: a data record the native form does not read (a prefix organization without four fields); decode: valid records in an encoding goflow2 does not write, beyond the malformed ones sent to flows-dlq (another producer on flows-raw?). sum by (reason) (rate(sanzu_flow_fallback_total[10m])) shows them all. Runbook: docs/operations-runbook.md#sanzuflownativefallback"
+
       # N4, PRD risk 3: an enrichment processor serves old data. Per-processor
       # thresholds: DB-IP/GeoLite publish monthly, so geoip gets 35 days (a
       # missed monthly refresh); the hand-edited inventories (exporter,
