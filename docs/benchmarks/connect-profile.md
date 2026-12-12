@@ -261,9 +261,9 @@ replication setting (for example fewer, larger parts: `blocks.period`, `max_rows
 
 ## Input batch count 1,000 (Docker default) vs 10,000 (Helm chart), native, 50,000 flows/s
 
-Question: the chart's  is 10,000, Docker's  1,000; ClickHouse's exactly-once "rest" is a per-part cost, so does the bench overstate the cluster's ClickHouse cost per row?
-Three cells in [results/profile-batch-20261212T060112Z/](results/profile-batch-20261212T060112Z/), same method, native pipeline,  50,000 and the 5 s period unchanged;
- confirmed in the container environment ( of each cell). Host load 8-20 (the cells differ), one sample each.
+Question: the chart's `connect.batchCount` is 10,000, Docker's `CONNECT_INPUT_BATCH_COUNT` 1,000; ClickHouse's exactly-once "rest" is a per-part cost, so does the bench overstate the cluster's ClickHouse cost per row?
+Three cells in [results/profile-batch-20261212T060112Z/](results/profile-batch-20261212T060112Z/), same method, native pipeline, `CONNECT_SINK_MAX_ROWS` 50,000 and the 5 s period unchanged;
+`CONNECT_INPUT_BATCH_COUNT` confirmed in the container environment (`env-r1.txt` of each cell). Host load 8-20 (the cells differ), one sample each.
 
 | | eo, batch 1,000 | eo, batch 10,000 | alo, batch 10,000 (alo default: 1) |
 |---|---:|---:|---:|
@@ -281,13 +281,13 @@ Three cells in [results/profile-batch-20261212T060112Z/](results/profile-batch-2
 | RSS r1 / r2 (limit 1,024 MiB) | 812 / 814 MiB | 811 / 850 MiB | 821 / 811 MiB |
 | mallocs / bytes per row | 139 / 14.1 KB | 138 / 18.6 KB | 86 / 8.3 KB |
 | Kafka lag slope (Prometheus, two points 15 s resolution; indicative) | +24.7k/s | +37.4k/s | +10.7k/s |
-|  | 0 | 0 | 0 |
+| `sanzu_flow_fallback_total` over the window | 0 | 0 | 0 |
 
 - **Noise:** the rerun of the batch-1,000 cell stored 20.8k rows/s; the same cell in the previous section stored 17.9k (and the trace cell 19.8k): **cell-to-cell noise on the stored rate is about 10-15 %**, so 20.8k vs 21.5k is no difference.
 - **The batch count does not change ClickHouse's cost at the sink's output.** INSERTs per second (3.6 vs 3.2) and parts per second (24 vs 22: about 6.8 parts per INSERT, one per table) fall by 9-12 %, rows per INSERT
   rise from about 5,800 to 6,800; "the rest", INSERT, merge and Keeper CPU are the same within noise (80 vs 82 CPU-s), and clickhouse-01 is throttled in every period either way.
-  The INSERT rate is set by the sink's blocks (one claim per Kafka partition and day, 24 partitions), not by the input batch (the INSERTs here carry about 6-7k rows, far below  50,000). So the Docker bench does **not** overstate the cluster's
-  ClickHouse cost per row because of the batch count; the per-part cost needs fewer, larger INSERTs (a longer block period or a larger share per partition), which this measurement does not touch.
+  The INSERT rate appears to be set by the sink's blocks (one claim per Kafka partition and day, 24 partitions; inferred from the unchanged rate, not isolated), not by the input batch (the INSERTs here carry about 6-7k rows, far below `max_rows` 50,000). So the Docker bench does **not** overstate the cluster's
+  ClickHouse cost per row because of the batch count; cutting the per-part cost would need fewer, larger INSERTs (for example a longer block period), which this measurement does not test.
 - **A larger input batch costs Connect memory and GC in exactly-once:** Connect CPU 77 -> 113 us per row (+47 %, beyond the noise), GC 24 -> 44 us per row and 52 -> 64 % of samples, bytes allocated per row 14.1 -> 18.6 KB, heap 630-653 -> 698-759 MiB with RSS 850 MiB of 1,024:
   bigger blocks hold more rows at the memory limit. At 10,000 the limit is nearer than at 1,000 even at 21k rows/s.
 - **At-least-once benefits a lot from input batching:** with 10,000 (the chart's value) Connect needs 33 us per row against 138 with its default of 1 (-76 %; framework, Kafka input and GC all shrink), 1.2 cores, and stores 36.9k rows/s against 31.3k, with ClickHouse again the limit (clickhouse-01 326 / 326 throttled periods).
