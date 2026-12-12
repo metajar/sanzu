@@ -1,6 +1,6 @@
 # Delivery: what Sanzu guarantees between Kafka and ClickHouse
 
-**Unreleased.** This describes the exactly-once mode on `am/lead-exactly-once`. Release 0.1.1 is at-least-once only. Numbers in this
+Since 0.2.0 the default is exactly-once; releases 0.1.x (including 0.1.1) are at-least-once only. Numbers in this
 page are only ones a run produced; where a test has not run yet, the page says so.
 
 Sanzu has two delivery modes. Both run on the Sanzu build of Connect (the chart refuses the stock `redpandadata/connect` image in either mode,
@@ -141,7 +141,7 @@ partitions for the session timeout. The stop time at the final defaults has not 
 
 ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT per claim, at most
 active partitions / `blocks.period` INSERTs per second. The extra storage for `prov_bm` is about 0.007 bytes per row. Measured against at-least-once
-([benchmarks/exactly-once.md](benchmarks/exactly-once.md), unreleased, one shard): at 8,000 flows/s the same throughput, about 40 % less
+([benchmarks/exactly-once.md](benchmarks/exactly-once.md), one shard, with the Bloblang pipeline form): at 8,000 flows/s the same throughput, about 40 % less
 Connect CPU and about twice the ClickHouse CPU per row (about +5 % across Connect, ClickHouse and Keeper); at a 50,000 flows/s target
 both modes stop at about 18,000 rows/s: at-least-once limited by Connect CPU, exactly-once most likely by ClickHouse (its
 INSERT replica at its CPU limit; correction in [benchmarks/exactly-once.md](benchmarks/exactly-once.md) and

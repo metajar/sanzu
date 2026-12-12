@@ -105,9 +105,9 @@ helm upgrade --install sanzu deploy/helm/sanzu --set images.connect=registry.exa
 
 The stock `redpandadata/connect` image is refused at render time: it does not know the `sanzu_enrichers` processor and would not start with this chart's `/connect` tree. The DLQ replay Job uses the same image.
 
-## Delivery mode and the Connect settings (unreleased)
+## Delivery mode and the Connect settings
 
-**Unreleased.** Both modes run on the Sanzu build of Connect (`images.connect`); the chart refuses the stock `redpandadata/connect` image in either, and the other exit path is the tested Bento adapter (`sanzu-bento`), not the stock image. `connect.delivery` picks the pipeline ([docs/delivery.md](../../docs/delivery.md)):
+Both modes run on the Sanzu build of Connect (`images.connect`); the chart refuses the stock `redpandadata/connect` image in either, and the other exit path is the tested Bento adapter (`sanzu-bento`), not the stock image. `connect.delivery` picks the pipeline ([docs/delivery.md](../../docs/delivery.md)):
 
 | `connect.delivery` | Pipeline | Guarantee |
 |---|---|---|
@@ -132,7 +132,7 @@ Settings of exactly-once mode (ignored in at-least-once):
 
 The Connect pod's `terminationGracePeriodSeconds` is 60 s, above Connect's `shutdown_timeout` of 45 s, so a rolling update lets an INSERT of unknown outcome finish its identical retry; do not lower it. After a hard kill the next owner heals the rollups of such an INSERT (`sanzu_sink_rollup_heals_total`) when `system.part_log` and `system.query_log` are enabled and granted to `sanzu_ingest` (the chart's `chi.yaml` does both); otherwise it counts them. Start-up fails if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice `connect.sink.identicalRetryTimeout`. A merged part heals exactly through `_block_number` (migration 0205); parts merged before it, or with deleted rows, are counted.
 
-`connect.pipeline.inputBatchCount` and `inputBatchPeriod` are **removed** (`connect.blocks.*` replaces them): setting either fails the render. The defaults above were set for the design and may change before release; read `values.yaml` for the current ones.
+`connect.pipeline.inputBatchCount` and `inputBatchPeriod` are **removed** (`connect.blocks.*` replaces them): setting either fails the render. `values.yaml` is the authoritative list of defaults.
 
 The render fails when:
 
@@ -320,13 +320,13 @@ The shipped configuration was measured on one 16-vCPU host up to 19,569 flows/s 
 and kept up at 16,000 flows/s. Rows marked (extrapolated) apply the measured per-core rate to higher
 rates and are not measurements; check them with `make bench-loadtest` (or real traffic) before
 relying on them. Keep the Connect memory limit at 3Gi for at-least-once (exactly-once runs in 1Gi; `connect.sink.maxInFlightRows` bounds the rows it holds).
-The figures above are for the at-least-once pipeline (0.1.x). Exactly-once sizing (unreleased) is measured in [docs/benchmarks/exactly-once.md](../../docs/benchmarks/exactly-once.md); until then plan it as at-least-once. In at-least-once mode, turning on input batching (`CONNECT_INPUT_BATCH_COUNT` in `connect.env`) cuts Connect cores by about a quarter (3,260 instead of 2,440 flows/s per core) but sends a rejected row's whole input batch to `flows-dlq`.
+The figures above are for the at-least-once pipeline (0.1.x). Exactly-once (the default since 0.2.0) and the native pipeline were measured separately and have no sizing table of their own ([exactly-once.md](../../docs/benchmarks/exactly-once.md), [connect-profile.md](../../docs/benchmarks/connect-profile.md), [k8s-lab-ceiling.md](../../docs/benchmarks/k8s-lab-ceiling.md)): test with your own traffic. In at-least-once mode, turning on input batching (`CONNECT_INPUT_BATCH_COUNT` in `connect.env`) cuts Connect cores by about a quarter (3,260 instead of 2,440 flows/s per core) but sends a rejected row's whole input batch to `flows-dlq`.
 
 How to scale:
 
 - **Fixed**: set `connect.replicas` and `connect.resources.requests.cpu` from the table; `helm upgrade`.
   Adding or removing a replica rebalances the consumer group: partitions pause for a few seconds and
-  uncommitted batches are re-read (at-least-once mode: duplicates, never loss; exactly-once mode, unreleased: re-read blocks are recognised and not stored again).
+  uncommitted batches are re-read (at-least-once mode: duplicates, never loss; exactly-once mode: re-read blocks are recognised and not stored again).
 - **Autoscaling on CPU**: `connect.autoscaling.enabled: true` renders a HorizontalPodAutoscaler
   (`autoscaling/v2`, needs metrics-server) on CPU utilisation of the requests, with `minReplicas`,
   `maxReplicas` and `targetCPUUtilizationPercentage` (default 70), and a slow scale-down (one pod per
@@ -495,7 +495,7 @@ A worked example: [`deploy/helm/examples/k3s-values.yaml`](examples/k3s-values.y
 |---|---|---|
 | goflow2 | 3, spread over nodes, PDB maxUnavailable 1 | The LB re-hashes that pod's exporters to another pod. Packets in flight and the NetFlow v9/IPFIX templates are lost until the exporter re-sends templates (keep template refresh <= 60 s, PRD C6). This is UDP, so nothing was acknowledged. |
 | Kafka | 3 dual-role KRaft nodes, RF 3, min.insync.replicas 2 | Partitions fail over. Connect's offsets live in Kafka. |
-| Connect | 3, one consumer group, PDB maxUnavailable 1 | The group rebalances and uncommitted batches are re-read. Offsets are committed only after ClickHouse acks (E4), so the worst case is duplicates. |
+| Connect | 3, one consumer group, PDB maxUnavailable 1 | The group rebalances and uncommitted batches are re-read. Offsets are committed only after ClickHouse acks (E4). Exactly-once (default): re-read blocks are recognised and not stored again; at-least-once: the worst case is duplicates. |
 | ClickHouse | shards x 2 replicas, Keeper x 3 | Inserts go to the other replica. `sanzu_ingest` uses `distributed_foreground_insert=1`, so an ack means the row is in a replicated part on a PVC. |
 
 Known limit: stock goflow2 v2.2.7 hard-codes its Kafka producer settings (acks=1, 3 retries 100 ms apart) and has no flag to change them, so a broker restart cost flows: on the k3s lab (2026-12-11, `tests/k8s/chaos.sh`, [docs/benchmarks/k8s-chaos.md](../../docs/benchmarks/k8s-chaos.md)) a graceful broker pod delete lost 24 flows at the collector and a node drain lost 72 (`Failed to produce message to topic flows-raw`), in 2 of 4 runs, while every record that reached Kafka was stored exactly once. The chart therefore runs the Sanzu goflow2 build (`images.goflow2`, [goflow2/README.md, Producer](../../goflow2/README.md#producer)): acks=all, an idempotent producer with one in-flight produce per broker, produce and metadata retries that cover `goflow2.producer.retryMax x retryBackoff` (60 s by default) and an in-memory buffer (`goflow2.producer.bufferMessages`). On the lab, with that build, 3 broker kills and 1 node drain gave goflow2's flow count = Kafka's offsets exactly, with 0 missing and 0 duplicated rows and the producer's drop counter at 0 ([docs/benchmarks/goflow2-producer.md](../../docs/benchmarks/goflow2-producer.md); a low traffic rate, about 40-70 flows/s). What can still lose flows is visible: Kafka unreachable for longer than the retry budget (counted in `goflow2_kafka_dropped_flows_total`, alert `SanzuCollectorKafkaDrops`), a buffer that fills (the excess then drops at the UDP queue, `SanzuCollectorReceiveDrops` / `SanzuCollectorUdpLoss`), and a broker lost beyond its replication. Not measured: the throughput limit of one in-flight produce per broker at high rates, and a pod shutdown during a broker outage. `SanzuCollectorKafkaShortfall` compares goflow2's count with Kafka's. UDP loss before the collector cannot be recovered (PRD M4).
@@ -513,7 +513,7 @@ kubectl logs -n sanzu -f job/sanzu-dlq-replay
 kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay
 ```
 
-It is a dry run unless `dlqReplay.dryRun=false`; filter with `dlqReplay.class`, `from`, `to`. In exactly-once mode (unreleased) the Job goes through the same sink as the pipeline: a second replay of insert records is a no-op while their rows are in raw, and decode records re-produced to `flows-raw` get new offsets (a second replay of those stores them twice). In at-least-once mode each record is
+It is a dry run unless `dlqReplay.dryRun=false`; filter with `dlqReplay.class`, `from`, `to`. In exactly-once mode the Job goes through the same sink as the pipeline: a second replay of insert records is a no-op while their rows are in raw, and decode records re-produced to `flows-raw` get new offsets (a second replay of those stores them twice). In at-least-once mode each record is
 replayed once per consumer group (`dlqReplay.group`), except the last ~1 s of a run that died hard and an
 INSERT that completed but whose reply timed out: those records are sent again (insert rows then rely on a
 best-effort dedup token, decode records are stored twice). Do not reset the group or use a new one for
@@ -726,7 +726,7 @@ When it fires:
 make test-helm   # no cluster, ~10 s: helm lint --strict, render every tests/helm/values/*.yaml case,
                  # kubeconform -strict (k8s 1.35 + Strimzi/Altinity/prometheus-operator/cert-manager CRDs),
                  # tests/helm/assert_*.py contract checks; part of the default suite
-SANZU_KIND_FROM=v0.1.1 tests/helm_kind.sh   # slow: the upgrade from 0.1.1 by the README's commands
+SANZU_KIND_FROM=v0.1.1 tests/helm_kind.sh   # slow: the upgrade from 0.1.1 by docs/upgrade-0.2.0.md
 SANZU_KIND_COLD=1 tests/helm_kind.sh        # slow: fresh install with coldStorage.enabled
 make helm-kind   # slow, needs Docker: kind cluster, operators, chart, generator, single-pod kills,
                  # acked-data and backup checks, cluster deleted afterwards; not in the default suite
@@ -736,11 +736,12 @@ make helm-kind   # slow, needs Docker: kind cluster, operators, chart, generator
 
 It uses one kind node (Kubernetes 1.35.8) with the pinned operators and `tests/helm/kind-values.yaml` (small resources, goflow2 Service as ClusterIP because kind has no LoadBalancer). A test producer writes marker flow records to `flows-raw` with acks=all and counts the acks. Meanwhile the test kills one pod at a time and waits for full recovery after each: goflow2, Connect, a Kafka broker, a ClickHouse replica (the one serving inserts) and a Keeper node, each once gracefully (pod delete) and once by a hard crash (SIGKILL of the container from the node runtime, no SIGTERM; goflow2 graceful only). Markers go round-robin over all 24 flows-raw partitions, so every broker and Connect pod is on the path. Then it checks: ClickHouse marker rows >= acked records, the DLQ is empty, generator rows keep arriving after the last kill, Grafana's datasource and a query work over TLS, the read-only user cannot write, and a triggered backup holds both rollup tables. Run with hard kills (2026-12-05): 15,364 acked markers over 24/24 partitions, all 15,364 in ClickHouse (0 missing; 0.67% duplicates from the SIGKILLed consumers, as at-least-once allows), about 10.5 min wall time. The summary prints, per kill, the acked id window and how many of those ids are stored.
 
+The k3s lab (1 control plane + 2 workers, local-path volumes, k3s ServiceLB) has since checked some of what kind cannot: node drains with their PodDisruptionBudgets ([k8s-chaos.md](../../docs/benchmarks/k8s-chaos.md): a drain of a worker holding two ClickHouse pods could not finish on that storage class), goflow2 placement and the address it sees ([k8s-collector-placement.md](../../docs/benchmarks/k8s-collector-placement.md)), monitoring with kube-prometheus-stack ([k8s-monitoring.md](../../docs/benchmarks/k8s-monitoring.md)), and backup to S3 with a restore into a scratch database, not onto the live tables ([k8s-backup.md](../../docs/benchmarks/k8s-backup.md)).
+
 Still to check on a real multi-node cluster:
-- the UDP LoadBalancer path: MetalLB or Cilium BGP, `externalTrafficPolicy: Local`, source IP preserved as `sampler_address`, one exporter sticking to one pod;
-- pod spreading over nodes, and PDBs during node drains;
-- durability on real storage classes, including a whole-node loss (kind only kills pods);
-- throughput and sizing on Kubernetes (milestone 4 / 7; Docker numbers in [Sizing and scaling](#sizing-and-scaling));
+- the UDP LoadBalancer path with MetalLB or Cilium BGP (untested; only k3s ServiceLB was run), including source IP preserved as `sampler_address` and one exporter sticking to one pod;
+- durability on real storage classes (the lab used local-path), including a whole-node loss;
+- throughput and sizing on Kubernetes (milestone 4 / 7): the k3s lab figure is a ceiling under heavy CPU steal, not a capacity figure ([k8s-lab-ceiling.md](../../docs/benchmarks/k8s-lab-ceiling.md); Docker numbers in [Sizing and scaling](#sizing-and-scaling));
 - cert-manager issuance (only rendered and schema-checked here), and SSO against the real IdP.
 - `connect.dataVolume` (a volume mounted at `/connect/data` inside the read-only `/connect` ConfigMap mount). It is rendered and asserted, but the kind run uses the sample data (`connect.sampleData: true`).
 

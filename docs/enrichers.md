@@ -372,7 +372,7 @@ package:
 
 - the imports of Connect, Bento and the CLI;
 - `connect/enrichers/exporter_team.yaml`;
-- the migration `clickhouse/migrations/0303_enrich_exporter_team.sql`;
+- the migration `clickhouse/migrations/NNNN_enrich_exporter_team.sql` (`NNNN`: the next free number, assigned by the generator);
 - the docs, the manifest and `deploy/enrichers.env`;
 - the variables Docker Compose passes to Connect;
 - a disabled `enrichers.exporter_team` block in `deploy/helm/sanzu/values.yaml`.

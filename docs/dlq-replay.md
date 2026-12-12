@@ -3,7 +3,7 @@
 Inspect `flows-dlq` and re-send its records once the cause is fixed. The tool is
 `connect/dlq/` (`replay.sh` with `replay.yaml`, or `replay-at-least-once.yaml` in at-least-once mode), run in the Sanzu Connect image.
 
-**Unreleased:** in exactly-once delivery mode (the default of the unreleased chart and Docker stack, [delivery.md](delivery.md)) replay goes through the same ClickHouse sink as the pipeline and is repeatable: [Exactly-once mode](#exactly-once-mode-unreleased). Everything below that is not under that heading describes at-least-once mode, which is what 0.1.x ships.
+In exactly-once delivery mode (the default of the chart and the Docker stack since 0.2.0, [delivery.md](delivery.md)) replay goes through the same ClickHouse sink as the pipeline and is repeatable: [Exactly-once mode](#exactly-once-mode). Everything below that is not under that heading describes at-least-once mode, the only mode in 0.1.x.
 
 ## What is in the DLQ
 
@@ -89,7 +89,7 @@ not offered: the pod needs the user's Secrets, two CAs and the tool's files.
 every 5th flow for a while, then a dry run must count them and write nothing, a replay must store
 each exactly once, and a second run must replay none.
 
-## Exactly-once mode (unreleased)
+## Exactly-once mode
 
 `SANZU_DELIVERY=exactly-once` (Helm `connect.delivery`, the default) makes `replay.sh` run `replay.yaml`. An `insert` record goes through the sink `sanzu_clickhouse` in its `rows` mode, the same code as the pipeline:
 
@@ -151,7 +151,7 @@ makes a re-run with a fresh or reset group a no-op, **but only**:
   of the table (`replicated_deduplication_window`), live inserts included, so on a busy cluster
   much less than an hour;
 - **on a single-shard cluster**. Before migration 0203 `sanzu.flows` places rows with `rand()` and a shard knows only
-  its own tokens (0203, unreleased, shards by `kafka_partition + kafka_offset`, but this mode does not use that). With more than one shard, assume a repeat duplicates. (The tool also pins a
+  its own tokens (0203, since 0.2.0, shards by `kafka_partition + kafka_offset`, but this mode does not use that). With more than one shard, assume a repeat duplicates. (The tool also pins a
   token to one shard, `insert_shard_id` from `REPLAY_SHARDS`, which Helm sets from
   `clickhouse.shardsCount`. That narrows the risk but is not tested on a real multi-shard
   cluster, and changing the shard count moves the pins.)

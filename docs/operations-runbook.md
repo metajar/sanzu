@@ -1,6 +1,6 @@
 # Operations runbook
 
-One section per alert in `prometheus/rules/sanzu-ops-alerts.yaml`, then the alerts of **exactly-once delivery (unreleased)**, `SanzuConnectRestartLoop`, `SanzuFlowNativeFallback` and `SanzuRollupMismatch` from `prometheus/rules/sanzu-alerts.yaml` at the end ([delivery.md](delivery.md)). Thresholds are starting points for the Docker stack; tune them per site. The older alerts in `sanzu-alerts.yaml` (collector drops, DLQ, output errors, exporters) are described in the [README](../README.md#monitoring).
+One section per alert in `prometheus/rules/sanzu-ops-alerts.yaml`, then the alerts of **exactly-once delivery**, `SanzuConnectRestartLoop`, `SanzuFlowNativeFallback` and `SanzuRollupMismatch` from `prometheus/rules/sanzu-alerts.yaml` at the end ([delivery.md](delivery.md)). Thresholds are starting points for the Docker stack; tune them per site. The older alerts in `sanzu-alerts.yaml` (collector drops, DLQ, output errors, exporters) are described in the [README](../README.md#monitoring).
 
 Commands are for the Docker stack, run from the repo root. On Kubernetes use `kubectl -n <namespace> get pods` and `kubectl -n <namespace> logs <pod>`; the Kafka tools are in the broker pods under `/opt/kafka/bin` and need the cluster's TLS/SCRAM client settings ([deploy/helm/README.md](../deploy/helm/README.md)).
 
@@ -217,7 +217,7 @@ sanzu:prometheus_history_needed_seconds / 3600
 
 **Meaning.** A broker leads partitions with fewer in-sync replicas than `min.insync.replicas`.
 
-**Impact on accuracy.** Writes with `acks=all` are refused for those partitions (for example Connect's DLQ writes). goflow2 v2.2.7 produces with `acks=1`, which Kafka still accepts: flows keep arriving but may exist on one broker only, and are lost if it fails.
+**Impact on accuracy.** Writes with `acks=all` are refused for those partitions (for example Connect's DLQ writes). goflow2 (the Sanzu build, `acks=all`) is refused too: it retries and buffers, and flows it gives up on are lost and counted (`goflow2_kafka_dropped_flows_total`, `SanzuCollectorKafkaDrops`); when the buffer is full, the excess drops at the UDP queue ([goflow2/README.md, Producer](../goflow2/README.md#producer)). (0.1.1's stock goflow2 used `acks=1`, which Kafka still accepts.)
 
 **Check.** As for under-replicated; `kafka-topics.sh --describe --under-min-isr-partitions`.
 
@@ -366,7 +366,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 ## SanzuSinkPartitionBlocked
 
-**Unreleased: exactly-once delivery mode only** (the `sanzu_sink_*` series come from the `sanzu_clickhouse` output).
+**Exactly-once delivery mode only** (the `sanzu_sink_*` series come from the `sanzu_clickhouse` output).
 
 **Meaning.** The sink holds one partition of `flows-raw` back for more than 2 minutes (warning), or more than 15 minutes (critical). `sanzu_sink_partition_blocked_seconds{partition, reason}` says how long the current wait has lasted and why. The other partitions continue.
 
@@ -387,7 +387,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 ## SanzuSinkUnverified
 
-**Unreleased: exactly-once delivery mode only.** Critical. Two kinds, label `kind`.
+**Exactly-once delivery mode only.** Critical. Two kinds, label `kind`.
 
 **Meaning, `kind="blocks"`.** In the last 30 minutes the sink inserted at least one block it could not prove was not stored already (`sanzu_sink_unverified_blocks_total`): it waited `visibilityTimeout` for a replica to show the block and then proceeded rather than hold the partition longer than Kafka keeps its data. **Raw may now hold those rows twice.**
 
@@ -404,7 +404,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 ## Rollup heals and unverified rollups (`sanzu_sink_rollup_heals_total`, `sanzu_sink_rollups_unverified_total`)
 
-**Unreleased: exactly-once delivery mode only.** No separate alert: `rollups_unverified` raises `SanzuSinkUnverified` with `kind="rollups"` (above), a WARN is logged for each case, and `rollup_heals_total{result}` says what happened.
+**Exactly-once delivery mode only.** No separate alert: `rollups_unverified` raises `SanzuSinkUnverified` with `kind="rollups"` (above), a WARN is logged for each case, and `rollup_heals_total{result}` says what happened.
 
 **Meaning.** After a hard stop (SIGKILL, crash, or a grace period that ran out) during an INSERT whose outcome was unknown, ClickHouse may have committed the raw part while the push to the three rollups died with the query. The next owner of the partition finds rows stored that it did not send. If the part is younger than `identicalRetryTimeout` (10 min) it recovers the original INSERT from `system.query_log` and `system.part_log` and sends it again identically, when it can prove the exact row set.
 
@@ -437,7 +437,7 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 ## SanzuSinkConfigError
 
-**Unreleased: exactly-once delivery mode only.** Critical, immediate.
+**Exactly-once delivery mode only.** Critical, immediate.
 
 **Meaning.** The sink got a configuration-class error from ClickHouse: not enough privileges (497), a bad or missing table (170, 60), an unknown database (81), authentication (516), or a wrong user or password (192, 194). It keeps retrying and the Connect pod stays not ready; the partitions it touches show `reason="config"` in `SanzuSinkPartitionBlocked`.
 
@@ -522,7 +522,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 ## SanzuSinkForeignOffsets
 
-**Unreleased: exactly-once delivery mode only.** Warning.
+**Exactly-once delivery mode only.** Warning.
 
 **Meaning.** In the last 15 minutes the sink found, for at least one block, that another row already held the `flows-raw` partition and offset in `sanzu.flows`, while the block's own rows were not there. It treated the block's rows as not stored and inserted them (`sanzu_sink_foreign_offsets_total`). Likely causes: the `flows-raw` topic was recreated the same day (offsets restarted from 0), or rows were inserted by hand with a `kafka_partition` and `kafka_offset` that a real record also has.
 
@@ -536,7 +536,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 ## SanzuProvenanceDuplicates
 
-**Unreleased: needs migration 0204 and the `clickhouse-provenance` scrape.** Critical.
+**Needs migration 0204 and the `clickhouse-provenance` scrape.** Critical.
 
 **Meaning.** `flows_local` on a replica holds rows beyond the first for the same `flows-raw` record `(kafka_partition, kafka_offset)` in the closed hours of the last 3 days (`sanzu.provenance_check`, one check every 15 minutes, newest check per hour). In exactly-once mode that means the guarantee was broken; in at-least-once mode it is the expected cost of a redelivery.
 
@@ -550,7 +550,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 ## SanzuProvenanceCheckStale
 
-**Unreleased: needs migration 0204 and the `clickhouse-provenance` scrape.** Warning.
+**Needs migration 0204 and the `clickhouse-provenance` scrape.** Warning.
 
 **Meaning.** No provenance check was recorded on a replica for more than an hour (it runs every 15 minutes), so a duplicate stored there would go unnoticed. A very large age means no check was ever recorded.
 
@@ -586,13 +586,13 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 **Check, in this order.**
 1. Rule out the passing cases: a replica catching up (`system.replication_queue`), late data (consumer lag, a DLQ replay).
-2. Run the provenance audit for the hour ([schema.md](schema.md#audit)) or look at `SanzuProvenanceDuplicates`. **Exactly-once mode (unreleased):** if raw has 0 duplicate `(partition, offset)` pairs and no rows are missing against Kafka, **raw is authoritative**: rebuild all three rollups from raw. A rollup push that failed inside ClickHouse aborts all three pushes of that INSERT, and in a race with a second writer all three rollups can end up over raw by the same amount and agree with each other, so agreement of the rollups says nothing about raw. A rebuild from raw fixes it (fault matrix: [benchmarks/insert-faults.md](benchmarks/insert-faults.md), exactly-once results pending). **At-least-once mode:** keep the older reasoning: duplicate rows in raw mean the rollups that differ from raw may be the correct ones, do not rebuild; three rollups that agree with each other and differ from raw mean raw may be the wrong side.
+2. Run the provenance audit for the hour ([schema.md](schema.md#audit)) or look at `SanzuProvenanceDuplicates`. **Exactly-once mode:** if raw has 0 duplicate `(partition, offset)` pairs and no rows are missing against Kafka, **raw is authoritative**: rebuild all three rollups from raw. A rollup push that failed inside ClickHouse aborts all three pushes of that INSERT, and in a race with a second writer all three rollups can end up over raw by the same amount and agree with each other, so agreement of the rollups says nothing about raw. A rebuild from raw fixes it (fault matrix: [benchmarks/insert-faults.md](benchmarks/insert-faults.md#exactly-once-mode)). **At-least-once mode:** keep the older reasoning: duplicate rows in raw mean the rollups that differ from raw may be the correct ones, do not rebuild; three rollups that agree with each other and differ from raw mean raw may be the wrong side.
 
 **Act.** [Rebuild](rollups.md#rebuild-a-rollup-from-raw) the hour (delete the rollup rows first), then `SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv` on every replica. In exactly-once mode `SanzuSinkUnverified` with `kind="rollups"` fires for the cases the sink can see; the reconciliation catches the ones it cannot.
 
 ## Changing a materialized view on `flows_local` (migrations and upgrades)
 
-**Unreleased: exactly-once delivery mode.** Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
+**Exactly-once delivery mode.** Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
 
 ## ClickHouse disks
 

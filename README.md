@@ -73,14 +73,16 @@ generator x2 --udp 2055--> goflow2 --protobuf--> Kafka flows-raw --> Connect --H
 | `kafka-jmx-agent` | apache/kafka | n/a | One-shot: caches the JMX exporter jar on the host; always exits 0. |
 | `kafka-disk` | node-exporter 1.13.1 | `kafka-disk:9100/metrics` (not published) | Size and free space of the filesystem under the Kafka data volume. |
 | `kafka-init` | apache/kafka | n/a | One-shot: creates `flows-raw` (24 partitions, 48 h) and `flows-dlq`. |
-| `goflow2` | goflow2 v2.2.7 | `goflow2:2055/udp`, `:6343/udp`, `:8080/metrics` | Writes binary FlowMessage keyed by exporter. |
+| `goflow2` | Sanzu build of goflow2 v2.2.7 ([goflow2/README.md](goflow2/README.md#producer)) | `goflow2:2055/udp`, `:6343/udp`, `:8080/metrics` | Writes binary FlowMessage keyed by exporter. |
 | `goflow2-netstat` | node-exporter 1.13.1 | `goflow2:9100/metrics` (not published) | Kernel UDP counters of goflow2's network namespace (UDP loss ahead of goflow2). |
 | `generator` (x2) | nflow-generator | n/a | NetFlow v5 mock exporters, about 40 flows/s total. |
 | `flowgen` | python 3.13 (`generator/flowgen.py`) | n/a | Demo exporters edge-2 to edge-5: sFlow, NetFlow v9, IPFIX with sampling rates and inventory interfaces. |
-| `connect` | Redpanda Connect 4.121.0 | `connect:4195` (`/ready`, `/metrics`) | Consumer group `sanzu-connect`. |
+| `connect` | Sanzu build of Redpanda Connect 4.121.0 | `connect:4195` (`/ready`, `/metrics`) | Consumer group `sanzu-connect`. |
 | `grafana` | Grafana 13.3.2 + ClickHouse plugin 4.25.0 | `grafana:3000` | Datasources uid `clickhouse` (read-only user `grafana`) and `prometheus`. |
 | `prometheus` | Prometheus 3.16.0 | `prometheus:9090` | Scrapes every tier; rules from `prometheus/rules/`. |
 | `kafka-exporter` | kafka-exporter 1.11.0 | `kafka-exporter:9308/metrics` | Kafka brokers, topic offsets, consumer-group lag (Kafka has no native Prometheus endpoint). |
+
+Both Sanzu builds are built locally by the Docker stack; on Kubernetes the chart takes them from `images.connect` (`ghcr.io/metajar/sanzu-connect`) and `images.goflow2` (`ghcr.io/metajar/sanzu-goflow2`). Upgrading a 0.1.1 install, Docker or Helm: [docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md).
 
 The `flows` columns are listed in [docs/schema.md](docs/schema.md). Enrichment (processors, data, metrics, GeoIP options) is described in [docs/enrichment.md](docs/enrichment.md). [Enrichers](docs/enrichers.md) add columns from NetBox, a customer table or your own source (off by default; `make up-enrichers` shows them).
 
@@ -144,12 +146,12 @@ There are two sets of alerts, and thresholds in both are starting points. The [o
 | `SanzuExporterClusterAddress` | flows recorded with an exporter address inside `monitoring.clusterCIDRs` (a pod or service address: NAT in front of goflow2, so per-exporter data is misattributed), for 5 m (critical). Helm only; needs `monitoring.clusterCIDRs`. |
 | `SanzuRollupMismatch` | on a replica, a closed hour of `flows_1m`, `flows_5m` or `flows_1h` differs from the raw flows in flows, bytes or packets, the same in the two newest checks, for 5 m. Repair: [docs/rollups.md](docs/rollups.md#rebuild-a-rollup-from-raw) |
 | `SanzuRollupReconcileStale` | a replica has written no reconciliation check for over 1 h, for 5 m |
-| `SanzuSinkPartitionBlocked` | **unreleased, exactly-once mode.** The sink holds one `flows-raw` partition back for > 2 m (critical after 15 m); the `reason` label says why ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)) |
-| `SanzuSinkUnverified` | **unreleased, exactly-once mode.** The sink inserted a block it could not prove was not stored (`kind="blocks"`), or could not confirm the rollups of an INSERT (`kind="rollups"`), in the last 30 m |
-| `SanzuSinkConfigError` | **unreleased, exactly-once mode.** The ClickHouse sink got a configuration-class error (grant, table, credentials) |
-| `SanzuSinkForeignOffsets` | **unreleased, exactly-once mode.** In the last 15 m the sink found a block's `flows-raw` partition and offset already held by another row in `sanzu.flows` ([runbook](docs/operations-runbook.md#sanzusinkforeignoffsets)) |
-| `SanzuProvenanceDuplicates` | **unreleased.** A replica's raw table holds a row beyond the first for one `flows-raw` record in the closed hours of the last 3 days, for 5 m |
-| `SanzuProvenanceCheckStale` | **unreleased.** A replica has recorded no provenance duplicate check for over 1 h |
+| `SanzuSinkPartitionBlocked` | **exactly-once mode.** The sink holds one `flows-raw` partition back for > 2 m (critical after 15 m); the `reason` label says why ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)) |
+| `SanzuSinkUnverified` | **exactly-once mode.** The sink inserted a block it could not prove was not stored (`kind="blocks"`), or could not confirm the rollups of an INSERT (`kind="rollups"`), in the last 30 m |
+| `SanzuSinkConfigError` | **exactly-once mode.** The ClickHouse sink got a configuration-class error (grant, table, credentials) |
+| `SanzuSinkForeignOffsets` | **exactly-once mode.** In the last 15 m the sink found a block's `flows-raw` partition and offset already held by another row in `sanzu.flows` ([runbook](docs/operations-runbook.md#sanzusinkforeignoffsets)) |
+| `SanzuProvenanceDuplicates` | A replica's raw table holds a row beyond the first for one `flows-raw` record in the closed hours of the last 3 days, for 5 m |
+| `SanzuProvenanceCheckStale` | A replica has recorded no provenance duplicate check for over 1 h |
 
 The two exporter alerts read the `sanzu_exporter_*` gauges of the `clickhouse-exporters` job (`prometheus/prometheus.yaml`). Each scrape reads the last 75 minutes of `flows_1m` and 7 days of `flows_1h`, not the whole 7-day `flows_1m`. On Kubernetes the chart scrapes the same query from one ClickHouse pod (`deploy/helm/sanzu/templates/monitoring/podmonitors.yaml`). The rule files are plain Prometheus rule files (no templating), so the Helm chart loads them as they are. There is no Alertmanager in the Docker stack: alerts show in Prometheus (`/alerts`).
 
@@ -214,7 +216,7 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 | `deploy/docker/` | `compose.yaml` (include list only) and one fragment per component |
 | `clickhouse/config/` | Server config (cluster, Keeper, metrics), per-replica macros, users, Keeper config |
 | `clickhouse/migrate.sh`, `clickhouse/migrations/` | Migration runner and numbered SQL migrations |
-| `connect/` | `pipeline.yaml` (exactly-once delivery, **unreleased**) and `pipeline-at-least-once.yaml` (the 0.1.x pipeline), `dlq/` (replay, one config per mode), enrichment processor resources `processors/`, vendored proto, config unit tests |
+| `connect/` | `pipeline.yaml` (exactly-once delivery, the default) and `pipeline-at-least-once.yaml` (the 0.1.x pipeline), `dlq/` (replay, one config per mode), enrichment processor resources `processors/`, vendored proto, config unit tests |
 | `connect/data/` | Enrichment data sources (CSV), builders and compiled `gen/` data ([docs/enrichment.md](docs/enrichment.md)) |
 | `goflow2/`, `generator/` | Collector mapping and notes; generator notes |
 | `grafana/` | Provisioning (datasources) and `dashboards/` |
@@ -238,4 +240,4 @@ make helm-kind   # full install on a throwaway kind cluster with single-pod kill
 - Grafana installs the ClickHouse plugin on first start, so it needs internet access then. The broker's JMX exporter jar is also downloaded on first start; without it the stack still starts ([Broker JMX exporter](#broker-jmx-exporter)).
 - Lag age and retention headroom are estimates from Prometheus' history, not record timestamps ([Operations dashboard and alerts](#operations-dashboard-and-alerts)). `SanzuKafkaFlowsDeletedUnread` can miss a loss, so a quiet alert is not proof that nothing was deleted unread. The retention alerts need Prometheus to keep at least 42 h of history for 48 h retention ([runbook](docs/operations-runbook.md#how-to-read-lag)); `SanzuPrometheusHistoryTooShort` fires while it keeps less, for example for 42 h after a new Prometheus.
 - No Alertmanager in Docker: alerts are visible in Prometheus only. UDP loss is measured only at goflow2's sockets, not on the network or host (see Monitoring).
-- On Kubernetes, goflow2 v2.2.7 produces to Kafka with acks=1 (hard-coded), so a broker crash can drop a few ms of unacknowledged records (see deploy/helm/README.md).
+- The goflow2 producer (acks=all, idempotent) can still lose flows: for example when Kafka is unreachable for longer than its retry budget (counted in `goflow2_kafka_dropped_flows_total`, alert `SanzuCollectorKafkaDrops`), or if the process is killed before it delivered its buffer (not counted). It was tested on the k3s lab at about 40-70 flows/s; its throughput limit (one in-flight produce per broker) has not been measured ([goflow2-producer.md](docs/benchmarks/goflow2-producer.md)). 0.1.1 ran stock goflow2 (acks=1).

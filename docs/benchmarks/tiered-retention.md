@@ -236,7 +236,7 @@ only affects what is still stored.
 
 ## Proposed docs text
 
-**CHANGELOG.md**, under Unreleased:
+**CHANGELOG.md**, under 0.2.0:
 
 > - **Tiered raw retention** (migration `0213`): raw flows stay 3 days on the ClickHouse data disk, then
 >   move to a `cold` disk; deletion stays at 15 days. Upgrade note: every replica needs
@@ -278,10 +278,10 @@ test-tiered-retention: up ## Start the stack, then check raw retention tiers: di
 
 **5-minute sketch retention** (0214):
 
-- **CHANGELOG.md**, under Unreleased: "`flows_distinct_5m` now keeps 30 days instead of 90 (migration
+- **CHANGELOG.md**, under 0.2.0: "`flows_distinct_5m` now keeps 30 days instead of 90 (migration
   `0214`). Upgrading deletes 5-minute sketches older than 30 days; hourly sketches (365 days) are
   unchanged. The distinct-address panels read the 5-minute table for ranges starting within 30 days and
-  count every whole bucket that overlaps the range." Also change "(90 days)" in the Unreleased sketch entry.
+  count every whole bucket that overlaps the range." Also change "(90 days)" in the 0.2.0 sketch entry.
 - **docs/rollups.md**: "(90 days)" to "(30 days)"; "read `flows_distinct_5m` for ranges up to 90 days" to
   "read `flows_distinct_5m` for ranges that start within the last 30 days, else `flows_distinct_1h`, over
   every whole bucket that overlaps the range"; in "Disk of the sketch tables" the 5m totals become 0.27 TB

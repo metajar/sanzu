@@ -1,6 +1,6 @@
 # k3s lab: throughput ceiling at a 50,000 flows/s target (task prod-perf, P3 + P4)
 
-**Unreleased. Lab ceiling under heavy CPU steal, not a capacity figure.** 2026-12-12, 12:36-13:50 UTC, the 3-VM k3s lab
+**Lab ceiling under heavy CPU steal, not a capacity figure.** 2026-12-12, 12:36-13:50 UTC, the 3-VM k3s lab
 (k8s-cp-1 4 vCPU, k8s-worker-1 and k8s-worker-2 16 vCPU each, k3s v1.37.3), release `sanzu`, chart of this branch
 (H11 chart + the native `sanzu_flow` pipeline), `lab-values.yaml` + `loadtest/k8s/values-bench.yaml`, Connect image
 `ghcr.io/metajar/sanzu-connect:rc-3971fba` (exactly-once, native pipeline), bench enrichment data image
