@@ -46,8 +46,8 @@ NS=sanzu
 REL=sanzu
 S=$REL-clickhouse-users      # or your clickhouse.auth.existingSecret
 chi_pods() { kubectl -n $NS get pods -l clickhouse.altinity.com/chi=$REL -o jsonpath='{.items[*].metadata.name}'; }
-chq() {                      # chq POD QUERY
-  kubectl -n $NS exec "$1" -c clickhouse -- clickhouse-client --user sanzu_admin \
+chq() {                      # chq POD QUERY (port 9000: the image's client config would try TLS on 9440 first)
+  kubectl -n $NS exec "$1" -c clickhouse -- clickhouse-client --port 9000 --user sanzu_admin \
     --password "$(kubectl -n $NS get secret $S -o jsonpath='{.data.admin-password}' | base64 -d)" -q "$2"
 }
 ```
