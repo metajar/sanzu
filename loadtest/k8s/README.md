@@ -23,7 +23,9 @@ below. Built and checked **offline** (`selftest.sh`); it has **not** run against
 | `values-bench.yaml` | Helm overlay: bench data volume, Connect 2 x 5 CPU x 1 GiB (as `docs/benchmarks/exactly-once.md`). |
 | `run.sh` | `check`, `up`, `measure`, `down`, `all`, `status`. |
 | `measure.sh`, `summarize.py` | The measurement and the PASS/FAIL. |
-| `selftest.sh`, `test/fake-kubectl` | Offline tests (syntax, shellcheck, kubeconform, verdict logic, `measure.sh` against a fake kubectl, Helm overlay renders). |
+| `steal.sh` | CPU steal per node over N s (see "Steal"). |
+| `p3.sh` | The replica-scaling driver (see "P3 replica scaling"). |
+| `selftest.sh`, `test/fake-kubectl` | Offline tests (syntax, shellcheck, kubeconform, verdict and steal logic, `measure.sh`, `steal.sh` and `p3.sh` against a fake kubectl/helm, Helm overlay renders). |
 | `lib.sh` | All knobs (environment variables) with their defaults. |
 
 ## Design decisions (and what the chart could not do)
@@ -92,7 +94,7 @@ RATE=5000 PODS=2 WARMUP=30 WINDOW=120 loadtest/k8s/run.sh all
 # 6. The 50k run: 10 pods x 5,000/s; 3 min warm-up, 15 min window (about 22 min in all).
 #    (drop the smoke's `prepare.sh` output: run prepare again with the real RATE/PODS)
 loadtest/k8s/prepare.sh
-loadtest/k8s/run.sh all            # check, up, measure (verdict), down; exit 0 = PASS, 1 = FAIL
+loadtest/k8s/run.sh all            # check, up, measure (verdict), down; exit 0 = PASS, 1 = FAIL, 3 = INVALID
 ```
 
 `run.sh all` runs `down` even after a FAIL (the generators are stopped; Connect drains the backlog,
@@ -128,6 +130,45 @@ over the **last 10 min**; consumer lag **not growing** over the last 10 min (lea
 <= 0.5 % of the target per second, 250 rows/s at 50k: 150,000 rows = 3 s of traffic per 10 min). The
 stored rate counts rows on replica 0 of each shard; a replica that is behind on replication shows as a
 slightly low stored rate, which is why the per-minute table reads the distributed table.
+
+## Steal
+
+The lab's VMs share a hypervisor, so a run is only valid if the nodes got their CPU. `measure.sh` reads
+`/proc/stat` of every node at the window start, every `SAMPLE_INTERVAL` and at the end (`kubectl exec ... cat
+/proc/stat` in one Running release pod per node, the next pod if that fails; the file is host-wide inside a
+container). `steal.tsv` has per node and interval `steal_pct` = d(steal) / d(all jiffies) and
+`total_cpu_busy_pct` (everything but idle and iowait, steal included). The verdict is **INVALID** (exit 3,
+beats PASS and FAIL: repeat the run) when a node has more than one interval, or its window mean, above
+`STEAL_MAX_PCT` (5), or its data is missing (no readings, the window not covered, three or more reads in a row
+lost). `STEAL_MAX_PCT=off` records without judging. A node without a Running release pod is "not measured"
+(a note, not INVALID): check the summary names all the nodes you expect.
+
+```sh
+loadtest/k8s/steal.sh --seconds 30     # before the window and before each run; exit 0 quiet, 3 stolen or unreadable
+```
+
+`summary.txt/json` also give CPU per stored row (mean cores over the window / stored rows/s, as CPU-us) for
+Connect, ClickHouse, Keeper and Kafka; "missing" when `kubectl top` did not report all pods of the component
+in at least 80 % of the samples.
+
+## P3 replica scaling
+
+`p3.sh` runs one cell per `REPLICAS_LIST` entry (2 4 6): Connect with that many replicas of `CONNECT_CPU` (2) /
+`CONNECT_MEM` (1Gi), exactly-once, at `RATE` (50000), `WARMUP` 180, `WINDOW` 300. It is a dry run unless
+`--apply` is given.
+
+```sh
+export KUBE_CONTEXT=<ctx> LAB_VALUES=<cluster values.yaml> CONNECT_IMAGE=<ref> DATA_IMAGE=<ref>
+loadtest/k8s/p3.sh            # print the commands
+loadtest/k8s/p3.sh --apply
+```
+
+Each cell scales Connect to 0 (the delivery-mode rule of `deploy/helm/README.md`), runs `helm upgrade` with
+`LAB_VALUES` + `values-bench.yaml` from this checkout (so the checkout's chart is what gets deployed), waits for
+N/N Ready, waits for the lag to fall under `DRAIN_LAG` (100000; at most `DRAIN_MAX_S`, 600), checks steal (over
+the limit: the cell is INVALID and not loaded) and runs `prepare.sh` + `run.sh all`. `results/p3-<stamp>/`
+holds `cells.tsv` (rates, lag slope, cores and CPU-us per row, max node steal, verdict, the lag the cell started
+with), one directory per cell and `values-before.yaml`. It does not restore the release; it prints the commands.
 
 ## Not verified (first things to look at in the window)
 

@@ -7,6 +7,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+- k3s load kit: node CPU steal per run (INVALID verdict above 5 %), CPU per stored row and a replica-scaling driver (`loadtest/k8s/p3.sh`).
+
 Operations monitoring (Kafka lag in records and time, retention headroom, 23 operations alerts and the
 "Sanzu operations" dashboard) and accuracy guards: the collector's decode queue is bounded, Connect's ClickHouse insert settings are
 pinned and fault-tested, rollups are reconciled against raw flows, and every raw flow records the
