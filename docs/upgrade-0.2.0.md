@@ -102,6 +102,7 @@ helm template $REL deploy/helm/sanzu -n $NS -f values.yaml | grep -E '^ +(- )?im
 ```
 
 An error here means a value to fix; nothing has changed yet. Check that the Connect and goflow2 images listed are yours.
+Helm 4 also prints `level=INFO msg="found symbolic link in path"` lines for the chart's `files/` links; they are expected.
 Never upgrade with `--reuse-values`: it leaves out the new defaults and the render fails.
 
 ### 5. Add the Secret key `forensics-password`
@@ -120,13 +121,19 @@ The migrations run in a `pre-upgrade` hook against the ClickHouse that is deploy
 storage policy `sanzu_tiered` there. This also brings the system log TTLs, the server log at `information` and the new
 users. The operator restarts the replicas.
 
+The first two commands tell `kubectl apply` what Helm applied last (the release's current ClickHouseInstallation), so
+that it also removes what 0.2.0 drops, such as 0.1.1's `config.d/sanzu-query-log.xml`. Without them `kubectl apply`
+only adds, `helm upgrade` (step 8) removes the leftovers, and the operator restarts every replica a second time, during
+step 9.
+
 ```sh
+helm get manifest $REL -n $NS | awk '/^# Source: [^\/]*\/templates\/clickhouse\/chi.yaml$/ {p = 1; next} /^---/ {p = 0} p' > chi-before.yaml
+kubectl -n $NS apply set-last-applied --create-annotation -f chi-before.yaml
 helm template $REL deploy/helm/sanzu -n $NS -f values.yaml --show-only templates/clickhouse/chi.yaml \
   | kubectl apply -n $NS -f -
 ```
 
-`kubectl apply` may warn that the object lacks the `last-applied-configuration` annotation; that is expected. Then wait
-until every replica (shards x replicas) has the policy, the operator is done and the pods are Ready:
+Then wait until every replica (shards x replicas) has the policy, the operator is done and the pods are Ready:
 
 ```sh
 sleep 30      # let the operator start: on a cluster that already has the policy the loop below passes at once
@@ -165,7 +172,14 @@ up from 0). Alerts about Connect and consumer lag are expected until it is back.
 helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
 kubectl -n $NS scale deployment/$REL-connect --replicas="$N"   # or the new connect.replicas, if you changed it
 kubectl -n $NS rollout status deployment/$REL-connect --timeout=10m
+sleep 30      # let the operator start on the Keeper change below
+kubectl -n $NS wait chk/$REL-keeper --for=jsonpath='{.status.status}'=Completed --timeout=15m
+kubectl -n $NS wait chi/$REL --for=jsonpath='{.status.status}'=Completed --timeout=15m
+kubectl -n $NS wait pod -l clickhouse.altinity.com/chi=$REL --for=condition=Ready --timeout=15m
 ```
+
+`helm upgrade` changes the chart version labels of the Keeper pods, so the operator restarts the Keeper replicas one at
+a time (the quorum holds; Connect keeps writing). The ClickHouse replicas are not restarted again if step 6 completed.
 
 If `helm upgrade` fails, leave Connect stopped, read the migration Job
 (`kubectl -n $NS logs job/$REL-clickhouse-migrate --all-containers`), fix the cause and run the same command again.
@@ -185,8 +199,9 @@ them on every replica (no output: nothing to do):
 ```sh
 for p in $(chi_pods); do
   echo "== $p"
-  chq $p "SYSTEM FLUSH LOGS"      # a table is renamed at its next flush
-  chq $p "SELECT name, formatReadableSize(total_bytes) FROM system.tables WHERE database = 'system' AND match(name, '_log_[0-9]+$') ORDER BY name"
+  chq $p "SYSTEM FLUSH LOGS" &&     # a table is renamed at its next flush
+  chq $p "SELECT name, formatReadableSize(total_bytes) FROM system.tables WHERE database = 'system' AND match(name, '_log_[0-9]+$') ORDER BY name" ||
+    echo "!! $p did not answer: wait until it is Ready, then run this again"
 done
 ```
 
@@ -200,6 +215,9 @@ for p in $(chi_pods); do
   done
 done
 ```
+
+Then run the listing above again: it must print only the `==` lines. A replica that did not answer (an error such as
+`Cannot connect`) was skipped; run both blocks again once it is Ready.
 
 For about 12 minutes after the ClickHouse restart, the sink may count rollup heals it could not check
 (`SanzuSinkUnverified`, `no_log`) because `part_log` was renamed too. Nothing is lost or blocked.
