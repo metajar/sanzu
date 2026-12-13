@@ -341,7 +341,7 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 </ol>
 <div class="callout callout-warning">
   <p class="callout-title">What was tested</p>
-  <p>An earlier form of the guide's Helm commands took 0.1.1 to an unreleased build on kind (single node, 1 shard x 2 replicas, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">results</a>), and the system log rename was measured on Docker. Untested: the guide as a whole, Helm 3, several nodes or shards by these exact commands, a ClickHouse storage driver that ignores <code>fsGroup</code>, GitOps tools. The guide does not cover moving to MetalLB (<a href="#collector-placement">Collector placement</a>).</p>
+  <p>On 2026-12-12 the guide's Helm steps were followed end to end on the 3-node k3s lab (k3s v1.37.3, 2 shards &times; 2 replicas, Helm 4), from 0.1.1 (Helm rev 28) to the 0.2.0 release candidate images <code>rc-704beae</code>; the run produced 6 corrections to the guide. An earlier form of the Helm commands also took 0.1.1 to an unreleased build on kind (single node, 1 shard x 2 replicas, <a href="https://github.com/metajar/sanzu/blob/main/docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt">results</a>), and the system log rename was measured on Docker. Untested: step 6's <code>set-last-applied</code> command in a full upgrade (added after the k3s run, checked piece by piece only), the Docker steps as a whole, Helm 3, a ClickHouse storage driver that ignores <code>fsGroup</code>, GitOps tools. The guide does not cover moving to MetalLB (<a href="#collector-placement">Collector placement</a>).</p>
 </div>
 
 <h3 id="upgrading-from-0-1-0">Upgrading from 0.1.0</h3>
@@ -393,7 +393,7 @@ helm upgrade &lt;release&gt; &lt;chart&gt; -n &lt;namespace&gt; -f &lt;your valu
 <p>Measured on the lab:</p>
 <ul>
   <li>The exporter's own address was stored for all 172,704 flows, through 6 pod deletions.</li>
-  <li>Deleting the goflow2 pod behind the VIP: the VIP moved in 0.55&ndash;0.61&nbsp;s (4 runs); a sender with a fixed source port at 20 packets/s lost 0.30&ndash;0.45&nbsp;s of flows (6&ndash;9 packets, 3 runs), with no duplicates. Deleting the other pod lost nothing.</li>
+  <li>Deleting the goflow2 pod behind the VIP: the VIP moved in 0.43&ndash;0.61&nbsp;s (5 failovers of the announcing node's pod, VIP MAC polled every 0.2&nbsp;s); a sender with a fixed source port at 20 packets/s lost 0.30&ndash;0.45&nbsp;s of flows (6&ndash;9 packets, 3 runs), with no duplicates. Deleting the other pod lost nothing.</li>
   <li>Seen once in 5 failovers, not confirmed on the node: a test generator that restarted with a new source port during the ~1&nbsp;s re-election was blackholed until it stopped sending for 45&nbsp;s (consistent with a stale UDP conntrack entry). A sender that keeps one source port was never blackholed. <code>SanzuExporterSilent</code> shows such an exporter.</li>
   <li>Not tested: MetalLB BGP, Cilium (L2 or BGP), a DaemonSet behind MetalLB, a node failure, throughput through the VIP.</li>
 </ul>

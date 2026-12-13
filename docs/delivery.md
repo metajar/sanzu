@@ -130,9 +130,10 @@ records, which are re-produced with new offsets and so stored again.
 
 Held blocks cost memory (about 6 KB per row after enrichment, a third of that after the final `compact` step). The sink holds at most
 `sink.maxInFlightRows` rows; the default `-1` derives the bound from the container's memory limit (40 % of the Go memory limit divided by 3 KB
-per row), so the memory bound follows the limit you set. Exactly-once defaults to a 1 GiB Connect memory limit (at-least-once keeps 3 GiB).
+per row), so the memory bound follows the limit you set. On Helm, exactly-once defaults to a 1 GiB Connect memory limit and at-least-once to 3 GiB (Docker: 1G for both).
 The Kafka fetch is bounded by `blocks.fetchMaxBytes` (8 MiB per partition) and the un-acknowledged records per partition by
-`checkpoint_limit` (20,000 by default; the chart checks it is at least `sink.maxRows` + `blocks.count`).
+`checkpoint_limit` (20,000 by default; the chart checks that it is at least `blocks.count` and that partitions x
+(ceil(`checkpoint_limit` / `blocks.count`) + 1) is at most 1024).
 
 On SIGTERM the sink stops waiting, resolves what it can and leaves the consumer group, so a restart does not leave a ghost member holding
 partitions for the session timeout. The stop time at the final defaults has not been measured on a quiet host; it is not quoted.

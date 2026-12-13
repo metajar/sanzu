@@ -86,8 +86,8 @@ ClickHouse 2 shards x 2 replicas). `tests/k8s/chaos.sh drain kafka-broker`, exit
 
 | run (results file `k8s-chaos-<id>`) | fault | all pods Ready after | Kafka records | raw rows per replica x shards | goflow2 vs Kafka |
 |---|---|---|---|---|---|
-| `20261212T170530Z-drain` | drain `k8s-worker-1` (7 Sanzu pods), stopped after the 240 s hold (the PDB kept `chi-sanzu-sanzu-0-0-0`: its shard partner `1-1-0` could not leave the node-pinned volume), uncordon | 286 s | 22,976 | 11,488 x 2 | Kafka 32 above goflow2's last scrapes (unscraped final 3 s of the evicted pod); that pod logged `flows_not_delivered=0 flows_dropped_since_start=0` |
-| `20261212T171552Z-kafka-broker` | delete `sanzu-kafka-dual-1` (leader of the busiest partition) | 36 s | 12,192 | 6,096 x 2 | 12,192 = 12,192 |
+| `20261212T170530Z-drain` | drain `k8s-worker-1` (7 Sanzu pods), stopped after the 240 s hold (the single ClickHouse PDB, maxUnavailable 1, let `chi-sanzu-sanzu-1-1-0` go first; it stayed Pending on its node-pinned `local-path` volume, so `0-0-0` could not be evicted until it was back), uncordon | 288 s | 22,976 | 11,488 x 2 | Kafka 32 above goflow2's last scrapes (unscraped final 3 s of the evicted pod); that pod logged `flows_not_delivered=0 flows_dropped_since_start=0` |
+| `20261212T171552Z-kafka-broker` | delete `sanzu-kafka-dual-1` (leader of the busiest partition) | 37 s | 12,192 | 6,096 x 2 | 12,192 = 12,192 |
 
 Both runs: `provenance.py` 0 duplicates / 0 missing / 0 unexplained, rollups `flows_1m/5m/1h` = raw per shard and replica, DLQ +0,
 0 `claim is waiting`, `sanzu_sink_partition_blocked_seconds` 0, no Connect restart, no integrity alert; `goflow2_kafka_dropped_flows_total`
