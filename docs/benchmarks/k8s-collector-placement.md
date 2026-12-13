@@ -183,6 +183,7 @@ The scripts are lab-specific: addresses and container names are hard-coded.
 | run | VIP on the other node | VIP back on the replacement pod's node | probe packets lost | gap | gap starts after the delete |
 |---|---|---|---|---|---|
 | 1 (no probe) | +0.61 s | +1.26 s | - | - | - |
+| 3 (no probe; generators blackholed 4.5 min) | +0.43 s | +1.29 s | - | - | - |
 | 4 | +0.59 s | +2.33 s | 9 of 4,001 (72 flows) | 0.45 s | +0.13 s |
 | 5 | +0.55 s | +2.49 s | 6 of 4,001 (48 flows) | 0.30 s | +0.15 s |
 | 6 | +0.57 s | +1.25 s | 7 + 1 of 4,001 (64 flows) | 0.35 s, plus 1 packet at the move back | +0.08 s |

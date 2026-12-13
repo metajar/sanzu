@@ -183,13 +183,14 @@
   <li>Exactly-once ingestion stalled on Kubernetes.</li>
 </ul>
 <h3 id="v020-upgrade">Upgrade from 0.1.1</h3>
-<p>Follow <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md"><code>docs/upgrade-0.2.0.md</code></a> (Helm and Docker). A plain <code>helm upgrade</code> is not enough: the guide adds a Secret key, applies the ClickHouseInstallation first, stops Connect while the migrations run, and afterwards lists and drops the renamed <code>system.*_0</code> log tables (on Docker it also restarts ClickHouse). Its steps as a whole are untested; the guide says what was tested. The steps in short, on this site: <a href="../operate/helm-install.html#upgrading-from-0-1-1">Install on Kubernetes</a>. Two changes are one-way: after migration <code>0213</code> you cannot return to a chart without tiered raw storage, and 5-minute sketches older than 30 days are deleted.</p>
+<p>Follow <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md"><code>docs/upgrade-0.2.0.md</code></a> (Helm and Docker). A plain <code>helm upgrade</code> is not enough: the guide adds a Secret key, applies the ClickHouseInstallation first, stops Connect while the migrations run, and afterwards lists and drops the renamed <code>system.*_0</code> log tables (on Docker it also restarts ClickHouse). Its Helm steps were followed end to end from 0.1.1 on the 3-node k3s lab (Helm 4); Helm 3, GitOps tools and the Docker steps as a whole are untested, and the guide says what else was not run. The steps in short, on this site: <a href="../operate/helm-install.html#upgrading-from-0-1-1">Install on Kubernetes</a>. Two changes are one-way: after migration <code>0213</code> you cannot return to a chart without tiered raw storage, and 5-minute sketches older than 30 days are deleted.</p>
 <h3 id="v020-known-limitations">Known limitations</h3>
 <ul>
   <li>When exporter clocks are skewed around midnight UTC, exactly-once ingest can lag for several minutes after midnight (a burst of small parts); no data is lost or duplicated. Under study.</li>
   <li>At-least-once mode still double counts after a crash.</li>
   <li>A rollup can differ from raw after an in-ClickHouse write failure.</li>
   <li>The provenance audit sees nothing before Kafka, so a clean audit does not prove that nothing was lost.</li>
+  <li>MetalLB layer 2: deleting the collector pod behind the VIP loses 0.30&ndash;0.45&nbsp;s of flows (3 runs), and in 1 of 5 failovers a test generator that restarted with a new source port was blackholed until it paused. BGP, Cilium, a DaemonSet behind MetalLB, a node failure and throughput through the VIP are untested.</li>
   <li>The sizing figures are still 0.1.1's and describe the at-least-once pipeline.</li>
   <li>The full exactly-once fault matrix ran on one shard x two replicas; on two shards x two replicas a subset ran.</li>
 </ul>

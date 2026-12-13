@@ -388,7 +388,8 @@ connect:
     rowRetries: 1
   # Kafka input and processing (connect/pipeline*.yaml): processing threads per replica
   # (-1 = one per CPU) and un-acked flows per partition. checkpointLimit unset = the pipeline's own
-  # default: 20000 (exactly-once: at least sink.maxRows + blocks.count).
+  # default: 20000. Exactly-once: at least blocks.count, and partitions x
+  # (ceil(checkpointLimit / blocks.count) + 1) at most 1024.
   # Load test B (docs/benchmarks/load-test-b.md) measured these for at-least-once.
   pipeline:
     threads: -1

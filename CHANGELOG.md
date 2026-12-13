@@ -74,8 +74,9 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     Sanzu Connect image.
   - New Helm values `connect.delivery`, `connect.blocks.{count,period,fetchMaxBytes}`,
     `connect.sink.{maxRows,identicalRetryTimeout,visibilityTimeout,settle,maxInFlightRows,claimConcurrency}`;
-    `connect.pipeline.inputBatchCount` and `inputBatchPeriod` are removed and fail the render. Render checks: checkpoint
-    limit at least `maxRows` + `blocks.count`, enough `max_in_flight`, `retentionHours` + 24 h below the 15-day raw TTL.
+    `connect.pipeline.inputBatchCount` and `inputBatchPeriod` are removed and fail the render. Render checks (exactly-once):
+    `checkpointLimit` at least `blocks.count`; partitions x (ceil(`checkpointLimit` / `blocks.count`) + 1) at most 1024;
+    `retentionHours` + 24 h below the 15-day raw TTL.
   - Migration 0203 raises `replicated_deduplication_window` to 100,000 on `flows_local` and the rollup tables and
     re-creates `sanzu.flows` with sharding key `kafka_partition + kafka_offset`; migration 0204 adds
     `sanzu.provenance_check` (duplicate pairs per hour, refreshable view every 15 minutes, kept 30 days); migration 0205
@@ -329,7 +330,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 - **MetalLB layer 2 tested on the k3s lab**
   ([docs/benchmarks/k8s-collector-placement.md](docs/benchmarks/k8s-collector-placement.md#metallb-l2-on-the-k3s-lab)): MetalLB 0.16.2,
   goflow2 as a Deployment with 2 replicas behind one VIP. The exporter's own address was stored for all 172,704 flows, through 6 pod
-  deletions. Deleting the pod behind the VIP moved it in 0.55-0.61 s (4 runs); a fixed-source-port sender at 20 packets/s lost
+  deletions. Deleting the pod behind the VIP moved it in 0.43-0.61 s (5 failovers of the announcing
+  node's pod, VIP MAC polled every 0.2 s); a fixed-source-port sender at 20 packets/s lost
   0.30-0.45 s of flows (6-9 packets, 3 runs), 0 duplicates. Deleting the other pod lost nothing. The exactly-once audit afterwards
   passed. An existing release cannot switch in place: delete the `<release>-goflow2` Service, then `helm upgrade` (ingest pauses; 12 s
   until the VIP was assigned on the lab).
@@ -355,7 +357,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   1 GiB per replica. Checked by `tests/helm/assert_clickhouse.py` (render), `tests/security_docker.sh` (every system `*_log`
   table on both replicas, text_log free of debug lines) and `tests/helm_kind.sh`.
 - Alert `SanzuFlowNativeFallback` (warning, 10 minutes): stored flows keep taking the Bloblang path (6.9x the Connect CPU per
-  stored row): reason `enum`, `metadata`, `data` or `data_file` at any rate, or `decode` beyond the malformed records sent to
+  stored row, measured exactly-once at 8,000 flows/s on the Docker load-test stack): reason `enum`, `metadata`, `data` or `data_file` at any rate, or `decode` beyond the malformed records sent to
   `flows-dlq`. Runbook section and a Pipeline health row "Connect hot path" (fallbacks and re-encodings by reason).
 - k3s load kit: node CPU steal per run (INVALID verdict above 5 %), CPU per stored row and a replica-scaling driver (`loadtest/k8s/p3.sh`).
 - Benchmarks: the k3s lab's ceiling at a 50,000 flows/s target (`docs/benchmarks/k8s-lab-ceiling.md`): 50k is not reachable on that lab. It stores 8.6k rows/s with the loader running and 14.1-14.6k rows/s from a backlog, the same with 2, 4 or 6 Connect replicas, under 17-47 % CPU steal. The limit is hypervisor CPU, driven by ClickHouse's per-part cost on 2 shards x 2 replicas (1,073-2,120 CPU-us per row at 8.6-14.6k rows/s, 3,930 at 4.5k: mostly a per-part cost; Connect 70-142). goflow2 took 50k flows/s of NetFlow/IPFIX into Kafka with 0 drops. Includes a per-part cost breakdown and ranked levers (not implemented).
@@ -377,7 +379,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   image, the pipeline or the schema, and before a mode change in either direction (`kubectl scale deploy/<release>-connect --replicas=0`,
   then `helm upgrade`; Docker `make up` recreates its one Connect). Old and new pods writing the same partitions can
   store rows twice, so there is no rolling mode switch. Rollback: `connect.delivery: at-least-once`, also with Connect
-  scaled to 0. Exactly-once runs in a 1 GiB Connect memory limit (at-least-once keeps 3 GiB); the in-flight row
+  scaled to 0. Connect memory limit: Helm 1 GiB exactly-once, 3 GiB at-least-once; Docker 1G for both, up from
+  512M. The in-flight row
   budget is derived from the limit. `checkpoint_limit` defaults to 20,000.
 - `sanzu_ingest` may read the cluster for the lookups (`REMOTE`, `system.clusters`, `system.replication_queue`,
   `system.zookeeper`); the Distributed `flows` table's sharding key changes (migration 0203).
@@ -399,7 +402,11 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   the files changed). The `grafana` user's time and memory limits can no longer be lifted by setting
   them to 0.
 - **Upgrade, Helm** (commands: [docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md#helm);
-  an earlier form of them was run from 0.1.1 on kind, [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). In this order:
+  the guide's Helm steps were followed end to end on
+  the 3-node k3s lab (k3s v1.37.3, 2 shards x 2 replicas, Helm 4), from 0.1.1 (Helm rev 28) to the 0.2.0 release candidate
+  images `rc-704beae`, on 2026-12-12, which produced 6 corrections to the guide; step 6's `set-last-applied` fix was added
+  afterwards and only checked piece by piece; Helm 3 and GitOps tools are untested; an earlier form of the commands was also
+  run from 0.1.1 on kind, [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). In this order:
   - Add the key `forensics-password` to the ClickHouse users Secret **first** (with
     `clickhouse.auth.existingSecret`, to your own Secret).
   - Set `images.connect` to your copy of the Sanzu Connect image: 0.1.1 ran the stock image, which this
@@ -514,7 +521,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     `clickhouse.systemLogTTLDays`, `clickhouse.logger.*`, `goflow2.kind` / `nodeSelector` / `tolerations` / `affinity`,
     `goflow2.producer.*`, `goflow2.queueSize`, `goflow2.terminationGracePeriodSeconds`, `connect.delivery`, `connect.blocks.*`,
     `connect.sink.*`, `connect.pipeline.mode`, `connect.extraCaSecrets`, `connect.goMemLimit`, `connect.enrichSnapshots.*`,
-    `enrichers.*`, `grafana.ingress.*`, `grafana.dashboards.operations.enabled`, `monitoring.clusterCIDRs` (set it: see the
+    `enrichers.*`, `grafana.service.nodePort`, `grafana.ingress.*`, `grafana.dashboards.operations.enabled`, `monitoring.clusterCIDRs` (set it: see the
     guide), `monitoring.prometheusRules.ops.enabled`.
 
 ### Fixed

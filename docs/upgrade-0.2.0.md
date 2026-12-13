@@ -6,10 +6,13 @@ steps are in [CHANGELOG.md](../CHANGELOG.md), section 0.2.0.
 The steps are written so that they can be run again: a cluster that already runs an unreleased build between 0.1.1 and
 0.2.0 may have some of the pieces (the Secret key, the storage policy, some migrations). Follow every step anyway.
 
-**What was tested.** An earlier form of the Helm commands (steps 5 to 8) took 0.1.1 to an unreleased build on kind (single
-node, 1 shard x 2 replicas, [results](benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). The system log rename was
-measured on Docker. Untested: this guide as a whole, Helm 3, several nodes or shards by these exact commands, a
-ClickHouse storage driver that ignores `fsGroup`, GitOps tools. This guide does not cover moving to MetalLB (layer 2 was tested
+**What was tested.** On 2026-12-12 the Helm steps of this guide were followed end to end on a 3-node k3s lab (k3s
+v1.37.3, ClickHouse 2 shards x 2 replicas, Helm 4), from a chart 0.1.1 release (Helm revision 28, with interim Sanzu
+images) to 0.2.0 with the release candidate images `rc-704beae`. That run produced 6 corrections to the guide. An
+earlier form of the Helm commands (steps 5 to 8) also took 0.1.1 to an unreleased build on kind (single node, 1 shard x
+2 replicas, [results](benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). The system log rename was measured on
+Docker. Untested: step 6's `set-last-applied` command in a full upgrade (added after the k3s run and checked piece by
+piece only), the Docker steps as a whole, Helm 3, a ClickHouse storage driver that ignores `fsGroup`, GitOps tools. This guide does not cover moving to MetalLB (layer 2 was tested
 separately; an existing release needs its goflow2 Service deleted first,
 [Collector placement](../deploy/helm/README.md#collector-placement)).
 
