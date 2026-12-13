@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # R7: router-like probe through the VIP while the goflow2 pod on the announcing node is deleted.
+# Writes probe-RUN-sent.log (one line per packet: seq, unix send time), probe-RUN.out and probe-RUN-stored.tsv.
+# The stored rows are queried for this run's own send window (first to last send + 3 s). The first version used a fixed
+# "last 6 minutes" window, which also caught the previous run's packets; the committed tsvs were re-queried (requery.sh).
+# failover.sh writes failover-RUN-move.log; it is committed as failover-RUN.log.
 D=$(dirname "$0"); RUN=$1
-python3 -I $D/probe.py 192.168.1.240 200 $D/probe-$RUN.log > $D/probe-$RUN.out 2>&1 &
+python3 -I $D/probe.py 192.168.1.240 200 $D/probe-$RUN-sent.log > $D/probe-$RUN.out 2>&1 &
 PP=$!; sleep 27
 "$D/failover.sh" $RUN-move > /dev/null 2>&1
 wait $PP; cat $D/probe-$RUN.out; sleep 20
-cd <dir of the upgrade guide step 1 helpers> && . step1.sh >/dev/null 2>&1
-chq chi-sanzu-sanzu-0-0-0 "SELECT src_port, count(), groupUniqArray(toString(exporter_address)) FROM sanzu.flows WHERE src_as = 64999 AND time_received > now() - INTERVAL 6 MINUTE GROUP BY src_port ORDER BY src_port" > $D/probe-$RUN-rows.tsv
-python3 -I - $D/probe-$RUN.log $D/probe-$RUN-rows.tsv $D/failover-$RUN-move.log <<'PY'
+. "${STEP1:?set STEP1 to the upgrade guide step 1 helpers (defines chq)}" >/dev/null 2>&1
+A=$(awk 'NR==1{print int($2)}' $D/probe-$RUN-sent.log); B=$(awk 'END{print int($2)+3}' $D/probe-$RUN-sent.log)
+chq chi-sanzu-sanzu-0-0-0 "SELECT src_port, count(), groupUniqArray(toString(exporter_address)) FROM sanzu.flows WHERE src_as = 64999 AND time_received BETWEEN toDateTime($A) AND toDateTime($B) GROUP BY src_port ORDER BY src_port" > $D/probe-$RUN-stored.tsv
+python3 -I - $D/probe-$RUN-sent.log $D/probe-$RUN-stored.tsv $D/failover-$RUN-move.log <<'PY'
 import sys
 sent={int(a):float(b) for a,b in (l.split() for l in open(sys.argv[1]))}
 got={}; addrs=set()

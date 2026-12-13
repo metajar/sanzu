@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # R7 failover with exact accounting: fresh generator counters, delete the goflow2 pod on the announcing node,
 # then compare flows sent (NetFlow v5 bytes in each generator's netns) with flows stored in ClickHouse.
+# Committed names: the deleted pod's log as failover-RUN-deleted-goflow2-pod.log, failover.sh's log as failover-RUN.log, this output as failover-RUN-acct.txt.
 D=$(dirname "$0"); RUN=$1; G="sanzu-k3s-gen-vip-1 sanzu-k3s-gen-vip-2"; GL=$D/generator-restarts.log
 ts() { date -u +%T.%N | cut -c1-12; }
 docker stop $G >/dev/null; sleep 5
@@ -19,5 +20,5 @@ sent=0; for g in $G; do p=$(docker inspect -f '{{.State.Pid}}' $g)
 sleep 2; docker unpause $G >/dev/null; echo "T1 $T1 paused for counting, unpaused"
 echo "flows sent (both) ~ $sent"
 sleep 20
-cd <dir of the upgrade guide step 1 helpers> && . step1.sh >/dev/null 2>&1
+. "${STEP1:?set STEP1 to the upgrade guide step 1 helpers (defines chq)}" >/dev/null 2>&1
 chq chi-sanzu-sanzu-0-0-0 "SELECT exporter_address, exporter_name, count() FROM sanzu.flows WHERE time_received BETWEEN toDateTime('$T0') - 1 AND toDateTime('$T1') + 1 GROUP BY 1,2"
