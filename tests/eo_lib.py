@@ -163,8 +163,13 @@ def remove_container(name):
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
 
 
+BEFORE_RECREATE = []  # hooks called while the outgoing Connect container (and its log) still exists
+
+
 def set_mode(run, compose, mode, env=None):
     """Recreate the stack's Connect in `mode` (exactly-once | at-least-once)."""
+    for hook in BEFORE_RECREATE:
+        hook()
     e = dict(env or {}, SANZU_DELIVERY=mode)
     run(["env"] + ["%s=%s" % kv for kv in e.items()] + compose +
         ["up", "-d", "--no-deps", "--force-recreate", "connect"], timeout=300)
@@ -298,6 +303,79 @@ def summarize(total, gauge_max):
     }
 
 
+class DrainJudge:
+    """Is a wait for the sink to commit past the records (next_offset: {partition: offset}) still getting
+    somewhere? Fed one sample at a time: the time, the committed offsets read ({} when the read failed) and the
+    sink's INSERTs and detail lookups counted so far, over all Connects. Progress is a committed offset of a
+    partition still behind advancing, or a counter going up. A counter going down (a restarted Connect counts
+    from 0) is not progress; what it counts from there on is."""
+
+    def __init__(self, next_offset, no_progress_s, max_s):
+        self.next_offset, self.no_progress_s, self.max_s = next_offset, no_progress_s, max_s
+        self.committed = {}
+        self.counts = self.start = self.moved = None
+
+    def behind(self):
+        return sorted(p for p, n in self.next_offset.items() if self.committed.get(p, 0) < n)
+
+    def sample(self, t, committed, inserts, lookups):
+        """("ok" | "waiting" | "fail", why it failed)."""
+        if self.start is None:
+            self.start = self.moved = t
+        progress = any(committed.get(p, 0) > self.committed.get(p, 0) for p in self.behind())
+        if self.counts is not None:
+            progress = progress or inserts > self.counts[0] or lookups > self.counts[1]
+        self.counts = (inserts, lookups)
+        for p, o in committed.items():
+            self.committed[p] = max(o, self.committed.get(p, 0))
+        if not self.behind():
+            return "ok", None
+        if progress:
+            self.moved = t
+        if t - self.moved >= self.no_progress_s:
+            return "fail", ("no progress for %d s (no committed offset advanced, no INSERT or detail lookup counted)"
+                            % (t - self.moved))
+        if t - self.start >= self.max_s:
+            return "fail", "still behind at the %d s cap (DRAIN_MAX_S), though still making progress" % self.max_s
+        return "waiting", None
+
+
+def _selftest_drain():
+    """DrainJudge: it must still fail when the sink truly stalls."""
+    def judge(samples):
+        """samples(t) -> (committed, inserts, lookups), every 2 s: (state, why, t) of the first verdict."""
+        j = DrainJudge({0: 100, 1: 100}, no_progress_s=120, max_s=900)
+        for t in range(0, 2000, 2):
+            state, why = j.sample(t, *samples(t))
+            if state != "waiting":
+                return state, why, t
+        raise AssertionError("no verdict")
+
+    # (a) counters and offsets frozen
+    got = judge(lambda t: ({0: 100, 1: 10}, 50, 50))
+    assert got[0] == "fail" and got[1].startswith("no progress") and got[2] == 120, got
+    # (b) counters advancing (an INSERT retried for ever), offsets frozen: the cap
+    got = judge(lambda t: ({0: 100, 1: 10}, t, 50))
+    assert got[0] == "fail" and "cap" in got[1] and got[2] == 900, got
+    # (c) slow steady progress beyond 180 s, by each signal alone, then done
+    for samples in (lambda t: ({0: 100, 1: 100 if t >= 600 else 10 + t // 100}, 50, 50),
+                    lambda t: ({0: 100, 1: 100 if t >= 600 else 10}, t // 60, 50),
+                    lambda t: ({0: 100, 1: 100 if t >= 600 else 10}, 50, t // 60)):
+        got = judge(samples)
+        assert got == ("ok", None, 600), got
+    # a partition that is already done does not count, a failed offset read is not progress
+    got = judge(lambda t: ({0: 100 + t, 1: 10} if t < 60 else {}, 50, 50))
+    assert got[0] == "fail" and got[2] == 120, got
+    # (d) a restart takes the counters down: not progress (nothing since t = 0) ...
+    got = judge(lambda t: ({0: 100, 1: 10}, 500 if t < 100 else 0, 500 if t < 100 else 0))
+    assert got[0] == "fail" and got[2] == 120, got
+    # ... nor does it hide the new process's work, or offsets that move
+    got = judge(lambda t: ({0: 100, 1: 10}, 500 if t < 100 else min(t - 100, 100), 0))
+    assert got[0] == "fail" and got[2] == 320, got  # last increase at t = 200
+    got = judge(lambda t: ({0: 100, 1: 100 if t >= 400 else 10 + t // 50}, 500 if t < 100 else 0, 0))
+    assert got == ("ok", None, 400), got
+
+
 def _selftest():
     """The meter across restarts: python3 tests/eo_lib.py --selftest (make test)."""
     def text(start, already=None, inserted=None):
@@ -342,6 +420,7 @@ def _selftest():
     feed.append(text(3, already=150))
     assert total(m3, "already_stored") == 150
     _selftest_toxi()
+    _selftest_drain()
     print("eo_lib: selftest OK")
 
 

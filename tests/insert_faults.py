@@ -62,6 +62,10 @@ replica and rollup: flows, bytes, packets). A rollup short of what was produced 
 materialized views are not crash-durable together (ClickHouse issue 104661). The test prints
 "ch-kill: rollup divergence (crash-durability), detected by reconciliation".
 
+Connect's logs are kept in EO_LOG_DIR (default .ci-logs/eo-faults/<UTC time>/): <fault>[#attempt].connect.log
+at the end of each attempt, <fault>[#attempt].connect.<n>.log for a container removed before that, and
+<fault>[#attempt].<clone>.log for each extra Connect.
+
 Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40), MV_MIGRATION
 (the migration retry-block-restart applies again; default clickhouse/migrations/0303_enrich_rollups.sql),
 ENV_FILE (./.env), REPORT_JSON (write the results there), KEEP=1 (leave the test rows in),
@@ -86,6 +90,11 @@ import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Connect's logs (and rollup-findings.jsonl) of every run are kept here
+LOG_DIR = os.environ.get("EO_LOG_DIR") or os.path.join(
+    ROOT, ".ci-logs", "eo-faults", time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+LOG_LABEL = "setup"  # the fault (and attempt, "fault#2") the saved log files are named after
+LOG_FILES = {}  # fault -> the log files saved for it, over all attempts
 # Image tags are global on the Docker host and every worktree builds sanzu-connect:<VERSION>: another
 # worktree can re-tag it to a build without the sink. The matrix uses a private tag per stack.
 sys.path.insert(0, os.path.join(ROOT, "loadtest"))
@@ -366,6 +375,51 @@ def restore():
         wait_healthy(*SERVICES)
     except Fail as e:
         log("restore: %s" % e)
+
+
+# ---------------------------------------------------------------- Connect's logs
+
+def save_log(container_id, name):
+    """One `docker logs -t` of a container, stdout and stderr together, into LOG_DIR/name."""
+    os.makedirs(LOG_DIR, exist_ok=True)
+    with open(os.path.join(LOG_DIR, name), "wb") as f:
+        subprocess.run(["docker", "logs", "-t", container_id], stdout=f, stderr=subprocess.STDOUT, timeout=120)
+    LOG_FILES.setdefault(LOG_LABEL.partition("#")[0], []).append(name)
+
+
+def save_outgoing_log():
+    """The stack's Connect is about to be removed (eo_lib.set_mode): keep its log. Never raises."""
+    try:
+        ids = run(COMPOSE + ["ps", "-a", "-q", "connect"]).decode().split()
+        if ids:
+            prefix_ = "%s.connect." % LOG_LABEL
+            n = 1 + sum(1 for f in LOG_FILES.get(LOG_LABEL.partition("#")[0], ())
+                        if f.startswith(prefix_) and f != prefix_ + "log")
+            save_log(ids[0], "%s%d.log" % (prefix_, n))
+    except Exception as e:  # diagnostics must not fail the run
+        log("could not save the outgoing Connect's log: %s" % e)
+
+
+eo_lib.BEFORE_RECREATE.append(save_outgoing_log)
+
+
+def save_fault_logs():
+    """The stack's Connect and every extra one, at the end of an attempt. Never raises."""
+    try:
+        save_log(container("connect"), "%s.connect.log" % LOG_LABEL)
+    except Exception as e:
+        log("could not save Connect's log: %s" % e)
+    for name in list(CLONES):
+        try:
+            save_log(name, "%s.%s.log" % (LOG_LABEL, name.rsplit("-", 1)[-1]))
+        except Exception as e:
+            log("could not save %s's log: %s" % (name, e))
+
+
+def with_logs(problem):
+    """A problem line with the log files of the fault it names."""
+    files = LOG_FILES.get(problem.partition(":")[0])
+    return "%s [logs: %s]" % (problem, ", ".join(files)) if files else problem
 
 
 # ---------------------------------------------------------------- Kafka
@@ -817,12 +871,48 @@ def fault_connect_kill_ch_down(ds, info):
     wait_healthy("connect")
 
 
-def drain(ds):
-    def done():
-        c = committed_offsets()
-        return all(c.get(p, 0) >= ds.next_offset[p] for p in ds.partitions)
+NO_PROGRESS_S = int(os.environ.get("NO_PROGRESS_S", "120"))
+DRAIN_MAX_S = int(os.environ.get("DRAIN_MAX_S", "900"))
+DRAIN_COUNTERS = ("sanzu_sink_inserts_total", "sanzu_sink_detail_lookups_total")
 
-    wait("sanzu-connect did not commit past the produced records", done, 180, every=2)
+
+def sink_work():
+    """{(source, counter): value} of every running Connect that answers: the sink's INSERTs and detail lookups."""
+    out = {}
+    for source, url in [("connect", CONNECT_URL)] + [(n, "http://localhost:%d" % p) for n, p in CLONES.items()]:
+        try:
+            with urllib.request.urlopen(url + "/metrics", timeout=5) as r:
+                series = eo_lib.parse_metrics(r.read().decode())
+        except Exception:  # stopped, starting or killed: no sign of work from it
+            continue
+        for name in DRAIN_COUNTERS:
+            out[source, name] = eo_lib.metric_sum(series, name)
+    return out
+
+
+def drain(ds):
+    """Wait until sanzu-connect has committed past the produced records; returns the seconds it took. A slow
+    drain is not a failure (midnight: one claim, so one INSERT, per day run, for minutes): eo_lib.DrainJudge
+    fails it after NO_PROGRESS_S without progress, or after DRAIN_MAX_S in any case."""
+    start, error = time.time(), None
+    judge = eo_lib.DrainJudge(ds.next_offset, NO_PROGRESS_S, DRAIN_MAX_S)
+    work = {}  # (source, counter) -> the last value it answered: a scrape that fails changes nothing
+    while True:
+        try:
+            committed = committed_offsets()
+        except (Fail, OSError, subprocess.TimeoutExpired) as e:
+            committed, error = {}, e
+        work.update(sink_work())
+        state, why = judge.sample(time.time(), committed, *(
+            sum(v for (_, name), v in work.items() if name == counter) for counter in DRAIN_COUNTERS))
+        if state == "ok":
+            return round(time.time() - start, 1)
+        if state == "fail":
+            behind = ", ".join("%d: committed %s, next %d" % (p, judge.committed.get(p, "none"), ds.next_offset[p])
+                               for p in judge.behind())
+            raise Fail("sanzu-connect did not commit past the produced records: %s after %d s; partitions behind: "
+                       "%s%s" % (why, time.time() - start, behind, "; last error: %s" % error if error else ""))
+        time.sleep(2)
 
 
 def settle():
@@ -1405,34 +1495,106 @@ def fault_group_reset(ds, info, meter):
                       "connect_own_rows_total": raw()}
 
 
+def container_ip(cid):
+    return run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                cid]).decode().strip()
+
+
+def assigned_partitions(ip):
+    """flows-raw partitions of the group member(s) connected from `ip`, from `--members --verbose`."""
+    out = kafka_tool("kafka-consumer-groups.sh --bootstrap-server kafka:9092 --describe --group sanzu-connect "
+                     "--members --verbose")
+    got = set()
+    for line in out.splitlines():
+        if "/%s " % ip in line:
+            for nums in re.findall(r"flows-raw(?:\(|:)([\d,\s]+)", line):
+                got |= {int(n) for n in re.findall(r"\d+", nums)}
+    if not got:
+        raise Fail("no flows-raw assignment for the member at %s:\n%s" % (ip, out))
+    return got
+
+
+def inserts_unanswered(ip, since_us):
+    """INSERTs from `ip` that no reply can have reached before `since_us` (server time, microseconds): still
+    running, or finished after it."""
+    n = 0
+    for r in REPLICAS:
+        system_on(r, "SYSTEM FLUSH LOGS")
+        n += int(rows(
+            "SELECT (SELECT count() FROM remote('%(r)s', system.processes) WHERE query_kind = 'Insert' AND "
+            "endsWith(toString(address), '%(ip)s')) + (SELECT count() FROM remote('%(r)s', system.query_log) WHERE "
+            "query_kind = 'Insert' AND type != 'QueryStart' AND endsWith(toString(address), '%(ip)s') AND "
+            "event_time >= toDateTime(intDiv(%(t)d, 1000000) - 5) AND "
+            "toUnixTimestamp64Micro(event_time_microseconds) >= %(t)d)" % {"r": r, "ip": ip, "t": since_us})[0][0])
+    return n
+
+
+FREEZE_TRIES = 6  # all within the group's session timeout: the frozen member keeps its partitions
+
+
 def fault_replay_late(ds, info, meter):
-    """A replay after the dedup window: two Connects run; the window is forced to 0 and Keeper's block
-    ids are gone; Kafka is paused so nothing is committed, the first Connect is killed, and the second
-    takes its partitions and re-reads blocks whose tokens no longer exist. (The sink asserts the window
-    at start, so no Connect is started while it is low.)"""
+    """A replay after the dedup window: two Connects share the partitions; both are frozen (docker pause),
+    the window is forced to 0 until Keeper's block ids are gone, the stack's Connect is SIGKILLed, and the
+    second one, unfrozen, takes its partitions and re-reads blocks whose tokens no longer exist. (Pausing
+    Kafka to block the commits does not work: see freeze_kill_connect. The sink asserts the window at
+    start, so no Connect is started while it is low.)
+
+    The second Connect must be frozen with no INSERT unanswered: the sink re-sends such an INSERT
+    identically when it runs again, and with the block ids gone that stores it twice, which is the window
+    violation itself and not what a replay does."""
     start_backlog(ds)
     name, url = start_clone(meter, "second")
     wait_clone_consuming(url)
-    wait("not 90% stored", lambda: ds.stored() >= ds.n * 0.9, 300, every=1)
-    # nothing left uncommitted means nothing to replay: already_stored stays 0 with no fault in the sink
-    # (a fast drain on a quiet host: the 150k all committed before the pause). Read before the pause;
-    # a commit between this read and the pause only makes a miss look like a hit, never the reverse.
+    wait_group_stable(2)
+    victim = container("connect")
+    owned = assigned_partitions(container_ip(victim))
+    clone_ip = container_ip(name)
+    wait("not 30% stored", lambda: ds.stored() >= ds.n * 0.3, 300, every=1)
+    # nothing left uncommitted means nothing to replay (cheap check before anything is frozen)
     committed = committed_offsets()
-    if all(committed.get(p, 0) >= ds.next_offset[p] for p in ds.partitions):
-        raise Miss("replay-late missed its window: every record was committed before Kafka was paused")
-    kafka = container("kafka")
-    run(["docker", "pause", kafka])  # no commit from here on
+    if all(committed.get(p, 0) >= ds.next_offset[p] for p in owned if p in ds.next_offset):
+        raise Miss("replay-late missed its window: every record of the first Connect's partitions was committed "
+                   "before the freeze")
     try:
-        time.sleep(15)  # what the first Connect holds is inserted
+        run(["docker", "pause", victim])
+        tries = []
+        while True:
+            since_us = int(ch("SELECT toUnixTimestamp64Micro(now64(6))"))
+            run(["docker", "pause", name])
+            time.sleep(3)  # what was sent before the freeze lands: INSERTs finish, a commit in flight is applied
+            tries.append(inserts_unanswered(clone_ip, since_us))
+            if not tries[-1]:
+                break
+            run(["docker", "unpause", name])
+            if len(tries) == FREEZE_TRIES:
+                run(["docker", "unpause", victim])
+                raise Miss("replay-late: the second Connect had an INSERT unanswered at each of %d freezes (%s)"
+                           % (len(tries), tries))
+            time.sleep(0.5)
         set_window(0)
         wait("Keeper still holds block ids", lambda: keeper_blocks() == 0, 240, every=5)
-        run(["docker", "kill", "--signal", "KILL", container("connect")])
-    finally:
-        run(["docker", "unpause", kafka])
-    wait_healthy("kafka")
-    info["stored_at_fault"] = ds.stored()
-    info["window"] = {"keeper_block_ids_at_kill": keeper_blocks()}
-    # restart the stack's Connect only after the window is restored (it refuses to start below 100000)
+        run(["docker", "kill", "--signal", "KILL", victim])  # a paused container is killed without running again
+        # precondition, while the second Connect cannot commit: rows stored on the dead one's partitions above
+        # their committed offset, which the second one must read again
+        committed = wait("cannot read committed offsets", committed_offsets, 60)
+        stored = ds.stored_ids()
+        pending = sum(1 for i in stored if ds.offset[i][0] in owned and ds.offset[i][1] >= committed.get(ds.offset[i][0], 0))
+        info["stored_at_fault"] = len(stored)
+        info["window"] = {"keeper_block_ids_at_kill": keeper_blocks(), "killed_connect_partitions": sorted(owned),
+                          "committed_at_kill": {p: committed.get(p, 0) for p in sorted(owned)},
+                          "stored_but_uncommitted_on_them": pending, "second_connect_freeze_inserts_unanswered": tries}
+        log("replay-late precondition: %s" % json.dumps(info["window"]))
+        if not pending:
+            set_window(ORIGINAL_WINDOW)
+            run(["docker", "unpause", name])
+            raise Miss("replay-late: no stored row on the killed Connect's partitions %s is at or above its committed "
+                       "offset (%d rows stored; committed %s), so there is nothing to replay"
+                       % (sorted(owned), len(stored), info["window"]["committed_at_kill"]))
+        run(["docker", "unpause", name])
+    finally:  # a failure above must not leave either one frozen under the heal (both are no-ops otherwise)
+        for cid in (name, victim):
+            subprocess.run(["docker", "unpause", cid], capture_output=True)
+    # the stack's Connect is restarted only after the window is restored (it refuses to start below 100000)
     time.sleep(REPLAY_LATE_S)
 
 
@@ -1870,11 +2032,19 @@ def judge_exactly_once(fault, ds, part, note, info):
 def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, attempt=1, last=True):
     """Run one attempt of a fault and judge it. Returns (the new reconciliation baseline, or None to stop the run;
     why the attempt missed, or None). A miss is a problem only on the last attempt; a violation always is."""
+    global LOG_LABEL
+    LOG_LABEL = fault if attempt == 1 else "%s#%d" % (fault, attempt)
     if fault == "mv-race":
         if not hour_checked():  # it tests rollup_reconcile itself
             problems.append("mv-race: not run: the test hour left the 3 hours rollup_reconcile checks")
             return reconciled, None
-        return run_mv_race(fid, nonce, meter, reconciled, result, problems, report), None
+        try:
+            return run_mv_race(fid, nonce, meter, reconciled, result, problems, report), None
+        except (Fail, OSError, subprocess.TimeoutExpired) as e:  # stop here, as the other faults do
+            problems.append("%s: %s" % (fault, e))
+            return None, None
+        finally:
+            save_fault_logs()
     missed = None
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
@@ -1886,7 +2056,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
          else 600000 if "RECORDS" not in os.environ and (
              (fault in ("ch-kill", "stall", "replica-down-wait", "replica-down-timeout") and MODE == "exactly-once")
              # connect-kill freezes Connect while it is still inserting: at-least-once stores 150k before that too
-             or fault == "connect-kill")
+             # replay-late too, after a second Connect has joined: 150k are all committed by then
+             or fault in ("connect-kill", "replay-late"))
          else RECORDS)
     ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt", bad=(5000,) if fault in BAD_FAULTS else ())
     info = {"fault": fault}
@@ -1933,7 +2104,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
             stop = True
         if not stop and fault not in RB:
             try:
-                drain(ds)
+                info["drain_seconds"] = drain(ds)
             except Fail as e:  # still count: the table shows what is missing
                 problems.append("%s: %s" % (fault, e))
         if not stop:
@@ -2007,6 +2178,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         bad += ["%s: %s on %s differs from raw" % (fault, r["table"], r["replica"])
                 for r in part if r.get("equals_raw") is False]
     note["seconds"] = round(time.time() - t0)
+    if "drain_seconds" in info:
+        note["drain_seconds"] = info["drain_seconds"]
     if since_ch_crash is not None:
         note["since_ch_crash_s"] = since_ch_crash
     note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
@@ -2065,19 +2238,7 @@ def claim_waiting_warnings(since):
 def after_fault(fault, meter):
     """Put the stack back, whatever the fault did: undo hooks, the window, extra Connects, Connect
     itself. Never raises."""
-    try:  # keep Connect's log of the fault: the steps below recreate the container
-        d = os.environ.get("EO_LOG_DIR")
-        if d:
-            os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, "%s.connect.log" % fault), "wb") as f:
-                f.write(subprocess.run(["docker", "logs", container("connect")], capture_output=True).stdout)
-                f.write(subprocess.run(["docker", "logs", container("connect")], capture_output=True).stderr)
-            for name in list(CLONES):
-                r = subprocess.run(["docker", "logs", name], capture_output=True)
-                with open(os.path.join(d, "%s.%s.log" % (fault, name.rsplit("-", 1)[-1])), "wb") as f:
-                    f.write(r.stdout + r.stderr)
-    except Exception as e:
-        log("could not save Connect's log: %s" % e)
+    save_fault_logs()  # before the steps below recreate the container and remove the clones
     steps = [
         ("window", lambda: set_window(ORIGINAL_WINDOW) if fault in WINDOW_FAULTS else None),
         ("constraint", lambda: ch("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_bad_port")
@@ -2119,7 +2280,7 @@ def localize_shortfall(table, hour):
             "SELECT p.event_time, p.part_name, p.rows, p.query_id, q.exception_code, q.type, "
             "q.Settings['insert_deduplication_token'] FROM system.part_log p LEFT JOIN system.query_log q "
             "ON q.query_id = p.query_id AND q.type != 'QueryStart' WHERE p.table = 'flows_local' AND "
-            "p.event_type = 'NewPart' AND p.min_block_number >= 0 AND p.event_time >= toDateTime(%d) - 3600*3 "
+            "p.event_type = 'NewPart' AND p.event_time >= toDateTime(%d) - 3600*3 "
             "AND p.partition_id >= '' AND p.query_id != '' AND p.rows > 0 AND p.event_time >= now() - INTERVAL 8 HOUR "
             "AND toStartOfMinute(p.event_time) >= toDateTime(%d) - 600 AND toStartOfMinute(p.event_time) <= "
             "toDateTime(%d) + 3600 ORDER BY p.event_time LIMIT 40" % (m, m, m))
@@ -2139,7 +2300,7 @@ ROLLUP_FINDINGS = []
 
 def heal_rollups(fault="", meter=None, hours=6):
     """A rollup short of raw for any hour is a FINDING, never silent: it is recorded (per hour and rollup, the
-    minutes, the parts and INSERTs involved, the sink counters) in rollup-findings.json under EO_LOG_DIR (and
+    minutes, the parts and INSERTs involved, the sink counters) in rollup-findings.jsonl in LOG_DIR (and
     in the final output), and only then healed with the documented rebuild-from-raw of docs/rollups.md, so
     the next fault starts from agreeing tables."""
     found = []
@@ -2185,12 +2346,10 @@ def heal_rollups(fault="", meter=None, hours=6):
         for f in found:
             log("FINDING: after %s, %s hour %d is %d flows short of raw (raw %d, rollup %d)"
                 % (fault, f["table"], f["hour"], f["raw_flows"] - f["rollup_flows"], f["raw_flows"], f["rollup_flows"]))
-        d = os.environ.get("EO_LOG_DIR")
-        if d:
-            os.makedirs(d, exist_ok=True)
-            with open(os.path.join(d, "rollup-findings.jsonl"), "a") as fh:
-                for f in found:
-                    fh.write(json.dumps(f, default=str) + "\n")
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(os.path.join(LOG_DIR, "rollup-findings.jsonl"), "a") as fh:
+            for f in found:
+                fh.write(json.dumps(f, default=str) + "\n")
     for f in found:
         log("healing %s for hour %d from raw (documented rebuild)" % (f["table"], f["hour"]))
         rebuild_rollup(f["table"], f["hour"])
@@ -2264,6 +2423,21 @@ def rebuild_rollup(table, hour):
     sync_replicas()
 
 
+CONSTRAINT_WAIT_S = 60
+
+
+def wait_constraint(table, name, present, since):
+    """Wait until every replica's definition of `table` has (or no longer has) constraint `name`; returns
+    {replica: seconds after `since` at which it was first seen so}. Fail names the replica that never was."""
+    seen = {}
+    for r in REPLICAS:
+        wait("constraint %s still %s on %s" % (name, "missing" if present else "present", r), lambda r=r: (
+            name in rows("SELECT create_table_query FROM remote('%s', system.tables) WHERE database = 'sanzu' "
+                         "AND name = '%s'" % (r, table))[0][0]) == present, CONSTRAINT_WAIT_S, every=0.2)
+        seen[r] = round(time.time() - since, 2)
+    return seen
+
+
 def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
     """Writer A's INSERT (token T) commits raw, a rollup's MV push fails (data error) and is never
     healed; writer B then sends T again with longer, different content: raw and the other rollups
@@ -2291,14 +2465,22 @@ def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
 
     steps = {}
     try:
-        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu ADD CONSTRAINT eo_mv_race CHECK flow_count < 0")
+        # a Replicated table's ALTER runs on one replica per shard and the others apply it from the replication
+        # log: alter_sync = 2 waits for all of them, and each is then asked
+        t_alter = time.time()
+        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu ADD CONSTRAINT eo_mv_race CHECK flow_count < 0 "
+           "SETTINGS alter_sync = 2")
+        note["constraint_present_after_s"] = wait_constraint("flows_5m_local", "eo_mv_race", True, t_alter)
         try:
             send(0, split, token)  # A
             steps["A_error"] = None
         except Fail as e:
             steps["A_error"] = str(e)[:200]
     finally:
-        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_mv_race")
+        t_alter = time.time()
+        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_mv_race "
+           "SETTINGS alter_sync = 2")
+    note["constraint_absent_after_s"] = wait_constraint("flows_5m_local", "eo_mv_race", False, t_alter)
     sync_replicas()
     steps["after_A"] = rollup_counts(ds)
     if "469" not in (steps["A_error"] or ""):
@@ -2655,6 +2837,7 @@ def sink_delta(meter, before):
 
 def main(definitions):
     global HOUR, ORIGINAL_WINDOW
+    log("Connect logs of this run: %s" % LOG_DIR)
     unknown = [f for f in FAULTS if f not in ALL_FAULTS]
     if unknown:
         raise Fail("unknown FAULTS %s (known: %s)" % (unknown, " ".join(ALL_FAULTS)))
@@ -2723,17 +2906,19 @@ def main(definitions):
     print(table(result))
     print(sink_table(report))
     log("attempts of re-armed faults: %s" % (", ".join("%s %d" % kv for kv in report["attempts"].items()) or "none"))
-    log("%d s, load %.1f -> %.1f" % (report["seconds"], report["load_start"][0], report["load_end"][0]))
+    log("%d s, load %.1f -> %.1f; logs in %s" % (report["seconds"], report["load_start"][0], report["load_end"][0],
+                                               LOG_DIR))
     if os.environ.get("REPORT_JSON"):
         with open(os.environ["REPORT_JSON"], "w") as f:
             json.dump(report, f, indent=1)
     if problems:
-        raise Fail("\n  " + "\n  ".join(problems))
+        raise Fail("\n  " + "\n  ".join(map(with_logs, problems)) + "\n  Connect logs: %s" % LOG_DIR)
     diverged = sorted({d["table"] for f in report["faults"].values()
                        for d in f["note"].get("reconcile", {}).get("divergence", ())})
     log("OK (%s, %d shard(s)): no acknowledged ID missing, " % (MODE, SHARDS) + (
         "every rollup equals raw" if not diverged else
-        "rollups equal raw except %s after ch-kill, reported by the reconciliation" % ", ".join(diverged)))
+        "rollups equal raw except %s after ch-kill, reported by the reconciliation" % ", ".join(diverged))
+        + "; logs in %s" % LOG_DIR)
 
 
 def on_signal(*_):
@@ -2746,7 +2931,7 @@ if __name__ == "__main__":
     try:
         main(definitions)
     except (Fail, OSError, subprocess.TimeoutExpired, KeyboardInterrupt) as e:
-        print("insert_faults: FAIL: %s" % e, file=sys.stderr)
+        print("insert_faults: FAIL: %s\ninsert_faults: FAIL: logs in %s" % (e, LOG_DIR), file=sys.stderr)
         status = 1
     finally:
         restore()
