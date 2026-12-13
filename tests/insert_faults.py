@@ -193,6 +193,7 @@ class ConnectWatch:
         self.marks = []  # (time, argument tokens of the command)
         self.events = []  # dicts: time, name, id, event, exit_code
         self.unexpected = []
+        self.removed = set()  # ids of containers that were running when remove() removed them
         self.lock = threading.Lock()
         self.proc = None
         self.thread = None
@@ -207,6 +208,17 @@ class ConnectWatch:
                     self.marks.append((time.time(), set(cmd)))
         except (IndexError, TypeError):
             pass
+
+    def remove(self, name):
+        """`docker rm -f` of a Connect the harness removes itself: its SIGKILL exit (137) is the harness's own.
+        Recorded by id, and only if it is still running, so that one that had already exited is reported."""
+        p = subprocess.run(["docker", "inspect", "-f", "{{.Id}} {{.State.Running}}", name],
+                           capture_output=True, text=True)
+        cid, _, running = p.stdout.strip().partition(" ")
+        if running == "true":
+            with self.lock:
+                self.removed.add(cid)
+        eo_lib.remove_container(name)
 
     def _caused(self, when, cid, name, service):
         with self.lock:
@@ -243,7 +255,8 @@ class ConnectWatch:
         if action == "oom":
             log("CONNECT OOM: %s was killed by the kernel for memory (docker event oom)" % name)
             self.unexpected.append(dict(ev, tail=self._tail(name, when)))
-        elif not self._caused(time.time(), cid, name, service):
+        elif not (cid in self.removed and str(a.get("exitCode")) == "137"
+                  or self._caused(time.time(), cid, name, service)):
             ev["tail"] = self._tail(name, when, a.get("exitCode"))
             self.unexpected.append(ev)
             log("CONNECT EXIT NOT CAUSED BY THE HARNESS: %s exit code %s at %s; last log lines:\n%s"
@@ -1004,7 +1017,7 @@ def recreate_connect(env=None):
 def start_clone(meter, name, env=None, mounts=None):
     """A second Connect in the same consumer group. Its metrics join the meter."""
     full = "%s-%s" % (prefix(), name)
-    eo_lib.remove_container(full)
+    CONNECT_WATCH.remove(full)
     eo_lib.clone_connect(run, container("connect"), full, env, mounts)
     port = wait("no port for %s" % full, lambda: eo_lib.host_port(run, full), 30, every=0.5)
     CLONES[full] = port
@@ -1026,7 +1039,7 @@ def wait_clone_consuming(url, what="the second Connect never fetched a record"):
 
 def stop_clones(meter):
     for full in list(CLONES):
-        eo_lib.remove_container(full)
+        CONNECT_WATCH.remove(full)
         meter.drop_source(full)
         CLONES.pop(full)
 
@@ -1608,7 +1621,7 @@ def fault_data_error_bisect(ds, info):
     """One record in the block violates a CHECK constraint (a data error): it goes to the DLQ at the
     insert stage, the rest is stored once. The sink bisects; the INSERT count is in the sink counters
     (sanzu_sink_inserts_total) and in note.server_inserts."""
-    ch("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu ADD CONSTRAINT eo_bad_port CHECK src_port != %d" % BAD_PORT)
+    info["constraint_present_after_s"] = set_constraint("flows_local", "eo_bad_port", "src_port != %d" % BAD_PORT)
     since = server_time() - 2
     start_backlog(ds)
     info["stored_at_fault"] = ds.n - len(ds.bad)
@@ -1620,6 +1633,7 @@ def fault_data_error_bisect(ds, info):
         "WHERE user = 'sanzu_ingest' AND query_kind = 'Insert' AND type != 'QueryStart' "
         "AND query_start_time >= toDateTime(%d) AND has(tables, 'sanzu.flows_local')" % since)[0]
     info["window"] = {"server_inserts_ok_clickhouse_01": int(ok), "server_inserts_failed_clickhouse_01": int(failed)}
+    info["constraint_absent_after_s"] = set_constraint("flows_local", "eo_bad_port")
     info["evidence"] = lambda: {"data_errors_seen": exceptions_seen(469, since)}
 
 
@@ -1641,12 +1655,12 @@ def fault_dlq_replay_twice(ds, info):
     """One bad row goes to the DLQ (insert stage); the cause is fixed; the DLQ is replayed (group 1)
     and again from the start (a fresh group): the second replay stores nothing."""
     since = int(time.time()) - 5
-    ch("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu ADD CONSTRAINT eo_bad_port CHECK src_port != %d" % BAD_PORT)
+    info["constraint_present_after_s"] = set_constraint("flows_local", "eo_bad_port", "src_port != %d" % BAD_PORT)
     start_backlog(ds)
     info["stored_at_fault"] = ds.n - 1
     drain(ds)
     settle()
-    ch("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_bad_port")
+    info["constraint_absent_after_s"] = set_constraint("flows_local", "eo_bad_port")
     out1 = replay_dlq("eo-replay-1-%d" % since, since)
     settle()
     after1 = ds.stored()
@@ -2139,6 +2153,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note["shards"] = ds.shard_notes
     if "window" in info:
         note.update(info["window"])
+    note.update((k, info[k]) for k in ("constraint_present_after_s", "constraint_absent_after_s") if k in info)
     if fault in RB:
         note["inserts_sent"] = info["inserts_sent"]
         bad += ["retry-block: %d duplicates on %s: a re-sent block was not deduplicated"
@@ -2241,8 +2256,7 @@ def after_fault(fault, meter):
     save_fault_logs()  # before the steps below recreate the container and remove the clones
     steps = [
         ("window", lambda: set_window(ORIGINAL_WINDOW) if fault in WINDOW_FAULTS else None),
-        ("constraint", lambda: ch("ALTER TABLE sanzu.flows_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_bad_port")
-         if fault in BAD_FAULTS else None),
+        ("constraint", lambda: set_constraint("flows_local", "eo_bad_port") if fault in BAD_FAULTS else None),
         ("clones", lambda: stop_clones(meter)),
         # the toxics go first, verified, and the proxy only after Connect is back on its own URLs:
         # deleting the proxy here left Connect pointed at a host that no longer exists for the whole
@@ -2438,6 +2452,16 @@ def wait_constraint(table, name, present, since):
     return seen
 
 
+def set_constraint(table, name, check=None):
+    """ADD (with `check`) or DROP IF EXISTS constraint `name` on every replica's `table`; returns wait_constraint's
+    {replica: seconds}. A Replicated table's ALTER runs on one replica per shard and the others apply it from the
+    replication log: alter_sync = 2 waits for all of them, and each is then asked."""
+    t0 = time.time()
+    ch("ALTER TABLE sanzu.%s ON CLUSTER sanzu %s SETTINGS alter_sync = 2" % (
+        table, "ADD CONSTRAINT %s CHECK %s" % (name, check) if check else "DROP CONSTRAINT IF EXISTS %s" % name))
+    return wait_constraint(table, name, check is not None, t0)
+
+
 def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
     """Writer A's INSERT (token T) commits raw, a rollup's MV push fails (data error) and is never
     healed; writer B then sends T again with longer, different content: raw and the other rollups
@@ -2465,22 +2489,14 @@ def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
 
     steps = {}
     try:
-        # a Replicated table's ALTER runs on one replica per shard and the others apply it from the replication
-        # log: alter_sync = 2 waits for all of them, and each is then asked
-        t_alter = time.time()
-        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu ADD CONSTRAINT eo_mv_race CHECK flow_count < 0 "
-           "SETTINGS alter_sync = 2")
-        note["constraint_present_after_s"] = wait_constraint("flows_5m_local", "eo_mv_race", True, t_alter)
+        note["constraint_present_after_s"] = set_constraint("flows_5m_local", "eo_mv_race", "flow_count < 0")
         try:
             send(0, split, token)  # A
             steps["A_error"] = None
         except Fail as e:
             steps["A_error"] = str(e)[:200]
     finally:
-        t_alter = time.time()
-        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu DROP CONSTRAINT IF EXISTS eo_mv_race "
-           "SETTINGS alter_sync = 2")
-    note["constraint_absent_after_s"] = wait_constraint("flows_5m_local", "eo_mv_race", False, t_alter)
+        note["constraint_absent_after_s"] = set_constraint("flows_5m_local", "eo_mv_race")
     sync_replicas()
     steps["after_A"] = rollup_counts(ds)
     if "469" not in (steps["A_error"] or ""):
