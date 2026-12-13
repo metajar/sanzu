@@ -329,7 +329,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   on k3s v1.37.3 ServiceLB was measured to ignore a Service that carries a `loadBalancerClass`.
 - **MetalLB layer 2 tested on the k3s lab**
   ([docs/benchmarks/k8s-collector-placement.md](docs/benchmarks/k8s-collector-placement.md#metallb-l2-on-the-k3s-lab)): MetalLB 0.16.2,
-  goflow2 as a Deployment with 2 replicas behind one VIP. The exporter's own address was stored for all 172,704 flows, through 6 pod
+  goflow2 as a Deployment with 2 replicas behind one VIP. The exporter's own address was stored for all 173,488 flows, through 6 pod
   deletions. Deleting the pod behind the VIP moved it in 0.43-0.61 s (5 failovers of the announcing
   node's pod, VIP MAC polled every 0.2 s); a fixed-source-port sender at 20 packets/s lost
   0.30-0.45 s of flows (6-9 packets, 3 runs), 0 duplicates. Deleting the other pod lost nothing. The exactly-once audit afterwards

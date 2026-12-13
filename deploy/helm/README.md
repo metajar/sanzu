@@ -720,10 +720,10 @@ Then point the exporters at the VIP.
 
 **What was measured with MetalLB L2** ([procedure and table](../../docs/benchmarks/k8s-collector-placement.md#metallb-l2-on-the-k3s-lab)):
 
-- The stored exporter address was the real exporter's for all 172,704 flows, including through 6 pod deletions. `SanzuExporterClusterAddress` never fired.
+- The stored exporter address was the real exporter's for all 173,488 flows, including through 6 pod deletions. `SanzuExporterClusterAddress` never fired.
 - Deleting the goflow2 pod behind the announcing node: the VIP moved to another node 0.43-0.61 s after the delete (5 failovers of the announcing node's pod, VIP MAC polled every 0.2 s). A router-like sender (fixed source port, 20 packets/s) lost 0.30-0.45 s of flows, 6-9 packets, in 3 runs, with 0 duplicates and no misattribution. goflow2 closes its UDP socket at once on SIGTERM, before the VIP moves.
 - When the replacement pod was Ready on the same node (about 1 s), the VIP moved back there 1.25-2.49 s after the delete, losing at most 1 packet.
-- Deleting the goflow2 pod that is not behind the VIP lost nothing (7,768 flows sent, 7,768 stored).
+- Deleting the goflow2 pod that is not behind the VIP lost nothing (7,768 flows sent, 7,768 stored; [run 2](../../docs/benchmarks/results/k8s-metallb-20261212T1742Z/failover-2-acct.txt): the sent count is console-only).
 - Seen once in 5 failovers, not confirmed on the node: a test generator that restarted with a new source port during the ~1 s re-election was blackholed until it stopped sending for 45 s. This is consistent with a stale UDP conntrack entry. A sender that keeps one source port was never blackholed. `SanzuExporterSilent` shows such an exporter.
 - **Not tested:** MetalLB BGP, Cilium (L2 or BGP), a DaemonSet collector behind MetalLB, a node failure (only pod deletes), throughput through the VIP.
 

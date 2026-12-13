@@ -392,7 +392,7 @@ kubectl -n sanzu port-forward service/sanzu-grafana 3000:3000</code></pre>
 helm upgrade &lt;release&gt; &lt;chart&gt; -n &lt;namespace&gt; -f &lt;your values&gt;.yaml</code></pre>
 <p>Measured on the lab:</p>
 <ul>
-  <li>The exporter's own address was stored for all 172,704 flows, through 6 pod deletions.</li>
+  <li>The exporter's own address was stored for all 173,488 flows, through 6 pod deletions.</li>
   <li>Deleting the goflow2 pod behind the VIP: the VIP moved in 0.43&ndash;0.61&nbsp;s (5 failovers of the announcing node's pod, VIP MAC polled every 0.2&nbsp;s); a sender with a fixed source port at 20 packets/s lost 0.30&ndash;0.45&nbsp;s of flows (6&ndash;9 packets, 3 runs), with no duplicates. Deleting the other pod lost nothing.</li>
   <li>Seen once in 5 failovers, not confirmed on the node: a test generator that restarted with a new source port during the ~1&nbsp;s re-election was blackholed until it stopped sending for 45&nbsp;s (consistent with a stale UDP conntrack entry). A sender that keeps one source port was never blackholed. <code>SanzuExporterSilent</code> shows such an exporter.</li>
   <li>Not tested: MetalLB BGP, Cilium (L2 or BGP), a DaemonSet behind MetalLB, a node failure, throughput through the VIP.</li>

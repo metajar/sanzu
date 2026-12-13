@@ -82,7 +82,7 @@ has exited the script starts it again (`--gen-run`, `--gen-target`) and says so 
 
 Same lab, after upgrading release `sanzu` to chart 0.2.0 with `ghcr.io/metajar/sanzu-connect:rc-704beae` and
 `ghcr.io/metajar/sanzu-goflow2:rc-704beae` by docs/upgrade-0.2.0.md (exactly-once, native pipeline, Connect 2, goflow2 2,
-ClickHouse 2 shards x 2 replicas). `tests/k8s/chaos.sh drain kafka-broker`, exit 0, every check PASS in both runs.
+ClickHouse 2 shards x 2 replicas). `tests/k8s/chaos.sh drain kafka-broker`, exit 0, every check PASS in both runs ([console log](results/k8s-chaos-20261212T170530Z-console.log), with the exit code its wrapper printed).
 
 | run (results file `k8s-chaos-<id>`) | fault | all pods Ready after | Kafka records | raw rows per replica x shards | goflow2 vs Kafka |
 |---|---|---|---|---|---|
@@ -91,7 +91,8 @@ ClickHouse 2 shards x 2 replicas). `tests/k8s/chaos.sh drain kafka-broker`, exit
 
 Both runs: `provenance.py` 0 duplicates / 0 missing / 0 unexplained, rollups `flows_1m/5m/1h` = raw per shard and replica, DLQ +0,
 0 `claim is waiting`, `sanzu_sink_partition_blocked_seconds` 0, no Connect restart, no integrity alert; `goflow2_kafka_dropped_flows_total`
-+0 over the runs and no `goflow2_flow_dropped_packets_total` series. The lab's nflow generators exited when the drain evicted the
+0 on every goflow2 pod over the runs and no `goflow2_flow_dropped_packets_total` series (Prometheus, re-read on 2026-12-13:
+[query](results/k8s-metallb-20261212T1742Z/requery-20261213.txt)). The lab's nflow generators exited when the drain evicted the
 goflow2 pod (ICMP refused) and were started again during the fault. After the drain no goflow2 pod ran on `k8s-worker-1`, where the
 generators send: ServiceLB then forwarded with SNAT and `SanzuExporterClusterAddress` fired (as designed; see
 k8s-collector-placement.md) until a goflow2 pod was placed there again after the runs.

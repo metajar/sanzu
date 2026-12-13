@@ -197,9 +197,9 @@ The scripts are lab-specific: addresses and container names are hard-coded.
 
 | check | result |
 |---|---|
-| Stored exporter address | the generator host's own address for all 172,704 flows, through 6 pod deletions |
-| `SanzuExporterClusterAddress` | never fired |
-| Delete the pod **not** behind the VIP (run 2) | no loss: 7,768 flows sent, 7,768 stored |
+| Stored exporter address | the generator host's own address for all 173,488 flows stored 17:45:08-18:15:00, through 6 pod deletions ([query](results/k8s-metallb-20261212T1742Z/requery-20261213.txt)) |
+| `SanzuExporterClusterAddress`, `SanzuUnknownExporter` | never fired ([Prometheus query](results/k8s-metallb-20261212T1742Z/requery-20261213.txt)) |
+| Delete the pod **not** behind the VIP (run 2) | no loss: 7,768 flows sent, 7,768 stored ([run 2](results/k8s-metallb-20261212T1742Z/failover-2-acct.txt); the sent count is from the generators' counters at the time, console-only; the stored count was re-queried) |
 | Exactly-once audit afterwards | all PASS ([audit](results/k8s-chaos-20261212T181519Z-audit.txt)) |
 
 **One observation, seen once in 5 failovers and not confirmed on the node (run 3).** The test generators (nflow-generator)
