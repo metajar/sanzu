@@ -404,8 +404,9 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 - **Upgrade, Helm** (commands: [docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md#helm);
   the guide's Helm steps were followed end to end on
   the 3-node k3s lab (k3s v1.37.3, 2 shards x 2 replicas, Helm 4), from 0.1.1 (Helm rev 28) to the 0.2.0 release candidate
-  images `rc-704beae`, on 2026-12-12, which produced 6 corrections to the guide; step 6's `set-last-applied` fix was added
-  afterwards and only checked piece by piece; Helm 3 and GitOps tools are untested; an earlier form of the commands was also
+  images `rc-704beae`, on 2026-12-12, which produced 6 corrections to the guide; the corrected guide has not been run in full
+  (step 6's `set-last-applied` was checked piece by piece, the new waits and checks of steps 8 and 9 by `bash -n` and the
+  rendered resource names); Helm 3 and GitOps tools are untested; an earlier form of the commands was also
   run from 0.1.1 on kind, [results](docs/benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). In this order:
   - Add the key `forensics-password` to the ClickHouse users Secret **first** (with
     `clickhouse.auth.existingSecret`, to your own Secret).

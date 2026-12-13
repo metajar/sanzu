@@ -11,8 +11,9 @@ v1.37.3, ClickHouse 2 shards x 2 replicas, Helm 4), from a chart 0.1.1 release (
 images) to 0.2.0 with the release candidate images `rc-704beae`. That run produced 6 corrections to the guide. An
 earlier form of the Helm commands (steps 5 to 8) also took 0.1.1 to an unreleased build on kind (single node, 1 shard x
 2 replicas, [results](benchmarks/results/20261210T012013Z-T13-helm-kind.txt)). The system log rename was measured on
-Docker. Untested: step 6's `set-last-applied` command in a full upgrade (added after the k3s run and checked piece by
-piece only), the Docker steps as a whole, Helm 3, a ClickHouse storage driver that ignores `fsGroup`, GitOps tools. This guide does not cover moving to MetalLB (layer 2 was tested
+Docker. Untested: this corrected guide in one full run (the corrections came after the k3s run: step 6's
+`set-last-applied` was checked piece by piece, the new waits and checks of steps 8 and 9 by `bash -n` and the rendered
+resource names), the Docker steps as a whole, Helm 3, a ClickHouse storage driver that ignores `fsGroup`, GitOps tools. This guide does not cover moving to MetalLB (layer 2 was tested
 separately; an existing release needs its goflow2 Service deleted first,
 [Collector placement](../deploy/helm/README.md#collector-placement)).
 
