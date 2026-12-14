@@ -185,8 +185,8 @@ records, which are re-produced with new offsets and so stored again.
    the number of committed units, read in the same query as the stored offsets. A writer whose view is out of date (a zombie after a rebalance,
    a hole in its Kafka stream, an identical retry, a lagging replica) lands on an index that is already used, so Keeper drops its INSERT and its
    next lookup shows what the winner stored. It replaces the pre-release first-offset tokens. The fence lasts as long as ClickHouse remembers the
-   token (3,600 s). Why this is exact: section 3.3 of the design document, `exactly-once-design.md` (kept with the project's plans, not in this
-   repository). DLQ replay is different: a row that brings its own token keeps it (with `:v<n>` after a lost claim).
+   token (3,600 s).
+   DLQ replay is different: a row that brings its own token keeps it (with `:v<n>` after a lost claim).
 7. **Hits are confirmed.** Whenever a lookup finds hits, a Detail query checks that each is in a committed part and that `time_received`
    matches. A hit held by another identity (a recreated topic, a manual INSERT with the same offset) is counted
    (`sanzu_sink_foreign_offsets_total`) and the row is inserted ([runbook](operations-runbook.md#sanzusinkforeignoffsets)). A unit is counted
