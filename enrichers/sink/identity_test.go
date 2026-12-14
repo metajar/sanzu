@@ -26,6 +26,9 @@ type podCH struct {
 	getPart map[string]int // hostName() -> GET_PART entries in its replication queue
 	ghost   string         // a hostName() that answers data queries but never the identity query
 	queries []string
+	// KeeperParts: Keeper's parts per shard (1-based) and Keeper replica name, Active parts per hostName()
+	zkParts map[int]map[string][]string
+	active  map[string][]string
 }
 
 type pod struct {
@@ -50,6 +53,8 @@ func newPodCH() *podCH {
 
 var shardNumRE = regexp.MustCompile(`_shard_num = (\d+)`)
 
+var prefixRE = regexp.MustCompile(`startsWith\(name, '([^']*)'\)`)
+
 func (f *podCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	q := string(body) + r.URL.Query().Get("query")
@@ -73,6 +78,44 @@ func (f *podCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
+	case strings.Contains(q, "SELECT hostName() AS h, zookeeper_path AS p FROM clusterAllReplicas"):
+		up(func(p *pod, h string) { write(map[string]any{"h": h, "p": "/zk/" + strconv.Itoa(p.entry.shard)}) })
+		return
+	case strings.Contains(q, "system.zookeeper") && strings.Contains(q, "/replicas' "), strings.Contains(q, "system.zookeeper") && strings.HasSuffix(strings.TrimSpace(q), "/replicas'"):
+		for sh, reps := range f.zkParts {
+			if strings.Contains(q, "'/zk/"+strconv.Itoa(sh)+"/replicas'") {
+				for name := range reps {
+					write(map[string]any{"name": name})
+				}
+			}
+		}
+		return
+	case strings.Contains(q, "system.zookeeper") && strings.Contains(q, "/parts'") && strings.Contains(q, "startsWith(name"):
+		seen := map[string]bool{}
+		for sh, reps := range f.zkParts {
+			for name, parts := range reps {
+				if !strings.Contains(q, "'/zk/"+strconv.Itoa(sh)+"/replicas/"+name+"/parts'") {
+					continue
+				}
+				for _, pt := range parts {
+					if m := prefixRE.FindStringSubmatch(q); m != nil && !strings.HasPrefix(pt, m[1]) {
+						continue
+					}
+					if !seen[pt] {
+						seen[pt] = true
+						write(map[string]any{"name": pt})
+					}
+				}
+			}
+		}
+		return
+	case strings.Contains(q, "system.parts") && strings.Contains(q, "AND active AND partition_id"):
+		up(func(_ *pod, h string) {
+			for _, pt := range f.active[h] {
+				write(map[string]any{"h": h, "name": pt})
+			}
+		})
+		return
 	case strings.Contains(q, "is_local"):
 		up(func(p *pod, h string) {
 			for _, e := range p.local {
@@ -530,5 +573,57 @@ func TestHealDeniedDetail(t *testing.T) {
 		if !strings.Contains(got, c.want) || strings.Contains(got, c.not) {
 			t.Errorf("cause %v: detail %q, want it to contain %q and not %q", c.cause, got, c.want, c.not)
 		}
+	}
+}
+
+// KeeperParts (the ghost proof's Keeper evidence): every part Keeper lists for the shard's replicas, down
+// or not, covered only by Active parts of that shard on replicas that answer (the part, a merge, a
+// mutation); another shard's identical name does not count.
+func TestKeeperPartsCoverage(t *testing.T) {
+	f := newPodCH()
+	f.zkParts = map[int]map[string][]string{
+		2: {"r0": {"20261210_1_1_0", "20261210_2_2_0"}, "r1": {"20261210_3_3_0", "20261210_4_4_0", "20261209_9_9_0"}},
+		1: {"r0": {"20261210_7_7_0"}},
+	}
+	f.active = map[string][]string{
+		"chi-x-1-0-0": {"20261210_1_1_0"},
+		"chi-x-1-1-0": {"20261210_2_3_1_5"}, // a merge (and mutation) of blocks 2..3
+		"chi-x-0-0-0": {"20261210_4_4_0"},   // shard 1's block 4: not shard 2's
+		"chi-x-1-0-1": {"20261210_7_7_0"},   // not a pod of the cluster
+	}
+	b := checked(t, f)
+	parts, ok, err := b.KeeperParts(context.Background(), 20261210, 1)
+	if err != nil || !ok {
+		t.Fatalf("ok %v err %v", ok, err)
+	}
+	got := map[string][]string{}
+	for _, p := range parts {
+		slices.Sort(p.CoveredOn)
+		got[p.Name] = p.CoveredOn
+	}
+	want := map[string][]string{
+		"20261210_1_1_0": {"chi-x-1-0"},
+		"20261210_2_2_0": {"chi-x-1-1"},
+		"20261210_3_3_0": {"chi-x-1-1"},
+		"20261210_4_4_0": nil, // committed, Active on no replica of the shard
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+	// the replica holding the merge goes down: blocks 2..3 are covered nowhere that answers
+	f.set(func() { f.pods[3].down = true })
+	parts, ok, err = b.KeeperParts(context.Background(), 20261210, 1)
+	if err != nil || !ok {
+		t.Fatalf("ok %v err %v", ok, err)
+	}
+	for _, p := range parts {
+		if (p.Name == "20261210_2_2_0" || p.Name == "20261210_3_3_0") && len(p.CoveredOn) > 0 {
+			t.Errorf("%s covered on %v by a down replica", p.Name, p.CoveredOn)
+		}
+	}
+	// no replica of the shard answers: no Keeper path, no evidence
+	f.set(func() { f.pods[2].down = true })
+	if _, ok, err = b.KeeperParts(context.Background(), 20261210, 1); err != nil || ok {
+		t.Fatalf("no replica of the shard: ok %v err %v (want no evidence)", ok, err)
 	}
 }

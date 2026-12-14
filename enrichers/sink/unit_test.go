@@ -360,9 +360,12 @@ func TestReplayIsANoOp(t *testing.T) {
 	}
 }
 
-// A winner's part sits only on a silent replica: the claim holds, and after the
-// visibility timeout proceeds under its unit index and counts it.
-func TestVisibilityHoldThenProceed(t *testing.T) {
+// A winner's part holding the claim's rows sits only on a replica that is down (5 h; the other never
+// fetched it). The claim holds past the visibility timeout: Keeper lists the part uncovered on any replica
+// that answers, so an INSERT would store the rows twice. When the replica is back the rows are found:
+// stored once, no INSERT. (Before the ghost-proof rules the claim went on after 60 min under index 0 and
+// stored the rows a second time, counted unverified.)
+func TestVisibilityHoldsWhileAPartIsOnlyOnADownReplica(t *testing.T) {
 	clock := newVClock()
 	f := newFake(clock, 1, 1, faultCfg{rollups: 1, lagMax: 1000 * time.Hour})
 	// someone committed [0..9] (token of first row) on ch-1-1; then ch-1-1 dies and ch-1-2 never got it
@@ -385,7 +388,7 @@ func TestVisibilityHoldThenProceed(t *testing.T) {
 	}
 	// whichever replica got it, make that one silent
 	holder := f.parts[0].local
-	f.down[holder] = clock.Now().Add(1000 * time.Hour)
+	f.down[holder] = clock.Now().Add(5 * time.Hour)
 	f.cfg.pDown = 0
 
 	s, m := newTestSink(t, f, clock, func(c *Config) { c.VisibilityTimeout = 60 * time.Minute })
@@ -396,21 +399,16 @@ func TestVisibilityHoldThenProceed(t *testing.T) {
 	if len(res.Failures) != 0 {
 		t.Fatalf("failures %+v", res.Failures)
 	}
-	if m.unverifiedBlocks.Load() < 1 {
-		t.Errorf("unverified blocks not counted (claims lost %d)", m.claimsLost.Load())
+	if el := clock.Now().Sub(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)); el < 5*time.Hour {
+		t.Errorf("went on before the replica holding the part was back: %s elapsed", el)
 	}
-	if clock.Now().Sub(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)) < 60*time.Minute {
-		t.Errorf("proceeded before the visibility timeout: %s elapsed", clock.Now().Sub(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)))
-	}
-	// the claim went on under its index (the hidden part predates the unit tokens: it holds no unit)
-	found := false
 	for _, p := range f.parts {
-		if p.token == UnitToken("flows-raw", 0, Day(t0, time.UTC), 0, 1) && p.unit == 1 {
-			found = true
+		if p.token == UnitToken("flows-raw", 0, Day(t0, time.UTC), 0, 1) {
+			t.Errorf("the claim sent its rows (part %s): a second copy of the hidden part's rows", f.partName(p))
 		}
 	}
-	if !found {
-		t.Errorf("no part with the token of index 0")
+	if m.already.Load() != 10 {
+		t.Errorf("already_stored %d, want 10", m.already.Load())
 	}
 }
 

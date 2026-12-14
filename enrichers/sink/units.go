@@ -24,7 +24,8 @@ type cellKey struct {
 	shard int
 }
 
-// cellState: what this process proved about a cell. Both only grow while the cell is written.
+// cellState: what this process proved about a cell. committed and proven are pruned to the parts of the
+// latest count (merged-away names drop out); ghosts only grow while the cell is written.
 type cellState struct {
 	// committed: parts (by name, unit) known to be committed. A part counts for a unit only on commit
 	// evidence; a part's name is unique per shard and day partition (block numbers come from Keeper).
@@ -32,6 +33,9 @@ type cellState struct {
 	// ghosts: indices proven used without rows (an OK at that index deduplicated, and after a settle
 	// neither rows nor that unit showed up). index() skips them.
 	ghosts map[int]bool
+	// proven: parts whose commit evidence confirm() established (the same test as countUnits'): every
+	// unit they hold counts without a PartStates query.
+	proven map[string]bool
 }
 
 type partUnit struct {
@@ -58,7 +62,7 @@ func (s *Sink) cell(k cellKey) *cellState {
 				}
 			}
 		}
-		c = &cellState{committed: map[partUnit]bool{}, ghosts: map[int]bool{}}
+		c = &cellState{committed: map[partUnit]bool{}, ghosts: map[int]bool{}, proven: map[string]bool{}}
 		s.cells[k] = c
 	}
 	return c
@@ -88,15 +92,32 @@ func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart) (un
 		}
 		onReps[k][u.Replica] = true
 	}
-	if len(onReps) == 0 {
-		return v, nil
-	}
 	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
 	s.cmu.Lock()
+	// prune what the cell no longer has (merged or dropped parts): the cache only saves queries
+	for k := range cs.committed {
+		if onReps[k] == nil {
+			delete(cs.committed, k)
+		}
+	}
+	present := map[string]bool{}
+	for k := range onReps {
+		present[k.part] = true
+	}
+	for p := range cs.proven {
+		if !present[p] {
+			delete(cs.proven, p)
+		}
+	}
+	if len(onReps) == 0 {
+		s.cmu.Unlock()
+		return v, nil
+	}
 	var need []partUnit
 	for k, reps := range onReps {
 		switch {
-		case cs.committed[k]:
+		case cs.committed[k] || cs.proven[k.part]:
+			cs.committed[k] = true
 			v.units[k.unit] = true
 		case len(reps) >= 2:
 			cs.committed[k] = true
@@ -177,6 +198,34 @@ func (s *Sink) index(ci claimInfo, v unitView) int {
 		n++
 	}
 	return n
+}
+
+// skipsGhost: index i passes over a ghost this process cached (an index below i that the view does not
+// show committed). Such a send needs Keeper's word that nothing committed is unread (cache hazard: a
+// belief from an earlier lookup applied to this one).
+func (s *Sink) skipsGhost(ci claimInfo, v unitView, i int) bool {
+	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	for g := range cs.ghosts {
+		if g < i && !v.units[uint32(g+1)] {
+			return true
+		}
+	}
+	return false
+}
+
+// addProven records parts of the claim's cell whose commit evidence confirm() established.
+func (s *Sink) addProven(ci claimInfo, parts []string) {
+	if len(parts) == 0 {
+		return
+	}
+	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
+	s.cmu.Lock()
+	for _, p := range parts {
+		cs.proven[p] = true
+	}
+	s.cmu.Unlock()
 }
 
 // addGhost records index i of the claim's cell as used without rows.

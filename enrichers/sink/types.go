@@ -384,4 +384,17 @@ type Backend interface {
 	// ids: created is true if one of them created a raw part on the shard; known is false when the logs
 	// have no entry for any of them (not flushed yet, disabled, expired).
 	InsertCreated(ctx context.Context, day int, shard int, queryIDs []string) (created, known bool, err error)
+	// KeeperParts lists every part Keeper records for the day partition under any replica of the shard
+	// (<zookeeper_path>/replicas/*/parts: committed parts, whatever the replicas' state), each with the
+	// replicas on which an Active part covers its block range. ok is false when the listing cannot be
+	// made (no replica of the shard names the table's Keeper path): no evidence. Called BEFORE the lookup
+	// it vouches for.
+	KeeperParts(ctx context.Context, day int, shard int) (parts []KeeperPart, ok bool, err error)
+}
+
+// KeeperPart is a committed part of the shard as Keeper lists it, and the replicas holding an Active part
+// that covers it (the same part, a merge or mutation of it). Empty CoveredOn: committed, readable nowhere.
+type KeeperPart struct {
+	Name      string
+	CoveredOn []string
 }
