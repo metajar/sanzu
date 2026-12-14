@@ -325,6 +325,11 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	// stays invisible after OK INSERTs holds until the logs say whether its INSERT created a part, so
 	// without the grant such a claim (a deduplication record without rows, e.g. after a DELETE or DROP
 	// PARTITION inside the window) would hold for ever: refuse to start instead
+	// Keeper's list of committed parts (the ghost proof and a hold's way out): without it such claims would hold
+	// for ever, silently, at the first deduplication record without rows: refuse to start instead
+	if _, _, err := b.KeeperParts(ctx, 19700101, 0); err != nil {
+		return topo, fmt.Errorf("sink: reading Keeper's parts (system.replicas, system.zookeeper, system.parts) as %s: %w", b.cfg.User, err)
+	}
 	if _, _, err := b.InsertCreated(ctx, 19700101, 0, []string{"sanzu-sink-check"}); err != nil {
 		return topo, fmt.Errorf("sink: reading insert outcomes (system.part_log column error, system.query_log) as %s: %w; "+
 			"grant SELECT(error) ON system.part_log (clickhouse/config/server/users.d/sanzu-users.xml)", b.cfg.User, err)
@@ -806,6 +811,103 @@ func (b *HTTPBackend) FetchesPending(ctx context.Context, day int, shard int) (b
 		}
 	}
 	return n > 0, nil
+}
+
+// KeeperParts: the shard's Keeper path from a replica of the shard (system.replicas), the replicas Keeper
+// knows for it (<zk>/replicas, down or not), every part those replicas' Keeper nodes list for the day
+// partition (<zk>/replicas/<r>/parts), and the Active parts of the day partition on every replica that
+// answers (system.parts). A Keeper part is covered on a replica that has an Active part whose block range
+// contains it (the part itself, a merge, a mutation). Keeper is read whatever the replicas' state, so a
+// committed part that sits only on a down replica, or Active nowhere, is listed with no cover.
+func (b *HTTPBackend) KeeperParts(ctx context.Context, day int, shard int) ([]KeeperPart, bool, error) {
+	cluster, err := b.clusterName(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	params := b.lookupParams("")
+	tmo := b.cfg.LookupTimeout + 2*time.Second
+	zrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, zookeeper_path AS p FROM clusterAllReplicas(%s, system.replicas) `+
+		`WHERE database = %s AND table = %s`, sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), params, tmo)
+	if err != nil {
+		return nil, false, err
+	}
+	zk := ""
+	for _, r := range zrows {
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return nil, false, err
+		}
+		if rep.shard != shard+1 {
+			continue
+		}
+		if p := jstr(r, "p"); zk == "" {
+			zk = p
+		} else if p != zk {
+			return nil, false, nil // two Keeper paths for one shard: no evidence
+		}
+	}
+	if zk == "" {
+		return nil, false, nil
+	}
+	reps, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT name FROM system.zookeeper WHERE path = %s`, sqlStr(zk+"/replicas")), params, tmo)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(reps) == 0 {
+		return nil, false, nil
+	}
+	var paths []string
+	for _, r := range reps {
+		paths = append(paths, sqlStr(zk+"/replicas/"+jstr(r, "name")+"/parts"))
+	}
+	sort.Strings(paths)
+	prefix := sqlStr(strconv.Itoa(day) + "_")
+	kp, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT DISTINCT name FROM system.zookeeper WHERE path IN (%s) AND startsWith(name, %s)`,
+		strings.Join(paths, ","), prefix), params, tmo)
+	if err != nil {
+		return nil, false, err
+	}
+	act, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, name FROM clusterAllReplicas(%s, system.parts) `+
+		`WHERE database = %s AND table = %s AND active AND partition_id = %s`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day))), params, tmo)
+	if err != nil {
+		return nil, false, err
+	}
+	type active struct {
+		host   string
+		lo, hi int64
+	}
+	var actives []active
+	for _, r := range act {
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return nil, false, err
+		}
+		if rep.shard != shard+1 {
+			continue
+		}
+		if lo, hi, ok := partBlocks(jstr(r, "name")); ok {
+			actives = append(actives, active{rep.host, lo, hi})
+		}
+	}
+	var out []KeeperPart
+	for _, r := range kp {
+		name := jstr(r, "name")
+		lo, hi, ok := partBlocks(name)
+		if !ok {
+			return nil, false, nil // a name this check cannot read: no evidence
+		}
+		k := KeeperPart{Name: name}
+		seen := map[string]bool{}
+		for _, a := range actives {
+			if a.lo <= lo && hi <= a.hi && !seen[a.host] {
+				seen[a.host] = true
+				k.CoveredOn = append(k.CoveredOn, a.host)
+			}
+		}
+		out = append(out, k)
+	}
+	return out, true, nil
 }
 
 const maxHealLeaves = 2000 // INSERTs inside one merge result looked at; more: counted, not healed

@@ -373,9 +373,9 @@ func TestOwnUnitCountedBeforeItsRowsConfirm(t *testing.T) {
 	testOwnUnitCounted(t, false)
 }
 
-// The same, with the detail query never seeing ch-1-2 again and nothing confirmed by age: the hold runs
-// out (VisibilityTimeout), and then the server logs (our INSERT created the part) end the claim instead of
-// a re-send at a new index.
+// The same, with the detail query never seeing ch-1-2 again and nothing confirmed by age before the
+// visibility timeout: the claim holds past it (it never leaves a hold by guessing) and ends when ch-1-1 has
+// fetched the part, with no INSERT at a new index.
 func TestOwnUnitCountedNeverConfirmed(t *testing.T) {
 	testOwnUnitCounted(t, true)
 }
@@ -400,14 +400,8 @@ func testOwnUnitCounted(t *testing.T, sticky bool) {
 	if os.Getenv("SINK_EVLOG") != "" {
 		cfg.Log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
-	be := &silencing{Backend: e.f, replica: "ch-1-2", sticky: sticky}
-	be.onStates = func(states []PartState) {
-		for _, st := range states {
-			if st.InKeeper && !be.armed {
-				be.armed = true // u0 counted from this answer: the next detail query loses ch-1-2
-			}
-		}
-	}
+	// armed once a lookup reports u0's part on ch-1-2 (counted from Keeper): the next detail query loses ch-1-2
+	be := &silencing{Backend: e.f, replica: "ch-1-2", sticky: sticky, armOnLookup: true}
 	w := New(cfg, be)
 	if err := w.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -474,13 +468,30 @@ type silencing struct {
 	replica      string
 	onStates     func([]PartState)
 	armed, fired bool
+	armOnLookup  bool
 	sticky       bool // every Detail answer after arming lacks the replica, not only the first
 }
 
 func (b *silencing) PartStates(ctx context.Context, day, shard int, parts []string) ([]PartState, []string, error) {
 	st, ans, err := b.Backend.PartStates(ctx, day, shard, parts)
-	b.onStates(st)
+	if b.onStates != nil {
+		b.onStates(st)
+	}
 	return st, ans, err
+}
+
+// Lookup arms the silencing once a lookup reports a unit's part on the replica (the count may now take it,
+// from Keeper, after the detail query).
+func (b *silencing) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
+	res, err := b.Backend.Lookup(ctx, q)
+	if b.armOnLookup && !b.armed {
+		for _, u := range res.Units {
+			if u.Replica == b.replica {
+				b.armed = true
+			}
+		}
+	}
+	return res, err
 }
 
 func (b *silencing) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {

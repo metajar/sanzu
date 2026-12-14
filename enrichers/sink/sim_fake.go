@@ -101,17 +101,18 @@ type fakeCH struct {
 	// offset or time than its Kafka metadata)
 	mislabel func(r *Row) (p int32, o, t int64)
 
-	parts    []*fpart
-	nextID   int
-	shardSeq map[int]int
-	keeper   []*keeperTable // 0 raw, 1.. rollups
-	rollup   []map[identity]int
-	mvFail   map[bkey]int
-	down     map[string]time.Time
-	ghost    map[identity]bool // (p,o,0): another row (other time_received/exporter) holds this identity: lookups hit it, detail never lists it
-	bad      map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
-	onTick   func()
-	ops      int
+	parts      []*fpart
+	nextID     int
+	shardSeq   map[int]int
+	keeper     []*keeperTable // 0 raw, 1.. rollups
+	rollup     []map[identity]int
+	mvFail     map[bkey]int
+	down       map[string]time.Time
+	lookupSkip map[string]bool   // replicas the row lookup does not read (they are up for everything else)
+	ghost      map[identity]bool // (p,o,0): another row (other time_received/exporter) holds this identity: lookups hit it, detail never lists it
+	bad        map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
+	onTick     func()
+	ops        int
 
 	insertCalls, lookupCalls int
 	insertSizes              []int
@@ -564,7 +565,7 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 	var units []UnitPart
 	for _, reps := range f.reps {
 		for _, r := range reps {
-			if f.isDown(r) {
+			if f.isDown(r) || f.lookupSkip[r] {
 				continue
 			}
 			answered = append(answered, r)
@@ -843,6 +844,30 @@ func (f *fakeCH) PartStates(ctx context.Context, day int, shard int, names []str
 		}
 	}
 	return out, answered, nil
+}
+
+// KeeperParts: the committed parts of the day partition on the shard, each covered on the up replicas
+// where it is visible.
+func (f *fakeCH) KeeperParts(ctx context.Context, day int, shard int) ([]KeeperPart, bool, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sweep()
+	now := f.clock.Now()
+	var out []KeeperPart
+	for _, p := range f.parts {
+		if p.day != day || p.shard != shard || !p.inKeeper {
+			continue
+		}
+		k := KeeperPart{Name: f.partName(p)}
+		for _, r := range f.reps[shard] {
+			if !f.isDown(r) && p.visibleOn(r, now) {
+				k.CoveredOn = append(k.CoveredOn, r)
+			}
+		}
+		out = append(out, k)
+	}
+	return out, true, nil
 }
 
 // InsertCreated: the fake's part_log by query id.

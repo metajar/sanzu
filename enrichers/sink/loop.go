@@ -23,7 +23,13 @@ type lookupOut struct {
 	hits     map[int64]bool
 	complete bool
 	at       time.Time
-	units    unitView // the cell's committed units, from the same snapshot as hits (unit claims only)
+	units    unitView // the cell's committed units, from the same snapshot as hits (unit claims only; see ensureUnits)
+	rawUnits []UnitPart
+	counted  bool // units computed from rawUnits
+	// keeperOK: Keeper was read just before this lookup, and every part it lists for the day partition
+	// under any replica of the shard is covered by an Active part on a replica that answered this lookup:
+	// no committed unit of the cell can be missing from it (down, lagging or unread replicas included)
+	keeperOK bool
 }
 
 type sendOutcome int
@@ -75,6 +81,24 @@ func sortedOffsets(items []*item) []int64 {
 // same snapshot: a unit committed after it cannot be counted while its rows are missing from hits) and
 // reports whether every replica of the claim's shard answered.
 func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut, error) {
+	return s.lookupK(ctx, ci, rem, false)
+}
+
+// lookupK: with keeper, Keeper's list of the shard's committed parts is read first (BEFORE the lookup: a
+// part committed after it was listed is the lookup's to see, or a later unit's), then lookupOut.keeperOK.
+func (s *Sink) lookupK(ctx context.Context, ci claimInfo, rem []*item, keeper bool) (lookupOut, error) {
+	var kparts []KeeperPart
+	kread := false
+	if keeper {
+		err := s.withRetry(ctx, ci.partition, "keeper_parts", func(ctx context.Context) error {
+			var e error
+			kparts, kread, e = s.be.KeeperParts(ctx, ci.day, ci.shard)
+			return e
+		})
+		if err != nil {
+			return lookupOut{}, err
+		}
+	}
 	offs := sortedOffsets(rem)
 	last := offs[len(offs)-1]
 	if s.cfg.Variant.VerifyLastOnly {
@@ -114,12 +138,35 @@ func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut
 			}
 		}
 	}
-	if s.unitClaim(ci, rem) {
-		if out.units, err = s.countUnits(ctx, ci, res.Units); err != nil {
-			return lookupOut{}, err
+	if kread {
+		out.keeperOK = true
+		for _, kp := range kparts {
+			covered := false
+			for _, r := range kp.CoveredOn {
+				covered = covered || answered[r]
+			}
+			if !covered {
+				out.keeperOK = false
+				break
+			}
 		}
 	}
+	out.rawUnits = res.Units
 	return out, nil
+}
+
+// ensureUnits counts the lookup's units (commit evidence; may query PartStates) when a decision needs
+// them: a claim whose rows are all confirmed by this lookup never does.
+func (s *Sink) ensureUnits(ctx context.Context, ci claimInfo, lk *lookupOut) error {
+	if lk.counted {
+		return nil
+	}
+	u, err := s.countUnits(ctx, ci, lk.rawUnits)
+	if err != nil {
+		return err
+	}
+	lk.units, lk.counted = u, true
+	return nil
 }
 
 // unitClaim: the claim takes a unit index (UnitToken). Rows mode keeps a row's own token.
@@ -198,6 +245,9 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 		wantTime[it.row.Offset] = it.row.Time
 	}
 	out := map[int64]bool{}
+	provenSet := map[string]bool{}
+	var provenParts []string
+	defer func() { s.addProven(ci, provenParts) }()
 	youngSet := map[string]bool{}
 	found := map[int64]bool{}
 	for _, ph := range parts {
@@ -207,6 +257,10 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 		}
 		if len(replicas[ph.Part]) >= 2 || ph.Age >= s.cfg.ConfirmAge || ph.InKeeper {
 			out[ph.Offset] = true
+			if !ci.plain && len(shardHosts) > 0 && !provenSet[ph.Part] {
+				provenSet[ph.Part] = true
+				provenParts = append(provenParts, ph.Part)
+			}
 			if !sent[ph.Offset] && ph.Age < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] &&
 				(len(shardHosts) == 0 || contains(shardHosts, ph.Replica)) { // part names repeat across shards
 				youngSet[ph.Part] = true
@@ -357,6 +411,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		waitSince   time.Time // the claim has been holding or settling since (zero: not waiting)
 		lastWarn    time.Time
 		healDone    = map[string]bool{} // tokens whose heal was attempted in this resolve
+		heldPast    bool                // a unit claim's hold passed the visibility timeout (logged once)
+		wantKeeper  bool                // read Keeper's committed parts before each lookup (lookupOut.keeperOK)
+		curKeeperOK bool                // the last lookup was vouched for by Keeper
 	)
 	// warnWait logs a claim that has been holding or settling for more than 30 s (counted from its
 	// first wait): once, then at most every 5 min.
@@ -385,6 +442,27 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			if holdB *= 2; holdB > s.cfg.BackoffMax {
 				holdB = s.cfg.BackoffMax
+			}
+			return true, nil
+		}
+		if s.unitClaim(ci, rem) && (ownOK || !curKeeperOK) {
+			// After an OK of its own, a unit claim never leaves a hold by guessing: every way on from here
+			// (a new index, a ghost, rows treated as not stored) can store its rows a second time when the
+			// evidence it waited for is missing. It holds until the evidence comes (a stall, alerted on;
+			// never a duplicate). Before any OK the claim may go on once Keeper vouches for its lookup (no
+			// committed part of the day sits only where the lookup did not read): its INSERT lands on the
+			// index of a view that misses nothing. Without that, a unit the view missed is fenced only by its
+			// deduplication record, which may expire while its replica is down (window 1 h).
+			keeperAsked := wantKeeper
+			wantKeeper = true
+			if !heldPast && (ownOK || keeperAsked) {
+				heldPast = true
+				s.cfg.Log.Error("claim still holding after the visibility timeout: a replica, a part or the server logs it needs stay unreadable; it holds rather than risk a duplicate (check the shard's replicas and replication queue)",
+					"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "rows", len(rem))
+			}
+			s.setBlocked(ci.partition, ReasonVisibility)
+			if err := s.sleep(ctx, s.cfg.BackoffMax); err != nil {
+				return false, err
 			}
 			return true, nil
 		}
@@ -450,16 +528,16 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		var lk lookupOut
 		if !ci.plain {
 			var err error
-			lk, err = s.lookup(ctx, ci, rem)
+			lk, err = s.lookupK(ctx, ci, rem, wantKeeper)
 			if err != nil {
 				return nil, err
 			}
+			curKeeperOK = lk.keeperOK
 			hits := lk.hits
 			// rows the lookup found that the detail query found too but could not confirm (a part on one
 			// replica, young, not in Keeper, or one whose committed copy it could not see)
 			unconfirmed := 0
-			disagreed := false // count and confirm still disagree after the hold ran out
-			s.cfg.Log.Debug("lookup", "p", ci.partition, "first", rem[0].row.Offset, "n", len(rem), "hits", len(hits), "complete", lk.complete, "ownOK", ownOK, "units", len(lk.units.units), "gap", lk.units.gap)
+			s.cfg.Log.Debug("lookup", "p", ci.partition, "first", rem[0].row.Offset, "n", len(rem), "hits", len(hits), "complete", lk.complete, "ownOK", ownOK, "unitParts", len(lk.rawUnits))
 			// No fast path for hits seen on >= 2 replicas: after two unknown-outcome INSERTs on two
 			// replicas each holds its own uncommitted local part of the same token (design 2.2;
 			// property test seed 1894 loses rows when such hits are trusted).
@@ -562,6 +640,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			unit := s.unitClaim(ci, rem)
 			if unit {
+				if err := s.ensureUnits(ctx, ci, &lk); err != nil {
+					return nil, err
+				}
 				idx = s.index(ci, lk.units)
 			}
 			noProgress := ownOK && lastSentN > 0 && len(rem) >= lastSentN
@@ -570,8 +651,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				// writer's INSERT, or to a ghost): a unit counted from commit evidence whose rows the detail
 				// query cannot confirm (a replica stopped answering between the two queries, or the committed
 				// part is not Active where the detail query looked) may be our own INSERT, and a new index
-				// would store its rows again (property seeds 16196, 29937). Hold until they agree; if they
-				// never do, the server logs decide below, from the first such OK.
+				// would store its rows again (property seeds 16196, 29937). Hold until they agree.
 				warnWait("visibility: own rows found but not confirmed, or a replica did not answer")
 				again, err := hold()
 				if err != nil {
@@ -580,7 +660,6 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				if again {
 					continue // lastSentN is kept: the no-progress verdict is re-evaluated
 				}
-				disagreed = true
 			}
 			if noProgress && lastUnit && unit && idx > lastIdx {
 				// None of our rows showed up, but the cell has more committed units than our index: the
@@ -590,7 +669,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				// decide (consult B, CE4).
 				noProg++
 				m.ClaimsLost(1)
-				if noProg >= 2 || disagreed {
+				if noProg >= 2 {
 					verdict, err := awaitVerdict()
 					if err != nil {
 						return nil, err
@@ -655,13 +734,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						continue // lastSentN is kept: the no-progress verdict is re-evaluated
 					}
 					s.cfg.Log.Error("claim unverified after visibility timeout: possible duplicate", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset)
-					if noProgress {
-						if lastUnit && unit {
-							s.addGhost(ci, lastIdx)
-							idx = s.index(ci, lk.units)
-						} else {
-							v++
-						}
+					if noProgress && !(lastUnit && unit) {
+						v++ // rows mode only: a unit claim never gets here after an OK (hold never times out), and a
+						// ghost is never recorded without the settle and Keeper's word
 					}
 				} else if noProgress {
 					// The winner's part is not visible and nothing is queued. Not yet proof that it is
@@ -672,6 +747,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						if settleSince.IsZero() {
 							settleSince = lk.at
 							m.Settles(1)
+							wantKeeper = lastUnit && unit // the lookup that ends the settle reads Keeper first
 						}
 						// measured between lookups (lk.at), not by the clock: a stall between the check and
 						// the first lookup must not count as a verdict that held
@@ -686,6 +762,20 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 							continue // lastSentN is kept: lookup and queue check again
 						}
 						settleSince = time.Time{}
+					}
+					if lastUnit && unit && !lk.keeperOK {
+						// No ghost without Keeper's word: a committed part of the day that no replica read
+						// by this lookup holds (its replica down or unread, Active nowhere yet) may be the
+						// unit at our index, holding our rows. Hold until every committed part is readable.
+						if !wantKeeper {
+							wantKeeper = true
+							continue
+						}
+						warnWait("visibility: Keeper lists a committed part of the day that no replica read by the lookup holds")
+						if _, err := hold(); err != nil {
+							return nil, err
+						}
+						continue
 					}
 					if lastUnit && unit {
 						// Settled: neither our rows nor a unit at our index showed up. The index is used
@@ -727,6 +817,18 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		}
 
 		unit := !ci.plain && s.unitClaim(ci, rem)
+		if unit && s.skipsGhost(ci, lk.units, idx) && !(lk.complete && lk.keeperOK) {
+			// the index passes over a cached ghost: only on a lookup that read every committed part
+			if !wantKeeper {
+				wantKeeper = true
+				continue
+			}
+			warnWait("visibility: the index passes a cached deduplication record without rows, and Keeper lists a committed part the lookup did not read")
+			if _, err := hold(); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		req := InsertRequest{Rows: rowsOf(rem), Token: s.tokenFor(ci, rem, idx, v), Shard: ci.shard, Partition: ci.partition, Day: ci.day}
 		if unit {
 			req.Unit = uint32(idx + 1)
