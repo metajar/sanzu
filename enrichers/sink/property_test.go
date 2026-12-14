@@ -116,7 +116,7 @@ func TestBrokenVariantsFail(t *testing.T) {
 // only; 1894: hits on two replicas that both hold an uncommitted local part). The scenario
 // is deterministic in its faults; thread interleaving is not, so each runs several times.
 func TestRegressionSeeds(t *testing.T) {
-	for _, seed := range []int64{4749, 1894, 29937} {
+	for _, seed := range []int64{4749, 1894, 29937, 16196} {
 		for i := 0; i < 20; i++ {
 			if v := RunSimulation(seed, Variant{}, 20*time.Second, nil); len(v) > 0 {
 				t.Fatalf("seed %d run %d: %v", seed, i, v)

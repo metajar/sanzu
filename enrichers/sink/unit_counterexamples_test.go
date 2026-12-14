@@ -8,6 +8,8 @@ package sink
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -359,4 +361,87 @@ func TestGhostBumpsCounted(t *testing.T) {
 		t.Errorf("after a claim in a cell whose ghosts are known: %d ghost bumps, want 3", got)
 	}
 	e.checkExactlyOnce(t, []span{{0, 199}})
+}
+
+// Property seed 16196 (and 29937): the first INSERT of u0 gets 319 and leaves an uncommitted local part on
+// ch-1-1; its identical retry commits u0 on ch-1-2 (Active there a moment later, fetched by ch-1-1 only
+// after 20 s). A lookup counts u0 (Keeper), then ch-1-2 stops answering before the detail query, which sees
+// only the uncommitted copy: nothing confirms, the view is incomplete. Count and confirm disagree: the claim
+// must hold, not read "u0 counted, our rows not confirmed" as "another writer took u0" and store its rows
+// again at u1. (The queue check that would have held it is skipped: it came back clear just before.)
+func TestOwnUnitCountedBeforeItsRowsConfirm(t *testing.T) {
+	e := newHandoffEnv()
+	e.f.logOn = true
+	scriptByToken(e.f, ceToken(0),
+		&scripted{replica: "ch-1-1", unk319: true},
+		// Active on ch-1-2 just after the queue check that follows the OK, before the next lookup
+		&scripted{replica: "ch-1-2", silent: 4500 * time.Microsecond, lag: 20 * time.Second})
+	cfg := Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1}
+	if os.Getenv("SINK_EVLOG") != "" {
+		cfg.Log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	be := &silencing{Backend: e.f, replica: "ch-1-2"}
+	be.onStates = func(states []PartState) {
+		for _, st := range states {
+			if st.InKeeper && !be.armed {
+				be.armed = true // u0 counted from this answer: the next detail query loses ch-1-2
+			}
+		}
+	}
+	w := New(cfg, be)
+	if err := w.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	t.Cleanup(func() {
+		if t.Failed() || os.Getenv("SINK_EVLOG") != "" {
+			for _, l := range e.f.evlog {
+				t.Log(l)
+			}
+		}
+	})
+	if _, err := writeSpans(w, 1, span{3, 6}); err != nil {
+		t.Fatal(err)
+	}
+	if !be.fired {
+		t.Fatal("scenario not reached: no detail query lost ch-1-2 after u0 was counted")
+	}
+	e.clock.Add(5 * time.Minute) // every replica has fetched what was committed
+	e.checkExactlyOnce(t, []span{{3, 6}})
+}
+
+// silencing: once armed (by onStates, which sees each PartStates answer), the next Detail answer comes
+// without replica (it stopped answering between the lookup and the detail query).
+type silencing struct {
+	Backend
+	replica      string
+	onStates     func([]PartState)
+	armed, fired bool
+}
+
+func (b *silencing) PartStates(ctx context.Context, day, shard int, parts []string) ([]PartState, []string, error) {
+	st, ans, err := b.Backend.PartStates(ctx, day, shard, parts)
+	b.onStates(st)
+	return st, ans, err
+}
+
+func (b *silencing) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
+	parts, ans, err := b.Backend.Detail(ctx, q)
+	if !b.armed || b.fired || err != nil {
+		return parts, ans, err
+	}
+	b.fired = true
+	var p2 []PartHit
+	for _, p := range parts {
+		if p.Replica != b.replica {
+			p2 = append(p2, p)
+		}
+	}
+	var a2 []string
+	for _, r := range ans {
+		if r != b.replica {
+			a2 = append(a2, r)
+		}
+	}
+	return p2, a2, nil
 }

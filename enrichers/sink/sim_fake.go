@@ -139,6 +139,7 @@ type scripted struct {
 	replica string        // the replica that takes the INSERT ("" : drawn)
 	unk319  bool          // Keeper outcome unknown and not committed: a local part on replica, error 319 (kept 1 h)
 	silent  time.Duration // committed in Keeper, but Active nowhere and queued nowhere for this long
+	lag     time.Duration // the other replicas fetch the part this long after it is Active (0: at once)
 }
 
 func newFake(clock *vclock, seed int64, S int, cfg faultCfg) *fakeCH {
@@ -366,6 +367,7 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 	if sc != nil {
 		errBefore, lost, unk, committed319, delay = false, false, sc.unk319, false, 0
 		forceSilent = sc.silent
+		lag = sc.lag
 	}
 	f.mu.Unlock()
 	if delay > 0 {

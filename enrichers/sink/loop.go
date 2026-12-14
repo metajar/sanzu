@@ -455,6 +455,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				return nil, err
 			}
 			hits := lk.hits
+			// rows the lookup found that the detail query found too but could not confirm (a part on one
+			// replica, young, not in Keeper, or one whose committed copy it could not see)
+			unconfirmed := 0
 			s.cfg.Log.Debug("lookup", "p", ci.partition, "first", rem[0].row.Offset, "n", len(rem), "hits", len(hits), "complete", lk.complete, "ownOK", ownOK, "units", len(lk.units.units), "gap", lk.units.gap)
 			// No fast path for hits seen on >= 2 replicas: after two unknown-outcome INSERTs on two
 			// replicas each holds its own uncommitted local part of the same token (design 2.2;
@@ -468,6 +471,12 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				if hits, vanished, detailComplete, young, err = s.confirm(ctx, ci, rem, hits, sent); err != nil {
 					return nil, err
 				}
+				for o := range lk.hits {
+					if !hits[o] {
+						unconfirmed++
+					}
+				}
+				unconfirmed -= vanished // not found again: handled below (settle, then not stored)
 				if len(young) > 0 {
 					if err := s.healStored(ctx, ci, rem, young, healDone, seenAt); err != nil {
 						return nil, err
@@ -555,6 +564,21 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				idx = s.index(ci, lk.units)
 			}
 			noProgress := ownOK && lastSentN > 0 && len(rem) >= lastSentN
+			if noProgress && lastUnit && unit && (unconfirmed > 0 || !lk.complete) {
+				// Count and confirm must agree before an OK without progress is read as lost (to another
+				// writer's INSERT, or to a ghost): a unit counted from commit evidence whose rows the detail
+				// query cannot confirm (a replica stopped answering between the two queries, or the committed
+				// part is not Active where the detail query looked) may be our own INSERT, and a new index
+				// would store its rows again (property seeds 16196, 29937). Hold until they agree.
+				warnWait("visibility: own rows found but not confirmed, or a replica did not answer")
+				again, err := hold()
+				if err != nil {
+					return nil, err
+				}
+				if again {
+					continue // lastSentN is kept: the no-progress verdict is re-evaluated
+				}
+			}
 			if noProgress && lastUnit && unit && idx > lastIdx {
 				// None of our rows showed up, but the cell has more committed units than our index: the
 				// index was used by another writer's INSERT (ours was deduplicated). Go on at the new
