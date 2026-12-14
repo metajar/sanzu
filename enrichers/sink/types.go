@@ -245,15 +245,15 @@ type Topology struct {
 
 // InsertRequest is one INSERT: the claim's rows, identical on every retry.
 type InsertRequest struct {
-	Rows      []*Row
-	Token     string // "" = none (rows without provenance)
+	Rows  []*Row
+	Token string // "" = none (rows without provenance)
 	// Unit is written into every row as sanzu_unit (the claim's index in its cell + 1, design 3.3);
 	// 0: none (rows without provenance, rows mode).
 	Unit uint32
 	// QueryID of this attempt (set per attempt by the sink, "" lets the server choose): InsertCreated
 	// asks the server logs whether an attempt created a part or was deduplicated.
 	QueryID   string
-	Shard     int    // 0-based; ShardID is sent only when Shards > 1
+	Shard     int // 0-based; ShardID is sent only when Shards > 1
 	Partition int32
 	Day       int
 	// dropMV: test only (the fake): the raw part commits and the rollup pushes die with the query,

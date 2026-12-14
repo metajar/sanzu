@@ -33,6 +33,8 @@ func TestCheckToleratesMissingOptionalGrants(t *testing.T) {
 			denied(w)
 		case strings.Contains(q, "system.columns"):
 			io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+		case strings.Contains(q, "system.part_log") && strings.Contains(q, "SELECT error"):
+			denied(w) // the insert outcome: a column grant without error
 		default: // lookup, detail, replication_queue: nothing stored, nothing pending
 		}
 	}))
@@ -45,8 +47,11 @@ func TestCheckToleratesMissingOptionalGrants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Check failed on missing optional grants: %v", err)
 	}
-	if topo.Shards != 1 || len(topo.Warnings) != 4 {
-		t.Fatalf("topology %+v: want 1 shard and 4 warnings (projection, window, MV dedup setting, foreground insert)", topo)
+	if topo.Shards != 1 || len(topo.Warnings) != 5 {
+		t.Fatalf("topology %+v: want 1 shard and 5 warnings (projection, insert outcomes, window, MV dedup setting, foreground insert)", topo)
+	}
+	if !strings.Contains(strings.Join(topo.Warnings, "\n"), "insert outcomes (system.part_log column error") {
+		t.Errorf("no warning about the insert outcomes: %v", topo.Warnings)
 	}
 }
 

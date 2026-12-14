@@ -127,6 +127,11 @@ type scenario struct {
 	factory     SimFactory
 	pStop       float64 // per INSERT: the sending writer is stopped after the raw commit (rollup pushes lost)
 	maxStops    int
+	// zombies: a consumer that lost its partition keeps writing zombieBlocks more blocks after skipping
+	// zombieHole offsets of its stream (the Docker p13 trace: the old owner's stream skipped 240 records
+	// the new owner stored, then went on; redpanda connect kafka_franz on a revoke)
+	zombieBlocks int
+	zombieHole   int64
 }
 
 type harness struct {
@@ -191,6 +196,11 @@ func newHarness(sc scenario) *harness {
 	if sr := rand.New(rand.NewSource(sc.seed * 15485863)); sc.writers > 1 && sr.Intn(3) == 0 {
 		h.sc.pStop = 0.01 + sr.Float64()*0.05
 		h.sc.maxStops = 1 + sr.Intn(2)
+	}
+	// Zombies with a hole (drawn separately, like the ghosts)
+	if zr := rand.New(rand.NewSource(sc.seed * 49979687)); sc.writers > 1 && zr.Intn(2) == 0 {
+		h.sc.zombieBlocks = 1 + zr.Intn(4)
+		h.sc.zombieHole = 1 + int64(zr.Intn(30))
 	}
 	// Foreign identities (drawn separately: the scenarios of the fixed seeds stay as they were)
 	if fr := rand.New(rand.NewSource(sc.seed * 104729)); fr.Intn(3) == 0 {
@@ -342,7 +352,20 @@ func (h *harness) consume(w *writer, p int32, gen int, pos int64) {
 	var amu sync.Mutex
 	done := map[int64]int64{} // block start -> end
 	cur := pos
-	for pos < kp.end && h.isOwner(p, w.id, gen) {
+	zombie := 0 // blocks written after the partition was revoked
+	for pos < kp.end {
+		if !h.isOwner(p, w.id, gen) {
+			if zombie >= h.sc.zombieBlocks {
+				break
+			}
+			if zombie == 0 {
+				pos = min(pos+h.sc.zombieHole, kp.end) // the hole: records the new owner stores
+				if pos >= kp.end {
+					break
+				}
+			}
+			zombie++
+		}
 		n := int64(1 + r.Intn(h.sc.maxBlock))
 		if pos+n > kp.end {
 			n = kp.end - pos

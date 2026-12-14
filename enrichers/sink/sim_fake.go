@@ -137,7 +137,7 @@ type fakeCH struct {
 // scripted is a forced INSERT outcome (fakeCH.script).
 type scripted struct {
 	replica string        // the replica that takes the INSERT ("" : drawn)
-	unk319  bool          // Keeper outcome unknown and not committed: a local part on replica, error 319
+	unk319  bool          // Keeper outcome unknown and not committed: a local part on replica, error 319 (kept 1 h)
 	silent  time.Duration // committed in Keeper, but Active nowhere and queued nowhere for this long
 }
 
@@ -458,6 +458,9 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 				// Keeper outcome unknown and it did not commit: a local part that vanishes later
 				p.visibleAt = map[string]time.Time{rep: now}
 				p.discardAt = now.Add(time.Duration(1+f.rng.Intn(300)) * time.Second)
+				if sc != nil {
+					p.discardAt = now.Add(time.Hour)
+				}
 				f.parts = append(f.parts, p)
 				f.logCreated(req.QueryID, false)
 				continue

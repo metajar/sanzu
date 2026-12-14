@@ -228,14 +228,16 @@ func TestCE4RowsStoredUnderAnotherIdentity(t *testing.T) {
 				}
 				defer s.Close()
 				failed, err := writeSpans(s, 1, span{0, 9})
-				if err != nil || len(failed) != 0 {
-					t.Fatalf("err %v, failures %v", err, failed)
-				}
 				copies := 0
+				e.f.mu.Lock()
 				for _, p := range e.f.parts {
 					if p.inKeeper && strings.HasPrefix(p.token, "flows-raw:0:") {
 						copies++
 					}
+				}
+				e.f.mu.Unlock()
+				if err != nil || len(failed) != 0 {
+					t.Fatalf("err %v, failures %v (%d copies stored)", err, failed, copies)
 				}
 				limit := 2
 				if !logs && tc.name == "offset" {
