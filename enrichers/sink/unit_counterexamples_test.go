@@ -1,0 +1,254 @@
+package sink
+
+// The counterexamples of the consult on the unit-token design (.orchestrator/consults/sink-handoff-design.md),
+// each a scenario that a naive version of the design gets wrong: counting a unit from one value seen on two
+// replicas or from an OK (CE1), not counting a committed unit seen on one replica only (CE2), a run of
+// deduplication records without rows (CE3), rows whose stored identity differs from their metadata (CE4).
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+var ceDay = Day(t0, time.UTC)
+
+func ceToken(n int) string { return UnitToken("flows-raw", 0, ceDay, n, 1) }
+
+// scriptByToken forces the outcomes of the INSERTs under one token, in call order (nil: as drawn).
+func scriptByToken(f *fakeCH, token string, outcomes ...*scripted) {
+	var mu sync.Mutex
+	n := 0
+	f.script = func(req InsertRequest) *scripted {
+		if req.Token != token {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		n++
+		if n <= len(outcomes) {
+			return outcomes[n-1]
+		}
+		return nil
+	}
+}
+
+// CE1, overcount. Units 1..2 are stored. W1 and W2 both count 2 and send index 2; each gets 319 on another
+// replica and neither commits, so ch-1-1 and ch-1-2 each hold an uncommitted part of unit 3. W3 must not
+// count unit 3 (one value on two replicas is not one part on two replicas): it sends index 2 and commits.
+// W1's identical retry of index 2 is then deduplicated. Counting unit 3 sends W3 to index 3, and W1's
+// retry commits index 2 next to it: the shared rows twice.
+func TestCE1OvercountFromUncommittedParts(t *testing.T) {
+	e := newHandoffEnv()
+	x := e.writer(t, &gateBackend{})
+	if _, err := writeSpans(x, 1, span{0, 49}, span{50, 99}); err != nil {
+		t.Fatal(err)
+	}
+	scriptByToken(e.f, ceToken(2), &scripted{replica: "ch-1-1", unk319: true}, &scripted{replica: "ch-1-2", unk319: true})
+	p1, p2 := newPause(t), newPause(t)
+	retryGate := func(p *pause) *gateBackend {
+		return &gateBackend{onInsert: func(n int) error {
+			if n == 2 {
+				p.stop() // the identical retry waits
+			}
+			return nil
+		}}
+	}
+	w1, w2 := e.writer(t, retryGate(p1)), e.writer(t, retryGate(p2))
+	held := []span{{100, 199}}
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, w := range []*Sink{w1, w2} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = writeSpans(w, 1, held...)
+		}()
+		<-[]*pause{p1, p2}[i].reached // in order: W1's 319 lands on ch-1-1, W2's on ch-1-2
+	}
+	units := map[string]bool{}
+	for _, p := range e.f.parts {
+		if p.unit == 3 && !p.inKeeper {
+			units[p.local] = true
+		}
+	}
+	if !units["ch-1-1"] || !units["ch-1-2"] {
+		t.Fatalf("scenario not reached: uncommitted unit-3 parts on %v, want both replicas", units)
+	}
+	w3 := e.writer(t, &gateBackend{})
+	if _, err := writeSpans(w3, 1, held...); err != nil {
+		t.Fatal(err)
+	}
+	p1.resume()
+	p2.resume()
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil {
+		t.Fatalf("W1: %v, W2: %v", errs[0], errs[1])
+	}
+	e.checkExactlyOnce(t, []span{{0, 199}})
+}
+
+// CE1, variant: the OK of W1 at index 2 is a deduplication against W2's INSERT, which committed in Keeper
+// but is not Active anywhere yet (silentUntil). An OK is not commit evidence for a unit W1 cannot see:
+// counting it would send W1's rows at index 3 next to W2's.
+func TestCE1OvercountFromAnOK(t *testing.T) {
+	e := newHandoffEnv()
+	x := e.writer(t, &gateBackend{})
+	if _, err := writeSpans(x, 1, span{0, 49}, span{50, 99}); err != nil {
+		t.Fatal(err)
+	}
+	// W2 (a zombie) committed rows 100..199 at index 2; its part goes Active 5 s later (within Settle)
+	scriptByToken(e.f, ceToken(2), &scripted{silent: 5 * time.Second})
+	blk := testBlock(0, 1, 100, 199, t0)
+	var rows []*Row
+	for i := range blk.Rows {
+		rows = append(rows, &blk.Rows[i])
+	}
+	if err := e.f.Insert(context.Background(), InsertRequest{Rows: rows, Token: ceToken(2), Unit: 3, Partition: 0, Day: ceDay}); err != nil {
+		t.Fatal(err)
+	}
+	w1 := e.writer(t, &gateBackend{})
+	if _, err := writeSpans(w1, 1, span{100, 199}); err != nil {
+		t.Fatal(err)
+	}
+	e.checkExactlyOnce(t, []span{{0, 199}})
+}
+
+// CE2, undercount in a cell idle past the deduplication window: A stored units 1 and 2 two hours ago
+// (their Keeper records expired), and unit 2 is on ch-1-1 only (ch-1-2 rebuilt). B looks up, then A writes
+// rows that overlap B's. B must count unit 2 (its part is older than ConfirmAge): it lands on A's new
+// index and is deduplicated. Not counting it sends B to index 1, whose record expired: B commits, and so
+// does A at index 2.
+func TestCE2UndercountInAnIdleCell(t *testing.T) {
+	e := newHandoffEnv()
+	var show func()
+	testCE2(t, e, func() { show = e.f.hideOn(0, 2, "ch-1-2") }, func() { show() })
+}
+
+// CE2 on a 1-replica shard: no part is ever on two replicas; the Keeper listing (or the age) is the
+// evidence.
+func TestCE2UndercountOnOneReplica(t *testing.T) {
+	clock := newVClock()
+	e := &handoffEnv{clock: clock, f: newFakeR(clock, 1, 1, 1, faultCfg{rollups: 1})}
+	testCE2(t, e, func() {}, func() {})
+}
+
+// testCE2: hide runs once units 1 and 2 are stored and expired; show before the final check (the
+// rebuilt replica has fetched the part).
+func testCE2(t *testing.T, e *handoffEnv, hide, show func()) {
+	t.Helper()
+	a := e.writer(t, &gateBackend{})
+	if _, err := writeSpans(a, 1, span{0, 49}, span{50, 99}); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Add(2 * time.Hour)
+	e.f.expireKeeper()
+	hide()
+	p := newPause(t)
+	b := e.writer(t, &gateBackend{onInsert: func(n int) error {
+		if n == 1 {
+			p.stop()
+		}
+		return nil
+	}})
+	held := []span{{100, 199}}
+	interleave(t, p, b, held, a, 3, []span{{150, 199}})
+	show()
+	e.checkExactlyOnce(t, []span{{0, 199}})
+}
+
+// CE3: a run of K ghosts (deduplication records whose rows are gone: TRUNCATE or DROP PARTITION inside the
+// window, an operating condition the docs forbid). A writer climbs them one settle each; the server logs
+// say each OK was a deduplication, so it never gives up and nothing is stored twice. The climb is paid
+// once per process and cell (the ghosts are cached); a second process climbs again. Returns the stalls.
+func TestCE3GhostRun(t *testing.T) {
+	for _, k := range []int{1, 5, 66} {
+		e := newHandoffEnv()
+		for i := 0; i < k; i++ {
+			e.f.ghostToken(0, ceDay, ceToken(i))
+		}
+		w := e.writer(t, &gateBackend{})
+		start := e.clock.Now()
+		if _, err := writeSpans(w, 1, span{0, 99}); err != nil {
+			t.Fatal(err)
+		}
+		first := e.clock.Now().Sub(start)
+		start = e.clock.Now()
+		if _, err := writeSpans(w, 2, span{100, 199}); err != nil {
+			t.Fatal(err)
+		}
+		again := e.clock.Now().Sub(start)
+		w2 := e.writer(t, &gateBackend{})
+		start = e.clock.Now()
+		if _, err := writeSpans(w2, 1, span{200, 299}); err != nil {
+			t.Fatal(err)
+		}
+		other := e.clock.Now().Sub(start)
+		t.Logf("K=%d ghosts: first claim stalled %v, the next claim of the same process %v, another process %v (virtual time)",
+			k, first.Round(time.Second), again.Round(time.Second), other.Round(time.Second))
+		e.checkExactlyOnce(t, []span{{0, 299}})
+		perGhost := 15 * time.Second // Settle (10 s) plus the lookups and the log read
+		if first > time.Duration(k)*perGhost || other > time.Duration(k+1)*perGhost {
+			t.Errorf("K=%d: stall %v / %v exceeds %v per ghost", k, first, other, perGhost)
+		}
+		if again > time.Second {
+			t.Errorf("K=%d: the same process climbed again (%v)", k, again)
+		}
+	}
+}
+
+// CE4: rows whose stored identity (kafka_partition, kafka_offset or time_received in their JSON) differs
+// from their Kafka metadata are stored outside the claim's view: OK, and the rows never show up. The claim
+// must end (counted) after a bounded number of copies, not insert again for ever.
+func TestCE4RowsStoredUnderAnotherIdentity(t *testing.T) {
+	cases := []struct {
+		name     string
+		mislabel func(r *Row) (int32, int64, int64)
+	}{
+		{"partition", func(r *Row) (int32, int64, int64) { return 65535, r.Offset, r.Time }},
+		{"offset", func(r *Row) (int32, int64, int64) { return r.Partition, r.Offset + 1000000, r.Time }},
+		{"day", func(r *Row) (int32, int64, int64) { return r.Partition, r.Offset, r.Time + 86400 }},
+	}
+	for _, tc := range cases {
+		for _, logs := range []bool{true, false} {
+			name := tc.name
+			if !logs {
+				name += "_without_part_log"
+			}
+			t.Run(name, func(t *testing.T) {
+				e := newHandoffEnv()
+				e.f.mislabel = tc.mislabel
+				e.f.noQueryLog = !logs
+				m := &countMetrics{}
+				s := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, e.f)
+				if err := s.Start(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				defer s.Close()
+				failed, err := writeSpans(s, 1, span{0, 9})
+				if err != nil || len(failed) != 0 {
+					t.Fatalf("err %v, failures %v", err, failed)
+				}
+				copies := 0
+				for _, p := range e.f.parts {
+					if p.inKeeper && strings.HasPrefix(p.token, "flows-raw:0:") {
+						copies++
+					}
+				}
+				limit := 2
+				if !logs && tc.name == "offset" {
+					limit = maxBlindLosses // the unit shows up, so only the blind cap ends it
+				}
+				t.Logf("%d copies stored, unverified %d", copies, m.unverifiedBlocks.Load())
+				if copies < 1 || copies > limit {
+					t.Errorf("%d copies stored, want 1..%d", copies, limit)
+				}
+				if m.unverifiedBlocks.Load() < 1 {
+					t.Error("the claim ended without counting sanzu_sink_unverified_blocks_total")
+				}
+			})
+		}
+	}
+}

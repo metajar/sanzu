@@ -187,13 +187,25 @@ func (f *fakeCH) expireKeeper() {
 	}
 }
 
-// hideOn makes the parts holding unit u of partition p invisible on replica r (rebuilt, never fetched).
-func (f *fakeCH) hideOn(p int32, u uint32, r string) {
+// hideOn makes the parts holding unit u of partition p invisible on replica r (rebuilt, not fetched
+// yet) and returns the function that shows them again (fetched).
+func (f *fakeCH) hideOn(p int32, u uint32, r string) (show func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	var hidden []*fpart
 	for _, fp := range f.parts {
 		if fp.unit == u && len(fp.rows) > 0 && fp.rows[0].p == p {
-			delete(fp.visibleAt, r)
+			if _, ok := fp.visibleAt[r]; ok {
+				delete(fp.visibleAt, r)
+				hidden = append(hidden, fp)
+			}
+		}
+	}
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, fp := range hidden {
+			fp.visibleAt[r] = f.clock.Now()
 		}
 	}
 }

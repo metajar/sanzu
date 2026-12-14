@@ -30,7 +30,7 @@ type cellState struct {
 	// evidence; a part's name is unique per shard and day partition (block numbers come from Keeper).
 	committed map[partUnit]bool
 	// ghosts: indices proven used without rows (an OK at that index deduplicated, and after a settle
-	// neither rows nor that unit showed up). They count as used until their unit shows up.
+	// neither rows nor that unit showed up). index() skips them.
 	ghosts map[int]bool
 }
 
@@ -162,17 +162,19 @@ func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart) (un
 	return v, nil
 }
 
-// index is the claim's index in its cell: the units seen committed plus the ghost indices whose unit
-// has not shown up.
+// index is the claim's index in its cell: the smallest index not known to be used, a used index being
+// one of a committed unit seen in this snapshot (unit n+1 at index n) or a proven ghost. Without ghosts
+// the units of a cell are 1..N (an index is taken only after the N below it were seen committed), so
+// this is the count N; a view that misses a committed unit lands on that unit's (used) index. With
+// ghosts (deduplication records without rows) it skips the ones this process proved and probes the
+// others one settle each: a writer that never saw a ghost below a visible unit still finds it.
 func (s *Sink) index(ci claimInfo, v unitView) int {
 	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
-	n := len(v.units)
-	for g := range cs.ghosts {
-		if !v.units[uint32(g+1)] {
-			n++
-		}
+	n := 0
+	for v.units[uint32(n+1)] || cs.ghosts[n] {
+		n++
 	}
 	return n
 }
