@@ -121,9 +121,9 @@ Settings of exactly-once mode (ignored in at-least-once):
 | `connect.blocks.count` | 1000 | The Kafka input cuts each partition into blocks of consecutive records, after this many records... |
 | `connect.blocks.period` | 5s | ...or this time. INSERT/s is at most active partitions / period: a short period costs ClickHouse parts and Keeper load, a long one adds up to that much latency before a row is queryable |
 | `connect.sink.maxRows` | 50000 | rows per INSERT (one INSERT is rows of one day) |
-| `connect.sink.identicalRetryTimeout` | 10m | how long a block that may have reached ClickHouse is re-sent identically before the sink looks it up under a new token. Giving up is counted (`sanzu_sink_rollups_unverified_total`) |
+| `connect.sink.identicalRetryTimeout` | 10m | how long a block that may have reached ClickHouse is re-sent identically before the sink looks it up again and sends what is missing under the index that lookup gives. Giving up is counted (`sanzu_sink_rollups_unverified_total`) |
 | `connect.sink.visibilityTimeout` | 60m | how long a block waits for a stored part that is not visible on every replica (one is down). After it the sink proceeds and may store the block twice, counted (`sanzu_sink_unverified_blocks_total`) |
-| `connect.sink.settle` | 10s | quiet time before a part counts as gone and the block is sent under a new token |
+| `connect.sink.settle` | 10s | quiet time before an OK with no visible rows is read as a token whose rows are gone and the block is sent under the next unit index |
 | `connect.blocks.fetchMaxBytes` | 8MiB | largest Kafka fetch per partition; bounds the records read ahead of the output |
 | `connect.sink.maxInFlightRows` | -1 | rows held in memory by blocks waiting for their turn or for ClickHouse. -1 = derived: 40 % of the Go memory limit / 3 KB per held row (so the memory bound follows the container limit); 0 = no bound; else that many rows |
 | `connect.sink.claimConcurrency` | 1 | blocks of a partition prepared in parallel (experimental; 1 = off) |
@@ -140,7 +140,7 @@ The render fails when:
 - `kafka partitions x (ceil(checkpointLimit / blocks.count) + 1)` exceeds 1024, the number of blocks the output holds at once (24 partitions with the defaults: 24 x (6 + 1) = 168);
 - `kafka.topics.flowsRaw.retentionHours` + 24 h is not below the 15-day raw TTL (360 h): a record still in Kafka after its raw row has expired would be stored again.
 
-**Before any upgrade that changes the Connect image, the pipeline or the schema, and before a change of delivery mode in either direction: scale Connect to 0 first, then `helm upgrade`, then scale up** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; NOTES.txt prints it). **Do not switch the mode with a rolling update:** old and new pods would write the same partitions and can store rows twice. The rollback is `connect.delivery=at-least-once` with the same scale-to-0 first. Migrations 0203, 0204 and 0205 run in the pre-upgrade hook before the rollout, as the others do; the chart's ClickHouse settings and the `sanzu_ingest` grants the sink needs are in the same release.
+**Before any upgrade that changes the Connect image, the pipeline or the schema, and before a change of delivery mode in either direction: scale Connect to 0 first, then `helm upgrade`, then scale up** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; NOTES.txt prints it). **Do not switch the mode with a rolling update:** old and new pods would write the same partitions and can store rows twice. The rollback is `connect.delivery=at-least-once` with the same scale-to-0 first. Migrations 0203, 0204, 0205 and 0215 run in the pre-upgrade hook before the rollout, as the others do (a cluster that ran the pre-release exactly-once sink, with the projection `prov_bm`, since replaced by `prov_units`, has [extra steps](../../docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)); the chart's ClickHouse settings and the `sanzu_ingest` grants the sink needs are in the same release.
 
 ## Enrichers
 

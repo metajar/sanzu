@@ -148,6 +148,7 @@ There are two sets of alerts, and thresholds in both are starting points. The [o
 | `SanzuSinkUnverified` | **unreleased, exactly-once mode.** The sink inserted a block it could not prove was not stored (`kind="blocks"`), or could not confirm the rollups of an INSERT (`kind="rollups"`), in the last 30 m |
 | `SanzuSinkConfigError` | **unreleased, exactly-once mode.** The ClickHouse sink got a configuration-class error (grant, table, credentials) |
 | `SanzuSinkForeignOffsets` | **unreleased, exactly-once mode.** In the last 15 m the sink found a block's `flows-raw` partition and offset already held by another row in `sanzu.flows` ([runbook](docs/operations-runbook.md#sanzusinkforeignoffsets)) |
+| `SanzuSinkGhostClimb` | **unreleased, exactly-once mode.** For 10 minutes the sink kept stepping past deduplication records without rows (rows deleted within the last hour); nothing is lost, partitions lag ([runbook](docs/operations-runbook.md#sanzusinkghostclimb)) |
 | `SanzuProvenanceDuplicates` | **unreleased.** A replica's raw table holds a row beyond the first for one `flows-raw` record in the closed hours of the last 3 days, for 5 m |
 | `SanzuProvenanceCheckStale` | **unreleased.** A replica has recorded no provenance duplicate check for over 1 h |
 

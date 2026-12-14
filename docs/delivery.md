@@ -26,8 +26,9 @@ because the pipelines need the `sanzu_enrichers` processor). The other exit path
 one exception that Sanzu cannot prevent: ClickHouse writes the raw rows and then pushes them to the three rollups through materialized views,
 and those two steps are not one atomic commit ([ClickHouse issue 104661](https://github.com/ClickHouse/ClickHouse/issues/104661)). If a
 push fails after the raw commit (a ClickHouse crash between the two, or a failure inside one rollup's view), the rollups are **short**.
-If that failure is combined with a race at the same position between two writers, they can be **short or over**, and all three can be over by the same amount and agree
-with each other. One failing push aborts all three. The sink counts the cases it can see
+If that failure is combined with a race between two writers for the same unit index of a cell ([How it works](#how-it-works), item 6; any two
+writers working in one partition and day at once can meet there, not only two that start at the same offset), they can be **short or over**, and all three can be over by the same amount and agree
+with each other. One failing push aborts all three. The rollup heal below does not see this: `mv_ok` is satisfied by any logged query with that token. The sink counts the cases it can see
 (`sanzu_sink_rollups_unverified_total`, `sanzu_sink_claims_lost_total`), not all of them. The rollup reconciliation reports the difference
 about 30 minutes after the hour ends, and **a rebuild from raw fixes it, after the provenance audit shows raw is clean** (a rebuild copies raw into the rollups, so it is right only when raw is). The triage is in [the runbook](operations-runbook.md#sanzurollupmismatch) and [rollups](rollups.md).
 
@@ -57,10 +58,14 @@ by the crash. Also counted: a heal whose Keeper query runs more than about `repl
 `identical_retry_timeout`; the heal's wait for every ClickHouse URL or a slow Keeper can take that long) can no longer prove any part old,
 because the records it must see reach back further than the window keeps them: every part it meets with no log entry is then counted
 (`no_log`), even when the rollups are right. It errs toward counting and cannot hide a short rollup. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
-Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion; a heal read that fails is retried and after 3 failures counted as `no_log`.
+Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion (the [holds](#holds) and the start-up check of condition 5 are separate); a heal read that fails is retried and after 3 failures counted as `no_log`.
 
 The fault evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md#exactly-once-mode), and the
-guarantee above is limited to what that matrix covers. Topology: the full matrix ran on one shard x two replicas, on the image with
+guarantee above is limited to what that matrix covers. The runs described in this paragraph used the earlier first-offset tokens, which could
+store rows twice ([the finding and its fix](benchmarks/insert-faults.md#exactly-once-mode)). Results with unit tokens:
+<!-- TODO(lead): test-eo-faults results with unit tokens -->
+
+Topology: the full matrix ran on one shard x two replicas, on the image with
 the single-block INSERT. On two shards x two replicas (`make test-eo-2shard`), `retry-block`, `connect-kill`, `rebalance-stall` and `group-reset`
 passed on that image (0 missing, 0 duplicates, rollups = raw; run on 68fe3db, rerun by the verifier on 1bb7366);
 `sigterm-during-unknown-insert` ran on two shards only before that change. The heal's age rule for parts with no log entry (Keeper's
@@ -76,11 +81,14 @@ crash (verifier, 3b0a7da).
 2. Raw retention must outlast Kafka retention plus the longest consumer lag. The chart checks `retentionHours` + 24 h against the 15-day raw TTL
    (360 h). If a replayed row has already expired from raw, it is stored again and counted again in `flows_1h` (365 days). Rows with
    `time_received` = 0 land in 1970 and expire at once; replays of them always re-insert.
-3. A partition waits when a stored part is on a replica that does not answer. After `visibility_timeout` (60 minutes) it proceeds and may
-   store that block twice; that is counted (`sanzu_sink_unverified_blocks_total`, critical). It never waits longer, so Kafka retention is not at risk.
+3. A partition waits when a stored part is on a replica that does not answer, or the sink cannot confirm what it sees ([Holds](#holds)).
+   After `visibility_timeout` (60 minutes) such a wait ends: it proceeds and may store that block twice, which is counted
+   (`sanzu_sink_unverified_blocks_total`, critical). One hold has no timeout: when the sink needs the server logs to say whether its own INSERT
+   created a part and they cannot, it waits until they can. Kafka retention (48 h) is then the deadline.
 4. A partition that keeps failing transiently holds, with an alert, until the cause is fixed.
-5. The heal needs ClickHouse `system.part_log` and `system.query_log` enabled (the defaults), and `sanzu_ingest` must have its column-level grants on them
-   (`users.xml`, or `chi.yaml` in the chart). Connect refuses to start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 for `sanzu_ingest`
+5. The heal and the holds need ClickHouse `system.part_log` and `system.query_log` enabled (the defaults), and `sanzu_ingest` must have its column-level grants on them
+   (`users.xml`, or `chi.yaml` in the chart), including `error` on `system.part_log`. In exactly-once mode the sink refuses to start without that
+   column, and without the column `sanzu_unit` and the projection `prov_units` (migration 0203 or 0215). Connect refuses to start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 for `sanzu_ingest`
    or the deduplication window in seconds is below twice `identical_retry_timeout`.
 6. Every materialized view on `flows_local` is part of the guarantee: new targets must be replicated tables with a
    `replicated_deduplication_window` of at least 100000, and a view must not fail on data raw accepts.
@@ -89,6 +97,58 @@ crash (verifier, 3b0a7da).
    next to it, and the sink cannot count it: 548 and 500 duplicate rows in two of three runs
    ([insert-faults](benchmarks/insert-faults.md#exactly-once-mode)).
 8. Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
+9. Do not remove raw rows that were written within the last hour of a day that Connect still writes or will replay, unless you follow
+   [Deleting raw rows and replaying them](#deleting-raw-rows-and-replaying-them). This covers `ALTER TABLE ... DELETE`, `TRUNCATE`,
+   `DROP PARTITION` and `DETACH PARTITION`.
+
+### Deleting raw rows and replaying them
+
+The realistic case: bad data reached a recent day, you delete that day's raw rows and replay them from Kafka (a backfill).
+
+ClickHouse keeps the deduplication record of an INSERT after its rows are deleted, for
+`replicated_deduplication_window_seconds` (3,600 s, the ClickHouse 26.8 default; Sanzu sets only the 100,000-block window). The sink's tokens
+repeat per cell, so rows written in the last hour leave records without rows behind ("ghosts"). An INSERT that lands on a ghost is
+deduplicated: it returns OK and stores nothing. The sink waits one settle (about 10 s), takes the next index and tries again, so a replay
+climbs the ghosts at about 10 s each, per partition-day-shard cell and per Connect process. Nothing is lost or stored twice; the partitions lag
+(`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](operations-runbook.md#sanzusinkghostclimb)).
+
+How long that takes, reasoned from the index rule and not measured as a backfill: typically about nothing, because the replay restarts at index 0
+and the older records expire before it reaches the indices written in the last hour. The worst case is about an hour per cell, all partitions in
+parallel, after which the records have expired. Measured on smaller cases: 20 ghosts after a harness cleanup cost 168 s of stall summed over 6
+claims (57 s at most for one claim), and a simulated 66 ghosts cost 11 minutes.
+
+To avoid the stall, either (a) stop Connect, wait 1 hour (plus a few minutes for ClickHouse's cleanup thread), then delete and replay; or
+(b) stop Connect and clear the records before you start it again. Both, and why the rollups of the range have to be deleted too, are in the
+[runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill). Setting the window to 0 does **not** clear records on 26.8.
+
+A delete of single addresses ([schema.md](schema.md#deleting-raw-rows-gdpr-style)) normally removes only part of an INSERT's rows, so the unit
+stays visible and there is no ghost (an INSERT whose rows all matched would leave one).
+
+### Redpanda Connect patch
+
+Redpanda Connect v4.121.0's `kafka_franz` input can rebuild the tracker of a partition it has just lost, from a fetch it had already received,
+and then commit an offset for that partition over the new owner's commit. In a fault run this left a committed offset stuck behind (permanent lag
+on an idle partition); it is also where the holes in an old owner's stream came from. The Sanzu Connect image is built with a patch
+(`enrichers/build/connect/patches/`), pinned to Connect v4.121.0 and to the sha256 of the two source files it changes, so a Connect upgrade
+fails the build until the patch is redone or dropped. An upstream issue is drafted
+([UPSTREAM-ISSUE.md](../enrichers/build/connect/patches/UPSTREAM-ISSUE.md)) and not filed. Residual: a revoke between `PollFetches` returning and
+the poll loop reading the revocation count is still missed. The patch narrows the zombie window; it does not replace the unit index, since
+zombies remain (blocks already in flight, a paused process, identical retries).
+
+**Bento** v1.23.0's `kafka_franz` creates trackers the same way and has no revoked flag at all (source reading; not reproduced). It is not
+patched: an open item for Bento users. The unit index protects raw against its zombies; its offset commits are not protected.
+
+### Residuals
+
+Besides the conditions above, exactly-once rests on these, and can fail when they do not hold:
+
+- **A rollup push that fails**, combined with a race for the same unit index in a cell, can leave the rollups short or over, and `mv_ok`
+  hides it (above). The reconciliation reports the difference.
+- **A process frozen longer than the deduplication window** between the lookup-age check (30 s) and the send of an INSERT: the record that would
+  have stopped it has expired.
+- **The settle assumption behind every ghost bump**: an index whose rows and unit are still invisible a settle (10 s) after an OK is taken to
+  have no rows. A committed unit that stays invisible longer than that would be treated as a ghost; the visibility holds are what guard it.
+- **The ghost cache is per process**: a restarted Connect climbs the ghosts that are still live again.
 
 ### Out of scope
 
@@ -105,9 +165,10 @@ records, which are re-produced with new offsets and so stored again.
 2. **Claims.** A block is cut into claims: runs of consecutive rows of one day, at most `sink.maxRows` (50,000). One claim is one INSERT is
    one part. (Records of different days interleaved in one partition cost one INSERT per run; production traffic interleaves days only
    around midnight and collector clock skew.)
-3. **Look up, then insert.** Before inserting, the sink asks ClickHouse which of the claim's (partition, offset) pairs are already stored,
-   through the `prov_bm` projection (a bitmap of stored offsets per day, partition and 1024-offset bucket; [schema](schema.md)). It sends
-   only the rest, with `insert_deduplication_token = <topic>:<partition>:<first offset>:<first time_received>:s<shards>`.
+3. **Look up, then insert.** Before inserting, the sink asks ClickHouse which of the claim's (partition, offset) pairs are already stored, and
+   which units its cell holds, through the `prov_units` projection (a bitmap of stored offsets per day, partition, 1024-offset bucket and
+   `sanzu_unit`; [schema](schema.md)). It sends only the rest, with
+   `insert_deduplication_token = <topic>:<partition>:d<YYYYMMDD>:u<n>:s<shards>`, and writes `sanzu_unit = n+1` in every row (item 6).
    Each claim is sent as **one INSERT parsed as one block**: the sink sets `input_format_parallel_parsing=0`, `max_insert_block_size=1048576`
    and `max_insert_block_size_bytes=0` on every INSERT itself. The reason: on ClickHouse 26.8 an HTTP INSERT body larger than 10 MiB
    (`min_chunk_bytes_for_parallel_parsing`) is parsed in chunks when `input_format_parallel_parsing=1` (the default) and each chunk gets its
@@ -117,14 +178,39 @@ records, which are re-produced with new offsets and so stored again.
 4. **Retry identically.** After an error or an unknown outcome it sends the identical INSERT again (same rows, same token) until it is
    acknowledged, for at most `identicalRetryTimeout` (10 minutes, shorter than the deduplication window). A retry after a failed rollup push
    heals the rollups, because the raw part is recognised and the views push again.
-5. **Verify.** After every INSERT the next lookup shows what is stored. A row leaves the work list only when it is visible in a committed part or
-   was dead-lettered by this writer.
-6. **Zombies need no fence.** Two writers claiming the same position: Keeper commits one, the loser's next lookup shows the winner's rows and
-   it continues after them.
-7. **Hits are confirmed** (only when a lookup before our own INSERT finds hits, i.e. a replay): a Detail query checks the part is committed and
-   that `time_received` matches. A hit held by another identity (a recreated topic, a manual INSERT with the same offset) is counted
-   (`sanzu_sink_foreign_offsets_total`) and the row is inserted ([runbook](operations-runbook.md#sanzusinkforeignoffsets)).
+5. **Verify.** After every INSERT the next lookup shows what is stored. A row leaves the work list when it is visible in a committed part or
+   was dead-lettered by this writer, or in the counted cases under [Holds](#holds).
+6. **The unit index is the fence.** A *cell* is one Kafka partition, one day and one shard. Every claim INSERT of a cell carries an index `n`:
+   the smallest index not used by a committed unit that the lookup saw (and not a ghost this process has proved). With no ghosts that is simply
+   the number of committed units, read in the same query as the stored offsets. An index is used once an INSERT under it commits, and a writer
+   only takes `n` after seeing every lower index used, so the used indices have no gaps. A writer with a stale view (a zombie after a rebalance,
+   a hole in its Kafka stream, a bisect, an identical retry, a lagging replica) has missed some committed unit and therefore computes an index
+   that is already used: Keeper drops its INSERT, and its next lookup shows what the winner stored. Two writers with the same view take the same
+   index and Keeper keeps one. This needs no ordering of first offsets. (It replaces the pre-release first-offset tokens, with which two writers
+   whose streams differed got different tokens for overlapping rows.) The fence lasts as long as ClickHouse remembers the token (3,600 s), well
+   above the longest time from a lookup to the last identical retry (30 s + 10 minutes). DLQ replay is different: a row that brings its
+   own token keeps it (with `:v<n>` after a lost claim).
+7. **Hits are confirmed.** Whenever a lookup finds hits, a Detail query checks that each is in a committed part and that `time_received`
+   matches. A hit held by another identity (a recreated topic, a manual INSERT with the same offset) is counted
+   (`sanzu_sink_foreign_offsets_total`) and the row is inserted ([runbook](operations-runbook.md#sanzusinkforeignoffsets)). A unit is counted
+   only on the same commit evidence: its part is on two replicas, listed in Keeper, or older than 10 minutes. An OK alone is not evidence.
 8. **Offsets are committed only after ClickHouse acknowledged** the block.
+
+### Holds
+
+The sink waits, rather than guess, when it cannot tell what is stored. A held claim shows as
+`sanzu_sink_partition_blocked_seconds{reason="visibility"}` and logs a WARN.
+
+- **A visibility or evidence gap**: a replica does not answer, parts are still being fetched, a unit's part cannot be judged, or a lookup hit
+  or counted unit cannot yet be confirmed. After `visibility_timeout` the claim goes on, counted (`sanzu_sink_unverified_blocks_total`).
+  If the wait was because the sink's own unit was counted but its rows could not be confirmed, the server logs decide before anything is sent
+  again.
+- **An unknown insert outcome**: an INSERT returned OK, its rows do not show up, and `system.part_log` cannot say whether it created a part or
+  was deduplicated. No timeout.
+
+A claim that takes a unit index is never ended as stored on a guess. The sink treats rows as stored without seeing them only when the server logs say its INSERT created
+a part and the rows still do not appear in their cell (rows whose own `kafka_partition`, `kafka_offset` or `time_received` differ from the
+claim's); that is logged as an ERROR and counted.
 
 ### Memory and shutdown
 
@@ -140,7 +226,11 @@ partitions for the session timeout. The stop time at the final defaults has not 
 ### Cost
 
 ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT per claim, at most
-active partitions / `blocks.period` INSERTs per second. The extra storage for `prov_bm` is about 0.007 bytes per row. Measured against at-least-once
+active partitions / `blocks.period` INSERTs per second. The extra storage for the lookup projection is about 0.007 bytes per row (that figure and
+the 6-7 ms were measured with its predecessor `prov_bm`, which had no `sanzu_unit` key).
+Rows per INSERT before and after unit tokens: <!-- TODO(lead): bench rows per INSERT before and after -->
+The query that counts a cell's units: <!-- TODO(lead): count query cost -->
+Measured against at-least-once
 ([benchmarks/exactly-once.md](benchmarks/exactly-once.md), unreleased, one shard): at 8,000 flows/s the same throughput, about 40 % less
 Connect CPU and about twice the ClickHouse CPU per row (about +5 % across Connect, ClickHouse and Keeper); at a 50,000 flows/s target
 both modes stop at about 18,000 rows/s: at-least-once limited by Connect CPU, exactly-once most likely by ClickHouse (its
@@ -157,13 +247,15 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | `sanzu_sink_unverified_blocks_total`, `sanzu_sink_rollups_unverified_total` | the guarantee may have been broken for a block / a rollup could not be verified (critical) |
 | `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total`, `sanzu_sink_settles_total` | races lost to another writer, offsets held by another identity, settle waits |
+| `sanzu_sink_ghost_bumps_total` | unit indices skipped because their deduplication record had no rows (no labels) |
 | `sanzu_sink_errors_total{class}` | `config` errors alert at once |
 | `sanzu_sink_lookup_seconds`, `sanzu_sink_insert_seconds`, `sanzu_sink_insert_rows`, `sanzu_sink_detail_lookups_total` | lookup and INSERT cost |
 | `sanzu_block_in_flight_rows`, `sanzu_block_budget_wait_seconds` | the memory budget |
 | `sanzu_provenance_duplicate_rows`, `sanzu_provenance_check_age_seconds` | the scheduled check for duplicate (partition, offset) pairs in raw ([migration 0204](schema.md)) |
 
 Alerts: SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates,
-SanzuProvenanceCheckStale, SanzuRollupMismatch. Each has an entry in the [runbook](operations-runbook.md).
+SanzuProvenanceCheckStale, SanzuRollupMismatch, and SanzuSinkGhostClimb (warning: ghost bumps in every 2-minute window for 10 minutes).
+Each has an entry in the [runbook](operations-runbook.md).
 
 ## Choosing a mode, and changing it
 
@@ -181,3 +273,22 @@ Docker: set `SANZU_DELIVERY` in `.env` and `make up` (it recreates the one Conne
 are removed (`connect.blocks.*` replaces them); setting them fails the render. Migration 0203 raises the deduplication window on `flows_local`
 and the rollup tables and re-creates the Distributed table with a new sharding key; it also blocks
 lightweight `DELETE` on raw (see [schema](schema.md)).
+
+### Upgrading a cluster that ran the pre-release exactly-once sink
+
+This applies only if the cluster already ran the unreleased 0203 that built the projection `prov_bm` (since replaced by `prov_units`). A fresh install and an upgrade from 0.1.1
+need none of it: 0203 creates the column and `prov_units`, and 0215 does nothing.
+
+1. **Scale Connect to 0 before you upgrade**, and wait for the pods to be gone. The chart's Connect Deployment rolls, so old and new pods would
+   overlap, and old first-offset tokens next to new unit tokens can store rows twice.
+2. Upgrade, which applies migration 0215 (column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units`, which replaces `prov_bm`).
+3. At a quiet time, build the projection for existing parts:
+   `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units`
+   (a background mutation). Until it finishes, lookups that touch older parts are slower, still correct.
+4. Start Connect.
+
+With Docker, stop the Connect container before you upgrade, for the reason in step 1.
+
+With Helm, `helm upgrade` runs 0215 in its pre-upgrade hook and then sets the replica count from your values again, so Connect can start before
+step 3. That is safe for the reason in step 3. The upgrade also adds the `error` grant; Connect refuses to start until ClickHouse has it.
+

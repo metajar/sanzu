@@ -13,8 +13,9 @@ commit); the control was re-run on the final image and its table is under Result
 ## Exactly-once mode
 
 `SANZU_DELIVERY=exactly-once` (the Sanzu Connect pipeline with the `sanzu_block` processor and the
-`sanzu_clickhouse` output: claims, dedup tokens `<topic>:<partition>:<first offset>:<first row's time>:s<number of shards>[:v<n>]` (`:v<n>` = the counter of a fresh token after a lost claim; `parseClaimToken` in `enrichers/sink/heal.go`), the
-`prov_bm` lookup before every INSERT, identical retry of an unknown-outcome INSERT, visibility hold,
+`sanzu_clickhouse` output: claims, dedup tokens `<topic>:<partition>:d<YYYYMMDD>:u<n>:s<number of shards>` (the unit index, [delivery.md](../delivery.md#how-it-works); the results below dated before this change used
+`<topic>:<partition>:<first offset>:<first row's time>:s<number of shards>[:v<n>]` and the projection `prov_bm`; `parseClaimToken` in `enrichers/sink/heal.go` still reads that form), the
+`prov_units` lookup before every INSERT, identical retry of an unknown-outcome INSERT, visibility hold,
 predecessor watchdog, heal of a part whose rollup pushes may not have run; design in
 `docs/delivery.md`). `make test-eo-faults` runs `tests/insert_faults.py` against it, `make test-insert-faults`
 runs the same harness against the at-least-once pipeline as the control, and `make test-eo-2shard` runs four
@@ -157,13 +158,24 @@ unanswered (`system.processes` / `query_log` by its address; up to 6 freezes, el
 unanswered INSERT identically, and with the block ids gone that would store it twice, which is the window violation
 itself and not what a replay does.
 
-**Open finding (sink, 2026-12-12): a second consumer joining under backlog can store rows twice.** Seen in 3 of the
+**Closed finding (sink, 2026-12-12): a second consumer joining under backlog could store rows twice.** Seen in 3 of the
 `replay-late` attempts, once with sink DEBUG logs (`EO_LOG_LEVEL=DEBUG`) on an attempt that missed before anything
 was frozen or the window changed. The old owner of partitions 12 and 13 was still writing its buffered blocks after
 the new owner had started on them. The new owner looked up stored rows, spent 9 s confirming the hits, then sent an
-INSERT that still held 647 + 358 rows the old owner had inserted after that lookup. Its first offset differs from
-the old owner's, so the token differs and the dedup window does not catch it: 1,005 duplicate rows. `replay-late`
-keeps failing on this until the sink is fixed.
+INSERT that still held 647 + 358 rows the old owner had inserted after that lookup: 1,005 duplicate rows.
+**Root cause:** the old owner was a zombie whose Kafka stream had a hole (records the new owner stored, and the old one
+never had), so the two writers' claims had different first offsets, got different first-offset tokens, and Keeper kept
+both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker of a revoked partition.
+**Fix:** tokens are now the unit index of the cell, which fences a stale writer whatever it holds
+([delivery.md](../delivery.md#how-it-works)), and the Connect build is patched
+([delivery.md](../delivery.md#redpanda-connect-patch)). Results with the fix:
+<!-- TODO(lead): test-eo-faults results with unit tokens -->
+
+**Deduplication records are cleared between faults (exactly-once).** Each fault deletes its rows afterwards, and the
+next one writes into the same partition-day cells, where the deleted rows' records would be ghosts that each cost a
+settle. So the harness then lowers `replicated_deduplication_window` to 1 on `flows_local` and the rollup locals until
+the old records are gone, restores it and verifies it (`clear_dedup_records()`). This is cleanup between faults: no
+assertion changed.
 
 **How `mv-race` arms its constraint.** `ADD`/`DROP CONSTRAINT` on a Replicated table runs on one replica per shard
 and the others apply it from the replication log, so writer A's INSERT could land where it was not yet in force.

@@ -93,7 +93,7 @@ each exactly once, and a second run must replay none.
 
 `SANZU_DELIVERY=exactly-once` (Helm `connect.delivery`, the default) makes `replay.sh` run `replay.yaml`. An `insert` record goes through the sink `sanzu_clickhouse` in its `rows` mode, the same code as the pipeline:
 
-- the sink first looks the row up by the `flows-raw` partition and offset the row itself carries (`kafka_partition` and `kafka_offset` in its JSON: the provenance of the original record, not the DLQ topic's own partition and offset) (the `prov_bm` projection, [schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)) and **does not insert a row that is stored**; the rest goes with the deduplication token `sanzu-dlq:<topic>:<partition>:<offset>` of the record's first dead-lettering and is re-sent after any error until ClickHouse acknowledges it;
+- the sink first looks the row up by the `flows-raw` partition and offset the row itself carries (`kafka_partition` and `kafka_offset` in its JSON: the provenance of the original record, not the DLQ topic's own partition and offset) (the `prov_units` projection, [schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)) and **does not insert a row that is stored**; the rest goes with the deduplication token `sanzu-dlq:<topic>:<partition>:<offset>` of the record's first dead-lettering and is re-sent after any error until ClickHouse acknowledges it;
 - the sink sends the row to its shard itself, so `REPLAY_SHARDS` is not used;
 - a row ClickHouse rejects as bad data goes back to `flows-dlq` (`redlq`), as before.
 

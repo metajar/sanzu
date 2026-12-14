@@ -7,6 +7,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+- Fixed, exactly-once mode (unreleased): a partition hand-over could store rows twice. An old owner still writing, whose Kafka stream had a hole,
+  claimed at another first offset than the new owner, so their tokens differed and ClickHouse kept both (1,005 rows in one fault run).
+  - Tokens are now `<topic>:<partition>:d<YYYYMMDD>:u<n>:s<shards>`, `n` the unit index of the cell (partition, day, shard): the smallest one
+    no committed unit uses. A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
+    The sink holds (blocked `visibility`, WARN) when an insert outcome is unknown, evidence is missing, or its own rows are counted but not
+    confirmable.
+  - Schema: column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units` in place of `prov_bm`; migration `0215` for clusters that
+    ran the pre-release `0203`. It does not materialize the projection: run
+    `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units` by hand.
+  - `sanzu_ingest` needs `error` on `system.part_log`; in exactly-once mode Connect refuses to start without it, or without the column and
+    projection.
+  - New counter `sanzu_sink_ghost_bumps_total` and alert `SanzuSinkGhostClimb`. New condition: do not remove raw rows written in the last hour
+    without the [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
+  - Redpanda Connect 4.121.0's `kafka_franz` rebuilt the tracker of a revoked partition and committed for a partition it had lost. The Sanzu
+    build patches it (pinned by version and sha256; upstream issue drafted, not filed). A revoke between the poll returning and the generation
+    read is still missed. Bento 1.23.0's `kafka_franz` has the same bug (source reading) and is not patched.
+  - **Upgrading a cluster that ran the pre-release exactly-once sink:** scale Connect to 0 first (a rolling update would mix old and new tokens
+    and can duplicate), upgrade (applies `0215`), materialize `prov_units` at a quiet time, then start Connect
+    ([steps](docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)). Fresh installs and upgrades from 0.1.1 need none
+    of this.
+
 - Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
   `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
   record that has a non-minimal tag or length anywhere Connect's decoder reads, whatever `drop_large_unknown_fields` says
@@ -49,12 +70,12 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   `tests/enrich_metric_labels.py` in `make test` keeps it so).
 - **Exactly-once delivery into raw** ([docs/delivery.md](docs/delivery.md)), the new default
   (`connect.delivery: exactly-once`, Docker `SANZU_DELIVERY`). Connect cuts each partition into blocks with a
-  gapless sequence, looks up which (partition, offset) pairs ClickHouse already holds (projection `prov_bm`,
-  migration 0203, about 0.007 bytes per row) and inserts only the rest, one claim (rows of one day) per INSERT with a
+  gapless sequence, looks up which (partition, offset) pairs ClickHouse already holds (projection `prov_units`,
+  migration 0203; about 0.007 bytes per row) and inserts only the rest, one claim (rows of one day) per INSERT with a
   deterministic `insert_deduplication_token`; an unknown outcome is retried identically, which also heals rollups
   after a failed materialized-view push. Raw holds each record once across Connect kills, lost replies, replica
   crashes, rebalances and replays while the row is in raw; rollups are exact except after an in-ClickHouse
-  materialized-view write failure (then short), or that combined with a same-position race (then short or over):
+  materialized-view write failure (then short), or that combined with a same-unit-index race (then short or over):
   counted when the sink can see it, reported by the reconciliation, and fixed by a rebuild from raw after the
   provenance audit shows raw is clean. Conditions and what is not
   covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode; throughput
@@ -73,7 +94,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     `enable_block_number_column`); only parts merged before 0205, or whose rows were deleted, are counted. A part (or merge or mutation source) with no creating event in
     the logs is skipped only when Keeper's deduplication records prove it older than `identical_retry_timeout`, else counted (`no_log`); for about
     12 minutes after a ClickHouse replica crash this can count with nothing short (lost log rows): the rollup reconciliation confirms. Needs `system.part_log` and `system.query_log` enabled and column grants for
-    `sanzu_ingest` (users.xml, chi.yaml); without them the heal counts (`no_log`) and never blocks ingestion. Connect refuses to
+    `sanzu_ingest` (users.xml, chi.yaml); without them the heal counts (`no_log`) and never blocks ingestion (`error` on `part_log` is required: see above). Connect refuses to
     start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice
     `identical_retry_timeout`.
   - Every sink INSERT is parsed as one block (`input_format_parallel_parsing=0`, `max_insert_block_size=1048576`,
