@@ -181,6 +181,7 @@
   <li>Security: one malformed record on <code>flows-raw</code> crash-looped Connect. It now goes to <code>flows-dlq</code>.</li>
   <li>Valid records with an unknown field numbered 2^22 or more, or a tag padded to 10 bytes, went to <code>flows-dlq</code>.</li>
   <li>Exactly-once ingestion stalled on Kubernetes.</li>
+  <li>Docker: Grafana was OOM-killed at its 256M memory limit and restarted in a loop. The limit is now 512M (Helm: request 384Mi, limit 1Gi).</li>
 </ul>
 <h3 id="v020-upgrade">Upgrade from 0.1.1</h3>
 <p>Follow <a href="https://github.com/metajar/sanzu/blob/main/docs/upgrade-0.2.0.md"><code>docs/upgrade-0.2.0.md</code></a> (Helm and Docker). A plain <code>helm upgrade</code> is not enough: the guide adds a Secret key, applies the ClickHouseInstallation first, stops Connect while the migrations run, and afterwards lists and drops the renamed <code>system.*_0</code> log tables (on Docker it also restarts ClickHouse). Its Helm steps were followed end to end from 0.1.1 on the 3-node k3s lab (Helm 4); Helm 3, GitOps tools and the Docker steps as a whole are untested, and the guide says what else was not run. The steps in short, on this site: <a href="../operate/helm-install.html#upgrading-from-0-1-1">Install on Kubernetes</a>. Two changes are one-way: after migration <code>0213</code> you cannot return to a chart without tiered raw storage, and 5-minute sketches older than 30 days are deleted.</p>

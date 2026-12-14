@@ -542,8 +542,9 @@ grafana:
     size: 1Gi
     storageClass: ""
   # The ClickHouse plugin needs headroom on its first query (a 384Mi limit restarted it in kind).
+  # Grafana 13.3.2 uses about 335Mi on the k3s lab, so the request is 384Mi.
   resources:
-    requests: {cpu: 100m, memory: 256Mi}
+    requests: {cpu: 100m, memory: 384Mi}
     limits: {memory: 1Gi}
   dashboardLabel: grafana_dashboard
   # Folder for the dashboard ConfigMaps, as an annotation the Grafana sidecar can read

@@ -529,6 +529,10 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 <!-- sink-handoff-race (lead 45029451): the exactly-once sink fix entry (raw duplicates when a partition changes owner under backlog) goes here, first in Fixed. Remove this comment when it is written. -->
 
+- Docker: Grafana (`grafana/grafana:13.3.2`) was OOM-killed at its 256M memory limit during `make up` and restarted in a
+  loop. The limit in `deploy/docker/grafana.yaml` is now 512M; with every dashboard panel queried, Grafana peaked at about
+  316 MiB of anonymous memory. Helm: the Grafana memory limit stays 1Gi; the request is now 384Mi, up from 256Mi (Grafana uses
+  about 335Mi on the k3s lab).
 - Valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
   `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
   record that has a non-minimal tag or length anywhere Connect's decoder reads, whatever `drop_large_unknown_fields` says

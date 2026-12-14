@@ -459,7 +459,7 @@
     <tr><td><code>grafana.persistence.size</code></td><td><code>1Gi</code></td><td>Volume size.</td></tr>
     <tr><td><code>grafana.persistence.storageClass</code></td><td><code>""</code></td><td>Storage class.</td></tr>
     <tr><td><code>grafana.resources.requests.cpu</code></td><td><code>100m</code></td><td>CPU request.</td></tr>
-    <tr><td><code>grafana.resources.requests.memory</code></td><td><code>256Mi</code></td><td>Memory request.</td></tr>
+    <tr><td><code>grafana.resources.requests.memory</code></td><td><code>384Mi</code></td><td>Memory request. Grafana 13.3.2 uses about 335Mi on the k3s lab.</td></tr>
     <tr><td><code>grafana.resources.limits.memory</code></td><td><code>1Gi</code></td><td>Memory limit. The ClickHouse plugin needs headroom on its first query.</td></tr>
     <tr><td><code>grafana.dashboardLabel</code></td><td><code>grafana_dashboard</code></td><td>Label on the dashboard ConfigMaps.</td></tr>
     <tr><td><code>grafana.dashboardFolderAnnotation</code></td><td><code>grafana_folder</code></td><td>Annotation key for the folder, for a Grafana sidecar.</td></tr>
