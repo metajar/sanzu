@@ -861,8 +861,11 @@ func (f *fakeCH) KeeperParts(ctx context.Context, day int, shard int) ([]KeeperP
 		}
 		k := KeeperPart{Name: f.partName(p)}
 		for _, r := range f.reps[shard] {
-			if !f.isDown(r) && p.visibleOn(r, now) {
-				k.CoveredOn = append(k.CoveredOn, r)
+			if p.visibleOn(r, now) {
+				k.ListedBy = append(k.ListedBy, r)
+				if !f.isDown(r) {
+					k.CoveredOn = append(k.CoveredOn, r)
+				}
 			}
 		}
 		out = append(out, k)

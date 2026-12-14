@@ -91,20 +91,17 @@ func (f *podCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	case strings.Contains(q, "system.zookeeper") && strings.Contains(q, "/parts'") && strings.Contains(q, "startsWith(name"):
-		seen := map[string]bool{}
 		for sh, reps := range f.zkParts {
 			for name, parts := range reps {
-				if !strings.Contains(q, "'/zk/"+strconv.Itoa(sh)+"/replicas/"+name+"/parts'") {
+				path := "/zk/" + strconv.Itoa(sh) + "/replicas/" + name + "/parts"
+				if !strings.Contains(q, "'"+path+"'") {
 					continue
 				}
 				for _, pt := range parts {
 					if m := prefixRE.FindStringSubmatch(q); m != nil && !strings.HasPrefix(pt, m[1]) {
 						continue
 					}
-					if !seen[pt] {
-						seen[pt] = true
-						write(map[string]any{"name": pt})
-					}
+					write(map[string]any{"path": path, "name": pt})
 				}
 			}
 		}
@@ -582,7 +579,7 @@ func TestHealDeniedDetail(t *testing.T) {
 func TestKeeperPartsCoverage(t *testing.T) {
 	f := newPodCH()
 	f.zkParts = map[int]map[string][]string{
-		2: {"r0": {"20261210_1_1_0", "20261210_2_2_0"}, "r1": {"20261210_3_3_0", "20261210_4_4_0", "20261209_9_9_0"}},
+		2: {"r0": {"20261210_1_1_0", "20261210_2_2_0"}, "r1": {"20261210_1_1_0", "20261210_3_3_0", "20261210_4_4_0", "20261209_9_9_0"}},
 		1: {"r0": {"20261210_7_7_0"}},
 	}
 	f.active = map[string][]string{
@@ -609,6 +606,18 @@ func TestKeeperPartsCoverage(t *testing.T) {
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("got %v\nwant %v", got, want)
+	}
+	// who lists each part (the hold's ERROR names them): one entry per part, every replica listing it
+	listed := map[string][]string{}
+	for _, p := range parts {
+		slices.Sort(p.ListedBy)
+		listed[p.Name] = p.ListedBy
+	}
+	wantListed := map[string][]string{
+		"20261210_1_1_0": {"r0", "r1"}, "20261210_2_2_0": {"r0"}, "20261210_3_3_0": {"r1"}, "20261210_4_4_0": {"r1"},
+	}
+	if fmt.Sprint(listed) != fmt.Sprint(wantListed) || len(parts) != 4 {
+		t.Fatalf("listed by %v (%d parts)\nwant %v", listed, len(parts), wantListed)
 	}
 	// the replica holding the merge goes down: blocks 2..3 are covered nowhere that answers
 	f.set(func() { f.pods[3].down = true })

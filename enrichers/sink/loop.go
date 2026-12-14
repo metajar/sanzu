@@ -3,7 +3,9 @@ package sink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -30,6 +32,10 @@ type lookupOut struct {
 	// under any replica of the shard is covered by an Active part on a replica that answered this lookup:
 	// no committed unit of the cell can be missing from it (down, lagging or unread replicas included)
 	keeperOK bool
+	// for the operator (the hold's ERROR): replicas of the shard that did not answer, and the parts Keeper
+	// lists that no answering replica covers (keeper read only)
+	silent   []string
+	blockers []KeeperPart
 }
 
 type sendOutcome int
@@ -134,6 +140,7 @@ func (s *Sink) lookupK(ctx context.Context, ci claimInfo, rem []*item, keeper bo
 		for _, r := range topo.Replicas[ci.shard] {
 			if !answered[r] {
 				out.complete = false
+				out.silent = append(out.silent, r)
 				s.cfg.Metrics.ReplicaSkipped(r, 1)
 			}
 		}
@@ -147,7 +154,7 @@ func (s *Sink) lookupK(ctx context.Context, ci claimInfo, rem []*item, keeper bo
 			}
 			if !covered {
 				out.keeperOK = false
-				break
+				out.blockers = append(out.blockers, kp)
 			}
 		}
 	}
@@ -414,10 +421,14 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		heldPast    bool                // a unit claim's hold passed the visibility timeout (logged once)
 		wantKeeper  bool                // read Keeper's committed parts before each lookup (lookupOut.keeperOK)
 		curKeeperOK bool                // the last lookup was vouched for by Keeper
+		curSilent   []string            // the last lookup: replicas of the shard that did not answer
+		curBlockers []KeeperPart        // the last lookup: Keeper's parts no answering replica covers
+		lastWhy     string              // the last reason the claim waited (warnWait)
 	)
 	// warnWait logs a claim that has been holding or settling for more than 30 s (counted from its
 	// first wait): once, then at most every 5 min.
 	warnWait := func(reason string) {
+		lastWhy = reason
 		now := s.cfg.Now()
 		if waitSince.IsZero() {
 			waitSince = now
@@ -455,10 +466,16 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			// deduplication record, which may expire while its replica is down (window 1 h).
 			keeperAsked := wantKeeper
 			wantKeeper = true
-			if !heldPast && (ownOK || keeperAsked) {
+			if !heldPast && keeperAsked { // logged on a lookup that read Keeper: it names what blocks the claim
 				heldPast = true
-				s.cfg.Log.Error("claim still holding after the visibility timeout: a replica, a part or the server logs it needs stay unreadable; it holds rather than risk a duplicate (check the shard's replicas and replication queue)",
-					"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "rows", len(rem))
+				why := lastWhy
+				if why == "" {
+					why = "visibility"
+				}
+				s.cfg.Log.Error("claim holding past the visibility timeout: it waits for the replicas and parts named here rather than risk a duplicate; bring them back, or drop a lost replica (SYSTEM DROP REPLICA on a surviving one)",
+					"partition", ci.partition, "day", ci.day, "shard", ci.shard, "first", rem[0].row.Offset, "rows", len(rem),
+					"held", s.cfg.Now().Sub(holdSince).Round(time.Second), "reason", why,
+					"silent_replicas", strings.Join(curSilent, ","), "blocking_parts", blockersText(curBlockers))
 			}
 			s.setBlocked(ci.partition, ReasonVisibility)
 			if err := s.sleep(ctx, s.cfg.BackoffMax); err != nil {
@@ -532,7 +549,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			if err != nil {
 				return nil, err
 			}
-			curKeeperOK = lk.keeperOK
+			curKeeperOK, curSilent, curBlockers = lk.keeperOK, lk.silent, lk.blockers
 			hits := lk.hits
 			// rows the lookup found that the detail query found too but could not confirm (a part on one
 			// replica, young, not in Keeper, or one whose committed copy it could not see)
@@ -955,4 +972,24 @@ func distinctExporters(rem []*item) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// blockersText: "part (listed by r1,r2); ..." for the hold's ERROR, at most 20 parts.
+func blockersText(ps []KeeperPart) string {
+	var b strings.Builder
+	for i, p := range ps {
+		if i == 20 {
+			fmt.Fprintf(&b, "; +%d more", len(ps)-i)
+			break
+		}
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		by := strings.Join(p.ListedBy, ",")
+		if by == "" {
+			by = "no replica"
+		}
+		fmt.Fprintf(&b, "%s (listed by %s)", p.Name, by)
+	}
+	return b.String()
 }

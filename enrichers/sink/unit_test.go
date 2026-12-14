@@ -391,7 +391,9 @@ func TestVisibilityHoldsWhileAPartIsOnlyOnADownReplica(t *testing.T) {
 	f.down[holder] = clock.Now().Add(5 * time.Hour)
 	f.cfg.pDown = 0
 
-	s, m := newTestSink(t, f, clock, func(c *Config) { c.VisibilityTimeout = 60 * time.Minute })
+	lc := &logCapture{}
+	s, m := newTestSink(t, f, clock, func(c *Config) { c.VisibilityTimeout = 60 * time.Minute; c.Log = slog.New(lc) })
+	hidden := f.partName(f.parts[0])
 	res, err := s.Write(context.Background(), testBlock(0, 1, 0, 9, t0))
 	if err != nil {
 		t.Fatal(err)
@@ -409,6 +411,23 @@ func TestVisibilityHoldsWhileAPartIsOnlyOnADownReplica(t *testing.T) {
 	}
 	if m.already.Load() != 10 {
 		t.Errorf("already_stored %d, want 10", m.already.Load())
+	}
+	// the operator's ERROR: once per claim, naming the down replica and the part only it holds
+	var errs []string
+	for _, r := range lc.recs {
+		if strings.HasPrefix(r, "claim holding past the visibility timeout") {
+			errs = append(errs, r)
+		}
+	}
+	if len(errs) != 1 {
+		t.Fatalf("%d hold ERROR lines, want 1: %v", len(errs), lc.recs)
+	}
+	t.Logf("%s", errs[0])
+	for _, k := range []string{"partition=0", fmt.Sprintf("day=%d", Day(t0, time.UTC)), "shard=0", "first=0", "rows=10", "silent_replicas=" + holder,
+		"blocking_parts=" + hidden + " (listed by " + holder + ")", "SYSTEM DROP REPLICA"} {
+		if !strings.Contains(errs[0], k) {
+			t.Errorf("hold ERROR lacks %q: %s", k, errs[0])
+		}
 	}
 }
 

@@ -862,7 +862,7 @@ func (b *HTTPBackend) KeeperParts(ctx context.Context, day int, shard int) ([]Ke
 	}
 	sort.Strings(paths)
 	prefix := sqlStr(strconv.Itoa(day) + "_")
-	kp, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT DISTINCT name FROM system.zookeeper WHERE path IN (%s) AND startsWith(name, %s)`,
+	kp, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT path, name FROM system.zookeeper WHERE path IN (%s) AND startsWith(name, %s)`,
 		strings.Join(paths, ","), prefix), params, tmo)
 	if err != nil {
 		return nil, false, err
@@ -890,14 +890,24 @@ func (b *HTTPBackend) KeeperParts(ctx context.Context, day int, shard int) ([]Ke
 			actives = append(actives, active{rep.host, lo, hi})
 		}
 	}
-	var out []KeeperPart
+	listed := map[string][]string{} // part -> Keeper replicas listing it
+	var names []string
 	for _, r := range kp {
 		name := jstr(r, "name")
+		if _, ok := listed[name]; !ok {
+			names = append(names, name)
+		}
+		rep := strings.TrimSuffix(strings.TrimPrefix(jstr(r, "path"), zk+"/replicas/"), "/parts")
+		listed[name] = append(listed[name], rep)
+	}
+	sort.Strings(names)
+	var out []KeeperPart
+	for _, name := range names {
 		lo, hi, ok := partBlocks(name)
 		if !ok {
 			return nil, false, nil // a name this check cannot read: no evidence
 		}
-		k := KeeperPart{Name: name}
+		k := KeeperPart{Name: name, ListedBy: listed[name]}
 		seen := map[string]bool{}
 		for _, a := range actives {
 			if a.lo <= lo && hi <= a.hi && !seen[a.host] {

@@ -396,5 +396,6 @@ type Backend interface {
 // that covers it (the same part, a merge or mutation of it). Empty CoveredOn: committed, readable nowhere.
 type KeeperPart struct {
 	Name      string
-	CoveredOn []string
+	CoveredOn []string // hosts with an Active part covering it
+	ListedBy  []string // Keeper replica names whose parts list holds it (for the operator: who has it)
 }
