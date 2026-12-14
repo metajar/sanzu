@@ -81,10 +81,14 @@ crash (verifier, 3b0a7da).
 2. Raw retention must outlast Kafka retention plus the longest consumer lag. The chart checks `retentionHours` + 24 h against the 15-day raw TTL
    (360 h). If a replayed row has already expired from raw, it is stored again and counted again in `flows_1h` (365 days). Rows with
    `time_received` = 0 land in 1970 and expire at once; replays of them always re-insert.
-3. A partition waits when a stored part is on a replica that does not answer, or the sink cannot confirm what it sees ([Holds](#holds)).
-   After `visibility_timeout` (60 minutes) such a wait ends: it proceeds and may store that block twice, which is counted
-   (`sanzu_sink_unverified_blocks_total`, critical). One hold has no timeout: when the sink needs the server logs to say whether its own INSERT
-   created a part and they cannot, it waits until they can. Kafka retention (48 h) is then the deadline.
+3. A partition waits while the sink cannot read something it must see: a replica holding a committed part is down or does not answer, parts are
+   still being fetched, or the sink's own INSERT cannot be confirmed ([Holds](#holds)). **This wait has no timeout** once the claim's INSERT has
+   returned OK, or while Keeper lists a committed part of that day that no answering replica holds: the sink waits rather than risk a duplicate,
+   and the partition stalls until the replica is back or dropped. **Kafka retention (48 h) is now your deadline:** records Kafka deletes before
+   they are read are lost. Act on [SanzuSinkPartitionBlocked](operations-runbook.md#sanzusinkpartitionblocked);
+   `SanzuKafkaRetentionHeadroomLow` and `SanzuKafkaRetentionHeadroomCritical` are the second signal. After `visibility_timeout` (60 minutes) a
+   claim still goes on, and may store a block twice (counted, `sanzu_sink_unverified_blocks_total`, critical), only if it has had no OK for an
+   INSERT of its own and Keeper shows that no committed part is unread, or if it is a DLQ replay row that keeps its own token.
 4. A partition that keeps failing transiently holds, with an alert, until the cause is fixed.
 5. The heal and the holds need ClickHouse `system.part_log` and `system.query_log` enabled (the defaults), and `sanzu_ingest` must have its column-level grants on them
    (`users.xml`, or `chi.yaml` in the chart), including `error` on `system.part_log`. In exactly-once mode the sink refuses to start without that
@@ -109,7 +113,9 @@ ClickHouse keeps the deduplication record of an INSERT after its rows are delete
 `replicated_deduplication_window_seconds` (3,600 s, the ClickHouse 26.8 default; Sanzu sets only the 100,000-block window). The sink's tokens
 repeat per cell, so rows written in the last hour leave records without rows behind ("ghosts"). An INSERT that lands on a ghost is
 deduplicated: it returns OK and stores nothing. The sink waits one settle (about 10 s), takes the next index and tries again, so a replay
-climbs the ghosts at about 10 s each, per partition-day-shard cell and per Connect process. Nothing is lost or stored twice; the partitions lag
+climbs the ghosts at about 10 s each, per partition-day-shard cell and per Connect process. An index is taken as a ghost only when Keeper lists no
+committed part of the day that the lookup did not read, and passing a ghost already recorded also needs every replica of the shard to answer, so a
+climb waits while such a replica is down. Nothing is lost or stored twice; the partitions lag
 (`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](operations-runbook.md#sanzusinkghostclimb)).
 
 How long that takes, reasoned from the index rule and not measured as a backfill: typically about nothing, because the records still alive sit at the top of the
@@ -146,8 +152,10 @@ Besides the conditions above, exactly-once rests on these, and can fail when the
   hides it (above). The reconciliation reports the difference.
 - **A process frozen longer than the deduplication window** between the lookup-age check (30 s) and the send of an INSERT: the record that would
   have stopped it has expired.
-- **The settle assumption behind every ghost bump**: an index whose rows and unit are still invisible a settle (10 s) after an OK is taken to
-  have no rows. A committed unit that stays invisible longer than that would be treated as a ghost; the visibility holds are what guard it.
+- **The proof behind every ghost bump**: an index whose rows and unit are still invisible a settle (10 s) after an OK, on a lookup for which
+  Keeper lists no committed part of the day that no answering replica holds, is taken to have no rows. This rests on Keeper listing every
+  committed part: a part's node and its deduplication record are written in one multi-request (from a reading of the ClickHouse 26.8.55.16
+  source).
 - **The ghost cache is per process**: a restarted Connect climbs the ghosts that are still live again.
 
 ### Out of scope
@@ -198,12 +206,16 @@ records, which are re-produced with new offsets and so stored again.
 The sink waits, rather than guess, when it cannot tell what is stored. A held claim shows as
 `sanzu_sink_partition_blocked_seconds{reason="visibility"}` and logs a WARN.
 
-- **A visibility or evidence gap**: a replica does not answer, parts are still being fetched, a unit's part cannot be judged, or a lookup hit
-  or counted unit cannot yet be confirmed. After `visibility_timeout` the claim goes on, counted (`sanzu_sink_unverified_blocks_total`).
-  If the wait was because the sink's own unit was counted but its rows could not be confirmed, the server logs decide before anything is sent
-  again.
+- **A visibility or evidence gap**: a replica does not answer, parts are still being fetched, a unit's part cannot be judged, Keeper lists a
+  committed part that no answering replica holds, or a lookup hit or counted unit cannot yet be confirmed.
 - **An unknown insert outcome**: an INSERT returned OK, its rows do not show up, and `system.part_log` cannot say whether it created a part or
   was deduplicated. No timeout.
+
+For a visibility or evidence gap, `visibility_timeout` decides only this. A claim that has had no OK for an INSERT of its own goes on once
+Keeper shows that every committed part of the day is on a replica that answered, counted (`sanzu_sink_unverified_blocks_total`); so does a DLQ
+replay row that keeps its own token. Every other claim keeps waiting, with no timeout, and logs one ERROR (`claim holding past the visibility
+timeout`) that names the silent replicas and the parts it waits for. The [runbook](operations-runbook.md#sanzusinkpartitionblocked) says what
+to do.
 
 A claim that takes a unit index is never ended as stored on a guess. The sink treats rows as stored without seeing them only when the server logs say its INSERT created
 a part and the rows still do not appear in their cell (rows whose own `kafka_partition`, `kafka_offset` or `time_received` differ from the
@@ -270,6 +282,12 @@ Docker: set `SANZU_DELIVERY` in `.env` and `make up` (it recreates the one Conne
 are removed (`connect.blocks.*` replaces them); setting them fails the render. Migration 0203 raises the deduplication window on `flows_local`
 and the rollup tables and re-creates the Distributed table with a new sharding key; it also blocks
 lightweight `DELETE` on raw (see [schema](schema.md)).
+
+### What at-least-once mode gets
+
+The sink changes (unit tokens, holds, ghost records) do not affect at-least-once mode: `pipeline-at-least-once.yaml` inserts through Connect's
+`http_client` output, not the sink. It only gets the column `sanzu_unit` (0 in its rows) and the projection `prov_units` from the migrations,
+and the [`kafka_franz` patch](#redpanda-connect-patch) in the Sanzu Connect image.
 
 ### Upgrading a cluster that ran the pre-release exactly-once sink
 

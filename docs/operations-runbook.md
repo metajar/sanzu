@@ -373,7 +373,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 | `reason` | What the sink waits for |
 |---|---|
 | `predecessor` | an earlier block of the same partition is not resolved yet (it is being retried or is held for one of the reasons below) |
-| `visibility` | a block that was stored is not visible on every ClickHouse replica yet, typically a replica that is down or far behind in replication. After `sink.visibilityTimeout` (60 min by default) the sink proceeds and may store that block twice: that is `SanzuSinkUnverified`. One case has no timeout: an INSERT returned OK, its rows do not show up, and the server logs cannot say whether it created a part (Connect logs "the server logs cannot say whether its INSERT created a part") |
+| `visibility` | something the sink must see before it goes on: typically a replica that is down or far behind in replication and holds a committed part, or an INSERT of its own that it cannot confirm (also when the server logs cannot say whether it created a part: "the server logs cannot say whether its INSERT created a part"). **The hold has no timeout** ([what to do](#reasonvisibility-what-to-do)) |
 | `transient` | ClickHouse keeps failing the INSERT or a lookup (down, overloaded, too many parts, timeouts). The sink retries without limit |
 | `config` | a configuration error: see `SanzuSinkConfigError` |
 
@@ -383,13 +383,32 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Panels.** *Pipeline health*, row *Exactly-once delivery*: *Blocked partitions*; *Consumer lag per partition*.
 
-**Act.** Fix what the reason names; the sink resumes by itself and needs no restart. Do not restart Connect to clear a hold: a restart re-reads the block and the lookup finds what is stored, so it only repeats the wait. If a replica will stay down for longer than `sink.visibilityTimeout`, expect `SanzuSinkUnverified`, then run the provenance audit ([schema.md](schema.md#audit)).
+**Act.** Fix what the reason names; the sink resumes by itself and needs no restart. Do not restart Connect to clear a hold: a restart re-reads the block and waits again, and it restarts the 60-minute clock of the ERROR below. For `reason="visibility"`, follow the steps below.
+
+### `reason="visibility"`: what to do
+
+The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h**: after that, records Kafka deletes unread are lost. `SanzuKafkaRetentionHeadroomLow` and `SanzuKafkaRetentionHeadroomCritical` are the second signal.
+
+1. **In the first hour** the ERROR is not there yet. Connect's log has the WARN `claim is waiting` (after 30 s, then every 5 minutes: reason, partition, day, token). Check `sanzu_sink_replicas_skipped_total{replica}`, and `system.replicas` and `system.replication_queue` on each replica.
+2. **After `sink.visibilityTimeout`** (60 min) a claim that keeps waiting logs one ERROR, `claim holding past the visibility timeout: ...`, with `partition`, `day`, `shard`, `silent_replicas` (the hosts that did not answer) and `blocking_parts` (`<part> (listed by <replica>)`, Keeper's replica names).
+3. **Bring the replica back** (start it, fix its disk or network). The sink resumes by itself. This loses nothing.
+4. **If the replica is lost for good**, drop it, on a surviving replica of the same shard, for raw and each rollup:
+
+   ```sql
+   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_local;
+   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_1m_local;
+   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_5m_local;
+   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_1h_local;
+   ```
+
+   `<r>` is the Keeper replica name (the one under `listed by`; `system.replicas.replica_name` on a live replica shows the naming), not the host name in `silent_replicas`. **This accepts the loss of the parts that exist only on that replica.** The sink keeps the replica list it read when it started, so dropping the replica may not be enough for a claim that had already sent an INSERT.
+   <!-- TODO(lead): the further step(s) after SYSTEM DROP REPLICA, as the demo shows -->
 
 ## SanzuSinkUnverified
 
 **Unreleased: exactly-once delivery mode only.** Critical. Two kinds, label `kind`.
 
-**Meaning, `kind="blocks"`.** In the last 30 minutes the sink inserted at least one block it could not prove was not stored already (`sanzu_sink_unverified_blocks_total`): it waited `visibilityTimeout` for a replica to show the block and then proceeded rather than hold the partition longer than Kafka keeps its data. **Raw may now hold those rows twice.** The same counter rises when the server logs say an INSERT created a part but its rows never appear in their cell (ERROR `claim not visible after repeated OK inserts`): the sink stops re-inserting and treats them as stored. Check that the rows carry their own `kafka_partition`, `kafka_offset` and `time_received`.
+**Meaning, `kind="blocks"`.** In the last 30 minutes the sink inserted at least one block it could not prove was not stored already (`sanzu_sink_unverified_blocks_total`): it waited `visibilityTimeout` for a block it could not see and then proceeded. A unit claim does that only before any OK of its own and when Keeper shows no committed part unread (otherwise it [holds without timeout](#reasonvisibility-what-to-do)); a DLQ replay row with its own token always does. **Raw may now hold those rows twice.** The same counter rises when the server logs say an INSERT created a part but its rows never appear in their cell (ERROR `claim not visible after repeated OK inserts`): the sink stops re-inserting and treats them as stored. Check that the rows carry their own `kafka_partition`, `kafka_offset` and `time_received`.
 
 **Meaning, `kind="rollups"`.** An INSERT stored rows in raw but the sink could not repeat it identically until ClickHouse acknowledged it within `sink.identicalRetryTimeout` (10 min by default), so a rollup (`flows_1m`, `flows_5m`, `flows_1h`) may be short of rows that raw holds (`sanzu_sink_rollups_unverified_total`).
 
@@ -455,7 +474,7 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 **Meaning.** Ghost bumps (`sanzu_sink_ghost_bumps_total`) in every 2-minute window for 10 minutes. The sink keeps finding unit tokens whose deduplication record outlived its rows: an INSERT under them returns OK, stores nothing, and after one settle (10 s) the sink takes the next index ([delivery.md](delivery.md#deleting-raw-rows-and-replaying-them)). The cause is rows removed inside the deduplication window (an hour) from days the sink still writes or is replaying: `ALTER TABLE ... DELETE`, `TRUNCATE`, `DROP PARTITION` or `DETACH PARTITION`.
 
-**Impact on accuracy.** None: nothing is lost or stored twice. The partitions lag by about 10 s per ghost, per partition-day-shard cell and Connect process. Lag that outlasts the 48 h of `flows-raw` would lose records.
+**Impact on accuracy.** None: nothing is lost or stored twice. The partitions lag by about 10 s per ghost, per partition-day-shard cell and Connect process. A climb also waits (`reason="visibility"`) while a replica of the shard is down. Lag that outlasts the 48 h of `flows-raw` would lose records.
 
 **Check.** Connect's log, `claim climbed deduplication records without rows` (WARN, with partition, day, shard, ghosts, stall). Was raw deleted or replayed in the last hour? `system.mutations` and `system.query_log`. Consumer lag.
 

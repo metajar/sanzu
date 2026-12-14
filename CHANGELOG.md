@@ -12,7 +12,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   - Tokens are now `<topic>:<partition>:d<YYYYMMDD>:u<n>:s<shards>`, `n` the unit index of the cell (partition, day, shard): the smallest one
     no committed unit uses. A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
     The sink holds (blocked `visibility`, WARN) when an insert outcome is unknown, evidence is missing, or its own rows are counted but not
-    confirmable.
+    confirmable; after its own OK, or while a committed part is on no answering replica, this hold has no timeout (see Known limitations).
   - Schema: column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units` in place of `prov_bm`; migration `0215` for clusters that
     ran the pre-release `0203`. It does not materialize the projection: run
     `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units` by hand.
@@ -566,6 +566,10 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Known limitations
 
+- **Exactly-once can stall a partition with no timeout.** A claim that needs a committed part held only by a replica that is down or does not
+  answer (or that cannot confirm its own INSERT) waits, rather than risk a duplicate. Before, it proceeded after `visibility_timeout` (60 min).
+  **Kafka retention (48 h) is now the operator's deadline**: bring the replica back or drop it within that time, or records are lost
+  ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)).
 - **At-least-once mode still double counts after a crash.** In `connect.delivery: at-least-once` (the 0.1.x
   pipeline), if Connect dies or loses ClickHouse's reply after ClickHouse stored a batch but before the offset is
   committed, the records are stored again in raw and all three rollups alike (measured with `async_insert=0`:

@@ -30,7 +30,7 @@ Connect memory limit 1G = the shipped default, no overrides):
   every rollup equal to raw in every fault, except two that break a condition on purpose**:
   `replica-down-timeout` (the sink gives up its visibility hold after `CONNECT_SINK_VISIBILITY_TIMEOUT` and stores
   the held blocks again: 11,944 and 96,000 duplicate rows, counted in `unverified_blocks`; `STRICT_EO=1` fails it,
-  see Sabotage) and `keeper-stall-nodedup` (dedup window set to 0 while Connect runs: 548 and 500 duplicate rows in
+  see Sabotage; that is how the sink behaved in these runs, it now holds, see `replica-down-timeout` below) and `keeper-stall-nodedup` (dedup window set to 0 while Connect runs: 548 and 500 duplicate rows in
   two of three runs, not counted; outside the guarantee). **Before that fix**, a rebalance stored one 1,000-row
   batch twice (`final17-full` `rebalance-stall`, `final19` `rebalance-leave-graceful`; finding 8). The at-least-once control, same faults, same
   data, produced up to 38,104 duplicate rows per replica (`connect-kill`) and 30,022 (`keeper-stall-nodedup`).
@@ -136,7 +136,7 @@ Connect memory limit 1G = the shipped default, no overrides):
 | `midnight`, `midnight-alt` | see above | claims across day partitions, replay with other block boundaries |
 | `rebalance-join`, `rebalance-leave-kill`, `rebalance-leave-graceful`, `rebalance-stall` | a second Connect joins / leaves (SIGKILL, SIGTERM) / both pause | cooperative-sticky hand-over: ownership, claims lost counted, no duplicate |
 | `zombie-late` | a Connect whose replies are delayed writes after its partition moved | a late writer cannot duplicate |
-| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold; after `CONNECT_SINK_VISIBILITY_TIMEOUT` the block is stored again and counted (`unverified_blocks`) |
+| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold. `replica-down-timeout`: the hold outlasts `CONNECT_SINK_VISIBILITY_TIMEOUT`, the alert fires, nothing is counted unverified, then the drain has no duplicate (below) |
 | `group-reset` | offsets reset to each partition's **first test record** (`GROUP_RESET_TO=start`, not the topic start; `earliest` is the topic start) | every replayed row `already_stored`, raw and rollups unchanged |
 | `replay-late` | both consumers frozen, window 0, one killed, the other replays its partitions (below) | `already_stored` >= 1, 0 duplicates |
 | `data-error-bisect` | one record violates a CHECK constraint | the block bisects: 9,999 stored, 1 in the DLQ, `unexplained` 0 |
@@ -180,6 +180,12 @@ next one writes into the same partition-day cells, where the deleted rows' recor
 settle. So the harness then lowers `replicated_deduplication_window` to 1 on `flows_local` and the rollup locals until
 the old records are gone, restores it and verifies it (`clear_dedup_records()`). This is cleanup between faults: no
 assertion changed.
+
+**`replica-down-timeout` expects a hold, not a counted duplicate.** The sink no longer proceeds after `visibility_timeout` when the part it
+needs is only on the stopped replica. The fault expects the hold to outlast `CONNECT_SINK_VISIBILITY_TIMEOUT`, `SanzuSinkPartitionBlocked` to
+fire, nothing counted unverified, and then a drain with no duplicate (it used to allow a counted duplicate). The `replica-down-timeout` results
+on this page are from the old behaviour. Results with the new one:
+<!-- TODO(lead): replica-down-timeout results -->
 
 **How `mv-race` arms its constraint.** `ADD`/`DROP CONSTRAINT` on a Replicated table runs on one replica per shard
 and the others apply it from the replication log, so writer A's INSERT could land where it was not yet in force.
@@ -520,7 +526,7 @@ failure lines (first lines of each):
 `STRICT_EO=1` removes the excusals:
 
 - `STRICT_EO=1 FAULTS=mv-fail-data` (exit 1): `mv-fail-data: sanzu_sink_rollups_unverified_total = 15`
-- `STRICT_EO=1 FAULTS=replica-down-timeout` (exit 1): `replica-down-timeout: exactly-once: 8596 duplicate rows in raw on clickhouse-01` (+10 more)
+- `STRICT_EO=1 FAULTS=replica-down-timeout` (exit 1, old behaviour: the sink no longer proceeds there): `replica-down-timeout: exactly-once: 8596 duplicate rows in raw on clickhouse-01` (+10 more)
 
 ### Findings
 
@@ -553,7 +559,7 @@ failure lines (first lines of each):
    head (`final15`, 253 s, `group-reset` 148 s, 151,704 rows `already_stored`, heals `mv_ok` 44 and 629, `rollups_unverified`
    0, `op=part_rows` 0 lines, `rowset_mismatch` 0 lines, 0 missing, rollups = raw). Alone, `group-reset` passed on
    the old image in 170 s.
-5. **Documented residual, not a bug**: `replica-down-timeout` stores a block twice by design after the visibility
+5. **Documented residual at the time, since removed** (the sink now holds instead): `replica-down-timeout` stored a block twice by design after the visibility
    timeout, and the sink counts the blocks (`unverified_blocks`), not their rows. Matrix A: 11,944 duplicate rows,
    `unverified_blocks` 2 (about 5,970 rows a block). Post-fix full run (`final22`): 96,000 duplicate rows,
    `unverified_blocks` 8 (12,000 rows a block on average), `claims_lost` 4. The duplicate count is the rows of the
@@ -978,7 +984,7 @@ FAULTS=catch-up SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py   # 9
 python3 tests/eo_tables.py report1.json report2.json   # markdown tables from REPORT_JSON files (several files of one fault = reps)
 # sabotage and STRICT_EO proofs of the exactly-once checks (each must exit 1), on a fresh stack:
 SABOTAGE=lose-raw SANZU_DELIVERY=exactly-once FAULTS=mv-fail-transient RECORDS=20000 python3 tests/insert_faults.py
-STRICT_EO=1 SANZU_DELIVERY=exactly-once FAULTS=replica-down-timeout python3 tests/insert_faults.py
+STRICT_EO=1 SANZU_DELIVERY=exactly-once FAULTS=replica-down-timeout python3 tests/insert_faults.py   # written for the old behaviour (a counted duplicate)
 make test-insert-faults                          # the at-least-once control: all seven faults; duration in the run table above
 FAULTS="retry-block stall" python3 tests/insert_faults.py   # a subset, on a running stack
 REPORT_JSON=/tmp/faults.json python3 tests/insert_faults.py # machine-readable results
