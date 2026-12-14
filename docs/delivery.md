@@ -182,14 +182,11 @@ records, which are re-produced with new offsets and so stored again.
    was dead-lettered by this writer, or in the counted cases under [Holds](#holds).
 6. **The unit index is the fence.** A *cell* is one Kafka partition, one day and one shard. Every claim INSERT of a cell carries an index `n`:
    the smallest index not used by a committed unit that the lookup saw (and not a ghost this process has proved). With no ghosts that is simply
-   the number of committed units, read in the same query as the stored offsets. An index is used once an INSERT under it commits, and a writer
-   only takes `n` after seeing every lower index used, so the used indices have no gaps. A writer with a stale view (a zombie after a rebalance,
-   a hole in its Kafka stream, a bisect, an identical retry, a lagging replica) has missed some committed unit and therefore computes an index
-   that is already used: Keeper drops its INSERT, and its next lookup shows what the winner stored. Two writers with the same view take the same
-   index and Keeper keeps one. This needs no ordering of first offsets. (It replaces the pre-release first-offset tokens, with which two writers
-   whose streams differed got different tokens for overlapping rows.) The fence lasts as long as ClickHouse remembers the token (3,600 s), well
-   above the longest time from a lookup to the last identical retry (30 s + 10 minutes). DLQ replay is different: a row that brings its
-   own token keeps it (with `:v<n>` after a lost claim).
+   the number of committed units, read in the same query as the stored offsets. A writer whose view is out of date (a zombie after a rebalance,
+   a hole in its Kafka stream, an identical retry, a lagging replica) lands on an index that is already used, so Keeper drops its INSERT and its
+   next lookup shows what the winner stored. It replaces the pre-release first-offset tokens. The fence lasts as long as ClickHouse remembers the
+   token (3,600 s). Why this is exact: section 3.3 of the design document, `exactly-once-design.md` (kept with the project's plans, not in this
+   repository). DLQ replay is different: a row that brings its own token keeps it (with `:v<n>` after a lost claim).
 7. **Hits are confirmed.** Whenever a lookup finds hits, a Detail query checks that each is in a committed part and that `time_received`
    matches. A hit held by another identity (a recreated topic, a manual INSERT with the same offset) is counted
    (`sanzu_sink_foreign_offsets_total`) and the row is inserted ([runbook](operations-runbook.md#sanzusinkforeignoffsets)). A unit is counted
