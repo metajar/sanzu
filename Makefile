@@ -41,6 +41,7 @@ test: ## Unit-level checks that need no running stack
 	python3 tests/connect_watch_selftest.py
 	tests/loadtest_static.sh
 	cd enrichers/build/connect && go test -count=1 ./golden/ ./flow/
+	tests/connect_patches.sh
 	cd enrichers/build/bento && go test -count=1 -run TestBentoForms ./flow/
 	tests/site_check.sh
 	python3 tests/provenance.py --static
