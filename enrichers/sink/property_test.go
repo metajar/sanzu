@@ -51,7 +51,8 @@ func TestBrokenVariantsFail(t *testing.T) {
 		n       int           // seeds (0: n)
 		timeout time.Duration // a hang counts as a violation
 	}{
-		{"no sequencing", Variant{NoSequencing: true}, 0, 3 * time.Second},
+		// (no sequencing is not here any more: the unit index of a claim fences two claims of one cell
+		// whatever their order, so blocks resolved in arrival order cost settles, not duplicates)
 		// the lookup of a claim reads one day, so rows of the other day are never seen: re-inserts forever
 		{"claim spanning two days", Variant{ClaimSpansDays: true}, 100, 700 * time.Millisecond},
 		// (with the heal off: the heal of stored parts would otherwise repair the rollups this variant shorts)
@@ -115,7 +116,7 @@ func TestBrokenVariantsFail(t *testing.T) {
 // only; 1894: hits on two replicas that both hold an uncommitted local part). The scenario
 // is deterministic in its faults; thread interleaving is not, so each runs several times.
 func TestRegressionSeeds(t *testing.T) {
-	for _, seed := range []int64{4749, 1894, 29937} {
+	for _, seed := range []int64{4749, 1894, 29937, 16196} {
 		for i := 0; i < 20; i++ {
 			if v := RunSimulation(seed, Variant{}, 20*time.Second, nil); len(v) > 0 {
 				t.Fatalf("seed %d run %d: %v", seed, i, v)

@@ -23,6 +23,7 @@ type lookupOut struct {
 	hits     map[int64]bool
 	complete bool
 	at       time.Time
+	units    unitView // the cell's committed units, from the same snapshot as hits (unit claims only)
 }
 
 type sendOutcome int
@@ -70,8 +71,9 @@ func sortedOffsets(items []*item) []int64 {
 	return offs
 }
 
-// lookup asks which rows of rem are stored (design 3.4) and whether every
-// replica of the claim's shard answered.
+// lookup asks which rows of rem are stored (design 3.4), counts the cell's committed units (from the
+// same snapshot: a unit committed after it cannot be counted while its rows are missing from hits) and
+// reports whether every replica of the claim's shard answered.
 func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut, error) {
 	offs := sortedOffsets(rem)
 	last := offs[len(offs)-1]
@@ -112,7 +114,17 @@ func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut
 			}
 		}
 	}
+	if s.unitClaim(ci, rem) {
+		if out.units, err = s.countUnits(ctx, ci, res.Units); err != nil {
+			return lookupOut{}, err
+		}
+	}
 	return out, nil
+}
+
+// unitClaim: the claim takes a unit index (UnitToken). Rows mode keeps a row's own token.
+func (s *Sink) unitClaim(ci claimInfo, rem []*item) bool {
+	return !ci.plain && !(s.cfg.Mode == "rows" && rem[0].row.Token != "")
 }
 
 // confirm keeps only the hits that are committed parts with a matching
@@ -212,7 +224,8 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 	return out, vanished, complete, young, nil
 }
 
-func (s *Sink) tokenFor(ci claimInfo, rem []*item, v int) string {
+// tokenFor: the claim's token at unit index n (v: rows mode's :v suffix of a row's own token).
+func (s *Sink) tokenFor(ci claimInfo, rem []*item, n, v int) string {
 	if ci.plain {
 		if s.cfg.Mode == "rows" && len(rem) == 1 {
 			return rem[0].row.Token // "" unless the row has its own token
@@ -227,7 +240,7 @@ func (s *Sink) tokenFor(ci claimInfo, rem []*item, v int) string {
 		}
 		return t
 	}
-	return Token(s.cfg.Topic, ci.partition, f.Offset, f.Time, s.topology().Shards, v)
+	return UnitToken(s.cfg.Topic, ci.partition, ci.day, n, s.topology().Shards)
 }
 
 func itoa(v int) string {
@@ -247,7 +260,8 @@ func itoa(v int) string {
 // sendIdentical re-sends the same INSERT until it returns OK. It gives up after
 // IdenticalRetryTimeout (ClickHouse must still hold the dedup block for the
 // identical retry to heal a rollup) and returns the data error for bad rows.
-func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertRequest, lookedUpAt time.Time) (sendOutcome, error) {
+// qids (may be nil) collects the query id of every attempt.
+func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertRequest, lookedUpAt time.Time, qids *[]string) (sendOutcome, error) {
 	start := s.cfg.Now()
 	b := s.cfg.BackoffInitial
 	first := true
@@ -262,6 +276,10 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 		}
 		first = false
 		t0 := s.cfg.Now()
+		req.QueryID = s.newQueryID()
+		if qids != nil {
+			*qids = append(*qids, req.QueryID)
+		}
 		err = s.be.Insert(ctx, req)
 		rel()
 		s.cfg.Metrics.Inserts(1)
@@ -322,15 +340,20 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 	var (
 		ownOK       bool // an INSERT of this claim returned OK
 		sent        = map[int64]bool{}
-		lastSentN   int // len(rem) at the last OK INSERT, until its effect was checked
-		v           int // token suffix counter
+		lastSentN   int      // len(rem) at the last OK INSERT, until its effect was checked
+		lastIdx     int      // unit index of that INSERT
+		lastUnit    bool     // that INSERT took a unit index (else: rows mode's own token)
+		lastQIDs    []string // its attempts' query ids
+		idx         int      // unit index of the next INSERT (from the last lookup)
+		noProg      int      // OKs at this position whose rows did not show up (reset by row progress)
+		v           int      // rows mode: :v suffix of a row's own token
 		holdSince   time.Time
 		holdB       = s.cfg.BackoffInitial
 		pendClear   bool      // the replication queue was found empty just before the next lookup
 		unverified  bool      // gave up an identical retry: a rollup may be short if rows turn out stored
 		settleSince time.Time // no progress, queue empty and complete since then (zero: not settling)
 		vanishSince time.Time // a hit has been invisible with a complete view since (zero: none)
-		freshOK     bool      // an INSERT under a fresh :v token returned OK
+		freshOK     bool      // rows mode: an INSERT under a fresh :v token returned OK
 		waitSince   time.Time // the claim has been holding or settling since (zero: not waiting)
 		lastWarn    time.Time
 		healDone    = map[string]bool{} // tokens whose heal was attempted in this resolve
@@ -347,8 +370,82 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		}
 		lastWarn = now
 		s.cfg.Log.Warn("claim is waiting", "reason", reason, "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset,
-			"rows", len(rem), "token", s.tokenFor(ci, rem, v), "waiting", now.Sub(waitSince).Round(time.Second))
+			"rows", len(rem), "token", s.tokenFor(ci, rem, idx, v), "waiting", now.Sub(waitSince).Round(time.Second))
 	}
+	// hold waits a backoff step before the next lookup (bounded by the visibility timeout); false: the
+	// timeout passed, the caller goes on (counted).
+	hold := func() (bool, error) {
+		if holdSince.IsZero() {
+			holdSince = s.cfg.Now()
+		}
+		if s.cfg.Now().Sub(holdSince) < s.cfg.VisibilityTimeout {
+			s.setBlocked(ci.partition, ReasonVisibility)
+			if err := s.sleep(ctx, holdB); err != nil {
+				return false, err
+			}
+			if holdB *= 2; holdB > s.cfg.BackoffMax {
+				holdB = s.cfg.BackoffMax
+			}
+			return true, nil
+		}
+		m.UnverifiedBlocks(1)
+		holdSince = time.Time{}
+		holdB = s.cfg.BackoffInitial
+		return false, nil
+	}
+	// giveUp ends the claim with its rows treated as stored (consult B): an INSERT of this claim
+	// created a part (the server logs say so; rows mode: a fresh :v token) and its rows never showed up
+	// in their cell, so the rows' stored identity differs from the one claimed. Inserting again would
+	// only add copies.
+	giveUp := func(verdict createdVerdict) {
+		m.UnverifiedBlocks(1)
+		s.cfg.Log.Error("claim not visible after repeated OK inserts: giving up re-inserting, rows treated as stored; check that the rows carry their own kafka_partition/kafka_offset/time_received",
+			"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "rows", len(rem), "index", lastIdx, "insert", verdict.String())
+	}
+	// awaitVerdict asks the server logs whether one of our INSERT attempts created a raw part. Unknown
+	// (part_log not readable, not flushed yet, the inserting replica not answering) never ends a claim:
+	// the claim holds (blocked, warned) and asks again until the logs say created or deduplicated.
+	awaitVerdict := func() (createdVerdict, error) {
+		b := s.cfg.BackoffInitial
+		for warned := false; ; warned = true {
+			verdict, err := s.insertCreated(ctx, ci, lastQIDs)
+			if err != nil || verdict != createdUnknown {
+				return verdict, err
+			}
+			if !warned {
+				s.cfg.Log.Warn("claim holds: the server logs cannot say whether its INSERT created a part (system.part_log column error readable by the sink's user? part_log and query_log enabled?)",
+					"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "rows", len(rem), "index", lastIdx)
+			}
+			warnWait("insert outcome unknown")
+			s.setBlocked(ci.partition, ReasonVisibility)
+			if err := s.sleep(ctx, b); err != nil {
+				return createdUnknown, err
+			}
+			if b *= 2; b > s.cfg.BackoffMax {
+				b = s.cfg.BackoffMax
+			}
+		}
+	}
+	// ghostBump counts an OK without progress after a settle (a deduplication record without rows, or
+	// one taken while we settled): per claim (logged when the claim ends) and in total
+	// (sanzu_sink_ghost_bumps_total, SanzuSinkGhostClimb).
+	var ghostBumps int
+	var ghostSince time.Time
+	ghostBump := func() {
+		if ghostBumps == 0 {
+			ghostSince = s.cfg.Now()
+		}
+		ghostBumps++
+		if gm, ok := m.(GhostMetrics); ok {
+			gm.GhostBumps(1)
+		}
+	}
+	defer func() {
+		if ghostBumps > 0 {
+			s.cfg.Log.Warn("claim climbed deduplication records without rows (ghosts: rows deleted or a partition dropped inside the deduplication window)",
+				"partition", ci.partition, "day", ci.day, "shard", ci.shard, "ghosts", ghostBumps, "stall", s.cfg.Now().Sub(ghostSince).Round(time.Second))
+		}
+	}()
 	for len(rem) > 0 {
 		var lk lookupOut
 		if !ci.plain {
@@ -358,7 +455,11 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				return nil, err
 			}
 			hits := lk.hits
-			s.cfg.Log.Debug("lookup", "p", ci.partition, "first", rem[0].row.Offset, "n", len(rem), "hits", len(hits), "complete", lk.complete, "ownOK", ownOK)
+			// rows the lookup found that the detail query found too but could not confirm (a part on one
+			// replica, young, not in Keeper, or one whose committed copy it could not see)
+			unconfirmed := 0
+			disagreed := false // count and confirm still disagree after the hold ran out
+			s.cfg.Log.Debug("lookup", "p", ci.partition, "first", rem[0].row.Offset, "n", len(rem), "hits", len(hits), "complete", lk.complete, "ownOK", ownOK, "units", len(lk.units.units), "gap", lk.units.gap)
 			// No fast path for hits seen on >= 2 replicas: after two unknown-outcome INSERTs on two
 			// replicas each holds its own uncommitted local part of the same token (design 2.2;
 			// property test seed 1894 loses rows when such hits are trusted).
@@ -371,6 +472,12 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				if hits, vanished, detailComplete, young, err = s.confirm(ctx, ci, rem, hits, sent); err != nil {
 					return nil, err
 				}
+				for o := range lk.hits {
+					if !hits[o] {
+						unconfirmed++
+					}
+				}
+				unconfirmed -= vanished // not found again: handled below (settle, then not stored)
 				if len(young) > 0 {
 					if err := s.healStored(ctx, ci, rem, young, healDone, seenAt); err != nil {
 						return nil, err
@@ -418,22 +525,13 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					}
 				}
 				if vanished > 0 {
-					if holdSince.IsZero() {
-						holdSince = s.cfg.Now()
+					again, err := hold()
+					if err != nil {
+						return nil, err
 					}
-					if s.cfg.Now().Sub(holdSince) < s.cfg.VisibilityTimeout {
-						s.setBlocked(ci.partition, ReasonVisibility)
-						if err := s.sleep(ctx, holdB); err != nil {
-							return nil, err
-						}
-						if holdB *= 2; holdB > s.cfg.BackoffMax {
-							holdB = s.cfg.BackoffMax
-						}
+					if again {
 						continue // look up again: the hit is either gone for good or its holder is silent
 					}
-					m.UnverifiedBlocks(1)
-					holdSince = time.Time{}
-					holdB = s.cfg.BackoffInitial
 				}
 			}
 			if len(hits) > 0 {
@@ -453,24 +551,78 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					m.RollupsUnverified(1)
 					unverified = false
 				}
-				if len(hits) > 0 {
-					// Progress: the claim now starts at a new first offset, i.e. under a new token. The
-					// :v counter and the fresh-OK evidence belong to the old position.
-					v, freshOK = 0, false
-				}
+				// Progress: the evidence about the old position (rows mode's :v counter and fresh OK, the
+				// OKs whose rows did not show up) belongs to it.
+				v, freshOK, noProg = 0, false, 0
 				rem = without(rem, hits)
 				holdSince = time.Time{}
 			}
 			if len(rem) == 0 {
 				break
 			}
+			unit := s.unitClaim(ci, rem)
+			if unit {
+				idx = s.index(ci, lk.units)
+			}
 			noProgress := ownOK && lastSentN > 0 && len(rem) >= lastSentN
+			if noProgress && lastUnit && unit && (unconfirmed > 0 || !lk.complete) {
+				// Count and confirm must agree before an OK without progress is read as lost (to another
+				// writer's INSERT, or to a ghost): a unit counted from commit evidence whose rows the detail
+				// query cannot confirm (a replica stopped answering between the two queries, or the committed
+				// part is not Active where the detail query looked) may be our own INSERT, and a new index
+				// would store its rows again (property seeds 16196, 29937). Hold until they agree; if they
+				// never do, the server logs decide below, from the first such OK.
+				warnWait("visibility: own rows found but not confirmed, or a replica did not answer")
+				again, err := hold()
+				if err != nil {
+					return nil, err
+				}
+				if again {
+					continue // lastSentN is kept: the no-progress verdict is re-evaluated
+				}
+				disagreed = true
+			}
+			if noProgress && lastUnit && unit && idx > lastIdx {
+				// None of our rows showed up, but the cell has more committed units than our index: the
+				// index was used by another writer's INSERT (ours was deduplicated). Go on at the new
+				// count. Unless it was our own INSERT whose rows are stored under another identity
+				// (offsets that differ from the metadata): from the second such OK on, the server logs
+				// decide (consult B, CE4).
+				noProg++
+				m.ClaimsLost(1)
+				if noProg >= 2 || disagreed {
+					verdict, err := awaitVerdict()
+					if err != nil {
+						return nil, err
+					}
+					if verdict == createdYes {
+						giveUp(verdict)
+						rem = nil
+						break
+					}
+				}
+				noProgress = false
+				lastSentN = 0
+				settleSince = time.Time{}
+			}
 			if !noProgress {
 				settleSince = time.Time{}
 			}
 			if ownOK && lastSentN > 0 && !noProgress {
 				m.ClaimsLost(1) // a shorter winner took the token
 				lastSentN = 0
+			}
+			if unit && lk.units.gap {
+				// a unit's part could not be judged (gone since the lookup, or its replica did not answer):
+				// the count is unknown, and an undercount is only safe inside the deduplication window
+				warnWait("visibility: a unit's commit evidence is missing")
+				again, err := hold()
+				if err != nil {
+					return nil, err
+				}
+				if again {
+					continue
+				}
 			}
 			if noProgress || !lk.complete {
 				// Either our OK INSERT stored nothing we can see (a winner took the token), or a
@@ -495,25 +647,21 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				if pend || noProgress && !lk.complete {
 					settleSince = time.Time{}
 					warnWait("visibility: replicas missing or parts still being fetched")
-					if holdSince.IsZero() {
-						holdSince = s.cfg.Now()
+					again, err := hold()
+					if err != nil {
+						return nil, err
 					}
-					if s.cfg.Now().Sub(holdSince) < s.cfg.VisibilityTimeout {
-						s.setBlocked(ci.partition, ReasonVisibility)
-						if err := s.sleep(ctx, holdB); err != nil {
-							return nil, err
-						}
-						if holdB *= 2; holdB > s.cfg.BackoffMax {
-							holdB = s.cfg.BackoffMax
-						}
+					if again {
 						continue // lastSentN is kept: the no-progress verdict is re-evaluated
 					}
-					m.UnverifiedBlocks(1)
 					s.cfg.Log.Error("claim unverified after visibility timeout: possible duplicate", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset)
-					holdSince = time.Time{}
-					holdB = s.cfg.BackoffInitial
 					if noProgress {
-						v++
+						if lastUnit && unit {
+							s.addGhost(ci, lastIdx)
+							idx = s.index(ci, lk.units)
+						} else {
+							v++
+						}
 					}
 				} else if noProgress {
 					// The winner's part is not visible and nothing is queued. Not yet proof that it is
@@ -530,7 +678,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						wait := s.cfg.Settle - lk.at.Sub(settleSince)
 						s.cfg.Log.Debug("settle", "p", ci.partition, "first", rem[0].row.Offset, "wait", wait)
 						if wait > 0 {
-							warnWait("settle: own INSERT acknowledged but the rows are not visible (token reused, or the row's identity differs from the one looked up)")
+							warnWait("settle: own INSERT acknowledged but the rows are not visible (index used without rows, or the row's identity differs from the one looked up)")
 							if err := s.sleep(ctx, wait); err != nil {
 								return nil, err
 							}
@@ -539,37 +687,62 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						}
 						settleSince = time.Time{}
 					}
-					if freshOK {
-						// An INSERT under a fresh :v token returned OK and, after a settle, the rows are
-						// still entirely invisible. OK under a token nobody used proves the rows are in a
-						// committed part (a concurrent writer with the same :v<n> would at least show its
-						// first row), so it is the lookup that cannot find them (their JSON identity
-						// differs from the one claimed). Inserting again would only add duplicates.
-						m.UnverifiedBlocks(1)
-						s.cfg.Log.Error("claim not visible after repeated OK inserts: giving up re-inserting, rows treated as stored; check that the rows carry their own kafka_partition/kafka_offset",
-							"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "versions", v)
-						rem = nil
-						break
+					if lastUnit && unit {
+						// Settled: neither our rows nor a unit at our index showed up. The index is used
+						// without rows (a ghost: its deduplication record outlived its part), or our own
+						// INSERT stored the rows outside this cell. The first time, take the next index;
+						// from the second time on (an index we bumped to), the server logs decide: our
+						// INSERT created a part: give up (consult B); it was deduplicated: another ghost,
+						// climb on; the logs cannot say: hold until they can (never treated as stored).
+						noProg++
+						if noProg >= 2 {
+							verdict, err := awaitVerdict()
+							if err != nil {
+								return nil, err
+							}
+							if verdict == createdYes {
+								giveUp(verdict)
+								rem = nil
+								break
+							}
+						}
+						m.ClaimsLost(1)
+						s.addGhost(ci, lastIdx)
+						ghostBump()
+						idx = s.index(ci, lk.units)
+					} else {
+						if freshOK {
+							// rows mode: an INSERT under a fresh :v token returned OK and, after a settle, the
+							// rows are still entirely invisible: it is the lookup that cannot find them.
+							giveUp(createdUnknown)
+							rem = nil
+							break
+						}
+						m.ClaimsLost(1)
+						v++
 					}
-					m.ClaimsLost(1)
-					v++
 				}
 			}
 			lastSentN = 0
 		}
 
-		req := InsertRequest{Rows: rowsOf(rem), Token: s.tokenFor(ci, rem, v), Shard: ci.shard, Partition: ci.partition, Day: ci.day}
+		unit := !ci.plain && s.unitClaim(ci, rem)
+		req := InsertRequest{Rows: rowsOf(rem), Token: s.tokenFor(ci, rem, idx, v), Shard: ci.shard, Partition: ci.partition, Day: ci.day}
+		if unit {
+			req.Unit = uint32(idx + 1)
+		}
 		s.cfg.Log.Debug("send", "p", ci.partition, "token", req.Token, "n", len(rem), "first", rem[0].row.Offset, "last", rem[len(rem)-1].row.Offset)
-		out, err := s.sendIdentical(ctx, ci, req, lk.at)
+		var qids []string
+		out, err := s.sendIdentical(ctx, ci, req, lk.at, &qids)
 		if err != nil && out != sendDataErr && out != sendGaveUp {
 			return nil, err
 		}
 		switch out {
 		case sendOK:
 			ownOK = true
-			// evidence for exactly this rem: an OK under a :v token (overwritten by every OK, cleared
-			// when rem shrinks)
-			freshOK = v > 0
+			// evidence for exactly this rem (overwritten by every OK, cleared when rem shrinks)
+			freshOK = !unit && v > 0
+			lastIdx, lastUnit, lastQIDs = idx, unit, qids
 			for _, it := range rem {
 				sent[it.row.Offset] = true
 			}
@@ -605,7 +778,8 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				rem = without(rem, stored)
 				continue
 			}
-			// the halves go through this loop again, with its lookups and holds
+			// the halves go through this loop again, with their own lookups and indices (a failed
+			// INSERT used no index)
 			return s.bisect(ctx, ci, rem, err)
 		}
 	}

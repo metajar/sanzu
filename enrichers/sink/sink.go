@@ -32,6 +32,12 @@ type Sink struct {
 	parts   map[int32]*partState
 	started bool
 
+	cmu   sync.Mutex
+	cells map[cellKey]*cellState // what this process proved about each cell's units
+
+	qidPrefix string
+	qidSeq    atomic.Uint64
+
 	bmu      sync.Mutex
 	blocked  map[int32]blockedState
 	reported map[reportKey]bool
@@ -83,7 +89,8 @@ func New(cfg Config, be Backend) *Sink {
 	drainCtx, drain := context.WithCancel(ctx)
 	s := &Sink{cfg: cfg, be: be, ctx: ctx, cancel: cancel, drainCtx: drainCtx, drain: drain,
 		sem:   make(chan struct{}, cfg.MaxInFlight),
-		parts: map[int32]*partState{}, blocked: map[int32]blockedState{}, reported: map[reportKey]bool{}}
+		parts: map[int32]*partState{}, blocked: map[int32]blockedState{}, reported: map[reportKey]bool{},
+		cells: map[cellKey]*cellState{}, qidPrefix: randomHex(6)}
 	s.loc.Store(time.UTC)
 	return s
 }
@@ -373,17 +380,36 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 	} else {
 		cctx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		// Claims of one cell (a cell's rows beyond max_rows) run one after the other in one chain: at
+		// the same time they would take the same unit index, and all but one would settle.
+		var chains [][]int
+		chainOf := map[cellKey]int{}
+		for k, c := range claims {
+			ck := cellKey{c.partition, c.day, c.shard}
+			if i, ok := chainOf[ck]; ok && !c.plain {
+				chains[i] = append(chains[i], k)
+				continue
+			}
+			if !c.plain {
+				chainOf[ck] = len(chains)
+			}
+			chains = append(chains, []int{k})
+		}
 		sem := make(chan struct{}, n)
 		var wg sync.WaitGroup
-		for k, c := range claims {
+		for _, chain := range chains {
 			sem <- struct{}{}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				defer func() { <-sem }()
-				ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
-				if allFails[k], errs[k] = s.resolve(cctx, ci, c.items); errs[k] != nil {
-					cancel() // the group fails as a whole: stop the others
+				for _, k := range chain {
+					c := claims[k]
+					ci := claimInfo{partition: c.partition, day: c.day, shard: c.shard, plain: c.plain}
+					if allFails[k], errs[k] = s.resolve(cctx, ci, c.items); errs[k] != nil {
+						cancel() // the group fails as a whole: stop the others
+						return
+					}
 				}
 			}()
 		}

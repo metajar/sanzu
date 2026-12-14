@@ -205,6 +205,12 @@ type Metrics interface {
 	RollupHeals(result string, n int)
 }
 
+// GhostMetrics is optional on Metrics: GhostBumps counts claims stepping past a deduplication record
+// without rows after a settle (sanzu_sink_ghost_bumps_total). A Metrics without it does not count them.
+type GhostMetrics interface {
+	GhostBumps(n int)
+}
+
 // NopMetrics discards everything.
 type NopMetrics struct{}
 
@@ -245,9 +251,15 @@ type Topology struct {
 
 // InsertRequest is one INSERT: the claim's rows, identical on every retry.
 type InsertRequest struct {
-	Rows      []*Row
-	Token     string // "" = none (rows without provenance)
-	Shard     int    // 0-based; ShardID is sent only when Shards > 1
+	Rows  []*Row
+	Token string // "" = none (rows without provenance)
+	// Unit is written into every row as sanzu_unit (the claim's index in its cell + 1, design 3.3);
+	// 0: none (rows without provenance, rows mode).
+	Unit uint32
+	// QueryID of this attempt (set per attempt by the sink, "" lets the server choose): InsertCreated
+	// asks the server logs whether an attempt created a part or was deduplicated.
+	QueryID   string
+	Shard     int // 0-based; ShardID is sent only when Shards > 1
 	Partition int32
 	Day       int
 	// dropMV: test only (the fake): the raw part commits and the rollup pushes die with the query,
@@ -273,6 +285,25 @@ type LookupResult struct {
 	Hits     []int64
 	Answered []string
 	RowsRead int64
+	// Units: every (replica, part, sanzu_unit > 0) of the cell (Day, Partition) stored on any replica,
+	// read in the same snapshot as Hits. The sink keeps the claim's shard and counts the units whose
+	// part is committed.
+	Units []UnitPart
+}
+
+// UnitPart: a part on a replica holds rows of this unit.
+type UnitPart struct {
+	Unit    uint32
+	Part    string
+	Replica string
+}
+
+// PartState is a part's commit evidence on one replica (as for PartHit).
+type PartState struct {
+	Part     string
+	Replica  string
+	Age      time.Duration
+	InKeeper bool
 }
 
 // PartHit is one stored row's part, for hit confirmation.
@@ -315,8 +346,11 @@ type PartOrigin struct {
 // a newer INSERT: the heal cannot use it and counts.
 var ErrBlockReused = errors.New("sink: block number reused by another INSERT")
 
-// RawRow is a stored row's identity.
-type RawRow struct{ Offset, Time int64 }
+// RawRow is a stored row's identity, and its sanzu_unit.
+type RawRow struct {
+	Offset, Time int64
+	Unit         uint32
+}
 
 // Backend is the ClickHouse side. The HTTP implementation is NewHTTPBackend;
 // tests use a fake.
@@ -342,4 +376,12 @@ type Backend interface {
 	// FetchesPending: a live replica has GET_PART entries for the day partition in
 	// system.replication_queue.
 	FetchesPending(ctx context.Context, day int, shard int) (bool, error)
+	// PartStates returns the age and Keeper listing of the named parts of the day partition on the
+	// replicas of the shard, and the replicas that answered. A part missing from the answer is gone
+	// from that replica (merged, or an uncommitted part dropped).
+	PartStates(ctx context.Context, day int, shard int, parts []string) ([]PartState, []string, error)
+	// InsertCreated reads the server logs (system.part_log) for the INSERT attempts with these query
+	// ids: created is true if one of them created a raw part on the shard; known is false when the logs
+	// have no entry for any of them (not flushed yet, disabled, expired).
+	InsertCreated(ctx context.Context, day int, shard int, queryIDs []string) (created, known bool, err error)
 }

@@ -612,6 +612,34 @@ tests:
               summary: "Partition 3 has not been inserted into ClickHouse for 17m 0s (transient)"
               description: "Connect connect:4195 has held partition 3 of flows-raw back for more than 15 minutes (reason transient). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md)."
 
+  # SanzuSinkGhostClimb: bumps every minute from 5m to 20m fire after 10 minutes of it and clear after;
+  # a 3-minute burst (connect-b) and a flat counter (connect-c) stay silent.
+  - name: sink ghost climb
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_ghost_bumps_total{job="connect", instance="connect:4195"}'
+        values: '0x4 1+1x15 16x40'
+      - series: 'sanzu_sink_ghost_bumps_total{job="connect", instance="connect-b:4195"}'
+        values: '0x4 1 2 3 3x50'
+      - series: 'sanzu_sink_ghost_bumps_total{job="connect", instance="connect-c:4195"}'
+        values: '7x60'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: SanzuSinkGhostClimb
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: SanzuSinkGhostClimb
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: connect:4195
+            exp_annotations:
+              summary: "Connect connect:4195 has been stepping past deduplication records without rows for over 10 minutes"
+              description: "The exactly-once sink of Connect connect:4195 keeps finding unit tokens whose deduplication record outlived its rows: rows were deleted or a partition dropped or detached inside the deduplication window (an hour) for days it still writes, for example a day deleted and replayed from Kafka. Each such record costs a claim one settle (about 10 s); nothing is lost or stored twice, but the partitions lag. The Connect log names the partition and day (claim climbed deduplication records without rows). Do not delete rows of the current or previous day while Connect writes them; it clears by itself once the sink is past the records."
+      - eval_time: 30m
+        alertname: SanzuSinkGhostClimb
+        exp_alerts: []
+
   # SanzuSinkUnverified: any rise of either counter in 30 minutes, then it clears.
   - name: sink unverified blocks and rollups
     interval: 1m

@@ -300,6 +300,21 @@ groups:
           summary: "Connect {{ $labels.instance }} could not confirm the rollups of {{ $value }} insert(s)"
           description: "An INSERT stored rows in raw, but the sink could not repeat it identically until it was acknowledged, so a rollup (flows_1m, flows_5m, flows_1h) may be short of rows raw holds. SanzuRollupMismatch reports it within about 30 minutes; a rebuild from raw is then exact (docs/rollups.md). For about 12 minutes after a ClickHouse replica crash (and 30 minutes more while this window holds the counts) this also fires when nothing is short (the crash lost the log rows the sink checks): confirm with the rollup reconciliation before acting (docs/operations-runbook.md, Rollup heals and unverified rollups)."
 
+      # Claims keep stepping past deduplication records without rows (ghosts): an INSERT under the next
+      # unit token returned OK, nothing showed up after the settle, and the server logs say it was
+      # deduplicated. Rows were deleted (DELETE, TRUNCATE, DROP/DETACH PARTITION) inside the deduplication
+      # window (an hour) in cells the sink still writes to, e.g. a day deleted and replayed. Each ghost
+      # costs one settle (about 10 s) per claim cell and Connect process; nothing is lost or stored twice,
+      # but the partitions lag meanwhile. sanzu_sink_ghost_bumps_total has no label: it exists from start.
+      - alert: SanzuSinkGhostClimb
+        expr: sum by (instance) (increase(sanzu_sink_ghost_bumps_total{job="connect"}[2m])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Connect {{ $labels.instance }} has been stepping past deduplication records without rows for over 10 minutes"
+          description: "The exactly-once sink of Connect {{ $labels.instance }} keeps finding unit tokens whose deduplication record outlived its rows: rows were deleted or a partition dropped or detached inside the deduplication window (an hour) for days it still writes, for example a day deleted and replayed from Kafka. Each such record costs a claim one settle (about 10 s); nothing is lost or stored twice, but the partitions lag. The Connect log names the partition and day (claim climbed deduplication records without rows). Do not delete rows of the current or previous day while Connect writes them; it clears by itself once the sink is past the records."
+
       # Another row already holds a flows-raw (partition, offset) in raw: the lookup finds the identity but the
       # claim's own row is not there (a topic recreated the same day, or manual inserts reusing provenance).
       # The sink treats the block as not stored and inserts it; that is correct but worth a look. The counter

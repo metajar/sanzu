@@ -1,8 +1,9 @@
 #!/bin/sh
 # Schema of exactly-once delivery on the running Docker stack (`make up` first; `make
 # test-exactly-once-schema` does both). Quiet on success; non-zero with a reason on failure.
-#  (a) migration 0203, on both replicas: projection prov_bm on flows_local is defined as in
-#      docs/delivery.md and built for every active part; the offset lookup of the sink is answered
+#  (a) migrations 0203 and 0215, on both replicas: column sanzu_unit on flows_local and sanzu.flows;
+#      projection prov_units on flows_local is defined as in 0203/0215 and built for every active part
+#      (prov_bm, its pre-release predecessor, is gone); the unit lookup of the sink is answered
 #      from it (EXPLAIN names the projection); replicated_deduplication_window is 100000 on
 #      flows_local and the three rollup locals; sanzu.flows shards by cityHash64(kafka_partition,
 #      kafka_offset) and has the columns of flows_local.
@@ -40,27 +41,30 @@ URL="http://localhost:$(envget CLICKHOUSE_HTTP_PORT 8123)/"
 q() { curl -sS --fail-with-body --data-binary "$1" "$URL"; }
 q "SELECT 1" >/dev/null 2>&1 || fail "ClickHouse HTTP not answering on $URL"
 
-# ---------------------------------------------------------------- (a) migration 0203
+# ---------------------------------------------------------------- (a) migrations 0203, 0215
 for r in $REPLICAS; do
     ddl=$(chx "$r" -q "SELECT create_table_query FROM system.tables WHERE database = 'sanzu' AND name = 'flows_local' FORMAT TSVRaw")
-    # the projection is part of the table definition, with the small granularity
-    printf '%s' "$ddl" | tr -s ' \n' ' ' | grep -q 'PROJECTION prov_bm (SELECT toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024), groupBitmapState(kafka_offset) GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024)) WITH SETTINGS (index_granularity = 64)' ||
-        fail "$r: flows_local has no projection prov_bm as migration 0203 defines it: $ddl"
+    # the column and the projection are part of the table definition, with the small granularity
+    printf '%s' "$ddl" | tr -s ' \n' ' ' | grep -q '`sanzu_unit` UInt32 DEFAULT 0' ||
+        fail "$r: flows_local has no column sanzu_unit UInt32 DEFAULT 0 (migration 0203 / 0215): $ddl"
+    printf '%s' "$ddl" | tr -s ' \n' ' ' | grep -q 'PROJECTION prov_units (SELECT toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024), sanzu_unit, groupBitmapState(kafka_offset) GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024), sanzu_unit) WITH SETTINGS (index_granularity = 64)' ||
+        fail "$r: flows_local has no projection prov_units as migrations 0203 / 0215 define it: $ddl"
+    printf '%s' "$ddl" | grep -q 'PROJECTION prov_bm' && fail "$r: flows_local still has projection prov_bm (0215 drops it): $ddl"
     # built for every active part with rows (new parts get it on insert, old ones by MATERIALIZE PROJECTION)
     got=$(chx "$r" -q "SELECT (SELECT count() FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' AND active AND rows > 0),
-                              (SELECT count() FROM system.projection_parts WHERE database = 'sanzu' AND table = 'flows_local' AND name = 'prov_bm' AND active) FORMAT TSV")
+                              (SELECT count() FROM system.projection_parts WHERE database = 'sanzu' AND table = 'flows_local' AND name = 'prov_units' AND active) FORMAT TSV")
     set -- $got
-    [ "$1" = "$2" ] || fail "$r: flows_local has $1 active parts but $2 prov_bm projection parts (is the MATERIALIZE mutation still running? system.mutations)"
-    # the sink's lookup is answered from the projection
+    [ "$1" = "$2" ] || fail "$r: flows_local has $1 active parts but $2 prov_units projection parts (is the MATERIALIZE mutation still running? system.mutations; a cluster upgraded through 0215 materializes by hand)"
+    # the sink's lookup (offsets and the cell's units per part) is answered from the projection
     # (a block that exists: for no data at all the planner reads nothing and needs no projection)
     blk=$(chx "$r" -q "SELECT kafka_partition, intDiv(kafka_offset, 1024), toYYYYMMDD(time_received) FROM sanzu.flows_local
                        WHERE kafka_partition != 65535 ORDER BY time_received DESC LIMIT 1 FORMAT TSV")
     [ -n "$blk" ] || fail "$r: no stored flow with provenance to look up (is the generator running?)"
     set -- $blk
-    explain=$(chx "$r" -q "EXPLAIN indexes = 1 SELECT groupBitmapState(kafka_offset) FROM sanzu.flows_local
-        WHERE toYYYYMMDD(time_received) = $3 AND kafka_partition = $1 AND intDiv(kafka_offset, 1024) BETWEEN $2 AND $2 + 3
-        GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024) FORMAT TSVRaw")
-    echo "$explain" | grep -q 'prov_bm' || fail "$r: the offset lookup does not read projection prov_bm: $explain"
+    explain=$(chx "$r" -q "EXPLAIN indexes = 1 SELECT _part, sanzu_unit, groupBitmapState(kafka_offset) FROM sanzu.flows_local
+        WHERE toYYYYMMDD(time_received) = $3 AND kafka_partition = $1
+        GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024), sanzu_unit, _part FORMAT TSVRaw")
+    echo "$explain" | grep -q 'prov_units' || fail "$r: the unit lookup does not read projection prov_units: $explain"
     for t in $TABLES; do
         w=$(chx "$r" -q "SELECT create_table_query FROM system.tables WHERE database = 'sanzu' AND name = '$t' FORMAT TSVRaw" |
             sed -n 's/.*replicated_deduplication_window = \([0-9]*\).*/\1/p')

@@ -55,6 +55,7 @@ type fpart struct {
 	shard       int
 	day         int
 	token       string
+	unit        uint32 // sanzu_unit of its rows (one INSERT, one unit)
 	rows        []frow
 	mvDropped   bool // the INSERT that created it was cancelled after the raw commit (rollup pushes lost)
 	local       string
@@ -91,6 +92,15 @@ type fakeCH struct {
 	S     int
 	reps  [][]string
 
+	// created: per INSERT attempt (query id) whether it created a committed raw part (part_log NewPart
+	// without error) or not (deduplicated, or an uncommitted 319 part). Absent: no log entry.
+	created map[string]bool
+	// script (test hook): forces the outcome of an INSERT before the random faults are drawn
+	script func(req InsertRequest) *scripted
+	// mislabel (test hook): the identity a row is stored under (its JSON says another partition,
+	// offset or time than its Kafka metadata)
+	mislabel func(r *Row) (p int32, o, t int64)
+
 	parts    []*fpart
 	nextID   int
 	shardSeq map[int]int
@@ -124,14 +134,31 @@ type fakeCH struct {
 	mergedNames              bool                          // Detail reports a hit's part under a merged name ("m<id>")
 }
 
+// scripted is a forced INSERT outcome (fakeCH.script).
+type scripted struct {
+	replica string        // the replica that takes the INSERT ("" : drawn)
+	unk319  bool          // Keeper outcome unknown and not committed: a local part on replica, error 319 (kept 1 h)
+	silent  time.Duration // committed in Keeper, but Active nowhere and queued nowhere for this long
+	lag     time.Duration // the other replicas fetch the part this long after it is Active (0: at once)
+}
+
 func newFake(clock *vclock, seed int64, S int, cfg faultCfg) *fakeCH {
+	return newFakeR(clock, seed, S, 2, cfg)
+}
+
+// newFakeR: R replicas per shard.
+func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 	f := &fakeCH{clock: clock, rng: rand.New(rand.NewSource(seed)), cfg: cfg, S: S,
-		mvFail: map[bkey]int{}, sig: map[bkey]string{}, down: map[string]time.Time{}, bad: map[identity]bool{}}
+		mvFail: map[bkey]int{}, sig: map[bkey]string{}, down: map[string]time.Time{}, bad: map[identity]bool{}, created: map[string]bool{}}
 	if cfg.window == 0 {
 		f.cfg.window = 100000
 	}
 	for s := 0; s < S; s++ {
-		f.reps = append(f.reps, []string{fmt.Sprintf("ch-%d-1", s+1), fmt.Sprintf("ch-%d-2", s+1)})
+		var reps []string
+		for r := 0; r < R; r++ {
+			reps = append(reps, fmt.Sprintf("ch-%d-%d", s+1, r+1))
+		}
+		f.reps = append(f.reps, reps)
 	}
 	for i := 0; i <= cfg.rollups; i++ {
 		f.keeper = append(f.keeper, &keeperTable{has: map[bkey]bool{}})
@@ -143,6 +170,46 @@ func newFake(clock *vclock, seed int64, S int, cfg faultCfg) *fakeCH {
 }
 
 func (f *fakeCH) markBad(p int32, o int64) { f.bad[identity{p, o, 0}] = true }
+
+// ghostToken registers a raw deduplication record without rows (its part was removed by TRUNCATE or
+// DROP PARTITION while the record stays in the window).
+func (f *fakeCH) ghostToken(shard, day int, token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.register(0, bkey{shard, day, token})
+}
+
+// expireKeeper drops every deduplication record (the cell was idle longer than the window).
+func (f *fakeCH) expireKeeper() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.keeper {
+		t.has, t.order = map[bkey]bool{}, nil
+	}
+}
+
+// hideOn makes the parts holding unit u of partition p invisible on replica r (rebuilt, not fetched
+// yet) and returns the function that shows them again (fetched).
+func (f *fakeCH) hideOn(p int32, u uint32, r string) (show func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var hidden []*fpart
+	for _, fp := range f.parts {
+		if fp.unit == u && len(fp.rows) > 0 && fp.rows[0].p == p {
+			if _, ok := fp.visibleAt[r]; ok {
+				delete(fp.visibleAt, r)
+				hidden = append(hidden, fp)
+			}
+		}
+	}
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for _, fp := range hidden {
+			fp.visibleAt[r] = f.clock.Now()
+		}
+	}
+}
 
 func (f *fakeCH) allReplicas() []string {
 	var out []string
@@ -264,6 +331,13 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 		f.mu.Unlock()
 		return errConn
 	}
+	var sc *scripted
+	if f.script != nil {
+		sc = f.script(req)
+	}
+	if sc != nil && sc.replica != "" {
+		rep = sc.replica
+	}
 	r := f.rng
 	errBefore := r.Float64() < f.cfg.pErrBefore
 	lost := r.Float64() < f.cfg.pLostReply
@@ -288,6 +362,12 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 		if f.bad[identity{row.Partition, row.Offset, 0}] {
 			bad = true
 		}
+	}
+	var forceSilent time.Duration
+	if sc != nil {
+		errBefore, lost, unk, committed319, delay = false, false, sc.unk319, false, 0
+		forceSilent = sc.silent
+		lag = sc.lag
 	}
 	f.mu.Unlock()
 	if delay > 0 {
@@ -318,10 +398,15 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 			f.evlog = append(f.evlog, fmt.Sprintf("%s INSERT p%d [%d..%d] n=%d tok=%s rep=%s unk=%v c319=%v lost=%v mvf=%v lag=%v", f.clock.Now().Format("15:04:05.000"), req.Partition, lo, hi, len(req.Rows), req.Token, rep, unk, committed319, lost, mvf, lag))
 		}()
 	}
-	// group rows by day (one part per (INSERT, day partition))
+	// group rows by day (one part per (INSERT, day partition)), as stored (a mislabelled row's JSON wins)
 	var days []int
 	byDay := map[int][]*Row{}
 	for _, row := range req.Rows {
+		if f.mislabel != nil {
+			cp := *row
+			cp.Partition, cp.Offset, cp.Time = f.mislabel(row)
+			row = &cp
+		}
 		d := Day(row.Time, time.UTC)
 		if _, ok := byDay[d]; !ok {
 			days = append(days, d)
@@ -345,7 +430,7 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 				f.shardSeq = map[int]int{}
 			}
 			f.shardSeq[req.Shard]++
-			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, local: rep, created: now,
+			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, unit: req.Unit, local: rep, created: now,
 				visibleAt: map[string]time.Time{}}
 			f.nextID++
 			for _, row := range rows {
@@ -360,6 +445,10 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 				act = time.Duration(r.Int63n(int64(f.cfg.activateMax)))
 				p.silentUntil = now.Add(act)
 			}
+			if forceSilent > 0 {
+				act = forceSilent
+				p.silentUntil = now.Add(act)
+			}
 			for _, rr := range f.reps[req.Shard] {
 				if rr == rep {
 					p.visibleAt[rr] = now.Add(act)
@@ -371,14 +460,22 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 				// Keeper outcome unknown and it did not commit: a local part that vanishes later
 				p.visibleAt = map[string]time.Time{rep: now}
 				p.discardAt = now.Add(time.Duration(1+f.rng.Intn(300)) * time.Second)
+				if sc != nil {
+					p.discardAt = now.Add(time.Hour)
+				}
 				f.parts = append(f.parts, p)
+				f.logCreated(req.QueryID, false)
 				continue
 			}
 			p.inKeeper = true
 			f.parts = append(f.parts, p)
+			f.logCreated(req.QueryID, true)
 			if req.Token != "" {
 				f.register(0, k)
 			}
+		}
+		if req.Token != "" && f.keeper[0].has[k] {
+			f.logCreated(req.QueryID, false) // deduplicated (part_log error 389), unless an earlier day created
 		}
 		if unk && !committed319 {
 			continue
@@ -464,6 +561,7 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 	}
 	hits := map[int64]bool{}
 	var answered []string
+	var units []UnitPart
 	for _, reps := range f.reps {
 		for _, r := range reps {
 			if f.isDown(r) {
@@ -474,10 +572,17 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 				if p.day != q.Day || !p.visibleOn(r, now) {
 					continue
 				}
+				inCell := false
 				for _, row := range p.rows {
-					if row.p == q.Partition && want[row.o] {
-						hits[row.o] = true
+					if row.p == q.Partition {
+						inCell = true
+						if want[row.o] {
+							hits[row.o] = true
+						}
 					}
+				}
+				if inCell && p.unit > 0 {
+					units = append(units, UnitPart{Unit: p.unit, Part: f.partName(p), Replica: r})
 				}
 			}
 		}
@@ -489,7 +594,7 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 			}
 		}
 	}
-	res := LookupResult{Answered: answered}
+	res := LookupResult{Answered: answered, Units: units}
 	for o := range hits {
 		res.Hits = append(res.Hits, o)
 	}
@@ -524,10 +629,7 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				}
 				for _, row := range p.rows {
 					if row.p == q.Partition && want[row.o] {
-						name := fmt.Sprintf("p%d", p.seq)
-						if f.mergedNames {
-							name = fmt.Sprintf("m%d", p.seq)
-						}
+						name := f.partName(p)
 						// the documented residual: a part first seen older than identical_retry_timeout (the sink was
 						// away for that long) whose rollup push failed cannot be healed by an identical re-send
 						if (p.mvDropped || f.mvTouched[[2]int64{int64(row.p), row.o}]) && now.Sub(p.created) >= 10*time.Minute {
@@ -693,9 +795,74 @@ func (f *fakeCH) PartRows(ctx context.Context, day int, partition int32, block i
 		}
 		for _, row := range p.rows {
 			if row.p == partition {
-				out = append(out, RawRow{row.o, row.t})
+				out = append(out, RawRow{Offset: row.o, Time: row.t, Unit: p.unit})
 			}
 		}
 	}
 	return out, answered, nil
+}
+
+func (f *fakeCH) partName(p *fpart) string {
+	if f.mergedNames {
+		return fmt.Sprintf("m%d", p.seq)
+	}
+	return fmt.Sprintf("p%d", p.seq)
+}
+
+// logCreated records an INSERT attempt in the fake's part_log (a created part is never overwritten).
+func (f *fakeCH) logCreated(qid string, created bool) {
+	if qid == "" || f.created[qid] {
+		return
+	}
+	f.created[qid] = created
+}
+
+// PartStates: age and Keeper listing of the named parts on the shard's live replicas.
+func (f *fakeCH) PartStates(ctx context.Context, day int, shard int, names []string) ([]PartState, []string, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sweep()
+	now := f.clock.Now()
+	want := map[string]bool{}
+	for _, n := range names {
+		want[n] = true
+	}
+	var out []PartState
+	var answered []string
+	for _, r := range f.reps[shard] {
+		if f.isDown(r) {
+			continue
+		}
+		answered = append(answered, r)
+		for _, p := range f.parts {
+			if p.day != day || p.shard != shard || !p.visibleOn(r, now) || !want[f.partName(p)] {
+				continue
+			}
+			out = append(out, PartState{Part: f.partName(p), Replica: r, Age: now.Sub(p.created), InKeeper: p.inKeeper})
+		}
+	}
+	return out, answered, nil
+}
+
+// InsertCreated: the fake's part_log by query id.
+func (f *fakeCH) InsertCreated(ctx context.Context, day int, shard int, qids []string) (bool, bool, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.noQueryLog {
+		return false, false, nil
+	}
+	if f.originsErr != nil {
+		return false, false, f.originsErr
+	}
+	known := false
+	for _, q := range qids {
+		c, ok := f.created[q]
+		if c {
+			return true, true, nil
+		}
+		known = known || ok
+	}
+	return false, known, nil
 }

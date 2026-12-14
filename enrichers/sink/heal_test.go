@@ -3,7 +3,6 @@ package sink
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 )
@@ -21,7 +20,7 @@ func firstProcessOf(t *testing.T, f *fakeCH, clock *vclock, blk Block) {
 	s1, _ := newTestSink(t, f, clock, nil)
 	armed := true
 	f.dropMV = func(req InsertRequest) bool {
-		if !armed || !strings.HasPrefix(req.Token, fmt.Sprintf("flows-raw:0:%d:", blk.Rows[0].Offset)) {
+		if !armed || len(req.Rows) == 0 || req.Rows[0].Offset != blk.Rows[0].Offset {
 			return false // only the INSERT of this block's claim is cancelled (not a heal of an older part)
 		}
 		armed = false
