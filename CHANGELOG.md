@@ -527,6 +527,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
+<!-- sink-handoff-race (lead 45029451): the exactly-once sink fix entry (raw duplicates when a partition changes owner under backlog) goes here, first in Fixed. Remove this comment when it is written. -->
+
 - Valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
   `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
   record that has a non-minimal tag or length anywhere Connect's decoder reads, whatever `drop_large_unknown_fields` says
