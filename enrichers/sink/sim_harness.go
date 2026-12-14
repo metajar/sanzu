@@ -26,6 +26,7 @@ type countMetrics struct {
 	ghostBumps                                 atomic.Int64
 	mu                                         sync.Mutex
 	heals                                      map[string]int
+	blockedMax                                 map[string]float64
 }
 
 func (m *countMetrics) healCount(result string) int {
@@ -44,10 +45,24 @@ func (m *countMetrics) Rows(r string, n int) {
 		m.dlq.Add(int64(n))
 	}
 }
-func (m *countMetrics) PartitionBlocked(int32, string, float64) {}
-func (m *countMetrics) ClaimsLost(n int)                        { m.claimsLost.Add(int64(n)) }
-func (m *countMetrics) UnverifiedBlocks(n int)                  { m.unverifiedBlocks.Add(int64(n)) }
-func (m *countMetrics) RollupsUnverified(n int)                 { m.rollupsUnver.Add(int64(n)) }
+func (m *countMetrics) PartitionBlocked(_ int32, reason string, sec float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.blockedMax == nil {
+		m.blockedMax = map[string]float64{}
+	}
+	m.blockedMax[reason] = max(m.blockedMax[reason], sec)
+}
+
+// maxBlocked: the largest sanzu_sink_partition_blocked_seconds reported for reason.
+func (m *countMetrics) maxBlocked(reason string) float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.blockedMax[reason]
+}
+func (m *countMetrics) ClaimsLost(n int)        { m.claimsLost.Add(int64(n)) }
+func (m *countMetrics) UnverifiedBlocks(n int)  { m.unverifiedBlocks.Add(int64(n)) }
+func (m *countMetrics) RollupsUnverified(n int) { m.rollupsUnver.Add(int64(n)) }
 func (m *countMetrics) RollupHeals(result string, n int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

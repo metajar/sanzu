@@ -412,6 +412,18 @@ func TestVisibilityHoldsWhileAPartIsOnlyOnADownReplica(t *testing.T) {
 	if m.already.Load() != 10 {
 		t.Errorf("already_stored %d, want 10", m.already.Load())
 	}
+	// before the ERROR (at visibility_timeout), the first WARN already names them: lookups of a shard with a
+	// silent replica read Keeper
+	var warns []string
+	for _, r := range lc.recs {
+		if strings.HasPrefix(r, "claim is waiting") {
+			warns = append(warns, r)
+		}
+	}
+	if len(warns) == 0 || !strings.Contains(warns[0], "silent_replicas="+holder) ||
+		!strings.Contains(warns[0], "blocking_parts="+hidden+" (listed by "+holder+")") || !strings.Contains(warns[0], "waiting=3") {
+		t.Errorf("first WARN does not name the replica and part (or is not the 30 s one): %v", warns)
+	}
 	// the operator's ERROR: once per claim, naming the down replica and the part only it holds
 	var errs []string
 	for _, r := range lc.recs {
@@ -770,7 +782,7 @@ func (b *scriptBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult
 		if b.visible[o] && u > 0 && !units[u] {
 			units[u] = true
 			for _, r := range b.reps {
-				res.Units = append(res.Units, UnitPart{Unit: u, Part: fmt.Sprintf("u%d", u), Replica: r})
+				res.Units = append(res.Units, UnitPart{Lo: u, Hi: u, Part: fmt.Sprintf("u%d", u), Replica: r})
 			}
 		}
 	}

@@ -150,7 +150,7 @@ func TestCheckFailsWithoutKeeperParts(t *testing.T) {
 		body, _ := io.ReadAll(r.Body)
 		q := string(body) + r.URL.Query().Get("query")
 		switch {
-		case strings.Contains(q, "zookeeper_path AS p FROM clusterAllReplicas"):
+		case strings.Contains(q, "zookeeper_path AS p, replica_name AS r FROM clusterAllReplicas"):
 			w.Header().Set("X-ClickHouse-Exception-Code", "497")
 			w.WriteHeader(http.StatusForbidden)
 			io.WriteString(w, "Code: 497. DB::Exception: u: Not enough privileges. (Missing permissions: SELECT(zookeeper_path) ON system.replicas). (ACCESS_DENIED)")

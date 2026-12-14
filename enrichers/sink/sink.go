@@ -26,7 +26,9 @@ type Sink struct {
 	sem      chan struct{}
 
 	topo atomic.Pointer[Topology]
-	loc  atomic.Pointer[time.Location]
+	// silent: shards whose last lookup had a replica that did not answer (their lookups read Keeper)
+	silent sync.Map // int -> bool
+	loc    atomic.Pointer[time.Location]
 
 	mu      sync.Mutex
 	parts   map[int32]*partState
@@ -376,6 +378,7 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 			if allFails[k], errs[k] = s.resolve(ctx, ci, c.items); errs[k] != nil {
 				return nil, errs[k]
 			}
+			s.clearBlocked(ci.partition) // the claim ended
 		}
 	} else {
 		cctx, cancel := context.WithCancel(ctx)
@@ -424,6 +427,11 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 		if first != nil {
 			return nil, first
 		}
+		// every claim of the group ended (a claim ending earlier does not clear its partition: a sibling
+		// of the same partition may still hold)
+		for _, c := range claims {
+			s.clearBlocked(c.partition)
+		}
 	}
 	for _, fails := range allFails {
 		for _, f := range fails {
@@ -438,13 +446,22 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 
 // ---- blocked state and gauges ----
 
+// setBlocked marks partition p as making no progress, for reason. The duration (the gauge
+// sanzu_sink_partition_blocked_seconds) counts from the first moment without progress and survives a
+// change of reason (a transient error inside a visibility hold does not restart it); only progress or the
+// end of the claim clears it (clearBlocked), never a query or an INSERT that merely succeeds.
 func (s *Sink) setBlocked(p int32, reason string) {
 	s.bmu.Lock()
 	defer s.bmu.Unlock()
-	if cur, ok := s.blocked[p]; ok && cur.reason == reason {
+	cur, ok := s.blocked[p]
+	if ok && cur.reason == reason {
 		return
 	}
-	s.blocked[p] = blockedState{reason: reason, since: s.cfg.Now()}
+	since := s.cfg.Now()
+	if ok {
+		since = cur.since
+	}
+	s.blocked[p] = blockedState{reason: reason, since: since}
 }
 
 func (s *Sink) clearBlocked(p int32) {
@@ -493,6 +510,21 @@ func (s *Sink) refreshTopology() {
 	if old := s.topo.Load(); old != nil && t.Shards != old.Shards {
 		msg := fmt.Sprintf("sink: shard count changed from %d to %d: restart required", old.Shards, t.Shards)
 		s.unhealthy.Store(&msg)
+		return
+	}
+	s.topo.Store(&t) // replicas added to or removed from the cluster definition count from now on
+}
+
+func (s *Sink) shardSilent(shard int) bool {
+	v, _ := s.silent.Load(shard)
+	return v == true
+}
+
+func (s *Sink) setShardSilent(shard int, on bool) {
+	if on {
+		s.silent.Store(shard, true)
+	} else {
+		s.silent.Delete(shard)
 	}
 }
 

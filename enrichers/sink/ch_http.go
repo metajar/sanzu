@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -518,16 +519,25 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 	if len(q.Offsets) > 0 {
 		lo, hi = q.Offsets[0], q.Offsets[len(q.Offsets)-1]
 	}
+	// Two branches over the prov_units projection. Hits: the claim's buckets only (WHERE on the bucket, as before
+	// unit tokens), bitmap states read for those buckets alone. Units: the whole cell (the index is a mex over
+	// it), but grouped by key columns only, so no bitmap state is read; the empty state is added outside the
+	// projection query. Plus one sentinel row per replica (it answered).
+	tbl := b.tbl(b.cfg.LocalTable)
 	sql := fmt.Sprintf(`SELECT h, part, minIf(u, u > 0) AS umin, maxIf(u, u > 0) AS umax, uniqExactIf(u, u > 0) AS un, `+
 		`if(un = 0 OR un = umax - umin + 1, [], groupUniqArrayIf(u, u > 0)) AS ulist, `+
-		`bitmapToArray(bitmapAnd(groupBitmapMergeStateIf(s, b BETWEEN %d AND %d), bitmapBuild(CAST([%s] AS Array(UInt64))))) AS found `+
-		`FROM clusterAllReplicas(%s, view(`+
-		`SELECT hostName() AS h, _part AS part, sanzu_unit AS u, intDiv(kafka_offset, 1024) AS b, groupBitmapState(kafka_offset) AS s FROM %s `+
-		`WHERE toYYYYMMDD(time_received) = %d AND kafka_partition = %d `+
-		`GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024), sanzu_unit, _part `+
-		`UNION ALL SELECT hostName() AS h, '' AS part, toUInt32(0) AS u, toUInt64(0) AS b, groupBitmapStateIf(toUInt64(0), 0) AS s)) `+
+		`bitmapToArray(bitmapAnd(groupBitmapMergeState(s), bitmapBuild(CAST([%[1]s] AS Array(UInt64))))) AS found `+
+		`FROM clusterAllReplicas(%[2]s, view(`+
+		`SELECT hostName() AS h, '' AS part, toUInt32(0) AS u, groupBitmapState(kafka_offset) AS s FROM %[3]s `+
+		`WHERE toYYYYMMDD(time_received) = %[4]d AND kafka_partition = %[5]d AND intDiv(kafka_offset, 1024) BETWEEN %[6]d AND %[7]d `+
+		`GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024) `+
+		`UNION ALL SELECT h, part, u, groupBitmapStateIf(toUInt64(0), 0) AS s FROM (`+
+		`SELECT hostName() AS h, _part AS part, sanzu_unit AS u FROM %[3]s `+
+		`WHERE toYYYYMMDD(time_received) = %[4]d AND kafka_partition = %[5]d `+
+		`GROUP BY toYYYYMMDD(time_received), kafka_partition, sanzu_unit, _part) GROUP BY h, part, u `+
+		`UNION ALL SELECT hostName() AS h, '' AS part, toUInt32(0) AS u, groupBitmapStateIf(toUInt64(0), 0) AS s)) `+
 		`GROUP BY h, part ORDER BY h, part`,
-		lo/1024, hi/1024, offsetsList(q.Offsets), sqlStr(cluster), b.tbl(b.cfg.LocalTable), q.Day, q.Partition)
+		offsetsList(q.Offsets), sqlStr(cluster), tbl, q.Day, q.Partition, lo/1024, hi/1024)
 	rows, resp, err := b.selectJSON(ctx, sql, b.lookupParams(sql), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return LookupResult{}, err
@@ -560,14 +570,23 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 		if err := json.Unmarshal(r["ulist"], &list); err != nil {
 			return LookupResult{}, fmt.Errorf("sink: lookup answer: %w", err)
 		}
-		if len(list) == 0 {
-			for u := jint(r, "umin"); u <= jint(r, "umax"); u++ {
-				res.Units = append(res.Units, UnitPart{Unit: uint32(u), Part: part, Replica: rep.host})
-			}
+		if len(list) == 0 { // contiguous: umin..umax
+			res.Units = append(res.Units, UnitPart{Lo: uint32(jint(r, "umin")), Hi: uint32(jint(r, "umax")), Part: part, Replica: rep.host})
+			continue
 		}
+		us := make([]uint32, 0, len(list))
 		for _, u := range list {
 			n, _ := strconv.ParseUint(u.String(), 10, 32)
-			res.Units = append(res.Units, UnitPart{Unit: uint32(n), Part: part, Replica: rep.host})
+			us = append(us, uint32(n))
+		}
+		slices.Sort(us)
+		for i := 0; i < len(us); {
+			j := i
+			for j+1 < len(us) && us[j+1] == us[j]+1 {
+				j++
+			}
+			res.Units = append(res.Units, UnitPart{Lo: us[i], Hi: us[j], Part: part, Replica: rep.host})
+			i = j + 1
 		}
 	}
 	for a := range answered {
@@ -819,59 +838,65 @@ func (b *HTTPBackend) FetchesPending(ctx context.Context, day int, shard int) (b
 // answers (system.parts). A Keeper part is covered on a replica that has an Active part whose block range
 // contains it (the part itself, a merge, a mutation). Keeper is read whatever the replicas' state, so a
 // committed part that sits only on a down replica, or Active nowhere, is listed with no cover.
-func (b *HTTPBackend) KeeperParts(ctx context.Context, day int, shard int) ([]KeeperPart, bool, error) {
+func (b *HTTPBackend) KeeperParts(ctx context.Context, day int, shard int) (KeeperView, bool, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
-		return nil, false, err
+		return KeeperView{}, false, err
 	}
 	params := b.lookupParams("")
 	tmo := b.cfg.LookupTimeout + 2*time.Second
-	zrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, zookeeper_path AS p FROM clusterAllReplicas(%s, system.replicas) `+
+	zrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, zookeeper_path AS p, replica_name AS r FROM clusterAllReplicas(%s, system.replicas) `+
 		`WHERE database = %s AND table = %s`, sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), params, tmo)
 	if err != nil {
-		return nil, false, err
+		return KeeperView{}, false, err
 	}
 	zk := ""
+	hostOf := map[string]string{} // Keeper replica name -> the host that answered as it
 	for _, r := range zrows {
 		rep, err := b.replica(ctx, jstr(r, "h"))
 		if err != nil {
-			return nil, false, err
+			return KeeperView{}, false, err
 		}
 		if rep.shard != shard+1 {
 			continue
 		}
+		hostOf[jstr(r, "r")] = rep.host
 		if p := jstr(r, "p"); zk == "" {
 			zk = p
 		} else if p != zk {
-			return nil, false, nil // two Keeper paths for one shard: no evidence
+			return KeeperView{}, false, nil // two Keeper paths for one shard: no evidence
 		}
 	}
 	if zk == "" {
-		return nil, false, nil
+		return KeeperView{}, false, nil
 	}
 	reps, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT name FROM system.zookeeper WHERE path = %s`, sqlStr(zk+"/replicas")), params, tmo)
 	if err != nil {
-		return nil, false, err
+		return KeeperView{}, false, err
 	}
 	if len(reps) == 0 {
-		return nil, false, nil
+		return KeeperView{}, false, nil
 	}
+	var view KeeperView
 	var paths []string
 	for _, r := range reps {
-		paths = append(paths, sqlStr(zk+"/replicas/"+jstr(r, "name")+"/parts"))
+		name := jstr(r, "name")
+		view.Replicas = append(view.Replicas, KeeperReplica{Name: name, Host: hostOf[name]})
+		paths = append(paths, sqlStr(zk+"/replicas/"+name+"/parts"))
 	}
 	sort.Strings(paths)
+	sort.Slice(view.Replicas, func(i, j int) bool { return view.Replicas[i].Name < view.Replicas[j].Name })
 	prefix := sqlStr(strconv.Itoa(day) + "_")
 	kp, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT path, name FROM system.zookeeper WHERE path IN (%s) AND startsWith(name, %s)`,
 		strings.Join(paths, ","), prefix), params, tmo)
 	if err != nil {
-		return nil, false, err
+		return KeeperView{}, false, err
 	}
 	act, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, name FROM clusterAllReplicas(%s, system.parts) `+
 		`WHERE database = %s AND table = %s AND active AND partition_id = %s`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day))), params, tmo)
 	if err != nil {
-		return nil, false, err
+		return KeeperView{}, false, err
 	}
 	type active struct {
 		host   string
@@ -881,7 +906,7 @@ func (b *HTTPBackend) KeeperParts(ctx context.Context, day int, shard int) ([]Ke
 	for _, r := range act {
 		rep, err := b.replica(ctx, jstr(r, "h"))
 		if err != nil {
-			return nil, false, err
+			return KeeperView{}, false, err
 		}
 		if rep.shard != shard+1 {
 			continue
@@ -901,11 +926,10 @@ func (b *HTTPBackend) KeeperParts(ctx context.Context, day int, shard int) ([]Ke
 		listed[name] = append(listed[name], rep)
 	}
 	sort.Strings(names)
-	var out []KeeperPart
 	for _, name := range names {
 		lo, hi, ok := partBlocks(name)
 		if !ok {
-			return nil, false, nil // a name this check cannot read: no evidence
+			return KeeperView{}, false, nil // a name this check cannot read: no evidence
 		}
 		k := KeeperPart{Name: name, ListedBy: listed[name]}
 		seen := map[string]bool{}
@@ -915,9 +939,9 @@ func (b *HTTPBackend) KeeperParts(ctx context.Context, day int, shard int) ([]Ke
 				k.CoveredOn = append(k.CoveredOn, a.host)
 			}
 		}
-		out = append(out, k)
+		view.Parts = append(view.Parts, k)
 	}
-	return out, true, nil
+	return view, true, nil
 }
 
 const maxHealLeaves = 2000 // INSERTs inside one merge result looked at; more: counted, not healed

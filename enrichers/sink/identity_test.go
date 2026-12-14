@@ -78,8 +78,10 @@ func (f *podCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch {
-	case strings.Contains(q, "SELECT hostName() AS h, zookeeper_path AS p FROM clusterAllReplicas"):
-		up(func(p *pod, h string) { write(map[string]any{"h": h, "p": "/zk/" + strconv.Itoa(p.entry.shard)}) })
+	case strings.Contains(q, "SELECT hostName() AS h, zookeeper_path AS p, replica_name AS r FROM clusterAllReplicas"):
+		up(func(p *pod, h string) {
+			write(map[string]any{"h": h, "p": "/zk/" + strconv.Itoa(p.entry.shard), "r": "r" + p.entry.host[len(p.entry.host)-1:]})
+		})
 		return
 	case strings.Contains(q, "system.zookeeper") && strings.Contains(q, "/replicas' "), strings.Contains(q, "system.zookeeper") && strings.HasSuffix(strings.TrimSpace(q), "/replicas'"):
 		for sh, reps := range f.zkParts {
@@ -194,7 +196,7 @@ func (f *podCH) count(s string) (n int) {
 
 func (f *podCH) set(change func()) { f.mu.Lock(); defer f.mu.Unlock(); change() }
 
-func podBackend(t *testing.T, f *podCH) *HTTPBackend {
+func podBackend(t testing.TB, f *podCH) *HTTPBackend {
 	t.Helper()
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
@@ -205,7 +207,7 @@ func podBackend(t *testing.T, f *podCH) *HTTPBackend {
 	return b
 }
 
-func checked(t *testing.T, f *podCH) *HTTPBackend {
+func checked(t testing.TB, f *podCH) *HTTPBackend {
 	t.Helper()
 	b := podBackend(t, f)
 	if _, err := b.Check(context.Background()); err != nil {
@@ -589,9 +591,14 @@ func TestKeeperPartsCoverage(t *testing.T) {
 		"chi-x-1-0-1": {"20261210_7_7_0"},   // not a pod of the cluster
 	}
 	b := checked(t, f)
-	parts, ok, err := b.KeeperParts(context.Background(), 20261210, 1)
+	view, ok, err := b.KeeperParts(context.Background(), 20261210, 1)
 	if err != nil || !ok {
 		t.Fatalf("ok %v err %v", ok, err)
+	}
+	parts := view.Parts
+	// Keeper's replicas of the shard, each with the host that answered as it
+	if got := fmt.Sprint(view.Replicas); got != "[{r0 chi-x-1-0} {r1 chi-x-1-1}]" {
+		t.Fatalf("replicas %s", got)
 	}
 	got := map[string][]string{}
 	for _, p := range parts {
@@ -621,9 +628,13 @@ func TestKeeperPartsCoverage(t *testing.T) {
 	}
 	// the replica holding the merge goes down: blocks 2..3 are covered nowhere that answers
 	f.set(func() { f.pods[3].down = true })
-	parts, ok, err = b.KeeperParts(context.Background(), 20261210, 1)
+	view, ok, err = b.KeeperParts(context.Background(), 20261210, 1)
 	if err != nil || !ok {
 		t.Fatalf("ok %v err %v", ok, err)
+	}
+	parts = view.Parts
+	if got := fmt.Sprint(view.Replicas); got != "[{r0 chi-x-1-0} {r1 }]" { // down: Keeper knows it, no host answered
+		t.Fatalf("replicas with r1 down %s", got)
 	}
 	for _, p := range parts {
 		if (p.Name == "20261210_2_2_0" || p.Name == "20261210_3_3_0") && len(p.CoveredOn) > 0 {
