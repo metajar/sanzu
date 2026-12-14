@@ -9,19 +9,38 @@ import (
 	"time"
 )
 
-// claimToken is a parsed Token(): topic:partition:firstOffset:firstTime:s<shards>[:v<n>].
+// claimToken is a parsed claim token: UnitToken() topic:partition:d<day>:u<n>:s<shards>, or the
+// first-offset format of Token() topic:partition:firstOffset:firstTime:s<shards>[:v<n>] (parts written
+// before the upgrade, rows mode).
 type claimToken struct {
 	topic     string
 	partition int32
-	offset    int64
-	time      int64
 	shards    int
-	v         int
+	// unit tokens
+	units bool
+	day   int
+	n     int // the index: rows carry sanzu_unit n+1
+	// first-offset tokens
+	offset int64
+	time   int64
+	v      int
 }
 
 func parseClaimToken(tok string) (claimToken, bool) {
 	f := strings.Split(tok, ":")
 	var ct claimToken
+	if n := len(f); n >= 5 && len(f[n-1]) > 1 && f[n-1][0] == 's' && len(f[n-2]) > 1 && f[n-2][0] == 'u' && len(f[n-3]) > 1 && f[n-3][0] == 'd' {
+		sh, e1 := strconv.Atoi(f[n-1][1:])
+		u, e2 := strconv.Atoi(f[n-2][1:])
+		d, e3 := strconv.Atoi(f[n-3][1:])
+		p, e4 := strconv.ParseInt(f[n-4], 10, 32)
+		if e1 != nil || e2 != nil || e3 != nil || e4 != nil || sh < 1 || u < 0 {
+			return ct, false
+		}
+		ct.topic = strings.Join(f[:n-4], ":")
+		ct.partition, ct.shards, ct.units, ct.day, ct.n = int32(p), sh, true, d, u
+		return ct, true
+	}
 	if n := len(f); n > 0 && len(f[n-1]) > 1 && f[n-1][0] == 'v' {
 		v, err := strconv.Atoi(f[n-1][1:])
 		if err != nil || v < 1 {
@@ -143,7 +162,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		if o.ViaMerge && (!ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards) {
 			continue // one of the many INSERTs inside a merge result, not this claim's
 		}
-		if !ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards {
+		if !ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards || ct.units && ct.day != ci.day {
 			s.healCount(ci, HealForeign, "token is not this sink's claim token", o)
 			continue
 		}
@@ -206,14 +225,29 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			s.healCount(ci, HealRowSet, "the original part's rows are not what part_log says (a replica did not answer, or the row count differs)", o)
 			continue
 		}
-		held := make(map[RawRow]*item, len(rem))
+		type ident struct{ o, t int64 }
+		held := make(map[ident]*item, len(rem))
 		for _, it := range rem {
-			held[RawRow{it.row.Offset, it.row.Time}] = it
+			held[ident{it.row.Offset, it.row.Time}] = it
+		}
+		if ct.units {
+			// membership by the cell and the unit: every row of the original part is in this claim's cell
+			// (PartRows reads the partition and day) and carries the token's unit
+			foreignUnit := false
+			for _, r := range prows {
+				if r.Unit != uint32(ct.n+1) {
+					foreignUnit = true
+				}
+			}
+			if foreignUnit {
+				s.healCount(ci, HealRowSet, "the original part's rows do not carry the token's unit", o)
+				continue
+			}
 		}
 		var cand []*item
 		allHeld := true
 		for _, r := range prows {
-			it := held[r]
+			it := held[ident{r.Offset, r.Time}]
 			if it == nil {
 				allHeld = false
 				break
@@ -225,16 +259,19 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			continue
 		}
 		sort.Slice(cand, func(a, b int) bool { return cand[a].row.Offset < cand[b].row.Offset }) // the claim's order
-		// the token's first row is the part's first row
-		if cand[0].row.Offset != ct.offset || cand[0].row.Time != ct.time {
+		// first-offset tokens: the token's first row is the part's first row
+		if !ct.units && (cand[0].row.Offset != ct.offset || cand[0].row.Time != ct.time) {
 			s.healCount(ci, HealRowSet, "the token's first row is not the original part's first row", o)
 			continue
 		}
 		lo := cand[0].row.Offset
 		req := InsertRequest{Rows: rowsOf(cand), Token: o.Token, Shard: ci.shard, Partition: ci.partition, Day: ci.day}
+		if ct.units {
+			req.Unit = uint32(ct.n + 1) // the original unit: the re-send is identical
+		}
 		s.cfg.Log.Info("healing rollups: re-sending the identical INSERT of a stored part", "partition", ci.partition, "day", ci.day, "part", o.Part,
 			"rows", len(cand), "first", lo, "token", o.Token)
-		out, err := s.sendIdentical(ctx, ci, req, s.cfg.Now())
+		out, err := s.sendIdentical(ctx, ci, req, s.cfg.Now(), nil)
 		if err != nil && out != sendDataErr && out != sendGaveUp {
 			return err
 		}

@@ -51,7 +51,8 @@ func TestBrokenVariantsFail(t *testing.T) {
 		n       int           // seeds (0: n)
 		timeout time.Duration // a hang counts as a violation
 	}{
-		{"no sequencing", Variant{NoSequencing: true}, 0, 3 * time.Second},
+		// (no sequencing is not here any more: the unit index of a claim fences two claims of one cell
+		// whatever their order, so blocks resolved in arrival order cost settles, not duplicates)
 		// the lookup of a claim reads one day, so rows of the other day are never seen: re-inserts forever
 		{"claim spanning two days", Variant{ClaimSpansDays: true}, 100, 700 * time.Millisecond},
 		// (with the heal off: the heal of stored parts would otherwise repair the rollups this variant shorts)

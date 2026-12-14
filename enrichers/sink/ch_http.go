@@ -298,6 +298,19 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	if b.cfg.SkipChecks {
 		return topo, nil
 	}
+	// Checks that read settings or the schema: a user without those grants (ACCESS_DENIED) only gets a
+	// warning, so that a missing optional grant cannot keep the output from ever connecting.
+	denied := func(what string, err error) bool {
+		var ce *CHError
+		if errors.As(err, &ce) && ce.Code == 497 {
+			topo.Warnings = append(topo.Warnings, fmt.Sprintf("%s not checked: %v", what, err))
+			return true
+		}
+		return false
+	}
+	if err := b.checkUnitSchema(ctx, denied); err != nil {
+		return topo, err
+	}
 	// the lookup as the configured user (grants: READ ON REMOTE, SELECT on the tables)
 	if _, err := b.Lookup(ctx, LookupQuery{Partition: 0, Day: 19700101, Offsets: nil}); err != nil {
 		return topo, fmt.Errorf("sink: the lookup query fails for user %s: %w", b.cfg.User, err)
@@ -307,16 +320,6 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	}
 	if _, err := b.FetchesPending(ctx, 19700101, 0); err != nil {
 		return topo, fmt.Errorf("sink: reading system.replication_queue as %s: %w", b.cfg.User, err)
-	}
-	// The remaining checks read settings; a user without those grants (ACCESS_DENIED) only gets a
-	// warning, so that a missing optional grant cannot keep the output from ever connecting.
-	denied := func(what string, err error) bool {
-		var ce *CHError
-		if errors.As(err, &ce) && ce.Code == 497 {
-			topo.Warnings = append(topo.Warnings, fmt.Sprintf("%s not checked: %v", what, err))
-			return true
-		}
-		return false
 	}
 	// replicated_deduplication_window on the local table
 	w, _, err := b.selectJSON(ctx, "SELECT engine_full FROM system.tables WHERE database = "+sqlStr(b.cfg.Database)+" AND name = "+sqlStr(b.cfg.LocalTable), url.Values{}, b.cfg.LookupTimeout)
@@ -373,17 +376,54 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	return topo, nil
 }
 
+// checkUnitSchema: the column sanzu_unit on the Distributed and the local table and the projection
+// prov_units on the local table (migrations 0203 / 0215). Without them every INSERT would fail (Unknown
+// field) or every lookup would read the whole day.
+func (b *HTTPBackend) checkUnitSchema(ctx context.Context, denied func(string, error) bool) error {
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT table FROM system.columns WHERE database = %s AND table IN (%s, %s) AND name = 'sanzu_unit'`,
+		sqlStr(b.cfg.Database), sqlStr(b.cfg.Table), sqlStr(b.cfg.LocalTable)), url.Values{}, b.cfg.LookupTimeout)
+	if err != nil && !denied("column sanzu_unit", err) {
+		return fmt.Errorf("sink: reading the columns of %s: %w", b.cfg.Database, err)
+	}
+	if err == nil {
+		have := map[string]bool{}
+		for _, r := range rows {
+			have[jstr(r, "table")] = true
+		}
+		for _, t := range []string{b.cfg.Table, b.cfg.LocalTable} {
+			if !have[t] {
+				return fmt.Errorf("sink: %s has no column sanzu_unit: run migration 0215 (clickhouse/migrations/0215_sanzu_unit.sql) before starting the exactly-once output", b.tbl(t))
+			}
+		}
+	}
+	ddl, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT create_table_query AS q FROM system.tables WHERE database = %s AND name = %s`,
+		sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), url.Values{}, b.cfg.LookupTimeout)
+	if err != nil && denied("projection "+UnitProjection, err) {
+		return nil
+	}
+	if err != nil || len(ddl) != 1 {
+		return fmt.Errorf("sink: reading the definition of %s: %v", b.tbl(b.cfg.LocalTable), err)
+	}
+	if !strings.Contains(jstr(ddl[0], "q"), "PROJECTION "+UnitProjection+" ") {
+		return fmt.Errorf("sink: %s has no projection %s: run migration 0215 (clickhouse/migrations/0215_sanzu_unit.sql) before starting the exactly-once output", b.tbl(b.cfg.LocalTable), UnitProjection)
+	}
+	return nil
+}
+
 // Insert sends the claim as one JSONEachRow INSERT.
 func (b *HTTPBackend) Insert(ctx context.Context, req InsertRequest) error {
 	var buf bytes.Buffer
 	for _, r := range req.Rows {
-		buf.Write(bytes.TrimRight(r.Body, "\n"))
+		buf.Write(withUnit(bytes.TrimRight(r.Body, "\n"), req.Unit))
 		buf.WriteByte('\n')
 	}
 	v := url.Values{}
 	v.Set("query", "INSERT INTO "+b.tbl(b.cfg.Table)+" FORMAT JSONEachRow")
 	if req.Token != "" {
 		v.Set("insert_deduplication_token", req.Token)
+	}
+	if req.QueryID != "" {
+		v.Set("query_id", req.QueryID)
 	}
 	if req.Shard >= 0 && b.shards() > 1 {
 		v.Set("insert_shard_id", strconv.Itoa(req.Shard+1))
@@ -409,6 +449,27 @@ var insertBlockSettings = map[string]string{
 	"max_insert_block_size_bytes":   "0",
 }
 
+// withUnit appends "sanzu_unit":unit to a JSON object line (unit 0: the line as it is). A line that is
+// not an object is left alone: ClickHouse rejects it as a data error.
+func withUnit(line []byte, unit uint32) []byte {
+	if unit == 0 {
+		return line
+	}
+	t := bytes.TrimRight(line, " \t\r")
+	if len(t) < 2 || t[len(t)-1] != '}' {
+		return line
+	}
+	head := bytes.TrimRight(t[:len(t)-1], " \t\r\n")
+	out := make([]byte, 0, len(t)+24)
+	out = append(out, head...)
+	if len(head) > 0 && head[len(head)-1] != '{' {
+		out = append(out, ',')
+	}
+	out = append(out, `"sanzu_unit":`...)
+	out = strconv.AppendUint(out, uint64(unit), 10)
+	return append(out, '}')
+}
+
 func (b *HTTPBackend) shards() int {
 	// set by the Sink through Topology; the backend learns it in Check
 	return int(b.nShards.Load())
@@ -425,10 +486,16 @@ func offsetsList(offs []int64) string {
 	return sb.String()
 }
 
-// Lookup returns which offsets are stored and which replicas answered. The
-// aggregate projection prov_bm (migration 0203) makes it read ~128 projection
-// rows; parts without it answer slower. Each replica returns one row, so a
-// missing row means a replica that did not answer.
+// UnitProjection is the aggregate projection of flows_local the lookup reads (migrations 0203, 0215): per
+// (day, partition, offset / 1024, sanzu_unit) the bitmap of stored Kafka offsets.
+const UnitProjection = "prov_units"
+
+// Lookup returns which offsets are stored, the cell's units per replica and part, and which replicas
+// answered, from one query: the projection prov_units (migration 0215) answers it from projection rows
+// (one per part, unit and 1024 offsets; parts without it answer slower). The bitmap is read for the
+// offsets' buckets, the units for the whole cell (day, partition). A unit range without holes comes
+// back as min and max, otherwise as a list. Each replica returns at least one row, so a missing
+// replica did not answer.
 func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
@@ -438,25 +505,29 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 	if len(q.Offsets) > 0 {
 		lo, hi = q.Offsets[0], q.Offsets[len(q.Offsets)-1]
 	}
-	sql := fmt.Sprintf(`SELECT h, bitmapToArray(bitmapAnd(groupBitmapMergeState(s), bitmapBuild(CAST([%s] AS Array(UInt64))))) AS found `+
+	sql := fmt.Sprintf(`SELECT h, part, minIf(u, u > 0) AS umin, maxIf(u, u > 0) AS umax, uniqExactIf(u, u > 0) AS un, `+
+		`if(un = 0 OR un = umax - umin + 1, [], groupUniqArrayIf(u, u > 0)) AS ulist, `+
+		`bitmapToArray(bitmapAnd(groupBitmapMergeStateIf(s, b BETWEEN %d AND %d), bitmapBuild(CAST([%s] AS Array(UInt64))))) AS found `+
 		`FROM clusterAllReplicas(%s, view(`+
-		`SELECT hostName() AS h, groupBitmapState(kafka_offset) AS s FROM %s `+
-		`WHERE toYYYYMMDD(time_received) = %d AND kafka_partition = %d AND intDiv(kafka_offset, 1024) BETWEEN %d AND %d `+
-		`GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024) `+
-		`UNION ALL SELECT hostName() AS h, groupBitmapStateIf(toUInt64(0), 0) AS s)) GROUP BY h ORDER BY h`,
-		offsetsList(q.Offsets), sqlStr(cluster), b.tbl(b.cfg.LocalTable), q.Day, q.Partition, lo/1024, hi/1024)
+		`SELECT hostName() AS h, _part AS part, sanzu_unit AS u, intDiv(kafka_offset, 1024) AS b, groupBitmapState(kafka_offset) AS s FROM %s `+
+		`WHERE toYYYYMMDD(time_received) = %d AND kafka_partition = %d `+
+		`GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024), sanzu_unit, _part `+
+		`UNION ALL SELECT hostName() AS h, '' AS part, toUInt32(0) AS u, toUInt64(0) AS b, groupBitmapStateIf(toUInt64(0), 0) AS s)) `+
+		`GROUP BY h, part ORDER BY h, part`,
+		lo/1024, hi/1024, offsetsList(q.Offsets), sqlStr(cluster), b.tbl(b.cfg.LocalTable), q.Day, q.Partition)
 	rows, resp, err := b.selectJSON(ctx, sql, b.lookupParams(sql), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return LookupResult{}, err
 	}
 	res := LookupResult{RowsRead: resp.summary.ReadRows}
 	seen := map[int64]bool{}
+	answered := map[string]bool{}
 	for _, r := range rows {
 		rep, err := b.replica(ctx, jstr(r, "h"))
 		if err != nil {
 			return LookupResult{}, err
 		}
-		res.Answered = append(res.Answered, rep.host)
+		answered[rep.host] = true
 		var found []json.Number
 		if err := json.Unmarshal(r["found"], &found); err != nil {
 			return LookupResult{}, fmt.Errorf("sink: lookup answer: %w", err)
@@ -468,6 +539,26 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 				res.Hits = append(res.Hits, o)
 			}
 		}
+		part := jstr(r, "part")
+		if part == "" || jint(r, "un") == 0 {
+			continue
+		}
+		var list []json.Number
+		if err := json.Unmarshal(r["ulist"], &list); err != nil {
+			return LookupResult{}, fmt.Errorf("sink: lookup answer: %w", err)
+		}
+		if len(list) == 0 {
+			for u := jint(r, "umin"); u <= jint(r, "umax"); u++ {
+				res.Units = append(res.Units, UnitPart{Unit: uint32(u), Part: part, Replica: rep.host})
+			}
+		}
+		for _, u := range list {
+			n, _ := strconv.ParseUint(u.String(), 10, 32)
+			res.Units = append(res.Units, UnitPart{Unit: uint32(n), Part: part, Replica: rep.host})
+		}
+	}
+	for a := range answered {
+		res.Answered = append(res.Answered, a)
 	}
 	sort.Strings(res.Answered)
 	sort.Slice(res.Hits, func(i, j int) bool { return res.Hits[i] < res.Hits[j] })
@@ -525,7 +616,6 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 		return nil, nil, err
 	}
 	var hits []PartHit
-	answered := map[string]bool{}
 	parts := map[string]bool{}
 	for _, r := range rows {
 		if !want[jint(r, "o")] {
@@ -539,6 +629,31 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 		hits = append(hits, h)
 		parts[h.Part] = true
 	}
+	var pl []string
+	for p := range parts {
+		pl = append(pl, p)
+	}
+	facts, ans, err := b.partFacts(ctx, cluster, params, q.Day, pl, len(hits) > 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(hits) == 0 {
+		return nil, ans, nil
+	}
+	for i := range hits {
+		f := facts[partKey{hits[i].Replica, hits[i].Part}]
+		hits[i].Age = f.Age
+		hits[i].InKeeper = f.InKeeper
+	}
+	return hits, ans, nil
+}
+
+type partKey struct{ h, p string }
+
+// partFacts returns, per replica and part of the day partition (names), the part's age and whether its
+// replica's Keeper node lists it, and the replicas that answered (system.replicas). A part a replica does
+// not have is missing from facts. withParts false: only the replicas.
+func (b *HTTPBackend) partFacts(ctx context.Context, cluster string, params url.Values, day int, names []string, withParts bool) (map[partKey]PartState, []string, error) {
 	// Which replicas answered: system.replicas has one row per replica for the table (and gives
 	// each replica_path for the Keeper check below); no grant on system.one is needed.
 	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, replica_path FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,
@@ -546,6 +661,7 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 	if err != nil {
 		return nil, nil, err
 	}
+	answered := map[string]bool{}
 	paths := map[string]string{} // replica -> replica_path
 	for _, r := range rrows {
 		rep, err := b.replica(ctx, jstr(r, "h"))
@@ -560,32 +676,31 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 		ans = append(ans, a)
 	}
 	sort.Strings(ans)
-	if len(hits) == 0 {
-		return nil, ans, nil
+	facts := map[partKey]PartState{}
+	if !withParts || len(names) == 0 {
+		return facts, ans, nil
 	}
-	// part ages
 	var pl []string
-	for p := range parts {
+	for _, p := range names {
 		pl = append(pl, sqlStr(p))
 	}
 	sort.Strings(pl)
+	// part ages
 	prows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, name, toUnixTimestamp(modification_time) AS m, toUnixTimestamp(now()) AS n `+
 		`FROM clusterAllReplicas(%s, system.parts) WHERE database = %s AND table = %s AND partition_id = %s AND name IN (%s)`,
-		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(q.Day)), strings.Join(pl, ",")), params, b.cfg.LookupTimeout+2*time.Second)
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), strings.Join(pl, ",")), params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return nil, nil, err
 	}
-	type key struct{ h, p string }
-	age := map[key]time.Duration{}
 	for _, r := range prows {
 		rep, err := b.replica(ctx, jstr(r, "h"))
 		if err != nil {
 			return nil, nil, err
 		}
-		age[key{rep.host, jstr(r, "name")}] = time.Duration(jint(r, "n")-jint(r, "m")) * time.Second
+		k := partKey{rep.host, jstr(r, "name")}
+		facts[k] = PartState{Part: k.p, Replica: k.h, Age: time.Duration(jint(r, "n")-jint(r, "m")) * time.Second}
 	}
 	// Keeper: is the part listed under its replica's parts node?
-	inKeeper := map[key]bool{}
 	for _, h := range ans {
 		path := paths[h]
 		zrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT name FROM system.zookeeper WHERE path = %s AND name IN (%s)`, sqlStr(path+"/parts"), strings.Join(pl, ",")), params, b.cfg.LookupTimeout+2*time.Second)
@@ -593,15 +708,68 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 			return nil, nil, err
 		}
 		for _, z := range zrows {
-			inKeeper[key{h, jstr(z, "name")}] = true
+			k := partKey{h, jstr(z, "name")}
+			f := facts[k]
+			f.Part, f.Replica, f.InKeeper = k.p, k.h, true
+			facts[k] = f
 		}
 	}
-	for i := range hits {
-		k := key{hits[i].Replica, hits[i].Part}
-		hits[i].Age = age[k]
-		hits[i].InKeeper = inKeeper[k]
+	return facts, ans, nil
+}
+
+// PartStates: age and Keeper listing of the named parts of the day partition (design: commit evidence
+// of a unit). Every replica's answer is returned; the caller keeps the shard's.
+func (b *HTTPBackend) PartStates(ctx context.Context, day int, shard int, names []string) ([]PartState, []string, error) {
+	cluster, err := b.clusterName(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
-	return hits, ans, nil
+	facts, ans, err := b.partFacts(ctx, cluster, b.lookupParams(""), day, names, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]PartState, 0, len(facts))
+	for _, f := range facts {
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Part != out[j].Part {
+			return out[i].Part < out[j].Part
+		}
+		return out[i].Replica < out[j].Replica
+	})
+	return out, ans, nil
+}
+
+// InsertCreated reads system.part_log on every replica for the raw NewPart events of the INSERT attempts
+// (the query ids the sink set, or a query a Distributed INSERT forwarded under that initial query id):
+// error 0 is a created part, 389 (INSERT_WAS_DEDUPLICATED) a deduplicated one. Needs async_insert = 0
+// (the sink's profile): an asynchronous flush logs under a query id of its own.
+func (b *HTTPBackend) InsertCreated(ctx context.Context, day int, shard int, queryIDs []string) (bool, bool, error) {
+	cluster, err := b.clusterName(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	var ql []string
+	for _, q := range queryIDs {
+		ql = append(ql, sqlStr(q))
+	}
+	if len(ql) == 0 {
+		return false, false, nil
+	}
+	list := strings.Join(ql, ",")
+	sql := fmt.Sprintf(`SELECT countIf(error = 0) AS created, count() AS logged FROM clusterAllReplicas(%s, view(`+
+		`SELECT error FROM system.part_log WHERE event_date >= today() - 1 AND event_type = 'NewPart' AND database = %s AND table = %s `+
+		`AND partition_id = %s AND (query_id IN (%s) OR query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s)))))`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), list, list)
+	rows, _, err := b.selectJSON(ctx, sql, b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
+	if err != nil {
+		return false, false, err
+	}
+	if len(rows) != 1 {
+		return false, false, nil
+	}
+	return jint(rows[0], "created") > 0, jint(rows[0], "logged") > 0, nil
 }
 
 // FetchesPending reports whether a live replica of the shard has GET_PART
@@ -1049,8 +1217,8 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 	}
 	var rows []map[string]json.RawMessage
 	if len(hl) > 0 {
-		rows, _, err = b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p `+
-			`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _partition_id = %s AND _block_number = %d GROUP BY o, t, p`,
+		rows, _, err = b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p, sanzu_unit AS u `+
+			`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _partition_id = %s AND _block_number = %d GROUP BY o, t, p, u`,
 			sqlStr(cluster), b.tbl(b.cfg.LocalTable), strings.Join(hl, ","), sqlStr(strconv.Itoa(day)), block), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return nil, nil, err
@@ -1061,7 +1229,7 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 		if int32(jint(r, "p")) != partition {
 			return nil, nil, fmt.Errorf("%w: block %d holds rows of kafka partition %d, expected %d", ErrBlockReused, block, jint(r, "p"), partition)
 		}
-		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t")})
+		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t"), Unit: uint32(jint(r, "u"))})
 	}
 	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), params, b.cfg.LookupTimeout+2*time.Second)
