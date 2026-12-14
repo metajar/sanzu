@@ -16,7 +16,16 @@ docker run --rm -v "$root:/repo:ro" -v sanzu-go-cache:/cache \
     for m in . sink build/connect build/bento; do
       cd "/repo/enrichers/$m"
       go mod tidy -diff || { echo "enrichers_unit: FAIL: enrichers/$m: go.mod/go.sum not tidy" >&2; exit 1; }
-      go vet ./...
-      go test -race -count=1 ./...
+      # build/connect is checked against the patched Connect module the image is built from
+      flags=$GOFLAGS
+      if [ "$m" = build/connect ]; then
+        modfile=$(sh patches/apply.sh /tmp/sanzu-mod)
+        flags="$flags -modfile=$modfile"
+      fi
+      GOFLAGS="$flags" go vet ./...
+      GOFLAGS="$flags" go test -race -count=1 ./...
+      if [ "$m" = build/connect ]; then
+        (cd /tmp/sanzu-mod/connect && go test -count=1 -run "^TestUnordered" ./internal/impl/kafka)
+      fi
     done
     cd /repo/enrichers && go run ./cmd/sanzu-enrich gen --check'

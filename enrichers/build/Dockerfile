@@ -27,6 +27,11 @@ RUN cd build/connect && go mod download
 
 FROM connect-deps AS license
 COPY . .
+# Connect is built with our patches (build/connect/patches): a patched copy of the
+# module, and a go.mod that replaces the module with it. GOFLAGS makes every go
+# command from here on (licence check, build) read that go.mod.
+RUN sh build/connect/patches/apply.sh /opt/sanzu-mod
+ENV GOFLAGS="-buildvcs=false -modfile=/opt/sanzu-mod/go.mod"
 # Licence exception: the binary links one Redpanda Community License package,
 # github.com/redpanda-data/connect/v4/internal/serviceaccount, which Connect's
 # Apache-2.0 Kafka package imports. It is inert here (only Redpanda's enterprise
