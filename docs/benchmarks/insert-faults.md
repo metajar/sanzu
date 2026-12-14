@@ -170,6 +170,7 @@ and the others apply it from the replication log, so writer A's INSERT could lan
 Both run with `SETTINGS alter_sync = 2`, and every replica's table definition is then checked (present before A,
 absent before B; 60 s, else a failure naming the replica). The seconds until each replica showed it are in the note
 (`constraint_present_after_s`, `constraint_absent_after_s`).
+`data-error-bisect` and `dlq-replay-twice` arm and remove their constraint on `flows_local` the same way.
 
 ### Results
 
