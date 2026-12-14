@@ -1766,7 +1766,7 @@ def set_window(value):
 
 def delete_where(table, where):
     """Delete rows with a mutation: a lightweight DELETE is refused on flows_local since migration
-    0203 (projection prov_bm), the procedure tests/provenance.py uses."""
+    0203 (projection prov_units), the procedure tests/provenance.py uses."""
     ch("ALTER TABLE sanzu.%s ON CLUSTER sanzu DELETE WHERE %s SETTINGS mutations_sync = 2" % (table, where))
 
 
@@ -1889,6 +1889,72 @@ def cleanup(definitions):
         raise Fail("cleanup: " + "; ".join(problems))
 
 
+DEDUP_NODES = ("deduplication_hashes", "blocks", "async_blocks")  # 26.8 keeps them in deduplication_hashes
+
+
+def dedup_records(older_than=None):
+    """Deduplication records Keeper holds for flows_local and the rollup locals, every shard:
+    {zookeeper_path: number of records under it}, counting only records created before older_than
+    (a ClickHouse DateTime string) when it is given."""
+    tables = ("flows",) + ROLLUPS
+    paths = sorted({zp for (zp,) in rows("SELECT DISTINCT zookeeper_path FROM clusterAllReplicas(sanzu, system.replicas) "
+                                         "WHERE database = 'sanzu' AND table IN (%s)"
+                                         % ", ".join("'%s_local'" % t for t in tables))})
+    if len(paths) != len(tables) * SHARDS:
+        raise Fail("dedup_records: expected %d replicated tables (%d per shard), Keeper paths %s"
+                   % (len(tables) * SHARDS, len(tables), paths))
+    age = " AND ctime < toDateTime('%s')" % older_than if older_than else ""
+    return {zp: int(ch("SELECT count() FROM system.zookeeper WHERE path IN (%s)%s"
+                       % (", ".join("'%s/%s'" % (zp, n) for n in DEDUP_NODES), age))) for zp in paths}
+
+
+def clear_dedup_records():
+    """Remove the deduplication records of flows_local and the rollup locals, so that rows deleted inside
+    the deduplication window leave no record that a later INSERT under the same token is deduplicated against.
+
+    Why: the exactly-once sink's tokens repeat per (Kafka partition, day, shard), <topic>:<p>:d<day>:u<n>:s<S>,
+    and the rollups' tokens derive from them. Once a day's rows are deleted, their records are "ghosts": a
+    replay of that day steps past each one at one settle (about 10 s) per claim cell and Connect process
+    (sanzu_sink_ghost_bumps_total, alert SanzuSinkGhostClimb). Clearing them first avoids that.
+
+    Measured on ClickHouse 26.8: the records are the children of <zookeeper_path>/deduplication_hashes (not
+    /blocks); a window of 0 disables deduplication but never removes them; a window of 1 lets the replicas'
+    cleanup thread remove all but the newest within its period (cleanup_delay_period 30 s, backing off to
+    max_cleanup_delay_period 300 s): 90-140 s seen.
+
+    Runbook (the same steps by hand, for an operator who deleted rows and will replay them):
+      Preconditions: the deleting mutations are done on every replica (system.mutations, is_done = 1);
+      Connect is stopped (or, in this harness, drained with no INSERT in flight). While the window is 1
+      nothing written to these tables is deduplicated: an INSERT retried meanwhile is stored twice.
+      Tables: sanzu.flows_local, sanzu.flows_1m_local, sanzu.flows_5m_local, sanzu.flows_1h_local.
+      1. Note T = SELECT now(). For each table: ALTER TABLE sanzu.<table> ON CLUSTER sanzu
+         MODIFY SETTING replicated_deduplication_window = 1.
+      2. Wait (up to about 10 min) until, for each zookeeper_path of these tables in system.replicas (one per
+         table and shard), SELECT count() FROM system.zookeeper WHERE path = '<zookeeper_path>/deduplication_hashes'
+         AND ctime < T returns at most 1 (the newest record is always kept).
+      3. Restore the window, for each table: MODIFY SETTING replicated_deduplication_window = <value before>
+         (RESET SETTING replicated_deduplication_window if it was not set).
+      4. Verify on every replica that each table's definition (system.tables, engine_full) holds the value
+         before (the sink refuses to start below 100000); only then start Connect.
+    """
+    before = windows()
+    held = dedup_records()
+    if not any(held.values()):  # the fault just inserted under tokens: none found means a wrong path, not a clean Keeper
+        raise Fail("clear_dedup_records: no deduplication record under %s; is the Keeper path right?" % sorted(held))
+    t0, since = time.time(), ch("SELECT toString(now())").strip()
+    set_window(1)
+    try:
+        wait("Keeper still holds deduplication records older than %s" % since,
+             lambda: all(n <= 1 for n in dedup_records(since).values()), 600, every=10)
+    finally:
+        set_window(ORIGINAL_WINDOW)
+    if windows() != before:
+        raise Fail("clear_dedup_records: replicated_deduplication_window not restored on every replica: before %s, "
+                   "now %s" % (before, windows()))
+    log("cleanup: deduplication records of flows_local and the rollups cleared (%d before: %s) in %.0f s; window "
+        "restored to %s on every replica" % (sum(held.values()), held, time.time() - t0, ORIGINAL_WINDOW))
+
+
 def delete_datasets():
     for ds in DATASETS:
         if hasattr(ds, "next_offset"):  # an aborted fault may still have records in flight
@@ -1900,6 +1966,9 @@ def delete_datasets():
     for t in ("flows",) + ROLLUPS:
         delete_where("%s_local" % t, where)
     sync_replicas()
+    if MODE == "exactly-once":
+        # the deleted rows' deduplication records would be ghosts for the next fault (same partition-day cells)
+        clear_dedup_records()
     left = {t: int(ch("SELECT count() FROM clusterAllReplicas(sanzu, sanzu.%s_local) WHERE %s"
                       % (t, where))) for t in ("flows",) + ROLLUPS}
     after = reconcile()
