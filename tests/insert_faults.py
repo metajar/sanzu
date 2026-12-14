@@ -1372,7 +1372,10 @@ def fault_replica_down(ds, info, meter, timeout):
     clickhouse-01 goes down and Connect restarts: it cannot see the rows, and Keeper drops its
     identical INSERT as a duplicate of the winner. The partition must hold (reason=visibility);
     when clickhouse-01 is back and fetches resume it continues with no duplicate. timeout: the sink
-    runs with CONNECT_SINK_VISIBILITY_TIMEOUT=20s and, after it, stores the block again (counted)."""
+    runs with CONNECT_SINK_VISIBILITY_TIMEOUT=20s; the hold must outlast it (a part committed in Keeper
+    that no answering replica covers has no timeout since unit tokens: never stored again, never
+    counted unverified). wait: the stack's Connect holds (the clone of timeout is not scraped by
+    Prometheus), and SanzuSinkPartitionBlocked must fire before clickhouse-01 comes back."""
     server = container("clickhouse-01")
     both = {"CLICKHOUSE_URLS": "http://clickhouse-01:8123,http://clickhouse-02:8123"}
     sync_stop_fetches(True)
@@ -1438,9 +1441,21 @@ def fault_replica_down(ds, info, meter, timeout):
                        "Connect %s; last /metrics: %s" % (pending, st, last))
         time.sleep(meter_wait)
         if timeout:
-            wait("visibility_timeout did not count an unverified block", lambda: eo_lib.metric_sum(
-                eo_lib.parse_metrics(urllib.request.urlopen(url + "/metrics", timeout=5).read().decode()),
-                "sanzu_sink_unverified_blocks_total") > 0, 300, every=2)
+            # three visibility_timeouts (20 s) on: the partition still holds and nothing is counted unverified
+            time.sleep(60)
+            m = eo_lib.parse_metrics(urllib.request.urlopen(url + "/metrics", timeout=5).read().decode())
+            info["timeout_check"] = {
+                "held_for_s": 60 + meter_wait,
+                "blocked_visibility_s": eo_lib.metric_sum(m, "sanzu_sink_partition_blocked_seconds", reason="visibility"),
+                "unverified_blocks": eo_lib.metric_sum(m, "sanzu_sink_unverified_blocks_total")}
+            if not info["timeout_check"]["blocked_visibility_s"] or info["timeout_check"]["unverified_blocks"]:
+                raise Fail("replica-down-timeout: past visibility_timeout the partition must still hold with nothing "
+                           "counted unverified: %s" % info["timeout_check"])
+        else:
+            # the alert fires while the stack's Connect holds (warning: blocked > 120 s for 1 m)
+            info["alert_states"] = wait("SanzuSinkPartitionBlocked did not fire while the partition held", lambda: (
+                "firing" in alert_state("SanzuSinkPartitionBlocked") and alert_state("SanzuSinkPartitionBlocked")),
+                420, every=10)
     finally:
         run(["docker", "start", server])
         wait_healthy("clickhouse-01")
@@ -2001,7 +2016,6 @@ ALLOW = {
     # a hard stop during an unknown INSERT may leave the rollups short: allowed only when counted
     # (judge_exactly_once requires rollups_unverified > 0 for any short rollup)
     "sigterm-during-unknown-insert": {"rollups_unverified", "rollup_short:all"},
-    "replica-down-timeout": {"dups", "unverified_blocks"},
     # replicated_deduplication_window = 0 while Connect runs breaks a documented condition (at least 100000,
     # checked at start-up only): a first INSERT that commits after its retry was sent is stored twice and the
     # sink cannot see it. Outside the guarantee: reported, never failed on; a missing row still fails.
@@ -2082,10 +2096,12 @@ def judge_exactly_once(fault, ds, part, note, info):
     if fault == "mv-fail-transient":
         need.append((sk.get("rollups_unverified", 0) == 0, "transient MV failure left rollups_unverified > 0"))
     if fault == "replica-down-wait":
-        need.append((sk.get("blocked_visibility_max_s", 0) > 0, "no partition was held with reason=visibility"))
+        need.append((sk.get("blocked_visibility_max_s", 0) > 0 and "firing" in info.get("alert_states", []),
+                     "no partition was held with reason=visibility, or SanzuSinkPartitionBlocked did not fire"))
     if fault == "replica-down-timeout":
-        need.append((sk.get("blocked_visibility_max_s", 0) > 0 and sk.get("unverified_blocks", 0) > 0,
-                     "no visibility hold followed by an unverified block"))
+        need.append((sk.get("blocked_visibility_max_s", 0) > 0 and sk.get("unverified_blocks", 0) == 0
+                     and "timeout_check" in info,
+                     "no visibility hold past visibility_timeout with nothing counted unverified"))
     if fault in ("group-reset", "replay-late"):
         need.append((sk.get("already_stored", 0) >= 1, "replay found no row already stored"))
     if fault == "group-reset":
