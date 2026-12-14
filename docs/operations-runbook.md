@@ -373,7 +373,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 | `reason` | What the sink waits for |
 |---|---|
 | `predecessor` | an earlier block of the same partition is not resolved yet (it is being retried or is held for one of the reasons below) |
-| `visibility` | something the sink must see before it goes on: typically a replica that is down or far behind in replication and holds a committed part, or an INSERT of its own that it cannot confirm (also when the server logs cannot say whether it created a part: "the server logs cannot say whether its INSERT created a part"). **The hold has no timeout** ([what to do](#reasonvisibility-what-to-do)) |
+| `visibility` | something the sink must see before it goes on: typically a replica that is down or far behind in replication and holds a committed part, or an INSERT of its own that it cannot confirm (also when the server logs cannot say whether it created a part: "the server logs cannot say whether its INSERT created a part"). **The hold has no timeout** ([what to do](#reasonvisibility-what-to-do)), except for the two cases that proceed and count ([SanzuSinkUnverified](#sanzusinkunverified)) |
 | `transient` | ClickHouse keeps failing the INSERT or a lookup (down, overloaded, too many parts, timeouts). The sink retries without limit |
 | `config` | a configuration error: see `SanzuSinkConfigError` |
 
@@ -387,7 +387,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 ### `reason="visibility"`: what to do
 
-The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h**: after that, records Kafka deletes unread are lost. `SanzuKafkaRetentionHeadroomLow` and `SanzuKafkaRetentionHeadroomCritical` are the second signal.
+The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h**, less any lag the partition already had when the hold began: after that, records Kafka deletes unread are lost. The time actually left is the retention headroom in the alerts below. `SanzuKafkaRetentionHeadroomLow` and `SanzuKafkaRetentionHeadroomCritical` are the second signal.
 
 1. **In the first hour** the ERROR is not there yet. Connect's log has the WARN `claim is waiting` (after 30 s, then every 5 minutes: reason, partition, day, token). Check `sanzu_sink_replicas_skipped_total{replica}`, and `system.replicas` and `system.replication_queue` on each replica.
 2. **After `sink.visibilityTimeout`** (60 min) a claim that keeps waiting logs one ERROR, `claim holding past the visibility timeout: ...`, with `partition`, `day`, `shard`, `silent_replicas` (the hosts that did not answer) and `blocking_parts` (`<part> (listed by <replica>)`, Keeper's replica names).
@@ -401,7 +401,7 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
    SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_1h_local;
    ```
 
-   `<r>` is the Keeper replica name (the one under `listed by`; `system.replicas.replica_name` on a live replica shows the naming), not the host name in `silent_replicas`. **This accepts the loss of the parts that exist only on that replica.** The sink keeps the replica list it read when it started, so dropping the replica may not be enough for a claim that had already sent an INSERT.
+   `<r>` is the Keeper replica name (the one under `listed by`; `system.replicas.replica_name` on a live replica shows the naming), not the host name in `silent_replicas`. **This accepts the loss of the parts that exist only on that replica.** The sink takes its replica list from `system.clusters` when it starts, and `SYSTEM DROP REPLICA` does not change that list, so dropping the replica may not be enough for a claim that had already sent an INSERT.
    <!-- TODO(lead): the further step(s) after SYSTEM DROP REPLICA, as the demo shows -->
 
 ## SanzuSinkUnverified

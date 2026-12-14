@@ -136,7 +136,7 @@ Connect memory limit 1G = the shipped default, no overrides):
 | `midnight`, `midnight-alt` | see above | claims across day partitions, replay with other block boundaries |
 | `rebalance-join`, `rebalance-leave-kill`, `rebalance-leave-graceful`, `rebalance-stall` | a second Connect joins / leaves (SIGKILL, SIGTERM) / both pause | cooperative-sticky hand-over: ownership, claims lost counted, no duplicate |
 | `zombie-late` | a Connect whose replies are delayed writes after its partition moved | a late writer cannot duplicate |
-| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold. `replica-down-timeout`: the hold outlasts `CONNECT_SINK_VISIBILITY_TIMEOUT`, the alert fires, nothing is counted unverified, then the drain has no duplicate (below) |
+| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold. `replica-down-timeout`, intended expectation (harness change pending): the hold outlasts `CONNECT_SINK_VISIBILITY_TIMEOUT`, the alert fires, nothing is counted unverified, then the drain has no duplicate (below) |
 | `group-reset` | offsets reset to each partition's **first test record** (`GROUP_RESET_TO=start`, not the topic start; `earliest` is the topic start) | every replayed row `already_stored`, raw and rollups unchanged |
 | `replay-late` | both consumers frozen, window 0, one killed, the other replays its partitions (below) | `already_stored` >= 1, 0 duplicates |
 | `data-error-bisect` | one record violates a CHECK constraint | the block bisects: 9,999 stored, 1 in the DLQ, `unexplained` 0 |
@@ -181,9 +181,10 @@ settle. So the harness then lowers `replicated_deduplication_window` to 1 on `fl
 the old records are gone, restores it and verifies it (`clear_dedup_records()`). This is cleanup between faults: no
 assertion changed.
 
-**`replica-down-timeout` expects a hold, not a counted duplicate.** The sink no longer proceeds after `visibility_timeout` when the part it
-needs is only on the stopped replica. The fault expects the hold to outlast `CONNECT_SINK_VISIBILITY_TIMEOUT`, `SanzuSinkPartitionBlocked` to
-fire, nothing counted unverified, and then a drain with no duplicate (it used to allow a counted duplicate). The `replica-down-timeout` results
+**`replica-down-timeout` should expect a hold, not a counted duplicate (harness change pending).** The sink no longer proceeds after `visibility_timeout` when the part it
+needs is only on the stopped replica. The fault should expect the hold to outlast `CONNECT_SINK_VISIBILITY_TIMEOUT`, `SanzuSinkPartitionBlocked` to
+fire, nothing counted unverified, and then a drain with no duplicate. `tests/insert_faults.py` as of this writing still allows duplicates
+and requires an unverified block. The `replica-down-timeout` results
 on this page are from the old behaviour. Results with the new one:
 <!-- TODO(lead): replica-down-timeout results -->
 
