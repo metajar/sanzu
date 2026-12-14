@@ -7,6 +7,7 @@ package sink
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -201,7 +202,9 @@ func TestCE3GhostRun(t *testing.T) {
 
 // CE4: rows whose stored identity (kafka_partition, kafka_offset or time_received in their JSON) differs
 // from their Kafka metadata are stored outside the claim's view: OK, and the rows never show up. The claim
-// must end (counted) after a bounded number of copies, not insert again for ever.
+// must end (counted) after a bounded number of copies, not insert again for ever. Without the server logs
+// it cannot tell this from a ghost: it holds (blocked, no more copies, never acknowledged as stored) and
+// ends once the logs answer.
 func TestCE4RowsStoredUnderAnotherIdentity(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -215,7 +218,7 @@ func TestCE4RowsStoredUnderAnotherIdentity(t *testing.T) {
 		for _, logs := range []bool{true, false} {
 			name := tc.name
 			if !logs {
-				name += "_without_part_log"
+				name += "_logs_late"
 			}
 			t.Run(name, func(t *testing.T) {
 				e := newHandoffEnv()
@@ -227,25 +230,54 @@ func TestCE4RowsStoredUnderAnotherIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer s.Close()
-				failed, err := writeSpans(s, 1, span{0, 9})
-				copies := 0
-				e.f.mu.Lock()
-				for _, p := range e.f.parts {
-					if p.inKeeper && strings.HasPrefix(p.token, "flows-raw:0:") {
-						copies++
+				copies := func() int {
+					e.f.mu.Lock()
+					defer e.f.mu.Unlock()
+					n := 0
+					for _, p := range e.f.parts {
+						if p.inKeeper && strings.HasPrefix(p.token, "flows-raw:0:") {
+							n++
+						}
 					}
+					return n
 				}
-				e.f.mu.Unlock()
-				if err != nil || len(failed) != 0 {
-					t.Fatalf("err %v, failures %v (%d copies stored)", err, failed, copies)
+				type result struct {
+					failed []int64
+					err    error
 				}
-				limit := 2
-				if !logs && tc.name == "offset" {
-					limit = maxBlindLosses // the unit shows up, so only the blind cap ends it
+				done := make(chan result, 1)
+				start := e.clock.Now()
+				go func() {
+					f, err := writeSpans(s, 1, span{0, 9})
+					done <- result{f, err}
+				}()
+				if !logs {
+					// the logs cannot answer: the claim holds for (virtual) hours without a copy more
+					for e.clock.Now().Sub(start) < 3*time.Hour {
+						select {
+						case r := <-done:
+							t.Fatalf("the claim ended while the logs could not say what its INSERT did: %+v (%d copies, unverified %d)",
+								r, copies(), m.unverifiedBlocks.Load())
+						case <-time.After(time.Millisecond):
+						}
+					}
+					held := copies()
+					if held < 1 || held > 2 || m.unverifiedBlocks.Load() != 0 {
+						t.Fatalf("holding: %d copies stored (want 1..2), unverified %d (want 0)", held, m.unverifiedBlocks.Load())
+					}
+					t.Logf("held %v (virtual) with %d copies stored", e.clock.Now().Sub(start).Round(time.Minute), held)
+					e.f.mu.Lock()
+					e.f.noQueryLog = false // the logs answer (grant fixed, flushed)
+					e.f.mu.Unlock()
 				}
-				t.Logf("%d copies stored, unverified %d", copies, m.unverifiedBlocks.Load())
-				if copies < 1 || copies > limit {
-					t.Errorf("%d copies stored, want 1..%d", copies, limit)
+				r := <-done
+				if r.err != nil || len(r.failed) != 0 {
+					t.Fatalf("err %v, failures %v (%d copies stored)", r.err, r.failed, copies())
+				}
+				n := copies()
+				t.Logf("%d copies stored, unverified %d", n, m.unverifiedBlocks.Load())
+				if n < 1 || n > 2 {
+					t.Errorf("%d copies stored, want 1..2", n)
 				}
 				if m.unverifiedBlocks.Load() < 1 {
 					t.Error("the claim ended without counting sanzu_sink_unverified_blocks_total")
@@ -253,4 +285,78 @@ func TestCE4RowsStoredUnderAnotherIdentity(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A run of ghosts while the server logs cannot answer (part_log not readable, not flushed): the replay-late
+// loss. The claim must hold, never end as stored; once the logs answer it climbs on and stores the rows once.
+func TestGhostsWithoutLogsHoldWithoutLoss(t *testing.T) {
+	e := newHandoffEnv()
+	for i := 0; i < 4; i++ {
+		e.f.ghostToken(0, ceDay, ceToken(i))
+	}
+	e.f.noQueryLog = true
+	m := &countMetrics{}
+	s := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, e.f)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	done := make(chan error, 1)
+	start := e.clock.Now()
+	go func() {
+		failed, err := writeSpans(s, 1, span{0, 99})
+		if err == nil && len(failed) > 0 {
+			err = fmt.Errorf("failures %v", failed)
+		}
+		done <- err
+	}()
+	for e.clock.Now().Sub(start) < 2*time.Hour {
+		select {
+		case err := <-done:
+			t.Fatalf("the claim ended (err %v, unverified %d) while the logs could not say whether its INSERT was a ghost's deduplication",
+				err, m.unverifiedBlocks.Load())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if m.unverifiedBlocks.Load() != 0 {
+		t.Fatalf("unverified %d while holding", m.unverifiedBlocks.Load())
+	}
+	e.f.mu.Lock()
+	e.f.noQueryLog = false
+	e.f.mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if m.unverifiedBlocks.Load() != 0 {
+		t.Errorf("unverified %d: the rows were stored, the claim must end verified", m.unverifiedBlocks.Load())
+	}
+	e.checkExactlyOnce(t, []span{{0, 99}})
+}
+
+// sanzu_sink_ghost_bumps_total: one per ghost climbed; none for a cell without ghosts or for a ghost
+// this process already knows.
+func TestGhostBumpsCounted(t *testing.T) {
+	e := newHandoffEnv()
+	for i := 0; i < 3; i++ {
+		e.f.ghostToken(0, ceDay, ceToken(i))
+	}
+	m := &countMetrics{}
+	s := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, e.f)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := writeSpans(s, 1, span{0, 99}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.ghostBumps.Load(); got != 3 {
+		t.Errorf("first claim: %d ghost bumps, want 3", got)
+	}
+	if _, err := writeSpans(s, 2, span{100, 199}); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.ghostBumps.Load(); got != 3 {
+		t.Errorf("after a claim in a cell whose ghosts are known: %d ghost bumps, want 3", got)
+	}
+	e.checkExactlyOnce(t, []span{{0, 199}})
 }

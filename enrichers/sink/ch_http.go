@@ -321,16 +321,13 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	if _, err := b.FetchesPending(ctx, 19700101, 0); err != nil {
 		return topo, fmt.Errorf("sink: reading system.replication_queue as %s: %w", b.cfg.User, err)
 	}
-	// the insert outcome (system.part_log error, query_log initial_query_id): without it a claim whose
-	// unit stays invisible after OK INSERTs ends unverified, rows treated as stored (a deduplication
-	// record without rows, e.g. after a DELETE or DROP PARTITION inside the window, then loses them)
+	// the insert outcome (system.part_log column error, query_log initial_query_id): a claim whose unit
+	// stays invisible after OK INSERTs holds until the logs say whether its INSERT created a part, so
+	// without the grant such a claim (a deduplication record without rows, e.g. after a DELETE or DROP
+	// PARTITION inside the window) would hold for ever: refuse to start instead
 	if _, _, err := b.InsertCreated(ctx, 19700101, 0, []string{"sanzu-sink-check"}); err != nil {
-		var ce *CHError
-		if !errors.As(err, &ce) || ce.Code != 497 {
-			return topo, fmt.Errorf("sink: reading system.part_log as %s: %w", b.cfg.User, err)
-		}
-		topo.Warnings = append(topo.Warnings, fmt.Sprintf("insert outcomes (system.part_log column error, system.query_log) not readable: "+
-			"a claim that stays invisible after OK INSERTs ends unverified instead of waiting out deduplication records without rows: %v", err))
+		return topo, fmt.Errorf("sink: reading insert outcomes (system.part_log column error, system.query_log) as %s: %w; "+
+			"grant SELECT(error) ON system.part_log (clickhouse/config/server/users.d/sanzu-users.xml)", b.cfg.User, err)
 	}
 	// replicated_deduplication_window on the local table
 	w, _, err := b.selectJSON(ctx, "SELECT engine_full FROM system.tables WHERE database = "+sqlStr(b.cfg.Database)+" AND name = "+sqlStr(b.cfg.LocalTable), url.Values{}, b.cfg.LookupTimeout)

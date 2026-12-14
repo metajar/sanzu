@@ -33,8 +33,6 @@ func TestCheckToleratesMissingOptionalGrants(t *testing.T) {
 			denied(w)
 		case strings.Contains(q, "system.columns"):
 			io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
-		case strings.Contains(q, "system.part_log") && strings.Contains(q, "SELECT error"):
-			denied(w) // the insert outcome: a column grant without error
 		default: // lookup, detail, replication_queue: nothing stored, nothing pending
 		}
 	}))
@@ -47,11 +45,8 @@ func TestCheckToleratesMissingOptionalGrants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Check failed on missing optional grants: %v", err)
 	}
-	if topo.Shards != 1 || len(topo.Warnings) != 5 {
-		t.Fatalf("topology %+v: want 1 shard and 5 warnings (projection, insert outcomes, window, MV dedup setting, foreground insert)", topo)
-	}
-	if !strings.Contains(strings.Join(topo.Warnings, "\n"), "insert outcomes (system.part_log column error") {
-		t.Errorf("no warning about the insert outcomes: %v", topo.Warnings)
+	if topo.Shards != 1 || len(topo.Warnings) != 4 {
+		t.Fatalf("topology %+v: want 1 shard and 4 warnings (projection, window, MV dedup setting, foreground insert)", topo)
 	}
 }
 
@@ -113,5 +108,38 @@ func TestCheckFailsWithoutUnitSchema(t *testing.T) {
 				t.Fatalf("want an error with %q naming migration 0215, got %v", tc.want, err)
 			}
 		})
+	}
+}
+
+// Without SELECT(error) ON system.part_log the sink cannot tell a ghost from its own INSERT stored under
+// another identity; such a claim would hold for ever: start-up fails rather than warns.
+func TestCheckFailsWithoutInsertOutcomes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		q := string(body) + r.URL.Query().Get("query")
+		switch {
+		case strings.Contains(q, "system.part_log") && strings.Contains(q, "SELECT error"):
+			w.Header().Set("X-ClickHouse-Exception-Code", "497")
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, "Code: 497. DB::Exception: u: Not enough privileges. (Missing permissions: SELECT(error) ON system.part_log). (ACCESS_DENIED)")
+		case strings.Contains(q, "system.clusters"):
+			io.WriteString(w, `{"shard_num":1,"shard_weight":1,"replica_num":1,"host_name":"a"}`+"\n")
+		case strings.Contains(q, "timezone()"):
+			io.WriteString(w, `{"tz":"UTC"}`+"\n")
+		case strings.Contains(q, "system.columns"):
+			io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+		case strings.Contains(q, "create_table_query"):
+			io.WriteString(w, `{"q":"CREATE TABLE d.t_local (x UInt8, PROJECTION prov_units (SELECT x GROUP BY x)) ENGINE = MergeTree"}`+"\n")
+		default:
+		}
+	}))
+	defer srv.Close()
+	b, err := NewHTTPBackend(HTTPConfig{URLs: []string{srv.URL}, User: "u", Database: "d", Table: "t", LocalTable: "t_local", Cluster: "c", MinDedupWindow: 100000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = b.Check(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "SELECT(error) ON system.part_log") {
+		t.Fatalf("Check: %v, want a refusal naming the part_log grant", err)
 	}
 }

@@ -205,6 +205,12 @@ type Metrics interface {
 	RollupHeals(result string, n int)
 }
 
+// GhostMetrics is optional on Metrics: GhostBumps counts claims stepping past a deduplication record
+// without rows after a settle (sanzu_sink_ghost_bumps_total). A Metrics without it does not count them.
+type GhostMetrics interface {
+	GhostBumps(n int)
+}
+
 // NopMetrics discards everything.
 type NopMetrics struct{}
 

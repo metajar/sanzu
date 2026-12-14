@@ -394,13 +394,58 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		return false, nil
 	}
 	// giveUp ends the claim with its rows treated as stored (consult B): an INSERT of this claim
-	// created a part (or the logs cannot say) and its rows never showed up in their cell, so the rows'
-	// stored identity differs from the one claimed. Inserting again would only add copies.
+	// created a part (the server logs say so; rows mode: a fresh :v token) and its rows never showed up
+	// in their cell, so the rows' stored identity differs from the one claimed. Inserting again would
+	// only add copies.
 	giveUp := func(verdict createdVerdict) {
 		m.UnverifiedBlocks(1)
 		s.cfg.Log.Error("claim not visible after repeated OK inserts: giving up re-inserting, rows treated as stored; check that the rows carry their own kafka_partition/kafka_offset/time_received",
 			"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "rows", len(rem), "index", lastIdx, "insert", verdict.String())
 	}
+	// awaitVerdict asks the server logs whether one of our INSERT attempts created a raw part. Unknown
+	// (part_log not readable, not flushed yet, the inserting replica not answering) never ends a claim:
+	// the claim holds (blocked, warned) and asks again until the logs say created or deduplicated.
+	awaitVerdict := func() (createdVerdict, error) {
+		b := s.cfg.BackoffInitial
+		for warned := false; ; warned = true {
+			verdict, err := s.insertCreated(ctx, ci, lastQIDs)
+			if err != nil || verdict != createdUnknown {
+				return verdict, err
+			}
+			if !warned {
+				s.cfg.Log.Warn("claim holds: the server logs cannot say whether its INSERT created a part (system.part_log column error readable by the sink's user? part_log and query_log enabled?)",
+					"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "rows", len(rem), "index", lastIdx)
+			}
+			warnWait("insert outcome unknown")
+			s.setBlocked(ci.partition, ReasonVisibility)
+			if err := s.sleep(ctx, b); err != nil {
+				return createdUnknown, err
+			}
+			if b *= 2; b > s.cfg.BackoffMax {
+				b = s.cfg.BackoffMax
+			}
+		}
+	}
+	// ghostBump counts an OK without progress after a settle (a deduplication record without rows, or
+	// one taken while we settled): per claim (logged when the claim ends) and in total
+	// (sanzu_sink_ghost_bumps_total, SanzuSinkGhostClimb).
+	var ghostBumps int
+	var ghostSince time.Time
+	ghostBump := func() {
+		if ghostBumps == 0 {
+			ghostSince = s.cfg.Now()
+		}
+		ghostBumps++
+		if gm, ok := m.(GhostMetrics); ok {
+			gm.GhostBumps(1)
+		}
+	}
+	defer func() {
+		if ghostBumps > 0 {
+			s.cfg.Log.Warn("claim climbed deduplication records without rows (ghosts: rows deleted or a partition dropped inside the deduplication window)",
+				"partition", ci.partition, "day", ci.day, "shard", ci.shard, "ghosts", ghostBumps, "stall", s.cfg.Now().Sub(ghostSince).Round(time.Second))
+		}
+	}()
 	for len(rem) > 0 {
 		var lk lookupOut
 		if !ci.plain {
@@ -519,11 +564,11 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				noProg++
 				m.ClaimsLost(1)
 				if noProg >= 2 {
-					verdict, err := s.insertCreated(ctx, ci, lastQIDs)
+					verdict, err := awaitVerdict()
 					if err != nil {
 						return nil, err
 					}
-					if verdict == createdYes || verdict == createdUnknown && noProg >= maxBlindLosses {
+					if verdict == createdYes {
 						giveUp(verdict)
 						rem = nil
 						break
@@ -620,15 +665,15 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						// without rows (a ghost: its deduplication record outlived its part), or our own
 						// INSERT stored the rows outside this cell. The first time, take the next index;
 						// from the second time on (an index we bumped to), the server logs decide: our
-						// INSERT created a part, or the logs cannot say: give up (consult B); it was
-						// deduplicated: another ghost, climb on.
+						// INSERT created a part: give up (consult B); it was deduplicated: another ghost,
+						// climb on; the logs cannot say: hold until they can (never treated as stored).
 						noProg++
 						if noProg >= 2 {
-							verdict, err := s.insertCreated(ctx, ci, lastQIDs)
+							verdict, err := awaitVerdict()
 							if err != nil {
 								return nil, err
 							}
-							if verdict != createdNo {
+							if verdict == createdYes {
 								giveUp(verdict)
 								rem = nil
 								break
@@ -636,6 +681,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						}
 						m.ClaimsLost(1)
 						s.addGhost(ci, lastIdx)
+						ghostBump()
 						idx = s.index(ci, lk.units)
 					} else {
 						if freshOK {
@@ -712,10 +758,6 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 	}
 	return nil, nil
 }
-
-// maxBlindLosses: without the server logs, a claim whose rows never show up while other units take its
-// index gives up after this many OKs (each may have stored a copy under another identity).
-const maxBlindLosses = 8
 
 func rowsOf(items []*item) []*Row {
 	rs := make([]*Row, len(items))

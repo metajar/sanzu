@@ -586,7 +586,14 @@ func (b *swallowingBackend) Insert(ctx context.Context, req InsertRequest) error
 	return nil
 }
 
-// Rows whose own INSERTs return OK but that the lookup never sees must not be inserted forever.
+// InsertCreated: the server logs say each INSERT created a part (stored where the lookup cannot see it).
+// Without that answer the claim holds instead (TestGhostsWithoutLogsHoldWithoutLoss, CE4).
+func (b *swallowingBackend) InsertCreated(context.Context, int, int, []string) (bool, bool, error) {
+	return true, true, nil
+}
+
+// Rows whose own INSERTs return OK, logged as created, but that the lookup never sees must not be
+// inserted forever.
 func TestInvisibleRowsAreNotInsertedForever(t *testing.T) {
 	clock := newVClock()
 	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
