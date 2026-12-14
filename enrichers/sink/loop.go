@@ -3,8 +3,16 @@ package sink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
+	"strings"
 	"time"
+)
+
+// Log messages the alert annotations quote (prometheus/rules/sanzu-alerts.yaml; TestAlertsQuoteTheLogLines).
+const (
+	msgWaiting  = "claim is waiting"
+	msgHoldPast = "claim holding past the visibility timeout"
 )
 
 type claimInfo struct {
@@ -30,6 +38,14 @@ type lookupOut struct {
 	// under any replica of the shard is covered by an Active part on a replica that answered this lookup:
 	// no committed unit of the cell can be missing from it (down, lagging or unread replicas included)
 	keeperOK bool
+	// for the operator (the hold's ERROR): replicas of the shard that did not answer, and the parts Keeper
+	// lists that no answering replica covers (keeper read only)
+	silent   []string
+	blockers []KeeperPart
+	// dropped: replicas of the topology that did not answer and that Keeper no longer knows (every replica
+	// under <zk>/replicas answered this lookup): SYSTEM DROP REPLICA removed them, they hold no committed
+	// part, and they do not count against completeness (here and in confirm's detail answer)
+	dropped []string
 }
 
 type sendOutcome int
@@ -52,7 +68,8 @@ func (s *Sink) withRetry(ctx context.Context, p int32, what string, f func(ctx c
 		err = f(ctx)
 		rel()
 		if err == nil {
-			s.clearBlocked(p)
+			// not clearBlocked: a query that succeeds inside a hold is no progress (the gauge is the
+			// partition's continuous time without progress; it ends when rows resolve or the claim ends)
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -87,12 +104,13 @@ func (s *Sink) lookup(ctx context.Context, ci claimInfo, rem []*item) (lookupOut
 // lookupK: with keeper, Keeper's list of the shard's committed parts is read first (BEFORE the lookup: a
 // part committed after it was listed is the lookup's to see, or a later unit's), then lookupOut.keeperOK.
 func (s *Sink) lookupK(ctx context.Context, ci claimInfo, rem []*item, keeper bool) (lookupOut, error) {
-	var kparts []KeeperPart
+	var kview KeeperView
 	kread := false
+	keeper = keeper || s.shardSilent(ci.shard) // a shard with a silent replica: Keeper decides completeness
 	if keeper {
 		err := s.withRetry(ctx, ci.partition, "keeper_parts", func(ctx context.Context) error {
 			var e error
-			kparts, kread, e = s.be.KeeperParts(ctx, ci.day, ci.shard)
+			kview, kread, e = s.be.KeeperParts(ctx, ci.day, ci.shard)
 			return e
 		})
 		if err != nil {
@@ -134,23 +152,40 @@ func (s *Sink) lookupK(ctx context.Context, ci claimInfo, rem []*item, keeper bo
 		for _, r := range topo.Replicas[ci.shard] {
 			if !answered[r] {
 				out.complete = false
+				out.silent = append(out.silent, r)
 				s.cfg.Metrics.ReplicaSkipped(r, 1)
 			}
 		}
 	}
 	if kread {
+		// Every replica Keeper knows for the shard answered this lookup: the topology's replicas that did not
+		// are unknown to Keeper (dropped). A replica holds committed parts only while it is under
+		// <zk>/replicas, so the lookup read every replica that can hold one. Keeper's list was read before
+		// the lookup: a replica added after it (re-created with the same name or new) has no part yet
+		// that it did not fetch from a replica Keeper listed, or one committed after the read (a later
+		// unit, met by the same rule on the next lookup).
+		all := len(kview.Replicas) > 0
+		for _, kr := range kview.Replicas {
+			all = all && kr.Host != "" && answered[kr.Host]
+		}
+		if all && !out.complete {
+			out.complete, out.dropped, out.silent = true, out.silent, nil
+		}
 		out.keeperOK = true
-		for _, kp := range kparts {
+		for _, kp := range kview.Parts {
 			covered := false
 			for _, r := range kp.CoveredOn {
 				covered = covered || answered[r]
 			}
 			if !covered {
 				out.keeperOK = false
-				break
+				out.blockers = append(out.blockers, kp)
 			}
 		}
 	}
+	// while a replica of the shard is silent, its lookups read Keeper first (to tell a dropped replica
+	// from a down one); a lookup every replica answered ends that
+	s.setShardSilent(ci.shard, len(out.silent) > 0 || len(out.dropped) > 0)
 	out.rawUnits = res.Units
 	return out, nil
 }
@@ -177,7 +212,7 @@ func (s *Sink) unitClaim(ci claimInfo, rem []*item) bool {
 // confirm keeps only the hits that are committed parts with a matching
 // time_received (3.4): present on >= 2 replicas, older than ConfirmAge, or
 // listed in Keeper.
-func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[int64]bool, sent map[int64]bool) (confirmed map[int64]bool, vanished int, complete bool, young []string, err error) {
+func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[int64]bool, sent map[int64]bool, dropped []string) (confirmed map[int64]bool, vanished int, complete bool, young []string, err error) {
 	// All of rem is asked, not only the hits: the detail answer is one snapshot, so that a
 	// part that committed between the lookup and now cannot be seen for some rows only
 	// (a claim would then start in the middle of it with another token).
@@ -228,7 +263,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, hits map[
 	}
 	if topo := s.topology(); ci.shard < len(topo.Replicas) {
 		for _, r := range topo.Replicas[ci.shard] {
-			if !ans[r] {
+			if !ans[r] && !contains(dropped, r) {
 				complete = false
 			}
 		}
@@ -340,8 +375,7 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 		s.cfg.Metrics.InsertSeconds(s.cfg.Now().Sub(t0).Seconds())
 		s.cfg.Metrics.InsertRows(len(req.Rows))
 		if err == nil {
-			s.clearBlocked(ci.partition)
-			return sendOK, nil
+			return sendOK, nil // an OK is no progress either (it may have been deduplicated): see withRetry
 		}
 		if ctx.Err() != nil {
 			return 0, ctx.Err()
@@ -414,10 +448,15 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		heldPast    bool                // a unit claim's hold passed the visibility timeout (logged once)
 		wantKeeper  bool                // read Keeper's committed parts before each lookup (lookupOut.keeperOK)
 		curKeeperOK bool                // the last lookup was vouched for by Keeper
+		curSilent   []string            // the last lookup: replicas of the shard that did not answer
+		curBlockers []KeeperPart        // the last lookup: Keeper's parts no answering replica covers
+		lastWhy     string              // the last reason the claim waited (warnWait)
+		noExpire    bool                // the current hold may not end by timeout (set by its caller)
 	)
 	// warnWait logs a claim that has been holding or settling for more than 30 s (counted from its
 	// first wait): once, then at most every 5 min.
 	warnWait := func(reason string) {
+		lastWhy = reason
 		now := s.cfg.Now()
 		if waitSince.IsZero() {
 			waitSince = now
@@ -426,8 +465,17 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			return
 		}
 		lastWarn = now
-		s.cfg.Log.Warn("claim is waiting", "reason", reason, "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset,
-			"rows", len(rem), "token", s.tokenFor(ci, rem, idx, v), "waiting", now.Sub(waitSince).Round(time.Second))
+		args := []any{"reason", reason, "partition", ci.partition, "day", ci.day, "shard", ci.shard, "first", rem[0].row.Offset,
+			"rows", len(rem), "token", s.tokenFor(ci, rem, idx, v), "waiting", now.Sub(waitSince).Round(time.Second)}
+		// what blocks it, as the last lookup saw it (parts: when that lookup read Keeper, which every lookup
+		// of a shard with a silent replica does)
+		if len(curSilent) > 0 {
+			args = append(args, "silent_replicas", strings.Join(curSilent, ","))
+		}
+		if len(curBlockers) > 0 {
+			args = append(args, "blocking_parts", blockersText(curBlockers))
+		}
+		s.cfg.Log.Warn(msgWaiting, args...)
 	}
 	// hold waits a backoff step before the next lookup (bounded by the visibility timeout); false: the
 	// timeout passed, the caller goes on (counted).
@@ -445,7 +493,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			return true, nil
 		}
-		if s.unitClaim(ci, rem) && (ownOK || !curKeeperOK) {
+		if s.unitClaim(ci, rem) && (ownOK || !curKeeperOK || noExpire) {
 			// After an OK of its own, a unit claim never leaves a hold by guessing: every way on from here
 			// (a new index, a ghost, rows treated as not stored) can store its rows a second time when the
 			// evidence it waited for is missing. It holds until the evidence comes (a stall, alerted on;
@@ -455,10 +503,16 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			// deduplication record, which may expire while its replica is down (window 1 h).
 			keeperAsked := wantKeeper
 			wantKeeper = true
-			if !heldPast && (ownOK || keeperAsked) {
+			if !heldPast && keeperAsked { // logged on a lookup that read Keeper: it names what blocks the claim
 				heldPast = true
-				s.cfg.Log.Error("claim still holding after the visibility timeout: a replica, a part or the server logs it needs stay unreadable; it holds rather than risk a duplicate (check the shard's replicas and replication queue)",
-					"partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "rows", len(rem))
+				why := lastWhy
+				if why == "" {
+					why = "visibility"
+				}
+				s.cfg.Log.Error(msgHoldPast+": it waits for the replicas and parts named here rather than risk a duplicate; bring them back, or drop a lost replica (SYSTEM DROP REPLICA on a surviving one)",
+					"partition", ci.partition, "day", ci.day, "shard", ci.shard, "first", rem[0].row.Offset, "rows", len(rem),
+					"held", s.cfg.Now().Sub(holdSince).Round(time.Second), "reason", why,
+					"silent_replicas", strings.Join(curSilent, ","), "blocking_parts", blockersText(curBlockers))
 			}
 			s.setBlocked(ci.partition, ReasonVisibility)
 			if err := s.sleep(ctx, s.cfg.BackoffMax); err != nil {
@@ -532,7 +586,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			if err != nil {
 				return nil, err
 			}
-			curKeeperOK = lk.keeperOK
+			curKeeperOK, curSilent, curBlockers = lk.keeperOK, lk.silent, lk.blockers
 			hits := lk.hits
 			// rows the lookup found that the detail query found too but could not confirm (a part on one
 			// replica, young, not in Keeper, or one whose committed copy it could not see)
@@ -547,7 +601,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				nhits := len(hits)
 				var young []string
 				seenAt := s.cfg.Now() // a part's age is judged at this moment: the heal's own waits must not age it out
-				if hits, vanished, detailComplete, young, err = s.confirm(ctx, ci, rem, hits, sent); err != nil {
+				if hits, vanished, detailComplete, young, err = s.confirm(ctx, ci, rem, hits, sent, lk.dropped); err != nil {
 					return nil, err
 				}
 				for o := range lk.hits {
@@ -634,6 +688,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				v, freshOK, noProg = 0, false, 0
 				rem = without(rem, hits)
 				holdSince = time.Time{}
+				s.clearBlocked(ci.partition) // progress: rows of the claim resolved
 			}
 			if len(rem) == 0 {
 				break
@@ -823,8 +878,13 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				wantKeeper = true
 				continue
 			}
-			warnWait("visibility: the index passes a cached deduplication record without rows, and Keeper lists a committed part the lookup did not read")
-			if _, err := hold(); err != nil {
+			warnWait("visibility: the index passes a cached deduplication record without rows, and Keeper lists a committed part the lookup did not read, or a replica did not answer")
+			// this hold has no way on by timeout (the send it guards is the one that needs the evidence):
+			// it never counts an unverified block, it waits
+			noExpire = true
+			_, err := hold()
+			noExpire = false
+			if err != nil {
 				return nil, err
 			}
 			continue
@@ -870,7 +930,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			stored := lk.hits
 			if len(stored) > 0 && !s.cfg.Variant.NoConfirm {
 				var cerr error
-				if stored, _, _, _, cerr = s.confirm(ctx, ci, rem, stored, nil); cerr != nil {
+				if stored, _, _, _, cerr = s.confirm(ctx, ci, rem, stored, nil, lk.dropped); cerr != nil {
 					return nil, cerr
 				}
 			}
@@ -955,4 +1015,24 @@ func distinctExporters(rem []*item) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// blockersText: "part (listed by r1,r2); ..." for the hold's ERROR, at most 20 parts.
+func blockersText(ps []KeeperPart) string {
+	var b strings.Builder
+	for i, p := range ps {
+		if i == 20 {
+			fmt.Fprintf(&b, "; +%d more", len(ps)-i)
+			break
+		}
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		by := strings.Join(p.ListedBy, ",")
+		if by == "" {
+			by = "no replica"
+		}
+		fmt.Fprintf(&b, "%s (listed by %s)", p.Name, by)
+	}
+	return b.String()
 }

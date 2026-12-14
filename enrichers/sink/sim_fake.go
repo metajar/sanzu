@@ -109,6 +109,7 @@ type fakeCH struct {
 	mvFail     map[bkey]int
 	down       map[string]time.Time
 	lookupSkip map[string]bool   // replicas the row lookup does not read (they are up for everything else)
+	dropped    map[string]bool   // SYSTEM DROP REPLICA: Keeper forgets the replica and the parts only it listed
 	ghost      map[identity]bool // (p,o,0): another row (other time_received/exporter) holds this identity: lookups hit it, detail never lists it
 	bad        map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
 	onTick     func()
@@ -583,7 +584,7 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 					}
 				}
 				if inCell && p.unit > 0 {
-					units = append(units, UnitPart{Unit: p.unit, Part: f.partName(p), Replica: r})
+					units = append(units, UnitPart{Lo: p.unit, Hi: p.unit, Part: f.partName(p), Replica: r})
 				}
 			}
 		}
@@ -661,6 +662,9 @@ func (f *fakeCH) FetchesPending(ctx context.Context, day, shard int) (bool, erro
 	for _, p := range f.parts {
 		if p.day != day || p.shard != shard || !p.inKeeper || p.visibleAt == nil || now.Before(p.silentUntil) {
 			continue
+		}
+		if f.lostWithDropped(p, now) {
+			continue // no replica can send it: ClickHouse gives the fetch up (part lost) and the queue empties
 		}
 		for _, r := range f.reps[shard] {
 			if f.isDown(r) {
@@ -848,26 +852,62 @@ func (f *fakeCH) PartStates(ctx context.Context, day int, shard int, names []str
 
 // KeeperParts: the committed parts of the day partition on the shard, each covered on the up replicas
 // where it is visible.
-func (f *fakeCH) KeeperParts(ctx context.Context, day int, shard int) ([]KeeperPart, bool, error) {
+func (f *fakeCH) KeeperParts(ctx context.Context, day int, shard int) (KeeperView, bool, error) {
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sweep()
 	now := f.clock.Now()
-	var out []KeeperPart
+	var out KeeperView
+	for _, r := range f.reps[shard] {
+		if f.dropped[r] {
+			continue
+		}
+		kr := KeeperReplica{Name: r}
+		if !f.isDown(r) && !f.lookupSkip[r] {
+			kr.Host = r
+		}
+		out.Replicas = append(out.Replicas, kr)
+	}
 	for _, p := range f.parts {
 		if p.day != day || p.shard != shard || !p.inKeeper {
 			continue
 		}
 		k := KeeperPart{Name: f.partName(p)}
 		for _, r := range f.reps[shard] {
-			if !f.isDown(r) && p.visibleOn(r, now) {
-				k.CoveredOn = append(k.CoveredOn, r)
+			if p.visibleOn(r, now) && !f.dropped[r] {
+				k.ListedBy = append(k.ListedBy, r)
+				if !f.isDown(r) {
+					k.CoveredOn = append(k.CoveredOn, r)
+				}
 			}
 		}
-		out = append(out, k)
+		if len(k.ListedBy) == 0 {
+			onDropped := false
+			for r := range f.dropped {
+				onDropped = onDropped || p.visibleOn(r, now)
+			}
+			if onDropped {
+				continue // its only replicas were dropped: Keeper no longer lists it (one not visible yet stays)
+			}
+		}
+		out.Parts = append(out.Parts, k)
 	}
 	return out, true, nil
+}
+
+// lostWithDropped: the part was only on replicas since dropped (SYSTEM DROP REPLICA): lost.
+func (f *fakeCH) lostWithDropped(p *fpart, now time.Time) bool {
+	on := false
+	for _, r := range f.reps[p.shard] {
+		if p.visibleOn(r, now) {
+			if !f.dropped[r] {
+				return false
+			}
+			on = true
+		}
+	}
+	return on
 }
 
 // InsertCreated: the fake's part_log by query id.

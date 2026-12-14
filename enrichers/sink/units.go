@@ -1,10 +1,12 @@
 package sink
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 )
@@ -24,23 +26,17 @@ type cellKey struct {
 	shard int
 }
 
-// cellState: what this process proved about a cell. committed and proven are pruned to the parts of the
-// latest count (merged-away names drop out); ghosts only grow while the cell is written.
+// cellState: what this process proved about a cell. committed is pruned to the parts of the latest count
+// (merged-away names drop out); ghosts only grow while the cell is written.
 type cellState struct {
-	// committed: parts (by name, unit) known to be committed. A part counts for a unit only on commit
-	// evidence; a part's name is unique per shard and day partition (block numbers come from Keeper).
-	committed map[partUnit]bool
+	// committed: parts (by name) known to be committed: on >= 2 replicas, listed in Keeper, older than
+	// ConfirmAge, or proven by confirm() with the same test. Every unit such a part holds counts. A part's
+	// name is unique per shard and day partition (block numbers come from Keeper), and a part's units are
+	// the same on every replica holding it.
+	committed map[string]bool
 	// ghosts: indices proven used without rows (an OK at that index deduplicated, and after a settle
 	// neither rows nor that unit showed up). index() skips them.
 	ghosts map[int]bool
-	// proven: parts whose commit evidence confirm() established (the same test as countUnits'): every
-	// unit they hold counts without a PartStates query.
-	proven map[string]bool
-}
-
-type partUnit struct {
-	part string
-	unit uint32
 }
 
 // maxCells bounds the cache: beyond it the cells of days older than the newest two are dropped.
@@ -62,124 +58,136 @@ func (s *Sink) cell(k cellKey) *cellState {
 				}
 			}
 		}
-		c = &cellState{committed: map[partUnit]bool{}, ghosts: map[int]bool{}, proven: map[string]bool{}}
+		c = &cellState{committed: map[string]bool{}, ghosts: map[int]bool{}}
 		s.cells[k] = c
 	}
 	return c
 }
 
-// unitView is a lookup's count of a cell: the units (values) whose part is committed.
+// unitRange: units Lo..Hi.
+type unitRange struct{ lo, hi uint32 }
+
+// unitView is a lookup's count of a cell: the units whose part is committed, as sorted disjoint ranges
+// (adjacent runs merged). Size: the number of runs, not of units.
 type unitView struct {
-	units map[uint32]bool
-	gap   bool // a unit's commit evidence could not be read: count unknown (hold, never undercount)
+	runs []unitRange
+	gap  bool // a unit's commit evidence could not be read: count unknown (hold, never undercount)
 }
 
-// countUnits keeps the claim's shard's (replica, part, unit) triples of one lookup and counts the units
-// that have commit evidence for a part that holds them: the same part on >= 2 replicas, listed in
-// Keeper, or older than ConfirmAge (the test confirm() applies to hits). One unit value on two
-// replicas is not evidence (two uncommitted 319 parts of the same INSERT), and neither is an OK.
+// has: unit u is committed in this view.
+func (v unitView) has(u uint32) bool {
+	i := sort.Search(len(v.runs), func(i int) bool { return v.runs[i].hi >= u })
+	return i < len(v.runs) && v.runs[i].lo <= u
+}
+
+func mergeRuns(rs []unitRange) []unitRange {
+	if len(rs) == 0 {
+		return nil
+	}
+	slices.SortFunc(rs, func(a, b unitRange) int { return cmp.Compare(a.lo, b.lo) })
+	out := rs[:1]
+	for _, r := range rs[1:] {
+		last := &out[len(out)-1]
+		if uint64(r.lo) <= uint64(last.hi)+1 {
+			last.hi = max(last.hi, r.hi)
+		} else {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// countUnits keeps the claim's shard's (replica, part, unit range) entries of one lookup and counts the
+// units of parts with commit evidence: the part on >= 2 replicas, listed in Keeper, or older than
+// ConfirmAge (the test confirm() applies to hits). One unit value on two replicas in two different parts
+// is not evidence (two uncommitted 319 parts of the same INSERT), and neither is an OK. Work: O(parts and
+// runs) of the cell, plus one PartStates query only for parts on one replica the cache does not know.
 func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart) (unitView, error) {
-	v := unitView{units: map[uint32]bool{}}
+	var v unitView
 	hosts := myHostsOf(s.topology(), ci.shard)
-	onReps := map[partUnit]map[string]bool{}
+	type partInfo struct {
+		reps []string
+		runs []unitRange
+	}
+	parts := map[string]*partInfo{}
 	for _, u := range ups {
-		if u.Unit == 0 || len(hosts) > 0 && !contains(hosts, u.Replica) {
+		if u.Hi == 0 || len(hosts) > 0 && !contains(hosts, u.Replica) {
 			continue
 		}
-		k := partUnit{u.Part, u.Unit}
-		if onReps[k] == nil {
-			onReps[k] = map[string]bool{}
+		lo := max(u.Lo, 1)
+		pi := parts[u.Part]
+		if pi == nil {
+			pi = &partInfo{}
+			parts[u.Part] = pi
 		}
-		onReps[k][u.Replica] = true
+		if !contains(pi.reps, u.Replica) {
+			pi.reps = append(pi.reps, u.Replica)
+		}
+		pi.runs = append(pi.runs, unitRange{lo, u.Hi})
 	}
 	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
+	var runs []unitRange
 	s.cmu.Lock()
 	// prune what the cell no longer has (merged or dropped parts): the cache only saves queries
-	for k := range cs.committed {
-		if onReps[k] == nil {
-			delete(cs.committed, k)
+	for p := range cs.committed {
+		if parts[p] == nil {
+			delete(cs.committed, p)
 		}
 	}
-	present := map[string]bool{}
-	for k := range onReps {
-		present[k.part] = true
-	}
-	for p := range cs.proven {
-		if !present[p] {
-			delete(cs.proven, p)
-		}
-	}
-	if len(onReps) == 0 {
-		s.cmu.Unlock()
-		return v, nil
-	}
-	var need []partUnit
-	for k, reps := range onReps {
+	var need []string
+	for name, pi := range parts {
 		switch {
-		case cs.committed[k] || cs.proven[k.part]:
-			cs.committed[k] = true
-			v.units[k.unit] = true
-		case len(reps) >= 2:
-			cs.committed[k] = true
-			v.units[k.unit] = true
+		case cs.committed[name], len(pi.reps) >= 2:
+			cs.committed[name] = true
+			runs = append(runs, pi.runs...)
 		default:
-			need = append(need, k)
+			need = append(need, name)
 		}
 	}
 	s.cmu.Unlock()
-	if len(need) == 0 {
-		return v, nil
-	}
-	nameSet := map[string]bool{}
-	for _, k := range need {
-		nameSet[k.part] = true
-	}
-	var names []string
-	for n := range nameSet {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	var states []PartState
-	var answered []string
-	err := s.withRetry(ctx, ci.partition, "part_states", func(ctx context.Context) error {
-		var e error
-		states, answered, e = s.be.PartStates(ctx, ci.day, ci.shard, names)
-		return e
-	})
-	if err != nil {
-		return v, err
-	}
-	type pr struct{ part, rep string }
-	st := map[pr]PartState{}
-	for _, ps := range states {
-		st[pr{ps.Part, ps.Replica}] = ps
-	}
-	s.cmu.Lock()
-	defer s.cmu.Unlock()
-	for _, k := range need {
-		ok, seen := false, false
-		for r := range onReps[k] {
-			ps, found := st[pr{k.part, r}]
-			if !found {
-				continue
-			}
-			seen = true
-			if ps.InKeeper || ps.Age >= s.cfg.ConfirmAge {
-				ok = true
-			}
+	if len(need) > 0 {
+		sort.Strings(need)
+		var states []PartState
+		err := s.withRetry(ctx, ci.partition, "part_states", func(ctx context.Context) error {
+			var e error
+			states, _, e = s.be.PartStates(ctx, ci.day, ci.shard, need)
+			return e
+		})
+		if err != nil {
+			return v, err
 		}
-		switch {
-		case ok:
-			cs.committed[k] = true
-			v.units[k.unit] = true
-		case !seen:
-			// the part is gone from its replica since the lookup (merged: committed; or an uncommitted part
-			// dropped), or the replica did not answer: no evidence either way
-			v.gap = true
+		type pr struct{ part, rep string }
+		st := map[pr]PartState{}
+		for _, ps := range states {
+			st[pr{ps.Part, ps.Replica}] = ps
 		}
-		// seen and young, on one replica, not in Keeper: an uncommitted part, not counted
+		s.cmu.Lock()
+		for _, name := range need {
+			ok, seen := false, false
+			for _, r := range parts[name].reps {
+				ps, found := st[pr{name, r}]
+				if !found {
+					continue
+				}
+				seen = true
+				if ps.InKeeper || ps.Age >= s.cfg.ConfirmAge {
+					ok = true
+				}
+			}
+			switch {
+			case ok:
+				cs.committed[name] = true
+				runs = append(runs, parts[name].runs...)
+			case !seen:
+				// the part is gone from its replica since the lookup (merged: committed; or an uncommitted
+				// part dropped), or the replica did not answer: no evidence either way
+				v.gap = true
+			}
+			// seen and young, on one replica, not in Keeper: an uncommitted part, not counted
+		}
+		s.cmu.Unlock()
 	}
-	_ = answered
+	v.runs = mergeRuns(runs)
 	return v, nil
 }
 
@@ -189,15 +197,27 @@ func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart) (un
 // this is the count N; a view that misses a committed unit lands on that unit's (used) index. With
 // ghosts (deduplication records without rows) it skips the ones this process proved and probes the
 // others one settle each: a writer that never saw a ghost below a visible unit still finds it.
+// Work: O(runs + ghosts skipped).
 func (s *Sink) index(ci claimInfo, v unitView) int {
 	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
 	n := 0
-	for v.units[uint32(n+1)] || cs.ghosts[n] {
-		n++
+	ri := 0
+	for {
+		for ri < len(v.runs) && v.runs[ri].hi < uint32(n+1) {
+			ri++
+		}
+		if ri < len(v.runs) && v.runs[ri].lo <= uint32(n+1) {
+			n = int(v.runs[ri].hi) // units up to hi are used: next candidate index hi (unit hi+1)
+			continue
+		}
+		if cs.ghosts[n] {
+			n++
+			continue
+		}
+		return n
 	}
-	return n
 }
 
 // skipsGhost: index i passes over a ghost this process cached (an index below i that the view does not
@@ -208,7 +228,7 @@ func (s *Sink) skipsGhost(ci claimInfo, v unitView, i int) bool {
 	s.cmu.Lock()
 	defer s.cmu.Unlock()
 	for g := range cs.ghosts {
-		if g < i && !v.units[uint32(g+1)] {
+		if g < i && !v.has(uint32(g+1)) {
 			return true
 		}
 	}
@@ -223,7 +243,7 @@ func (s *Sink) addProven(ci claimInfo, parts []string) {
 	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
 	s.cmu.Lock()
 	for _, p := range parts {
-		cs.proven[p] = true
+		cs.committed[p] = true
 	}
 	s.cmu.Unlock()
 }

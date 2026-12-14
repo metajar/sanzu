@@ -291,9 +291,10 @@ type LookupResult struct {
 	Units []UnitPart
 }
 
-// UnitPart: a part on a replica holds rows of this unit.
+// UnitPart: a part on a replica holds rows of units Lo..Hi (a contiguous run; a part with gaps comes as
+// several entries). Ranges, not one entry per unit: an end-of-day cell has ~17,000 units.
 type UnitPart struct {
-	Unit    uint32
+	Lo, Hi  uint32
 	Part    string
 	Replica string
 }
@@ -389,12 +390,27 @@ type Backend interface {
 	// replicas on which an Active part covers its block range. ok is false when the listing cannot be
 	// made (no replica of the shard names the table's Keeper path): no evidence. Called BEFORE the lookup
 	// it vouches for.
-	KeeperParts(ctx context.Context, day int, shard int) (parts []KeeperPart, ok bool, err error)
+	KeeperParts(ctx context.Context, day int, shard int) (view KeeperView, ok bool, err error)
 }
 
 // KeeperPart is a committed part of the shard as Keeper lists it, and the replicas holding an Active part
 // that covers it (the same part, a merge or mutation of it). Empty CoveredOn: committed, readable nowhere.
+// KeeperView: what Keeper says about a shard's day partition: its committed parts, and every replica it
+// knows for the shard (a replica dropped with SYSTEM DROP REPLICA is no longer among them).
+type KeeperView struct {
+	Parts    []KeeperPart
+	Replicas []KeeperReplica
+}
+
+// KeeperReplica: a replica under <zk>/replicas, and the host (as in Topology.Replicas) that reported it
+// as its own in system.replicas ("" if no answering host did).
+type KeeperReplica struct {
+	Name string
+	Host string
+}
+
 type KeeperPart struct {
 	Name      string
-	CoveredOn []string
+	CoveredOn []string // hosts with an Active part covering it
+	ListedBy  []string // Keeper replica names whose parts list holds it (for the operator: who has it)
 }

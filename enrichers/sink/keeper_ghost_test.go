@@ -241,3 +241,163 @@ func TestGhostCacheStaleBelief(t *testing.T) {
 	e.clock.Add(4 * time.Hour)
 	e.checkExactlyOnce(t, []span{{3, 6}, {10, 12}})
 }
+
+// (d) Before any OK, a send whose index passes a cached ghost holds while a replica is silent, even when
+// Keeper vouches (keeperOK). That hold must not end by timeout into a counted, unverified nothing: it
+// used to time out, count sanzu_sink_unverified_blocks_total and come straight back to the same hold, once
+// per visibility_timeout (a false critical SanzuSinkUnverified while nothing was sent).
+func TestCachedGhostSkipHoldCountsNoUnverifiedBlock(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
+	f.cfg.lagMax, f.cfg.pDown = 0, 0
+	s, m := newTestSink(t, f, clock, func(c *Config) { c.VisibilityTimeout = 10 * time.Minute })
+	ci := claimInfo{partition: 0, day: Day(t0, time.UTC), shard: 0}
+	s.addGhost(ci, 0) // a ghost this process proved earlier: index 0 is skipped
+	f.mu.Lock()
+	f.down["ch-1-2"] = clock.Now().Add(45 * time.Minute) // Keeper knows it; it holds no part (keeperOK)
+	f.mu.Unlock()
+	res, err := s.Write(context.Background(), testBlock(0, 1, 0, 9, t0))
+	if err != nil || len(res.Failures) != 0 {
+		t.Fatalf("%v %+v", err, res.Failures)
+	}
+	if n := m.unverifiedBlocks.Load(); n != 0 {
+		t.Errorf("unverified_blocks %d while the claim only held (want 0)", n)
+	}
+	if n := m.inserted.Load(); n != 10 {
+		t.Errorf("inserted %d, want 10", n)
+	}
+	if el := clock.Now().Sub(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)); el < 45*time.Minute {
+		t.Errorf("sent after %s, before the silent replica was back (45m)", el)
+	}
+}
+
+// (a, drop) The replica holding the only copy of a unit dies for good, after the claim's own OK was
+// deduplicated by that unit's record; the operator drops it (SYSTEM DROP REPLICA) and it stays in the
+// cluster definition (the sink's topology). Keeper then knows only ch-1-1, which answers: the lookup counts
+// as complete, the dropped replica's part is gone from Keeper, the index proves a ghost and the claim's
+// rows are stored once on ch-1-1. Before the drop it must hold (no copy is written while ch-1-2 might
+// come back with its part).
+func TestDroppedReplicaEndsTheHold(t *testing.T) {
+	e := newHandoffEnv()
+	dumpOnFailure(t, e)
+	commitUnit(t, e, 0, span{3, 6}, &scripted{replica: "ch-1-2", lag: 1000 * time.Hour})
+	setDown(e, "ch-1-2", 1000*time.Hour)
+	start := e.clock.Now()
+	var droppedAt time.Time
+	var storedBefore int
+	w := e.writer(t, &gateBackend{afterLookup: func() {
+		if droppedAt.IsZero() && e.clock.Now().Sub(start) > 2*time.Hour {
+			raw := e.f.rawCount("ch-1-1")
+			for o := int64(3); o <= 6; o++ {
+				storedBefore += raw[identity{0, o, t0}]
+			}
+			e.f.mu.Lock()
+			e.f.dropped = map[string]bool{"ch-1-2": true}
+			e.f.mu.Unlock()
+			droppedAt = e.clock.Now()
+		}
+	}})
+	if _, err := writeSpans(w, 1, span{3, 6}); err != nil {
+		t.Fatal(err)
+	}
+	if droppedAt.IsZero() {
+		t.Fatal("scenario not reached: the claim ended before the drop")
+	}
+	if storedBefore != 0 {
+		t.Errorf("%d rows written while ch-1-2 could still come back", storedBefore)
+	}
+	raw := e.f.rawCount("ch-1-1")
+	for o := int64(3); o <= 6; o++ {
+		if n := raw[identity{0, o, t0}]; n != 1 {
+			t.Errorf("offset %d stored %d times on ch-1-1 after the drop, want 1", o, n)
+		}
+	}
+	if d := e.clock.Now().Sub(droppedAt); d > 30*time.Minute {
+		t.Errorf("drained %s after the drop (ch-1-2 back at 1000 h): the drop did not end the hold", d.Round(time.Minute))
+	}
+	t.Logf("held %s, drained %s after the drop", droppedAt.Sub(start).Round(time.Minute), e.clock.Now().Sub(droppedAt).Round(time.Second))
+}
+
+// The topology is refreshed (TopologyRefresh): a replica removed from the cluster definition stops counting
+// against completeness without a restart. It used to be read once at start-up.
+func TestTopologyRefreshStoresTheNewReplicas(t *testing.T) {
+	e := newHandoffEnv()
+	be := &staleTopology{Backend: e.f}
+	w := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1}, be)
+	if err := w.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if got := w.topology().Replicas[0]; len(got) != 2 {
+		t.Fatalf("start-up topology %v", got)
+	}
+	be.drop = "ch-1-2" // removed from remote_servers
+	w.refreshTopology()
+	if got := w.topology().Replicas[0]; len(got) != 1 || got[0] != "ch-1-1" {
+		t.Fatalf("after refresh %v, want [ch-1-1]", got)
+	}
+}
+
+// The blocked gauge is the partition's continuous time without progress: a visibility hold that keeps
+// looking up (each lookup succeeds) and whose identical re-sends are deduplicated (each INSERT returns OK)
+// must report more than 900 s after 20 min, so that SanzuSinkPartitionBlocked warns (120 s) and pages
+// (900 s). It used to restart on every successful query or INSERT and never passed one backoff round.
+func TestBlockedGaugeCountsTheWholeHold(t *testing.T) {
+	e := newHandoffEnv()
+	dumpOnFailure(t, e)
+	// unit 0 holds [3..6] on ch-1-2 alone; ch-1-2 is down for 30 min: the replay holds (visibility)
+	commitUnit(t, e, 0, span{3, 6}, &scripted{replica: "ch-1-2", lag: 1000 * time.Hour})
+	setDown(e, "ch-1-2", 30*time.Minute)
+	m := &countMetrics{}
+	var w *Sink
+	start := e.clock.Now()
+	var at20 float64
+	w = New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, &gateBackend{Backend: e.f,
+		afterLookup: func() {
+			w.report() // the reporter's tick, on the writer's own goroutine (the clock is virtual)
+			if at20 == 0 && e.clock.Now().Sub(start) >= 20*time.Minute {
+				at20 = m.maxBlocked(ReasonVisibility)
+			}
+		}})
+	if err := w.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if _, err := writeSpans(w, 1, span{3, 6}); err != nil {
+		t.Fatal(err)
+	}
+	if at20 <= 900 {
+		t.Errorf("blocked gauge %.0f s after 20 min of holding, want > 900 (max over the run %.0f s)", at20, m.maxBlocked(ReasonVisibility))
+	}
+	w.report()
+	if got := m.maxBlocked(ReasonVisibility); got < 25*60 {
+		t.Errorf("max blocked gauge %.0f s, want about the 30 min hold", got)
+	}
+}
+
+// A transient error inside a visibility hold changes the reason, not the start: the gauge keeps counting
+// from the first moment without progress. Progress (clearBlocked) ends it.
+func TestBlockedReasonChangeKeepsTheStart(t *testing.T) {
+	clock := newVClock()
+	m := &countMetrics{}
+	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, ReportInterval: -1, Metrics: m}, nil)
+	s.setBlocked(3, ReasonVisibility)
+	clock.Add(10 * time.Minute)
+	s.setBlocked(3, ReasonTransient)
+	clock.Add(10 * time.Minute)
+	s.setBlocked(3, ReasonVisibility)
+	clock.Add(time.Minute)
+	s.report()
+	if got := m.maxBlocked(ReasonVisibility); got != 21*60 {
+		t.Fatalf("visibility gauge %.0f s, want 1260 (from the first moment without progress)", got)
+	}
+	s.clearBlocked(3)
+	clock.Add(time.Minute)
+	s.setBlocked(3, ReasonVisibility)
+	clock.Add(time.Minute)
+	m.blockedMax = nil
+	s.report()
+	if got := m.maxBlocked(ReasonVisibility); got != 60 {
+		t.Fatalf("after progress the gauge restarts: %.0f s, want 60", got)
+	}
+}
