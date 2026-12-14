@@ -149,14 +149,18 @@ Connect memory limit 1G = the shipped default, no overrides):
 **How `replay-late` is injected.** Kafka stays up: a paused Kafka's kernel still accepts the commits Connect sends
 and applies them at the unpause, so nothing is left to replay (the reason `freeze_kill_connect` freezes Connect). A
 second Connect joins; the partitions of the first are read from the group (`--members --verbose`); at 30 % of a
-600,000-record backlog both are frozen (`docker pause`), 3 s pass, `replicated_deduplication_window` is set to 0,
-Keeper's block ids are waited away and the first is SIGKILLed. Before the second runs again, the precondition is
+600,000-record backlog both are frozen (`docker pause`; the second is unpaused and frozen again, up to 6 times, until it has no INSERT unanswered,
+`system.processes` / `query_log` by its address, else the attempt misses), 3 s passing after each freeze. Then `replicated_deduplication_window`
+is set to 0 on `flows_local` and the three rollup locals, which turns deduplication off, so a block sent again would be stored again unless the
+sink's lookup finds its rows. It does not remove the records already held: ClickHouse 26.8 keeps them under `deduplication_hashes`
+(`clear_dedup_records()` docstring). The harness also waits until the `blocks` node of `flows_local` (shard 1) in Keeper has no children; 26.8
+does not keep its records there, so that wait does not show that any record is gone. The first Connect is then SIGKILLed. Before the second
+runs again, the precondition is
 checked: some stored test row on the dead one's partitions is at or above its partition's committed offset. If not,
 the attempt misses (and is re-armed); if so, `already_stored` = 0 is a failure. The evidence (partitions, committed
-offsets, count of such rows) is in the fault's note. The second Connect must also be frozen with no INSERT
-unanswered (`system.processes` / `query_log` by its address; up to 6 freezes, else a miss): the sink re-sends an
-unanswered INSERT identically, and with the block ids gone that would store it twice, which is the window violation
-itself and not what a replay does.
+offsets, count of such rows) is in the fault's note. A second Connect frozen with an INSERT unanswered would re-send it identically when it runs
+again, and with deduplication off that would store it twice, which is the window violation itself and not what a replay does; hence the check
+above. The window is put back after the fault.
 
 **Closed finding (sink, 2026-12-12): a second consumer joining under backlog could store rows twice.** Seen in 3 of the
 `replay-late` attempts, once with sink DEBUG logs (`EO_LOG_LEVEL=DEBUG`) on an attempt that missed before anything
@@ -752,10 +756,10 @@ sent again. Report only: nothing here prevents it.
 
 **How (c) is emulated.** `replicated_deduplication_window=0` on `flows_local` and the three rollup
 tables during the fault, reset afterwards. After the window expires, ClickHouse no longer has the
-block's hash; with a window of 0 it keeps none. Either way the lookup for the resent block finds
-nothing (equivalence by ClickHouse's description of the setting; a real expiry after 3,600 s was not
+block's hash; with a window of 0 it does not deduplicate (on 26.8 the records already held are not removed). Either way the resent block's
+hash does not stop it (equivalence by ClickHouse's description of the setting; a real expiry after 3,600 s was not
 waited for). Connect, its batches and the `sanzu_ingest` profile are unchanged, so the only
-difference from (a) is the missing hash.
+difference from (a) is that the hash no longer deduplicates.
 
 **Raw and the rollups inflate together.** Excess **flows / bytes / packets** over what was produced
 (150,000 flows, 224,925,000 bytes, 599,994 packets per fault), in the runs with `async_insert=0` (identical on
