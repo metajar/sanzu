@@ -25,8 +25,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     read is still missed. Bento 1.23.0's `kafka_franz` has the same bug (source reading) and is not patched.
   - **Upgrading a cluster that ran the pre-release exactly-once sink:** scale Connect to 0 first (a rolling update would mix old and new tokens
     and can duplicate), upgrade (applies `0215`), materialize `prov_units` at a quiet time, then start Connect
-    ([steps](docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)). Fresh installs and upgrades from 0.1.1 need none
-    of this.
+    ([steps](docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)). A fresh install needs none of this; an upgrade
+    from 0.1.1 needs no manual materialize but still scales Connect to 0 first.
 
 - Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
   `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid

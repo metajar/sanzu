@@ -461,6 +461,8 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 **When it is benign.** After a deliberate delete or a backfill of the range, while lag is falling: do nothing. The records expire an hour after they were written, at the latest about an hour per cell, and the alert clears. A restarted Connect climbs the ones still alive again, so do not restart it to clear this. If nobody removed rows, treat it as a finding: note the log lines and check `system.part_log` for dropped or detached parts.
 
+**Panels.** No panel shows the ghost counter; *Pipeline health*, *Consumer lag per partition* shows the effect.
+
 **Act.** Stop removing rows of days Connect still writes. Before the next such delete, follow the procedure below. To shorten a climb that matters, stop Connect and clear the records ("Clearing the records", below).
 
 ### Deleting raw rows and replaying them (backfill)

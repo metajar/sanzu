@@ -112,8 +112,8 @@ deduplicated: it returns OK and stores nothing. The sink waits one settle (about
 climbs the ghosts at about 10 s each, per partition-day-shard cell and per Connect process. Nothing is lost or stored twice; the partitions lag
 (`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](operations-runbook.md#sanzusinkghostclimb)).
 
-How long that takes, reasoned from the index rule and not measured as a backfill: typically about nothing, because the replay restarts at index 0
-and the older records expire before it reaches the indices written in the last hour. The worst case is about an hour per cell, all partitions in
+How long that takes, reasoned from the index rule and not measured as a backfill: typically about nothing, because the records still alive sit at the top of the
+index range (the last hour's INSERTs), and a replay that restarts at index 0 rarely climbs that high before they expire. The worst case is about an hour per cell, all partitions in
 parallel, after which the records have expired. Measured on smaller cases: 20 ghosts after a harness cleanup cost 168 s of stall summed over 6
 claims (57 s at most for one claim), and a simulated 66 ghosts cost 11 minutes.
 
@@ -276,8 +276,9 @@ lightweight `DELETE` on raw (see [schema](schema.md)).
 
 ### Upgrading a cluster that ran the pre-release exactly-once sink
 
-This applies only if the cluster already ran the unreleased 0203 that built the projection `prov_bm` (since replaced by `prov_units`). A fresh install and an upgrade from 0.1.1
-need none of it: 0203 creates the column and `prov_units`, and 0215 does nothing.
+This applies only if the cluster already ran the unreleased 0203 that built the projection `prov_bm` (since replaced by `prov_units`). A fresh install
+needs none of it: 0203 creates the column and `prov_units`, and 0215 does nothing. An upgrade from 0.1.1 needs no manual `MATERIALIZE` (0203
+does it), but still scales Connect to 0 first (condition 1).
 
 1. **Scale Connect to 0 before you upgrade**, and wait for the pods to be gone. The chart's Connect Deployment rolls, so old and new pods would
    overlap, and old first-offset tokens next to new unit tokens can store rows twice.
@@ -287,8 +288,9 @@ need none of it: 0203 creates the column and `prov_units`, and 0215 does nothing
    (a background mutation). Until it finishes, lookups that touch older parts are slower, still correct.
 4. Start Connect.
 
-With Docker, stop the Connect container before you upgrade, for the reason in step 1.
+With Docker, stop the Connect container before you upgrade: a running pre-upgrade sink would keep writing first-offset tokens across the
+migration.
 
 With Helm, `helm upgrade` runs 0215 in its pre-upgrade hook and then sets the replica count from your values again, so Connect can start before
-step 3. That is safe for the reason in step 3. The upgrade also adds the `error` grant; Connect refuses to start until ClickHouse has it.
+step 3. Lookups then stay correct but can be slow (they read the columns of older parts) until the projection is built. The upgrade also adds the `error` grant; Connect refuses to start until ClickHouse has it.
 
