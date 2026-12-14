@@ -370,17 +370,37 @@ func TestGhostBumpsCounted(t *testing.T) {
 // must hold, not read "u0 counted, our rows not confirmed" as "another writer took u0" and store its rows
 // again at u1. (The queue check that would have held it is skipped: it came back clear just before.)
 func TestOwnUnitCountedBeforeItsRowsConfirm(t *testing.T) {
+	testOwnUnitCounted(t, false)
+}
+
+// The same, with the detail query never seeing ch-1-2 again and nothing confirmed by age: the hold runs
+// out (VisibilityTimeout), and then the server logs (our INSERT created the part) end the claim instead of
+// a re-send at a new index.
+func TestOwnUnitCountedNeverConfirmed(t *testing.T) {
+	testOwnUnitCounted(t, true)
+}
+
+func testOwnUnitCounted(t *testing.T, sticky bool) {
+	lag := 20 * time.Second
+	if sticky {
+		lag = 3 * time.Hour // ch-1-1 does not fetch the part within VisibilityTimeout either
+	}
 	e := newHandoffEnv()
 	e.f.logOn = true
 	scriptByToken(e.f, ceToken(0),
 		&scripted{replica: "ch-1-1", unk319: true},
 		// Active on ch-1-2 just after the queue check that follows the OK, before the next lookup
-		&scripted{replica: "ch-1-2", silent: 4500 * time.Microsecond, lag: 20 * time.Second})
+		&scripted{replica: "ch-1-2", silent: 4500 * time.Microsecond, lag: lag})
 	cfg := Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1}
+	if sticky {
+		// nothing confirms the uncommitted twin by age before the hold runs out
+		cfg.ConfirmAge = 2 * time.Hour
+		cfg.VisibilityTimeout = 30 * time.Minute // runs out while the twin is still there (kept 1 h)
+	}
 	if os.Getenv("SINK_EVLOG") != "" {
 		cfg.Log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	}
-	be := &silencing{Backend: e.f, replica: "ch-1-2"}
+	be := &silencing{Backend: e.f, replica: "ch-1-2", sticky: sticky}
 	be.onStates = func(states []PartState) {
 		for _, st := range states {
 			if st.InKeeper && !be.armed {
@@ -410,6 +430,43 @@ func TestOwnUnitCountedBeforeItsRowsConfirm(t *testing.T) {
 	e.checkExactlyOnce(t, []span{{3, 6}})
 }
 
+// The same without the 319 twin: the committed part is the only copy, so once ch-1-2 stops answering
+// the detail query finds none of the rows (vanished), while the lookup counted u0 from Keeper.
+func TestOwnUnitCountedRowsVanishFromDetail(t *testing.T) {
+	e := newHandoffEnv()
+	e.f.logOn = true
+	scriptByToken(e.f, ceToken(0), &scripted{replica: "ch-1-2", silent: 4500 * time.Microsecond, lag: 20 * time.Second})
+	cfg := Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1}
+	if os.Getenv("SINK_EVLOG") != "" {
+		cfg.Log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	be := &silencing{Backend: e.f, replica: "ch-1-2", sticky: true}
+	be.onStates = func(states []PartState) {
+		for _, st := range states {
+			if st.InKeeper && !be.armed {
+				be.armed = true
+			}
+		}
+	}
+	w := New(cfg, be)
+	if err := w.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	t.Cleanup(func() {
+		if t.Failed() || os.Getenv("SINK_EVLOG") != "" {
+			for _, l := range e.f.evlog {
+				t.Log(l)
+			}
+		}
+	})
+	if _, err := writeSpans(w, 1, span{3, 6}); err != nil {
+		t.Fatal(err)
+	}
+	e.clock.Add(5 * time.Minute)
+	e.checkExactlyOnce(t, []span{{3, 6}})
+}
+
 // silencing: once armed (by onStates, which sees each PartStates answer), the next Detail answer comes
 // without replica (it stopped answering between the lookup and the detail query).
 type silencing struct {
@@ -417,6 +474,7 @@ type silencing struct {
 	replica      string
 	onStates     func([]PartState)
 	armed, fired bool
+	sticky       bool // every Detail answer after arming lacks the replica, not only the first
 }
 
 func (b *silencing) PartStates(ctx context.Context, day, shard int, parts []string) ([]PartState, []string, error) {
@@ -427,7 +485,7 @@ func (b *silencing) PartStates(ctx context.Context, day, shard int, parts []stri
 
 func (b *silencing) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
 	parts, ans, err := b.Backend.Detail(ctx, q)
-	if !b.armed || b.fired || err != nil {
+	if !b.armed || b.fired && !b.sticky || err != nil {
 		return parts, ans, err
 	}
 	b.fired = true
