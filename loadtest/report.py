@@ -468,7 +468,6 @@ def main():
                 ("lookup_rows_read", "sanzu_sink_lookup_rows_read_total", None),
                 ("claims_lost", "sanzu_sink_claims_lost_total", None),
                 ("settles", "sanzu_sink_settles_total", None),
-                ("unverified_blocks", "sanzu_sink_unverified_blocks_total", None),
                 ("rollups_unverified", "sanzu_sink_rollups_unverified_total", None),
                 ("errors", "sanzu_sink_errors_total", None))},
             "sink_per_s": {},

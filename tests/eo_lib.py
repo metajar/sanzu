@@ -214,8 +214,8 @@ class Meter:
     count; it was, in group-reset: already_stored short by the 520 the process before had counted). A
     counter missing from a scrape that succeeded is forgotten too: only a new process drops one. What a process counted in the last
     second before a SIGKILL is lost, so every total is a lower bound. The data checks (missing,
-    duplicates, rollups) never depend on these counters; the counter assertions (unverified_blocks = 0,
-    rollups_unverified = 0) can only miss an event in that last second. Gauges
+    duplicates, rollups) never depend on these counters; the counter assertion (rollups_unverified = 0)
+    can only miss an event in that last second. Gauges
     (partition_blocked_seconds) keep their maximum per label set."""
 
     def __init__(self, interval=1.0):
@@ -278,6 +278,13 @@ class Meter:
         with self.lock:
             return dict(self.total), dict(self.gauge_max)
 
+    def begin_fault(self):
+        """The counters so far; the gauge maxima start again, so that a hold is reported by its own fault only."""
+        self.scrape()
+        with self.lock:
+            self.gauge_max.clear()
+            return dict(self.total)
+
     def close(self):
         self.stop.set()
 
@@ -289,13 +296,16 @@ def summarize(total, gauge_max):
         "already_stored": int(metric_sum(total, "sanzu_sink_rows_total", result="already_stored")),
         "dlq": int(metric_sum(total, "sanzu_sink_rows_total", result="dlq")),
         "claims_lost": int(metric_sum(total, "sanzu_sink_claims_lost_total")),
-        "unverified_blocks": int(metric_sum(total, "sanzu_sink_unverified_blocks_total")),
+        "foreign_offsets": int(metric_sum(total, "sanzu_sink_foreign_offsets_total")),
         "rollups_unverified": int(metric_sum(total, "sanzu_sink_rollups_unverified_total")),
         "detail_lookups": int(metric_sum(total, "sanzu_sink_detail_lookups_total")),
         "inserts": int(metric_sum(total, "sanzu_sink_inserts_total")),
         "settles": int(metric_sum(total, "sanzu_sink_settles_total")),
         "rollup_heals": {k.split('result="')[1].rstrip('"}'): int(v) for k, v in total.items()
                          if k.startswith("sanzu_sink_rollup_heals_total") and 'result="' in k},
+        "blocked_max_s": {k.split('reason="')[1].split('"')[0]: int(max(
+            v for j, v in gauge_max.items() if k.split('reason="')[1].split('"')[0] == j.partition('reason="')[2].split('"')[0]))
+            for k in gauge_max if 'reason="' in k},
         "blocked_visibility_max_s": int(max([v for k, v in gauge_max.items() if 'reason="visibility"' in k] or [0])),
         "blocked_predecessor_max_s": int(max([v for k, v in gauge_max.items() if 'reason="predecessor"' in k] or [0])),
         "errors": {k.split('class="')[1].rstrip('"}'): int(v) for k, v in total.items()
@@ -419,6 +429,12 @@ def _selftest():
     m3.sources["connect"] = lambda: feed[-1]
     feed.append(text(3, already=150))
     assert total(m3, "already_stored") == 150
+    # a hold belongs to the fault it happened in; the counters go on
+    feed.append(text(3, already=150) + '\nsanzu_sink_partition_blocked_seconds{partition="1",reason="visibility"} 220')
+    assert summarize(*m3.snapshot())["blocked_visibility_max_s"] == 220
+    feed.append(text(3, already=160) + '\nsanzu_sink_partition_blocked_seconds{partition="1",reason="visibility"} 0')
+    before = m3.begin_fault()
+    assert summarize(*m3.snapshot())["blocked_visibility_max_s"] == 0 and total(m3, "already_stored") == 160, before
     _selftest_toxi()
     _selftest_drain()
     print("eo_lib: selftest OK")
