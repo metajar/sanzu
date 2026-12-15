@@ -568,6 +568,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
+- Fixed, exactly-once sink (unreleased): a row whose lookup hit the detail query does not find is now judged for itself, and only while the units of its cell stay the same. Before, rows could be stored twice if another row with the same partition, offset and day existed (for example after a topic was created again) and one ClickHouse answer was incomplete. Found in the simulator, fixed before any release. TODO(lead): the figure from the final sweeps.
 - **Docs:** the 0.1.1 docs said to wait out the deduplication window (an hour) before replaying into a recreated topic (the pre-release docs said the
   same after deleting rows).
   ClickHouse expires deduplication records relative to each table's newest insert, not the clock: with ingest stopped nothing expires, and a
