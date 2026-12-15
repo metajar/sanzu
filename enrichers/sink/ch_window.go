@@ -98,47 +98,16 @@ func (b *HTTPBackend) TokenUse(ctx context.Context, token string, day int, repli
 // DedupEdges reads each table's deduplication records on the shard from Keeper
 // (<zookeeper_path>/deduplication_hashes, the path a replica of the shard reports in system.replicas).
 func (b *HTTPBackend) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error) {
-	cluster, err := b.clusterName(ctx)
+	tables, zk, err := b.dedupPaths(ctx, shard)
 	if err != nil {
 		return nil, err
-	}
-	tables := b.dedupTables(ctx)
-	var tl []string
-	for _, t := range tables {
-		tl = append(tl, sqlStr(t))
 	}
 	params := b.lookupParams("")
 	tmo := b.cfg.LookupTimeout + 2*time.Second
-	zrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, table AS t, zookeeper_path AS p FROM clusterAllReplicas(%s, system.replicas) `+
-		`WHERE database = %s AND table IN (%s)`, sqlStr(cluster), sqlStr(b.cfg.Database), strings.Join(tl, ",")), params, tmo)
-	if err != nil {
-		return nil, err
-	}
-	zk := map[string]string{}
-	for _, r := range zrows {
-		rep, err := b.replica(ctx, jstr(r, "h"))
-		if err != nil {
-			return nil, err
-		}
-		if rep.shard != shard+1 {
-			continue
-		}
-		t, p := jstr(r, "t"), jstr(r, "p")
-		if old, ok := zk[t]; ok && old != p {
-			return nil, fmt.Errorf("sink: %s has two Keeper paths on shard %d (%s, %s)", t, shard+1, old, p)
-		}
-		zk[t] = p
-	}
-	window := b.window.Load()
-	if window <= 0 {
-		window = 10000 // the server default: the smallest window gives the latest count edge (cautious)
-	}
+	window := b.countWindow()
 	var out []DedupEdge
 	for _, t := range tables {
-		p, ok := zk[t]
-		if !ok {
-			return nil, fmt.Errorf("sink: no replica of shard %d reported the Keeper path of %s", shard+1, t)
-		}
+		p := zk[t]
 		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT count() AS n, toUnixTimestamp(min(ctime)) AS lo, toUnixTimestamp(max(ctime)) AS hi, `+
 			`if(count() >= %d, toUnixTimestamp(arrayElement(arrayReverseSort(groupArray(ctime)), %d)), 0) AS nth `+
 			`FROM system.zookeeper WHERE path = %s`, window, window, sqlStr(p+"/deduplication_hashes")), params, tmo)
@@ -161,6 +130,7 @@ func (b *HTTPBackend) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, e
 }
 
 var _ WindowBackend = (*HTTPBackend)(nil)
+var _ SpanBackend = (*HTTPBackend)(nil)
 
 // unitsUsedSQL: UnitsUsed's query; hosts is the hostName() filter (a SQL list). Columns: the sink's grant on
 // system.query_log (query_id, initial_query_id, type, event_date, event_time, Settings); only INSERTs carry
@@ -217,4 +187,85 @@ func (b *HTTPBackend) dedupTables(ctx context.Context) []string {
 		}
 	}
 	return out
+}
+
+// countWindow: replicated_deduplication_window as Check read it; unknown: the server default (the smallest
+// window gives the latest count edge and the shortest span: cautious).
+func (b *HTTPBackend) countWindow() int64 {
+	if w := b.window.Load(); w > 0 {
+		return w
+	}
+	return 10000
+}
+
+// dedupPaths: the tables whose deduplication records the guards read (raw and every view target) and the
+// Keeper path of each on the shard.
+func (b *HTTPBackend) dedupPaths(ctx context.Context, shard int) ([]string, map[string]string, error) {
+	cluster, err := b.clusterName(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	tables := b.dedupTables(ctx)
+	var tl []string
+	for _, t := range tables {
+		tl = append(tl, sqlStr(t))
+	}
+	zrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, table AS t, zookeeper_path AS p FROM clusterAllReplicas(%s, system.replicas) `+
+		`WHERE database = %s AND table IN (%s)`, sqlStr(cluster), sqlStr(b.cfg.Database), strings.Join(tl, ",")), b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
+	if err != nil {
+		return nil, nil, err
+	}
+	zk := map[string]string{}
+	for _, r := range zrows {
+		rep, err := b.replica(ctx, jstr(r, "h"))
+		if err != nil {
+			return nil, nil, err
+		}
+		if rep.shard != shard+1 {
+			continue
+		}
+		t, p := jstr(r, "t"), jstr(r, "p")
+		if old, ok := zk[t]; ok && old != p {
+			return nil, nil, fmt.Errorf("sink: %s has two Keeper paths on shard %d (%s, %s)", t, shard+1, old, p)
+		}
+		zk[t] = p
+	}
+	for _, t := range tables {
+		if _, ok := zk[t]; !ok {
+			return nil, nil, fmt.Errorf("sink: no replica of shard %d reported the Keeper path of %s", shard+1, t)
+		}
+	}
+	return tables, zk, nil
+}
+
+// DedupStats reads the stat of each table's deduplication_hashes node (SpanBackend): one Keeper read per
+// table, no listing of the records.
+func (b *HTTPBackend) DedupStats(ctx context.Context, shard int) ([]DedupStat, error) {
+	tables, zk, err := b.dedupPaths(ctx, shard)
+	if err != nil {
+		return nil, err
+	}
+	var pl []string
+	for _, t := range tables {
+		pl = append(pl, sqlStr(zk[t]))
+	}
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT path AS p, numChildren AS n, cversion AS cv FROM system.zookeeper `+
+		`WHERE path IN (%s) AND name = 'deduplication_hashes'`, strings.Join(pl, ",")), b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	byPath := map[string][2]int64{}
+	for _, r := range rows {
+		byPath[jstr(r, "p")] = [2]int64{jint(r, "n"), jint(r, "cv")}
+	}
+	window := int(b.countWindow())
+	var out []DedupStat
+	for _, t := range tables {
+		v, ok := byPath[zk[t]]
+		if !ok {
+			return nil, fmt.Errorf("sink: %s has no deduplication_hashes node under %s on shard %d", t, zk[t], shard+1)
+		}
+		out = append(out, DedupStat{Table: t, Records: int(v[0]), Created: (v[1] + v[0]) / 2, Window: window})
+	}
+	return out, nil
 }

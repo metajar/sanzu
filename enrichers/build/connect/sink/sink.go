@@ -486,6 +486,7 @@ func setInFlightGauge() {
 
 type metrics struct {
 	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals, window *service.MetricCounter
+	spans                                                                                                                 *service.MetricGauge
 	blocked                                                                                                               *service.MetricGauge
 	lookupT, insertT, insertRows                                                                                          *service.MetricTimer
 }
@@ -510,6 +511,7 @@ func newMetrics(m *service.Metrics) *metrics {
 		foreign:    m.NewCounter("sanzu_sink_foreign_offsets_total"),
 		heals:      m.NewCounter("sanzu_sink_rollup_heals_total", "result"),
 		window:     m.NewCounter("sanzu_sink_window_reads_total", "kind"),
+		spans:      m.NewGauge("sanzu_sink_dedup_window_span_seconds", "shard", "table"),
 	}
 }
 
@@ -540,6 +542,18 @@ func (m *metrics) Inserts(n int)                  { m.inserts.Incr(int64(n)) }
 // unit per shard and day, incremental, every 3 min per active shard and day), token and edges (only before
 // an INSERT under an index an earlier INSERT used: zero in steady state).
 func (m *metrics) WindowReads(kind string, n int) { m.window.Incr(int64(n), kind) }
+
+// the guards' optional metrics: a missing method would drop them silently
+var (
+	_ core.WindowMetrics = (*metrics)(nil)
+	_ core.SpanMetrics   = (*metrics)(nil)
+)
+
+// DedupWindowSpan: how long the count window keeps a deduplication record at the INSERT rate measured, per
+// shard and table (sink.SpanMetrics; capped at replicated_deduplication_window_seconds).
+func (m *metrics) DedupWindowSpan(shard int, table string, s float64) {
+	m.spans.SetFloat64(s, strconv.Itoa(shard), table)
+}
 
 // tee feeds two Metrics (tests read counters next to the engine's).
 type tee struct{ a, b core.Metrics }

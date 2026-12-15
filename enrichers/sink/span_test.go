@@ -1,0 +1,128 @@
+package sink
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+// noSpan hides the fake's SpanBackend: the sink without the span guard (the window-edge guard stays).
+type noSpan struct {
+	Backend
+	WindowBackend
+}
+
+func spanSink(t *testing.T, f *fakeCH, clock *vclock, guarded bool) (*Sink, *countMetrics) {
+	t.Helper()
+	var be Backend = f
+	if !guarded {
+		be = noSpan{f, f}
+	}
+	m := &countMetrics{}
+	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, Metrics: m, ReportInterval: -1}, be)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s, m
+}
+
+// The span guard (span.go; design 3.5 "The count window"). The count window is 60 records here, and other
+// writers make 70 INSERTs on the shard right after the claim's INSERT committed (its reply lost): every
+// table's newest 60 records no longer include it. An identical retry would then be stored again (raw twice,
+// the rollup twice). With the guard the retry is not sent: the claim looks its rows up, finds them stored,
+// and counts the rollup unverified. Raw stays exact.
+func TestSpanGuardIdenticalRetry(t *testing.T) {
+	for _, guarded := range []bool{false, true} {
+		name := map[bool]string{false: "without the guard", true: "with the guard"}[guarded]
+		t.Run(name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+			f.cfg.window = 60
+			calls := 0
+			f.extraInsert = func(req InsertRequest) error {
+				calls++
+				f.cfg.pLostReply = 0
+				if calls == 1 {
+					f.cfg.pLostReply = 1 // committed, the reply lost
+				}
+				return nil
+			}
+			f.afterInsert = func(req InsertRequest) {
+				if calls == 1 {
+					f.otherWritersLocked(0, 70)
+				}
+			}
+			s, m := spanSink(t, f, clock, guarded)
+			if _, err := s.Write(context.Background(), testBlock(0, 0, 0, 39, t0)); err != nil {
+				t.Fatal(err)
+			}
+			miss, over := rollupRows(f, 0, 39)
+			if !guarded {
+				if rawOver(f) == 0 {
+					t.Fatalf("without the guard the retry should have stored raw twice (insert calls %d)", calls)
+				}
+				return
+			}
+			if rawOver(f) != 0 || miss != 0 || over != 0 {
+				t.Fatalf("raw over %d, rollup missing %d over %d: want 0/0/0", rawOver(f), miss, over)
+			}
+			if calls != 1 {
+				t.Errorf("%d INSERTs: the retry was sent", calls)
+			}
+			if m.rollupsUnver.Load() == 0 {
+				t.Error("the rollup was not counted unverified")
+			}
+			if sp, ok := m.span(1, "table0"); !ok || sp >= 960 {
+				t.Errorf("span gauge of table0: %v (set %v), want below the 16 min margin", sp, ok)
+			}
+		})
+	}
+}
+
+// A heal re-sends the identical INSERT of a stored part whose rollup push died (heal.go): raw must still hold
+// its record. Here other writers made 70 INSERTs since (window 60): the re-send would store raw twice. With
+// the guard the heal counts "window_short" (the rollup stays short, counted). At a low rate (10 other
+// INSERTs) the guard lets the heal go and the rollup is healed.
+func TestSpanGuardHeal(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		others  int
+		guarded bool
+	}{
+		{"window overrun/without the guard", 70, false},
+		{"window overrun/with the guard", 70, true},
+		{"low rate/with the guard", 10, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+			f.cfg.window = 60
+			firstProcess(t, f, clock)
+			f.otherWriters(0, tc.others)
+			clock.Add(time.Minute)
+			s2, m := spanSink(t, f, clock, tc.guarded)
+			if _, err := s2.Write(context.Background(), testBlock(0, 1, 0, 99, t0)); err != nil {
+				t.Fatal(err)
+			}
+			miss, over := rollupRows(f, 0, 99)
+			switch {
+			case !tc.guarded:
+				if rawOver(f) == 0 {
+					t.Fatal("without the guard the heal's re-send should have stored raw twice")
+				}
+			case tc.others > 60:
+				if rawOver(f) != 0 || over != 0 || miss != 40 {
+					t.Fatalf("raw over %d, rollup over %d missing %d: want 0, 0, 40 (counted)", rawOver(f), over, miss)
+				}
+				if m.healCount(HealWindowShort) != 1 || m.rollupsUnver.Load() == 0 {
+					t.Fatalf("heals window_short %d, counted %d: want 1, > 0", m.healCount(HealWindowShort), m.rollupsUnver.Load())
+				}
+			default:
+				if rawOver(f) != 0 || over != 0 || miss != 0 || m.healCount(HealOK) != 1 {
+					t.Fatalf("raw over %d, rollup over %d missing %d, healed %d: want 0/0/0/1", rawOver(f), over, miss, m.healCount(HealOK))
+				}
+			}
+		})
+	}
+}

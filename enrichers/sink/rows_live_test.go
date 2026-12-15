@@ -16,7 +16,7 @@ func TestRowsModeLive(t *testing.T) {
 	exec(t, b, `CREATE TABLE scratch_u1.flows_local ON CLUSTER sanzu (time_received DateTime, exporter_address IPv6, kafka_partition UInt16, kafka_offset UInt64, bytes UInt64)
 		ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/scratch_u1/flows_local', '{replica}')
 		PARTITION BY toYYYYMMDD(time_received) ORDER BY (toStartOfFiveMinute(time_received), exporter_address)
-		SETTINGS replicated_deduplication_window = 100000`)
+		SETTINGS replicated_deduplication_window = 250000`)
 	exec(t, b, "CREATE TABLE scratch_u1.flows ON CLUSTER sanzu AS scratch_u1.flows_local ENGINE = Distributed('{cluster}', scratch_u1, flows_local, kafka_partition + kafka_offset)")
 	s := New(Config{Topic: "flows-raw", Mode: "rows", ReportInterval: -1}, b)
 	if err := s.Start(context.Background()); err != nil {

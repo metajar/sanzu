@@ -44,7 +44,7 @@ func TestHTTPBackendAgainstClickHouse(t *testing.T) {
 	exec(t, b, `CREATE TABLE scratch_u1.t_local ON CLUSTER sanzu (time_received DateTime, exporter_address IPv6, kafka_partition UInt16, kafka_offset UInt64, v String)
 		ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/scratch_u1/t_local', '{replica}')
 		PARTITION BY toYYYYMMDD(time_received) ORDER BY (toStartOfFiveMinute(time_received), exporter_address, kafka_partition, kafka_offset)
-		SETTINGS replicated_deduplication_window = 100000`)
+		SETTINGS replicated_deduplication_window = 250000`)
 	exec(t, b, "CREATE TABLE scratch_u1.t ON CLUSTER sanzu AS scratch_u1.t_local ENGINE = Distributed('{cluster}', scratch_u1, t_local, cityHash64(kafka_partition, kafka_offset))")
 
 	topo, err := b.Check(ctx)
@@ -148,7 +148,7 @@ func TestSameTokenDeduplicatesWhateverTheBodySize(t *testing.T) {
 	exec(t, b, `CREATE TABLE scratch_lead.t_local ON CLUSTER sanzu (time_received DateTime, kafka_partition UInt16, kafka_offset UInt64, v String)
 		ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/scratch_lead/t_local', '{replica}')
 		PARTITION BY toYYYYMMDD(time_received) ORDER BY (kafka_partition, kafka_offset)
-		SETTINGS replicated_deduplication_window = 100000`)
+		SETTINGS replicated_deduplication_window = 250000`)
 	exec(t, b, "CREATE TABLE scratch_lead.t ON CLUSTER sanzu AS scratch_lead.t_local ENGINE = Distributed('{cluster}', scratch_lead, t_local, cityHash64(kafka_partition, kafka_offset))")
 	now := time.Now().UTC().Truncate(time.Second).Unix()
 	pad := strings.Repeat("x", 1500)

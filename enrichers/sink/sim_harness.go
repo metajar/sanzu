@@ -24,7 +24,8 @@ type countMetrics struct {
 	errs                                       [3]atomic.Int64
 	detail, settles, foreign                   atomic.Int64
 	ghostBumps                                 atomic.Int64
-	windowReads                                map[string]int // guarded by mu
+	windowReads                                map[string]int     // guarded by mu
+	spans                                      map[string]float64 // DedupWindowSpan by "shard/table", guarded by mu
 	mu                                         sync.Mutex
 	heals                                      map[string]int
 	blockedMax                                 map[string]float64
@@ -79,6 +80,22 @@ func (m *countMetrics) InsertSeconds(float64)      {}
 func (m *countMetrics) LookupRowsRead(int64)       {}
 func (m *countMetrics) Settles(n int)              { m.settles.Add(int64(n)) }
 func (m *countMetrics) GhostBumps(n int)           { m.ghostBumps.Add(int64(n)) }
+func (m *countMetrics) DedupWindowSpan(shard int, table string, seconds float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.spans == nil {
+		m.spans = map[string]float64{}
+	}
+	m.spans[fmt.Sprintf("%d/%s", shard, table)] = seconds
+}
+
+func (m *countMetrics) span(shard int, table string) (float64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.spans[fmt.Sprintf("%d/%s", shard, table)]
+	return v, ok
+}
+
 func (m *countMetrics) WindowReads(kind string, n int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

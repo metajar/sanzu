@@ -4,7 +4,7 @@
 #  (a) migrations 0203 and 0215, on both replicas: column sanzu_unit on flows_local and sanzu.flows;
 #      projection prov_units on flows_local is defined as in 0203/0215 and built for every active part
 #      (prov_bm, its pre-release predecessor, is gone); the unit lookup of the sink is answered
-#      from it (EXPLAIN names the projection); replicated_deduplication_window is 100000 and
+#      from it (EXPLAIN names the projection); replicated_deduplication_window is 250000 and
 #      replicated_deduplication_window_seconds 3600 (0216) on flows_local, the three rollup locals and
 #      the two distinct-address sketches (every table a view on flows_local writes to); sanzu.flows shards by cityHash64(kafka_partition,
 #      kafka_offset) and has the columns of flows_local.
@@ -69,7 +69,7 @@ for r in $REPLICAS; do
     for t in $TABLES; do
         w=$(chx "$r" -q "SELECT create_table_query FROM system.tables WHERE database = 'sanzu' AND name = '$t' FORMAT TSVRaw" |
             sed -n 's/.*replicated_deduplication_window = \([0-9]*\).*/\1/p')
-        [ "$w" = 100000 ] || fail "$r: $t replicated_deduplication_window is '$w', want 100000"
+        [ "$w" = 250000 ] || fail "$r: $t replicated_deduplication_window is '$w', want 250000"
         ws=$(chx "$r" -q "SELECT create_table_query FROM system.tables WHERE database = 'sanzu' AND name = '$t' FORMAT TSVRaw" |
             sed -n 's/.*replicated_deduplication_window_seconds = \([0-9]*\).*/\1/p')
         [ "$ws" = 3600 ] || fail "$r: $t replicated_deduplication_window_seconds is '$ws', want 3600 (migration 0216: raw and every rollup evict the same records)"

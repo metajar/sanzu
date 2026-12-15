@@ -81,9 +81,10 @@ type bkey struct {
 }
 
 type keeperTable struct {
-	has   map[bkey]bool
-	order []bkey
-	at    map[bkey]time.Time // creation time of each record (Keeper's ctime)
+	has     map[bkey]bool
+	order   []bkey
+	at      map[bkey]time.Time // creation time of each record (Keeper's ctime)
+	created map[int]int64      // per shard: records ever created (Keeper's cversion, as DedupStats reads it)
 }
 
 type fakeCH struct {
@@ -128,6 +129,7 @@ type fakeCH struct {
 	staleDropped             map[[2]int64]bool             // positions of a cancelled INSERT's part seen only after identical_retry_timeout: the documented residual
 	mvTouched                map[[2]int64]bool             // (partition, offset) of rows whose rollup push failed inside ClickHouse, or was retried under a token whose push failed
 	extraInsert              func(req InsertRequest) error // test hook, may fail an INSERT before any effect
+	afterInsert              func(req InsertRequest)       // test hook, after an INSERT's effect (f.mu held)
 	dropMV                   func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
 	noQueryLog               bool                          // part_log/query_log have no entry (PartOrigins incomplete)
 	originsErr               error                         // PartOrigins fails with this (a missing grant)
@@ -146,6 +148,7 @@ type fakeCH struct {
 	// evictByNewest: the time window is relative to each table's newest record (ClickHouse's rule: a shard
 	// without INSERTs keeps its records), not to now
 	evictByNewest bool
+	otherSeq      int // otherWriters calls
 }
 
 // scripted is a forced INSERT outcome (fakeCH.script).
@@ -175,7 +178,7 @@ func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 		f.reps = append(f.reps, reps)
 	}
 	for i := 0; i <= cfg.rollups; i++ {
-		f.keeper = append(f.keeper, &keeperTable{has: map[bkey]bool{}, at: map[bkey]time.Time{}})
+		f.keeper = append(f.keeper, &keeperTable{has: map[bkey]bool{}, at: map[bkey]time.Time{}, created: map[int]int64{}})
 		if i > 0 {
 			f.rollup = append(f.rollup, map[identity]int{})
 		}
@@ -350,6 +353,7 @@ func (f *fakeCH) register(table int, k bkey) {
 	t.has[k] = true
 	t.at[k] = f.clock.Now()
 	t.order = append(t.order, k)
+	t.created[k.shard]++
 	for len(t.order) > f.cfg.window {
 		delete(t.has, t.order[0])
 		delete(t.at, t.order[0])
@@ -471,6 +475,43 @@ func (f *fakeCH) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error)
 	return out, nil
 }
 
+func (f *fakeCH) DedupStats(ctx context.Context, shard int) ([]DedupStat, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.evict()
+	var out []DedupStat
+	for j, t := range f.keeper {
+		d := DedupStat{Table: fmt.Sprintf("table%d", j), Created: t.created[shard], Window: f.cfg.window}
+		for _, k := range t.order {
+			if k.shard == shard {
+				d.Records++
+			}
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// otherWriters registers n INSERTs of another writer on the shard in every table, now (their rows do not
+// matter here): they move the count window.
+func (f *fakeCH) otherWriters(shard, n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.otherWritersLocked(shard, n)
+}
+
+// otherWritersLocked: otherWriters with f.mu held (from a hook).
+func (f *fakeCH) otherWritersLocked(shard, n int) {
+	f.otherSeq++
+	for i := 0; i < n; i++ {
+		k := bkey{shard, 0, fmt.Sprintf("other:%d:%d", f.otherSeq, i)}
+		for j := range f.keeper {
+			f.register(j, k)
+		}
+	}
+}
+
 // anyDown: a replica of the list is down (its system.query_log does not answer). Caller holds f.mu.
 func (f *fakeCH) anyDown(replicas []string) bool {
 	for _, r := range replicas {
@@ -570,6 +611,9 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.afterInsert != nil {
+		defer f.afterInsert(req) // runs before the unlock
+	}
 	if errBefore {
 		return errConn
 	}

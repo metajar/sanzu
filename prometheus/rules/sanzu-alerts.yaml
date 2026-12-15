@@ -315,6 +315,29 @@ groups:
           summary: "Connect {{ $labels.instance }} has been stepping past deduplication records without rows for over 10 minutes"
           description: "The exactly-once sink of Connect {{ $labels.instance }} keeps finding unit tokens whose deduplication record outlived its rows: rows were deleted or a partition dropped or detached inside the deduplication window (an hour) for days it still writes, for example a day deleted and replayed from Kafka. Each such record costs a claim one settle (about 10 s); nothing is lost or stored twice, but the partitions lag. The Connect log names the partition and day (claim climbed deduplication records without rows). Do not delete rows of the current or previous day while Connect writes them; it clears by itself once the sink is past the records."
 
+      # The deduplication count window (replicated_deduplication_window, migration 0216) is near the span an
+      # identical re-send needs. The gauge is the sink's estimate, per shard and table, of how long a record
+      # stays at the INSERT rate measured, capped at replicated_deduplication_window_seconds (a fresh or quiet
+      # table reports the cap). Thresholds assume identical_retry_timeout 10m: the margin is 16 min (10 + 1
+      # skew + 5 for the rate's measurement); warning at twice that.
+      - alert: SanzuSinkDedupWindowShort
+        expr: min by (shard, table) (sanzu_sink_dedup_window_span_seconds{job="connect"}) < 1920
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The deduplication count window of {{ $labels.table }} on shard {{ $labels.shard }} spans about {{ $value | humanizeDuration }}, under 32 minutes"
+          description: "The newest replicated_deduplication_window records of {{ $labels.table }} on shard {{ $labels.shard }} span only about {{ $value | humanizeDuration }} at the INSERT rate the sink measured (Keeper's record counters, read every 3 min while Connect writes the shard). An identical retry or a rollup heal re-sends an INSERT up to identical_retry_timeout (10 min) after it and relies on every table still holding its record; below 16 min (identical_retry_timeout + 1 min clock skew + 5 min for the rate's measurement) the sink no longer re-sends: it counts instead (sanzu_sink_rollups_unverified_total, heal result window_short), so nothing is stored twice, but rollups may be left short. Fix it before it gets there: raise the count window on raw and every table a view on flows_local writes to (flows_local, flows_1m_local, flows_5m_local, flows_1h_local, flows_distinct_5m_local, flows_distinct_1h_local), all to the same value: ALTER TABLE sanzu.<table> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = <n>, as migration 0216 does (Keeper holds up to that many records per table and shard: size its memory for it); or lower the INSERT rate (fewer, larger blocks: connect.blocks.count/period; other writers). Runbook: docs/operations-runbook.md#sanzusinkdedupwindowshort."
+
+      - alert: SanzuSinkDedupWindowShort
+        expr: min by (shard, table) (sanzu_sink_dedup_window_span_seconds{job="connect"}) < 960
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The deduplication count window of {{ $labels.table }} on shard {{ $labels.shard }} spans about {{ $value | humanizeDuration }}, under the 16 minutes an identical re-send needs"
+          description: "The newest replicated_deduplication_window records of {{ $labels.table }} on shard {{ $labels.shard }} span only about {{ $value | humanizeDuration }} at the INSERT rate the sink measured (Keeper's record counters, read every 3 min while Connect writes the shard). An identical retry or a rollup heal re-sends an INSERT up to identical_retry_timeout (10 min) after it and relies on every table still holding its record; below 16 min (identical_retry_timeout + 1 min clock skew + 5 min for the rate's measurement) the sink no longer re-sends: it counts instead (sanzu_sink_rollups_unverified_total, heal result window_short), so nothing is stored twice, but rollups may be left short. Fix it before it gets there: raise the count window on raw and every table a view on flows_local writes to (flows_local, flows_1m_local, flows_5m_local, flows_1h_local, flows_distinct_5m_local, flows_distinct_1h_local), all to the same value: ALTER TABLE sanzu.<table> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = <n>, as migration 0216 does (Keeper holds up to that many records per table and shard: size its memory for it); or lower the INSERT rate (fewer, larger blocks: connect.blocks.count/period; other writers). Runbook: docs/operations-runbook.md#sanzusinkdedupwindowshort."
+
       # Another row already holds a flows-raw (partition, offset) in raw: the lookup finds the identity but the
       # claim's own row is not there (a topic recreated the same day, or manual inserts reusing provenance).
       # The sink treats the block as not stored and inserts it; that is correct but worth a look. The counter

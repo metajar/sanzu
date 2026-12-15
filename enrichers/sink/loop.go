@@ -397,6 +397,15 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 		if b *= 2; b > s.cfg.BackoffMax {
 			b = s.cfg.BackoffMax
 		}
+		// the retry relies on every table still holding the first attempt's record (span.go)
+		if why := s.spanShort(ctx, ci.shard); why != "" {
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			s.cfg.Log.Warn("sink: an identical retry is not sent: a deduplication window may no longer hold the first attempt's record; the claim's rows are looked up instead (its rollups are counted unverified if they are found stored)",
+				"partition", ci.partition, "day", ci.day, "shard", ci.shard, "token", req.Token, "why", why)
+			return sendGaveUp, err
+		}
 	}
 }
 
