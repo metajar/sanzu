@@ -177,7 +177,6 @@ func (f *fakeCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Finished
 		return nil, false, errConn
 	}
 	known := true
-	// fix A: a log row counts from ANY server that is up (the INSERT may have been sent to a server of another shard); known and partialReads judge the shard's own replicas only
 	asked := map[string]bool{}
 	for _, r := range q.Replicas {
 		asked[r] = !f.isDown(r)
@@ -191,7 +190,7 @@ func (f *fakeCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Finished
 	since, until := q.Since.Unix(), q.Until.Unix()
 	high := map[historyKey]int{} // 1 + the highest index
 	for _, l := range f.logs.queries {
-		if f.isDown(l.replica) || l.flushed.After(now) || l.at.Unix() < since || l.at.Unix() >= until ||
+		if !asked[l.replica] || l.flushed.After(now) || l.at.Unix() < since || l.at.Unix() >= until ||
 			l.ct.topic != q.Topic || l.ct.shard != q.Shard+1 || l.ct.shards != q.Shards {
 			continue
 		}
