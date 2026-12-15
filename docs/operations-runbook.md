@@ -403,36 +403,14 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
    with the same names and `held`. The WARN goes on. A claim that waits only because the server logs cannot say whether its INSERT created a
    part has no such ERROR: it logs `claim holds: the server logs cannot say ...`.
 3. **Bring the replica back** (start it, fix its disk or network). The sink resumes by itself. This loses nothing.
-4. **Only if the replica cannot come back,** drop it, on a surviving replica of the same shard, for raw and each rollup:
-
-   ```sql
-   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_local;
-   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_1m_local;
-   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_5m_local;
-   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_1h_local;
-   ```
-
-   `<r>` is the Keeper replica name (the one under `listed by`; `system.replicas.replica_name` on a live replica shows the naming), not the
-   host name in `silent_replicas`.
+4. **Only if the replica cannot come back (a server lost for good),** follow [A ClickHouse server is lost for good](#a-clickhouse-server-is-lost-for-good): stop Connect, `SYSTEM DROP REPLICA` on the seven replicated tables, raise the generation with `--dropped-replica`, start Connect, verify the rollups.
 
    **Rows that existed only on the dropped replica and whose offsets Kafka had already committed are lost.** Rows not yet committed are read
    again from Kafka and inserted. Normally only the last seconds of unreplicated parts exist on one replica alone; in a test that had stopped
    replication on purpose, 353,315 IDs existed only on the dropped replica and 223,215 of them were lost.
 
-   The sink releases the visibility hold by itself, with no restart, even though `system.clusters` still lists the host: once every replica Keeper
-   still knows has answered, it treats the unknown one as dropped. In that test the survivor's replication queue cleared 11 s after the drop,
-   the partitions drained in about 106 s, and there were 0 duplicates. **That is not the recommended way:** if the dropped replica held the only copy of a unit, the unit number can be used again. The sink normally holds (`unit_missing`), but if the only log entry left is a failed INSERT, or none, it goes on, and a rollup can be wrong. Follow this procedure (drafted; the procedure as a whole is not tested):
-
-   a. Stop Connect (the same commands as for a raise: `docker compose ... stop connect`, or `kubectl -n NS scale deploy/RELEASE-connect --replicas=0`).
-   b. `SYSTEM DROP REPLICA` for the four tables, as above.
-   c. Replace the server, or remove it from the cluster configuration. Until then `clickhouse/raise_generation.sh` ends with exit 5, because `system.clusters` lists a server until it is removed from the cluster configuration: in Docker that is the `<remote_servers>` block of `clickhouse/config/server/config.d/sanzu.xml` (the 1-shard stack; `deploy/docker/2shard/remote-servers.xml` in the 2-shard test stack), and on Kubernetes the `shardsCount` and `replicasCount` values of the chart (`clickhouse.shardsCount`, `clickhouse.replicasCount`, which the chart passes to the ClickHouse operator as the cluster layout). Not established: whether the remaining servers need a restart after editing that file, and which replica the operator removes when `replicasCount` is lowered. A replacement server must have its tables again before the raise.
-   d. Raise the generation ([step 3 of the procedure](#deleting-raw-rows-and-replaying-them-backfill)).
-   e. Start Connect.
-   f. Run `clickhouse/verify_rollups.sh` for the hours around the loss and rebuild what differs ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)).
-
-   **The 48 h of Kafka's retention go on during all of this**, less the lag the partition already had: finish a to e well inside it.
-
-   If the server can be neither replaced nor removed in time, Connect can be started without the raise. Then the sink may hold with `unit_missing` or use a number again; step f is then a must, and the raise follows as soon as possible.
+   Dropping the replica alone, without the raise, also releases the visibility hold by itself, with no restart, even though `system.clusters` still lists the host: once every replica Keeper
+   still knows has answered, the sink treats the unknown one as dropped (in a test the survivor's replication queue cleared 11 s after the drop, the partitions drained in about 106 s, and there were 0 duplicates). **That is not the recommended way:** if the dropped replica held the only copy of a unit, the unit number can be used again; the sink normally holds (`unit_missing`), but if the only log entry left is a failed INSERT, or none, it goes on and a rollup can be wrong.
 
 ### `unit_missing` holds
 
@@ -440,7 +418,7 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
 
 `reason="unit_missing"`: the claim's cell (one Kafka partition, one day, one shard) holds fewer committed units than the sink knows it wrote (a hole in the units of the current generation, which must be exactly 1..N, shows with the same reason). The sink knows what it wrote from its own OKs in this process, and the highest index of the generation that `system.query_log` shows as a finished INSERT on this shard. The sink never reuses an index it knows was used and never takes the smallest unused one, so it holds, with no timeout, and `SanzuSinkPartitionBlocked` fires. Nothing is stored twice and nothing is lost within Kafka's retention (48 h).
 
-**Typical cause.** Raw rows were deleted (a whole unit goes with them) and the generation was not raised before Connect replayed, or a replica that held the only copy of a unit was dropped (`SYSTEM DROP REPLICA`) or lost. **Fix.** Raise the generation (step 3 of [the procedure](#deleting-raw-rows-and-replaying-them-backfill)) with Connect at 0, delete and rebuild the affected hours as that procedure says, then start Connect. The raise script is `clickhouse/raise_generation.sh` (step 3). After a `SYSTEM DROP REPLICA` the script ends with exit 5 until the dropped server is replaced or removed from the cluster configuration, because `system.clusters` still lists it ([what to remove where](#reasonvisibility-what-to-do), step 4c); a replacement must have its tables again before the raise. A claim also waits, without sending anything, until the new generation's `usable_from` has passed (15 minutes after the raise).
+**Typical cause.** Raw rows were deleted (a whole unit goes with them) and the generation was not raised before Connect replayed, or a replica that held the only copy of a unit was dropped (`SYSTEM DROP REPLICA`) or lost. **Fix.** Raise the generation (step 3 of [the procedure](#deleting-raw-rows-and-replaying-them-backfill)) with Connect at 0, delete and rebuild the affected hours as that procedure says, then start Connect. The raise script is `clickhouse/raise_generation.sh` (step 3). After a server is lost for good, follow [A ClickHouse server is lost for good](#a-clickhouse-server-is-lost-for-good): the raise then uses `--dropped-replica HOST` (without it, the script ends with exit 5 while `system.clusters` still lists the server). A claim also waits, without sending anything, until the new generation's `usable_from` has passed (15 minutes after the raise).
 
 A silent replica does not make a hole by itself: the sink logs a WARN, counts it and reads again later.
 
@@ -555,7 +533,7 @@ Drafted from `clickhouse/raise_generation.sh --help` and the lead's notes; not t
 
 1. **Check the generation.** Run `clickhouse/raise_generation.sh --check` (`--docker [--project NAME]`, or `--helm --namespace NS --release NAME`); it raises nothing. Connect may stay up. After the **rebuild of a replica from an empty disk**, run it **before** you start Connect. It prints the generation that every replica holds.
    - **Exit 5** names its cause; the remedy differs:
-     - *A replica does not answer* ("N replica(s) do not answer or lack the table"): bring it back first, or replace it, or remove it from the cluster configuration if it is lost for good (a dropped replica stays listed in `system.clusters` until then; step 4c of [the visibility procedure](#reasonvisibility-what-to-do)), then run `--check` again. A raise is refused while a replica is down.
+     - *A replica does not answer* ("N replica(s) do not answer or lack the table"): bring it back first. If it is lost for good: [A ClickHouse server is lost for good](#a-clickhouse-server-is-lost-for-good) (the raise with `--dropped-replica HOST`), then run `--check` again. A raise is refused while a replica is down.
      - *The replicas show different generations* ("the replicas show different generations. The highest is G; behind: ..."): look at `system.replicas` and `system.replication_queue` for `sanzu.sink_generation` on the replicas it names. Usually they catch up by themselves; run `--check` again. If one does not catch up: **stop Connect and raise again**.
      - *Raw holds flows of a higher generation than the table* ("raw flows hold units of generation R, but the table only shows G: a raise was lost"): **stop Connect and raise again** ([the procedure above](#deleting-raw-rows-and-replaying-them-backfill)).
      - *It could not read the generation in raw* ("cannot read the highest generation in raw ... on every replica"): find out why that replica does not answer the query, then run it again.
@@ -563,6 +541,27 @@ Drafted from `clickhouse/raise_generation.sh --help` and the lead's notes; not t
 2. **If all replicas agree, still compare the number with the one the last raise printed.** So write that number down at every raise.
 
 **Limit (reasoned, not tested).** A replica rebuilt from an empty disk shows the old generation until it has fetched the row. If every other replica is silent at that moment, a freshly started Connect could insert under the old generation, and a row of an INSERT in flight could be stored twice. That is why the check comes before Connect starts.
+
+## A ClickHouse server is lost for good
+
+Drafted, live test open (the procedure as a whole is not tested). For a server whose disk is gone or that cannot come back, and that may have held the only copy of a unit. Kafka keeps `flows-raw` for 48 h, **less the lag the partition already had**: these steps go on inside that time. Replacing the server, or removing it from the cluster configuration, can wait until after step 5.
+
+1. **Stop Connect** (`docker compose ... stop connect`, or `kubectl -n NS scale deploy/RELEASE-connect --replicas=0`), and check that no DLQ replay runs.
+2. **`SYSTEM DROP REPLICA` on a surviving replica of the same shard, for all seven replicated tables**, not only the four rollup-side ones. The name of the lost replica is its Keeper name `<r>` (the `{replica}` macro) for six of them, and **`<shard>-<r>`** (the `{shard}` macro, a hyphen, then `{replica}`) for `sanzu.sink_generation` (migration 0217):
+
+   ```sql
+   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_local;
+   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_1m_local;
+   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_5m_local;
+   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_1h_local;
+   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_distinct_5m_local;
+   SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_distinct_1h_local;
+   SYSTEM DROP REPLICA '<shard>-<r>' FROM TABLE sanzu.sink_generation;
+   ```
+3. **Raise the generation with the flag:** `clickhouse/raise_generation.sh --dropped-replica HOST --reason "..."` (`--docker [--project NAME]`, or `--helm --namespace NS --release NAME`), with `HOST` the lost server as `system.clusters` lists it. The script (drafted, being built) goes ahead without HOST only if HOST is listed in `system.clusters`, does not answer, every other listed server answers, and Keeper no longer lists HOST as a replica of any of the seven tables; otherwise it ends with exit 5, names the condition that fails, and prints the `SYSTEM DROP REPLICA` commands that are still missing. Without the flag it refuses, and says to use it. The reason is stored with "without HOST" added.
+4. **Start Connect.** It holds until `usable_from` (15 minutes after the raise).
+5. **Run `clickhouse/verify_rollups.sh` for the hours around the loss** and rebuild what differs ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)).
+6. **Replace the server or remove it from the cluster configuration** when you can. A rebuilt server shows the old generation until it has fetched the table: run `clickhouse/raise_generation.sh --check` before it serves lookups ([after a rebuild](#after-a-crash-a-power-failure-a-restore-or-a-replica-rebuild)). TODO(lead): how to keep the rebuilt server out of the cluster until that check has passed.
 
 ## SanzuConnectRestartLoop
 
