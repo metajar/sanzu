@@ -373,10 +373,12 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 | `reason` | What the sink waits for |
 |---|---|
 | `predecessor` | an earlier block of the same partition is not resolved yet (it is being retried or is held for one of the reasons below) |
-| `visibility` | something the sink must see before it goes on: typically a replica that is down or far behind in replication and holds a committed part, or (landing with the next sink fix) every replica of the claim's shard silent (the lookup is incomplete and Keeper has not vouched for it: an empty lookup is not read as "nothing stored", and the claim holds with no timeout), or an INSERT of its own that it cannot confirm (also when the server logs cannot say whether it created a part: "the server logs cannot say whether its INSERT created a part"). **The hold has no timeout** ([what to do](#reasonvisibility-what-to-do)), except for the two cases that proceed and count ([SanzuSinkUnverified](#sanzusinkunverified)) |
+| `visibility` | something the sink must see before it goes on: typically a replica that is down or far behind in replication and holds a committed part, or an INSERT of its own that it cannot confirm (also when the server logs cannot say whether it created a part: "the server logs cannot say whether its INSERT created a part"). **The hold has no timeout** ([what to do](#reasonvisibility-what-to-do)), except for the two cases that proceed and count ([SanzuSinkUnverified](#sanzusinkunverified)) |
 | `window_edge` | rows of the partition were deleted and are being replayed, and the deduplication record of the claim's index is held by some of the tables but not all ([what it is](#window_edge-holds)) |
 | `transient` | ClickHouse keeps failing the INSERT or a lookup (down, overloaded, too many parts, timeouts). The sink retries without limit |
 | `config` | a configuration error: see `SanzuSinkConfigError` |
+
+**Landing with the next sink fix:** when every replica of a claim's shard is silent and Keeper has not vouched for the lookup, an empty lookup is not read as "nothing stored": the claim waits with no timeout and `SanzuSinkPartitionBlocked` fires (see the WARN's `reason`). The cause is the whole shard being down or unreachable.
 
 **Impact on accuracy.** None while it holds: nothing is stored twice and nothing is dropped. The partition's lag grows, and records Kafka deletes before they are read (48 h) are lost, so it is delayed now and lost at retention. This is the price of the guarantee: the sink waits rather than guess.
 
