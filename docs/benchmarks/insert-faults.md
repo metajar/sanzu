@@ -137,7 +137,7 @@ Connect memory limit 1G = the shipped default, no overrides):
 | `midnight`, `midnight-alt` | see above | claims across day partitions, replay with other block boundaries |
 | `rebalance-join`, `rebalance-leave-kill`, `rebalance-leave-graceful`, `rebalance-stall` | a second Connect joins / leaves (SIGKILL, SIGTERM) / both pause | cooperative-sticky hand-over: ownership, claims lost counted, no duplicate |
 | `zombie-late` | a Connect whose replies are delayed writes after its partition moved | a late writer cannot duplicate |
-| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold. `replica-down-wait`: `SanzuSinkPartitionBlocked` fires. `replica-down-timeout`: the hold outlasts `CONNECT_SINK_VISIBILITY_TIMEOUT` with nothing counted unverified. Both then drain with no duplicate (below) |
+| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold. `replica-down-wait`: `SanzuSinkPartitionBlocked` fires. `replica-down-timeout`: the hold outlasts `CONNECT_SINK_VISIBILITY_TIMEOUT` and still holds. Both then drain with no duplicate (below) |
 | `group-reset` | offsets reset to each partition's **first test record** (`GROUP_RESET_TO=start`, not the topic start; `earliest` is the topic start) | every replayed row `already_stored`, raw and rollups unchanged |
 | `replay-late` | both consumers frozen, window 0, one killed, the other replays its partitions (below) | `already_stored` >= 1, 0 duplicates |
 | `data-error-bisect` | one record violates a CHECK constraint | the block bisects: 9,999 stored, 1 in the DLQ, `unexplained` 0 |
@@ -185,6 +185,8 @@ everywhere is the same everywhere, which is what the sink assumes. An operator m
 when it cannot prove that the source parts of a merge chain are older than its deduplication window, and counts rather than assumes. The harness
 causes this itself: its cleanup after each fault (`ALTER … DELETE` with `mutations_sync = 2`) rewrites every part of the day as young, and the symmetric
 clear above leaves Keeper without a covering record for about 12 minutes. This is not new (`rebalance-leave-graceful` failed on it on d70c9eb).
+**What the harness requires after every fault** (drafted for the generation design): 0 duplicates. No record of the fault is stored twice (compared ID by ID on every replica, and by the provenance audit), and the whole raw table, live traffic included, has no more duplicate (partition, offset) rows than before the fault (an increase still there 30 s later fails). `keeper-stall-nodedup`, which sets the deduplication window to 0, is reported only; `mv-race` has its own judge.
+
 The judge's rule: a fault whose counted heals are all `reason=no_log`, with no rollup finding (the rollups are compared to raw exactly, before any
 rebuild), is noted, not failed. Any finding, any other reason, or `STRICT_EO=1` still fails. Every noted count is listed in the run summary
 (`noted_rollups_unverified`) with its fault, count and the heal's named branch. A proof by block number that would remove most of them is a follow-up
@@ -200,9 +202,9 @@ restore it.
 `midnight` now polls from Connect's start (it missed 3 of 3 before).
 
 **`replica-down-timeout` expects a hold, not a counted duplicate.** The sink no longer proceeds after `visibility_timeout` when the part it
-needs is only on the stopped replica. The fault requires the partition still to be blocked with reason `visibility`, with nothing counted
-unverified, after three timeouts, and then a drain with no duplicate. The alert is checked in `replica-down-wait`, whose Connect Prometheus
-scrapes. (Drafted for the generation design: "nothing counted unverified" here becomes "the hold continues"; TODO(lead): what the harness checks instead.) The `replica-down-timeout` results on this page are from the old behaviour. Results with the new one:
+needs is only on the stopped replica. The fault requires the partition still to be blocked with reason `visibility`, still holding,
+after three timeouts, and then a drain with no duplicate. The alert is checked in `replica-down-wait`, whose Connect Prometheus
+scrapes. The `replica-down-timeout` results on this page are from the old behaviour. Results with the new one:
 <!-- TODO(lead): replica-down-timeout results -->
 
 **How `mv-race` arms its constraint.** `ADD`/`DROP CONSTRAINT` on a Replicated table runs on one replica per shard
