@@ -212,9 +212,10 @@ for case, e in EXPECT.items():
     t.eq(mgrants[:2], ["GRANT SELECT ON system.parts", "GRANT SHOW TABLES ON sanzu.*"],
          f"{case}: sanzu_metrics grants system.parts + SHOW TABLES")
     t.ok("GRANT SELECT ON sanzu.rollup_reconcile" in mgrants, f"{case}: sanzu_metrics reads the reconciliation results")
+    t.ok("GRANT SELECT ON sanzu.distinct_reconcile" in mgrants, f"{case}: sanzu_metrics reads the sketch reconciliation results")
     t.ok("GRANT SELECT ON sanzu.provenance_check" in mgrants, f"{case}: sanzu_metrics reads the provenance check results")
     for g in mgrants[2:]:
-        if g in ("GRANT SELECT ON sanzu.rollup_reconcile", "GRANT SELECT ON sanzu.provenance_check"):
+        if g in ("GRANT SELECT ON sanzu.rollup_reconcile", "GRANT SELECT ON sanzu.distinct_reconcile", "GRANT SELECT ON sanzu.provenance_check"):
             continue
         t.ok(re.fullmatch(r"GRANT SELECT\([a-z_, ]+\) ON sanzu\.flows_1[mh](_local)?", g),
              f"{case}: sanzu_metrics flow grant is column-scoped on a rollup: {g}")

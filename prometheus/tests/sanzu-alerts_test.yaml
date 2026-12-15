@@ -512,7 +512,8 @@ tests:
         exp_alerts: []
 
   # SanzuRollupMismatch: fires per replica and rollup after 5 minutes; 0 is silent, and one
-  # scrape with a count (resolved before the hold is over) is silent.
+  # scrape with a count (resolved before the hold is over) is silent. The sketches (distinct_*) have a
+  # rule of their own under the same name: each series fires once, with its own text.
   - interval: 1m
     input_series:
       - series: 'sanzu_rollup_mismatch_hours{job="clickhouse-rollup-reconcile", instance="clickhouse-01:8123", rollup="1h", replica="clickhouse-01"}'
@@ -523,6 +524,10 @@ tests:
         values: '0x24'
       - series: 'sanzu_rollup_mismatch_hours{job="clickhouse-rollup-reconcile", instance="clickhouse-02:8123", rollup="5m", replica="clickhouse-02"}'
         values: '0x9 1 1 1 0x20'
+      - series: 'sanzu_rollup_mismatch_hours{job="clickhouse-rollup-reconcile", instance="clickhouse-02:8123", rollup="distinct_5m", replica="clickhouse-02"}'
+        values: '0x14 1x10'
+      - series: 'sanzu_rollup_mismatch_hours{job="clickhouse-rollup-reconcile", instance="clickhouse-02:8123", rollup="distinct_1h", replica="clickhouse-02"}'
+        values: '0x24'
     alert_rule_test:
       - eval_time: 4m
         alertname: SanzuRollupMismatch
@@ -540,6 +545,23 @@ tests:
             exp_annotations:
               summary: "2 hour(s) of flows_1h on clickhouse-01 disagree with the raw flows"
               description: "On ClickHouse replica clickhouse-01, flows, bytes or packets in flows_1h_local differ from flows_local for 2 closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica. Then check raw first: SanzuProvenanceDuplicates, or the provenance audit for each hour. If raw has no duplicate (partition, offset) pairs, raw is authoritative: rebuild all three rollups from raw, deleting the hour first (docs/rollups.md); in exactly-once mode one failed rollup push can leave all three over by the same amount, agreeing with each other while raw is right. If raw holds duplicates (at-least-once delivery, or a bug), the rollups may be the correct side: leave the hour and record it. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
+      - eval_time: 21m
+        alertname: SanzuRollupMismatch
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              rollup: 1h
+              replica: clickhouse-01
+            exp_annotations:
+              summary: "2 hour(s) of flows_1h on clickhouse-01 disagree with the raw flows"
+              description: "On ClickHouse replica clickhouse-01, flows, bytes or packets in flows_1h_local differ from flows_local for 2 closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica. Then check raw first: SanzuProvenanceDuplicates, or the provenance audit for each hour. If raw has no duplicate (partition, offset) pairs, raw is authoritative: rebuild all three rollups from raw, deleting the hour first (docs/rollups.md); in exactly-once mode one failed rollup push can leave all three over by the same amount, agreeing with each other while raw is right. If raw holds duplicates (at-least-once delivery, or a bug), the rollups may be the correct side: leave the hour and record it. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
+          - exp_labels:
+              severity: warning
+              rollup: distinct_5m
+              replica: clickhouse-02
+            exp_annotations:
+              summary: "1 hour(s) of flows_distinct_5m on clickhouse-02 disagree with the raw flows"
+              description: "On ClickHouse replica clickhouse-02, the distinct source or destination addresses in flows_distinct_5m_local differ from flows_local for 1 closed hour(s), so distinct-address panels are wrong for them. Find the hours in sanzu.distinct_reconcile on that replica. Raw above the sketch: a push into the sketch was lost. Raw below it: rows were deleted from raw only. A block stored twice never shows here (a sketch counts an address once). Check SanzuRollupMismatch for flows_1m, flows_5m and flows_1h for the same hours first. With complete raw rows, delete the hour from the sketch table and insert it again from raw with the SELECT of its view (docs/rollups.md). Runbook: docs/operations-runbook.md#sanzurollupmismatch."
 
   # SanzuRollupReconcileStale: newest check older than an hour. clickhouse-01 is checked every
   # 15 minutes (age saws up to 900 s: silent); clickhouse-02 stopped 50 minutes before the
@@ -562,7 +584,7 @@ tests:
               replica: clickhouse-02
             exp_annotations:
               summary: "No rollup reconciliation check on clickhouse-02 for 1h 30m 0s"
-              description: "sanzu.rollup_reconcile_mv should write a check every 15 minutes, and has not for over an hour on clickhouse-02, so a raw/rollup difference there would go unnoticed. On that replica look at status and exception in system.view_refreshes (view rollup_reconcile_mv); SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv runs a check now. A very large age means no check has ever been recorded."
+              description: "sanzu.rollup_reconcile_mv and sanzu.distinct_reconcile_mv should each write a check every 15 minutes, and at least one has not for over an hour on clickhouse-02, so a raw/rollup difference there would go unnoticed. On that replica look at status and exception in system.view_refreshes (both views); SYSTEM REFRESH VIEW sanzu.<view> runs a check now. A very large age means no check has ever been recorded."
 
   # SanzuSinkPartitionBlocked: a gauge of how long the partition has been waiting. Partition 3
   # waits since minute 1 (value 60*(minute-1)): warning above 120 s held 1 minute, critical above
