@@ -376,6 +376,12 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 			return topo, fmt.Errorf("sink: replicated_deduplication_window_seconds of %s is %d, need >= %d (twice the identical retry timeout): a block must outlive the identical retry and the heal", b.tbl(b.cfg.LocalTable), sec, b.cfg.MinDedupSeconds)
 		}
 	}
+	// raw and every rollup, on every replica, evict deduplication records by the same two settings
+	if msg, err := b.checkWindowsEqual(ctx, denied, topo); err != nil {
+		return topo, err
+	} else if msg != "" {
+		topo.Warnings = append(topo.Warnings, msg)
+	}
 	// deduplicate_blocks_in_dependent_materialized_views must be on: a rollup push deduplicates by the
 	// block's derived token, which is what makes an identical re-send safe and able to heal a rollup
 	dm, _, derr := b.selectJSON(ctx, "SELECT value FROM system.settings WHERE name = 'deduplicate_blocks_in_dependent_materialized_views'", url.Values{}, b.cfg.LookupTimeout)
@@ -388,6 +394,88 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 		return topo, fmt.Errorf("sink: distributed_foreground_insert is not 1 for user %s (profile): %v", b.cfg.User, err)
 	}
 	return topo, nil
+}
+
+// checkWindowsEqual: replicated_deduplication_window and replicated_deduplication_window_seconds are equal on
+// LocalTable and every RollupTables table, on every replica that answers (migration 0216). The sink assumes
+// raw and every rollup hold the same deduplication records (design 3.3): a block raw deduplicates must be
+// deduplicated by each rollup, and a token raw has no record of must be new to each rollup. Each table evicts
+// by its own settings, so unequal settings break it at the window's edge (a rollup counts a claim twice, or
+// drops it), silently. A value not in the table definition is the replica's merge_tree_settings default.
+// Returns a warning (not an error) when the grants to read it are missing or a replica did not answer.
+func (b *HTTPBackend) checkWindowsEqual(ctx context.Context, denied func(string, error) bool, topo Topology) (string, error) {
+	cluster, err := b.clusterName(ctx)
+	if err != nil {
+		return "", err
+	}
+	tables := append([]string{b.cfg.LocalTable}, b.cfg.RollupTables...)
+	var tl []string
+	for _, t := range tables {
+		tl = append(tl, sqlStr(t))
+	}
+	params := b.lookupParams("")
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, t, e, dw, ds FROM clusterAllReplicas(%s, view(SELECT hostName() AS h, `+
+		`name AS t, engine_full AS e, (SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window') AS dw, `+
+		`(SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window_seconds') AS ds `+
+		`FROM system.tables WHERE database = %s AND name IN (%s)))`, sqlStr(cluster), sqlStr(b.cfg.Database), strings.Join(tl, ",")),
+		params, b.cfg.LookupTimeout+2*time.Second)
+	if err != nil {
+		if denied("the deduplication windows of the rollups", err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("sink: reading the deduplication windows of %s: %w", strings.Join(tables, ", "), err)
+	}
+	type win struct{ n, sec string }
+	got := map[string]map[string]win{} // host -> table -> settings
+	for _, r := range rows {
+		e := jstr(r, "e")
+		w := win{jstr(r, "dw"), jstr(r, "ds")}
+		if m := windowRE.FindStringSubmatch(e); m != nil {
+			w.n = m[1]
+		}
+		if m := windowSecRE.FindStringSubmatch(e); m != nil {
+			w.sec = m[1]
+		}
+		h := jstr(r, "h")
+		if got[h] == nil {
+			got[h] = map[string]win{}
+		}
+		got[h][jstr(r, "t")] = w
+	}
+	var ref *win
+	var refAt string
+	var hosts []string
+	for h := range got {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	for _, h := range hosts {
+		for _, t := range tables {
+			w, ok := got[h][t]
+			if !ok {
+				return "", fmt.Errorf("sink: %s.%s does not exist on %s: the deduplication windows of raw and its rollups cannot be compared (rollup_tables)", b.cfg.Database, t, h)
+			}
+			if ref == nil {
+				ref, refAt = &w, h+" "+t
+				continue
+			}
+			if w != *ref {
+				return "", fmt.Errorf("sink: deduplication windows differ: %s has replicated_deduplication_window = %s, replicated_deduplication_window_seconds = %s; %s has %s, %s. Raw and every rollup must evict the same records (migration 0216): a rollup would count a claim twice or drop it at the window's edge",
+					refAt, ref.n, ref.sec, h+" "+t, w.n, w.sec)
+			}
+		}
+	}
+	if len(hosts) == 0 {
+		return "", fmt.Errorf("sink: no replica reported %s: the deduplication windows cannot be compared", strings.Join(tables, ", "))
+	}
+	all := 0
+	for _, r := range topo.Replicas {
+		all += len(r)
+	}
+	if len(hosts) < all {
+		return fmt.Sprintf("deduplication windows compared on %d of %d replicas (%s answered): the others are not checked", len(hosts), all, strings.Join(hosts, ", ")), nil
+	}
+	return "", nil
 }
 
 // checkUnitSchema: the column sanzu_unit on the Distributed and the local table and the projection
