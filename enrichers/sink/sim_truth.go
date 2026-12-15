@@ -27,12 +27,14 @@ type truth struct {
 	failed map[pushKey]bool            // the push to that rollup failed after raw committed
 	used   map[cellGen]map[uint32]bool // the units committed INSERTs used
 	// reused: an INSERT went out under the index of a unit whose rows were gone; true: although the INSERT log showed it
-	reused  map[bkey]bool
-	rules   map[string]int        // reused indexes the INSERT log did not show, by the rule that excuses it
-	example map[string]string     // one token per rule
-	shown   []string              // an index reused although the INSERT log showed it: an R4 (or R3) violation
-	unnamed []string              // an index reused, not shown by the log, and no rule excuses it: a violation
-	sent    map[bkey]map[int]bool // the processes that sent an INSERT under the token and got an error last
+	reused     map[bkey]bool
+	rules      map[string]int        // reused indexes the INSERT log did not show, by the rule that excuses it
+	example    map[string]string     // one token per rule
+	shown      []string              // an index reused although the INSERT log showed it: an R4 (or R3) violation
+	unnamed    []string              // an index reused, not shown by the log, and no rule excuses it: a violation
+	diskRaws   map[identity]bool     // raw rows lost with their only copy (power loss)
+	rollupLost map[pushKey]bool      // rollup j lost the part of the token's INSERT with its only copy
+	sent       map[bkey]map[int]bool // the processes that sent an INSERT under the token and got an error last
 
 	cmu     sync.Mutex
 	counted []countedHeal
@@ -44,6 +46,7 @@ type truth struct {
 type push struct {
 	token string
 	left  bool // the operator deleted the row from raw and left it here
+	disk  bool // with left: raw lost the row with its only copy (power loss) and the rollup kept it
 }
 
 type countedHeal struct {
@@ -59,7 +62,7 @@ type seenKey struct{ part, proc int }
 const healMargin = time.Minute
 
 func newTruth(rollups int) *truth {
-	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, rules: map[string]int{}, example: map[string]string{},
+	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, diskRaws: map[identity]bool{}, rollupLost: map[pushKey]bool{}, rules: map[string]int{}, example: map[string]string{},
 		gaveUp: map[int]map[bkey]bool{}, seen: map[seenKey]time.Time{}, ended: map[int]time.Time{}}
 	for i := 0; i < rollups; i++ {
 		t.pushes = append(t.pushes, map[identity][]push{})
@@ -101,6 +104,22 @@ func (t *truth) deleted(id identity, rollups bool) {
 			m[id][i].left = true
 		}
 	}
+}
+
+// diskRaw: raw lost the row with its only copy; the rollups keep it (or not: their own parts decide).
+func (t *truth) diskRaw(id identity) {
+	t.diskRaws[id] = true
+	for _, m := range t.pushes {
+		for i := range m[id] {
+			m[id][i].left, m[id][i].disk = true, true
+		}
+	}
+}
+
+// diskRollup: rollup j lost the part of the INSERT under k with its only copy.
+func (t *truth) diskRollup(j int, id identity, k bkey) {
+	delete(t.pushes[j-1], id)
+	t.rollupLost[pushKey{j, k}] = true
 }
 
 // outcome: process proc sent an INSERT under the token and got err.
@@ -193,12 +212,15 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	own := bkey{p.shard, p.day, p.token}
 	blind := func(k bkey) bool { evidence, ok := t.reused[k]; return ok && !evidence }
 	if len(ps) > 1 {
-		left, race, reused := 0, 0, 0
+		left, race, reused, disk := 0, 0, 0, 0
 		for _, x := range ps {
 			k := bkey{p.shard, p.day, x.token}
 			switch {
 			case x.left:
 				left++
+				if x.disk {
+					disk++
+				}
 			case x.token != p.token && blind(k):
 				reused++ // raw still had the record of the deleted unit, the rollup did not
 			case x.token != p.token && !slices.Contains(t.raw[k], id) && f.anyFailed(k):
@@ -207,6 +229,9 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 		}
 		if len(ps)-left-race-reused > 1 {
 			return "", fmt.Sprintf("DOUBLE: pushed under %v, raw holds it under %s", ps, p.token)
+		}
+		if left > 0 && left == disk {
+			return "rollup_over_disk_lost_raw_part", "" // raw lost the part with its only copy, the rollup kept its rows, the rows came again
 		}
 		if left > 0 {
 			return "rollup_over_rows_left", ""
@@ -218,6 +243,9 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	}
 	if blind(own) {
 		return "rollup_short_index_reused", ""
+	}
+	if t.rollupLost[pushKey{j, own}] {
+		return "rollup_short_disk_lost_rollup_part", "" // the rollup's part was lost with its only copy and its record cleared
 	}
 	if !t.failed[pushKey{j, own}] {
 		return "", fmt.Sprintf("SHORT: raw holds it under %s, whose push did not fail", p.token)

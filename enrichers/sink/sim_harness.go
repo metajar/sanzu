@@ -607,6 +607,11 @@ func (h *harness) check() []string {
 						if n != 0 {
 							v = append(v, fmt.Sprintf("ILLEGAL %s: row (%d,%d) must not be stored, found %d", rep, p, o, n))
 						}
+					case n == 0 && h.gone[id] && h.fake.truth.diskRaws[id]:
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["disk_loss_acked"]++ // raw lost the only copy of a row whose offset was acked already
 					case n == 0 && h.gone[id]:
 						// deleted, and not read from Kafka since
 					case n == 0:

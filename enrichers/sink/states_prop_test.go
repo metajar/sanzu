@@ -85,7 +85,8 @@ func statesRequired() []string {
 		"log_failed_insert", "log_failed_unit_unused", "log_read_partial", "log_rows_lost", "log_unflushed_lost", "query_log_lost", "query_lost_replica",
 		"old_generation_commit", "old_generation_shown", "raise_running", "raise_stopped", "records_expired", "records_lost_all",
 		"records_lost_some", "records_lost_snapshot", "replica_down", "shard_down", "down_across_midnight",
-		"lookup_whole_shard_silent", "shards_unequal_units"}
+		"lookup_whole_shard_silent", "shards_unequal_units",
+		"disk_only_copy_log_kept", "disk_only_copy_log_lost", "disk_record_expired", "disk_refetched"}
 	for _, d := range []string{"cell", "top", "middle", "part", "range", "drop_partition", "drop_replica"} {
 		for _, raw := range []string{"", "_raw_only"} {
 			for _, r := range []string{"raise", "no_raise"} {
@@ -544,6 +545,11 @@ func (s *statesSim) shardDown(shard int, whole bool, d time.Duration) {
 		s.reach.add("down_across_midnight", 1)
 	}
 	s.fake.setDown(reps, time.Now().Add(d))
+	if s.chance(0.35) { // power loss: recent parts are gone from the crashed replicas' disks
+		var gone map[identity]bool
+		s.draw(func(r *rand.Rand) { gone = s.fake.diskLoss(reps, r) })
+		s.replay(gone, false)
+	}
 }
 
 // outage draws an outage: minutes mostly, sometimes longer than the deduplication window.
@@ -874,6 +880,11 @@ func (s *statesSim) run() []string {
 	}
 	s.reach.add("lookup_whole_shard_silent", s.fake.silentLookups)
 	s.reach.add("shards_unequal_units", s.fake.unequalShards())
+	s.reach.add("disk_only_copy_log_kept", s.fake.disk.logKept)
+	s.reach.add("disk_only_copy_log_lost", s.fake.disk.logLost)
+	s.reach.add("disk_record_expired", s.fake.disk.expired)
+	s.reach.add("disk_refetched", s.fake.disk.refetched)
+	s.reach.add("disk_rollup_part_lost", s.fake.disk.rollupLost)
 	s.reach.add("log_failed_insert", s.fake.logs.failed)
 	s.reach.add("log_failed_unit_unused", s.fake.logs.failedOnly)
 	s.reach.add("log_unflushed_lost", s.fake.logs.unflushed)

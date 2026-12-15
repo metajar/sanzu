@@ -35,6 +35,7 @@ type simStates struct {
 	days     []int                // the days other INSERTs on the shard belong to (nil: day 0)
 	// reach counters: a sweep that never enters a state proves nothing about it
 	evicted, partial int
+	clears           []clearAt // records of a table whose part was lost with its only copy, cleared when the empty part is gone
 }
 
 // useStates switches the states on (window: the count window; age: the time window).

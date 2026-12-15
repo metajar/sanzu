@@ -128,6 +128,7 @@ type fakeCH struct {
 	nextID     int
 	shardSeq   map[int]int
 	keeper     []*keeperTable // 0 raw, 1.. rollups
+	disk       diskStats      // power-loss reach counters (sim_disk.go)
 	rollup     []map[identity]int
 	mvFail     map[bkey]int
 	down       map[string]time.Time
@@ -278,6 +279,7 @@ func (f *fakeCH) tick() {
 	f.clock.Add(time.Millisecond)
 	f.mu.Lock()
 	f.ops++
+	f.clearDue()
 	if f.cfg.pDown > 0 && f.rng.Float64() < f.cfg.pDown {
 		reps := f.allReplicas()
 		r := reps[f.rng.Intn(len(reps))]
