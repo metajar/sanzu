@@ -69,6 +69,36 @@ func (r *reach) add(k string, n int) {
 	r.n[k] += int64(n)
 }
 
+func (r *reach) get(k string) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.n[k]
+}
+
+// statesFullRun: from this many seeds on a run is a full one, and every required state must have been reached.
+const statesFullRun = 150
+
+// statesRequired lists the states the spec says the sweep must express ("States the property test must
+// express"); a full default run that never reaches one of them fails.
+func statesRequired() []string {
+	req := []string{"handoff", "handoff_mid_claim", "hold_unit_missing_then_raise", "index_reused", "kill", "restart", "rewind",
+		"log_failed_insert", "log_failed_unit_unused", "log_read_partial", "log_rows_lost", "log_unflushed_lost", "query_log_lost", "query_lost_replica",
+		"old_generation_commit", "old_generation_shown", "raise_running", "raise_stopped", "records_expired", "records_lost_all",
+		"records_lost_some", "records_lost_snapshot", "replica_down", "shard_down", "down_across_midnight",
+		"lookup_whole_shard_silent", "shards_unequal_units"}
+	for _, d := range []string{"cell", "top", "middle", "part", "range", "drop_partition", "drop_replica"} {
+		for _, raw := range []string{"", "_raw_only"} {
+			for _, r := range []string{"raise", "no_raise"} {
+				if d == "drop_replica" && raw != "" {
+					continue
+				}
+				req = append(req, "del_"+d+raw+"_"+r)
+			}
+		}
+	}
+	return req
+}
+
 func (r *reach) String() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -833,6 +863,8 @@ func (s *statesSim) run() []string {
 	for c, n := range s.classes {
 		s.reach.add(c, n)
 	}
+	s.reach.add("lookup_whole_shard_silent", s.fake.silentLookups)
+	s.reach.add("shards_unequal_units", s.fake.unequalShards())
 	s.reach.add("log_failed_insert", s.fake.logs.failed)
 	s.reach.add("log_failed_unit_unused", s.fake.logs.failedOnly)
 	s.reach.add("log_unflushed_lost", s.fake.logs.unflushed)
@@ -925,6 +957,13 @@ func TestPropertyStates(t *testing.T) {
 	t.Logf("states reached: %s", rc.String())
 	if ran.Load() < int64(min(n, 40)) {
 		t.Errorf("only %d seeds ran within the budget", ran.Load())
+	}
+	if one == 0 && os.Getenv("SANZU_PROP_ITER") == "" && !testing.Short() && ran.Load() >= statesFullRun {
+		for _, k := range statesRequired() {
+			if rc.get(k) == 0 {
+				t.Errorf("the state %q was never reached in %d seeds", k, ran.Load())
+			}
+		}
 	}
 	var seeds []int64
 	for s := range failed {
