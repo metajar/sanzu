@@ -20,6 +20,8 @@ promtool() {
 }
 
 out=$(promtool check config /etc/prometheus/prometheus.yaml 2>&1) || { echo "$out" >&2; fail "promtool check config"; }
+# A lint finding (two rules with one name and the same labels) does not change the exit status.
+! echo "$out" | grep -q "lint error" || { echo "$out" >&2; fail "promtool check config: lint error"; }
 out=$(promtool test rules $(cd "$ROOT/prometheus/tests" && ls *_test.yaml) 2>&1) || { echo "$out" >&2; fail "promtool test rules"; }
 
 names=$(sed -n 's/^[[:space:]]*-[[:space:]]*\(alert\|record\):[[:space:]]*\([^[:space:]]*\).*/\2/p' "$ROOT"/prometheus/rules/*.yaml)
