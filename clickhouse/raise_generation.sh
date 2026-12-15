@@ -29,7 +29,8 @@
 #   -h, --help
 #
 # It refuses to raise unless Connect and the DLQ replay are stopped, every replica answers and none runs an
-# INSERT by sanzu_ingest. On success the only line on stdout is the new generation; messages go to stderr.
+# INSERT by sanzu_ingest. The new generation is the highest of: the unix time, the table's highest + 1, the highest in the
+# raw flows + 1 (if raw cannot be read within 60 s it warns and raises without it). On success the only line on stdout is the new generation; messages go to stderr.
 # --check prints nothing on stdout.
 #
 # Exit status:
@@ -117,6 +118,14 @@ replicas_wanted() {
     want=$(ch "SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster') FORMAT TSV") || die 5 "cannot query ClickHouse on $server. Nothing raised."
     is_number "$want" && [ "$want" -ge 1 ] || die 5 "system.clusters on $server lists no replica (got '$want'). Nothing raised."
 }
+# read_raw: $raw = the highest generation in the raw flows of any replica. The projection prov_units has sanzu_unit
+# as a key: no scan of raw
+read_raw() {
+    raw=$(ch "SELECT max(r) FROM clusterAllReplicas('{cluster}', view(
+                SELECT max(bitShiftRight(u, 32)) AS r FROM (SELECT sanzu_unit AS u FROM sanzu.flows_local GROUP BY u)))
+              SETTINGS skip_unavailable_shards = 0, max_execution_time = 60 FORMAT TSV") || return 1
+    case $raw in ''|*[!0-9]*) return 1 ;; esac   # is_number is for options: five digits at most
+}
 show_generations() {
     # here a replica that does not answer is left out, to show the others; the count says that one is missing
     held=$(ch "SELECT h, g, if(g = 0, '0', toString(u)) FROM clusterAllReplicas('{cluster}', view(
@@ -133,12 +142,7 @@ show_generations() {
     behind=$(printf '%s\n' "$held" | awk -F'\t' -v m="$top" '$2 < m {print $1}')
     [ -z "$behind" ] || die 5 "the replicas show different generations. The highest is $top; behind: $(echo $behind)." \
         "Look at system.replicas and system.replication_queue for sanzu.sink_generation there; if it does not catch up, stop Connect and raise again. Nothing raised."
-    # the projection prov_units has sanzu_unit as a key: no scan of raw
-    raw=$(ch "SELECT max(r) FROM clusterAllReplicas('{cluster}', view(
-                SELECT max(bitShiftRight(u, 32)) AS r FROM (SELECT sanzu_unit AS u FROM sanzu.flows_local GROUP BY u)))
-              SETTINGS skip_unavailable_shards = 0, max_execution_time = 60 FORMAT TSV") ||
-        die 5 "cannot read the highest generation in raw (sanzu.flows_local) on every replica. Nothing raised."
-    case $raw in ''|*[!0-9]*) die 5 "unexpected generation in raw '$raw'. Nothing raised." ;; esac
+    read_raw || die 5 "cannot read the highest generation in raw (sanzu.flows_local) on every replica. Nothing raised."
     [ "$raw" -le "$top" ] || die 5 "raw flows hold units of generation $raw, but the table only shows $top: a raise was lost." \
         "Stop Connect and raise again. Nothing raised."
     say "all replicas show generation $top; the highest in raw is $raw. If every replica lost the last raise and nothing was inserted under it, this looks the same: compare $top with the generation the last raise printed."
@@ -166,7 +170,13 @@ running=$(ch "SELECT hostName(), query_id, round(elapsed) FROM clusterAllReplica
 $running
 Wait for them to end, then run this again. Nothing raised."
 
-gen=$(ch "SELECT greatest(toUInt64(toUnixTimestamp(now())), toUInt64(max(gen)) + 1)
+# Above raw too: a raise that was lost may have been made under a clock that ran ahead. The repair does not depend on
+# raw: if it cannot be read, warn and raise (--check has read it already, and stopped if it could not).
+if [ "$check" = 0 ] && ! read_raw; then
+    raw=0
+    say "WARN: cannot read the highest generation in raw (sanzu.flows_local) on every replica; the new generation was not compared with it. Run --check once raw can be read."
+fi
+gen=$(ch "SELECT greatest(toUInt64(toUnixTimestamp(now())), toUInt64(max(gen)) + 1, toUInt64($raw) + 1)
           FROM clusterAllReplicas('{cluster}', sanzu.sink_generation) $ALL FORMAT TSV") ||
     die 5 "cannot read sanzu.sink_generation on every replica. Nothing raised."
 case $gen in ''|*[!0-9]*) die 5 "unexpected new generation '$gen'. Nothing raised." ;; esac

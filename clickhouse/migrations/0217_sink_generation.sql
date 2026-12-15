@@ -7,8 +7,8 @@
 --
 -- One row per raise, append-only; no row means generation 0. Written by clickhouse/raise_generation.sh only:
 -- it checks that nothing is inserting and that every replica shows the new row.
---   gen          unix time of the raise, or the previous generation + 1 if that is higher, so that a restored
---                old copy of this table cannot bring a used value back
+--   gen          unix time of the raise, or the previous generation + 1 or the highest one in raw + 1 if that is
+--                higher, so that a lost raise or a restored old copy of this table cannot bring a used value back
 --   usable_from  the sink neither sends nor heals before this time (an INSERT of the old generation may still
 --                be on its way)
 --   at, reason   when and why
