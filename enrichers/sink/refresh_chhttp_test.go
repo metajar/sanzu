@@ -67,7 +67,7 @@ func (f *checkCH) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case strings.Contains(q, "system.columns"):
-		io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+		io.WriteString(w, `{"table":"t","type":"UInt64"}`+"\n"+`{"table":"t_local","type":"UInt64"}`+"\n")
 	case strings.Contains(q, "system.tables"):
 		fmt.Fprintf(w, `{"engine_full":%q,"e":%q,"dw":"10000","ds":"3600","q":%q}`+"\n", engine, engine, ddl)
 	case strings.Contains(q, "system.settings"):

@@ -256,9 +256,9 @@ type Topology struct {
 type InsertRequest struct {
 	Rows  []*Row
 	Token string // "" = none (rows without provenance)
-	// Unit is written into every row as sanzu_unit (the claim's index in its cell + 1, design 3.3);
-	// 0: none (rows without provenance, rows mode).
-	Unit uint32
+	// Gen and Unit are written into every row as sanzu_unit = Gen<<32 | Unit: the generation, and the
+	// claim's index in its cell + 1. Unit 0: no sanzu_unit (rows without provenance, rows mode).
+	Gen, Unit uint32
 	// QueryID of this attempt (set per attempt by the sink, "" lets the server choose): InsertCreated
 	// asks the server logs whether an attempt created a part or was deduplicated.
 	QueryID   string
@@ -292,11 +292,23 @@ type LookupResult struct {
 	// read in the same snapshot as Hits. The sink keeps the claim's shard and counts the units whose
 	// part is committed.
 	Units []UnitPart
+	// Gens: what each replica that answered shows of sanzu.sink_generation (empty: generation 0).
+	Gens []ReplicaGen
 }
 
-// UnitPart: a part on a replica holds rows of units Lo..Hi (a contiguous run; a part with gaps comes as
-// several entries). Ranges, not one entry per unit: an end-of-day cell has ~17,000 units.
+// ReplicaGen: a replica's highest generation (0: none was ever raised), from when it may be used, and the
+// replica's clock at the read. UsableFrom is compared with Now, both the server's.
+type ReplicaGen struct {
+	Replica         string
+	Gen             uint32
+	UsableFrom, Now time.Time
+}
+
+// UnitPart: a part on a replica holds rows of units Lo..Hi of generation Gen (a contiguous run; a part with
+// gaps, or with several generations, comes as several entries). Ranges, not one entry per unit: an
+// end-of-day cell has ~17,000 units.
 type UnitPart struct {
+	Gen     uint32
 	Lo, Hi  uint32
 	Part    string
 	Replica string
@@ -351,10 +363,34 @@ type PartOrigin struct {
 // a newer INSERT: the heal cannot use it and counts.
 var ErrBlockReused = errors.New("sink: block number reused by another INSERT")
 
-// RawRow is a stored row's identity, and its sanzu_unit.
+// RawRow is a stored row's identity, and its sanzu_unit (Gen<<32 | Unit).
 type RawRow struct {
 	Offset, Time int64
-	Unit         uint32
+	Gen, Unit    uint32
+}
+
+// FinishedQuery asks which units INSERTs of a shard have used.
+type FinishedQuery struct {
+	Topic         string
+	Shard, Shards int      // Shard 0-based
+	Replicas      []string // the shard's
+	Since, Until  time.Time
+}
+
+// FinishedUnit: the highest index an INSERT that finished used in a cell of the shard and a generation.
+type FinishedUnit struct {
+	Day       int
+	Partition int32
+	Gen       uint32
+	Index     int
+}
+
+// FinishedBackend reads the INSERT log (system.query_log).
+type FinishedBackend interface {
+	// FinishedUnits: per (day, partition, generation), the highest index among the INSERTs under unit tokens
+	// of the topic and the shard that finished without an error in [Since, Until). An INSERT that failed may
+	// have used no index, so it never counts. known is false when a replica did not answer.
+	FinishedUnits(ctx context.Context, q FinishedQuery) (units []FinishedUnit, known bool, err error)
 }
 
 // Backend is the ClickHouse side. The HTTP implementation is NewHTTPBackend;

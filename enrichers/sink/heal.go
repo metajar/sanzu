@@ -3,15 +3,16 @@ package sink
 import (
 	"context"
 	"errors"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// claimToken is a parsed claim token: UnitToken() topic:partition:d<day>:u<n>:s<shards>, or the
-// first-offset format of Token() topic:partition:firstOffset:firstTime:s<shards>[:v<n>] (parts written
-// before the upgrade, rows mode).
+// claimToken is a parsed claim token: UnitToken() topic:partition:d<day>:g<gen>:u<n>:s<shard>of<shards>;
+// its pre-release form topic:partition:d<day>:u<n>:s<shards> (generation 0, shard unknown); or the
+// first-offset format of Token() topic:partition:firstOffset:firstTime:s<shards>[:v<n>] (generation 0).
 type claimToken struct {
 	topic     string
 	partition int32
@@ -19,16 +20,32 @@ type claimToken struct {
 	// unit tokens
 	units bool
 	day   int
-	n     int // the index: rows carry sanzu_unit n+1
+	gen   uint32
+	shard int // 1-based; 0: the token does not say
+	n     int // the index: rows carry unit n+1 of generation gen
 	// first-offset tokens
 	offset int64
 	time   int64
 	v      int
 }
 
+var unitTokenRE = regexp.MustCompile(`^(.+):(\d+):d(\d{8}):g(\d+):u(\d+):s(\d+)of(\d+)$`)
+
 func parseClaimToken(tok string) (claimToken, bool) {
 	f := strings.Split(tok, ":")
 	var ct claimToken
+	if m := unitTokenRE.FindStringSubmatch(tok); m != nil {
+		p, e1 := strconv.ParseInt(m[2], 10, 32)
+		d, e2 := strconv.Atoi(m[3])
+		g, e3 := strconv.ParseUint(m[4], 10, 32)
+		u, e4 := strconv.ParseUint(m[5], 10, 32)
+		sh, e5 := strconv.Atoi(m[6])
+		of, e6 := strconv.Atoi(m[7])
+		if errors.Join(e1, e2, e3, e4, e5, e6) != nil || sh < 1 || sh > of {
+			return ct, false
+		}
+		return claimToken{topic: m[1], partition: int32(p), shards: of, units: true, day: d, gen: uint32(g), shard: sh, n: int(u)}, true
+	}
 	if n := len(f); n >= 5 && len(f[n-1]) > 1 && f[n-1][0] == 's' && len(f[n-2]) > 1 && f[n-2][0] == 'u' && len(f[n-3]) > 1 && f[n-3][0] == 'd' {
 		sh, e1 := strconv.Atoi(f[n-1][1:])
 		u, e2 := strconv.Atoi(f[n-2][1:])

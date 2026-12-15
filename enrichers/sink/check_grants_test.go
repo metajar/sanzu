@@ -34,7 +34,7 @@ func TestCheckToleratesMissingOptionalGrants(t *testing.T) {
 			// the sink must not need this grant any more
 			denied(w)
 		case strings.Contains(q, "system.columns"):
-			io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+			io.WriteString(w, `{"table":"t","type":"UInt64"}`+"\n"+`{"table":"t_local","type":"UInt64"}`+"\n")
 		default: // lookup, detail, replication_queue: nothing stored, nothing pending
 		}
 	}))
@@ -70,7 +70,7 @@ func TestCheckFailsWhenRollupsDoNotDeduplicate(t *testing.T) {
 		case strings.Contains(q, "system.tables"):
 			io.WriteString(w, `{"engine_full":"ReplicatedMergeTree replicated_deduplication_window = 100000, replicated_deduplication_window_seconds = 3600","q":"CREATE TABLE d.t_local (x UInt8, PROJECTION prov_units (SELECT 1)) ENGINE = ReplicatedMergeTree"}`+"\n")
 		case strings.Contains(q, "system.columns"):
-			io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+			io.WriteString(w, `{"table":"t","type":"UInt64"}`+"\n"+`{"table":"t_local","type":"UInt64"}`+"\n")
 		}
 	}))
 	defer srv.Close()
@@ -86,9 +86,9 @@ func TestCheckFailsWithoutUnitSchema(t *testing.T) {
 	for _, tc := range []struct {
 		name, columns, ddl, want string
 	}{
-		{"no column on the Distributed table", `{"table":"t_local"}`, "PROJECTION prov_units (SELECT 1)", "d.t has no column sanzu_unit"},
-		{"no column on the local table", `{"table":"t"}`, "PROJECTION prov_units (SELECT 1)", "d.t_local has no column sanzu_unit"},
-		{"no projection", `{"table":"t"}` + "\n" + `{"table":"t_local"}`, "PROJECTION prov_bm (SELECT 1)", "has no projection prov_units"},
+		{"no column on the Distributed table", `{"table":"t_local","type":"UInt64"}`, "PROJECTION prov_units (SELECT 1)", "d.t has no column sanzu_unit"},
+		{"no column on the local table", `{"table":"t","type":"UInt64"}`, "PROJECTION prov_units (SELECT 1)", "d.t_local has no column sanzu_unit"},
+		{"no projection", `{"table":"t","type":"UInt64"}` + "\n" + `{"table":"t_local","type":"UInt64"}`, "PROJECTION prov_bm (SELECT 1)", "has no projection prov_units"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -131,7 +131,7 @@ func TestCheckFailsWithoutInsertOutcomes(t *testing.T) {
 		case strings.Contains(q, "timezone()"):
 			io.WriteString(w, `{"tz":"UTC"}`+"\n")
 		case strings.Contains(q, "system.columns"):
-			io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+			io.WriteString(w, `{"table":"t","type":"UInt64"}`+"\n"+`{"table":"t_local","type":"UInt64"}`+"\n")
 		case strings.Contains(q, "create_table_query"):
 			io.WriteString(w, `{"q":"CREATE TABLE d.t_local (x UInt8, PROJECTION prov_units (SELECT x GROUP BY x)) ENGINE = MergeTree"}`+"\n")
 		default:
@@ -163,7 +163,7 @@ func TestCheckFailsWithoutKeeperParts(t *testing.T) {
 		case strings.Contains(q, "timezone()"):
 			io.WriteString(w, `{"tz":"UTC"}`+"\n")
 		case strings.Contains(q, "system.columns"):
-			io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+			io.WriteString(w, `{"table":"t","type":"UInt64"}`+"\n"+`{"table":"t_local","type":"UInt64"}`+"\n")
 		case strings.Contains(q, "create_table_query"):
 			io.WriteString(w, `{"q":"CREATE TABLE d.t_local (x UInt8, PROJECTION prov_units (SELECT x GROUP BY x)) ENGINE = MergeTree"}`+"\n")
 		default:
@@ -239,7 +239,7 @@ func TestCheckFailsWhenDedupWindowsDiffer(t *testing.T) {
 				case strings.Contains(q, "system.tables"):
 					io.WriteString(w, `{"engine_full":"ReplicatedMergeTree replicated_deduplication_window = 100000, replicated_deduplication_window_seconds = 3600","q":"CREATE TABLE d.t_local (x UInt8, PROJECTION prov_units (SELECT 1)) ENGINE = ReplicatedMergeTree"}`+"\n")
 				case strings.Contains(q, "system.columns"):
-					io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+					io.WriteString(w, `{"table":"t","type":"UInt64"}`+"\n"+`{"table":"t_local","type":"UInt64"}`+"\n")
 				case strings.Contains(q, "system.settings"):
 					io.WriteString(w, `{"value":"1"}`+"\n")
 				}
@@ -294,7 +294,7 @@ func TestCheckFailsWithoutQueryLogEventTime(t *testing.T) {
 				case strings.Contains(q, "timezone()"):
 					io.WriteString(w, `{"tz":"UTC"}`+"\n")
 				case strings.Contains(q, "system.columns"):
-					io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+					io.WriteString(w, `{"table":"t","type":"UInt64"}`+"\n"+`{"table":"t_local","type":"UInt64"}`+"\n")
 				case strings.Contains(q, "create_table_query"):
 					io.WriteString(w, `{"q":"CREATE TABLE d.t_local (x UInt8, PROJECTION prov_units (SELECT x GROUP BY x)) ENGINE = MergeTree"}`+"\n")
 				}
@@ -339,7 +339,7 @@ func TestCheckComparesEveryViewTarget(t *testing.T) {
 				case strings.Contains(q, "system.tables"):
 					io.WriteString(w, `{"engine_full":"ReplicatedMergeTree replicated_deduplication_window = 100000, replicated_deduplication_window_seconds = 3600","q":"CREATE TABLE d.t_local (x UInt8, PROJECTION prov_units (SELECT 1)) ENGINE = ReplicatedMergeTree"}`+"\n")
 				case strings.Contains(q, "system.columns"):
-					io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+					io.WriteString(w, `{"table":"t","type":"UInt64"}`+"\n"+`{"table":"t_local","type":"UInt64"}`+"\n")
 				case strings.Contains(q, "system.settings"):
 					io.WriteString(w, `{"value":"1"}`+"\n")
 				}

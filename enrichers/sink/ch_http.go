@@ -241,6 +241,12 @@ func jint(m map[string]json.RawMessage, k string) int64 {
 	return n
 }
 
+// juint: a UInt64, which may be over the int64 range (sanzu_unit of a generation raised after 2038).
+func juint(m map[string]json.RawMessage, k string) uint64 {
+	n, _ := strconv.ParseUint(strings.Trim(string(m[k]), `"`), 10, 64)
+	return n
+}
+
 func sqlStr(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
 }
@@ -370,7 +376,7 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	}
 	// the lookup as the configured user (grants: READ ON REMOTE, SELECT on the tables)
 	if _, err := b.Lookup(ctx, LookupQuery{Partition: 0, Day: 19700101, Offsets: nil}); err != nil {
-		return topo, fmt.Errorf("sink: the lookup query fails for user %s: %w", b.cfg.User, err)
+		return topo, fmt.Errorf("sink: the lookup query fails for user %s (it reads %s and %s: migrations 0215 and 0217): %w", b.cfg.User, b.tbl(b.cfg.LocalTable), b.tbl(GenerationTable), err)
 	}
 	if _, _, err := b.Detail(ctx, LookupQuery{Partition: 0, Day: 19700101, Offsets: []int64{0}, Times: []int64{0}}); err != nil {
 		return topo, fmt.Errorf("sink: the detail query fails for user %s: %w", b.cfg.User, err)
@@ -577,11 +583,12 @@ func (b *HTTPBackend) checkWindowsEqual(ctx context.Context, denied func(string,
 	return "", nil
 }
 
-// checkUnitSchema: the column sanzu_unit on the Distributed and the local table and the projection
+// checkUnitSchema: the column sanzu_unit, UInt64, on the Distributed and the local table and the projection
 // prov_units on the local table (migrations 0203 / 0215). Without them every INSERT would fail (Unknown
-// field) or every lookup would read the whole day.
+// field) or every lookup would read the whole day. A UInt32 column cannot hold the generation: ClickHouse
+// would store the value cut to its low half, so units of different generations would look the same.
 func (b *HTTPBackend) checkUnitSchema(ctx context.Context, denied func(string, error) bool) error {
-	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT table FROM system.columns WHERE database = %s AND table IN (%s, %s) AND name = 'sanzu_unit'`,
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT table, type FROM system.columns WHERE database = %s AND table IN (%s, %s) AND name = 'sanzu_unit'`,
 		sqlStr(b.cfg.Database), sqlStr(b.cfg.Table), sqlStr(b.cfg.LocalTable)), url.Values{}, b.cfg.LookupTimeout)
 	if err != nil && !denied("column sanzu_unit", err) {
 		return fmt.Errorf("sink: reading the columns of %s: %w", b.cfg.Database, err)
@@ -590,6 +597,9 @@ func (b *HTTPBackend) checkUnitSchema(ctx context.Context, denied func(string, e
 		have := map[string]bool{}
 		for _, r := range rows {
 			have[jstr(r, "table")] = true
+			if typ := jstr(r, "type"); typ != "UInt64" {
+				return fmt.Errorf("sink: %s.sanzu_unit is %s, need UInt64: this stack ran an unreleased form of migration 0203 or 0215; rebuild it (ADD COLUMN IF NOT EXISTS does not change an existing column)", b.tbl(jstr(r, "table")), typ)
+			}
 		}
 		for _, t := range []string{b.cfg.Table, b.cfg.LocalTable} {
 			if !have[t] {
@@ -615,7 +625,7 @@ func (b *HTTPBackend) checkUnitSchema(ctx context.Context, denied func(string, e
 func (b *HTTPBackend) Insert(ctx context.Context, req InsertRequest) error {
 	var buf bytes.Buffer
 	for _, r := range req.Rows {
-		buf.Write(withUnit(bytes.TrimRight(r.Body, "\n"), req.Unit))
+		buf.Write(withUnit(bytes.TrimRight(r.Body, "\n"), sanzuUnit(req.Gen, req.Unit)))
 		buf.WriteByte('\n')
 	}
 	v := url.Values{}
@@ -650,9 +660,21 @@ var insertBlockSettings = map[string]string{
 	"max_insert_block_size_bytes":   "0",
 }
 
+// sanzuUnit is the stored value: the generation above, the unit within it (index + 1) below. Unit 0 (a row
+// without a unit) is 0 in every generation.
+func sanzuUnit(gen, unit uint32) uint64 {
+	if unit == 0 {
+		return 0
+	}
+	return uint64(gen)<<32 | uint64(unit)
+}
+
+// splitUnit is the inverse of sanzuUnit.
+func splitUnit(v uint64) (gen, unit uint32) { return uint32(v >> 32), uint32(v) }
+
 // withUnit appends "sanzu_unit":unit to a JSON object line (unit 0: the line as it is). A line that is
 // not an object is left alone: ClickHouse rejects it as a data error.
-func withUnit(line []byte, unit uint32) []byte {
+func withUnit(line []byte, unit uint64) []byte {
 	if unit == 0 {
 		return line
 	}
@@ -667,7 +689,7 @@ func withUnit(line []byte, unit uint32) []byte {
 		out = append(out, ',')
 	}
 	out = append(out, `"sanzu_unit":`...)
-	out = strconv.AppendUint(out, uint64(unit), 10)
+	out = strconv.AppendUint(out, unit, 10)
 	return append(out, '}')
 }
 
@@ -691,12 +713,17 @@ func offsetsList(offs []int64) string {
 // (day, partition, offset / 1024, sanzu_unit) the bitmap of stored Kafka offsets.
 const UnitProjection = "prov_units"
 
+// GenerationTable holds the generations the operator raised (migration 0217), the same rows on every replica
+// of every shard.
+const GenerationTable = "sink_generation"
+
 // Lookup returns which offsets are stored, the cell's units per replica and part, and which replicas
-// answered, from one query: the projection prov_units (migration 0215) answers it from projection rows
+// answered and which generation each of them shows, from one query: the projection prov_units (migration 0215) answers it from projection rows
 // (one per part, unit and 1024 offsets; parts without it answer slower). The bitmap is read for the
 // offsets' buckets, the units for the whole cell (day, partition). A unit range without holes comes
 // back as min and max, otherwise as a list. Each replica returns at least one row, so a missing
-// replica did not answer.
+// replica did not answer. The generation is read in the same query: no second round trip per claim, and
+// units and generation are one view.
 func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
@@ -707,24 +734,24 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 		lo, hi = q.Offsets[0], q.Offsets[len(q.Offsets)-1]
 	}
 	// Two branches over the prov_units projection. Hits: the claim's buckets only (WHERE on the bucket, as before
-	// unit tokens), bitmap states read for those buckets alone. Units: the whole cell (the index is a mex over
-	// it), but grouped by key columns only, so no bitmap state is read; the empty state is added outside the
-	// projection query. Plus one sentinel row per replica (it answered).
+	// unit tokens), bitmap states read for those buckets alone. Units: the whole cell, per generation, but grouped by key columns only, so no bitmap state is read; the empty state is added outside the
+	// projection query. Plus one row per replica from sink_generation (an aggregate: also from an empty table).
 	tbl := b.tbl(b.cfg.LocalTable)
-	sql := fmt.Sprintf(`SELECT h, part, minIf(u, u > 0) AS umin, maxIf(u, u > 0) AS umax, uniqExactIf(u, u > 0) AS un, `+
+	sql := fmt.Sprintf(`SELECT h, part, gen, max(g) AS rgen, toUnixTimestamp(max(uf)) AS usable, toUnixTimestamp(max(t)) AS tnow, minIf(u, u > 0) AS umin, maxIf(u, u > 0) AS umax, uniqExactIf(u, u > 0) AS un, `+
 		`if(un = 0 OR un = umax - umin + 1, [], groupUniqArrayIf(u, u > 0)) AS ulist, `+
 		`bitmapToArray(bitmapAnd(groupBitmapMergeState(s), bitmapBuild(CAST([%[1]s] AS Array(UInt64))))) AS found `+
 		`FROM clusterAllReplicas(%[2]s, view(`+
-		`SELECT hostName() AS h, '' AS part, toUInt32(0) AS u, groupBitmapState(kafka_offset) AS s FROM %[3]s `+
+		`SELECT hostName() AS h, '' AS part, toUInt32(0) AS gen, toUInt32(0) AS u, groupBitmapState(kafka_offset) AS s, toUInt32(0) AS g, toDateTime(0) AS uf, toDateTime(0) AS t FROM %[3]s `+
 		`WHERE toYYYYMMDD(time_received) = %[4]d AND kafka_partition = %[5]d AND intDiv(kafka_offset, 1024) BETWEEN %[6]d AND %[7]d `+
 		`GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024) `+
-		`UNION ALL SELECT h, part, u, groupBitmapStateIf(toUInt64(0), 0) AS s FROM (`+
-		`SELECT hostName() AS h, _part AS part, sanzu_unit AS u FROM %[3]s `+
+		`UNION ALL SELECT h, part, toUInt32(bitShiftRight(su, 32)) AS gen, toUInt32(bitAnd(su, 4294967295)) AS u, groupBitmapStateIf(toUInt64(0), 0) AS s, toUInt32(0) AS g, toDateTime(0) AS uf, toDateTime(0) AS t FROM (`+
+		`SELECT hostName() AS h, _part AS part, sanzu_unit AS su FROM %[3]s `+
 		`WHERE toYYYYMMDD(time_received) = %[4]d AND kafka_partition = %[5]d `+
-		`GROUP BY toYYYYMMDD(time_received), kafka_partition, sanzu_unit, _part) GROUP BY h, part, u `+
-		`UNION ALL SELECT hostName() AS h, '' AS part, toUInt32(0) AS u, groupBitmapStateIf(toUInt64(0), 0) AS s)) `+
-		`GROUP BY h, part ORDER BY h, part`,
-		offsetsList(q.Offsets), sqlStr(cluster), tbl, q.Day, q.Partition, lo/1024, hi/1024)
+		`GROUP BY toYYYYMMDD(time_received), kafka_partition, sanzu_unit, _part) GROUP BY h, part, gen, u `+
+		`UNION ALL SELECT hostName() AS h, '' AS part, toUInt32(0) AS gen, toUInt32(0) AS u, groupBitmapStateIf(toUInt64(0), 0) AS s, `+
+		`max(sg.gen) AS g, argMax(sg.usable_from, (sg.gen, sg.usable_from)) AS uf, now() AS t FROM %[8]s AS sg)) `+
+		`GROUP BY h, part, gen ORDER BY h, part, gen`,
+		offsetsList(q.Offsets), sqlStr(cluster), tbl, q.Day, q.Partition, lo/1024, hi/1024, b.tbl(GenerationTable))
 	rows, resp, err := b.selectJSON(ctx, sql, b.lookupParams(sql), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return LookupResult{}, err
@@ -750,15 +777,21 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 			}
 		}
 		part := jstr(r, "part")
-		if part == "" || jint(r, "un") == 0 {
+		if part == "" {
+			res.Gens = append(res.Gens, ReplicaGen{Replica: rep.host, Gen: uint32(jint(r, "rgen")),
+				UsableFrom: time.Unix(jint(r, "usable"), 0), Now: time.Unix(jint(r, "tnow"), 0)})
 			continue
 		}
+		if jint(r, "un") == 0 {
+			continue
+		}
+		gen := uint32(jint(r, "gen"))
 		var list []json.Number
 		if err := json.Unmarshal(r["ulist"], &list); err != nil {
 			return LookupResult{}, fmt.Errorf("sink: lookup answer: %w", err)
 		}
 		if len(list) == 0 { // contiguous: umin..umax
-			res.Units = append(res.Units, UnitPart{Lo: uint32(jint(r, "umin")), Hi: uint32(jint(r, "umax")), Part: part, Replica: rep.host})
+			res.Units = append(res.Units, UnitPart{Gen: gen, Lo: uint32(jint(r, "umin")), Hi: uint32(jint(r, "umax")), Part: part, Replica: rep.host})
 			continue
 		}
 		us := make([]uint32, 0, len(list))
@@ -772,7 +805,7 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 			for j+1 < len(us) && us[j+1] == us[j]+1 {
 				j++
 			}
-			res.Units = append(res.Units, UnitPart{Lo: us[i], Hi: us[j], Part: part, Replica: rep.host})
+			res.Units = append(res.Units, UnitPart{Gen: gen, Lo: us[i], Hi: us[j], Part: part, Replica: rep.host})
 			i = j + 1
 		}
 	}
@@ -1638,7 +1671,8 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 		if int32(jint(r, "p")) != partition {
 			return nil, nil, fmt.Errorf("%w: block %d holds rows of kafka partition %d, expected %d", ErrBlockReused, block, jint(r, "p"), partition)
 		}
-		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t"), Unit: uint32(jint(r, "u"))})
+		gen, unit := splitUnit(juint(r, "u"))
+		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t"), Gen: gen, Unit: unit})
 	}
 	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), params, b.cfg.LookupTimeout+2*time.Second)
