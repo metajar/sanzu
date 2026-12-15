@@ -40,7 +40,7 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
   raise-forgotten
                 a (partition, day) cell holds at least 2 units; with Connect stopped the top one is deleted from
                 raw and every view target and its offsets are replayed WITHOUT raising the generation: the cell
-                must hold for HOLD_S (reason unit_missing, WARN in Connect's log), then, after a raise, drain
+                must hold for HOLD_S (reason unit_missing, and Connect's log says so), then, after a raise, drain
   delete-and-replay
                 the documented operator procedure on a whole hour, with the default --wait-minutes: nothing may be
                 sent before usable_from, then the hour is replayed exactly
@@ -1447,8 +1447,7 @@ def fault_replica_down(ds, info, meter, timeout):
     identical INSERT as a duplicate of the winner. The partition must hold (reason=visibility);
     when clickhouse-01 is back and fetches resume it continues with no duplicate. timeout: the sink
     runs with CONNECT_SINK_VISIBILITY_TIMEOUT=20s; the hold must outlast it (a part committed in Keeper
-    that no answering replica covers has no timeout since unit tokens: never stored again, never
-    counted unverified). wait: the stack's Connect holds (the clone of timeout is not scraped by
+    that no answering replica covers has no timeout: never stored again). wait: the stack's Connect holds (the clone of timeout is not scraped by
     Prometheus), and SanzuSinkPartitionBlocked must fire before clickhouse-01 comes back."""
     server = container("clickhouse-01")
     both = {"CLICKHOUSE_URLS": "http://clickhouse-01:8123,http://clickhouse-02:8123"}
@@ -1515,16 +1514,15 @@ def fault_replica_down(ds, info, meter, timeout):
                        "Connect %s; last /metrics: %s" % (pending, st, last))
         time.sleep(meter_wait)
         if timeout:
-            # three visibility_timeouts (20 s) on: the partition still holds and nothing is counted unverified
+            # three visibility_timeouts (20 s) on: the partition still holds, and has all that time
             time.sleep(60)
             m = eo_lib.parse_metrics(urllib.request.urlopen(url + "/metrics", timeout=5).read().decode())
             info["timeout_check"] = {
                 "held_for_s": 60 + meter_wait,
-                "blocked_visibility_s": eo_lib.metric_sum(m, "sanzu_sink_partition_blocked_seconds", reason="visibility"),
-                "unverified_blocks": eo_lib.metric_sum(m, "sanzu_sink_unverified_blocks_total")}
-            if not info["timeout_check"]["blocked_visibility_s"] or info["timeout_check"]["unverified_blocks"]:
-                raise Fail("replica-down-timeout: past visibility_timeout the partition must still hold with nothing "
-                           "counted unverified: %s" % info["timeout_check"])
+                "blocked_visibility_s": eo_lib.metric_sum(m, "sanzu_sink_partition_blocked_seconds", reason="visibility")}
+            if info["timeout_check"]["blocked_visibility_s"] < 60:
+                raise Fail("replica-down-timeout: the partition must still hold, for longer than three "
+                           "visibility_timeouts (60 s): %s" % info["timeout_check"])
         else:
             # the alert fires while the stack's Connect holds (warning: blocked > 120 s for 1 m)
             info["alert_states"] = wait("SanzuSinkPartitionBlocked did not fire while the partition held", lambda: (
@@ -1782,11 +1780,11 @@ def fault_dlq_replay_twice(ds, info):
 HOLD_S = int(os.environ.get("HOLD_S", "300"))  # raise-forgotten: how long the cell is watched holding
 HOLD_START_S = 180  # a restarted Connect must show the hold within this
 BLOCKED = "sanzu_sink_partition_blocked_seconds"
-# TODO(lead): check these against am/sink-generation-core once the sink is there (the branch did not exist when this was written).
-REASON_UNIT_MISSING = "unit_missing"  # spec R4
-REASON_NOT_USABLE = None  # the reason before usable_from: not named in the spec; None = any but NOT_A_HOLD
-REASONS_SHARD_SILENT = ("visibility", "transient")  # a whole shard not answering (R2)
-NOT_A_HOLD = ("predecessor", "transient", "config")  # what cannot stand for the hold before usable_from
+# the sink's hold reasons (enrichers/sink/types.go)
+REASON_UNIT_MISSING = "unit_missing"  # a used unit is not in raw; the first 30 s, and until Keeper vouches: visibility
+REASON_NOT_USABLE = "generation"  # before usable_from
+REASON_SHARD_SILENT = "visibility"  # a replica, or a whole shard, does not answer
+MISSING_LOG = "a unit that INSERTs used is not in raw"  # the sink's ERROR, once per claim, when it turns unit_missing
 
 
 def blocked_now():
@@ -1805,11 +1803,11 @@ def blocked_now():
     return out
 
 
-def waiting_lines(since, reason=None):
-    """Connect's WARN lines 'claim is waiting' since `since` (with this reason, if given)."""
+def waiting_lines(since, reason=None, message="claim is waiting"):
+    """Connect's log lines with `message` (default: the WARN of a hold) since `since` (with this reason, if given)."""
     p = subprocess.run(["docker", "logs", "--since", since, container("connect")], capture_output=True, text=True,
                        timeout=60)
-    return [l for l in (p.stdout + p.stderr).splitlines() if "claim is waiting" in l
+    return [l for l in (p.stdout + p.stderr).splitlines() if message in l
             and (reason is None or re.search(r"""\breason["']?[=:]\s*["']?%s\b""" % re.escape(reason), l))]
 
 
@@ -1899,7 +1897,7 @@ def fault_raise_forgotten(ds, info):
         run(["docker", "start", container("connect")])
 
         # no raise: the cell must hold
-        t0, held_at, answered, unblocked, seen = time.time(), None, 0, 0, {}
+        t0, held_at, answered, other, seen = time.time(), None, 0, {}, {}
         while True:
             now_rows = all_rows(cell, ("flows",))["flows"]
             if now_rows != cell_rows:
@@ -1915,12 +1913,12 @@ def fault_raise_forgotten(ds, info):
                     seen[reason] = max(sec, seen.get(reason, 0))
                 if reason == REASON_UNIT_MISSING:
                     held_at = held_at or time.time()
-                elif held_at:
-                    unblocked += 1
+                elif held_at:  # it must stay unit_missing from then on
+                    other[str(reason)] = other.get(str(reason), 0) + 1
             if held_at and time.time() - held_at >= HOLD_S:
-                if reason_now(blocked, part) != REASON_UNIT_MISSING:
-                    bad.append("raise-forgotten: partition %d no longer shows reason=%s after %d s: %s"
-                               % (part, REASON_UNIT_MISSING, HOLD_S, blocked))
+                if other or blocked is None:
+                    bad.append("raise-forgotten: partition %d did not show reason=%s all through the %d s: polls with "
+                               "another reason %s, last answer %s" % (part, REASON_UNIT_MISSING, HOLD_S, other, blocked))
                 break
             if not held_at and time.time() - t0 > HOLD_START_S:
                 bad.append("raise-forgotten: no %s{partition=\"%d\",reason=\"%s\"} within %d s of Connect's start "
@@ -1932,15 +1930,17 @@ def fault_raise_forgotten(ds, info):
         if committed > first:
             bad.append("raise-forgotten: offset %d of partition %d was committed past the held record %d"
                        % (committed, part, first))
-        warn = waiting_lines(since, REASON_UNIT_MISSING)
+        # the WARN comes at 30 s, when the reason may still be visibility, and then every 5 min; the ERROR names it
+        warn, error = waiting_lines(since), waiting_lines(since, REASON_UNIT_MISSING, MISSING_LOG)
         if not warn:
-            bad.append("raise-forgotten: no WARN 'claim is waiting' with reason %s in Connect's log" % REASON_UNIT_MISSING)
+            bad.append("raise-forgotten: no WARN 'claim is waiting' in Connect's log")
+        if not error:
+            bad.append("raise-forgotten: no ERROR '%s' with reason %s in Connect's log" % (MISSING_LOG, REASON_UNIT_MISSING))
         view_rows = all_rows(top, DEDUP_TABLES[1:])
         if any(view_rows.values()):
             bad.append("raise-forgotten: rows reached the view targets during the hold: %s" % view_rows)
         note.update(replayed_from_offset=first, held_s=round(time.time() - held_at) if held_at else 0,
-                    blocked_max_s_by_reason=seen, polls_not_unit_missing_after_the_first=unblocked,
-                    warn_sample=warn[:2])
+                    blocked_max_s_by_reason=seen, warn_sample=warn[:2], error_sample=error[:1])
         try:
             note["alert_states"] = alert_state("SanzuSinkPartitionBlocked", reason=REASON_UNIT_MISSING)
         except Exception as e:  # reported, not judged
@@ -1954,10 +1954,6 @@ def fault_raise_forgotten(ds, info):
     finally:
         if stopped:
             run(["docker", "start"] + stopped)
-
-
-def reason_now(blocked, partition):
-    return (blocked or {}).get(partition, (None, 0))[0]
 
 
 def hour_state(hour):
@@ -2066,13 +2062,12 @@ def fault_delete_and_replay(ds, info):
                         % (r, started, usable))[0][0]) for r in REPLICAS}
     if any(sent.values()):
         bad.append("delete-and-replay: the sink sent INSERTs before usable_from: %s" % sent)
-    holds = {r: s for r, s in reasons.items() if (r == REASON_NOT_USABLE if REASON_NOT_USABLE else r not in NOT_A_HOLD)}
-    if not holds:
+    if REASON_NOT_USABLE not in reasons:
         bad.append("delete-and-replay: the hold before usable_from was not visible: want %s with reason %s, seen: %s"
-                   % (BLOCKED, REASON_NOT_USABLE or "other than %s" % (NOT_A_HOLD,), reasons or "none"))
-    warn = [l for r in holds for l in waiting_lines(since, r)]
+                   % (BLOCKED, REASON_NOT_USABLE, reasons or "none"))
+    warn = waiting_lines(since, REASON_NOT_USABLE)
     if not warn:
-        bad.append("delete-and-replay: no WARN 'claim is waiting' that names the hold's reason in Connect's log")
+        bad.append("delete-and-replay: no WARN 'claim is waiting' with reason %s in Connect's log" % REASON_NOT_USABLE)
     note.update(inserts_before_usable_from=sent, blocked_max_s_by_reason=reasons, warn_sample=warn[:2])
 
     def replayed():
@@ -2158,9 +2153,9 @@ def fault_shard_down(ds, info):
                 blocked_s_at_the_end=longest)
     if passed:
         bad.append("shard-down: the group committed past records only shard 2 could store, while it was down: %s" % passed)
-    if not set(reasons) & set(REASONS_SHARD_SILENT):
+    if REASON_SHARD_SILENT not in reasons:
         bad.append("shard-down: no partition held with reason %s; seen: %s"
-                   % (" or ".join(REASONS_SHARD_SILENT), reasons or "none"))
+                   % (REASON_SHARD_SILENT, reasons or "none"))
     # the first records came right after the stop, so their hold is as long as the outage unless something ended it;
     # allowed: producing and fetching them, and the last poll before the end (at 300 s the hold must reach 180 s)
     if max(longest.values() or [0]) < down_s - min(240, 0.4 * down_s):
@@ -2528,7 +2523,7 @@ STRICT_EO = os.environ.get("STRICT_EO") == "1"  # proof that the exactly-once ch
 BAD_FAULTS = ("data-error-bisect", "dlq-replay-twice")
 WINDOW_FAULTS = ("keeper-stall-nodedup", "replay-late")  # lower the dedup window while Connect runs
 
-# what a fault may do besides the strict default (duplicates 0, unverified_blocks 0, rollups_unverified 0)
+# what a fault may do besides the strict default (duplicates 0, rollups_unverified 0)
 ALLOW = {
     "ch-kill": {"rollups_unverified"},  # a crash between the raw and the MV commit (#104661)
     "mv-fail-data": {"rollups_unverified", "rollup_short:all"},
@@ -2562,14 +2557,14 @@ def provenance_check():
 
 
 def sink_table(report):
-    head = "%-13s %-24s %8s %8s %8s %6s %6s %6s %6s %8s %7s %7s %6s %s"
-    out = [head % ("mode", "fault", "inserted", "stored", "dlq", "lost", "unver", "rollU", "detail",
+    head = "%-13s %-24s %8s %8s %8s %6s %6s %6s %8s %7s %7s %6s %s"
+    out = [head % ("mode", "fault", "inserted", "stored", "dlq", "lost", "rollU", "detail",
                    "inserts", "settles", "visWait", "waits", "errors")]
     for f, v in report["faults"].items():
         sk = v["note"].get("sink")
         if sk:
             out.append(head % (MODE, f, sk["inserted"], sk["already_stored"], sk["dlq"], sk["claims_lost"],
-                               sk["unverified_blocks"], sk["rollups_unverified"], sk["detail_lookups"],
+                               sk["rollups_unverified"], sk["detail_lookups"],
                                sk["inserts"], sk["settles"], sk["blocked_visibility_max_s"],
                                v["note"].get("claim_waiting_warnings", "-"), sk["errors"] or "-"))
     return "\n".join(out)
@@ -2591,8 +2586,6 @@ def judge_exactly_once(fault, ds, part, note, info):
             if "dups" not in allow:
                 bad.append("%s: exactly-once: %s on %s counts more than was produced (%+d flows)"
                            % (fault, r["table"], r["replica"], r["extra_flows"]))
-    if sk.get("unverified_blocks") and "unverified_blocks" not in allow:
-        bad.append("%s: sanzu_sink_unverified_blocks_total = %d" % (fault, sk["unverified_blocks"]))
     if sk.get("rollups_unverified") and "rollups_unverified" not in allow:
         since = note.get("since_ch_crash_s")
         short = [d for d in note.get("reconcile", {}).get("divergence", ()) if max(d["raw_minus_rollup"]) > 0]
@@ -2657,9 +2650,8 @@ def judge_exactly_once(fault, ds, part, note, info):
         need.append((sk.get("blocked_visibility_max_s", 0) > 0 and "firing" in info.get("alert_states", []),
                      "no partition was held with reason=visibility, or SanzuSinkPartitionBlocked did not fire"))
     if fault == "replica-down-timeout":
-        need.append((sk.get("blocked_visibility_max_s", 0) > 0 and sk.get("unverified_blocks", 0) == 0
-                     and "timeout_check" in info,
-                     "no visibility hold past visibility_timeout with nothing counted unverified"))
+        need.append((sk.get("blocked_visibility_max_s", 0) > 0 and "timeout_check" in info,
+                     "no visibility hold past visibility_timeout"))
     if fault in ("group-reset", "replay-late"):
         need.append((sk.get("already_stored", 0) >= 1, "replay found no row already stored"))
     if fault == "group-reset":
