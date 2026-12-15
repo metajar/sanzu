@@ -7,6 +7,7 @@ package sink
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -707,11 +708,17 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	}
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""
-	h.fake.logOn = dump
+	h.fake.logOn = dump || os.Getenv("SANZU_EVHASH") != ""
 	if dump {
 		h.fake.trace = map[identity][]string{}
 	}
 	v := h.run(timeout)
+	if os.Getenv("SANZU_EVHASH") != "" { // replay measurement: the same seed, the same event log?
+		h.fake.mu.Lock()
+		x := sha256.Sum256([]byte(strings.Join(h.fake.evlog, "\n")))
+		fmt.Fprintf(os.Stderr, "EVHASH seed=%d %x events=%d violations=%d\n", seed, x[:6], len(h.fake.evlog), len(v))
+		h.fake.mu.Unlock()
+	}
 	if dump && len(v) > 0 {
 		var b strings.Builder
 		fmt.Fprintf(&b, "%+v\n%v\n", sc, v)

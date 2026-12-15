@@ -31,6 +31,7 @@ package sink
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -961,8 +962,15 @@ func runStatesWith(t *testing.T, seed int64, rc *reach, variant Variant, countFa
 		time.Sleep(time.Until(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).Add(sc.begin)))
 		s := newStatesSim(sc, rc)
 		dir := os.Getenv("SINK_DUMP")
-		s.fake.logOn = dir != ""
+		s.fake.logOn = dir != "" || os.Getenv("SANZU_EVHASH") != ""
 		v = s.run()
+		if os.Getenv("SANZU_EVHASH") != "" { // replay measurement: the same seed, the same event log?
+			h := sha256.Sum256([]byte(strings.Join(s.fake.evlog, "\n")))
+			if d := os.Getenv("SANZU_EVHASH"); len(d) > 1 { // a directory: keep each distinct log
+				os.WriteFile(fmt.Sprintf("%s/ev%d.%x", d, seed, h[:4]), []byte(strings.Join(s.fake.evlog, "\n")), 0o644)
+			}
+			fmt.Fprintf(os.Stderr, "EVHASH seed=%d %x events=%d violations=%d\n", seed, h[:6], len(s.fake.evlog), len(v))
+		}
 		if dir != "" && len(v) > 0 {
 			out := fmt.Sprintf("%+v\n%s\n%s\n", sc, strings.Join(v, "\n"), strings.Join(s.fake.evlog, "\n"))
 			if err := os.WriteFile(fmt.Sprintf("%s/states%d.log", dir, seed), []byte(out), 0o644); err != nil {
