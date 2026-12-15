@@ -12,10 +12,12 @@ import (
 var _ FinishedBackend = (*HTTPBackend)(nil)
 
 // FinishedUnits reads system.query_log on every server of the cluster. An INSERT is logged where it was sent and,
-// forwarded by the Distributed table, on the replica that took it, with the token in both; with
-// distributed_foreground_insert (Check requires it) it finishes on the first only after it did on the second. So
-// either entry proves that the unit was used, and the server it was sent to, often one of another shard, can be
-// the only one left that has it. The token names the shard: entries about other shards do not count.
+// forwarded by the Distributed table, on the replica that took it, with the token in both. The server it was sent
+// to, often one of another shard, can be the only one left that has the entry.
+// Its QueryFinish says that the INSERT finished on the target shard: Check refuses to start unless
+// distributed_foreground_insert is 1, and Docker and Helm set it, with internal_replication true. In any case it
+// proves that the unit was used, so the worst it can cause is a hold, not a wrong row.
+// The shard is the one the token names (s<shard>of<S>), never that of the server that logged it.
 // Each server answers with one row (an aggregate), so one that did not answer is seen. Only the shard's own
 // replicas (q.Replicas) decide whether the answer is complete: a silent server of another shard never makes the
 // history be read again, and what only its log shows is not noticed if it was silent during the read.
