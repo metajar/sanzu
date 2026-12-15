@@ -854,20 +854,26 @@ func TestR5AsksAboutEveryAttempt(t *testing.T) {
 	c.holds(time.Hour, ReasonIdentity)
 	s.Close()
 	<-c.done
-	if len(sent) != 4 || !slices.Equal(be.asked, sent) {
-		t.Errorf("asked about %v, the attempts were %v (want 4)", be.asked, sent)
+	be.mu.Lock()
+	asked := slices.Clone(be.asked)
+	be.mu.Unlock()
+	if len(sent) != 4 || !slices.Equal(asked, sent) {
+		t.Errorf("asked about %v, the attempts were %v (want 4)", asked, sent)
 	}
 }
 
 type askRecorder struct {
 	*genCH
 	insert func(InsertRequest) error
+	mu     sync.Mutex
 	asked  []string
 }
 
 func (b *askRecorder) Insert(_ context.Context, req InsertRequest) error { return b.insert(req) }
 func (b *askRecorder) InsertCreated(ctx context.Context, day, shard int, q []string) (bool, bool, error) {
+	b.mu.Lock()
 	b.asked = slices.Clone(q)
+	b.mu.Unlock()
 	return b.genCH.InsertCreated(ctx, day, shard, q)
 }
 
