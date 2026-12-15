@@ -546,7 +546,7 @@ Drafted from `clickhouse/raise_generation.sh --help` and the lead's notes; not t
      - *The replicas show different generations* ("the replicas show different generations. The highest is G; behind: ..."): look at `system.replicas` and `system.replication_queue` for `sanzu.sink_generation` on the replicas it names. Usually they catch up by themselves; run `--check` again. If one does not catch up: **stop Connect and raise again**.
      - *Raw holds flows of a higher generation than the table* ("raw flows hold units of generation R, but the table only shows G: a raise was lost"): **stop Connect and raise again** ([the procedure above](#deleting-raw-rows-and-replaying-them-backfill)).
      - *It could not read the generation in raw* ("cannot read the highest generation in raw ... on every replica"): find out why that replica does not answer the query, then run it again.
-   - With Connect running and nothing wrong it prints the table and ends with **exit 3**: that is expected, because the script reports that Connect is not at 0.
+   - With Connect running and nothing wrong it prints the table (on stderr; `--check` prints nothing on stdout) and ends with **exit 3**: that is expected, because the script reports that Connect is not at 0.
 2. **If all replicas agree, still compare the number with the one the last raise printed.** So write that number down at every raise.
 
 **Limit (reasoned, not tested).** A replica rebuilt from an empty disk shows the old generation until it has fetched the row. If every other replica is silent at that moment, a freshly started Connect could insert under the old generation, and a row of an INSERT in flight could be stored twice. That is why the check comes before Connect starts.
