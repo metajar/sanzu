@@ -82,7 +82,7 @@ at the end of each attempt, <fault>[#attempt].connect.<n>.log for a container re
 <fault>[#attempt].<clone>.log for each extra Connect.
 
 Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40), HOLD_S (300), SHARD_DOWN_S
-(default replicated_deduplication_window_seconds + 300), MV_MIGRATION
+(default replicated_deduplication_window_seconds + 300; 300 at least, shorter than the window = mechanics only), MV_MIGRATION
 (the migration retry-block-restart applies again; default clickhouse/migrations/0303_enrich_rollups.sql),
 ENV_FILE (./.env), REPORT_JSON (write the results there), KEEP=1 (leave the test rows in),
 SABOTAGE (proof that the checks can fail, applied before counting: lose-raw, alter-raw,
@@ -194,6 +194,11 @@ class Miss(Fail):
 
 def log(msg):
     print("insert_faults: %s" % msg, flush=True)
+
+
+def host_load():
+    """The host's load averages (1, 5, 15 min) and CPUs now, in words: a fault that missed its moment may only show it."""
+    return "host load %.1f %.1f %.1f on %d CPUs" % (os.getloadavg() + (os.cpu_count() or 0,))
 
 
 def run(cmd, data=None, timeout=120):
@@ -2089,9 +2094,11 @@ def fault_shard_down(ds, info):
     bad = info.setdefault("violations", [])
     window = dedup_window_seconds()
     down_s = int(os.environ.get("SHARD_DOWN_S") or window + 300)
+    if down_s < 300:
+        raise Fail("SHARD_DOWN_S=%d is too short to tell a hold that ended from one that started late: use at least 300" % down_s)
     if down_s <= window:
-        log("shard-down: SHARD_DOWN_S=%d is not above the record window (%d s): a shortcut by time would not show"
-            % (down_s, window))
+        log("shard-down: MECHANICS CHECK ONLY: SHARD_DOWN_S=%d is not above the record window (%d s): every assertion "
+            "runs, but a sink that gives up by time would not show" % (down_s, window))
     steps = [range(k * ds.n // SHARD_DOWN_STEPS, (k + 1) * ds.n // SHARD_DOWN_STEPS) for k in range(SHARD_DOWN_STEPS)]
     start_backlog(ds, produce=lambda: ds.produce(steps[0]))  # both shards have units in the cells
     drain(ds)
@@ -2100,7 +2107,8 @@ def fault_shard_down(ds, info):
     on_shard_1 = "SELECT count() FROM sanzu.flows_local WHERE %s" % ds.where  # on clickhouse-01: needs no other server
     shard_1 = [[0, int(ch(on_shard_1))]]
     waiting = {}  # partition -> its first record of shard 2 produced during the outage: no commit may pass it
-    note = info["window"] = {"record_window_s": window, "down_s": down_s, "shard_1_rows": shard_1}
+    note = info["window"] = {"record_window_s": window, "down_s": down_s, "outlasts_record_window": down_s > window,
+                             "shard_1_rows": shard_1}
     reasons, longest, passed = {}, {}, {}
     cids = [container(r) for r in REPLICAS[2:]]
     try:
@@ -2143,8 +2151,9 @@ def fault_shard_down(ds, info):
     if not set(reasons) & set(REASONS_SHARD_SILENT):
         bad.append("shard-down: no partition held with reason %s; seen: %s"
                    % (" or ".join(REASONS_SHARD_SILENT), reasons or "none"))
-    # the first records came right after the stop, so their hold is as long as the outage unless something ended it
-    if max(longest.values() or [0]) < down_s - 240:
+    # the first records came right after the stop, so their hold is as long as the outage unless something ended it;
+    # allowed: producing and fetching them, and the last poll before the end (at 300 s the hold must reach 180 s)
+    if max(longest.values() or [0]) < down_s - min(240, 0.4 * down_s):
         bad.append("shard-down: the longest hold at the end of the outage was %d s, the outage %d s: a hold ended, or Connect "
                    "restarted" % (max(longest.values() or [0]), note["down_for_s"]))
     if shard_1[-1][1] <= shard_1[0][1]:
@@ -2679,7 +2688,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
             return None, None
         finally:
             save_fault_logs()
-    missed = None
+    missed = miss_load = None
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
@@ -2745,10 +2754,10 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
                  "delete-and-replay": lambda: fault_delete_and_replay(ds, info),
                  "shard-down": lambda: fault_shard_down(ds, info)}[fault]()
         except Miss as e:  # judged as usual (drain, count); re-armed by main
-            missed = str(e)
+            missed, miss_load = str(e), host_load()
         except (Fail, OSError, subprocess.TimeoutExpired) as e:
             # stop here, but still report what the earlier faults found
-            problems.append("%s: %s" % (fault, e))
+            problems.append("%s: %s [%s]" % (fault, e, host_load()))  # some of these are a missed moment too
             problems += info.get("violations", [])
             stop = True
         if not stop and fault not in RB:
@@ -2780,7 +2789,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         evidence = info["evidence"]()
         note.update(evidence)
         if not any(evidence.values()) and not missed:
-            missed = "no INSERT failed or outlasted Connect's timeout, so the fault hit nothing"
+            missed, miss_load = "no INSERT failed or outlasted Connect's timeout, so the fault hit nothing", host_load()
     bad = list(info.get("violations", ()))  # what the fault itself saw go wrong
     sabotage(ds)
     part, found, stored = measure(fault, ds)
@@ -2849,15 +2858,17 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
             # the sink's INSERT carries max_execution_time = 30 s: the server kills the stalled INSERT (Code 159)
             # instead of finishing it late, so there is no lost reply here (lost-reply covers it); the evidence is
             # the sink's counted failed INSERTs
-            missed = "the sink counted no failed INSERT (sanzu_sink_errors_total): the stall hit nothing"
+            missed, miss_load = "the sink counted no failed INSERT (sanzu_sink_errors_total): the stall hit nothing", host_load()
         if missed:
             note["missed"] = missed  # the judge skips the fault's own evidence, not the violations
         bad += judge_exactly_once(fault, ds, part, note, info)
     note["attempt"] = attempt
     if missed:
-        note["missed"] = missed
+        note["missed"], note["missed_at_load"] = missed, miss_load
+        report["misses"].append({"fault": fault, "attempt": attempt, "load": miss_load, "why": missed})
+        log("%s: attempt %d missed at %s" % (fault, attempt, miss_load))
         if last:
-            problems.append("%s: %s (attempt %d of %d)" % (fault, missed, attempt, FAULT_ATTEMPTS))
+            problems.append("%s: %s (attempt %d of %d; %s)" % (fault, missed, attempt, FAULT_ATTEMPTS, miss_load))
     label = fault if attempt == 1 else "%s#%d" % (fault, attempt)
     log("%s: %s" % (label, json.dumps(note, default=str)))
     report["faults"][label] = {"note": note, "rows": part}
@@ -3744,7 +3755,7 @@ def main(definitions):
     dlq_before = sum(end_offsets("flows-dlq").values())
     report = REPORT
     report.update({"mode": MODE, "shards": SHARDS, "settings": settings, "records": RECORDS,
-                   "load_start": os.getloadavg(), "faults": {}, "attempts": {}, "skipped": {}})
+                   "load_start": os.getloadavg(), "faults": {}, "attempts": {}, "skipped": {}, "misses": []})
     result, problems = [], []
     t_start = time.time()
     try:
