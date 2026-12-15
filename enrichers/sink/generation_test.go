@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -23,8 +24,9 @@ type genCH struct {
 	gmu    sync.Mutex
 	gens   map[string]ReplicaGen // by replica; none: generation 0
 	log    []logRow
-	failed bool  // FinishedUnits also returns INSERTs that failed (no QueryFinish filter)
-	logErr error // FinishedUnits fails
+	logAt  string // the INSERT log row is written on this host instead of the shard's first replica
+	failed bool   // FinishedUnits also returns INSERTs that failed (no QueryFinish filter)
+	logErr error  // FinishedUnits fails
 	reads  []FinishedQuery
 	cost   func(q FinishedQuery) time.Duration // how long a read takes
 
@@ -102,7 +104,11 @@ func (g *genCH) Insert(ctx context.Context, req InsertRequest) error {
 	err := g.fakeCH.Insert(ctx, req)
 	if ct, ok := parseClaimToken(req.Token); ok {
 		g.gmu.Lock()
-		g.log = append(g.log, logRow{g.clock.Now(), ct, g.reps[req.Shard][0], err == nil})
+		host := g.reps[req.Shard][0]
+		if g.logAt != "" {
+			host = g.logAt
+		}
+		g.log = append(g.log, logRow{g.clock.Now(), ct, host, err == nil})
 		g.gmu.Unlock()
 	}
 	return err
@@ -121,9 +127,9 @@ func (g *genCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedU
 	known := true
 	down := map[string]bool{}
 	g.mu.Lock()
-	for _, r := range q.Replicas {
+	for _, r := range g.allReplicas() {
 		down[r] = g.isDown(r)
-		known = known && !down[r]
+		known = known && !(down[r] && slices.Contains(q.Replicas, r))
 	}
 	g.mu.Unlock()
 	var out []FinishedUnit
@@ -272,7 +278,33 @@ func TestR1UsableFromWaitsForOldInserts(t *testing.T) {
 			a := g.start(old, 1, span{0, 9})
 			<-p.reached
 			g.raise(15 * time.Minute)
-			w, _ := g.sink(Variant{NoUsableWait: broken})
+			// The old INSERT arrives 5 minutes into the wait. The waiting claim's own Sleep lets it in: the claim moves
+			// the virtual clock, and would be past usable_from before another goroutine has looked.
+			raised := g.clock.Now()
+			var looked atomic.Bool
+			var waiting atomic.Pointer[Sink]
+			w, _ := g.sink(Variant{NoUsableWait: broken}, func(c *Config) {
+				c.Sleep = func(ctx context.Context, d time.Duration) error {
+					if !broken && g.clock.Now().Sub(raised) >= 5*time.Minute && looked.CompareAndSwap(false, true) {
+						w := waiting.Load()
+						w.bmu.Lock()
+						reason := w.blocked[0].reason
+						w.bmu.Unlock()
+						if n := g.insertCalls(); n != 0 || reason != ReasonGeneration {
+							t.Errorf("after 5 minutes: %d INSERTs, blocked for %q, want none and %q", n, reason, ReasonGeneration)
+						}
+						p.resume()
+						select {
+						case err := <-a.done:
+							a.done <- err // for a.ends
+						case <-time.After(handoffStuck):
+							t.Error("the old INSERT does not end")
+						}
+					}
+					return g.clock.Sleep(ctx, d)
+				}
+			})
+			waiting.Store(w)
 			if broken {
 				g.write(w, 1, span{0, 9})
 				p.resume()
@@ -283,12 +315,10 @@ func TestR1UsableFromWaitsForOldInserts(t *testing.T) {
 				return
 			}
 			b := g.start(w, 1, span{0, 9})
-			b.holds(5*time.Minute, ReasonGeneration)
-			if n := g.insertCalls(); n != 0 {
-				t.Fatalf("%d INSERTs before usable_from", n)
-			}
-			p.resume()
 			b.ends()
+			if !looked.Load() {
+				t.Fatal("the claim never waited 5 minutes")
+			}
 			a.ends()
 			g.checkExactlyOnce(t, []span{{0, 9}})
 			g.rollupIs(0, 9, 1)
@@ -839,4 +869,20 @@ func (b *askRecorder) Insert(_ context.Context, req InsertRequest) error { retur
 func (b *askRecorder) InsertCreated(ctx context.Context, day, shard int, q []string) (bool, bool, error) {
 	b.asked = slices.Clone(q)
 	return b.genCH.InsertCreated(ctx, day, shard, q)
+}
+
+// States seed 178: the replica that took an INSERT was dropped with its log. The server the INSERT was sent to
+// (here one of another shard) logged it too: its log proves that the unit was used, and the claim holds.
+func TestUnitLoggedOnlyByTheServerItWasSentTo(t *testing.T) {
+	g := newGenEnv(t)
+	g.ch.logAt = "ch-2-1"
+	w, _ := g.sink(Variant{})
+	g.write(w, 1, span{0, 9})
+	w.Close()
+	g.f.mu.Lock()
+	g.f.dropRawDay(0, ceDay, true) // the only copy is gone with the replica
+	g.f.mu.Unlock()
+	g.clock.Add(65 * time.Minute)
+	w2, _ := g.sink(Variant{})
+	g.start(w2, 1, span{0, 9}).holds(time.Hour, ReasonUnitMissing)
 }

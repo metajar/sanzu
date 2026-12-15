@@ -1,0 +1,226 @@
+package sink
+
+import (
+	"math/rand"
+	"time"
+)
+
+// Power loss: parts a replica committed or fetched shortly before it crashed are gone from ITS disk (ClickHouse
+// does not fsync parts), raw and each rollup table drawn independently. Measured on 26.8.55.16 (sink-reuse-facts.md,
+// "crash and parts lost from disk"; SIGKILL, then the part's files removed, then a restart; Keeper never harmed):
+//
+//   - a part the other replica holds too: the other shows it, the damaged one fetches it again (0.5 s). Until a
+//     holder is up Keeper still lists the part, uncovered (setDown's rule for parts only a down replica holds);
+//   - the only copy: the rows never come back and Keeper lists nothing uncovered. An EMPTY part of the same name
+//     stands in for about 30 s after the restart: that table's deduplication record is alive and a same-token INSERT
+//     is deduplicated with no row. Then the table's record is cleared. Tables that kept their part keep their record.
+//   - the replica's query_log rows of the last seconds can go with it.
+const diskLossWindow = 30 * time.Second
+const emptyPartLife = 30 * time.Second
+
+// clearAt: the record of the token in keeper table j is cleared at the time (the empty part is gone).
+type clearAt struct {
+	at time.Time
+	j  int
+	k  bkey
+}
+
+// forgetRecord removes one record of keeper table j. Caller holds f.mu.
+func (f *fakeCH) forgetRecord(j int, k bkey) {
+	t := f.keeper[j]
+	if !t.has[k] {
+		return
+	}
+	delete(t.has, k)
+	delete(t.at, k)
+	for i, x := range t.order {
+		if x == k {
+			t.order = append(t.order[:i:i], t.order[i+1:]...)
+			break
+		}
+	}
+}
+
+// clearDue clears the records whose empty part has gone. Caller holds f.mu.
+func (f *fakeCH) clearDue() {
+	if f.states == nil || len(f.states.clears) == 0 {
+		return
+	}
+	now := f.clock.Now()
+	kept := f.states.clears[:0]
+	for _, c := range f.states.clears {
+		if c.at.After(now) {
+			kept = append(kept, c)
+			continue
+		}
+		f.forgetRecord(c.j, c.k)
+	}
+	f.states.clears = kept
+}
+
+// diskLoss: the replicas crash now (setDown has been called) and lose recent parts and log rows from disk. It
+// returns the rows of raw parts whose only copy is gone.
+func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.clock.Now()
+	gone := map[identity]bool{}
+	since := func(p *fpart, rep string) (time.Time, bool) {
+		if p.local == rep {
+			return p.created, true
+		}
+		if t, ok := p.visibleAt[rep]; ok && !t.After(now) {
+			return t, true
+		}
+		return time.Time{}, false
+	}
+	crashed := map[string]bool{}
+	for _, rep := range reps {
+		crashed[rep] = true
+	}
+	var kept []*fpart
+	for _, p := range f.parts {
+		if !p.inKeeper || len(p.rows) == 0 {
+			kept = append(kept, p)
+			continue
+		}
+		// per table (0 raw, 1.. rollups): the crashed replicas that lose their copy
+		lost := make([]map[string]bool, f.cfg.rollups+1)
+		any := false
+		for _, rep := range reps {
+			if !contains(f.reps[p.shard], rep) {
+				continue
+			}
+			at, ok := since(p, rep)
+			if !ok || now.Sub(at) > diskLossWindow {
+				continue
+			}
+			for j := range lost {
+				if r.Intn(2) == 0 {
+					if lost[j] == nil {
+						lost[j] = map[string]bool{}
+					}
+					lost[j][rep] = true
+					any = true
+				}
+			}
+		}
+		if !any {
+			kept = append(kept, p)
+			continue
+		}
+		k := bkey{p.shard, p.day, p.token}
+		// a copy survives on a replica that holds the part and did not lose it
+		holderUp := func(j int) (time.Time, bool) {
+			var first time.Time
+			ok := false
+			for _, rep := range f.reps[p.shard] {
+				if lost[j][rep] || f.dropped[rep] {
+					continue
+				}
+				if _, has := since(p, rep); !has {
+					continue
+				}
+				up := laterOf(now, f.down[rep])
+				if !ok || up.Before(first) {
+					first, ok = up, true
+				}
+			}
+			return first, ok
+		}
+		for j := range lost {
+			if len(lost[j]) == 0 {
+				continue
+			}
+			if up, ok := holderUp(j); ok && j == 0 {
+				// fetched again from the other replica
+				for rep := range lost[0] {
+					p.visibleAt[rep] = laterOf(f.down[rep], up).Add(time.Second)
+				}
+				f.disk.refetched++
+				continue
+			} else if ok {
+				f.disk.refetched++ // a rollup part: its rows are in the rollup already
+				continue
+			}
+			// the only copy of table j is gone
+			alive := f.keeper[j].has[k]
+			restart := now
+			for rep := range lost[j] {
+				restart = laterOf(restart, f.down[rep])
+			}
+			if alive {
+				f.states.clears = append(f.states.clears, clearAt{restart.Add(emptyPartLife), j, k})
+			} else {
+				f.disk.expired++
+			}
+			if j == 0 {
+				f.disk.onlyCopy++
+				f.diskOnlyCopyLog(p)
+				for _, row := range p.rows {
+					id := identity{row.p, row.o, row.t}
+					gone[id] = true
+					f.truth.diskRaw(id)
+				}
+				p = nil
+				break
+			}
+			for _, row := range p.rows {
+				id := identity{row.p, row.o, row.t}
+				f.truth.diskRollup(j, id, k)
+				delete(f.rollup[j-1], id)
+			}
+			f.disk.rollupLost++
+		}
+		if p != nil {
+			kept = append(kept, p)
+		}
+	}
+	f.parts = kept
+	// the crashed replicas' query_log rows of the last seconds
+	for _, rep := range reps {
+		f.logs.queries = filterQueries(f.logs.queries, func(q queryRow) bool {
+			if q.replica == rep && now.Sub(q.at) <= diskLossWindow && r.Intn(2) == 0 {
+				f.logs.gone = append(f.logs.gone, goneRow{q, "crash"})
+				f.logs.lost++
+				return true
+			}
+			return false
+		})
+	}
+	f.note("DISK LOSS on %v: %d raw rows without a copy", reps, len(gone))
+	return gone
+}
+
+func filterQueries(l []queryRow, drop func(queryRow) bool) []queryRow {
+	out := l[:0:0]
+	for _, q := range l {
+		if !drop(q) {
+			out = append(out, q)
+		}
+	}
+	return out
+}
+
+// diskOnlyCopyLog counts whether a live server still has a finished log row of the lost part's unit. Caller holds f.mu.
+func (f *fakeCH) diskOnlyCopyLog(p *fpart) {
+	for _, q := range f.logs.queries {
+		if q.finished && q.ct.shard == p.shard+1 && q.ct.day == p.day && q.ct.gen == p.gen && q.ct.n+1 >= int(p.unit) && q.ct.partition == p.rows[0].p {
+			f.disk.logKept++
+			return
+		}
+	}
+	f.disk.logLost++
+}
+
+// diskStats are the reach counters of the state.
+type diskStats struct {
+	onlyCopy, rollupLost, refetched, expired, logKept, logLost int
+}
+
+func laterOf(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}

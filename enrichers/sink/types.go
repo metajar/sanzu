@@ -200,6 +200,8 @@ type Metrics interface {
 	// ForeignOffsets counts lookup hits that stayed invisible to the detail query although every
 	// replica answered and nothing was queued: another row holds the identity, or a part is gone.
 	ForeignOffsets(n int)
+	// FutureRows counts rows whose time_received is more than 24 h ahead of this process's clock (expired.go).
+	FutureRows(n int)
 	DetailLookups(n int)
 	InsertRows(n int)
 	Inserts(n int)
@@ -229,6 +231,7 @@ func (NopMetrics) InsertSeconds(float64)                   {}
 func (NopMetrics) LookupRowsRead(int64)                    {}
 func (NopMetrics) Settles(int)                             {}
 func (NopMetrics) ForeignOffsets(int)                      {}
+func (NopMetrics) FutureRows(int)                          {}
 func (NopMetrics) DetailLookups(int)                       {}
 func (NopMetrics) InsertRows(int)                          {}
 func (NopMetrics) Inserts(int)                             {}
@@ -385,7 +388,7 @@ type RawRow struct {
 type FinishedQuery struct {
 	Topic         string
 	Shard, Shards int      // Shard 0-based
-	Replicas      []string // the shard's
+	Replicas      []string // the shard's: the answer is complete if they all answered; any server's log counts
 	Since, Until  time.Time
 }
 
@@ -468,10 +471,6 @@ type KeeperPart struct {
 	CoveredOn []string // hosts with an Active part covering it
 	ListedBy  []string // Keeper replica names whose parts list holds it (for the operator: who has it)
 }
-
-// TokenUse is used by the tests' fake only (sim_fake.go) and goes with its method there: when INSERTs under one insert_deduplication_token ran on the shard (system.query_log): the
-// first start and the last event. The deduplication record of the token was created between the two.
-type TokenUse struct{ First, Last time.Time }
 
 // DedupEdge: one table's deduplication records on a shard, as Keeper holds them now
 // (<zookeeper_path>/deduplication_hashes). NthNewest is the creation time of the window-th newest record
