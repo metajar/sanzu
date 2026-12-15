@@ -336,12 +336,32 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 		return topo, fmt.Errorf("sink: reading insert outcomes (system.part_log column error, system.query_log) as %s: %w; "+
 			"grant SELECT(error) ON system.part_log (clickhouse/config/server/users.d/sanzu-users.xml)", b.cfg.User, err)
 	}
-	// the window-edge guard (window.go) reads when INSERTs used a token: without event_time every unit claim
-	// would hold for ever at its first read: refuse to start instead
+	// the window-edge guard (window.go): its own three reads, as it makes them (system.query_log Settings and
+	// event_time on the shard's replicas; system.replicas and system.zookeeper deduplication_hashes). A missing
+	// grant would hold every unit claim for ever at its first read: refuse to start instead. (A replica that
+	// does not answer, or an empty cluster view, is not a grant problem: the guard handles those at run time.)
+	grantHint := "grant SELECT(query_id, initial_query_id, type, event_date, event_time, Settings) ON system.query_log, " +
+		"SELECT ON system.replicas and system.zookeeper (clickhouse/config/server/users.d/sanzu-users.xml)"
 	if _, _, err := b.selectJSON(ctx, "SELECT count() AS n FROM system.query_log WHERE event_date = today() AND event_time > now() "+
 		"AND startsWith(Settings['insert_deduplication_token'], 'sanzu-sink-check:')", b.lookupParams(""), b.cfg.LookupTimeout); err != nil {
-		return topo, fmt.Errorf("sink: reading when INSERTs used a token (system.query_log event_time, Settings) as %s: %w; "+
-			"grant SELECT(query_id, initial_query_id, type, event_date, event_time, Settings) ON system.query_log (clickhouse/config/server/users.d/sanzu-users.xml)", b.cfg.User, err)
+		return topo, fmt.Errorf("sink: reading when INSERTs used a token (system.query_log event_time, Settings) as %s: %w; %s", b.cfg.User, err, grantHint)
+	}
+	// the exact queries, with a host filter that matches nothing (no identity map needed)
+	if cluster, err := b.clusterName(ctx); err != nil {
+		return topo, err
+	} else {
+		if _, _, err := b.selectJSON(ctx, unitsUsedSQL(cluster, "sanzu-sink-check", 19700101, time.Now(), "''"), b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second); err != nil {
+			return topo, fmt.Errorf("sink: the window-edge guard's read of unit tokens (system.query_log) fails as %s: %w; %s", b.cfg.User, err, grantHint)
+		}
+		if _, _, err := b.selectJSON(ctx, tokenUseSQL(cluster, "sanzu-sink-check:0:d19700101:u0:s1", "''"), b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second); err != nil {
+			return topo, fmt.Errorf("sink: the window-edge guard's read of a token's INSERTs (system.query_log) fails as %s: %w; %s", b.cfg.User, err, grantHint)
+		}
+	}
+	if _, err := b.DedupEdges(ctx, 0); err != nil {
+		var ce *CHError
+		if errors.As(err, &ce) {
+			return topo, fmt.Errorf("sink: the window-edge guard's read of the deduplication records (system.replicas, system.zookeeper) fails as %s: %w; %s", b.cfg.User, err, grantHint)
+		}
 	}
 	// replicated_deduplication_window on the local table
 	w, _, err := b.selectJSON(ctx, "SELECT engine_full FROM system.tables WHERE database = "+sqlStr(b.cfg.Database)+" AND name = "+sqlStr(b.cfg.LocalTable), url.Values{}, b.cfg.LookupTimeout)
