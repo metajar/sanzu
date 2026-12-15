@@ -143,3 +143,28 @@ func TestFakeLogsWhatTheServerDid(t *testing.T) {
 		}
 	}
 }
+
+// setDown: the replica that committed a part shows it as soon as it is back (measured on a 26.8.55.16 server:
+// 30 SIGKILLs mid-INSERT, every committed row in the first answer after the restart); the others fetch it once
+// they are up, and two outages that overlap do not add their lengths.
+func TestFakeSetDownPartVisibility(t *testing.T) {
+	clock := newVClock()
+	f := newFakeR(clock, 1, 1, 3, faultCfg{rollups: 1})
+	f.useStates(1, 1000, time.Hour, 0)
+	now := clock.Now()
+	p := &fpart{id: 1, shard: 0, day: 20260101, inKeeper: true, local: "ch-1-1",
+		visibleAt: map[string]time.Time{"ch-1-1": now.Add(5 * time.Second), "ch-1-2": now.Add(20 * time.Second), "ch-1-3": now.Add(20 * time.Second)}}
+	f.parts = append(f.parts, p)
+	f.setDown([]string{"ch-1-1"}, now.Add(10*time.Minute)) // the committer is killed before its part was shown
+	f.setDown([]string{"ch-1-2"}, now.Add(10*time.Minute))
+	f.setDown([]string{"ch-1-2"}, now.Add(12*time.Minute)) // a second outage, overlapping the first
+	if !p.visibleOn("ch-1-1", now.Add(10*time.Minute+time.Second)) {
+		t.Errorf("the replica that committed the part must show it when it is back: %v", p.visibleAt)
+	}
+	if got := p.visibleAt["ch-1-2"]; got.After(now.Add(12*time.Minute)) || got.Before(now.Add(12*time.Minute)) {
+		t.Errorf("a replica down until +12m fetches the part at +12m, not at %s", got.Sub(now))
+	}
+	if got := p.visibleAt["ch-1-3"]; got != now.Add(20*time.Second) {
+		t.Errorf("a replica that stayed up shows it as planned, not at %s", got.Sub(now))
+	}
+}
