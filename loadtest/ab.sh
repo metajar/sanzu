@@ -13,7 +13,8 @@
 # starting new runs after that many seconds since the start. AB_SHARED_IMAGE=1 and AB_ENV_<tag> run two modes of ONE build.
 # AB_MIN_FREE_GB (default 0: off): stop before a run when the filesystem of Docker's root folder has less free.
 # AB_STOP_SLOWER_PCT=<n> (default 0: off): an arm that stored over n % fewer sustained rows/s than the first arm in rep 1
-# is left out from rep 2 on; when only the first arm is left the series stops (exit 4). Use it with AB_ALLOW_BELOW_RATE=1, else the slow run is redone as invalid.
+# is left out from rep 2 on; when only the first arm is left the series stops (exit 4). Use it with
+# AB_ALLOW_BELOW_RATE=1, else the slow run is redone as invalid. AB_KEEP="<tag> <tag>": arms that stay however slow.
 # A run that ends before its report is written counts as an attempt and saves nothing.
 # (Both arms may name the same dir.) Summaries: loadtest/ab_summary.py.
 set -u
@@ -114,9 +115,11 @@ while [ "$i" -le "$reps" ]; do
       if (first in r) for (t in r) if (r[t] < r[first] * (1 - p / 100)) printf " %s ", t }')
     n=$#
     for a in "$@"; do   # rotate through the arms, keeping those that are not slow
-      shift; case "$slow" in *" ${a%%=*} "*) ;; *) set -- "$@" "$a" ;; esac
+      shift
+      case " ${AB_KEEP:-} " in *" ${a%%=*} "*) set -- "$@" "$a"; continue ;; esac
+      case "$slow" in *" ${a%%=*} "*) dropped="${dropped:-} ${a%%=*}" ;; *) set -- "$@" "$a" ;; esac
     done
-    [ $# = "$n" ] || echo "ab: rep 1 sustained rows/s:$rates; over $AB_STOP_SLOWER_PCT % fewer than the first arm, left out from now on:$slow"
+    [ $# = "$n" ] || echo "ab: rep 1 sustained rows/s:$rates; over $AB_STOP_SLOWER_PCT % fewer than the first arm, left out from now on:$dropped"
     [ $# -gt 1 ] || { echo "ab: only the first arm is left: stopping"; exit 4; }
   fi
   i=$((i+1))

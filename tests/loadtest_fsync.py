@@ -153,7 +153,7 @@ echo "$ARM_NAME|$mode|${ONLY_ON:-}" >>"$SEEN"
 d=$(printf 'loadtest/results/2026%04d' "$n"); mkdir -p "$d"; : >"$d/report.txt"
 cat >"$d/report.json" <<J
 {"result": "PASS", "drain_s": 1, "duplicates": 0, "loss_pct": 0, "connect_containers": [],
- "sustained_rows_per_s": $([ "$mode" = 1 ] && echo "${RATE_ON:-8000}" || echo 8000), "lag_end": 7,
+ "sustained_rows_per_s": $(case $mode in 1) echo "${RATE_ON:-8000}" ;; 3) echo "${RATE_RAW:-8000}" ;; *) echo 8000 ;; esac), "lag_end": 7,
  "fsync": {"mode": ${REPORTED:-$mode}, "ok": true}, "exact": {"inserts": {"n": ${INSERTS:-5}}}}
 J
 '''
@@ -190,6 +190,12 @@ def pairs(tmp, env):
     r, seen, _ = go("drop", reps="3", arms=("off", "raw", "on"), AB_STOP_SLOWER_PCT="20", RATE_ON="6300")
     check(r.returncode == 0 and [x.split("|")[0] for x in seen] == "off raw on raw off off raw".split(),
           "ab.sh: a slow third arm must be left out from rep 2 on (rc %d): %s" % (r.returncode, seen))
+    slow = dict(reps="3", arms=("off", "raw", "on"), AB_STOP_SLOWER_PCT="20", RATE_ON="6300", RATE_RAW="6000")
+    r, seen, _ = go("both", **slow)
+    check(r.returncode == 4 and len(seen) == 3, "ab.sh: both arms slow must stop the series (rc %d): %s" % (r.returncode, seen))
+    r, seen, _ = go("keep", AB_KEEP="raw", **slow)
+    check(r.returncode == 0 and [x.split("|")[0] for x in seen] == "off raw on raw off off raw".split() and
+          "from now on: on\n" in r.stdout, "ab.sh: AB_KEEP=raw (rc %d): %s" % (r.returncode, seen))
     r, seen, _ = go("slow", AB_STOP_SLOWER_PCT="20", RATE_ON="6300")
     check(r.returncode == 4 and len(seen) == 2, "ab.sh: no stop at 21 %% fewer rows/s (rc %d, runs %s)" % (r.returncode, seen))
     r, seen, _ = go("notslow", AB_STOP_SLOWER_PCT="20", RATE_ON="6500")
