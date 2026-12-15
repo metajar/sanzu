@@ -409,11 +409,12 @@ func TestBlockedReasonChangeKeepsTheStart(t *testing.T) {
 // ClickHouse 26.8 pushes the materialized views of a block that raw deduplicated, each rollup deduplicating
 // against its own records only (measured: .ci-logs/u2-q3/asym.py). Where a procedure removes a rollup's
 // record but not raw's (the withdrawn window-1 "clear the records" procedure), the probe's push lands in that
-// rollup and the claim is counted twice there. This test pins both sides; it is not a sink fix.
+// rollup and the claim is counted twice there. This test pins both sides.
 //
-// The asymmetric case is what the window-edge guard (window.go, TestWindowEdgeGuard) prevents when the
-// earlier INSERT is in the server logs; here the record has no log row (the documented residual: a
-// record whose INSERT left no query_log entry), so the guard does not see it and the probe goes.
+// With the window-edge guard (window.go) the broken case holds (reason window_edge) until raw has dropped
+// the record too, then stores the rows once everywhere; with the guard disabled it still counts them twice
+// in the rollup (failing first). The guard sees the earlier INSERT in the server logs: a record whose INSERT
+// left no query_log row is the documented residual (the probe goes, two copies).
 func TestGhostProbeAssumesRawAndRollupsHoldTheSameRecords(t *testing.T) {
 	rollupCount := func(e *handoffEnv, lo, hi int64) map[int64]int {
 		e.f.mu.Lock()
@@ -429,14 +430,20 @@ func TestGhostProbeAssumesRawAndRollupsHoldTheSameRecords(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		symmetric bool
+		logged    bool // the INSERT that made the record is in query_log
+		guard     bool
 		want      int
+		ghosts    int64
 	}{
-		{"same records in raw and the rollup (assumption holds)", true, 1},
-		{"the rollup lost its record, raw kept it (assumption broken)", false, 2},
+		{"same records in raw and the rollup (assumption holds)", true, true, true, 1, 1},
+		{"the rollup lost its record, raw kept it: the guard holds until raw drops it", false, true, true, 1, 0},
+		{"the rollup lost its record, raw kept it, without the guard: the rollup counts twice", false, true, false, 2, 1},
+		{"the rollup lost its record, raw kept it, no log row (residual): the rollup counts twice", false, false, true, 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newHandoffEnv()
 			dumpOnFailure(t, e)
+			e.f.winSec = time.Hour
 			k := bkey{0, ceDay, ceToken(0)}
 			e.f.mu.Lock()
 			e.f.register(0, k) // raw: a ghost (its rows were deleted inside the window)
@@ -444,8 +451,15 @@ func TestGhostProbeAssumesRawAndRollupsHoldTheSameRecords(t *testing.T) {
 				e.f.register(1, k) // the same INSERT wrote the rollup's record
 			}
 			e.f.mu.Unlock()
+			if tc.logged {
+				e.f.logToken(0, ceDay, ceToken(0))
+			}
+			var be Backend = e.f
+			if !tc.guard {
+				be = noWindow{e.f}
+			}
 			m := &countMetrics{}
-			w := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, e.f)
+			w := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, be)
 			if err := w.Start(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -453,8 +467,8 @@ func TestGhostProbeAssumesRawAndRollupsHoldTheSameRecords(t *testing.T) {
 			if _, err := writeSpans(w, 1, span{3, 6}); err != nil {
 				t.Fatal(err)
 			}
-			if m.ghostBumps.Load() != 1 {
-				t.Fatalf("climbed %d ghosts, want 1 (the probe under index 0)", m.ghostBumps.Load())
+			if m.ghostBumps.Load() != tc.ghosts {
+				t.Fatalf("climbed %d ghosts, want %d", m.ghostBumps.Load(), tc.ghosts)
 			}
 			e.clock.Add(time.Hour)
 			e.checkExactlyOnce(t, []span{{3, 6}}) // raw is exact either way

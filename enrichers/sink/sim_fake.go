@@ -143,6 +143,9 @@ type fakeCH struct {
 	evictLag []time.Duration
 	tokenLog map[bkey]*TokenUse // query_log: INSERT attempts per (shard, claim day, token)
 	logDark  bool               // UnitsUsed/TokenUse: a replica did not answer
+	// evictByNewest: the time window is relative to each table's newest record (ClickHouse's rule: a shard
+	// without INSERTs keeps its records), not to now
+	evictByNewest bool
 }
 
 // scripted is a forced INSERT outcome (fakeCH.script).
@@ -191,6 +194,32 @@ func (f *fakeCH) ghostToken(shard, day int, token string) {
 	for j := 0; j <= f.cfg.rollups; j++ {
 		f.register(j, bkey{shard, day, token})
 	}
+}
+
+// forget drops table j's record of k (a table that evicted it on its own).
+func (f *fakeCH) forget(j int, k bkey) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t := f.keeper[j]
+	delete(t.has, k)
+	delete(t.at, k)
+	for i, o := range t.order {
+		if o == k {
+			t.order = append(t.order[:i:i], t.order[i+1:]...)
+			break
+		}
+	}
+}
+
+// logToken writes a query_log entry for an INSERT under token now (the INSERT that made a ghost's record).
+func (f *fakeCH) logToken(shard, day int, token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tokenLog == nil {
+		f.tokenLog = map[bkey]*TokenUse{}
+	}
+	now := f.clock.Now()
+	f.tokenLog[bkey{shard, day, token}] = &TokenUse{First: now, Last: now}
 }
 
 // expireKeeper drops every deduplication record (the cell was idle longer than the window).
@@ -339,7 +368,14 @@ func (f *fakeCH) evict() {
 		if j < len(f.evictLag) {
 			lag = f.evictLag[j]
 		}
-		cut := now.Add(-f.winSec - lag)
+		ref := now
+		if f.evictByNewest {
+			if len(t.order) == 0 {
+				continue
+			}
+			ref = t.at[t.order[len(t.order)-1]]
+		}
+		cut := ref.Add(-f.winSec - lag)
 		for len(t.order) > 0 && t.at[t.order[0]].Before(cut) {
 			delete(t.has, t.order[0])
 			delete(t.at, t.order[0])

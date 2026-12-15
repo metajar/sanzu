@@ -41,10 +41,12 @@ func (b *HTTPBackend) UnitsUsed(ctx context.Context, topic string, day int, repl
 	if !since.IsZero() {
 		when = fmt.Sprintf("event_date >= toDate(toDateTime(%d)) AND event_time >= toDateTime(%d)", since.Unix(), since.Unix())
 	}
+	// columns: the sink's grant on system.query_log (query_id, initial_query_id, type, event_date, event_time,
+	// Settings); only INSERTs carry an insert_deduplication_token
 	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, m.1 AS ps, m.2 AS us FROM clusterAllReplicas(%s, view(`+
 		`SELECT hostName() AS h, maxMap([toInt32(g[1])], [toInt32(g[2])]) AS m FROM (`+
 		`SELECT extractGroups(substring(Settings['insert_deduplication_token'], %d), %s) AS g FROM system.query_log `+
-		`WHERE %s AND query_kind = 'Insert' AND startsWith(Settings['insert_deduplication_token'], %s) AND length(g) = 2)`+
+		`WHERE %s AND startsWith(Settings['insert_deduplication_token'], %s) AND length(g) = 2)`+
 		`)) WHERE h IN (%s)`,
 		sqlStr(cluster), len(topic)+2, sqlStr(fmt.Sprintf(`^(\d+):d%d:u(\d+):s\d+$`, day)), when, sqlStr(topic+":"), hosts),
 		b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
@@ -84,8 +86,8 @@ func (b *HTTPBackend) TokenUse(ctx context.Context, token string, day int, repli
 		return TokenUse{}, false, false, err
 	}
 	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT h, n, lo, hi FROM clusterAllReplicas(%s, view(`+
-		`SELECT hostName() AS h, count() AS n, toUnixTimestamp(min(query_start_time)) AS lo, toUnixTimestamp(max(event_time)) AS hi `+
-		`FROM system.query_log WHERE event_date >= today() - 2 AND query_kind = 'Insert' AND Settings['insert_deduplication_token'] = %s`+
+		`SELECT hostName() AS h, count() AS n, toUnixTimestamp(min(event_time)) AS lo, toUnixTimestamp(max(event_time)) AS hi `+
+		`FROM system.query_log WHERE event_date >= today() - 2 AND Settings['insert_deduplication_token'] = %s`+
 		`)) WHERE h IN (%s)`, sqlStr(cluster), sqlStr(token), hosts), b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return TokenUse{}, false, false, err

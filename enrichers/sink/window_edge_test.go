@@ -188,3 +188,108 @@ func TestWindowEdgeGuardInsideAndDark(t *testing.T) {
 		e.checkExactlyOnce(t, []span{{3, 22}})
 	})
 }
+
+// A shard without other INSERTs: its windows never move (each table evicts relative to its own newest
+// record), so a near-edge hold would never clear by itself. The claim's rows (index 0, at T0) were deleted;
+// another INSERT on the shard came at T0+55 min, then nothing. The replay at T0+56 min is near the edge.
+//   - every table holds the same records: once that has held a whole cleanup period (300 s) with no new
+//     record, the sets are frozen and the token's status is the same everywhere: the claim sends (raw and
+//     the rollup deduplicate, it climbs) and every table counts the rows once.
+//   - the rollup lost the record: the sets differ, the claim keeps holding; INSERTs on the shard move the
+//     windows, raw drops the record too, and the claim stores the rows once everywhere.
+func TestWindowEdgeGuardIdleShard(t *testing.T) {
+	for _, symmetric := range []bool{true, false} {
+		name := "same records everywhere: sends after the agreement"
+		if !symmetric {
+			name = "the rollup lost the record: holds until the windows move"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newHandoffEnv()
+			dumpOnFailure(t, e)
+			e.f.winSec, e.f.evictByNewest = time.Hour, true
+			newW := func(m *countMetrics) *Sink {
+				w := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, e.f)
+				if err := w.Start(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				return w
+			}
+			w1 := newW(&countMetrics{})
+			if _, err := writeSpans(w1, 1, span{3, 6}); err != nil {
+				t.Fatal(err)
+			}
+			w1.Close()
+			e.clock.Add(55 * time.Minute)
+			other := bkey{0, ceDay, "other-partition-insert"}
+			e.f.mu.Lock()
+			e.f.register(0, other)
+			e.f.register(1, other)
+			e.f.mu.Unlock()
+			e.f.deleteRows(0, 3, 6)
+			if !symmetric {
+				e.f.forget(1, bkey{0, ceDay, ceToken(0)})
+			}
+			e.clock.Add(time.Minute)
+
+			m := &countMetrics{}
+			w2 := newW(m)
+			defer w2.Close()
+			start := e.clock.Now()
+			done := make(chan error, 1)
+			go func() { _, err := writeSpans(w2, 1, span{3, 6}); done <- err }()
+			if symmetric {
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if held := e.clock.Now().Sub(start); held < windowCleanupMax {
+					t.Fatalf("sent after %s: before a whole cleanup period of agreement", held)
+				}
+				if m.windowRead("agree") != 1 || m.ghostBumps.Load() != 1 {
+					t.Fatalf("agreement sends %d, ghost climbs %d: want 1, 1", m.windowRead("agree"), m.ghostBumps.Load())
+				}
+			} else {
+				// hold for 3 h of virtual time: no INSERT
+				deadline := time.Now().Add(10 * time.Second)
+				for e.clock.Now().Sub(start) < 3*time.Hour && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+				e.f.mu.Lock()
+				calls := e.f.insertCalls
+				e.f.mu.Unlock()
+				if e.clock.Now().Sub(start) < 3*time.Hour {
+					t.Fatalf("the claim stopped holding after %s", e.clock.Now().Sub(start))
+				}
+				if calls != 1 || m.windowRead("agree") != 0 {
+					t.Fatalf("%d INSERTs (want 1: the first writer's), %d agreement sends (want 0) while the record sets differ", calls, m.windowRead("agree"))
+				}
+				// an INSERT on the shard: the windows move, raw drops the record
+				e.f.mu.Lock()
+				now2 := bkey{0, ceDay, "later-insert"}
+				e.f.register(0, now2)
+				e.f.register(1, now2)
+				e.f.mu.Unlock()
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+				if m.ghostBumps.Load() != 0 {
+					t.Fatalf("climbed %d ghosts, want 0 (the record was gone everywhere)", m.ghostBumps.Load())
+				}
+			}
+			e.clock.Add(time.Hour)
+			e.checkExactlyOnce(t, []span{{3, 6}})
+			e.f.mu.Lock()
+			got := map[int64]int{}
+			for id, n := range e.f.rollup[0] {
+				if id.p == 0 {
+					got[id.o] += n
+				}
+			}
+			e.f.mu.Unlock()
+			for o := int64(3); o <= 6; o++ {
+				if got[o] != 1 {
+					t.Errorf("rollup holds row %d %d times, want 1 (all: %v)", o, got[o], got)
+				}
+			}
+		})
+	}
+}

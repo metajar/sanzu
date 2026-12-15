@@ -165,11 +165,12 @@ spec:
         # the heal of rollups after an unknown INSERT: the creating INSERT's token (query_log Settings)
         # and the original part's rows (part_log); whether an INSERT of a claim that stays invisible
         # created a part or was deduplicated (part_log error; the sink refuses to start without it);
+        # when INSERTs used a unit token (query_log event_time: the window-edge guard, likewise required);
         # columns only, no query text
         - GRANT SHOW COLUMNS ON system.part_log
         - GRANT SHOW COLUMNS ON system.query_log
         - GRANT SELECT(database, table, partition_id, part_name, event_type, error, rows, query_id, event_date, event_time, merged_from) ON system.part_log
-        - GRANT SELECT(query_id, initial_query_id, type, event_date, Settings) ON system.query_log
+        - GRANT SELECT(query_id, initial_query_id, type, event_date, event_time, Settings) ON system.query_log
       # Grafana.
       grafana/password:
         valueFrom:

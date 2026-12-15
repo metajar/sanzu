@@ -269,3 +269,32 @@ func TestCheckFailsWhenDedupWindowsDiffer(t *testing.T) {
 		})
 	}
 }
+
+// Without SELECT(event_time) ON system.query_log the window-edge guard's first read fails and every unit
+// claim would hold for ever: start-up fails and names the grant.
+func TestCheckFailsWithoutQueryLogEventTime(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		q := string(body) + r.URL.Query().Get("query")
+		switch {
+		case strings.Contains(q, "system.query_log") && strings.Contains(q, "event_time > now()"):
+			w.Header().Set("X-ClickHouse-Exception-Code", "497")
+			w.WriteHeader(http.StatusForbidden)
+			io.WriteString(w, "Code: 497. DB::Exception: u: Not enough privileges. (Missing permissions: SELECT(event_time) ON system.query_log). (ACCESS_DENIED)")
+		case strings.Contains(q, "system.clusters"):
+			io.WriteString(w, `{"shard_num":1,"shard_weight":1,"replica_num":1,"host_name":"a"}`+"\n")
+		case strings.Contains(q, "timezone()"):
+			io.WriteString(w, `{"tz":"UTC"}`+"\n")
+		case strings.Contains(q, "system.columns"):
+			io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+		case strings.Contains(q, "create_table_query"):
+			io.WriteString(w, `{"q":"CREATE TABLE d.t_local (x UInt8, PROJECTION prov_units (SELECT x GROUP BY x)) ENGINE = MergeTree"}`+"\n")
+		}
+	}))
+	defer srv.Close()
+	b, _ := NewHTTPBackend(HTTPConfig{URLs: []string{srv.URL}, User: "u", Database: "d", Table: "t", LocalTable: "t_local", Cluster: "c", MinDedupWindow: 100000})
+	_, err := b.Check(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "event_time") || !strings.Contains(err.Error(), "sanzu-users.xml") {
+		t.Fatalf("Check: %v, want a refusal naming the query_log event_time grant", err)
+	}
+}
