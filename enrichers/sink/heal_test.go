@@ -135,7 +135,7 @@ func TestRestartAfterCancelledInsertCountsWhatItCannotHeal(t *testing.T) {
 			found := false
 			lc.mu.Lock()
 			for _, r := range lc.recs {
-				found = found || strings.Contains(r, "reason=no_log") && strings.Contains(r, "has no token in query_log")
+				found = found || strings.Contains(r, "reason=no_log") && strings.Contains(r, "detail=no_log: leaf without token: ") && strings.Contains(r, " partition=")
 			}
 			lc.mu.Unlock()
 			if !found {

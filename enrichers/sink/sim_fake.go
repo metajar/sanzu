@@ -970,7 +970,7 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 			}
 		}
 		if len(ps) == 0 || f.noQueryLog {
-			incomplete = fmt.Sprintf("INSERT %d has no token in query_log (fake: logs off)", id)
+			incomplete = fmt.Sprintf("leaf without token: INSERT %d has no token in query_log (fake: logs off)", id)
 			continue
 		}
 		for _, p := range ps {

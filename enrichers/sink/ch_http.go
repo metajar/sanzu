@@ -1119,10 +1119,10 @@ type recentCommits struct {
 func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, name, hostFilter string, healAge time.Duration, params url.Values, rc *recentCommits) (string, error) {
 	lo, hi, ok := partBlocks(name)
 	if !ok {
-		return "its name has no block range (unparsable)", nil
+		return "unparsable: its name has no block range", nil
 	}
 	if hostFilter == "" { // without the shard's hosts another shard's Keeper path could be read
-		return "the shard's hosts are unknown (Keeper's records cannot be read)", nil
+		return "hosts unknown: Keeper's records cannot be read without the shard's hosts", nil
 	}
 	if !rc.loaded {
 		rc.loaded = true
@@ -1133,7 +1133,7 @@ func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, 
 			return "", err
 		}
 		if len(zp) != 1 || jstr(zp[0], "p") == "" {
-			rc.why = fmt.Sprintf("not covered: the shard's replicas report %d Keeper paths for the table", len(zp))
+			rc.why = fmt.Sprintf("keeper not covering: the shard's replicas report %d Keeper paths for the table", len(zp))
 			return rc.why, nil
 		}
 		path := jstr(zp[0], "p")
@@ -1149,27 +1149,27 @@ func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, 
 			return "", err
 		}
 		if len(rows) != 1 || jint(rows[0], "n") == 0 {
-			rc.why = "not covered: Keeper holds no deduplication records for the table"
+			rc.why = "keeper not covering: Keeper holds no deduplication records for the table"
 			return rc.why, nil
 		}
 		if o := jint(rows[0], "oldest"); o < int64(period) {
-			rc.why = fmt.Sprintf("not covered: Keeper's oldest deduplication record is %d s old, the period is %d s (records cleared or a young table)", o, period)
+			rc.why = fmt.Sprintf("keeper not covering: Keeper's oldest deduplication record is %d s old, the period is %d s (records cleared or a young table)", o, period)
 			return rc.why, nil
 		}
 		if e := jint(rows[0], "edge"); e >= 0 && e < int64(period) {
 			// the count edge (the window-th newest record) is inside the period: count eviction may have reached into it
-			rc.why = fmt.Sprintf("not covered: the count window's oldest kept record is %d s old, the period is %d s", e, period)
+			rc.why = fmt.Sprintf("keeper not covering: the count window's oldest kept record is %d s old, the period is %d s", e, period)
 			return rc.why, nil
 		}
 		var young []string
 		if err := json.Unmarshal(rows[0]["young"], &young); err != nil {
-			rc.why = "not covered: Keeper's recent records could not be read"
+			rc.why = "keeper not covering: Keeper's recent records could not be read"
 			return rc.why, nil
 		}
 		for _, y := range young {
 			l, h, ok := partBlocks(y)
 			if !ok {
-				rc.why = fmt.Sprintf("not covered: a recent deduplication record names %q (unparsable)", y) // nothing is provably old
+				rc.why = fmt.Sprintf("keeper not covering: a recent deduplication record names %q (unparsable)", y) // nothing is provably old
 				return rc.why, nil
 			}
 			rc.young = append(rc.young, [2]int64{l, h})
@@ -1181,7 +1181,7 @@ func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, 
 	}
 	for _, y := range rc.young {
 		if y[0] <= hi && lo <= y[1] {
-			return fmt.Sprintf("young: its blocks %d..%d overlap blocks %d..%d an INSERT committed in the period", lo, hi, y[0], y[1]), nil
+			return fmt.Sprintf("young-overlap: its blocks %d..%d overlap blocks %d..%d an INSERT committed in the period", lo, hi, y[0], y[1]), nil
 		}
 	}
 	return "", nil
@@ -1214,7 +1214,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			return nil, "", err
 		}
 		if len(names) == 0 {
-			return nil, "none of the shard's replicas can be named (system.clusters)", nil // read nothing, unfiltered least of all
+			return nil, "source without event, hosts unknown: none of the shard's replicas can be named (system.clusters)", nil // read nothing, unfiltered least of all
 		}
 		var hl []string
 		for _, h := range names {
@@ -1301,7 +1301,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 				return nil, "", err
 			}
 			if notOld != "" {
-				incomplete("part %s has no part_log event in the last %d s and is not provably older: %s", f.name, window, notOld)
+				incomplete("source without event, %s (part %s, no part_log event in the last %d s)", notOld, f.name, window)
 			}
 			continue
 		}
@@ -1316,7 +1316,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			}
 		}
 		if len(leaves) > maxHealLeaves {
-			incomplete("the merge history has more than %d INSERT parts (leaf cap)", maxHealLeaves)
+			incomplete("leaf cap: the merge history has more than %d INSERT parts", maxHealLeaves)
 			break
 		}
 	}
@@ -1465,7 +1465,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			tok = tokOf[initOf[l.qid]]
 		}
 		if tok == "" && !mvOK[l.qid] {
-			incomplete("INSERT %s (part %s) has no insert_deduplication_token in query_log (not flushed, or a writer without one)", l.qid, l.part)
+			incomplete("leaf without token: INSERT %s (part %s) has no insert_deduplication_token in query_log (not flushed, or a writer without one)", l.qid, l.part)
 			continue
 		}
 		k := l.part + "\x00" + tok
