@@ -1491,7 +1491,7 @@ def fault_replica_down(ds, info, meter, timeout):
         else:
             # the alert fires while the stack's Connect holds (warning: blocked > 120 s for 1 m)
             info["alert_states"] = wait("SanzuSinkPartitionBlocked did not fire while the partition held", lambda: (
-                "firing" in alert_state("SanzuSinkPartitionBlocked") and alert_state("SanzuSinkPartitionBlocked")),
+                lambda st: st if "firing" in st else None)(alert_state("SanzuSinkPartitionBlocked", reason="visibility")),
                 420, every=10)
     finally:
         run(["docker", "start", server])
@@ -2774,8 +2774,12 @@ def mismatch_hours(rollup):
             for s in prom('sanzu_rollup_mismatch_hours{rollup="%s"}' % rollup)}
 
 
-def alert_state(name):
-    return sorted({s["metric"].get("alertstate") for s in prom('ALERTS{alertname="%s"}' % name)} - {None})
+def alert_state(name, **labels):
+    """States (pending, firing) of the alert's series that carry all of `labels`. Always name the series the fault
+    causes: SanzuRollupMismatch also covers the sketches (rollup distinct_5m / distinct_1h, migration 0218), and
+    SanzuSinkPartitionBlocked has one series per reason."""
+    sel = "".join(',%s="%s"' % kv for kv in sorted(labels.items()))
+    return sorted({s["metric"].get("alertstate") for s in prom('ALERTS{alertname="%s"%s}' % (name, sel))} - {None})
 
 
 def rollup_counts(ds):
@@ -2908,12 +2912,12 @@ def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
     note["natural_reconcile_seen_in_prometheus_after_s"] = nat
     if nat is not None:
         for _ in range(40):  # the alert has `for: 5m`
-            states = alert_state("SanzuRollupMismatch")
+            states = alert_state("SanzuRollupMismatch", rollup="5m")
             if "firing" in states:
                 note["alert_firing_after_s"] = round(time.time() - t_done)
                 break
             time.sleep(15)
-        note["alert_states"] = alert_state("SanzuRollupMismatch")
+        note["alert_states"] = alert_state("SanzuRollupMismatch", rollup="5m")
     t1 = time.time()
     after = reconcile()
     note["forced_reconcile_seconds"] = round(time.time() - t1, 1)
