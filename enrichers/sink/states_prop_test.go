@@ -816,9 +816,6 @@ func (s *statesSim) run() []string {
 	s.fake.settle()
 	v = append(v, s.check()...)
 	for _, w := range s.writers {
-		s.reach.add("ghost_climbs", int(w.metrics.ghostBumps.Load()))
-		s.reach.add("guard_token_reads", w.metrics.windowRead("token"))
-		s.reach.add("guard_agreements", w.metrics.windowRead("agree"))
 		s.reach.add("rollups_counted_unverified", int(w.metrics.rollupsUnver.Load()))
 	}
 	s.reach.add("records_expired", s.fake.states.evicted)

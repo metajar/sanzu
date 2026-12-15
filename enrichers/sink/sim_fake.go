@@ -7,7 +7,6 @@ import (
 	"math/rand"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -163,8 +162,6 @@ type fakeCH struct {
 	// is about now; evictLag: the table's cleanup runs late, or its window is longer)
 	winSec   time.Duration
 	evictLag []time.Duration
-	tokenLog map[bkey]*TokenUse // query_log: INSERT attempts per (shard, claim day, token)
-	logDark  bool               // UnitsUsed/TokenUse: a replica did not answer
 	// evictByNewest: the time window is relative to each table's newest record (ClickHouse's rule: a shard
 	// without INSERTs keeps its records), not to now
 	evictByNewest bool
@@ -235,17 +232,6 @@ func (f *fakeCH) forget(j int, k bkey) {
 			break
 		}
 	}
-}
-
-// logToken writes a query_log entry for an INSERT under token now (the INSERT that made a ghost's record).
-func (f *fakeCH) logToken(shard, day int, token string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.tokenLog == nil {
-		f.tokenLog = map[bkey]*TokenUse{}
-	}
-	now := f.clock.Now()
-	f.tokenLog[bkey{shard, day, token}] = &TokenUse{First: now, Last: now}
 }
 
 // expireKeeper drops every deduplication record (the cell was idle longer than the window).
@@ -444,51 +430,6 @@ func (f *fakeCH) deleteRows(p int32, lo, hi int64) {
 	}
 }
 
-func (f *fakeCH) UnitsUsed(ctx context.Context, topic string, day int, replicas []string, since time.Time) (map[int32]int, bool, error) {
-	f.tick()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.unreachable(-1) {
-		return nil, false, errConn
-	}
-	if f.logDark || f.anyDown(replicas) {
-		return nil, false, nil
-	}
-	shard := f.shardOf(replicas)
-	out := map[int32]int{}
-	for k, u := range f.tokenLog {
-		if k.shard != shard || k.day != day || u.Last.Before(since) {
-			continue
-		}
-		var p int32
-		var d, n, sh int
-		if c, _ := fmt.Sscanf(strings.TrimPrefix(k.token, topic+":"), "%d:d%d:u%d:s%d", &p, &d, &n, &sh); c != 4 || d != day {
-			continue
-		}
-		if m, ok := out[p]; !ok || n > m {
-			out[p] = n
-		}
-	}
-	return out, true, nil
-}
-
-func (f *fakeCH) TokenUse(ctx context.Context, token string, day int, replicas []string) (TokenUse, bool, bool, error) {
-	f.tick()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.unreachable(-1) {
-		return TokenUse{}, false, false, errConn
-	}
-	if f.logDark || f.anyDown(replicas) {
-		return TokenUse{}, false, false, nil
-	}
-	u := f.tokenLog[bkey{f.shardOf(replicas), day, token}]
-	if u == nil {
-		return TokenUse{}, false, true, nil
-	}
-	return *u, true, true, nil
-}
-
 func (f *fakeCH) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error) {
 	f.tick()
 	f.mu.Lock()
@@ -600,17 +541,6 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 	f.mu.Lock()
 	f.insertCalls++
 	f.evict()
-	if req.Token != "" {
-		if f.tokenLog == nil {
-			f.tokenLog = map[bkey]*TokenUse{}
-		}
-		k, now := bkey{req.Shard, req.Day, req.Token}, f.clock.Now()
-		if u := f.tokenLog[k]; u == nil {
-			f.tokenLog[k] = &TokenUse{First: now, Last: now}
-		} else {
-			u.Last = now
-		}
-	}
 	f.insertSizes = append(f.insertSizes, len(req.Rows))
 	if f.extraInsert != nil {
 		if err := f.extraInsert(req); err != nil {

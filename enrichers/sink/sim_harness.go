@@ -19,16 +19,15 @@ import (
 )
 
 type countMetrics struct {
-	inserted, already, dlq                     atomic.Int64
-	claimsLost, unverifiedBlocks, rollupsUnver atomic.Int64
-	errs                                       [3]atomic.Int64
-	detail, settles, foreign                   atomic.Int64
-	ghostBumps                                 atomic.Int64
-	windowReads                                map[string]int     // guarded by mu
-	spans                                      map[string]float64 // DedupWindowSpan by "shard/table", guarded by mu
-	mu                                         sync.Mutex
-	heals                                      map[string]int
-	blockedMax                                 map[string]float64
+	inserted, already, dlq   atomic.Int64
+	claimsLost, rollupsUnver atomic.Int64
+	errs                     [3]atomic.Int64
+	detail, settles, foreign atomic.Int64
+	windowReads              map[string]int     // guarded by mu
+	spans                    map[string]float64 // DedupWindowSpan by "shard/table", guarded by mu
+	mu                       sync.Mutex
+	heals                    map[string]int
+	blockedMax               map[string]float64
 }
 
 func (m *countMetrics) healCount(result string) int {
@@ -62,8 +61,10 @@ func (m *countMetrics) maxBlocked(reason string) float64 {
 	defer m.mu.Unlock()
 	return m.blockedMax[reason]
 }
+
+// UnverifiedBlocks: no longer a possible outcome of the sink. It goes with the method of Metrics.
+func (m *countMetrics) UnverifiedBlocks(int)    { panic("sink: a block was given up as unverified") }
 func (m *countMetrics) ClaimsLost(n int)        { m.claimsLost.Add(int64(n)) }
-func (m *countMetrics) UnverifiedBlocks(n int)  { m.unverifiedBlocks.Add(int64(n)) }
 func (m *countMetrics) RollupsUnverified(n int) { m.rollupsUnver.Add(int64(n)) }
 func (m *countMetrics) RollupHeals(result string, n int) {
 	m.mu.Lock()
@@ -79,7 +80,6 @@ func (m *countMetrics) LookupSeconds(float64)      {}
 func (m *countMetrics) InsertSeconds(float64)      {}
 func (m *countMetrics) LookupRowsRead(int64)       {}
 func (m *countMetrics) Settles(n int)              { m.settles.Add(int64(n)) }
-func (m *countMetrics) GhostBumps(n int)           { m.ghostBumps.Add(int64(n)) }
 func (m *countMetrics) DedupWindowSpan(shard int, table string, seconds float64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -540,14 +540,14 @@ func (h *harness) check() []string {
 	// (a rollup write that fails inside ClickHouse after the raw write: the accepted residual,
 	// reported by the hourly reconciliation). Every other deviation fails.
 	// A touched position is excused only if the sink also could not heal it: a counted
-	// rollups_unverified/unverified block (identical retry given up) or a same-token-different-
+	// rollups_unverified (identical retry given up) or a same-token-different-
 	// content INSERT (the shorter winner's rollup push failed, the loser's rows healed it). Without
 	// that condition a sink that never retries identically would pass.
 	var unver int64 = int64(h.fake.mismatch)
 	for _, w := range h.writers {
 		SimHealed.Add(int64(w.metrics.healCount(HealOK)))
 		SimHealCounted.Add(w.metrics.rollupsUnver.Load())
-		unver += w.metrics.rollupsUnver.Load() + w.metrics.unverifiedBlocks.Load()
+		unver += w.metrics.rollupsUnver.Load()
 	}
 	explained := 0
 	var dups int
