@@ -171,6 +171,7 @@ Besides the conditions above, exactly-once rests on these, and can fail when the
   drift present when an hour closes fires about 36-37 minutes after the hour ends for `flows_1m`, `flows_5m` and `flows_1h`, and about 31-32 minutes
   for the sketches; later drift in one of the last 3 closed hours within about 36 minutes; hours older than that are first looked at up to 15 hours
   later, and nothing is checked after 48-49 hours. A sketch cannot show a double.
+- **A collector clock ahead of the true time**: the sink reads the INSERT history back to 24 h before the start of each day, so units of a day sent up to 24 h before that day began are found. A collector clock more than 24 h ahead is unsupported: after a raw partition drop without a raise, rows sent that early could be stored again with their rollups short (`SanzuRollupMismatch` only) (drafted).
 - **A recreated topic**: an old row whose `time_received` lies inside the claim's own time range comes back from the lookup's detail query with another time, and the claim inserts its own row at once, without the settle, the `sanzu_sink_foreign_offsets_total` count or the WARN. Nothing is stored twice and nothing is lost; the foreign row is only not reported (drafted).
 
 ### Out of scope
@@ -264,7 +265,7 @@ partitions for the session timeout. The stop time at the final defaults has not 
 
 ### Cost
 
-**After a Connect restart** the first claim per (day, shard) reads that day's `system.query_log` in slices (hold reason `unit_history`): about 1 s in all at the lab rate; at the 117 INSERTs/s bound the gauge peaks at about 2 s, because it restarts after each slice read (simulated with the measured cost of 2.2 s per hour of log, not measured live). A failing slice does not restart it, so a real fault still alerts; `SanzuSinkPartitionBlocked` triggers at 120 s (drafted).
+**After a Connect restart** the first claim per (day, shard) reads that day's `system.query_log` in slices (hold reason `unit_history`): about 1 s in all at the lab rate; the first read after a start reaches back up to 48 h (it was 25 h), up to about 70 s in all at the 117 INSERTs/s bound (estimate), in slices; the gauge restarts after each slice and peaks at about 2 s, because it restarts after each slice read (simulated with the measured cost of 2.2 s per hour of log, not measured live). A failing slice does not restart it, so a real fault still alerts; `SanzuSinkPartitionBlocked` triggers at 120 s (drafted).
 
 ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT per claim, at most
 active partitions / `blocks.period` INSERTs per second. The extra storage for the lookup projection is about 0.007 bytes per row (that figure and
