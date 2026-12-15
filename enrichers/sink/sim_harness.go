@@ -715,8 +715,9 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	if variant.NoIdenticalRetry {
 		sc.faults.pMVFail = 0.3
 	}
-	if variant.NoSettle {
-		sc.faults.pDetailMiss = 0.15 // a hit that cannot be found again with every replica answering is what the settle is about
+	if variant.NoSettle || seed%3 == 0 {
+		// a hit missing from ONE detail answer with every replica answering, there again in the next: what the settle is about (a third of the seeds, without a new draw)
+		sc.faults.pDetailMiss = 0.15
 	}
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""

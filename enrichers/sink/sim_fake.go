@@ -52,6 +52,12 @@ func (c *vclock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
+type missKey struct {
+	partition int32
+	day       int
+	first     int64
+}
+
 type faultCfg struct {
 	pErrBefore  float64 // INSERT fails before any effect
 	pLostReply  float64 // INSERT applied, reply lost
@@ -146,8 +152,9 @@ type fakeCH struct {
 	claimProc                map[string]int        // QueryID -> the process that sent it
 	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
 	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
-	detailMisses             int                   // detail queries that found nothing (pDetailMiss)
-	silentLookups            int                   // lookups answered while every replica of some shard was silent
+	missed                   map[missKey]bool
+	detailMisses             int // detail queries that found nothing (pDetailMiss)
+	silentLookups            int // lookups answered while every replica of some shard was silent
 	insertSizes              []int
 	dataErrCalls             int
 	trace                    map[identity][]string
@@ -921,7 +928,13 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 			}
 		}
 	}
-	if f.cfg.pDetailMiss > 0 && len(out) > 0 && f.lagRNG().Float64() < f.cfg.pDetailMiss {
+	if f.cfg.pDetailMiss > 0 && len(out) > 0 && len(q.Offsets) > 0 && !f.missed[missKey{q.Partition, q.Day, q.Offsets[0]}] && f.lagRNG().Float64() < f.cfg.pDetailMiss {
+		mk := missKey{q.Partition, q.Day, q.Offsets[0]}
+		// once per claim: the next detail answer has the hits
+		if f.missed == nil {
+			f.missed = map[missKey]bool{}
+		}
+		f.missed[mk] = true
 		f.detailMisses++
 		out = nil
 	}
