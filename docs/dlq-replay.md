@@ -210,7 +210,7 @@ class will wait on it again. Its class is `insert:117`, which it shares with oth
   108 ms server-side), so 10,000 rows take about 20 minutes. Each INSERT also makes a small part
   for ClickHouse to merge. For a very large DLQ, consider loading the rows in bulk by hand.
 - Recreating the DLQ topic restarts offsets, so new records can reuse tokens still remembered:
-  such a row would be silently dropped. Wait out the window before replaying after that.
+  such a row would be silently dropped. With Connect stopped, deduplication records do not expire: ClickHouse expires them relative to each table's newest record, not the clock, so waiting does not clear them. Until the procedure for deleting and replaying on an exactly-once deployment is settled, do not replay records whose tokens may still be inside the deduplication window.
 - In at-least-once mode the pipeline itself is at-least-once: if it dead-lettered a row twice, replay inserts it twice.
 - Dry runs read partitions 0-255; a real run supports up to 63 DLQ partitions.
 

@@ -502,7 +502,7 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 **Check.** Connect's log, `claim climbed deduplication records without rows` (WARN, with partition, day, shard, ghosts, stall). Was raw deleted or replayed in the last hour? `system.mutations` and `system.query_log`. Consumer lag.
 
-**When it is benign.** After a deliberate delete or a backfill of the range, while lag is falling: do nothing. The records expire an hour after they were written, at the latest about an hour per cell, and the alert clears. A restarted Connect climbs the ones still alive again, so do not restart it to clear this. If nobody removed rows, treat it as a finding: note the log lines and check `system.part_log` for dropped or detached parts.
+**When it is benign.** After a deliberate delete or a backfill of the range, while lag is falling: do nothing. While Connect keeps writing, the records expire an hour after they were written (relative to each table's newest record, not the clock), at the latest about an hour per cell, and the alert clears. A restarted Connect climbs the ones still alive again, so do not restart it to clear this. If nobody removed rows, treat it as a finding: note the log lines and check `system.part_log` for dropped or detached parts.
 
 **Panels.** No panel shows the ghost counter; *Pipeline health*, *Consumer lag per partition* shows the effect.
 
@@ -512,7 +512,7 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 For replacing bad data of a recent day from Kafka. Records are only in `flows-raw` for 48 hours. Either:
 
-- **(a) Wait out the window.** Stop Connect (0 replicas). Wait 1 hour, plus a few minutes for ClickHouse's cleanup thread. Delete, reset the consumer group, start Connect.
+- **(a) Waiting does not work.** With Connect stopped, deduplication records do not expire: ClickHouse expires them relative to each table's newest record, not the clock, so waiting does not clear them. The procedure for deleting and replaying raw rows on an exactly-once deployment is being redesigned; until then, do not delete and replay raw rows that are still inside the deduplication window.
 - **(b) Delete and replay at once.** Stop Connect, delete, reset the consumer group, start Connect. The deleted rows' deduplication records are ghosts, which the sink steps past at one settle (about 10 s) per partition-day-shard cell and Connect process (`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](#sanzusinkghostclimb)); the records expire an hour after they were written.
 
 **Never clear the deduplication records or set `replicated_deduplication_window` to 0 on a running exactly-once deployment.** If it was done (or Keeper lost its data, was restored from an old snapshot, or the tables were restored or re-created under new Keeper paths), expect claims replaying tokens used before to wait with `reason=window_edge` for up to about 1 hour plus 11 minutes (until the cleared tokens leave the time window); nothing is lost within Kafka's retention.
