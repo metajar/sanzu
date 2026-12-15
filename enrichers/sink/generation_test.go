@@ -192,9 +192,9 @@ func (g *genEnv) raiseTo(gen uint32, usable time.Time, replicas ...string) uint3
 	g.ch.gmu.Lock()
 	defer g.ch.gmu.Unlock()
 	for _, r := range replicas {
-		g.ch.gens[r] = ReplicaGen{Gen: uint32(now.Unix()), UsableFrom: now.Add(wait)}
+		g.ch.gens[r] = ReplicaGen{Gen: gen, UsableFrom: usable}
 	}
-	return uint32(now.Unix())
+	return gen
 }
 
 func (g *genEnv) insertCalls() int {
@@ -239,7 +239,12 @@ func (g *genEnv) start(s *Sink, seq uint64, sp ...span) *claimRun {
 func (c *claimRun) holds(d time.Duration, reason string) {
 	t := c.g.t
 	t.Helper()
-	end, deadline := c.g.clock.Now().Add(d), time.Now().Add(handoffStuck)
+	deadline := time.Now().Add(handoffStuck)
+	// another claim that holds moves the same clock: d starts when this one has begun to hold
+	for c.reason() == "" && len(c.done) == 0 && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Microsecond)
+	}
+	end := c.g.clock.Now().Add(d)
 	for c.g.clock.Now().Before(end) {
 		select {
 		case err := <-c.done:
@@ -250,11 +255,19 @@ func (c *claimRun) holds(d time.Duration, reason string) {
 			t.Fatal("the virtual clock stands still")
 		}
 	}
+	for c.reason() != reason { // a look between two rounds of the claim's loop may find it not blocked
+		if len(c.done) > 0 || time.Now().After(deadline) {
+			t.Fatalf("blocked for %q, want %q", c.reason(), reason)
+		}
+		time.Sleep(100 * time.Microsecond)
+	}
+}
+
+// reason: why partition 0 is held now ("": it is not).
+func (c *claimRun) reason() string {
 	c.s.bmu.Lock()
 	defer c.s.bmu.Unlock()
-	if got := c.s.blocked[0].reason; got != reason {
-		t.Fatalf("blocked for %q, want %q", got, reason)
-	}
+	return c.s.blocked[0].reason
 }
 
 func (c *claimRun) ends() {
@@ -344,13 +357,14 @@ func TestR1HighestGeneration(t *testing.T) {
 	if last := g.ch.log[len(g.ch.log)-1].ct; last.gen != gen || last.n != 0 {
 		t.Fatalf("sent under generation %d index %d, want %d and 0", last.gen, last.n, gen)
 	}
-	setDown(g.handoffEnv, "ch-1-2", time.Hour)
+	setDown(g.handoffEnv, "ch-1-2", 1000*time.Hour) // both claims move the clock: the test ends the outage
 	c := g.start(w, 3, span{20, 29})
 	c.holds(30*time.Minute, ReasonGeneration)
 	// a new process knows only what it reads: the unit of the newer generation is on ch-1-1 too
 	w2, _ := g.sink(Variant{})
 	c2 := g.start(w2, 1, span{20, 29})
 	c2.holds(10*time.Minute, ReasonVisibility)
+	setDown(g.handoffEnv, "ch-1-2", 0)
 	c.ends()
 	c2.ends()
 	g.checkExactlyOnce(t, []span{{0, 29}})
