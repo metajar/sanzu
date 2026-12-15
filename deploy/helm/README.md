@@ -111,7 +111,7 @@ The stock `redpandadata/connect` image is refused at render time: it does not kn
 
 | `connect.delivery` | Pipeline | Guarantee |
 |---|---|---|
-| `exactly-once` (default) | `connect/pipeline.yaml` | Raw holds each `flows-raw` record once across Connect restarts, rebalances and lost replies; rollups are exact except after an in-ClickHouse write failure (reconciled). |
+| `exactly-once` (default) | `connect/pipeline.yaml` | Raw holds each `flows-raw` record once across Connect restarts, rebalances and lost replies (not across a power loss or host crash of a ClickHouse server: [delivery.md](../../docs/delivery.md#residuals)); rollups are exact except after an in-ClickHouse write failure (reconciled). |
 | `at-least-once` | `connect/pipeline-at-least-once.yaml` (the 0.1.x pipeline) | A block ClickHouse stored but Connect did not commit is stored again. The fallback and the rollback. |
 
 Settings of exactly-once mode (ignored in at-least-once):
