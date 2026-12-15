@@ -338,12 +338,13 @@ type PartState struct {
 
 // PartHit is one stored row's part, for hit confirmation.
 type PartHit struct {
-	Offset   int64
-	Time     int64
-	Part     string
-	Replica  string
-	Age      time.Duration // age of the part on that replica
-	InKeeper bool          // listed under <replica_path>/parts in Keeper
+	Offset    int64
+	Time      int64
+	Part      string
+	Replica   string
+	Age       time.Duration // age of the part on that replica
+	InKeeper  bool          // listed under <replica_path>/parts in Keeper
+	Gen, Unit uint32        // the row's sanzu_unit (Unit 0: none)
 }
 
 // Heal results (RollupHeals).

@@ -902,7 +902,7 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 					if row.p == q.Partition && want[row.o] {
 						name := f.partName(p)
 						out = append(out, PartHit{Offset: row.o, Time: row.t, Part: name, Replica: r,
-							Age: now.Sub(p.created), InKeeper: p.inKeeper})
+							Age: now.Sub(p.created), InKeeper: p.inKeeper, Gen: p.gen, Unit: p.unit})
 					}
 				}
 			}
