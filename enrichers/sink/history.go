@@ -21,8 +21,10 @@ const (
 	// historyOverlap: an incremental read starts this long before the last one ended. An INSERT is logged
 	// under the time it started or ended (up to the INSERT timeout apart), and the log is flushed every 7.5 s.
 	historyOverlap = 2 * time.Minute
-	// historyDayMargin: a collector whose clock is ahead sends a day's first rows before the day starts.
-	historyDayMargin = time.Hour
+	// historyDayMargin: a day's INSERTs can precede the day by as much as a collector's clock is ahead, and units
+	// the history misses would be used again. As far back as historyAhead, or INSERTs found before the day started
+	// would be forgotten as it nears. The first read after a start so reaches back up to 48 h.
+	historyDayMargin = historyAhead
 	// historyAhead: for a day that has not started yet (a collector's clock runs ahead) the day says nothing
 	// about when its first rows were sent: look back this far.
 	historyAhead = 24 * time.Hour
