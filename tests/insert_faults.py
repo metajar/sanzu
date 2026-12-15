@@ -1653,7 +1653,8 @@ def fault_replay_late(ds, info, meter):
 
 def keeper_blocks():
     """Deduplication records Keeper holds for flows_local (shard 1): on 26.8 under deduplication_hashes
-    (/blocks stays empty). Evidence only: with the window at 0 they are kept but no longer consulted."""
+    (/blocks stays empty). Evidence only: with the window at 0 the cleanup thread removes every one within one
+    cleanup period (46 s measured), and an INSERT at window 0 writes none."""
     return int(ch("SELECT count() FROM system.zookeeper WHERE path IN ("
                   "'/clickhouse/tables/01/sanzu/flows_local/deduplication_hashes', "
                   "'/clickhouse/tables/01/sanzu/flows_local/blocks')"))
@@ -1958,7 +1959,7 @@ def delete_datasets():
             except Fail as e:
                 log("cleanup: %s" % e)
     where = "(%s)" % " OR ".join(ds.where for ds in DATASETS)
-    for t in ("flows",) + ROLLUPS:
+    for t in ("flows",) + ROLLUPS + SKETCHES:
         delete_where("%s_local" % t, where)
     sync_replicas()
     if MODE == "exactly-once":
@@ -1966,12 +1967,12 @@ def delete_datasets():
         # 10-15 s, per ghost and cell for every new Connect: minutes per fault, measured)
         clear_dedup_records_symmetric()
     left = {t: int(ch("SELECT count() FROM clusterAllReplicas(sanzu, sanzu.%s_local) WHERE %s"
-                      % (t, where))) for t in ("flows",) + ROLLUPS}
+                      % (t, where))) for t in ("flows",) + ROLLUPS + SKETCHES}
     after = reconcile()
     differing = sum(c["differs"] for rep in after.values() for c in rep.values())
     if any(left.values()) or differing:
         return ["rows left %s, reconciliation %s" % (left, after)]
-    log("cleanup: test rows left in raw and rollups: %d; rollup_reconcile differences for the test "
+    log("cleanup: test rows left in raw, rollups and sketches: %d; rollup_reconcile differences for the test "
         "hour: %s" % (sum(left.values()), "0 (%s)" % ", ".join("%s raw=%d" % (r, after[r]["1m"]["raw"][0])
                                                                  for r in REPLICAS)
                       if after else "n/a (the test hour is not among the 3 hours it checks)"))
@@ -2091,6 +2092,21 @@ def judge_exactly_once(fault, ds, part, note, info):
         elif STRICT_EO or "rollups_unverified" not in allow or not sk.get("rollups_unverified"):
             bad.append("%s: %s hour %d is %d flows short of raw (before the heal's rebuild), not a counted case"
                        % (fault, f["table"], f["hour"], d))
+    # the distinct-address sketches against raw, for this fault's own rows (the heal neither checks nor rebuilds
+    # them): more than raw is never right; short only where a counted rollup shortfall is allowed and counted
+    try:
+        sketches = sketch_findings(ds)
+    except Exception as e:
+        sketches = []
+        bad.append("%s: the sketches could not be compared with raw: %s" % (fault, e))
+    note["sketch_findings"] = sketches
+    for t, h, col, r, k in sketches:
+        if k > r:
+            bad.append("%s: %s hour %d estimates %d distinct %s, raw %d: rows not in raw reached the sketch"
+                       % (fault, t, h, k, col, r))
+        elif STRICT_EO or "rollups_unverified" not in allow or not sk.get("rollups_unverified"):
+            bad.append("%s: %s hour %d estimates %d distinct %s, raw %d: a push to the sketch was lost, not a counted case"
+                       % (fault, t, h, k, col, r))
     need = []  # (condition, message): the fault must have produced this evidence
     if fault == "mv-fail-data":
         need.append((sk.get("rollups_unverified", 0) > 0, "no sanzu_sink_rollups_unverified_total: the data-class MV failure was not counted"))
@@ -2581,6 +2597,48 @@ def rollup_diff(table, hours):
         "sanzu.flows_local WHERE time_received >= %s GROUP BY h) a FULL OUTER JOIN (SELECT "
         "toStartOfHour(time_received) h, sum(flow_count) c FROM sanzu.%s_local WHERE time_received >= %s "
         "GROUP BY h) b USING h WHERE a.c != b.c" % (lo, table, lo))]
+
+
+SKETCHES = ("flows_distinct_5m", "flows_distinct_1h")  # 0211: uniqCombined64(14) states of src_addr / dst_addr
+
+
+def sketch_diff(where):
+    """(sketch, hour, column, raw estimate, sketch estimate) for every hour of the rows matching `where` (a
+    dataset's own exporters) in which a distinct-address sketch disagrees with raw on clickhouse-01. Merging the
+    sketch's states gives exactly uniqCombined64(14) of raw over the same rows (checked on a live stack:
+    equal for every exporter), so any difference is a lost (or foreign) push. A push repeated into a sketch
+    changes nothing, so this finds only shortfalls."""
+    out = []
+    for t in SKETCHES:
+        for h, rs, ss, rd, sd in rows(
+                "SELECT toUnixTimestamp(h), a.s, b.s, a.d, b.d FROM (SELECT toStartOfHour(time_received) h, "
+                "uniqCombined64(14)(src_addr) s, uniqCombined64(14)(dst_addr) d FROM sanzu.flows_local WHERE %s GROUP BY h) a "
+                "FULL OUTER JOIN (SELECT toStartOfHour(time_received) h, uniqCombined64Merge(14)(src_addrs) s, "
+                "uniqCombined64Merge(14)(dst_addrs) d FROM sanzu.%s_local WHERE %s GROUP BY h) b USING h "
+                "WHERE a.s != b.s OR a.d != b.d" % (where, t, where)):
+            for col, r, k in (("src_addr", rs, ss), ("dst_addr", rd, sd)):
+                if int(r or 0) != int(k or 0):
+                    out.append((t, int(h), col, int(r or 0), int(k or 0)))
+    return out
+
+
+def sketch_findings(ds):
+    """sketch_diff for a dataset, kept only if it is still there after every replica synced and 30 s more."""
+    try:
+        sync_replicas()
+    except Exception as e:
+        log("sketches: SYNC REPLICA: %s" % e)
+    first = sketch_diff(ds.where)
+    if not first:
+        return []
+    time.sleep(30)
+    try:
+        sync_replicas()
+    except Exception as e:
+        log("sketches: SYNC REPLICA: %s" % e)
+    again = sketch_diff(ds.where)
+    keep = {(t, h, c) for t, h, c, _, _ in first}
+    return [f for f in again if (f[0], f[1], f[2]) in keep]
 
 
 def heal_rollups(fault="", meter=None, hours=6):
