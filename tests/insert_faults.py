@@ -2570,11 +2570,21 @@ def sink_table(report):
     return "\n".join(out)
 
 
+DUPLICATE_COUNTS = []  # every whole-table count: {"fault", "seconds", "rows"}, for the report
+DUPLICATE_COUNT_SLOW_S = 10
+
+
 def duplicate_positions():
     """Rows of the whole raw table, live traffic included, beyond the first of their Kafka position (one replica per
     shard; rows without a position do not count)."""
-    return int(ch("SELECT count() - uniqExact(kafka_partition, kafka_offset) FROM sanzu.flows "
-                  "WHERE kafka_partition != 65535", timeout=300))
+    t0 = time.time()
+    n, total = (int(x) for x in ch("SELECT count() - uniqExact(kafka_partition, kafka_offset), count() FROM sanzu.flows "
+                                   "WHERE kafka_partition != 65535 FORMAT TSV", timeout=300).split())
+    took = round(time.time() - t0, 2)
+    DUPLICATE_COUNTS.append({"fault": LOG_LABEL, "seconds": took, "rows": total})
+    if took > DUPLICATE_COUNT_SLOW_S:
+        log("SLOW: counting the duplicates of the whole raw table took %.1f s for %d rows" % (took, total))
+    return n
 
 
 def new_duplicates(before):
@@ -3746,6 +3756,7 @@ def write_report():
     if "problems" not in REPORT or not os.environ.get("REPORT_JSON"):  # no problems: the run did not get to its end
         return
     REPORT["generations"] = RAISES
+    REPORT["duplicate_counts"] = DUPLICATE_COUNTS
     for label, v in REPORT["faults"].items():
         v["note"]["generations"] = [x["gen"] for x in RAISES if x["fault"] == label]
     with open(os.environ["REPORT_JSON"], "w") as f:
@@ -3848,6 +3859,11 @@ def main(definitions):
     log("noted rollups_unverified (counted, rollups exact): %d in %d fault run(s)%s" % (
         sum(c for _, _, _, c, _ in NOTED), len(NOTED),
         "".join("\n  %s (attempt %s): %d, %s; branches %s" % (f, a, c, w, d) for f, a, w, c, d in NOTED)))
+    if DUPLICATE_COUNTS:
+        slowest = max(DUPLICATE_COUNTS, key=lambda c: c["seconds"])
+        log("whole-table duplicate counts: %d, %.1f s in all, slowest %.1f s (%d rows, %s)" % (
+            len(DUPLICATE_COUNTS), sum(c["seconds"] for c in DUPLICATE_COUNTS), slowest["seconds"], slowest["rows"],
+            slowest["fault"]))
     report["heal_examples"] = HEAL_EXAMPLES
     for k, ex in sorted(HEAL_EXAMPLES.items()):
         log("heal branch %s, e.g.: %s" % (k, ex))

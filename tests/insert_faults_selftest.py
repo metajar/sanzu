@@ -121,6 +121,9 @@ with tempfile.TemporaryDirectory() as tmp:
 f.ch = real["ch"]
 
 # duplicates anywhere in raw: none, lasting ones, and ones that go away
+f.ch = lambda *a, **k: "3\t10\n"
+check(f.duplicate_positions() == 3 and f.DUPLICATE_COUNTS[-1]["rows"] == 10, "the whole-table count and its record")
+f.ch = real["ch"]
 real_sleep, f.time.sleep, f.sync_replicas = f.time.sleep, lambda s: None, lambda: None
 for answers, want in (([4], 0), ([7, 7], 3), ([7, 4], 0)):
     f.duplicate_positions = lambda a=answers: a.pop(0)
