@@ -5,7 +5,8 @@
 #      projection prov_units on flows_local is defined as in 0203/0215 and built for every active part
 #      (prov_bm, its pre-release predecessor, is gone); the unit lookup of the sink is answered
 #      from it (EXPLAIN names the projection); replicated_deduplication_window is 100000 and
-#      replicated_deduplication_window_seconds 3600 (0216) on flows_local and the three rollup locals; sanzu.flows shards by cityHash64(kafka_partition,
+#      replicated_deduplication_window_seconds 3600 (0216) on flows_local, the three rollup locals and
+#      the two distinct-address sketches (every table a view on flows_local writes to); sanzu.flows shards by cityHash64(kafka_partition,
 #      kafka_offset) and has the columns of flows_local.
 #  (b) migration 0204, on both replicas: duplicates planted in raw (same kafka_partition and
 #      kafka_offset, an hour of the 48 h revisit) are recorded in sanzu.provenance_check by a
@@ -21,7 +22,7 @@ ENV_FILE="${ENV_FILE:-$ROOT/.env}"
 SYNC_TIMEOUT="${SYNC_TIMEOUT:-60}"
 PROM_TIMEOUT="${PROM_TIMEOUT:-240}"
 REPLICAS="clickhouse-01 clickhouse-02"
-TABLES="flows_local flows_1m_local flows_5m_local flows_1h_local"
+TABLES="flows_local flows_1m_local flows_5m_local flows_1h_local flows_distinct_5m_local flows_distinct_1h_local"
 
 fail() { echo "exactly_once_schema: FAIL: $*" >&2; exit 1; }
 envget() {
