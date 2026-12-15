@@ -102,7 +102,7 @@ func (b *HTTPBackend) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, e
 	if err != nil {
 		return nil, err
 	}
-	tables := append([]string{b.cfg.LocalTable}, b.cfg.RollupTables...)
+	tables := b.dedupTables(ctx)
 	var tl []string
 	for _, t := range tables {
 		tl = append(tl, sqlStr(t))
@@ -184,4 +184,37 @@ func tokenUseSQL(cluster, token, hosts string) string {
 		`SELECT hostName() AS h, count() AS n, toUnixTimestamp(min(event_time)) AS lo, toUnixTimestamp(max(event_time)) AS hi `+
 		`FROM system.query_log WHERE event_date >= today() - 2 AND Settings['insert_deduplication_token'] = %s`+
 		`)) WHERE h IN (%s)`, sqlStr(cluster), sqlStr(token), hosts)
+}
+
+// dedupTables: the tables whose deduplication records must match raw's: LocalTable and every table a
+// materialized view on it writes to (read from system.tables: the views depending on LocalTable and their TO
+// targets, so a rollup missing from rollup_tables, such as the distinct-address sketches, is included), plus
+// RollupTables. The views' targets are read once; a failed read falls back to RollupTables.
+func (b *HTTPBackend) dedupTables(ctx context.Context) []string {
+	b.tmu.Lock()
+	defer b.tmu.Unlock()
+	if b.targets == nil {
+		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT extract(create_table_query, ' TO ([A-Za-z0-9_]+\\.[A-Za-z0-9_]+)') AS target `+
+			`FROM system.tables WHERE database = %s AND name IN (SELECT arrayJoin(dependencies_table) FROM system.tables WHERE database = %s AND name = %s)`,
+			sqlStr(b.cfg.Database), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), b.lookupParams(""), b.cfg.LookupTimeout)
+		if err != nil {
+			return append([]string{b.cfg.LocalTable}, b.cfg.RollupTables...)
+		}
+		b.targets = []string{}
+		for _, r := range rows {
+			db, t, ok := strings.Cut(jstr(r, "target"), ".")
+			if ok && db == b.cfg.Database && t != "" {
+				b.targets = append(b.targets, t)
+			}
+		}
+	}
+	seen := map[string]bool{b.cfg.LocalTable: true}
+	out := []string{b.cfg.LocalTable}
+	for _, t := range append(append([]string{}, b.cfg.RollupTables...), b.targets...) {
+		if !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	return out
 }

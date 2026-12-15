@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -54,6 +55,8 @@ type HTTPBackend struct {
 	nShards atomic.Int32
 	ident   identityState // hostName() <-> system.clusters host_name (identity.go)
 	window  atomic.Int64  // replicated_deduplication_window of LocalTable as Check read it (0: unknown)
+	tmu     sync.Mutex
+	targets []string // tables the materialized views on LocalTable write to (nil: not read yet; dedupTables)
 }
 
 // NewHTTPBackend builds the backend; nothing is contacted until Check.
@@ -428,7 +431,7 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 }
 
 // checkWindowsEqual: replicated_deduplication_window and replicated_deduplication_window_seconds are equal on
-// LocalTable and every RollupTables table, on every replica that answers (migration 0216). The sink assumes
+// LocalTable and every table a materialized view on it writes to (dedupTables), on every replica that answers (migration 0216). The sink assumes
 // raw and every rollup hold the same deduplication records (design 3.3): a block raw deduplicates must be
 // deduplicated by each rollup, and a token raw has no record of must be new to each rollup. Each table evicts
 // by its own settings, so unequal settings break it at the window's edge (a rollup counts a claim twice, or
@@ -439,7 +442,7 @@ func (b *HTTPBackend) checkWindowsEqual(ctx context.Context, denied func(string,
 	if err != nil {
 		return "", err
 	}
-	tables := append([]string{b.cfg.LocalTable}, b.cfg.RollupTables...)
+	tables := b.dedupTables(ctx)
 	var tl []string
 	for _, t := range tables {
 		tl = append(tl, sqlStr(t))

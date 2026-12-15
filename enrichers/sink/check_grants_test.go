@@ -308,3 +308,49 @@ func TestCheckFailsWithoutQueryLogEventTime(t *testing.T) {
 		})
 	}
 }
+
+// A materialized view on the local table whose target is not in rollup_tables (the distinct-address
+// sketches) is compared too: its records must match raw's like every rollup's.
+func TestCheckComparesEveryViewTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		v    map[string]string
+		want string
+	}{
+		{"the view target holds the same windows", map[string]string{"a t_local": "100000 3600", "a r1m": "100000 3600", "a dst": "100000 3600"}, ""},
+		{"the view target has the default count window", map[string]string{"a t_local": "100000 3600", "a r1m": "100000 3600", "a dst": "10000 3600"}, "a dst has 10000, 3600"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				q := string(body) + r.URL.Query().Get("query")
+				switch {
+				case strings.Contains(q, "dependencies_table"):
+					io.WriteString(w, `{"target":"d.r1m"}`+"\n"+`{"target":"d.dst"}`+"\n")
+				case strings.Contains(q, "AS dw"):
+					if !strings.Contains(q, "'dst'") {
+						t.Errorf("the windows query does not read the view target: %s", q)
+					}
+					io.WriteString(w, windowsReply(tc.v))
+				case strings.Contains(q, "system.clusters"):
+					io.WriteString(w, `{"shard_num":1,"shard_weight":1,"replica_num":1,"host_name":"a"}`+"\n")
+				case strings.Contains(q, "timezone()"):
+					io.WriteString(w, `{"tz":"UTC"}`+"\n")
+				case strings.Contains(q, "system.tables"):
+					io.WriteString(w, `{"engine_full":"ReplicatedMergeTree replicated_deduplication_window = 100000, replicated_deduplication_window_seconds = 3600","q":"CREATE TABLE d.t_local (x UInt8, PROJECTION prov_units (SELECT 1)) ENGINE = ReplicatedMergeTree"}`+"\n")
+				case strings.Contains(q, "system.columns"):
+					io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+				case strings.Contains(q, "system.settings"):
+					io.WriteString(w, `{"value":"1"}`+"\n")
+				}
+			}))
+			defer srv.Close()
+			b, _ := NewHTTPBackend(HTTPConfig{URLs: []string{srv.URL}, User: "u", Database: "d", Table: "t", LocalTable: "t_local", Cluster: "c",
+				MinDedupWindow: 100000, MinDedupSeconds: 1200, RollupTables: []string{"r1m"}})
+			_, err := b.Check(context.Background())
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("Check: %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
