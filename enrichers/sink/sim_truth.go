@@ -28,13 +28,14 @@ type truth struct {
 	used   map[cellGen]map[uint32]bool // the units committed INSERTs used
 	// reused: an INSERT went out under the index of a unit whose rows were gone; true: although the INSERT log showed it
 	reused     map[bkey]bool
-	rules      map[string]int        // reused indexes the INSERT log did not show, by the rule that excuses it
-	example    map[string]string     // one token per rule
-	shown      []string              // an index reused although the INSERT log showed it: an R4 (or R3) violation
-	unnamed    []string              // an index reused, not shown by the log, and no rule excuses it: a violation
-	diskRaws   map[identity]bool     // raw rows lost with their only copy (power loss)
-	rollupLost map[pushKey]bool      // rollup j lost the part of the token's INSERT with its only copy
-	sent       map[bkey]map[int]bool // the processes that sent an INSERT under the token and got an error last
+	rules      map[string]int         // reused indexes the INSERT log did not show, by the rule that excuses it
+	example    map[string]string      // one token per rule
+	shown      []string               // an index reused although the INSERT log showed it: an R4 (or R3) violation
+	unnamed    []string               // an index reused, not shown by the log, and no rule excuses it: a violation
+	diskRaws   map[identity]time.Time // raw rows lost with their only copy (power loss), and when
+	delivered  map[identity]time.Time // when Kafka last gave the row to a process (states sim)
+	rollupLost map[pushKey]bool       // rollup j lost the part of the token's INSERT with its only copy
+	sent       map[bkey]map[int]bool  // the processes that sent an INSERT under the token and got an error last
 
 	cmu     sync.Mutex
 	counted []countedHeal
@@ -62,7 +63,7 @@ type seenKey struct{ part, proc int }
 const healMargin = time.Minute
 
 func newTruth(rollups int) *truth {
-	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, diskRaws: map[identity]bool{}, rollupLost: map[pushKey]bool{}, rules: map[string]int{}, example: map[string]string{},
+	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, diskRaws: map[identity]time.Time{}, delivered: map[identity]time.Time{}, rollupLost: map[pushKey]bool{}, rules: map[string]int{}, example: map[string]string{},
 		gaveUp: map[int]map[bkey]bool{}, seen: map[seenKey]time.Time{}, ended: map[int]time.Time{}}
 	for i := 0; i < rollups; i++ {
 		t.pushes = append(t.pushes, map[identity][]push{})
@@ -107,8 +108,8 @@ func (t *truth) deleted(id identity, rollups bool) {
 }
 
 // diskRaw: raw lost the row with its only copy; the rollups keep it (or not: their own parts decide).
-func (t *truth) diskRaw(id identity) {
-	t.diskRaws[id] = true
+func (t *truth) diskRaw(id identity, at time.Time) {
+	t.diskRaws[id] = at
 	for _, m := range t.pushes {
 		for i := range m[id] {
 			m[id][i].left, m[id][i].disk = true, true

@@ -396,6 +396,7 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 			delete(s.gone, identity{r.Partition, r.Offset, r.Time})
 		}
 		s.mu.Unlock()
+		s.fake.delivered(rows)
 		start, end := pos, pos+n
 		pos = end
 		select {

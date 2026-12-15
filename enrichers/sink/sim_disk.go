@@ -160,7 +160,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 				for _, row := range p.rows {
 					id := identity{row.p, row.o, row.t}
 					gone[id] = true
-					f.truth.diskRaw(id)
+					f.truth.diskRaw(id, now)
 				}
 				p = nil
 				break
@@ -223,4 +223,22 @@ func laterOf(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// delivered notes that Kafka gave these rows to a process now.
+func (f *fakeCH) delivered(rows []Row) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.clock.Now()
+	for _, r := range rows {
+		f.truth.delivered[identity{r.Partition, r.Offset, r.Time}] = now
+	}
+}
+
+// diskLossAcked: the row's only copy was lost after the last time Kafka gave it to a process. That process had
+// the claim resolved (or resolves it as stored) and acks it: nobody reads the row again. A row given out after the
+// loss that is still missing is a real loss. Caller holds f.mu.
+func (f *fakeCH) diskLossAcked(id identity) bool {
+	at, lost := f.truth.diskRaws[id]
+	return lost && !f.truth.delivered[id].After(at)
 }
