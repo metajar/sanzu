@@ -65,11 +65,24 @@ guarantee above is limited to what that matrix covers. The runs described in thi
 store rows twice ([the finding and its fix](benchmarks/insert-faults.md#exactly-once-mode)). Results with unit tokens:
 <!-- TODO(lead): test-eo-faults results with unit tokens -->
 
-> **Which fault runs hit live work (2026-12-15, drafted).** Per the evidence audit of the cited runs (`final20`, `final22` to `final26`, `68fe3db`, `1bb7366`), the rebalance faults did hit live work: the second Connect re-read stored but uncommitted records (`final22`: `rebalance-join` 3,780, `rebalance-leave-kill` 12,136, `rebalance-stall` 14,020 and `zombie-late` 25,352 `already_stored`; live traffic alone gives at most about 850). Weak or missed, so their 0 duplicates says little about a rebalance during inserts: `rebalance-leave-graceful` and the leave half of `rebalance-leave-kill` (`final20`, `final22`: 149,452-150,000 of 150,000 already stored at the leave); `midnight-alt` (`final22`: its 200 records are not shown replayed); `replay-late` (`final25`: all stored at the freeze, no uncommitted rows counted); `rebalance-stall` in `final22` and `final23` (missed; `final24` hit); `rebalance-stall` in the `68fe3db` two-shard run (weak; the `1bb7366` rerun hit: 21 % unstored, 5,632 `already_stored`); and `ch-kill` in `final17-full` did not hit. The verdicts rest on `already_stored`, not on the unstored share at the moment of the join. Final runs now print a per-fault `hit:` line. Do not read the weak or missed rows as evidence of exactly-once across a rebalance under load.
+> **What the cited runs show, fault by fault (2026-12-15, drafted; from the evidence audit of every cited run).** A fault counts as shown only where its run met live work of its own: unfinished or re-sent INSERTs, or thousands of `already_stored` rows (live traffic alone gives at most about 850). Not shown, or shown only in part:
+>
+> - **Leaving a group with work unfinished** (`rebalance-leave-graceful`, the leave half of `rebalance-leave-kill`): shown in no cited run. At the leave 149,452-150,000 of 150,000 records were stored (`final20`, `final22`), 98,154-100,000 of 100,000 in the first matrix (matrix A). "Rebalance" is backed by the join and the stall, not the leave. (`final19`, before the fix, found a duplicate in `rebalance-leave-graceful`, so two writers met there, at the join or the leave.) TODO(lead): results of the final runs with records left at the leave.
+> - **`midnight-alt`**: no cited run proves it (matrix A: nothing replayed, 0 `already_stored`; `final22`: its 200 records are not shown replayed, 152 `already_stored` in all). TODO(lead): results of the final runs.
+> - **`replay-late`**: weak in matrix A and `final25` (all records stored at the freeze, no count of uncommitted rows).
+> - **`zombie-late`**: matrix A had both Connects delayed; only `final22` shows two writers meeting (`claims_lost` 2, 25,352 `already_stored`), and there too both Connects were delayed. TODO(lead): results of `zombie-late` with a fast second writer.
+> - **`rebalance-stall`**: weak in matrix A and in the `68fe3db` two-shard run; hit in `final10`, `final12`, `final15`, `final20`, `final22` and the `1bb7366` rerun. **`stall`**: `final22` and `final23` missed, `final24` hit.
+> - **`keeper-stall`, `keeper-stall-nodedup` and `mv-fail-*` in matrix A and B**: the failed INSERTs were mostly live traffic's, and the duplicate check looked at the test's own records only; `final22` covers `keeper-stall` (17 % unstored) and `mv-fail` (11 %, 50 %) with the test's own records.
+> - **`sigterm-during-unknown-insert`, SIGKILL variant** (`final2`, `final16`): the replay is shown, the cut INSERT is not. `ch-kill` in `final17-full` did not hit.
+> - **Kubernetes** ([k8s-chaos.md](benchmarks/k8s-chaos.md)): the counts were exact in every run; that the sink survived a Keeper loss in the middle of an INSERT is not shown.
+>
+> The verdicts rest on `already_stored`, not on the unstored share at the moment of the join. What the other cited faults showed (`connect-kill`, `lost-reply`, `retry-block`, `group-reset`, `replica-down-*`, the rebalance join and stall) met live work. Final runs now print a per-fault `hit:` line.
+>
+> Do not read the weak or missed rows as evidence of exactly-once for those cases.
 
 Topology: the full matrix ran on one shard x two replicas, on the image with
 the single-block INSERT. On two shards x two replicas (`make test-eo-2shard`), `retry-block`, `connect-kill`, `rebalance-stall` and `group-reset`
-passed on that image (0 missing, 0 duplicates, rollups = raw; run on 68fe3db, rerun by the verifier on 1bb7366), but its `rebalance-stall` was weak and the `1bb7366` rerun hit (see the note above);
+passed on that image (0 missing, 0 duplicates, rollups = raw; run on 68fe3db, rerun by the verifier on 1bb7366), but its `rebalance-stall` was weak and the `1bb7366` rerun hit (see the note above for what the runs do not show);
 `sigterm-during-unknown-insert` ran on two shards only before that change. The heal's age rule for parts with no log entry (Keeper's
 deduplication records, d278311) ran under faults on one shard x two replicas, and on two shards x two replicas without a ClickHouse
 crash (verifier, 3b0a7da).

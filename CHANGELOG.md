@@ -132,7 +132,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   materialized-view write failure (then short), or that combined with a same-unit-index race (then short or over):
   counted when the sink can see it, reported by the reconciliation, and fixed by a rebuild from raw after the
   provenance audit shows raw is clean. Conditions and what is not
-  covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode (drafted, 2026-12-15: the rebalance faults hit live work in the cited runs, but `rebalance-leave-graceful`, the leave half of `rebalance-leave-kill`, `midnight-alt`, `replay-late` and some `rebalance-stall` runs were weak or missed, so their 0 duplicates says little about a rebalance during inserts; the note in insert-faults.md lists them; results rest on `already_stored`); throughput
+  covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode (drafted, 2026-12-15: the cited runs show the rebalance join and stall, not a leave with unfinished work; `midnight-alt` and `zombie-late` with a fast second writer are not shown, `replay-late` and some `rebalance-stall` runs are weak; Kubernetes shows exact counts, not a Keeper loss in the middle of an INSERT; the note in insert-faults.md lists them, results pending); throughput
   and CPU against at-least-once in docs/benchmarks/exactly-once.md: at 8,000 flows/s both modes keep up, exactly-once uses about 40 %
   less Connect CPU and about twice the ClickHouse CPU per row (about +5 % in total); at a 50,000 flows/s target both stop at
   about 18,000 rows/s (at-least-once limited by Connect CPU, exactly-once most likely by ClickHouse: its INSERT replica was
