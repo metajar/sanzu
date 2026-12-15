@@ -27,20 +27,21 @@ type truth struct {
 	failed map[pushKey]bool            // the push to that rollup failed after raw committed
 	used   map[cellGen]map[uint32]bool // the units committed INSERTs used
 	// reused: an INSERT went out under the index of a unit whose rows were gone; true: although the INSERT log showed it
-	reused     map[bkey]bool
-	rules      map[string]int                 // reused indexes the INSERT log did not show, by the rule that excuses it
-	example    map[string]string              // one token per rule
-	shown      []string                       // an index reused although the INSERT log showed it: an R4 (or R3) violation
-	unnamed    []string                       // an index reused, not shown by the log, and no rule excuses it: a violation
-	diskRaws   map[identity]time.Time         // raw rows lost with their only copy (power loss), and when
-	confirmed  map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row
-	acked      map[identity]map[int]time.Time // per process: the last time it acknowledged the row's block
-	delivered  map[identity]time.Time         // when Kafka last gave the row to a process (states sim)
-	opDeleted  map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
-	failedRow  []failedRowCell                // reuses excused as reuse_failed_row_present: raw must be exact in their partition
-	lostRows   []lostRow                      // rows that a rollup lost with the only copy of its part
-	rollupLost map[pushKey]bool               // rollup j lost the part of the token's INSERT with its only copy
-	sent       map[bkey]map[int]bool          // the processes that sent an INSERT under the token and got an error last
+	reused      map[bkey]bool
+	rules       map[string]int                 // reused indexes the INSERT log did not show, by the rule that excuses it
+	example     map[string]string              // one token per rule
+	shown       []string                       // an index reused although the INSERT log showed it: an R4 (or R3) violation
+	unnamed     []string                       // an index reused, not shown by the log, and no rule excuses it: a violation
+	diskRaws    map[identity]time.Time         // raw rows lost with their only copy (power loss), and when
+	confirmed   map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row
+	acked       map[identity]map[int]time.Time // per process: the last time it acknowledged the row's block
+	delivered   map[identity]time.Time         // when Kafka last gave the row to a process (states sim)
+	replicaLost map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
+	opDeleted   map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
+	failedRow   []failedRowCell                // reuses excused as reuse_failed_row_present: raw must be exact in their partition
+	lostRows    []lostRow                      // rows that a rollup lost with the only copy of its part
+	rollupLost  map[pushKey]bool               // rollup j lost the part of the token's INSERT with its only copy
+	sent        map[bkey]map[int]bool          // the processes that sent an INSERT under the token and got an error last
 
 	cmu     sync.Mutex
 	counted []countedHeal
@@ -68,7 +69,7 @@ type seenKey struct{ part, proc int }
 const healMargin = time.Minute
 
 func newTruth(rollups int) *truth {
-	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, diskRaws: map[identity]time.Time{}, delivered: map[identity]time.Time{}, confirmed: map[identity]map[int]time.Time{}, acked: map[identity]map[int]time.Time{}, rollupLost: map[pushKey]bool{}, opDeleted: map[cellGen]time.Time{}, rules: map[string]int{}, example: map[string]string{},
+	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, diskRaws: map[identity]time.Time{}, delivered: map[identity]time.Time{}, confirmed: map[identity]map[int]time.Time{}, acked: map[identity]map[int]time.Time{}, rollupLost: map[pushKey]bool{}, opDeleted: map[cellGen]time.Time{}, replicaLost: map[cellGen]time.Time{}, rules: map[string]int{}, example: map[string]string{},
 		gaveUp: map[int]map[bkey]bool{}, seen: map[seenKey]time.Time{}, ended: map[int]time.Time{}}
 	for i := 0; i < rollups; i++ {
 		t.pushes = append(t.pushes, map[identity][]push{})

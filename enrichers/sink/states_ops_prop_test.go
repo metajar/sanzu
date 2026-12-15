@@ -473,20 +473,45 @@ func TestRaiseIsTakenByALiveReplica(t *testing.T) {
 	}
 }
 
-// Nobody deleted the cell's rows; a replica was dropped with the only copy: reuse_failed_row_replica_lost, a failure.
+// reuse_failed_row_replica_lost: SYSTEM DROP REPLICA lost committed rows of that very cell with no raise after; only
+// an error row of an attempt that stored (or was deduplicated); raw exact at the end. Each missing condition fails.
 func TestFailedRowReuseAfterAReplicaWasLost(t *testing.T) {
-	clock := newVClock()
-	f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
-	f.useStates(1, 1000, time.Hour, 0)
-	k := bkey{0, 20260101, "tok"}
-	f.truth.commit(k, 0, 5, 1)
-	clock.Add(time.Hour)
-	f.dropped = map[string]bool{"ch-1-2": true}
-	old := clock.Now().Add(-10 * time.Minute)
-	f.committedQ = map[string]bool{"q1": true}
-	f.logs.queries = append(f.logs.queries, queryRow{ct: claimToken{units: true, day: 20260101, gen: 5, shard: 1, n: 0}, replica: "ch-1-1", at: old, flushed: old, qid: "q1"})
-	f.noteUse(k, 0, 5, 1, "")
-	if f.truth.rules["reuse_failed_row_replica_lost"] != 1 || len(f.truth.unnamed) != 1 {
-		t.Errorf("rules %v, unnamed %v", f.truth.rules, f.truth.unnamed)
+	cell := cellGen{0, 20260101, 0, 5}
+	for _, tc := range []struct {
+		name        string
+		lost, raise bool
+		wantFail    bool
+	}{
+		{"a replica lost the cell's rows, no raise: excused by its own name", true, false, false},
+		{"no replica was dropped: fails (condition 1)", false, false, true},
+		{"a raise came after the drop: fails (condition 1)", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			k := bkey{0, cell.day, "tok"}
+			f.truth.commit(k, 0, cell.gen, 1)
+			clock.Add(time.Hour)
+			if tc.lost {
+				f.dropped = map[string]bool{"ch-1-2": true}
+				f.truth.replicaLost[cell] = clock.Now()
+				clock.Add(time.Minute)
+			}
+			if tc.raise {
+				f.raise(0, 0)
+				clock.Add(time.Minute)
+			}
+			old := clock.Now().Add(-10 * time.Minute)
+			f.committedQ = map[string]bool{"q1": true}
+			f.logs.queries = append(f.logs.queries, queryRow{ct: claimToken{units: true, day: cell.day, gen: cell.gen, shard: 1, n: 0}, replica: "ch-1-1", at: old, flushed: old, qid: "q1"})
+			f.noteUse(k, 0, cell.gen, 1, "")
+			if failed := len(f.truth.unnamed) > 0; failed != tc.wantFail {
+				t.Errorf("failed=%v, want %v (%v)", failed, tc.wantFail, f.truth.unnamed)
+			}
+			if !tc.wantFail && f.truth.rules["reuse_failed_row_replica_lost"] != 1 {
+				t.Errorf("rules %v", f.truth.rules)
+			}
+		})
 	}
 }

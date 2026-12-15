@@ -165,12 +165,13 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 			// approved residual, strictly: (1) rows of the very cell were deleted, or its partition dropped, with no
 			// raise after it; (2) the only log evidence is a failed INSERT (the rule order above gives it last);
 			// (3) raw exact at the end (checked in check())
-			if !f.deletedWithoutRaise(c) && len(f.dropped) > 0 && f.truth.opDeleted[c].IsZero() {
-				// nobody deleted the cell's rows: a replica was dropped with the only copy. Not approved.
+			switch {
+			case f.noRaiseAfter(f.truth.opDeleted, c):
+			case f.noRaiseAfter(f.truth.replicaLost, c):
+				// SYSTEM DROP REPLICA lost committed rows of the very cell, no raise after: a residual of its own
 				rule = "reuse_failed_row_replica_lost"
-				f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: %s (no delete of its cell; a replica was dropped with the only copy of its rows)", k.token, rule))
-			} else if !f.deletedWithoutRaise(c) {
-				f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: %s, but no rows of its cell were deleted (or its partition dropped) without a raise after", k.token, failedRowPresent))
+			default:
+				f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: %s, but no rows of its cell were deleted, its partition dropped, or lost with a dropped replica, without a raise after", k.token, failedRowPresent))
 			}
 			f.truth.failedRow = append(f.truth.failedRow, failedRowCell{partition, k.token})
 		}
@@ -303,6 +304,9 @@ func (f *fakeCH) dropReplica(r string) map[identity]bool {
 		}
 		for _, x := range p.rows {
 			gone[identity{x.p, x.o, x.t}] = true
+			if p.inKeeper {
+				f.truth.replicaLost[cellGen{x.p, p.day, p.shard, p.gen}] = now
+			}
 		}
 	}
 	f.parts = kept
@@ -311,9 +315,10 @@ func (f *fakeCH) dropReplica(r string) map[identity]bool {
 	return gone
 }
 
-// deletedWithoutRaise: the operator deleted rows of the cell or dropped its partition, and no raise came after.
-func (f *fakeCH) deletedWithoutRaise(c cellGen) bool {
-	at, ok := f.truth.opDeleted[c]
+// noRaiseAfter: the operator did something to the cell (at[c]: deleted rows, dropped its partition, dropped a
+// replica that held its rows) and no raise came after.
+func (f *fakeCH) noRaiseAfter(m map[cellGen]time.Time, c cellGen) bool {
+	at, ok := m[c]
 	if !ok {
 		return false
 	}
