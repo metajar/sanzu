@@ -32,7 +32,8 @@ type genCH struct {
 
 	beforeInsert func(req InsertRequest)
 	afterDetail  func()
-	hideDetail   int // so many detail queries find nothing, with every replica answering
+	hideStates   atomic.Bool // PartStates finds no part, with every replica answering
+	hideDetail   int         // so many detail queries find nothing, with every replica answering
 }
 
 type logRow struct {
@@ -85,6 +86,14 @@ func (g *genCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string,
 		g.afterDetail()
 	}
 	return parts, ans, err
+}
+
+func (g *genCH) PartStates(ctx context.Context, day, shard int, names []string) ([]PartState, []string, error) {
+	states, ans, err := g.fakeCH.PartStates(ctx, day, shard, names)
+	if g.hideStates.Load() {
+		states = nil
+	}
+	return states, ans, err
 }
 
 func (g *genCH) PartRows(ctx context.Context, day int, p int32, block int64, replicas []string) ([]RawRow, []string, error) {
@@ -803,24 +812,41 @@ func TestVanishedRowHasItsOwnSettle(t *testing.T) {
 	}
 }
 
+// store: another writer's INSERT of the rows from..to, received at at, under index n.
+func (g *genEnv) store(n int, from, to, at int64) error {
+	blk := testBlock(0, 1, from, to, at)
+	r := InsertRequest{Unit: uint32(n + 1), Day: Day(t0, time.UTC)}
+	r.Token = fmt.Sprintf("flows-raw:0:d%d:g0:u%d:s1of1", r.Day, n)
+	for i := range blk.Rows {
+		r.Rows = append(r.Rows, &blk.Rows[i])
+	}
+	return g.f.Insert(context.Background(), r)
+}
+
+func (g *genEnv) mustStore(n int, from, to, at int64) {
+	g.t.Helper()
+	if err := g.store(n, from, to, at); err != nil {
+		g.t.Error(err)
+	}
+}
+
+// storeUncommitted: an INSERT whose outcome is unknown and that did not commit: a part on one replica only.
+func (g *genEnv) storeUncommitted(n int, from, to, at int64) {
+	g.t.Helper()
+	g.f.script = func(InsertRequest) *scripted { return &scripted{replica: "ch-1-1", unk319: true} }
+	defer func() { g.f.script = nil }()
+	if err := g.store(n, from, to, at); err == nil {
+		g.t.Error("want the unknown outcome")
+	}
+}
+
 func vanishedRowStoredMeanwhile(t *testing.T, claim span) {
 	g := newGenEnv(t)
-	store := func(n int, from, to, at int64) {
-		blk := testBlock(0, 1, from, to, at)
-		r := InsertRequest{Unit: uint32(n + 1), Day: Day(t0, time.UTC)}
-		r.Token = fmt.Sprintf("flows-raw:0:d%d:g0:u%d:s1of1", r.Day, n)
-		for i := range blk.Rows {
-			r.Rows = append(r.Rows, &blk.Rows[i])
-		}
-		if err := g.f.Insert(context.Background(), r); err != nil {
-			t.Error(err)
-		}
-	}
-	store(0, 2, 2, t0+600) // another row with the identity (partition 0, offset 2)
+	g.mustStore(0, 2, 2, t0+600) // another row with the identity (partition 0, offset 2)
 	details := 0
 	g.ch.afterDetail = func() {
 		if details++; details == 1 {
-			store(1, claim.from, claim.to, t0)
+			g.mustStore(1, claim.from, claim.to, t0)
 			g.ch.hideDetail = 1
 		}
 	}
@@ -830,6 +856,80 @@ func vanishedRowStoredMeanwhile(t *testing.T, claim span) {
 	if n := g.insertCalls(); n != 2 {
 		t.Errorf("%d INSERTs, want the two of the other writers only", n)
 	}
+}
+
+// The claim's rows lie in an uncommitted part under u0, which is dropped before the detail query reads it. Its
+// writer's retry commits the same rows under the same u0, and one detail answer misses them. The cell shows unit 1
+// both times, but it counts only the second time: the next index is past it, and no token would fence the rows
+// (property seed 3111, with more of these faults).
+func TestVanishedRowCommittedUnderTheSameUnit(t *testing.T) {
+	g := newGenEnv(t)
+	g.storeUncommitted(0, 0, 9, t0)
+	details := 0
+	g.ch.hideDetail = 1 // the part is dropped between the lookup and the detail query
+	g.ch.afterDetail = func() {
+		if details++; details != 1 {
+			return
+		}
+		g.f.mu.Lock()
+		for _, p := range g.f.parts {
+			p.visibleAt = nil
+		}
+		g.f.mu.Unlock()
+		g.mustStore(0, 0, 9, t0)
+		g.ch.hideDetail = 1 // one miss with every replica answering
+	}
+	w, _ := g.sink(Variant{})
+	g.write(w, 1, span{0, 9})
+	g.rollupIs(0, 9, 1)
+	if n := g.insertCalls(); n != 2 {
+		t.Errorf("%d INSERTs, want the two of the other writer only", n)
+	}
+}
+
+// After the settle of a foreign row the claim may still have to wait: for the commit evidence of a unit, or for two
+// answers with the same units. Both show in the gauge, and the claim goes on when they end.
+func TestVanishedRowWaitsVisibly(t *testing.T) {
+	ends := func(t *testing.T, w *Sink, run *claimRun) {
+		t.Helper()
+		run.ends()
+		if w.isBlocked(0) {
+			t.Error("still blocked after the claim ended")
+		}
+	}
+	t.Run("a unit without commit evidence", func(t *testing.T) {
+		g := newGenEnv(t)
+		g.mustStore(0, 2, 2, t0+600)
+		g.storeUncommitted(1, 20, 20, t0)
+		g.ch.hideStates.Store(true)
+		w, _ := g.sink(Variant{})
+		run := g.start(w, 1, span{0, 9})
+		run.holds(5*time.Minute, ReasonVisibility)
+		if n := g.insertCalls(); n != 2 {
+			t.Errorf("%d INSERTs, want none of the claim", n-2)
+		}
+		g.ch.hideStates.Store(false)
+		ends(t, w, run)
+		g.rollupIs(0, 9, 1)
+	})
+	t.Run("the cell's units change all the time", func(t *testing.T) {
+		g := newGenEnv(t)
+		g.mustStore(0, 2, 2, t0+600)
+		var stop atomic.Bool
+		n := 1
+		g.ch.afterDetail = func() {
+			if !stop.Load() {
+				g.mustStore(n, 100+int64(n), 100+int64(n), t0)
+				n++
+			}
+		}
+		w, _ := g.sink(Variant{})
+		run := g.start(w, 1, span{0, 9})
+		run.holds(90*time.Second, ReasonVisibility)
+		stop.Store(true)
+		ends(t, w, run)
+		g.rollupIs(0, 9, 1)
+	})
 }
 
 // Rows mode, rows without provenance: never looked up, so the token alone decides. After a delete and a raise

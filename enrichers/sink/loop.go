@@ -520,6 +520,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		unitless    = map[string]bool{}    // parts without units that held unconfirmed hits (see disagree)
 		vanishSince map[int64]time.Time    // per row: its hit has been invisible with a complete view since
 		vanishUnits map[uint32][]unitRange // the cell's units at the last lookup with such a hit
+		vanishCount []unitRange            // those of them that counted
 		unverified  bool                   // gave up an identical retry: a rollup may be short if rows turn out stored
 		wantKeeper  bool                   // read Keeper's committed parts before each lookup
 		needKeeper  bool                   // send only on Keeper's word (an identical retry was given up)
@@ -673,12 +674,26 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					// A foreign row keeps the hit up while the claim's own row is stored next to it: then this is the
 					// first answer that could show it. Two in a row must miss it, with the same units in the cell.
 					units := s.cellUnits(ci, lk.rawUnits)
-					same := maps.EqualFunc(units, vanishUnits, slices.Equal[[]unitRange])
-					vanishUnits = units
+					// Nor may one have been committed meanwhile: a row in a part that was dropped uncommitted may have
+					// been stored again under the same unit, and the next index is past that one now.
+					if err := s.ensureUnits(ctx, ci, &lk); err != nil {
+						return nil, err
+					}
+					same := maps.EqualFunc(units, vanishUnits, slices.Equal[[]unitRange]) && slices.Equal(lk.units.runs, vanishCount)
+					vanishUnits, vanishCount = units, lk.units.runs
 					// between lookups (lk.at), not by the clock: a stall is not a view that held
 					wait := s.cfg.Settle - lk.at.Sub(newest)
+					if wait <= 0 && lk.units.gap {
+						if err := hold(ReasonVisibility, "a unit's commit evidence is missing", lk); err != nil {
+							return nil, err
+						}
+						continue
+					}
 					if wait <= 0 && !same {
-						wait = s.cfg.BackoffInitial // not a whole settle: other claims may store in the cell all the time
+						// Not a whole settle: other claims may store in the cell all the time. Nor a growing pause: the
+						// longer it is, the less likely are two answers with the same units. It may last: show it.
+						s.setBlocked(ci.partition, ReasonVisibility)
+						wait = s.cfg.BackoffInitial
 					}
 					if wait > 0 {
 						if err := s.sleep(ctx, wait); err != nil {
