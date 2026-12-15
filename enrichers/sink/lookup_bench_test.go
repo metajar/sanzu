@@ -88,11 +88,11 @@ func BenchmarkLookupEndOfDay(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		v, err := s.countUnits(ctx, ci, res.Units)
+		v, err := s.countUnits(ctx, ci, res.Units, 0)
 		if err != nil {
 			b.Fatal(err)
 		}
-		idx = s.index(ci, v)
+		idx, _ = v.next()
 	}
 	b.StopTimer()
 	if idx != 15001 { // units 1..15000 contiguous, then 15001 and a gap: index 15001 (unit 15002)

@@ -1,0 +1,241 @@
+package sink
+
+import (
+	"fmt"
+	"math/rand"
+	"time"
+)
+
+// The operator of the states sweep: deletes, partition drops, lost replicas, lost logs, raises.
+
+// raiseGen raises the generation and waits until every replica that is up shows it.
+func (s *statesSim) raiseGen(wait, lag time.Duration) {
+	s.fake.raise(wait, lag)
+	s.mu.Lock()
+	s.raisedAt = time.Now()
+	s.mu.Unlock()
+	time.Sleep(lag + time.Second)
+}
+
+func (s *statesSim) pick(n int) (i int) {
+	s.draw(func(r *rand.Rand) { i = r.Intn(n) })
+	return i
+}
+
+// rewind moves the committed offsets back to the first of the rows, or marks the rows as not coming back.
+func (s *statesSim) replay(gone map[identity]bool, replay bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id := range gone {
+		kp := s.kparts[id.p]
+		if id.o >= kp.committed {
+			continue // still to be read
+		}
+		if replay {
+			kp.committed = id.o
+		}
+	}
+	if replay {
+		return
+	}
+	if s.gone == nil {
+		s.gone = map[identity]bool{}
+	}
+	for id := range gone {
+		if id.o < s.kparts[id.p].committed {
+			s.gone[id] = true
+		}
+	}
+}
+
+// deleteRows deletes a whole cell, its top units, one of its middle units, part of a unit, or any range of
+// offsets, with or without the rollups' rows. It returns "" if there was nothing to delete.
+func (s *statesSim) deleteRows() (kind string, gone map[identity]bool) {
+	f := s.fake
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g := f.maxGen()
+	cells := map[cellGen]uint32{} // the highest unit
+	var order []cellGen
+	for _, p := range f.parts {
+		if p.inKeeper && p.unit > 0 && len(p.rows) > 0 {
+			c := cellGen{p.rows[0].p, p.day, p.shard, p.gen}
+			if cells[c] == 0 {
+				order = append(order, c)
+			}
+			cells[c] = max(cells[c], p.unit)
+		}
+	}
+	if len(order) == 0 {
+		return "", nil
+	}
+	var cur []cellGen
+	for _, c := range order {
+		if c.gen == g {
+			cur = append(cur, c)
+		}
+	}
+	if len(cur) == 0 {
+		cur = order
+	}
+	c := cur[s.pick(len(cur))]
+	top := cells[c]
+	in := func(p *fpart) bool {
+		return p.inKeeper && len(p.rows) > 0 && cellGen{p.rows[0].p, p.day, p.shard, p.gen} == c
+	}
+	rollups := s.chance(0.65)
+	var match func(p *fpart, r frow) bool
+	switch k := s.pick(5); {
+	case k == 0:
+		kind = "cell"
+		match = func(p *fpart, _ frow) bool { return in(p) }
+	case k == 1 || k == 2 && top < 3:
+		kind = "top"
+		from := top - uint32(s.pick(min(int(top), 3)))
+		match = func(p *fpart, _ frow) bool { return in(p) && p.unit >= from }
+	case k == 2:
+		kind = "middle"
+		u := 1 + uint32(s.pick(int(top)-1))
+		match = func(p *fpart, _ frow) bool { return in(p) && p.unit == u }
+	case k == 3:
+		kind = "part"
+		var big []*fpart
+		for _, p := range f.parts {
+			if in(p) && len(p.rows) > 1 {
+				big = append(big, p)
+			}
+		}
+		if len(big) == 0 {
+			return "", nil
+		}
+		x := big[s.pick(len(big))]
+		cut := x.rows[1+s.pick(len(x.rows)-1)].o
+		match = func(p *fpart, r frow) bool { return p == x && r.o >= cut }
+	default:
+		kind = "range"
+		lo := int64(s.pick(s.st.rows))
+		hi := lo + int64(s.pick(s.st.rows))
+		match = func(_ *fpart, r frow) bool { return r.p == c.p && r.o >= lo && r.o <= hi }
+	}
+	gone = f.deleteWhere(rollups, match)
+	if len(gone) == 0 {
+		return "", nil
+	}
+	f.note("DELETE %s of %+v: %d rows, rollups too: %v", kind, c, len(gone), rollups)
+	if !rollups {
+		kind += "_raw_only"
+	}
+	return kind, gone
+}
+
+// dropDay drops a day's partition on raw, on every shard or on one.
+func (s *statesSim) dropDay() (kind string, gone map[identity]bool) {
+	rows := s.kparts[s.pick(len(s.kparts))].rows
+	day, only := Day(rows[s.pick(len(rows))].Time, time.UTC), -1
+	if s.pick(3) == 0 {
+		only = s.pick(s.st.shards)
+	}
+	kind = "drop_partition"
+	rollups := s.chance(0.7)
+	if !rollups {
+		kind += "_raw_only"
+	}
+	gone = map[identity]bool{}
+	s.fake.mu.Lock()
+	defer s.fake.mu.Unlock()
+	for shard := 0; shard < s.st.shards; shard++ {
+		if only < 0 || shard == only {
+			for id := range s.fake.dropRawDay(shard, day, rollups) {
+				gone[id] = true
+			}
+		}
+	}
+	return kind, gone
+}
+
+// loseReplica: a replica that alone holds a committed part fails for good and is dropped. It waits for such a
+// part while the writers run; "" if none came.
+func (s *statesSim) loseReplica() string {
+	if s.st.reps < 2 || len(s.fake.dropped) > 0 {
+		return ""
+	}
+	for end := time.Now().Add(20 * time.Minute); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
+		s.fake.mu.Lock()
+		r := s.fake.onlyCopy()
+		s.fake.mu.Unlock()
+		if r != "" {
+			s.fake.setDown([]string{r}, time.Now().Add(365*24*time.Hour))
+			time.Sleep(s.dur(time.Second, 30*time.Minute))
+			return r
+		}
+	}
+	return ""
+}
+
+// loseQueryLog: query_log rows are gone, on every replica or on one, all or the newest or oldest.
+func (s *statesSim) loseQueryLog() {
+	from, to := time.Time{}, time.Now().Add(time.Hour)
+	at := time.Now().Add(-s.dur(time.Minute, 2*time.Hour))
+	switch s.pick(4) {
+	case 0:
+		from = at
+	case 1:
+		to = at
+	}
+	reps := s.fake.allReplicas()
+	if s.chance(0.4) {
+		i := s.pick(len(reps))
+		reps = reps[i : i+1]
+	}
+	s.reach.add("query_log_lost", 1)
+	for _, r := range reps {
+		s.fake.loseLogs(r, from, to)
+	}
+}
+
+// onCall is the operator who answers SanzuSinkPartitionBlocked{reason="unit_missing"}: it raises the generation some
+// time after the sink reports it. A report without a missing unit is a violation.
+func (s *statesSim) onCall() {
+	defer s.loops.Done()
+	for s.nap(s.dur(2*time.Minute, 20*time.Minute)) {
+		s.mu.Lock()
+		var ps []*proc
+		for i, on := range s.live {
+			if on {
+				ps = append(ps, s.slots[i])
+			}
+		}
+		recent := time.Since(s.raisedAt) < 20*time.Minute
+		s.mu.Unlock()
+		missing := false
+		for _, p := range ps {
+			sk := p.w.sink.(*Sink)
+			sk.bmu.Lock()
+			held := map[int32]blockedState{}
+			for part, b := range sk.blocked {
+				if b.reason == ReasonUnitMissing {
+					held[part] = b
+				}
+			}
+			sk.bmu.Unlock()
+			for part := range held {
+				s.fake.mu.Lock()
+				real := s.fake.unitMissing(part)
+				s.fake.mu.Unlock()
+				if !real && !recent {
+					s.mu.Lock()
+					s.wrong = append(s.wrong, fmt.Sprintf("HOLD: W%d reports unit_missing for partition %d, and no unit is missing", p.w.id, part))
+					s.mu.Unlock()
+				}
+				missing = true
+			}
+		}
+		if !missing || recent {
+			continue
+		}
+		s.ops <- struct{}{} // not while Connect is being stopped or started
+		s.reach.add("hold_unit_missing_then_raise", 1)
+		s.raiseGen(15*time.Minute, 30*time.Second)
+		<-s.ops
+	}
+}

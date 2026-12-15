@@ -7,7 +7,6 @@ import (
 	"math/rand"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,18 +14,38 @@ import (
 
 // vclock is a shared virtual clock: Sleep advances it instead of waiting, so
 // timeouts of minutes elapse in microseconds and tests stay fast.
-type vclock struct{ ns atomic.Int64 }
+//
+// wall: use package time instead (the states sweep runs in a testing/synctest bubble, whose time only
+// moves when every goroutine waits: concurrent sleeps overlap, as on a real cluster, instead of adding up).
+type vclock struct {
+	ns   atomic.Int64
+	wall bool
+}
 
 func newVClock() *vclock {
 	c := &vclock{}
 	c.ns.Store(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).UnixNano())
 	return c
 }
-func (c *vclock) Now() time.Time      { return time.Unix(0, c.ns.Load()).UTC() }
-func (c *vclock) Add(d time.Duration) { c.ns.Add(int64(d)) }
+func (c *vclock) Now() time.Time {
+	if c.wall {
+		return time.Now().Round(0).UTC()
+	}
+	return time.Unix(0, c.ns.Load()).UTC()
+}
+func (c *vclock) Add(d time.Duration) {
+	if c.wall {
+		time.Sleep(d)
+		return
+	}
+	c.ns.Add(int64(d))
+}
 func (c *vclock) Sleep(ctx context.Context, d time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if c.wall {
+		return realSleep(ctx, d)
 	}
 	c.ns.Add(int64(d))
 	runtime.Gosched()
@@ -56,7 +75,7 @@ type fpart struct {
 	shard       int
 	day         int
 	token       string
-	unit        uint32 // sanzu_unit of its rows (one INSERT, one unit)
+	gen, unit   uint32 // sanzu_unit of its rows (one INSERT, one unit)
 	rows        []frow
 	mvDropped   bool // the INSERT that created it was cancelled after the raw commit (rollup pushes lost)
 	local       string
@@ -95,9 +114,10 @@ type fakeCH struct {
 	S     int
 	reps  [][]string
 
-	// created: per INSERT attempt (query id) whether it created a committed raw part (part_log NewPart
-	// without error) or not (deduplicated, or an uncommitted 319 part). Absent: no log entry.
-	created map[string]bool
+	// logs: system.query_log, system.part_log and sanzu.sink_generation (sim_log.go)
+	logs serverLogs
+	// truth: what happened to every rollup push (sim_truth.go)
+	truth *truth
 	// script (test hook): forces the outcome of an INSERT before the random faults are drawn
 	script func(req InsertRequest) *scripted
 	// mislabel (test hook): the identity a row is stored under (its JSON says another partition,
@@ -108,6 +128,7 @@ type fakeCH struct {
 	nextID     int
 	shardSeq   map[int]int
 	keeper     []*keeperTable // 0 raw, 1.. rollups
+	disk       diskStats      // power-loss reach counters (sim_disk.go)
 	rollup     []map[identity]int
 	mvFail     map[bkey]int
 	down       map[string]time.Time
@@ -119,15 +140,12 @@ type fakeCH struct {
 	ops        int
 
 	insertCalls, lookupCalls int
+	silentLookups            int // lookups answered while every replica of some shard was silent
 	insertSizes              []int
 	dataErrCalls             int
 	trace                    map[identity][]string
 	evlog                    []string
 	logOn                    bool
-	sig                      map[bkey]string
-	mismatch                 int
-	staleDropped             map[[2]int64]bool             // positions of a cancelled INSERT's part seen only after identical_retry_timeout: the documented residual
-	mvTouched                map[[2]int64]bool             // (partition, offset) of rows whose rollup push failed inside ClickHouse, or was retried under a token whose push failed
 	extraInsert              func(req InsertRequest) error // test hook, may fail an INSERT before any effect
 	afterInsert              func(req InsertRequest)       // test hook, after an INSERT's effect (f.mu held)
 	dropMV                   func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
@@ -143,12 +161,13 @@ type fakeCH struct {
 	// is about now; evictLag: the table's cleanup runs late, or its window is longer)
 	winSec   time.Duration
 	evictLag []time.Duration
-	tokenLog map[bkey]*TokenUse // query_log: INSERT attempts per (shard, claim day, token)
-	logDark  bool               // UnitsUsed/TokenUse: a replica did not answer
 	// evictByNewest: the time window is relative to each table's newest record (ClickHouse's rule: a shard
 	// without INSERTs keeps its records), not to now
 	evictByNewest bool
 	otherSeq      int // otherWriters calls
+	// states (sim_states.go; nil: off): each table evicts on its own cleanup schedule, whole shards go
+	// down, a query loses a replica part way
+	states *simStates
 }
 
 // scripted is a forced INSERT outcome (fakeCH.script).
@@ -166,7 +185,7 @@ func newFake(clock *vclock, seed int64, S int, cfg faultCfg) *fakeCH {
 // newFakeR: R replicas per shard.
 func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 	f := &fakeCH{clock: clock, rng: rand.New(rand.NewSource(seed)), cfg: cfg, S: S,
-		mvFail: map[bkey]int{}, sig: map[bkey]string{}, down: map[string]time.Time{}, bad: map[identity]bool{}, created: map[string]bool{}}
+		mvFail: map[bkey]int{}, down: map[string]time.Time{}, bad: map[identity]bool{}}
 	if cfg.window == 0 {
 		f.cfg.window = 100000
 	}
@@ -177,6 +196,7 @@ func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 		}
 		f.reps = append(f.reps, reps)
 	}
+	f.truth = newTruth(cfg.rollups)
 	for i := 0; i <= cfg.rollups; i++ {
 		f.keeper = append(f.keeper, &keeperTable{has: map[bkey]bool{}, at: map[bkey]time.Time{}, created: map[int]int64{}})
 		if i > 0 {
@@ -212,17 +232,6 @@ func (f *fakeCH) forget(j int, k bkey) {
 			break
 		}
 	}
-}
-
-// logToken writes a query_log entry for an INSERT under token now (the INSERT that made a ghost's record).
-func (f *fakeCH) logToken(shard, day int, token string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.tokenLog == nil {
-		f.tokenLog = map[bkey]*TokenUse{}
-	}
-	now := f.clock.Now()
-	f.tokenLog[bkey{shard, day, token}] = &TokenUse{First: now, Last: now}
 }
 
 // expireKeeper drops every deduplication record (the cell was idle longer than the window).
@@ -270,6 +279,7 @@ func (f *fakeCH) tick() {
 	f.clock.Add(time.Millisecond)
 	f.mu.Lock()
 	f.ops++
+	f.clearDue()
 	if f.cfg.pDown > 0 && f.rng.Float64() < f.cfg.pDown {
 		reps := f.allReplicas()
 		r := reps[f.rng.Intn(len(reps))]
@@ -352,8 +362,14 @@ func (f *fakeCH) register(table int, k bkey) {
 	t := f.keeper[table]
 	t.has[k] = true
 	t.at[k] = f.clock.Now()
+	if f.states != nil {
+		t.at[k] = f.states.ctime(t, t.at[k], table)
+	}
 	t.order = append(t.order, k)
 	t.created[k.shard]++
+	if f.states != nil {
+		return // the count window is applied by the cleanup too
+	}
 	for len(t.order) > f.cfg.window {
 		delete(t.has, t.order[0])
 		delete(t.at, t.order[0])
@@ -363,6 +379,10 @@ func (f *fakeCH) register(table int, k bkey) {
 
 // evict applies the time window (winSec), each table with its own lag. Caller holds f.mu.
 func (f *fakeCH) evict() {
+	if f.states != nil {
+		f.cleanups()
+		return
+	}
 	if f.winSec == 0 {
 		return
 	}
@@ -406,54 +426,19 @@ func (f *fakeCH) deleteRows(p int32, lo, hi int64) {
 		for id := range m {
 			if id.p == p && id.o >= lo && id.o <= hi {
 				delete(m, id)
+				f.truth.deleted(id, true)
 			}
 		}
 	}
-}
-
-func (f *fakeCH) UnitsUsed(ctx context.Context, topic string, day int, replicas []string, since time.Time) (map[int32]int, bool, error) {
-	f.tick()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.logDark || f.anyDown(replicas) {
-		return nil, false, nil
-	}
-	shard := f.shardOf(replicas)
-	out := map[int32]int{}
-	for k, u := range f.tokenLog {
-		if k.shard != shard || k.day != day || u.Last.Before(since) {
-			continue
-		}
-		var p int32
-		var d, n, sh int
-		if c, _ := fmt.Sscanf(strings.TrimPrefix(k.token, topic+":"), "%d:d%d:u%d:s%d", &p, &d, &n, &sh); c != 4 || d != day {
-			continue
-		}
-		if m, ok := out[p]; !ok || n > m {
-			out[p] = n
-		}
-	}
-	return out, true, nil
-}
-
-func (f *fakeCH) TokenUse(ctx context.Context, token string, day int, replicas []string) (TokenUse, bool, bool, error) {
-	f.tick()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.logDark || f.anyDown(replicas) {
-		return TokenUse{}, false, false, nil
-	}
-	u := f.tokenLog[bkey{f.shardOf(replicas), day, token}]
-	if u == nil {
-		return TokenUse{}, false, true, nil
-	}
-	return *u, true, true, nil
 }
 
 func (f *fakeCH) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error) {
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(shard) {
+		return nil, errConn // no replica of the shard names the tables' Keeper paths
+	}
 	f.evict()
 	var out []DedupEdge
 	for j, t := range f.keeper {
@@ -469,6 +454,12 @@ func (f *fakeCH) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error)
 			if len(ats) >= f.cfg.window {
 				e.NthNewest = ats[len(ats)-f.cfg.window]
 			}
+			if f.states != nil { // system.zookeeper's ctime, read in whole seconds
+				e.Oldest, e.Newest = e.Oldest.Truncate(time.Second), e.Newest.Truncate(time.Second)
+				if !e.NthNewest.IsZero() {
+					e.NthNewest = e.NthNewest.Truncate(time.Second)
+				}
+			}
 		}
 		out = append(out, e)
 	}
@@ -479,6 +470,9 @@ func (f *fakeCH) DedupStats(ctx context.Context, shard int) ([]DedupStat, error)
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(shard) {
+		return nil, errConn // no replica of the shard names the tables' Keeper paths
+	}
 	f.evict()
 	var out []DedupStat
 	for j, t := range f.keeper {
@@ -503,9 +497,15 @@ func (f *fakeCH) otherWriters(shard, n int) {
 
 // otherWritersLocked: otherWriters with f.mu held (from a hook).
 func (f *fakeCH) otherWritersLocked(shard, n int) {
+	if f.states != nil {
+		f.evict() // the cleanups due before these records
+	}
 	f.otherSeq++
 	for i := 0; i < n; i++ {
 		k := bkey{shard, 0, fmt.Sprintf("other:%d:%d", f.otherSeq, i)}
+		if f.states != nil {
+			k.day = f.states.otherDay()
+		}
 		for j := range f.keeper {
 			f.register(j, k)
 		}
@@ -536,6 +536,12 @@ func (f *fakeCH) shardOf(replicas []string) int {
 }
 
 func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
+	err := f.insert(ctx, req)
+	f.attemptEnded(req.QueryID, err)
+	return err
+}
+
+func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 	f.tick()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -543,17 +549,6 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 	f.mu.Lock()
 	f.insertCalls++
 	f.evict()
-	if req.Token != "" {
-		if f.tokenLog == nil {
-			f.tokenLog = map[bkey]*TokenUse{}
-		}
-		k, now := bkey{req.Shard, req.Day, req.Token}, f.clock.Now()
-		if u := f.tokenLog[k]; u == nil {
-			f.tokenLog[k] = &TokenUse{First: now, Last: now}
-		} else {
-			u.Last = now
-		}
-	}
 	f.insertSizes = append(f.insertSizes, len(req.Rows))
 	if f.extraInsert != nil {
 		if err := f.extraInsert(req); err != nil {
@@ -614,6 +609,9 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 	if f.afterInsert != nil {
 		defer f.afterInsert(req) // runs before the unlock
 	}
+	finished := false // without an error in the server: what its query_log says (the answer may be lost)
+	initiator := f.initiator(rep)
+	defer func() { f.logQuery(req, rep, initiator, finished) }()
 	if errBefore {
 		return errConn
 	}
@@ -622,6 +620,12 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 		return dataErr()
 	}
 	f.sweep()
+	if f.states != nil {
+		if f.isDown(rep) {
+			return errConn // the replica went down while it worked on the INSERT
+		}
+		f.evict()
+	}
 	if f.logOn {
 		defer func() {
 			lo, hi := int64(1<<62), int64(-1)
@@ -655,20 +659,27 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 	for _, d := range days {
 		k := bkey{req.Shard, d, req.Token}
 		rows := byDay[d]
-		if req.Token != "" {
-			sg := fmt.Sprint(len(rows), rows[0].Offset, rows[len(rows)-1].Offset)
-			if old, ok := f.sig[k]; ok && old != sg {
-				f.mismatch++ // same token, different content: a deduplicated loser (design hole, see report)
-			} else if !ok && !(unk && !committed319) {
-				f.sig[k] = sg
+		if f.states != nil && req.Token != "" {
+			if !f.keeper[0].has[k] {
+				f.newLife(k)
 			}
+			var held []int // the tables that deduplicate it: all or none, or a rollup goes wrong
+			for j := range f.keeper {
+				if f.keeper[j].has[k] {
+					held = append(held, j)
+				}
+			}
+			f.note("VERDICT %s: %d of %d tables hold its record %v", req.Token, len(held), len(f.keeper), held)
+		}
+		if req.Token != "" {
+			f.noteUse(k, req.Partition, req.Gen, req.Unit)
 		}
 		if req.Token == "" || !f.keeper[0].has[k] {
 			if f.shardSeq == nil {
 				f.shardSeq = map[int]int{}
 			}
 			f.shardSeq[req.Shard]++
-			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, unit: req.Unit, local: rep, created: now,
+			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, gen: req.Gen, unit: req.Unit, local: rep, created: now,
 				visibleAt: map[string]time.Time{}}
 			f.nextID++
 			for _, row := range rows {
@@ -692,6 +703,9 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 					p.visibleAt[rr] = now.Add(act)
 				} else {
 					p.visibleAt[rr] = now.Add(act + lag)
+					if u, ok := f.down[rr]; ok && f.states != nil && u.After(now) {
+						p.visibleAt[rr] = u.Add(act + lag) // fetched once the replica is back
+					}
 				}
 			}
 			if unk && !committed319 {
@@ -702,18 +716,23 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 					p.discardAt = now.Add(time.Hour)
 				}
 				f.parts = append(f.parts, p)
-				f.logCreated(req.QueryID, false)
+				f.logPart(req.QueryID, rep, false)
 				continue
 			}
 			p.inKeeper = true
 			f.parts = append(f.parts, p)
-			f.logCreated(req.QueryID, true)
+			f.logPart(req.QueryID, rep, true)
 			if req.Token != "" {
 				f.register(0, k)
+				f.truth.raw[k] = idsOf(rows)
+				f.truth.commit(k, req.Partition, req.Gen, req.Unit)
+				if req.Unit > 0 && req.Gen < f.maxGen() {
+					f.logs.oldGenCommits++
+				}
 			}
 		}
 		if req.Token != "" && f.keeper[0].has[k] {
-			f.logCreated(req.QueryID, false) // deduplicated (part_log error 389), unless an earlier day created
+			f.logPart(req.QueryID, rep, false) // deduplicated (part_log error 389), unless an earlier day created
 		}
 		if unk && !committed319 {
 			continue
@@ -725,17 +744,7 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 				}
 			}
 			// the query died after the raw commit: its rollup pushes are lost, nothing is registered.
-			// Later INSERTs under this token (a longer claim of the next owner) push their rows to the
-			// starved rollup: those positions are touched as well (as for a failed push).
-			if _, ok := f.mvFail[k]; !ok {
-				f.mvFail[k] = 0
-			}
-			for _, row := range rows {
-				if f.mvTouched == nil {
-					f.mvTouched = map[[2]int64]bool{}
-				}
-				f.mvTouched[[2]int64{int64(row.Partition), row.Offset}] = true
-			}
+			f.truth.pushFailed(1, k, func(j int) bool { return f.keeper[j].has[k] })
 			return context.Canceled
 		}
 		// materialized views push to the rollups, each deduplicated by the same token
@@ -752,16 +761,9 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 					f.mvFail[k] = n
 				}
 			}
-			if _, failed := f.mvFail[k]; failed {
-				if f.mvTouched == nil {
-					f.mvTouched = map[[2]int64]bool{}
-				}
-				for _, row := range rows {
-					f.mvTouched[[2]int64{int64(row.Partition), row.Offset}] = true
-				}
-			}
 			if n := f.mvFail[k]; n > 0 && j == mvIdx {
 				f.mvFail[k] = n - 1
+				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
 				return NewCHError(500, 0, "Code: 999. DB::Exception: Keeper hiccup in materialized view")
 			}
 			for _, row := range rows {
@@ -771,12 +773,17 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 					f.trace[id] = append(f.trace[id], fmt.Sprintf("rollup%d tok=%s nrows=%d first=%d", j, req.Token, len(req.Rows), req.Rows[0].Offset))
 				}
 			}
+			f.truth.pushed(j, k, rows)
 			f.register(j, k)
+			if f.states != nil {
+				f.states.pushed[pushKey{j, k}] = true
+			}
 		}
 	}
 	if unk {
 		return NewCHError(500, 319, "Code: 319. DB::Exception: Unknown status, client must retry (UNKNOWN_STATUS_OF_INSERT)")
 	}
+	finished = true
 	if lost {
 		return errors.New("read: timeout awaiting response headers")
 	}
@@ -788,11 +795,18 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lookupCalls++
+	if f.unreachable(-1) {
+		return LookupResult{}, errConn
+	}
+	lost, lostParts := f.loseReplica()
 	if f.rng.Float64() < f.cfg.pLookupErr {
 		return LookupResult{}, errConn
 	}
 	f.sweep()
 	now := f.clock.Now()
+	if f.wholeShardDown() {
+		f.silentLookups++
+	}
 	want := map[int64]bool{}
 	for _, o := range q.Offsets {
 		want[o] = true
@@ -805,10 +819,16 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 			if f.isDown(r) || f.lookupSkip[r] {
 				continue
 			}
-			answered = append(answered, r)
+			if r != lost {
+				answered = append(answered, r)
+			}
+			read := 0
 			for _, p := range f.parts {
 				if p.day != q.Day || !p.visibleOn(r, now) {
 					continue
+				}
+				if read++; r == lost && read > lostParts {
+					break // the replica went away part way: what it sent so far is in the answer
 				}
 				inCell := false
 				for _, row := range p.rows {
@@ -820,7 +840,7 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 					}
 				}
 				if inCell && p.unit > 0 {
-					units = append(units, UnitPart{Lo: p.unit, Hi: p.unit, Part: f.partName(p), Replica: r})
+					units = append(units, UnitPart{Gen: p.gen, Lo: p.unit, Hi: p.unit, Part: f.partName(p), Replica: r})
 				}
 			}
 		}
@@ -833,6 +853,9 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 		}
 	}
 	res := LookupResult{Answered: answered, Units: units}
+	for _, r := range answered {
+		res.Gens = append(res.Gens, f.genOf(r))
+	}
 	for o := range hits {
 		res.Hits = append(res.Hits, o)
 	}
@@ -847,6 +870,9 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return nil, nil, errConn
+	}
 	f.sweep()
 	now := f.clock.Now()
 	want := map[int64]bool{}
@@ -855,27 +881,26 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 	}
 	var out []PartHit
 	var answered []string
+	lost, lostParts := f.loseReplica()
 	for _, reps := range f.reps {
 		for _, r := range reps {
 			if f.isDown(r) {
 				continue
 			}
-			answered = append(answered, r)
+			if r != lost {
+				answered = append(answered, r)
+			}
+			read := 0
 			for _, p := range f.parts {
 				if p.day != q.Day || !p.visibleOn(r, now) {
 					continue
 				}
+				if read++; r == lost && read > lostParts {
+					break
+				}
 				for _, row := range p.rows {
 					if row.p == q.Partition && want[row.o] {
 						name := f.partName(p)
-						// the documented residual: a part first seen older than identical_retry_timeout (the sink was
-						// away for that long) whose rollup push failed cannot be healed by an identical re-send
-						if (p.mvDropped || f.mvTouched[[2]int64{int64(row.p), row.o}]) && now.Sub(p.created) >= 10*time.Minute {
-							if f.staleDropped == nil {
-								f.staleDropped = map[[2]int64]bool{}
-							}
-							f.staleDropped[[2]int64{int64(row.p), row.o}] = true
-						}
 						out = append(out, PartHit{Offset: row.o, Time: row.t, Part: name, Replica: r,
 							Age: now.Sub(p.created), InKeeper: p.inKeeper})
 					}
@@ -890,6 +915,9 @@ func (f *fakeCH) FetchesPending(ctx context.Context, day, shard int) (bool, erro
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return false, errConn
+	}
 	f.sweep()
 	now := f.clock.Now()
 	if f.logOn {
@@ -916,9 +944,9 @@ func (f *fakeCH) FetchesPending(ctx context.Context, day, shard int) (bool, erro
 
 // settle heals everything: all replicas up, all lag over, all unknown outcomes resolved.
 func (f *fakeCH) settle() {
+	f.clock.Add(24 * time.Hour) // not under the lock: a goroutine that waits for it would stop a synctest bubble's time
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.clock.Add(24 * time.Hour)
 	f.down = map[string]time.Time{}
 	f.sweep()
 }
@@ -944,6 +972,9 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return nil, "", errConn
+	}
 	f.originsSince = append(f.originsSince, sinceSeen)
 	defer func() {
 		if f.mvLogLag > 0 {
@@ -991,6 +1022,12 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 func (f *fakeCH) mvPushed(p *fpart) bool {
 	k := bkey{p.shard, p.day, p.token}
 	for j := 1; j <= f.cfg.rollups; j++ {
+		if f.states != nil {
+			if !f.states.pushed[pushKey{j, k}] { // part_log knows, whatever happened to the record since
+				return false
+			}
+			continue
+		}
 		if !f.keeper[j].has[k] {
 			return false
 		}
@@ -1004,6 +1041,9 @@ func (f *fakeCH) PartRows(ctx context.Context, day int, partition int32, block i
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return nil, nil, errConn
+	}
 	f.sweep()
 	var answered []string
 	for _, reps := range f.reps {
@@ -1036,7 +1076,7 @@ func (f *fakeCH) PartRows(ctx context.Context, day int, partition int32, block i
 		}
 		for _, row := range p.rows {
 			if row.p == partition {
-				out = append(out, RawRow{Offset: row.o, Time: row.t, Unit: p.unit})
+				out = append(out, RawRow{Offset: row.o, Time: row.t, Gen: p.gen, Unit: p.unit})
 			}
 		}
 	}
@@ -1050,19 +1090,14 @@ func (f *fakeCH) partName(p *fpart) string {
 	return fmt.Sprintf("p%d", p.seq)
 }
 
-// logCreated records an INSERT attempt in the fake's part_log (a created part is never overwritten).
-func (f *fakeCH) logCreated(qid string, created bool) {
-	if qid == "" || f.created[qid] {
-		return
-	}
-	f.created[qid] = created
-}
-
 // PartStates: age and Keeper listing of the named parts on the shard's live replicas.
 func (f *fakeCH) PartStates(ctx context.Context, day int, shard int, names []string) ([]PartState, []string, error) {
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return nil, nil, errConn
+	}
 	f.sweep()
 	now := f.clock.Now()
 	want := map[string]bool{}
@@ -1092,6 +1127,12 @@ func (f *fakeCH) KeeperParts(ctx context.Context, day int, shard int) (KeeperVie
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return KeeperView{}, false, errConn
+	}
+	if f.unreachable(shard) {
+		return KeeperView{}, false, nil // no replica of the shard names the table's Keeper path: no evidence
+	}
 	f.sweep()
 	now := f.clock.Now()
 	var out KeeperView
@@ -1146,24 +1187,49 @@ func (f *fakeCH) lostWithDropped(p *fpart, now time.Time) bool {
 	return on
 }
 
-// InsertCreated: the fake's part_log by query id.
-func (f *fakeCH) InsertCreated(ctx context.Context, day int, shard int, qids []string) (bool, bool, error) {
-	f.tick()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.noQueryLog {
-		return false, false, nil
-	}
-	if f.originsErr != nil {
-		return false, false, f.originsErr
-	}
-	known := false
-	for _, q := range qids {
-		c, ok := f.created[q]
-		if c {
-			return true, true, nil
+// wholeShardDown: every replica of some shard is silent. Caller holds f.mu.
+func (f *fakeCH) wholeShardDown() bool {
+	for _, reps := range f.reps {
+		all := len(reps) > 0
+		for _, r := range reps {
+			all = all && (f.isDown(r) || f.dropped[r])
 		}
-		known = known || ok
+		if all {
+			return true
+		}
 	}
-	return false, known, nil
+	return false
+}
+
+// unequalShards counts the (partition, day, generation) cells whose shards used different numbers of units.
+func (f *fakeCH) unequalShards() (n int) {
+	type cell struct {
+		p   int32
+		day int
+		gen uint32
+	}
+	units := map[cell]map[int]map[uint32]bool{}
+	for _, p := range f.parts {
+		if !p.inKeeper || p.unit == 0 || len(p.rows) == 0 {
+			continue
+		}
+		c := cell{p.rows[0].p, p.day, p.gen}
+		if units[c] == nil {
+			units[c] = map[int]map[uint32]bool{}
+		}
+		if units[c][p.shard] == nil {
+			units[c][p.shard] = map[uint32]bool{}
+		}
+		units[c][p.shard][p.unit] = true
+	}
+	for _, by := range units {
+		sizes := map[int]bool{}
+		for _, u := range by {
+			sizes[len(u)] = true
+		}
+		if len(by) > 1 && len(sizes) > 1 {
+			n++
+		}
+	}
+	return n
 }

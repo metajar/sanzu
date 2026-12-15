@@ -46,8 +46,8 @@ q "SELECT 1" >/dev/null 2>&1 || fail "ClickHouse HTTP not answering on $URL"
 for r in $REPLICAS; do
     ddl=$(chx "$r" -q "SELECT create_table_query FROM system.tables WHERE database = 'sanzu' AND name = 'flows_local' FORMAT TSVRaw")
     # the column and the projection are part of the table definition, with the small granularity
-    printf '%s' "$ddl" | tr -s ' \n' ' ' | grep -q '`sanzu_unit` UInt32 DEFAULT 0' ||
-        fail "$r: flows_local has no column sanzu_unit UInt32 DEFAULT 0 (migration 0203 / 0215): $ddl"
+    printf '%s' "$ddl" | tr -s ' \n' ' ' | grep -q '`sanzu_unit` UInt64 DEFAULT 0' ||
+        fail "$r: flows_local has no column sanzu_unit UInt64 DEFAULT 0 (migration 0203 / 0215): $ddl"
     printf '%s' "$ddl" | tr -s ' \n' ' ' | grep -q 'PROJECTION prov_units (SELECT toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024), sanzu_unit, groupBitmapState(kafka_offset) GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024), sanzu_unit) WITH SETTINGS (index_granularity = 64)' ||
         fail "$r: flows_local has no projection prov_units as migrations 0203 / 0215 define it: $ddl"
     printf '%s' "$ddl" | grep -q 'PROJECTION prov_bm' && fail "$r: flows_local still has projection prov_bm (0215 drops it): $ddl"

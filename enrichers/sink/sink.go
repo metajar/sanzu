@@ -37,10 +37,15 @@ type Sink struct {
 	cmu   sync.Mutex
 	cells map[cellKey]*cellState // what this process proved about each cell's units
 
+	genSeen atomic.Uint32 // the highest generation a lookup returned
+	// plainUsable: rows mode, the generation read at start-up may be used for rows without provenance
+	plainUsable atomic.Bool
+
 	wmu   sync.Mutex
-	used  map[[2]int]*unitsUsed // window-edge guard: the highest unit each partition used, per day and shard
-	agree map[int]agreeState    // window-edge guard: per shard, since when its tables hold the same record set
+	hist  map[int]*shardHistory // per shard: the units INSERTs used (history.go)
 	spans map[int]*spanState    // span guard: per shard, the last read of its record counters
+
+	futureWarned sync.Map // partition (int32) -> time.Time of the last WARN about rows from the future (expired.go)
 
 	qidPrefix string
 	qidSeq    atomic.Uint64
@@ -121,6 +126,14 @@ func (s *Sink) Start(ctx context.Context) error {
 			return fmt.Errorf("sink: server time zone %q: %w", topo.Timezone, err)
 		}
 		s.loc.Store(loc)
+	}
+	s.startExpired(topo)
+	if s.cfg.Mode == "rows" {
+		_, why, err := s.readGeneration(ctx)
+		if err != nil {
+			return fmt.Errorf("sink: the generation (sanzu.sink_generation) could not be read at start-up: %w", err)
+		}
+		s.plainUsable.Store(why == "" || s.cfg.Variant.NoUsableWait)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -360,6 +373,15 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 				s.cfg.Metrics.Rows("dlq", 1)
 				continue
 			}
+			if err := s.expired(r); err != nil {
+				results[bi].Failures = append(results[bi].Failures, RowFailure{Index: i, Err: err})
+				s.cfg.Metrics.Rows("dlq", 1)
+				if em, ok := s.cfg.Metrics.(ExpiredMetrics); ok {
+					em.ExpiredRows(1)
+				}
+				continue
+			}
+			s.noteFuture(r)
 			if r.HasProvenance() {
 				id := identity{r.Partition, r.Offset, r.Time}
 				if seen[id] {
@@ -490,14 +512,45 @@ func (s *Sink) reporter() {
 	}
 }
 
+// TopologyBackend is optional on Backend: the topology alone, without the start-up checks. The periodic
+// refresh reads it every TopologyRefresh, so it must stay cheap. DedupWindowSeconds is 0 when it was not read;
+// Timezone, RawTTL and Warnings are the start-up check's. A Backend without it is refreshed through Check.
+type TopologyBackend interface {
+	Topology(ctx context.Context) (Topology, error)
+}
+
+var _ TopologyBackend = (*HTTPBackend)(nil)
+
+// readTopology reads the current topology for the refresh; what only the start-up check reads is kept.
+func (s *Sink) readTopology(ctx context.Context) (Topology, error) {
+	tb, ok := s.be.(TopologyBackend)
+	if !ok {
+		return s.be.Check(ctx)
+	}
+	t, err := tb.Topology(ctx)
+	if err != nil {
+		return t, err
+	}
+	if old := s.topo.Load(); old != nil {
+		t.Timezone, t.Warnings, t.RawTTL = old.Timezone, old.Warnings, old.RawTTL
+		if t.DedupWindowSeconds <= 0 {
+			t.DedupWindowSeconds = old.DedupWindowSeconds
+		}
+	}
+	return t, nil
+}
+
 func (s *Sink) refreshTopology() {
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	t, err := s.be.Check(ctx)
+	t, err := s.readTopology(ctx)
 	if err != nil {
 		var ie *IdentityError
 		if !errors.As(err, &ie) {
-			return // transient; start-up checks are for Connect()
+			if s.ctx.Err() == nil { // transient: the next refresh tries again, but never silently
+				s.cfg.Log.Warn("sink: the topology refresh failed; replicas added to or removed from the cluster are not picked up until one succeeds", "err", err)
+			}
+			return
 		}
 		msg := ie.Error()
 		s.cfg.Log.Error("clickhouse error", "class", "config", "op", "topology", "err", err)

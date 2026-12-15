@@ -8,7 +8,7 @@ container port named "metrics" (9363), declared in the CHI pod template.
 # Username for the clickhouse-tables, -exporters, -rollup-reconcile and -provenance scrapes (basicAuth needs a Secret
 # key); the password is the metrics-password key of the ClickHouse users Secret. User
 # sanzu_metrics reads system.parts, the rollup columns the exporters query needs and
-# sanzu.rollup_reconcile and sanzu.provenance_check; no raw flows.
+# sanzu.rollup_reconcile, sanzu.distinct_reconcile and sanzu.provenance_check; no raw flows.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -102,8 +102,8 @@ spec:
           regex: "0;0"
     {{- end }}
     {{- /* Rollup reconciliation (sanzu_rollup_*), the Docker job "clickhouse-rollup-reconcile": same
-           SQL, as sanzu_metrics (SELECT on sanzu.rollup_reconcile). That table is per replica
-           and not replicated, so every pod is scraped. */}}
+           SQL, as sanzu_metrics (SELECT on sanzu.rollup_reconcile and sanzu.distinct_reconcile).
+           Those tables are per replica and not replicated, so every pod is scraped. */}}
     {{- with include "sanzu.monitoring.dockerJob" (dict "ctx" $ "job" "clickhouse-rollup-reconcile") }}
     {{- $job := fromJson . }}
     - port: https
