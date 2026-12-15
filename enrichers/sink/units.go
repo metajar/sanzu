@@ -8,17 +8,22 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
-// Units (design 3.3, consult sink-handoff-design A-D). A cell is (Kafka partition, day, shard). Every
-// claim INSERT of a cell carries an index n in its token (UnitToken) and sanzu_unit = n+1 in its rows.
-// A writer takes n = the number of distinct units of the cell whose part is committed, read in the same
-// snapshot as the offset bitmap that removes the stored rows from the claim. An index is used once an
-// INSERT under it commits, so the used indices are 0..N-1: a view that misses a committed unit counts
-// fewer than N and lands on a used index (Keeper drops the INSERT, the next lookup shows the winner);
-// two exact views share N and Keeper keeps one of them. No ordering of first offsets is needed, so
-// holes in a writer's stream, bisects along other boundaries and identical retries are all fenced.
+// Units. A cell is (Kafka partition, day, shard). Every claim INSERT of a cell carries an index n in its
+// token (UnitToken) and gen<<32 | n+1 in its rows as sanzu_unit. An index is used at most once for ever:
+//
+//   - The committed units of the current generation must be exactly 1..N, read in the same snapshot as the
+//     offset bitmap that removes the stored rows from the claim; the claim sends at index N. Two writers with
+//     exact views share N and Keeper keeps one of them; a view that misses the newest unit lands on its index
+//     and is dropped. Both happen within minutes of the first INSERT, while its deduplication record is fresh.
+//   - Anything that shows a used index whose unit is not visible (a hole in 1..N, an INSERT of this process
+//     that returned OK, one in the INSERT history) is a reason to hold, never to choose another index: units
+//     that were deleted come back to no one, and their deduplication records expire per table.
+//   - An operator who deleted rows raises the generation (sanzu.sink_generation): every cell starts again at
+//     index 0 under tokens never used before. Units of older generations are ignored, their rows count as stored.
 
 type cellKey struct {
 	p     int32
@@ -26,17 +31,16 @@ type cellKey struct {
 	shard int
 }
 
-// cellState: what this process proved about a cell. committed is pruned to the parts of the latest count
-// (merged-away names drop out); ghosts only grow while the cell is written.
+// cellState: what this process proved about a cell.
 type cellState struct {
 	// committed: parts (by name) known to be committed: on >= 2 replicas, listed in Keeper, older than
 	// ConfirmAge, or proven by confirm() with the same test. Every unit such a part holds counts. A part's
 	// name is unique per shard and day partition (block numbers come from Keeper), and a part's units are
-	// the same on every replica holding it.
+	// the same on every replica holding it. Pruned to the parts of the latest count.
 	committed map[string]bool
-	// ghosts: indices proven used without rows (an OK at that index deduplicated, and after a settle
-	// neither rows nor that unit showed up). index() skips them.
-	ghosts map[int]bool
+	// okNext: 1 + the highest index under which an INSERT of this process returned OK, in generation okGen
+	okGen  uint32
+	okNext int
 }
 
 // maxCells bounds the cache: beyond it the cells of days older than the newest two are dropped.
@@ -58,7 +62,7 @@ func (s *Sink) cell(k cellKey) *cellState {
 				}
 			}
 		}
-		c = &cellState{committed: map[string]bool{}, ghosts: map[int]bool{}}
+		c = &cellState{committed: map[string]bool{}}
 		s.cells[k] = c
 	}
 	return c
@@ -67,17 +71,39 @@ func (s *Sink) cell(k cellKey) *cellState {
 // unitRange: units Lo..Hi.
 type unitRange struct{ lo, hi uint32 }
 
-// unitView is a lookup's count of a cell: the units whose part is committed, as sorted disjoint ranges
-// (adjacent runs merged). Size: the number of runs, not of units.
+// unitView is a lookup's count of a cell in one generation: the units whose part is committed, as sorted
+// disjoint ranges (adjacent runs merged). Size: the number of runs, not of units.
 type unitView struct {
 	runs []unitRange
-	gap  bool // a unit's commit evidence could not be read: count unknown (hold, never undercount)
+	// counted: the parts that count
+	counted map[string]bool
+	gap     bool // a unit's commit evidence could not be read: count unknown (hold, never undercount)
+	newer   bool // a unit of a newer generation than the one the lookup returned (hold: look up again)
 }
 
-// has: unit u is committed in this view.
-func (v unitView) has(u uint32) bool {
-	i := sort.Search(len(v.runs), func(i int) bool { return v.runs[i].hi >= u })
-	return i < len(v.runs) && v.runs[i].lo <= u
+// next is the first index no unit of the view has used. hole: units after it exist, so it was used (the units
+// are not exactly 1..N).
+func (v unitView) next() (n int, hole bool) {
+	if len(v.runs) > 0 && v.runs[0].lo == 1 {
+		n = int(v.runs[0].hi)
+	}
+	return n, len(v.runs) > 1 || len(v.runs) == 1 && n == 0
+}
+
+// String: "1..7, 9..12" (at most 5 runs), for the operator.
+func (v unitView) String() string {
+	var out []string
+	for i, r := range v.runs {
+		if i == 5 {
+			out = append(out, fmt.Sprintf("and %d more runs", len(v.runs)-i))
+			break
+		}
+		out = append(out, fmt.Sprintf("%d..%d", r.lo, r.hi))
+	}
+	if len(out) == 0 {
+		return "none"
+	}
+	return strings.Join(out, ", ")
 }
 
 func mergeRuns(rs []unitRange) []unitRange {
@@ -97,13 +123,13 @@ func mergeRuns(rs []unitRange) []unitRange {
 	return out
 }
 
-// countUnits keeps the claim's shard's (replica, part, unit range) entries of one lookup and counts the
-// units of parts with commit evidence: the part on >= 2 replicas, listed in Keeper, or older than
+// countUnits keeps the claim's shard's (replica, part, unit range) entries of one lookup in generation gen and
+// counts the units of parts with commit evidence: the part on >= 2 replicas, listed in Keeper, or older than
 // ConfirmAge (the test confirm() applies to hits). One unit value on two replicas in two different parts
 // is not evidence (two uncommitted 319 parts of the same INSERT), and neither is an OK. Work: O(parts and
 // runs) of the cell, plus one PartStates query only for parts on one replica the cache does not know.
-func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart) (unitView, error) {
-	var v unitView
+func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart, gen uint32) (unitView, error) {
+	v := unitView{counted: map[string]bool{}}
 	hosts := myHostsOf(s.topology(), ci.shard)
 	type partInfo struct {
 		reps []string
@@ -112,6 +138,10 @@ func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart) (un
 	parts := map[string]*partInfo{}
 	for _, u := range ups {
 		if u.Hi == 0 || len(hosts) > 0 && !contains(hosts, u.Replica) {
+			continue
+		}
+		if u.Gen != gen {
+			v.newer = v.newer || u.Gen > gen
 			continue
 		}
 		lo := max(u.Lo, 1)
@@ -138,7 +168,7 @@ func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart) (un
 	for name, pi := range parts {
 		switch {
 		case cs.committed[name], len(pi.reps) >= 2:
-			cs.committed[name] = true
+			cs.committed[name], v.counted[name] = true, true
 			runs = append(runs, pi.runs...)
 		default:
 			need = append(need, name)
@@ -176,7 +206,7 @@ func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart) (un
 			}
 			switch {
 			case ok:
-				cs.committed[name] = true
+				cs.committed[name], v.counted[name] = true, true
 				runs = append(runs, parts[name].runs...)
 			case !seen:
 				// the part is gone from its replica since the lookup (merged: committed; or an uncommitted
@@ -189,50 +219,6 @@ func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart) (un
 	}
 	v.runs = mergeRuns(runs)
 	return v, nil
-}
-
-// index is the claim's index in its cell: the smallest index not known to be used, a used index being
-// one of a committed unit seen in this snapshot (unit n+1 at index n) or a proven ghost. Without ghosts
-// the units of a cell are 1..N (an index is taken only after the N below it were seen committed), so
-// this is the count N; a view that misses a committed unit lands on that unit's (used) index. With
-// ghosts (deduplication records without rows) it skips the ones this process proved and probes the
-// others one settle each: a writer that never saw a ghost below a visible unit still finds it.
-// Work: O(runs + ghosts skipped).
-func (s *Sink) index(ci claimInfo, v unitView) int {
-	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
-	s.cmu.Lock()
-	defer s.cmu.Unlock()
-	n := 0
-	ri := 0
-	for {
-		for ri < len(v.runs) && v.runs[ri].hi < uint32(n+1) {
-			ri++
-		}
-		if ri < len(v.runs) && v.runs[ri].lo <= uint32(n+1) {
-			n = int(v.runs[ri].hi) // units up to hi are used: next candidate index hi (unit hi+1)
-			continue
-		}
-		if cs.ghosts[n] {
-			n++
-			continue
-		}
-		return n
-	}
-}
-
-// skipsGhost: index i passes over a ghost this process cached (an index below i that the view does not
-// show committed). Such a send needs Keeper's word that nothing committed is unread (cache hazard: a
-// belief from an earlier lookup applied to this one).
-func (s *Sink) skipsGhost(ci claimInfo, v unitView, i int) bool {
-	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
-	s.cmu.Lock()
-	defer s.cmu.Unlock()
-	for g := range cs.ghosts {
-		if g < i && !v.has(uint32(g+1)) {
-			return true
-		}
-	}
-	return false
 }
 
 // addProven records parts of the claim's cell whose commit evidence confirm() established.
@@ -248,12 +234,26 @@ func (s *Sink) addProven(ci claimInfo, parts []string) {
 	s.cmu.Unlock()
 }
 
-// addGhost records index i of the claim's cell as used without rows.
-func (s *Sink) addGhost(ci claimInfo, i int) {
+// unitOK records that an INSERT of this process at index i of generation gen returned OK: the index is used.
+func (s *Sink) unitOK(ci claimInfo, gen uint32, i int) {
 	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
 	s.cmu.Lock()
-	cs.ghosts[i] = true
-	s.cmu.Unlock()
+	defer s.cmu.Unlock()
+	if cs.okGen != gen {
+		cs.okGen, cs.okNext = gen, 0
+	}
+	cs.okNext = max(cs.okNext, i+1)
+}
+
+// unitOKNext: 1 + the highest index this process used in generation gen (0: none).
+func (s *Sink) unitOKNext(ci claimInfo, gen uint32) int {
+	cs := s.cell(cellKey{ci.partition, ci.day, ci.shard})
+	s.cmu.Lock()
+	defer s.cmu.Unlock()
+	if cs.okGen != gen {
+		return 0
+	}
+	return cs.okNext
 }
 
 // newQueryID names one INSERT attempt (InsertCreated finds it in system.part_log).

@@ -2,15 +2,14 @@ package sink
 
 // The counterexamples of the consult on the unit-token design (.orchestrator/consults/sink-handoff-design.md),
 // each a scenario that a naive version of the design gets wrong: counting a unit from one value seen on two
-// replicas or from an OK (CE1), not counting a committed unit seen on one replica only (CE2), a run of
-// deduplication records without rows (CE3), rows whose stored identity differs from their metadata (CE4).
+// replicas or from an OK (CE1), not counting a committed unit seen on one replica only (CE2), rows whose
+// stored identity differs from their metadata (CE4). CE3, a run of deduplication records without rows, can
+// no longer be climbed: generation_test.go.
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,7 +17,7 @@ import (
 
 var ceDay = Day(t0, time.UTC)
 
-func ceToken(n int) string { return UnitToken("flows-raw", 0, ceDay, n, 1) }
+func ceToken(n int) string { return UnitToken("flows-raw", 0, ceDay, 0, n, 0, 1) }
 
 // scriptByToken forces the outcomes of the INSERTs under one token, in call order (nil: as drawn).
 func scriptByToken(f *fakeCH, token string, outcomes ...*scripted) {
@@ -162,205 +161,34 @@ func testCE2(t *testing.T, e *handoffEnv, hide, show func()) {
 	e.checkExactlyOnce(t, []span{{0, 199}})
 }
 
-// CE3: a run of K ghosts (deduplication records whose rows are gone: TRUNCATE or DROP PARTITION inside the
-// window, an operating condition the docs forbid). A writer climbs them one settle each; the server logs
-// say each OK was a deduplication, so it never gives up and nothing is stored twice. The climb is paid
-// once per process and cell (the ghosts are cached); a second process climbs again. Returns the stalls.
-func TestCE3GhostRun(t *testing.T) {
-	for _, k := range []int{1, 5, 66} {
-		e := newHandoffEnv()
-		for i := 0; i < k; i++ {
-			e.f.ghostToken(0, ceDay, ceToken(i))
-		}
-		w := e.writer(t, &gateBackend{})
-		start := e.clock.Now()
-		if _, err := writeSpans(w, 1, span{0, 99}); err != nil {
-			t.Fatal(err)
-		}
-		first := e.clock.Now().Sub(start)
-		start = e.clock.Now()
-		if _, err := writeSpans(w, 2, span{100, 199}); err != nil {
-			t.Fatal(err)
-		}
-		again := e.clock.Now().Sub(start)
-		w2 := e.writer(t, &gateBackend{})
-		start = e.clock.Now()
-		if _, err := writeSpans(w2, 1, span{200, 299}); err != nil {
-			t.Fatal(err)
-		}
-		other := e.clock.Now().Sub(start)
-		t.Logf("K=%d ghosts: first claim stalled %v, the next claim of the same process %v, another process %v (virtual time)",
-			k, first.Round(time.Second), again.Round(time.Second), other.Round(time.Second))
-		e.checkExactlyOnce(t, []span{{0, 299}})
-		perGhost := 15 * time.Second // Settle (10 s) plus the lookups and the log read
-		if first > time.Duration(k)*perGhost || other > time.Duration(k+1)*perGhost {
-			t.Errorf("K=%d: stall %v / %v exceeds %v per ghost", k, first, other, perGhost)
-		}
-		if again > time.Second {
-			t.Errorf("K=%d: the same process climbed again (%v)", k, again)
-		}
-	}
-}
-
 // CE4: rows whose stored identity (kafka_partition, kafka_offset or time_received in their JSON) differs
 // from their Kafka metadata are stored outside the claim's view: OK, and the rows never show up. The claim
-// must end (counted) after a bounded number of copies, not insert again for ever. Without the server logs
-// it cannot tell this from a ghost: it holds (blocked, no more copies, never acknowledged as stored) and
-// ends once the logs answer.
+// holds after at most two copies, with a reason, and never reports the rows as stored.
 func TestCE4RowsStoredUnderAnotherIdentity(t *testing.T) {
-	cases := []struct {
+	for _, tc := range []struct {
 		name     string
 		mislabel func(r *Row) (int32, int64, int64)
+		copies   int
+		reason   string
 	}{
-		{"partition", func(r *Row) (int32, int64, int64) { return 65535, r.Offset, r.Time }},
-		{"offset", func(r *Row) (int32, int64, int64) { return r.Partition, r.Offset + 1000000, r.Time }},
-		{"day", func(r *Row) (int32, int64, int64) { return r.Partition, r.Offset, r.Time + 86400 }},
-	}
-	for _, tc := range cases {
-		for _, logs := range []bool{true, false} {
-			name := tc.name
-			if !logs {
-				name += "_logs_late"
+		// the unit is in another cell: it looks like one that was deleted
+		{"partition", func(r *Row) (int32, int64, int64) { return 65535, r.Offset, r.Time }, 1, ReasonUnitMissing},
+		{"day", func(r *Row) (int32, int64, int64) { return r.Partition, r.Offset, r.Time + 86400 }, 1, ReasonUnitMissing},
+		// the unit shows without the claim's rows: after two such OKs the server logs say they created parts
+		{"offset", func(r *Row) (int32, int64, int64) { return r.Partition, r.Offset + 1000000, r.Time }, 2, ReasonIdentity},
+		{"offset_logs_dark", func(r *Row) (int32, int64, int64) { return r.Partition, r.Offset + 1000000, r.Time }, 2, ReasonVisibility},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGenEnv(t)
+			g.f.mislabel, g.f.noQueryLog = tc.mislabel, tc.name == "offset_logs_dark"
+			w, _ := g.sink(Variant{})
+			c := g.start(w, 1, span{0, 9})
+			c.holds(3*time.Hour, tc.reason)
+			if n := g.insertCalls(); n != tc.copies {
+				t.Errorf("%d INSERTs, want %d", n, tc.copies)
 			}
-			t.Run(name, func(t *testing.T) {
-				e := newHandoffEnv()
-				e.f.mislabel = tc.mislabel
-				e.f.noQueryLog = !logs
-				m := &countMetrics{}
-				s := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, e.f)
-				if err := s.Start(context.Background()); err != nil {
-					t.Fatal(err)
-				}
-				defer s.Close()
-				copies := func() int {
-					e.f.mu.Lock()
-					defer e.f.mu.Unlock()
-					n := 0
-					for _, p := range e.f.parts {
-						if p.inKeeper && strings.HasPrefix(p.token, "flows-raw:0:") {
-							n++
-						}
-					}
-					return n
-				}
-				type result struct {
-					failed []int64
-					err    error
-				}
-				done := make(chan result, 1)
-				start := e.clock.Now()
-				go func() {
-					f, err := writeSpans(s, 1, span{0, 9})
-					done <- result{f, err}
-				}()
-				if !logs {
-					// the logs cannot answer: the claim holds for (virtual) hours without a copy more
-					for e.clock.Now().Sub(start) < 3*time.Hour {
-						select {
-						case r := <-done:
-							t.Fatalf("the claim ended while the logs could not say what its INSERT did: %+v (%d copies, unverified %d)",
-								r, copies(), m.unverifiedBlocks.Load())
-						case <-time.After(time.Millisecond):
-						}
-					}
-					held := copies()
-					if held < 1 || held > 2 || m.unverifiedBlocks.Load() != 0 {
-						t.Fatalf("holding: %d copies stored (want 1..2), unverified %d (want 0)", held, m.unverifiedBlocks.Load())
-					}
-					t.Logf("held %v (virtual) with %d copies stored", e.clock.Now().Sub(start).Round(time.Minute), held)
-					e.f.mu.Lock()
-					e.f.noQueryLog = false // the logs answer (grant fixed, flushed)
-					e.f.mu.Unlock()
-				}
-				r := <-done
-				if r.err != nil || len(r.failed) != 0 {
-					t.Fatalf("err %v, failures %v (%d copies stored)", r.err, r.failed, copies())
-				}
-				n := copies()
-				t.Logf("%d copies stored, unverified %d", n, m.unverifiedBlocks.Load())
-				if n < 1 || n > 2 {
-					t.Errorf("%d copies stored, want 1..2", n)
-				}
-				if m.unverifiedBlocks.Load() < 1 {
-					t.Error("the claim ended without counting sanzu_sink_unverified_blocks_total")
-				}
-			})
-		}
+		})
 	}
-}
-
-// A run of ghosts while the server logs cannot answer (part_log not readable, not flushed): the replay-late
-// loss. The claim must hold, never end as stored; once the logs answer it climbs on and stores the rows once.
-func TestGhostsWithoutLogsHoldWithoutLoss(t *testing.T) {
-	e := newHandoffEnv()
-	for i := 0; i < 4; i++ {
-		e.f.ghostToken(0, ceDay, ceToken(i))
-	}
-	e.f.noQueryLog = true
-	m := &countMetrics{}
-	s := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, e.f)
-	if err := s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	done := make(chan error, 1)
-	start := e.clock.Now()
-	go func() {
-		failed, err := writeSpans(s, 1, span{0, 99})
-		if err == nil && len(failed) > 0 {
-			err = fmt.Errorf("failures %v", failed)
-		}
-		done <- err
-	}()
-	for e.clock.Now().Sub(start) < 2*time.Hour {
-		select {
-		case err := <-done:
-			t.Fatalf("the claim ended (err %v, unverified %d) while the logs could not say whether its INSERT was a ghost's deduplication",
-				err, m.unverifiedBlocks.Load())
-		case <-time.After(time.Millisecond):
-		}
-	}
-	if m.unverifiedBlocks.Load() != 0 {
-		t.Fatalf("unverified %d while holding", m.unverifiedBlocks.Load())
-	}
-	e.f.mu.Lock()
-	e.f.noQueryLog = false
-	e.f.mu.Unlock()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if m.unverifiedBlocks.Load() != 0 {
-		t.Errorf("unverified %d: the rows were stored, the claim must end verified", m.unverifiedBlocks.Load())
-	}
-	e.checkExactlyOnce(t, []span{{0, 99}})
-}
-
-// sanzu_sink_ghost_bumps_total: one per ghost climbed; none for a cell without ghosts or for a ghost
-// this process already knows.
-func TestGhostBumpsCounted(t *testing.T) {
-	e := newHandoffEnv()
-	for i := 0; i < 3; i++ {
-		e.f.ghostToken(0, ceDay, ceToken(i))
-	}
-	m := &countMetrics{}
-	s := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, e.f)
-	if err := s.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	if _, err := writeSpans(s, 1, span{0, 99}); err != nil {
-		t.Fatal(err)
-	}
-	if got := m.ghostBumps.Load(); got != 3 {
-		t.Errorf("first claim: %d ghost bumps, want 3", got)
-	}
-	if _, err := writeSpans(s, 2, span{100, 199}); err != nil {
-		t.Fatal(err)
-	}
-	if got := m.ghostBumps.Load(); got != 3 {
-		t.Errorf("after a claim in a cell whose ghosts are known: %d ghost bumps, want 3", got)
-	}
-	e.checkExactlyOnce(t, []span{{0, 199}})
 }
 
 // Property seed 16196 (and 29937): the first INSERT of u0 gets 319 and leaves an uncommitted local part on
