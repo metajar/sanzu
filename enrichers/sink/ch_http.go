@@ -53,10 +53,12 @@ type HTTPBackend struct {
 	cur     atomic.Int32
 	cluster atomic.Pointer[string] // resolved cluster name
 	nShards atomic.Int32
-	ident   identityState // hostName() <-> system.clusters host_name (identity.go)
-	window  atomic.Int64  // replicated_deduplication_window of LocalTable as Check read it (0: unknown)
-	tmu     sync.Mutex
-	targets []string // tables the materialized views on LocalTable write to (nil: not read yet; dedupTables)
+	// replicas of each shard (system.clusters host_name) as Check or the last refresh read them (nil: not read)
+	replicas atomic.Pointer[[][]string]
+	ident    identityState // hostName() <-> system.clusters host_name (identity.go)
+	window   atomic.Int64  // replicated_deduplication_window of LocalTable as Check or the last refresh read it (0: unknown)
+	tmu      sync.Mutex
+	targets  []string // tables the materialized views on LocalTable write to (nil: not read yet; dedupTables)
 }
 
 // NewHTTPBackend builds the backend; nothing is contacted until Check.
@@ -186,6 +188,9 @@ func (b *HTTPBackend) lookupParams(query string) url.Values {
 	v.Set("log_queries_min_query_duration_ms", "1000")
 	v.Set("max_result_rows", "0")
 	v.Set("enable_parallel_replicas", "0")
+	// offsets and units are two branches of one UNION ALL: with two snapshots a unit committed in between
+	// would be counted while its rows are not seen, and the claim would store them again
+	v.Set("enable_shared_storage_snapshot_in_query", "1")
 	// a claim of 50000 offsets is a ~400 KB array literal; the default max_query_size is 256 KiB
 	v.Set("max_query_size", "16777216")
 	v.Set("max_ast_elements", "10000000")
@@ -262,8 +267,44 @@ func (b *HTTPBackend) clusterName(ctx context.Context) (string, error) {
 var windowRE = regexp.MustCompile(`replicated_deduplication_window\s*=\s*(\d+)`)
 var windowSecRE = regexp.MustCompile(`replicated_deduplication_window_seconds\s*=\s*(\d+)`)
 
-// Check runs the start-up checks (3.3-3.6) and returns the topology.
-func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
+// Topology reads what can change while the sink runs (TopologyBackend): the cluster's shards and replicas,
+// which replica answers under which hostName(), and the deduplication window settings the guards compute with.
+// No grant check, no read of Keeper or of the deduplication records: it runs every TopologyRefresh.
+func (b *HTTPBackend) Topology(ctx context.Context) (Topology, error) {
+	topo, err := b.readTopology(ctx)
+	if err != nil || b.cfg.SkipChecks {
+		return topo, err
+	}
+	topo.DedupWindowSeconds = b.refreshWindows(ctx)
+	return topo, nil
+}
+
+// refreshWindows re-reads LocalTable's deduplication window settings (an operator may change them on a running
+// deployment): the count window is stored, the seconds are returned (0: unknown). A failed read, or a missing
+// optional grant, keeps what the start-up check read: it must not cost the replicas just read.
+func (b *HTTPBackend) refreshWindows(ctx context.Context) int {
+	rows, _, err := b.selectJSON(ctx, "SELECT engine_full AS e, "+
+		"(SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window') AS dw, "+
+		"(SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window_seconds') AS ds "+
+		"FROM system.tables WHERE database = "+sqlStr(b.cfg.Database)+" AND name = "+sqlStr(b.cfg.LocalTable), url.Values{}, b.cfg.LookupTimeout)
+	if err != nil || len(rows) != 1 {
+		return 0
+	}
+	value := func(re *regexp.Regexp, dflt string) int64 {
+		if m := re.FindStringSubmatch(jstr(rows[0], "e")); m != nil {
+			n, _ := strconv.ParseInt(m[1], 10, 64)
+			return n
+		}
+		return jint(rows[0], dflt)
+	}
+	if w := value(windowRE, "dw"); w > 0 {
+		b.window.Store(w)
+	}
+	return int(value(windowSecRE, "ds"))
+}
+
+// readTopology reads the cluster definition and the replicas' identities.
+func (b *HTTPBackend) readTopology(ctx context.Context) (Topology, error) {
 	var topo Topology
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
@@ -295,6 +336,17 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	}
 	topo.Shards = len(topo.Replicas)
 	b.nShards.Store(int32(topo.Shards))
+	b.replicas.Store(&topo.Replicas)
+	return topo, nil
+}
+
+// Check runs the start-up checks (3.3-3.6) and returns the topology. Start-up only: the periodic refresh
+// reads Topology.
+func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
+	topo, err := b.readTopology(ctx)
+	if err != nil {
+		return topo, err
+	}
 	tz, _, err := b.selectJSON(ctx, "SELECT timezone() AS tz", url.Values{}, b.cfg.LookupTimeout)
 	if err != nil || len(tz) != 1 {
 		return topo, fmt.Errorf("sink: reading the server time zone: %v", err)
@@ -360,7 +412,7 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 			return topo, fmt.Errorf("sink: the window-edge guard's read of a token's INSERTs (system.query_log) fails as %s: %w; %s", b.cfg.User, err, grantHint)
 		}
 	}
-	if _, err := b.DedupEdges(ctx, 0); err != nil {
+	if err := b.checkDedupRecords(ctx); err != nil {
 		var ce *CHError
 		if errors.As(err, &ce) {
 			return topo, fmt.Errorf("sink: the window-edge guard's read of the deduplication records (system.replicas, system.zookeeper) fails as %s: %w; %s", b.cfg.User, err, grantHint)
@@ -428,6 +480,19 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 		return topo, fmt.Errorf("sink: distributed_foreground_insert is not 1 for user %s (profile): %v", b.cfg.User, err)
 	}
 	return topo, nil
+}
+
+// checkDedupRecords reads the columns the guards read (DedupEdges, DedupStats) from the paths they read them
+// from, but of raw's deduplication_hashes node itself: one node, whatever the number of records under it
+// (listing them costs seconds and Keeper memory at a full window).
+func (b *HTTPBackend) checkDedupRecords(ctx context.Context) error {
+	_, zk, err := b.dedupPaths(ctx, 0)
+	if err != nil {
+		return err
+	}
+	_, _, err = b.selectJSON(ctx, "SELECT path, ctime, numChildren, cversion FROM system.zookeeper WHERE path = "+sqlStr(zk[b.cfg.LocalTable])+
+		" AND name = 'deduplication_hashes'", b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
+	return err
 }
 
 // checkWindowsEqual: replicated_deduplication_window and replicated_deduplication_window_seconds are equal on
@@ -899,31 +964,83 @@ func (b *HTTPBackend) PartStates(ctx context.Context, day int, shard int, names 
 // (the query ids the sink set, or a query a Distributed INSERT forwarded under that initial query id):
 // error 0 is a created part, 389 (INSERT_WAS_DEDUPLICATED) a deduplicated one. Needs async_insert = 0
 // (the sink's profile): an asynchronous flush logs under a query id of its own.
+//
+// "Not created" is known only when no attempt can have created a part unseen: every attempt is logged, or
+// every replica of the shard answered (and at least one attempt is logged). Every attempt counts, also one
+// that returned an error: it may have committed.
 func (b *HTTPBackend) InsertCreated(ctx context.Context, day int, shard int, queryIDs []string) (bool, bool, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
 		return false, false, err
 	}
 	var ql []string
+	attempts := map[string]bool{}
 	for _, q := range queryIDs {
 		ql = append(ql, sqlStr(q))
+		attempts[q] = true
 	}
 	if len(ql) == 0 {
 		return false, false, nil
 	}
 	list := strings.Join(ql, ",")
-	sql := fmt.Sprintf(`SELECT countIf(error = 0) AS created, count() AS logged FROM clusterAllReplicas(%s, view(`+
-		`SELECT error FROM system.part_log WHERE event_date >= today() - 1 AND event_type = 'NewPart' AND database = %s AND table = %s `+
-		`AND partition_id = %s AND (query_id IN (%s) OR query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s)))))`,
-		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), list, list)
+	// per replica: its NewPart events, the queries forwarded to it (to name the attempt), and a row that says it answered
+	sql := fmt.Sprintf(`SELECT k, h, q, i, e FROM clusterAllReplicas(%s, view(`+
+		`SELECT error AS e, hostName() AS h, query_id AS q, '' AS i, 'part' AS k FROM system.part_log WHERE event_date >= today() - 1 AND event_type = 'NewPart' AND database = %s AND table = %s `+
+		`AND partition_id = %s AND (query_id IN (%s) OR query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s))) `+
+		`UNION ALL SELECT toUInt16(0) AS e, hostName() AS h, query_id AS q, initial_query_id AS i, 'query' AS k FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s) `+
+		`UNION ALL SELECT toUInt16(0) AS e, hostName() AS h, '' AS q, '' AS i, 'answer' AS k))`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), list, list, list)
 	rows, _, err := b.selectJSON(ctx, sql, b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return false, false, err
 	}
-	if len(rows) != 1 {
+	initial := map[string]string{} // a forwarded query -> the attempt
+	answered := map[string]bool{}
+	var parts []string
+	for _, r := range rows {
+		switch jstr(r, "k") {
+		case "part":
+			if jint(r, "e") == 0 {
+				return true, true, nil
+			}
+			parts = append(parts, jstr(r, "q"))
+		case "query":
+			initial[jstr(r, "q")] = jstr(r, "i")
+		case "answer":
+			rep, err := b.replica(ctx, jstr(r, "h"))
+			if err != nil {
+				return false, false, err
+			}
+			answered[rep.host] = true
+		}
+	}
+	logged := map[string]bool{}
+	for _, q := range parts {
+		if !attempts[q] {
+			q = initial[q]
+		}
+		if attempts[q] {
+			logged[q] = true
+		}
+	}
+	if len(logged) == 0 {
 		return false, false, nil
 	}
-	return jint(rows[0], "created") > 0, jint(rows[0], "logged") > 0, nil
+	return false, len(logged) == len(attempts) || b.shardAnswered(shard, answered), nil
+}
+
+// shardAnswered: every replica of the shard (0-based) is in answered; false while the topology is not read.
+func (b *HTTPBackend) shardAnswered(shard int, answered map[string]bool) bool {
+	reps := b.replicas.Load()
+	if reps == nil || shard < 0 || shard >= len(*reps) || len((*reps)[shard]) == 0 {
+		return false
+	}
+	for _, r := range (*reps)[shard] {
+		if !answered[r] {
+			return false
+		}
+	}
+	return true
 }
 
 // FetchesPending reports whether a live replica of the shard has GET_PART
