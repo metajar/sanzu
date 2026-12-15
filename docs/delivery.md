@@ -93,6 +93,7 @@ crash (verifier, 3b0a7da).
    (`users.xml`, or `chi.yaml` in the chart), including `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user needs them). In
    exactly-once mode the sink refuses to start without those grants (it names the missing one), and without the column `sanzu_unit` and the projection `prov_units` (migration 0203 or 0215). Connect refuses to start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 for `sanzu_ingest`
    or the deduplication window in seconds is below twice `identical_retry_timeout`.
+   `system.query_log` and `system.part_log` must flush at least every 30 s (`flush_interval_milliseconds` of 30000 or less; the shipped config uses 7500): the sink treats an attempt with no log row as "not created" only once it ended more than 30 s ago, so a longer flush interval could let it read a created part as deduplicated. (Drafted.)
 6. Every materialized view on `flows_local` is part of the guarantee: new targets must be replicated tables with a
    `replicated_deduplication_window` of at least 250000 (the sink refuses to start below it), and a view must not fail on data raw accepts.
 7. `replicated_deduplication_window` on `flows_local` and every table its materialized views write to stays at 250000 or more while Connect runs, and both settings
