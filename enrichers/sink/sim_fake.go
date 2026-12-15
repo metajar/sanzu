@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -82,6 +83,7 @@ type bkey struct {
 type keeperTable struct {
 	has   map[bkey]bool
 	order []bkey
+	at    map[bkey]time.Time // creation time of each record (Keeper's ctime)
 }
 
 type fakeCH struct {
@@ -134,6 +136,13 @@ type fakeCH struct {
 	mvLogLag                 int                           // PartOrigins reports no rollup parts for this many calls (part_log not flushed yet)
 	preBlock                 bool                          // PartRows answers nothing: parts merged before migration 0205
 	mergedNames              bool                          // Detail reports a hit's part under a merged name ("m<id>")
+	// the time window of the deduplication records (window guard tests; 0: only the count window): table j
+	// drops a record older than now - winSec - evictLag[j] (steady traffic on the shard: its newest record
+	// is about now; evictLag: the table's cleanup runs late, or its window is longer)
+	winSec   time.Duration
+	evictLag []time.Duration
+	tokenLog map[bkey]*TokenUse // query_log: INSERT attempts per (shard, claim day, token)
+	logDark  bool               // UnitsUsed/TokenUse: a replica did not answer
 }
 
 // scripted is a forced INSERT outcome (fakeCH.script).
@@ -163,7 +172,7 @@ func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 		f.reps = append(f.reps, reps)
 	}
 	for i := 0; i <= cfg.rollups; i++ {
-		f.keeper = append(f.keeper, &keeperTable{has: map[bkey]bool{}})
+		f.keeper = append(f.keeper, &keeperTable{has: map[bkey]bool{}, at: map[bkey]time.Time{}})
 		if i > 0 {
 			f.rollup = append(f.rollup, map[identity]int{})
 		}
@@ -189,7 +198,7 @@ func (f *fakeCH) expireKeeper() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, t := range f.keeper {
-		t.has, t.order = map[bkey]bool{}, nil
+		t.has, t.order, t.at = map[bkey]bool{}, nil, map[bkey]time.Time{}
 	}
 }
 
@@ -310,11 +319,133 @@ func (f *fakeCH) pickReplica(shard int) (string, bool) {
 func (f *fakeCH) register(table int, k bkey) {
 	t := f.keeper[table]
 	t.has[k] = true
+	t.at[k] = f.clock.Now()
 	t.order = append(t.order, k)
 	for len(t.order) > f.cfg.window {
 		delete(t.has, t.order[0])
+		delete(t.at, t.order[0])
 		t.order = t.order[1:]
 	}
+}
+
+// evict applies the time window (winSec), each table with its own lag. Caller holds f.mu.
+func (f *fakeCH) evict() {
+	if f.winSec == 0 {
+		return
+	}
+	now := f.clock.Now()
+	for j, t := range f.keeper {
+		var lag time.Duration
+		if j < len(f.evictLag) {
+			lag = f.evictLag[j]
+		}
+		cut := now.Add(-f.winSec - lag)
+		for len(t.order) > 0 && t.at[t.order[0]].Before(cut) {
+			delete(t.has, t.order[0])
+			delete(t.at, t.order[0])
+			t.order = t.order[1:]
+		}
+	}
+}
+
+// deleteRows removes the rows of partition p with offsets lo..hi from raw (every replica) and every
+// rollup: an operator's DELETE. Deduplication records are untouched (ghosts).
+func (f *fakeCH) deleteRows(p int32, lo, hi int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, fp := range f.parts {
+		var kept []frow
+		for _, r := range fp.rows {
+			if !(r.p == p && r.o >= lo && r.o <= hi) {
+				kept = append(kept, r)
+			}
+		}
+		fp.rows = kept
+	}
+	for _, m := range f.rollup {
+		for id := range m {
+			if id.p == p && id.o >= lo && id.o <= hi {
+				delete(m, id)
+			}
+		}
+	}
+}
+
+func (f *fakeCH) UnitsUsed(ctx context.Context, topic string, day int, replicas []string, since time.Time) (map[int32]int, bool, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.logDark {
+		return nil, false, nil
+	}
+	shard := f.shardOf(replicas)
+	out := map[int32]int{}
+	for k, u := range f.tokenLog {
+		if k.shard != shard || k.day != day || u.Last.Before(since) {
+			continue
+		}
+		var p int32
+		var d, n, sh int
+		if c, _ := fmt.Sscanf(strings.TrimPrefix(k.token, topic+":"), "%d:d%d:u%d:s%d", &p, &d, &n, &sh); c != 4 || d != day {
+			continue
+		}
+		if m, ok := out[p]; !ok || n > m {
+			out[p] = n
+		}
+	}
+	return out, true, nil
+}
+
+func (f *fakeCH) TokenUse(ctx context.Context, token string, day int, replicas []string) (TokenUse, bool, bool, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.logDark {
+		return TokenUse{}, false, false, nil
+	}
+	u := f.tokenLog[bkey{f.shardOf(replicas), day, token}]
+	if u == nil {
+		return TokenUse{}, false, true, nil
+	}
+	return *u, true, true, nil
+}
+
+func (f *fakeCH) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error) {
+	f.tick()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.evict()
+	var out []DedupEdge
+	for j, t := range f.keeper {
+		e := DedupEdge{Table: fmt.Sprintf("table%d", j)}
+		var ats []time.Time
+		for _, k := range t.order {
+			if k.shard == shard {
+				ats = append(ats, t.at[k])
+			}
+		}
+		if e.Count = len(ats); e.Count > 0 {
+			e.Oldest, e.Newest = ats[0], ats[len(ats)-1]
+			if len(ats) >= f.cfg.window {
+				e.NthNewest = ats[len(ats)-f.cfg.window]
+			}
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+func (f *fakeCH) shardOf(replicas []string) int {
+	for s, reps := range f.reps {
+		for _, r := range reps {
+			for _, q := range replicas {
+				if r == q {
+					return s
+				}
+			}
+		}
+	}
+	return 0
 }
 
 func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
@@ -324,6 +455,18 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 	}
 	f.mu.Lock()
 	f.insertCalls++
+	f.evict()
+	if req.Token != "" {
+		if f.tokenLog == nil {
+			f.tokenLog = map[bkey]*TokenUse{}
+		}
+		k, now := bkey{req.Shard, req.Day, req.Token}, f.clock.Now()
+		if u := f.tokenLog[k]; u == nil {
+			f.tokenLog[k] = &TokenUse{First: now, Last: now}
+		} else {
+			u.Last = now
+		}
+	}
 	f.insertSizes = append(f.insertSizes, len(req.Rows))
 	if f.extraInsert != nil {
 		if err := f.extraInsert(req); err != nil {

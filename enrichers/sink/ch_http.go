@@ -53,6 +53,7 @@ type HTTPBackend struct {
 	cluster atomic.Pointer[string] // resolved cluster name
 	nShards atomic.Int32
 	ident   identityState // hostName() <-> system.clusters host_name (identity.go)
+	window  atomic.Int64  // replicated_deduplication_window of LocalTable as Check read it (0: unknown)
 }
 
 // NewHTTPBackend builds the backend; nothing is contacted until Check.
@@ -352,6 +353,9 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 			if err == nil {
 				window = jint(d[0], "value")
 			}
+		}
+		if window > 0 {
+			b.window.Store(window)
 		}
 		if window >= 0 && window < int64(b.cfg.MinDedupWindow) {
 			return topo, fmt.Errorf("sink: replicated_deduplication_window of %s is %d, need >= %d (migration 0203)", b.tbl(b.cfg.LocalTable), window, b.cfg.MinDedupWindow)

@@ -889,9 +889,28 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			continue
 		}
+		if unit {
+			// the window-edge guard: an index an earlier INSERT used is sent only when every table holds
+			// its record or none does (window.go); it never ends by timeout
+			why, err := s.windowGate(ctx, ci, idx, s.tokenFor(ci, rem, idx, v))
+			if err != nil {
+				return nil, err
+			}
+			if why != "" {
+				warnWait(why)
+				noExpire = true
+				_, err := hold()
+				noExpire = false
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
 		req := InsertRequest{Rows: rowsOf(rem), Token: s.tokenFor(ci, rem, idx, v), Shard: ci.shard, Partition: ci.partition, Day: ci.day}
 		if unit {
 			req.Unit = uint32(idx + 1)
+			s.windowSent(ci, idx)
 		}
 		s.cfg.Log.Debug("send", "p", ci.partition, "token", req.Token, "n", len(rem), "first", rem[0].row.Offset, "last", rem[len(rem)-1].row.Offset)
 		var qids []string
