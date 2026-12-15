@@ -485,11 +485,11 @@ func setInFlightGauge() {
 // ---- metrics and logging ----
 
 type metrics struct {
-	rows, claimsLost, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals, window, expired *service.MetricCounter
-	spans                                                                                                              *service.MetricGauge
-	blocked                                                                                                            *service.MetricGauge
-	rawTTL, ageLimit                                                                                                   *service.MetricGauge
-	lookupT, insertT, insertRows                                                                                       *service.MetricTimer
+	rows, claimsLost, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, future, heals, window, expired *service.MetricCounter
+	spans                                                                                                                      *service.MetricGauge
+	blocked                                                                                                                    *service.MetricGauge
+	rawTTL, ageLimit                                                                                                           *service.MetricGauge
+	lookupT, insertT, insertRows                                                                                               *service.MetricTimer
 }
 
 func newMetrics(m *service.Metrics) *metrics {
@@ -509,6 +509,7 @@ func newMetrics(m *service.Metrics) *metrics {
 		detail:     m.NewCounter("sanzu_sink_detail_lookups_total"),
 		settles:    m.NewCounter("sanzu_sink_settles_total"),
 		foreign:    m.NewCounter("sanzu_sink_foreign_offsets_total"),
+		future:     m.NewCounter("sanzu_sink_future_rows_total"),
 		heals:      m.NewCounter("sanzu_sink_rollup_heals_total", "result"),
 		expired:    m.NewCounter("sanzu_sink_expired_rows_total"),
 		rawTTL:     m.NewGauge("sanzu_sink_raw_ttl_seconds"),
@@ -536,6 +537,7 @@ func (m *metrics) InsertSeconds(s float64)        { m.insertT.Timing(int64(s * 1
 func (m *metrics) DetailLookups(n int)            { m.detail.Incr(int64(n)) }
 func (m *metrics) Settles(n int)                  { m.settles.Incr(int64(n)) }
 func (m *metrics) ForeignOffsets(n int)           { m.foreign.Incr(int64(n)) }
+func (m *metrics) FutureRows(n int)               { m.future.Incr(int64(n)) }
 func (m *metrics) LookupRowsRead(n int64)         { m.lookupRows.Incr(n) }
 func (m *metrics) InsertRows(n int)               { m.insertRows.Timing(int64(n) * 1e9) }
 func (m *metrics) Inserts(n int)                  { m.inserts.Incr(int64(n)) }
@@ -581,6 +583,7 @@ func (t tee) InsertSeconds(s float64)        { t.a.InsertSeconds(s); t.b.InsertS
 func (t tee) DetailLookups(n int)            { t.a.DetailLookups(n); t.b.DetailLookups(n) }
 func (t tee) Settles(n int)                  { t.a.Settles(n); t.b.Settles(n) }
 func (t tee) ForeignOffsets(n int)           { t.a.ForeignOffsets(n); t.b.ForeignOffsets(n) }
+func (t tee) FutureRows(n int)               { t.a.FutureRows(n); t.b.FutureRows(n) }
 func (t tee) LookupRowsRead(n int64)         { t.a.LookupRowsRead(n); t.b.LookupRowsRead(n) }
 func (t tee) InsertRows(n int)               { t.a.InsertRows(n); t.b.InsertRows(n) }
 func (t tee) Inserts(n int)                  { t.a.Inserts(n); t.b.Inserts(n) }

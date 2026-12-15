@@ -45,6 +45,8 @@ type Sink struct {
 	hist  map[int]*shardHistory // per shard: the units INSERTs used (history.go)
 	spans map[int]*spanState    // span guard: per shard, the last read of its record counters
 
+	futureWarned sync.Map // partition (int32) -> time.Time of the last WARN about rows from the future (expired.go)
+
 	qidPrefix string
 	qidSeq    atomic.Uint64
 
@@ -379,6 +381,7 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 				}
 				continue
 			}
+			s.noteFuture(r)
 			if r.HasProvenance() {
 				id := identity{r.Partition, r.Offset, r.Time}
 				if seen[id] {

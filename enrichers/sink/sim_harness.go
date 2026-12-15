@@ -23,6 +23,7 @@ type countMetrics struct {
 	claimsLost, rollupsUnver atomic.Int64
 	errs                     [3]atomic.Int64
 	detail, settles, foreign atomic.Int64
+	future                   atomic.Int64
 	windowReads              map[string]int     // guarded by mu
 	spans                    map[string]float64 // DedupWindowSpan by "shard/table", guarded by mu
 	mu                       sync.Mutex
@@ -123,6 +124,7 @@ func (m *countMetrics) windowRead(kind string) int {
 	return m.windowReads[kind]
 }
 func (m *countMetrics) ForeignOffsets(n int) { m.foreign.Add(int64(n)) }
+func (m *countMetrics) FutureRows(n int)     { m.future.Add(int64(n)) }
 func (m *countMetrics) DetailLookups(n int)  { m.detail.Add(int64(n)) }
 func (m *countMetrics) InsertRows(int)       {}
 func (m *countMetrics) Inserts(int)          {}

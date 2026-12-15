@@ -108,3 +108,61 @@ func TestExpiredRowsGoToTheDLQ(t *testing.T) {
 		})
 	}
 }
+
+// A row more than 24 h ahead of now is counted and stored; the WARN about it comes at most every 5 min per partition.
+func TestRowsFromTheFutureAreCountedAndStored(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 1})
+	m, lc := &countMetrics{}, &logCapture{}
+	s := New(Config{Topic: "flows-raw", Now: clock.Now, Sleep: clock.Sleep, ReportInterval: -1, Metrics: m, Log: slog.New(lc)}, f)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	warns := func() (out []string) {
+		lc.mu.Lock()
+		defer lc.mu.Unlock()
+		for _, r := range lc.recs {
+			if strings.Contains(r, "more than 24 h ahead") {
+				out = append(out, r)
+			}
+		}
+		return out
+	}
+	seq := map[int32]uint64{}
+	write := func(p int32, offset int64, ahead time.Duration) {
+		t.Helper()
+		seq[p]++
+		blk := testBlock(p, seq[p], offset, offset, clock.Now().Add(ahead).Unix())
+		if res, err := s.Write(context.Background(), blk); err != nil || len(res.Failures) != 0 {
+			t.Fatalf("offset %d: failures %+v, err %v", offset, res.Failures, err)
+		}
+	}
+	for i, c := range []struct {
+		p            int32
+		ahead, later time.Duration
+		count        int64
+		warns        int
+	}{
+		{0, 23 * time.Hour, 0, 0, 0},
+		{0, 25 * time.Hour, 0, 1, 1},
+		{0, 25 * time.Hour, 0, 2, 1}, // counted, not warned about again
+		{1, 25 * time.Hour, 0, 3, 2}, // another partition
+		{0, 25 * time.Hour, 6 * time.Minute, 4, 3},
+	} {
+		clock.Add(c.later)
+		write(c.p, int64(i), c.ahead)
+		if n, w := m.future.Load(), warns(); n != c.count || len(w) != c.warns {
+			t.Fatalf("row %d: counted %d, %d WARNs, want %d and %d: %v", i, n, len(w), c.count, c.warns, w)
+		}
+	}
+	w := warns()[0]
+	for _, want := range []string{"partition=0", "offset=1", "time_received=2026-01-02T", "ahead=2"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("the WARN does not say %s: %s", want, w)
+		}
+	}
+	if n := len(f.rawCount("ch-1-1")); n != 5 {
+		t.Errorf("%d rows stored, want 5", n)
+	}
+}
