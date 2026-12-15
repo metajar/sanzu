@@ -35,8 +35,9 @@ type lookupOut struct {
 	rawUnits []UnitPart
 	counted  bool // units computed from rawUnits
 	// gen: the highest generation a replica showed. genWhy: why nothing may be sent under it yet ("": it may)
-	gen    uint32
-	genWhy string
+	gen     uint32
+	genWhy  string
+	genFrom time.Time // from when on gen could be used: no INSERT under it was sent before (zero or 1970: not known)
 	// anyAnswered: a replica of the claim's shard answered; answered: who did, on any shard
 	anyAnswered bool
 	answered    map[string]bool
@@ -201,17 +202,25 @@ func (s *Sink) lookupK(ctx context.Context, ci claimInfo, rem []*item, keeper bo
 	// from a down one); a lookup every replica answered ends that
 	s.setShardSilent(ci.shard, len(out.silent) > 0 || len(out.dropped) > 0)
 	out.rawUnits = res.Units
-	out.gen, out.genWhy = s.generation(res.Gens)
+	out.gen, out.genFrom, out.genWhy = s.generation(res.Gens)
 	return out, nil
 }
 
-// generation (R1) returns the highest generation the replicas show, and why nothing may be sent under it yet.
-func (s *Sink) generation(gens []ReplicaGen) (g uint32, why string) {
+// generation (R1) returns the highest generation the replicas show, from when on it could be used (the earliest
+// usable_from they show for it; zero or 1970: not known) and why nothing may be sent under it yet.
+func (s *Sink) generation(gens []ReplicaGen) (g uint32, from time.Time, why string) {
 	for _, r := range gens {
 		g = max(g, r.Gen)
 	}
+	first := true
 	for _, r := range gens {
-		if r.Gen == g && r.Now.Before(r.UsableFrom) {
+		if r.Gen != g {
+			continue
+		}
+		if first || r.UsableFrom.Before(from) {
+			first, from = false, r.UsableFrom
+		}
+		if r.Now.Before(r.UsableFrom) {
 			why = fmt.Sprintf("generation %d may be used from %s on (sanzu.sink_generation.usable_from), %s shows %s",
 				g, r.UsableFrom.UTC().Format(time.RFC3339), r.Replica, r.Now.UTC().Format(time.RFC3339))
 		}
@@ -220,10 +229,10 @@ func (s *Sink) generation(gens []ReplicaGen) (g uint32, why string) {
 	for {
 		seen := s.genSeen.Load()
 		if g < seen {
-			return seen, fmt.Sprintf("generation %d was in use, the replicas that answered show only %d (sanzu.sink_generation)", seen, g)
+			return seen, time.Time{}, fmt.Sprintf("generation %d was in use, the replicas that answered show only %d (sanzu.sink_generation)", seen, g)
 		}
 		if g == seen || s.genSeen.CompareAndSwap(seen, g) {
-			return g, why
+			return g, from, why
 		}
 	}
 }
@@ -771,7 +780,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		unit := s.unitClaim(ci, rem)
 		if unit && !s.cfg.Variant.NoHighWater {
 			// R4 (b): every index that finished INSERTs used shows
-			used, why, err := s.historyNext(ctx, ci, gen)
+			used, why, err := s.historyNext(ctx, ci, gen, lk.genFrom)
 			if err != nil {
 				return nil, err
 			}
@@ -845,7 +854,7 @@ func (s *Sink) readGeneration(ctx context.Context) (gen uint32, why string, err 
 	if len(res.Answered) == 0 {
 		return 0, "", errors.New("no replica answered")
 	}
-	gen, why = s.generation(res.Gens)
+	gen, _, why = s.generation(res.Gens)
 	return gen, why, nil
 }
 

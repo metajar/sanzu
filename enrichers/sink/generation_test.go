@@ -181,6 +181,11 @@ func (g *genEnv) write(s *Sink, seq uint64, sp ...span) {
 // raise is the operator's raise_generation.sh: usable after wait, shown by the given replicas (none: all).
 func (g *genEnv) raise(wait time.Duration, replicas ...string) uint32 {
 	now := g.clock.Now()
+	return g.raiseTo(uint32(now.Unix()), now.Add(wait), replicas...)
+}
+
+// raiseTo: the given replicas (none: all) show generation gen, usable from usable.
+func (g *genEnv) raiseTo(gen uint32, usable time.Time, replicas ...string) uint32 {
 	if len(replicas) == 0 {
 		replicas = g.f.allReplicas()
 	}

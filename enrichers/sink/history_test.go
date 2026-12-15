@@ -55,7 +55,7 @@ func TestHistoryTakesTheShardFromTheToken(t *testing.T) {
 
 			b, _ := g.sink(Variant{})
 			for shard, want := range []int{8, 3} {
-				n, why, err := b.historyNext(context.Background(), claimInfo{partition: 0, day: ceDay, shard: shard}, 0)
+				n, why, err := b.historyNext(context.Background(), claimInfo{partition: 0, day: ceDay, shard: shard}, 0, time.Time{})
 				if n != want || why != "" || err != nil {
 					t.Errorf("shard %d: %d units used (%q, %v), want %d", shard+1, n, why, err, want)
 				}
@@ -102,7 +102,7 @@ func TestHistoryReadsWhatASilentServerMissedOnce(t *testing.T) {
 			ci := claimInfo{partition: 0, day: ceDay, shard: 0}
 			next := func() int {
 				t.Helper()
-				n, why, err := w.historyNext(context.Background(), ci, 0)
+				n, why, err := w.historyNext(context.Background(), ci, 0, time.Time{})
 				if why != "" || err != nil {
 					t.Fatalf("at %s: held: %q, %v", g.clock.Now().Sub(start), why, err)
 				}
@@ -147,6 +147,87 @@ func TestHistoryReadsWhatASilentServerMissedOnce(t *testing.T) {
 			}
 			if again != 1 {
 				t.Errorf("what the server missed was read %d times after it was back, want once", again)
+			}
+		})
+	}
+}
+
+// The generation's number is no time: after a raise under a clock that ran ahead, or above such a number, it lies in
+// the future. The history then still reaches back to the INSERTs under it, before the clock passes the number and
+// after: the top unit is deleted without a raise, and a new process must hold, not use its index again.
+func TestHistoryOfAGenerationFromTheFuture(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		ahead time.Duration // the number, from the raise on
+		later time.Duration // from the INSERTs to the new process
+	}{
+		{"before the clock reaches the number", 30 * 24 * time.Hour, 10 * time.Minute},
+		{"after the clock passed the number", 2 * time.Hour, 2*time.Hour + 10*time.Minute},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGenEnv(t)
+			now := g.clock.Now()
+			g.raiseTo(uint32(now.Add(c.ahead).Unix()), now)
+			a, _ := g.sink(Variant{})
+			g.write(a, 1, span{0, 4}, span{5, 9})
+			a.Close()
+			g.f.mu.Lock()
+			g.f.deleteWhere(true, func(_ *fpart, r frow) bool { return r.o >= 5 })
+			g.f.mu.Unlock()
+			g.clock.Add(c.later)
+			before := g.insertCalls()
+			b, _ := g.sink(Variant{})
+			g.start(b, 1, span{5, 9}).holds(time.Hour, ReasonUnitMissing)
+			if n := g.insertCalls() - before; n != 0 {
+				t.Errorf("%d INSERTs sent, want none", n)
+			}
+		})
+	}
+}
+
+// How far back the first read goes: to usable_from of the claim's generation, before which none of its INSERTs was
+// sent; to the start of the day's margin when usable_from is not known, or is older.
+func TestHistoryReadsBackToUsableFrom(t *testing.T) {
+	day := time.Unix(t0, 0).UTC().Truncate(24 * time.Hour).Add(-historyDayMargin)
+	for _, c := range []struct {
+		name  string
+		raise func(g *genEnv)
+		want  func(now time.Time) time.Time // now: at the read
+	}{
+		{"no raise", func(*genEnv) {}, func(time.Time) time.Time { return day }},
+		{"a normal raise", func(g *genEnv) { g.raise(15 * time.Minute); g.clock.Add(25 * time.Minute) },
+			func(now time.Time) time.Time { return now.Add(-10*time.Minute - clockSkew) }},
+		{"a number from the future", func(g *genEnv) {
+			g.raiseTo(uint32(g.clock.Now().Add(30*24*time.Hour).Unix()), g.clock.Now())
+			g.clock.Add(10 * time.Minute)
+		}, func(now time.Time) time.Time { return now.Add(-10*time.Minute - clockSkew) }},
+		{"usable_from not known", func(g *genEnv) { g.raiseTo(uint32(g.clock.Now().Unix()), time.Unix(0, 0)) },
+			func(time.Time) time.Time { return day }},
+		{"two replicas differ: the earlier one", func(g *genEnv) {
+			now := g.clock.Now()
+			g.raiseTo(uint32(now.Unix()), now, "ch-1-1")
+			g.raiseTo(uint32(now.Unix()), now.Add(5*time.Minute), "ch-1-2")
+			g.clock.Add(10 * time.Minute)
+		}, func(now time.Time) time.Time { return now.Add(-10*time.Minute - clockSkew) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			g := newGenEnv(t)
+			c.raise(g)
+			now := g.clock.Now()
+			w, _ := g.sink(Variant{})
+			g.write(w, 1, span{0, 4})
+			if len(g.ch.reads) == 0 {
+				t.Fatal("the INSERT history was not read")
+			}
+			first := g.ch.reads[0].Since
+			for _, q := range g.ch.reads {
+				if q.Since.Before(first) {
+					first = q.Since
+				}
+			}
+			// the fake's clock moves by a few ms per call
+			if d := first.Sub(c.want(now)); d < -time.Second || d > time.Second {
+				t.Errorf("read back to %s, want %s", first.UTC(), c.want(now).UTC())
 			}
 		})
 	}
