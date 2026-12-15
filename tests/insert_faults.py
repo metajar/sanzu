@@ -2391,12 +2391,59 @@ def clear_dedup_records_symmetric():
              600, every=10)
     finally:
         set_window(ORIGINAL_WINDOW)
-        ensure_connect_default()
+        try:
+            wait_past_guard_margin()
+        finally:
+            ensure_connect_default()
     if windows() != before:
         raise Fail("clear_dedup_records_symmetric: window not restored on every replica: before %s, now %s"
                    % (before, windows()))
     log("cleanup: every deduplication record of flows_local and the rollups removed (%d before: %s) in %.0f s; window "
         "restored to %s on every replica" % (sum(held.values()), held, time.time() - t0, ORIGINAL_WINDOW))
+
+
+# The sink's window-edge guard (enrichers/sink/window.go) sends under a token used before only when every table
+# holds it, or when its last use is older than every table's oldest record by its margin (identical_retry_timeout
+# + 1 min). A clear makes every table's oldest record the first INSERT after Connect restarts; a fault that then
+# reuses a unit index of the deleted test rows, last used less than the margin before that INSERT, is held until
+# the token leaves the 1 h time window (both test-eo-faults runs on b5b3b42: lost-reply, mv-fail-transient). No
+# operator step clears records, so production never sees that edge; the harness keeps Connect stopped instead.
+GUARD_MARGIN_S = int(os.environ.get("GUARD_MARGIN_S", str(10 * 60 + 60)))  # identical_retry_timeout 10m + 1 min skew
+GUARD_SLACK_S = int(os.environ.get("GUARD_SLACK_S", "90"))  # second-resolution log times, the read's own lag
+
+
+def last_token_insert():
+    """The server time of the newest INSERT under a deduplication token on any replica (query start or end), or
+    None if there is none in the last 2 hours."""
+    newest = None
+    for r in REPLICAS:
+        system_on(r, "SYSTEM FLUSH LOGS")
+        v = rows("SELECT toUnixTimestamp(max(event_time)) FROM remote('%s', system.query_log) WHERE query_kind = 'Insert' "
+                 "AND event_date >= yesterday() AND event_time >= now() - 7200 "
+                 "AND Settings['insert_deduplication_token'] != ''" % r)[0][0]
+        v = int(float(v))
+        if v > 0 and (newest is None or v > newest):
+            newest = v
+    return newest
+
+
+def wait_past_guard_margin():
+    """With Connect (and every clone) stopped after a clear: wait until the newest token INSERT is older than the
+    guard's margin plus slack, so the first record after the restart is past the margin of every earlier use."""
+    if CLONES:  # after_fault stops them before the datasets are deleted; a clone writing now defeats the clear
+        raise Fail("wait_past_guard_margin: extra Connects still running during a clear: %s" % sorted(CLONES))
+    last = last_token_insert()
+    if last is None:
+        return
+    until = last + GUARD_MARGIN_S + GUARD_SLACK_S
+    left = until - server_time()
+    if left > 0:
+        log("cleanup: Connect stays stopped %d s more: the newest token INSERT (%s) must be %d s older than the first "
+            "record after the restart (window-edge guard margin %d s + %d s slack)" % (
+                left, time.strftime("%H:%M:%S", time.gmtime(last)), GUARD_MARGIN_S + GUARD_SLACK_S, GUARD_MARGIN_S,
+                GUARD_SLACK_S))
+        wait("server time past the guard's margin after the newest token INSERT",
+             lambda: server_time() >= until, left + 120, every=10)
 
 
 def restore_window_symmetric():
@@ -3111,6 +3158,47 @@ def sink_delta(meter, before):
     return eo_lib.summarize(eo_lib.delta(total, before), gauge)
 
 
+STACK_UP_CMD = os.environ.get("STACK_UP_CMD", "make up")  # how a full reset brings the stack back up
+
+
+def recover_stack(fault, rest):
+    """After a fault that stopped the matrix: first in place (delete its records, the symmetric clear with the
+    guard's margin, Connect back to default, lag low), then, if that fails, a fresh stack (make down, then
+    STACK_UP_CMD). Returns the new reconciliation baseline, or None if neither worked."""
+    global HOUR, ORIGINAL_WINDOW, CH_CRASHED_AT, DEDUP_CLEARED_AT
+    log("%s stopped the matrix; recovering the stack for %d more fault(s): %s" % (fault, len(rest), " ".join(rest)))
+    try:
+        if DATASETS:
+            for p in delete_datasets():
+                log("recover: %s" % p)
+            DATASETS.clear()
+        ensure_connect_default()
+        wait_lag_low()
+        log("recover: in place, done")
+        return reconcile()
+    except Exception as e:
+        log("recover: in place failed (%s); resetting the stack" % e)
+    try:
+        DATASETS.clear()
+        CONNECT_WATCH.note_command(["docker", "compose", "down", "connect"])  # the reset's exits are ours
+        run(["make", "-C", ROOT, "down"], timeout=600)
+        CONNECT_WATCH.note_command(["docker", "compose", "up", "connect"])
+        run(["sh", "-c", "cd %s && %s" % (ROOT, STACK_UP_CMD)], timeout=3600)
+        wait_healthy(*(s for s in SERVICES if s != "connect"))
+        ensure_mode()
+        if len(set(windows().values())) != 1:
+            raise Fail("replicated_deduplication_window differs between tables after the reset: %s" % windows())
+        ORIGINAL_WINDOW = next(iter(windows().values()))
+        CH_CRASHED_AT = DEDUP_CLEARED_AT = 0.0
+        HOUR = choose_hour(1, "mv-race" in rest)
+        wait_lag_low()
+        log("recover: fresh stack, window %s, test hour %s" % (ORIGINAL_WINDOW, HOUR))
+        return reconcile()
+    except Exception as e:
+        log("recover: the stack reset failed: %s" % e)
+        return None
+
+
 def main(definitions):
     global HOUR, ORIGINAL_WINDOW
     log("Connect logs of this run: %s" % LOG_DIR)
@@ -3174,7 +3262,16 @@ def main(definitions):
                 if attempt < FAULT_ATTEMPTS:
                     log("%s: attempt %d missed (%s): re-armed with a fresh backlog" % (fault, attempt, missed))
             if reconciled is None:
-                break
+                rest = [f for f in ALL_FAULTS[fid:] if f in FAULTS]
+                if not rest:
+                    break
+                # the run fails already (the fault's problem is recorded); put the stack back so one failure
+                # does not hide the faults after it
+                reconciled = recover_stack(fault, rest)
+                if reconciled is None:
+                    problems.append("matrix stopped after %s: the stack could not be recovered; not run: %s"
+                                    % (fault, " ".join(rest)))
+                    break
     finally:
         meter.close()
         report["connect_exits"] = CONNECT_WATCH.report()
