@@ -80,16 +80,19 @@ def settings(tmp, env):
               "mode %s: a table left behind on one replica is not reported: %s" % (m, r.stderr))
         r, _, _ = go(m, missing=True, STUCK="clickhouse-02 flows_1h_local")
         check(r.returncode == 1 and "missing" in r.stderr, "mode %s: a missing table is not reported" % m)
-    r, st, log = go("3")
-    check(r.returncode == 0 and log.count("ALTER") == 2 and
-          all(v == ([1, 1, 0] if t == "flows_local" else [0, 0, 0]) for x in st.values() for t, v in x.items()),
-          "mode 3 must set flows_local only, on both replicas: rc %d %s" % (r.returncode, st))
-    r, _, _ = go("3", start=(1, 1, 0))
-    check(r.returncode == 1 and "clickhouse-01 flows_1m_local" in r.stderr, "mode 3: view targets that sync are not reported")
-    r, _, _ = go("3", STUCK="clickhouse-02 flows_local")
-    check(r.returncode == 1, "mode 3: flows_local left behind on one replica is not reported")
-    r, _, log = go("4")
-    check(r.returncode == 1 and not log, "LOADTEST_FSYNC=4 must be refused before anything runs")
+    for m, raw in (("3", [1, 1, 0]), ("4", [1, 1, 1])):   # flows_local only
+        r, st, log = go(m)
+        check(r.returncode == 0 and log.count("ALTER") == 2 and
+              all(v == (raw if t == "flows_local" else [0, 0, 0]) for x in st.values() for t, v in x.items()),
+              "mode %s must set flows_local only, on both replicas: rc %d %s" % (m, r.returncode, st))
+        r, _, _ = go(m, start=(1, 1, 0))
+        check(r.returncode == 1 and "clickhouse-01 flows_1m_local" in r.stderr, "mode %s: view targets that sync are not reported" % m)
+        r, _, _ = go(m, start=(0, 0, 1))
+        check(r.returncode == 1 and "clickhouse-01 flows_1m_local" in r.stderr, "mode %s: view targets with the fetch sync are not reported" % m)
+        r, _, _ = go(m, STUCK="clickhouse-02 flows_local")
+        check(r.returncode == 1, "mode %s: flows_local left behind on one replica is not reported" % m)
+    r, _, log = go("5")
+    check(r.returncode == 1 and not log, "LOADTEST_FSYNC=5 must be refused before anything runs")
 
 
 def numbers():
@@ -190,6 +193,11 @@ def pairs(tmp, env):
     r, seen, _ = go("drop", reps="3", arms=("off", "raw", "on"), AB_STOP_SLOWER_PCT="20", RATE_ON="6300")
     check(r.returncode == 0 and [x.split("|")[0] for x in seen] == "off raw on raw off off raw".split(),
           "ab.sh: a slow third arm must be left out from rep 2 on (rc %d): %s" % (r.returncode, seen))
+    # the first arm a second time, last: a second tag with the same settings
+    r, seen, files = go("twice", reps="1", arms=("off", "raw", "on", "off2"), AB_ENV_off2="ARM_NAME=off2")
+    check([x.split("|")[:2] for x in seen] == [["off", "0"], ["raw", "3"], ["on", "1"], ["off2", "0"]], "ab.sh: off twice: %s" % seen)
+    t = sh([sys.executable, "loadtest/ab_summary.py", "t", "off", "raw", "on", "off2", os.path.join(tmp, "twice", "out")], env)
+    check(t.returncode == 0 and "| off | 1 |" in t.stdout and "| off2 | 1 |" in t.stdout, "ab_summary.py: off and off2 are mixed up: %s" % (t.stderr or t.stdout)[-400:])
     slow = dict(reps="3", arms=("off", "raw", "on"), AB_STOP_SLOWER_PCT="20", RATE_ON="6300", RATE_RAW="6000")
     r, seen, _ = go("both", **slow)
     check(r.returncode == 4 and len(seen) == 3, "ab.sh: both arms slow must stop the series (rc %d): %s" % (r.returncode, seen))
