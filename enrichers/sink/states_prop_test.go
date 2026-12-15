@@ -86,7 +86,7 @@ func statesRequired() []string {
 		"old_generation_commit", "old_generation_shown", "raise_running", "raise_stopped", "records_expired", "records_lost_all",
 		"records_lost_some", "records_lost_snapshot", "replica_down", "shard_down", "down_across_midnight",
 		"lookup_whole_shard_silent", "shards_unequal_units",
-		"disk_only_copy_log_kept", "disk_only_copy_log_lost", "disk_record_expired", "disk_refetched"}
+		"disk_only_copy_log_kept", "disk_only_copy_log_lost", "disk_record_expired", "disk_refetched", "rollup_rebuild"}
 	for _, d := range []string{"cell", "top", "middle", "part", "range", "drop_partition", "drop_replica"} {
 		for _, raw := range []string{"", "_raw_only"} {
 			for _, r := range []string{"raise", "no_raise"} {
@@ -639,6 +639,10 @@ func (s *statesSim) operate(lost string) {
 		}
 		s.raiseGen(wait, 5*time.Second)
 		s.reach.add("raise_stopped", 1)
+		if s.chance(0.4) { // runbook step 5: the rollups are rebuilt from raw while Connect is stopped
+			s.fake.rebuildRollups()
+			s.reach.add("rollup_rebuild", 1)
+		}
 	}
 	if s.chance(0.5) {
 		s.lose(raise)

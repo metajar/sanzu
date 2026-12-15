@@ -221,7 +221,7 @@ func (f *fakeCH) diskOnlyCopyLog(p *fpart) {
 
 // diskStats are the reach counters of the state.
 type diskStats struct {
-	onlyCopy, rollupLost, refetched, expired, logKept, logLost int
+	onlyCopy, rollupLost, refetched, expired, logKept, logLost, rebuilds int
 }
 
 func laterOf(a, b time.Time) time.Time {
@@ -247,4 +247,30 @@ func (f *fakeCH) delivered(rows []Row) {
 func (f *fakeCH) diskLossAcked(id identity) bool {
 	at, lost := f.truth.diskRaws[id]
 	return lost && !f.truth.delivered[id].After(at)
+}
+
+// rebuildRollups is runbook step 5 ("compare, then rebuild those hours from raw"): every rollup's rows are
+// deleted and recomputed from the committed raw parts. Connect is stopped. The deduplication records of the
+// rollups stay, so an identical re-send of an old token is still deduplicated there.
+func (f *fakeCH) rebuildRollups() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for j := range f.rollup {
+		f.rollup[j] = map[identity]int{}
+		f.truth.pushes[j] = map[identity][]push{}
+	}
+	for _, p := range f.parts {
+		if !p.inKeeper {
+			continue
+		}
+		for _, row := range p.rows {
+			id := identity{row.p, row.o, row.t}
+			for j := range f.rollup {
+				f.rollup[j][id]++
+				f.truth.pushes[j][id] = append(f.truth.pushes[j][id], push{token: p.token})
+			}
+		}
+	}
+	f.disk.rebuilds++
+	f.note("REBUILD rollups from raw")
 }
