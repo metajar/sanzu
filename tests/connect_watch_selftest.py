@@ -53,19 +53,24 @@ check("fatal error" not in t137 and "restarted" in t137, "other exits show the l
 
 # 3. a real `docker events` die line (Actor.ID, not a top-level id) is parsed and classified
 import json  # noqa: E402
-def ev(action, cid, code="137"):
+def ev(action, cid, code="137", **labels):
     return json.dumps({"Type": "container", "Action": action, "Actor": {"ID": cid, "Attributes": {
         "name": "p-connect-1", "exitCode": code, "com.docker.compose.service": "connect",
-        "com.docker.compose.project": f.prefix()}}, "time": int(time.time())})
+        "com.docker.compose.project": f.prefix(),
+        **labels}}, "time": int(time.time())})
+
+
+BY_COMPOSE = {"com.docker.compose.container-number": "1"}
 
 
 w3 = f.ConnectWatch()
 w3.note_command(["docker", "kill", "--signal", "KILL", "cid1"])
 f.subprocess.run = fake_run
 try:
-    w3.handle(ev("die", "cid1"))   # ours
-    w3.handle(ev("die", "cid2"))   # not ours
-    w3.handle(ev("oom", "cid2"))
+    w3.handle(ev("die", "cid1", **BY_COMPOSE))   # ours
+    w3.handle(ev("die", "cid2", **BY_COMPOSE))   # not ours
+    w3.handle(ev("die", "cid3", "1"))   # a plain `docker run` of the stack's image: not the stack's Connect, whatever its exit code
+    w3.handle(ev("oom", "cid2", **BY_COMPOSE))
 finally:
     f.subprocess.run = real
 check([e["event"] for e in w3.events] == ["die", "die", "oom"], "all events recorded: %r" % w3.events)
