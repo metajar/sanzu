@@ -669,6 +669,14 @@ func (h *harness) check() []string {
 			}
 		}
 	}
+	for _, lr := range h.fake.truth.lostRows {
+		if h.fake.rollup[lr.j-1][lr.id] == 1 {
+			if h.classes == nil {
+				h.classes = map[string]int{}
+			}
+			h.classes["rollup_disk_lost_row_healed"]++
+		}
+	}
 	h.fake.mu.Unlock()
 	for k := range h.badSet {
 		if !h.failed[k] {

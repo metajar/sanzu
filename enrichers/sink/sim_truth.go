@@ -36,6 +36,7 @@ type truth struct {
 	confirmed  map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row
 	acked      map[identity]map[int]time.Time // per process: the last time it acknowledged the row's block
 	delivered  map[identity]time.Time         // when Kafka last gave the row to a process (states sim)
+	lostRows   []lostRow                      // rows that a rollup lost with the only copy of its part
 	rollupLost map[pushKey]bool               // rollup j lost the part of the token's INSERT with its only copy
 	sent       map[bkey]map[int]bool          // the processes that sent an INSERT under the token and got an error last
 
@@ -119,8 +120,14 @@ func (t *truth) diskRaw(id identity, at time.Time) {
 	}
 }
 
+type lostRow struct {
+	j  int
+	id identity
+}
+
 // diskRollup: rollup j lost the part of the INSERT under k with its only copy.
 func (t *truth) diskRollup(j int, id identity, k bkey) {
+	t.lostRows = append(t.lostRows, lostRow{j, id})
 	delete(t.pushes[j-1], id)
 	t.rollupLost[pushKey{j, k}] = true
 }
@@ -259,7 +266,11 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 		return "rollup_short_index_reused", ""
 	}
 	if t.rollupLost[pushKey{j, own}] {
-		return "rollup_short_disk_lost_rollup_part", "" // the rollup's part was lost with its only copy and its record cleared
+		// the rollup's part was lost with its only copy and its record cleared: did the sink count it?
+		if f.wasCounted(id, p, own, giveUps) {
+			return "rollup_short_disk_lost_rollup_part_counted", ""
+		}
+		return "rollup_short_disk_lost_rollup_part_neither", "" // neither healed nor counted
 	}
 	if !t.failed[pushKey{j, own}] {
 		return "", fmt.Sprintf("SHORT: raw holds it under %s, whose push did not fail", p.token)
@@ -267,21 +278,8 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	if f.keeper[j].has[own] || f.states != nil && f.states.pushed[pushKey{j, own}] || f.otherRows(j, own) {
 		return "rollup_short_race", ""
 	}
-	t.cmu.Lock()
-	defer t.cmu.Unlock()
-	for _, c := range t.counted {
-		if c.partition == id.p && c.day == p.day && (c.token == p.token || contains(c.parts, f.partName(p))) {
-			return "rollup_short_counted", ""
-		}
-	}
-	for proc, failed := range t.sent[own] {
-		if failed && (t.gaveUp[proc][own] || len(t.gaveUp[proc]) < giveUps[proc]) {
-			if t.gaveUp[proc] == nil {
-				t.gaveUp[proc] = map[bkey]bool{}
-			}
-			t.gaveUp[proc][own] = true
-			return "rollup_short_counted", ""
-		}
+	if f.wasCounted(id, p, own, giveUps) {
+		return "rollup_short_counted", ""
 	}
 	for k, at := range t.seen {
 		if k.part != p.id {
@@ -311,6 +309,29 @@ func (f *fakeCH) otherRows(j int, k bkey) bool {
 			if x.token == k.token && !slices.Contains(f.truth.raw[k], id) {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// wasCounted: the sink counted the row's raw part as unverified (RollupsUnverified), or a process gave up its
+// identical retries of the token and counted them.
+func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, giveUps map[int]int) bool {
+	t := f.truth
+	t.cmu.Lock()
+	defer t.cmu.Unlock()
+	for _, c := range t.counted {
+		if c.partition == id.p && c.day == p.day && (c.token == p.token || contains(c.parts, f.partName(p))) {
+			return true
+		}
+	}
+	for proc, failed := range t.sent[own] {
+		if failed && (t.gaveUp[proc][own] || len(t.gaveUp[proc]) < giveUps[proc]) {
+			if t.gaveUp[proc] == nil {
+				t.gaveUp[proc] = map[bkey]bool{}
+			}
+			t.gaveUp[proc][own] = true
+			return true
 		}
 	}
 	return false

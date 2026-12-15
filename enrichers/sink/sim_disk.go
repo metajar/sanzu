@@ -20,6 +20,10 @@ import (
 // noDiskLoss (SANZU_NO_DISK_LOSS=1): the crash stays, diskLoss takes no part and no log row.
 var noDiskLoss = os.Getenv("SANZU_NO_DISK_LOSS") != ""
 
+// rawSafe (SANZU_DISK_LOSS=rollups): a crash never takes a raw part (raw is fsynced); rollup parts and the last
+// query_log rows are still lost. The same draws as without it.
+var rawSafe = os.Getenv("SANZU_DISK_LOSS") == "rollups"
+
 const diskLossWindow = 30 * time.Second
 const emptyPartLife = 30 * time.Second
 
@@ -101,7 +105,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 				continue
 			}
 			for j := range lost {
-				if r.Intn(2) == 0 {
+				if r.Intn(2) == 0 && !(j == 0 && rawSafe) {
 					if lost[j] == nil {
 						lost[j] = map[string]bool{}
 					}
