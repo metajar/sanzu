@@ -181,8 +181,16 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 deleted rows leave ghost records that every new Connect climbs at 10-15 s per ghost and cell, up to 2.5 minutes per cell measured and growing with
 every fault, which makes the matrix infeasible. Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
 `flows_local` and all three rollup locals, waits until all four tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
-everywhere is the same everywhere, which is what the sink assumes. For about 12 minutes afterwards a heal cannot prove an old part old through
-Keeper and counts it (`reason=no_log`); the judge excuses only that: every counted heal is `no_log` and no rollup is short of raw.
+everywhere is the same everywhere, which is what the sink assumes.
+
+**The exactly-once runs may show noted `rollups_unverified` counts.** The sink's heal counts `sanzu_sink_rollups_unverified_total` (`reason=no_log`)
+when it cannot prove that the source parts of a merge chain are older than its deduplication window, and counts rather than assumes. The harness
+causes this itself: its cleanup after each fault (`ALTER … DELETE` with `mutations_sync = 2`) rewrites every part of the day as young, and the symmetric
+clear above leaves Keeper without a covering record for about 12 minutes. This is not new (`rebalance-leave-graceful` failed on it on d70c9eb).
+The judge's rule: a fault whose counted heals are all `reason=no_log`, with no rollup finding (the rollups are compared to raw exactly, before any
+rebuild), is noted, not failed. Any finding, any other reason, or `STRICT_EO=1` still fails. Every noted count is listed in the run summary
+(`noted_rollups_unverified`) with its fault, count and the heal's named branch. A proof by block number that would remove most of them is a follow-up
+after the release.
 
 *History:* the harness used to clear by setting the window to 1, which left the tables holding different records (each table deduplicates only
 against its own, and a deduplicated raw block still pushes its materialized views), so a block re-sent under a reused token landed in one rollup
