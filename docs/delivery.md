@@ -162,8 +162,9 @@ Besides the conditions above, exactly-once rests on these, and can fail when the
 - **A process frozen for more than 15 minutes** between its age check and its send, after the generation was raised, can store a raw duplicate
   (`SanzuProvenanceDuplicates`).
 - **A visible hold is not absolute for undocumented deletes.** What the sink can see is the units its lookup and `system.query_log` show. A delete
-  it cannot see (a partial delete of a unit followed by a replay, `query_log` rows lost, or logged only on a silent replica, after `DROP PARTITION`)
-  leaves a short or doubled rollup that only `SanzuRollupMismatch` reports. **When that alert fires** (computed from the check schedule, not observed):
+  it cannot see leaves a short or doubled rollup that only `SanzuRollupMismatch` reports: rows deleted from raw but not from the five view targets (any amount,
+  whole units included), then a raise and a replay, are counted twice in the rollups (the documented procedure deletes from raw and all five view targets);
+  `query_log` rows lost, or logged only on a silent replica, after `DROP PARTITION`, leave a rollup short. (Drafted.) **When that alert fires** (computed from the check schedule, not observed):
   drift present when an hour closes fires about 36-37 minutes after the hour ends for `flows_1m`, `flows_5m` and `flows_1h`, and about 31-32 minutes
   for the sketches; later drift in one of the last 3 closed hours within about 36 minutes; hours older than that are first looked at up to 15 hours
   later, and nothing is checked after 48-49 hours. A sketch cannot show a double.
