@@ -38,6 +38,8 @@ type Sink struct {
 	cells map[cellKey]*cellState // what this process proved about each cell's units
 
 	genSeen atomic.Uint32 // the highest generation a lookup returned
+	// plainUsable: rows mode, the generation read at start-up may be used for rows without provenance
+	plainUsable atomic.Bool
 
 	wmu   sync.Mutex
 	hist  map[int]*shardHistory // per shard: the units INSERTs used (history.go)
@@ -124,6 +126,13 @@ func (s *Sink) Start(ctx context.Context) error {
 		s.loc.Store(loc)
 	}
 	s.startExpired(topo)
+	if s.cfg.Mode == "rows" {
+		_, why, err := s.readGeneration(ctx)
+		if err != nil {
+			return fmt.Errorf("sink: the generation (sanzu.sink_generation) could not be read at start-up: %w", err)
+		}
+		s.plainUsable.Store(why == "" || s.cfg.Variant.NoUsableWait)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if old := s.topo.Load(); old != nil && old.Shards != topo.Shards {

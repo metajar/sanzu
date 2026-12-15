@@ -485,11 +485,11 @@ func setInFlightGauge() {
 // ---- metrics and logging ----
 
 type metrics struct {
-	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals, window, expired *service.MetricCounter
-	spans                                                                                                                          *service.MetricGauge
-	blocked                                                                                                                        *service.MetricGauge
-	rawTTL, ageLimit                                                                                                               *service.MetricGauge
-	lookupT, insertT, insertRows                                                                                                   *service.MetricTimer
+	rows, claimsLost, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals, window, expired *service.MetricCounter
+	spans                                                                                                              *service.MetricGauge
+	blocked                                                                                                            *service.MetricGauge
+	rawTTL, ageLimit                                                                                                   *service.MetricGauge
+	lookupT, insertT, insertRows                                                                                       *service.MetricTimer
 }
 
 func newMetrics(m *service.Metrics) *metrics {
@@ -497,7 +497,6 @@ func newMetrics(m *service.Metrics) *metrics {
 		rows:       m.NewCounter("sanzu_sink_rows_total", "result"),
 		blocked:    m.NewGauge("sanzu_sink_partition_blocked_seconds", "partition", "reason"),
 		claimsLost: m.NewCounter("sanzu_sink_claims_lost_total"),
-		unverified: m.NewCounter("sanzu_sink_unverified_blocks_total"),
 		rollupsUnv: m.NewCounter("sanzu_sink_rollups_unverified_total"),
 		errs:       m.NewCounter("sanzu_sink_errors_total", "class"),
 		skipped:    m.NewCounter("sanzu_sink_replicas_skipped_total", "replica"),
@@ -528,7 +527,6 @@ func (m *metrics) PartitionBlocked(p int32, reason string, s float64) {
 	m.blocked.SetFloat64(s, strconv.Itoa(int(p)), reason)
 }
 func (m *metrics) ClaimsLost(n int)               { m.claimsLost.Incr(int64(n)) }
-func (m *metrics) UnverifiedBlocks(n int)         { m.unverified.Incr(int64(n)) }
 func (m *metrics) RollupsUnverified(n int)        { m.rollupsUnv.Incr(int64(n)) }
 func (m *metrics) RollupHeals(r string, n int)    { m.heals.Incr(int64(n), r) }
 func (m *metrics) Errors(c string, n int)         { m.errs.Incr(int64(n), c) }
@@ -575,7 +573,6 @@ func (t tee) PartitionBlocked(p int32, r string, s float64) {
 	t.b.PartitionBlocked(p, r, s)
 }
 func (t tee) ClaimsLost(n int)               { t.a.ClaimsLost(n); t.b.ClaimsLost(n) }
-func (t tee) UnverifiedBlocks(n int)         { t.a.UnverifiedBlocks(n); t.b.UnverifiedBlocks(n) }
 func (t tee) RollupsUnverified(n int)        { t.a.RollupsUnverified(n); t.b.RollupsUnverified(n) }
 func (t tee) Errors(c string, n int)         { t.a.Errors(c, n); t.b.Errors(c, n) }
 func (t tee) ReplicaSkipped(r string, n int) { t.a.ReplicaSkipped(r, n); t.b.ReplicaSkipped(r, n) }

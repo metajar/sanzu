@@ -374,12 +374,13 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 }
 
 // tokenFor: the claim's token at unit index n of generation gen. Rows mode: the row's own token, with the
-// generation, so that a raise also frees the tokens of rows that were deleted. A row without provenance is
-// never looked up, so nothing says which generation it is in: its token stays as it is.
+// generation, so that a raise also frees the tokens of rows that were deleted.
 func (s *Sink) tokenFor(ci claimInfo, rem []*item, gen uint32, n int) string {
 	if ci.plain {
 		if s.cfg.Mode == "rows" && len(rem) == 1 {
-			return rem[0].row.Token // "" unless the row has its own token
+			if t := rem[0].row.Token; t != "" {
+				return fmt.Sprintf("%s:g%d", t, gen)
+			}
 		}
 		return ""
 	}
@@ -498,12 +499,12 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 
 		// the last INSERT that returned OK, until its effect was judged (ok.n 0: none)
 		ok struct {
-			n    int // rows sent
-			gen  uint32
-			qids []string
+			n   int // rows sent
+			gen uint32
 		}
 		noProg  int      // OKs in a row that stored none of the claim's rows
-		askQIDs []string // the last of them, while the server logs have not said what it did
+		tried   []string // the query id of every INSERT attempt since the claim's last progress, failed ones too
+		askQIDs []string // tried, while the server logs have not said what they did
 
 		holdSince time.Time // zero: not holding
 		holdB     = s.cfg.BackoffInitial
@@ -636,7 +637,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 						continue
 					}
 				}
-				m.ForeignOffsets(cf.vanished) // not sanzu_sink_unverified_blocks_total: that one pages as 'possible duplicate'
+				m.ForeignOffsets(cf.vanished)
 				s.cfg.Log.Warn("a lookup hit stayed invisible with every replica answering and nothing queued: another row holds this identity (or its part is gone); the claim's own row is treated as not stored", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "offsets", cf.vanished)
 				vanishSince = time.Time{}
 			}
@@ -660,7 +661,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				unverified = false
 			}
 			rem = without(rem, hits)
-			noProg, askQIDs = 0, nil
+			noProg, tried, askQIDs = 0, nil, nil
 			holdSince, missSince, holdB = time.Time{}, time.Time{}, s.cfg.BackoffInitial
 			s.clearBlocked(ci.partition) // progress: rows of the claim resolved
 			if len(rem) == 0 {
@@ -675,7 +676,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			continue
 		}
 		if ok.n > 0 && ok.gen != gen { // the operator raised the generation: what was used before says nothing now
-			ok.n, noProg, askQIDs = 0, 0, nil
+			ok.n, noProg, tried, askQIDs = 0, 0, nil, nil
 		}
 		if unit := s.unitClaim(ci, rem); unit {
 			if err := s.ensureUnits(ctx, ci, &lk); err != nil {
@@ -725,7 +726,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			m.ClaimsLost(1)
 			if len(rem) >= ok.n {
 				noProg++
-				askQIDs = ok.qids
+				askQIDs = tried
 			}
 			ok.n = 0
 		}
@@ -738,7 +739,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			switch verdict {
 			case createdNo:
-				askQIDs = nil
+				tried, askQIDs = nil, nil
 			case createdYes:
 				if err := hold(ReasonIdentity, "the claim's INSERT created a part and its rows do not show: check that the rows carry their own kafka_partition, kafka_offset and time_received", lk); err != nil {
 					return nil, err
@@ -780,8 +781,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			req.Gen, req.Unit = gen, uint32(idx+1)
 		}
 		s.cfg.Log.Debug("send", "p", ci.partition, "token", req.Token, "n", len(rem), "first", rem[0].row.Offset, "last", rem[len(rem)-1].row.Offset)
-		var qids []string
-		out, err := s.sendIdentical(ctx, ci, req, lk.at, &qids)
+		out, err := s.sendIdentical(ctx, ci, req, lk.at, &tried)
 		if err != nil && out != sendDataErr && out != sendGaveUp {
 			return nil, err
 		}
@@ -790,7 +790,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			if unit {
 				s.unitOK(ci, gen, idx)
 			}
-			ok.n, ok.gen, ok.qids = len(rem), gen, qids
+			ok.n, ok.gen = len(rem), gen
 			needKeeper = false
 			holdSince, holdB = time.Time{}, s.cfg.BackoffInitial
 			for _, it := range rem {
@@ -820,10 +820,62 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 	return nil, nil
 }
 
+// readGeneration asks every replica for the generation, with a lookup of one offset (R1).
+func (s *Sink) readGeneration(ctx context.Context) (gen uint32, why string, err error) {
+	res, err := s.be.Lookup(ctx, LookupQuery{Day: Day(s.cfg.Now().Unix(), s.loc.Load()), Offsets: []int64{0}})
+	if err != nil {
+		return 0, "", err
+	}
+	if len(res.Answered) == 0 {
+		return 0, "", errors.New("no replica answered")
+	}
+	gen, why = s.generation(res.Gens)
+	return gen, why, nil
+}
+
+// plainGeneration is the generation for the tokens of rows without provenance, which are never looked up. Start
+// read it (a raise needs the sink stopped); here the row waits until it may be used.
+func (s *Sink) plainGeneration(ctx context.Context, ci claimInfo, rem []*item) (uint32, error) {
+	b := s.cfg.BackoffInitial
+	since, logged := s.cfg.Now(), false
+	for !s.plainUsable.Load() {
+		var why string
+		err := s.withRetry(ctx, ci.partition, "generation", func(ctx context.Context) error {
+			var e error
+			_, why, e = s.readGeneration(ctx)
+			return e
+		})
+		if err != nil {
+			return 0, err
+		}
+		if why == "" {
+			s.plainUsable.Store(true)
+			break
+		}
+		s.setBlocked(ci.partition, ReasonGeneration)
+		if waited := s.cfg.Now().Sub(since); waited >= missingAfter && !logged {
+			logged = true
+			s.cfg.Log.Warn(msgWaiting, "reason", ReasonGeneration, "why", why, "partition", ci.partition, "token", rem[0].row.Token, "waiting", waited.Round(time.Second))
+		}
+		if err := s.sleep(ctx, b); err != nil {
+			return 0, err
+		}
+		b = min(2*b, s.cfg.BackoffMax)
+	}
+	return s.genSeen.Load(), nil
+}
+
 // resolvePlain inserts rows without provenance: no lookup, no unit; only a row's own token (rows mode)
 // deduplicates.
 func (s *Sink) resolvePlain(ctx context.Context, ci claimInfo, rem []*item) ([]failure, error) {
-	req := InsertRequest{Rows: rowsOf(rem), Token: s.tokenFor(ci, rem, 0, 0), Shard: ci.shard, Partition: ci.partition, Day: ci.day}
+	var gen uint32
+	if s.cfg.Mode == "rows" && rem[0].row.Token != "" {
+		var err error
+		if gen, err = s.plainGeneration(ctx, ci, rem); err != nil {
+			return nil, err
+		}
+	}
+	req := InsertRequest{Rows: rowsOf(rem), Token: s.tokenFor(ci, rem, gen, 0), Shard: ci.shard, Partition: ci.partition, Day: ci.day}
 	for {
 		out, err := s.sendIdentical(ctx, ci, req, time.Time{}, nil)
 		switch out {

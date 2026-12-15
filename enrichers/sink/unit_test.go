@@ -673,7 +673,7 @@ func TestLongWaitIsLoggedAtWarnOnceThenEvery5Minutes(t *testing.T) {
 	}
 }
 
-// Rows mode, no provenance: the row's token is used, one INSERT per row, no lookup.
+// Rows mode, no provenance: the row's token with the generation read at start-up is used, one INSERT per row, no lookup of the row.
 func TestRowsModePlainRowKeepsItsToken(t *testing.T) {
 	clock := newVClock()
 	f := newFake(clock, 1, 1, faultCfg{rollups: 0})
@@ -692,8 +692,8 @@ func TestRowsModePlainRowKeepsItsToken(t *testing.T) {
 	if _, err := s.Write(context.Background(), Block{Topic: "flows-raw", Rows: rows}); err != nil {
 		t.Fatal(err)
 	}
-	if fmt.Sprint(tokens) != "[sanzu-dlq:a sanzu-dlq:b]" || lookups != 0 {
-		t.Fatalf("tokens %v, %d lookups: want one INSERT per row with its own token and no lookup", tokens, lookups)
+	if fmt.Sprint(tokens) != "[sanzu-dlq:a:g0 sanzu-dlq:b:g0]" || lookups != 1 {
+		t.Fatalf("tokens %v, %d lookups: want one INSERT per row with its own token and generation, and only the start-up lookup", tokens, lookups)
 	}
 }
 

@@ -190,7 +190,6 @@ type Metrics interface {
 	Rows(result string, n int) // inserted | already_stored | dlq
 	PartitionBlocked(partition int32, reason string, seconds float64)
 	ClaimsLost(n int)
-	UnverifiedBlocks(n int)
 	RollupsUnverified(n int)
 	Errors(class string, n int)
 	ReplicaSkipped(replica string, n int)
@@ -222,7 +221,6 @@ type NopMetrics struct{}
 func (NopMetrics) Rows(string, int)                        {}
 func (NopMetrics) PartitionBlocked(int32, string, float64) {}
 func (NopMetrics) ClaimsLost(int)                          {}
-func (NopMetrics) UnverifiedBlocks(int)                    {}
 func (NopMetrics) RollupsUnverified(int)                   {}
 func (NopMetrics) Errors(string, int)                      {}
 func (NopMetrics) ReplicaSkipped(string, int)              {}
