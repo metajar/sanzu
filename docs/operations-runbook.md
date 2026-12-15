@@ -437,7 +437,7 @@ A silent replica does not make a hole by itself: the sink logs a WARN, counts it
 
 ## SanzuSinkUnverified
 
-**Unreleased: exactly-once delivery mode only.** Critical. Drafted for the generation design: `sanzu_sink_unverified_blocks_total` and the `kind="blocks"` part of this alert are removed, because no claim goes on after a timeout any more (TODO(lead): whether the `kind` label remains).
+**Unreleased: exactly-once delivery mode only.** Critical. About rollups only (TODO(lead): whether the `kind` label remains).
 
 **Meaning.** An INSERT stored rows in raw but the sink could not repeat it identically until ClickHouse acknowledged it within `sink.identicalRetryTimeout` (10 min by default), so a rollup (`flows_1m`, `flows_5m`, `flows_1h`) may be short of rows that raw holds (`sanzu_sink_rollups_unverified_total`).
 

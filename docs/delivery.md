@@ -87,7 +87,7 @@ crash (verifier, 3b0a7da).
    and the partition stalls until the replica is back or dropped (dropping it loses the rows only it held, if Kafka had committed them). (Drafted for the generation design:) the same wait, with the blocked gauge set so that `SanzuSinkPartitionBlocked` fires, applies to a claim whose lookup is incomplete while Keeper has not vouched for it: the typical case is every replica of the claim's shard silent (a whole shard down), where an empty lookup does not mean nothing is stored. **Kafka retention (48 h) is now your deadline:** records Kafka deletes before
    they are read are lost. Act on [SanzuSinkPartitionBlocked](operations-runbook.md#sanzusinkpartitionblocked);
    `SanzuKafkaRetentionHeadroomLow` and `SanzuKafkaRetentionHeadroomCritical` are the second signal. With the generation design (drafted) no claim
-   goes on after a timeout any more: `sanzu_sink_unverified_blocks_total` is removed (TODO(lead): what a DLQ replay row does after a long wait).
+   goes on after a timeout (TODO(lead): what a DLQ replay row does after a long wait).
 4. A partition that keeps failing transiently holds, with an alert, until the cause is fixed.
 5. The heal and the holds need ClickHouse `system.part_log` and `system.query_log` enabled (the defaults), and `sanzu_ingest` must have its column-level grants on them
    (`users.xml`, or `chi.yaml` in the chart), including `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user needs them). In
@@ -200,8 +200,7 @@ records, which are re-produced with new offsets and so stored again.
    was dead-lettered by this writer, or in the counted cases under [Holds](#holds).
 6. **The unit index is the fence.** A *cell* is one Kafka partition, one day and one shard. The *generation* `G` is the highest `gen` any answering replica
    reports from `sanzu.sink_generation` (no row: 0). Every claim INSERT of a cell carries an index `n`: the committed units of generation `G` must be exactly
-   1..N, and the claim is sent at `n = N`. A hole holds the claim; the sink never takes the smallest unused index and never steps past an index (there are
-   no ghosts and no climbing). A writer whose view is out of date (a zombie after a rebalance, a hole in its Kafka stream, an identical retry, a lagging
+   1..N, and the claim is sent at `n = N`. A hole holds the claim; the sink never takes the smallest unused index and never steps past an index. A writer whose view is out of date (a zombie after a rebalance, a hole in its Kafka stream, an identical retry, a lagging
    replica) lands on an index that is already used, so Keeper drops its INSERT and its next lookup shows what the winner stored. Before sending, the sink also
    needs every replica of the shard to have answered, or Keeper to vouch for the lookup (no timeout), and that the cell's highest known index is not above N: it takes
    the larger of the OKs this process got in the cell and one more than the highest index of `G` that `system.query_log` shows as a finished INSERT on the shard; if N is
@@ -283,7 +282,7 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 |---|---|
 | `sanzu_sink_rows_total{result}` | rows `inserted`, `already_stored` (duplicates prevented) or sent to the `dlq` |
 | `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `generation`, `unit_missing`, `unit_history`, `identity`, `transient`, `config` |
-| `sanzu_sink_rollups_unverified_total` | a rollup could not be verified (critical). `sanzu_sink_unverified_blocks_total` is removed with the generation design (drafted) |
+| `sanzu_sink_rollups_unverified_total` | a rollup could not be verified (critical) |
 | `sanzu_sink_window_reads_total{kind}` | the sink's reads of the INSERT log and Keeper's counters: `units`, `units_partial` (a replica's INSERT log could not be read), `stats`, `edges` (drafted: kinds from the sink build) |
 | `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total` | races lost to another writer, offsets held by another identity |

@@ -177,11 +177,9 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 <!-- TODO(lead): test-eo-faults results with unit tokens -->
 
 **The harness clears all deduplication records between faults, symmetrically (exactly-once).** (Drafted for the generation design: the harness then raises the generation once per fault, with `usable_from` = now and Connect stopped, instead of clearing records; the paragraph describes the current harness until that lands.) This is test hygiene, not an operator procedure
-([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill): nothing there touches the records). Without it each fault's
-deleted rows leave ghost records that every new Connect climbs at 10-15 s per ghost and cell, up to 2.5 minutes per cell measured and growing with
-every fault, which makes the matrix infeasible. Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
+([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)). Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
 `flows_local`, the three rollup locals and the two sketch locals, waits until all six tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
-everywhere is the same everywhere, which is what the sink assumes. The harness keeps Connect stopped past the window-edge guard's margin after a clear, so no claim waits on `window_edge`; an operator must not do any of this ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)).
+everywhere is the same everywhere, which is what the sink assumes. An operator must not do any of this ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)).
 
 **The exactly-once runs may show noted `rollups_unverified` counts.** The sink's heal counts `sanzu_sink_rollups_unverified_total` (`reason=no_log`)
 when it cannot prove that the source parts of a merge chain are older than its deduplication window, and counts rather than assumes. The harness
@@ -204,7 +202,7 @@ restore it.
 **`replica-down-timeout` expects a hold, not a counted duplicate.** The sink no longer proceeds after `visibility_timeout` when the part it
 needs is only on the stopped replica. The fault requires the partition still to be blocked with reason `visibility`, with nothing counted
 unverified, after three timeouts, and then a drain with no duplicate. The alert is checked in `replica-down-wait`, whose Connect Prometheus
-scrapes. (Drafted for the generation design: `sanzu_sink_unverified_blocks_total` is removed, so "nothing counted unverified" here becomes "the hold continues"; TODO(lead): what the harness checks instead.) The `replica-down-timeout` results on this page are from the old behaviour. Results with the new one:
+scrapes. (Drafted for the generation design: "nothing counted unverified" here becomes "the hold continues"; TODO(lead): what the harness checks instead.) The `replica-down-timeout` results on this page are from the old behaviour. Results with the new one:
 <!-- TODO(lead): replica-down-timeout results -->
 
 **How `mv-race` arms its constraint.** `ADD`/`DROP CONSTRAINT` on a Replicated table runs on one replica per shard

@@ -11,7 +11,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   claimed at another first offset than the new owner, so their tokens differed and ClickHouse kept both (1,005 rows in one fault run).
   - Tokens are now `<topic>:<partition>:d<YYYYMMDD>:g<gen>:u<n>:s<shard>of<S>` (drafted for the generation design), `n` the unit index of the cell
     (partition, day, shard) in generation `gen`: the committed units of the generation must be exactly 1..N and the claim is sent at N; the sink never
-    reuses an index and never takes the smallest unused one (no ghosts, no climbing: a hole holds). A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
+    reuses an index and never takes the smallest unused one (a hole holds). A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
     The sink holds (blocked `visibility`, WARN) when an insert outcome is unknown, evidence is missing, or its own rows are counted but not
     confirmable; after its own OK, while a committed part is on no answering replica, or while its lookup is incomplete (a replica or the whole shard silent) and
     Keeper has not vouched for it, this hold has no timeout (see Known limitations): a claim is sent only once every replica of its shard has answered or Keeper vouches.
@@ -61,11 +61,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     gauge reason `unit_missing` (`SanzuSinkPartitionBlocked`) instead of storing anything. 0.1.1 rows have unit 0 and are ignored. See the
     [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
   - Hold reasons (drafted, from the sink build): `generation` (before `usable_from`, or a generation seen but not yet visible), `unit_missing` (shown after
-    30 s and only once Keeper vouches; `visibility` before that), `unit_history`, `identity` and `visibility`; the `window_edge` reason is gone. Removed:
-    the alert `SanzuSinkGhostClimb`, the counters `sanzu_sink_ghost_bumps_total` and `sanzu_sink_unverified_blocks_total` (and the `blocks` part of
-    `SanzuSinkUnverified`). New heal result `old_generation`; `sanzu_sink_window_reads_total` kinds `units`, `units_partial`, `stats`, `edges`. Rows mode
-    without provenance also carries `:g<gen>`, read once at start-up. TODO(lead): what `unit_history` and `identity` wait for, and the reason of a hole in
-    units 1..N.
+    30 s and only once Keeper vouches; `visibility` before that), `unit_history`, `identity` and `visibility`. New heal result `old_generation` and counter
+    `sanzu_sink_window_reads_total{kind}` (`units`, `units_partial`, `stats`, `edges`). Rows mode without provenance also carries `:g<gen>`, read once at
+    start-up. TODO(lead): what `unit_history` and `identity` wait for, and the reason of a hole in units 1..N.
   - Rows older than raw's TTL minus 2 days (13 days with the shipped 15-day TTL; 1970, for example) go to the DLQ rather than raw: parts of such a day expire
     one by one and the holes would hold the cell for ever. TODO(lead): the DLQ reason and the counter name (U2).
   - `sanzu_ingest` needs `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user
