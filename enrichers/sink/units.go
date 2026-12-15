@@ -123,6 +123,21 @@ func mergeRuns(rs []unitRange) []unitRange {
 	return out
 }
 
+// cellUnits: the units the claim's shard shows per generation, committed or not. A merge does not change them.
+func (s *Sink) cellUnits(ci claimInfo, ups []UnitPart) map[uint32][]unitRange {
+	hosts := myHostsOf(s.topology(), ci.shard)
+	out := map[uint32][]unitRange{}
+	for _, u := range ups {
+		if u.Hi > 0 && (len(hosts) == 0 || contains(hosts, u.Replica)) {
+			out[u.Gen] = append(out[u.Gen], unitRange{max(u.Lo, 1), u.Hi})
+		}
+	}
+	for g := range out {
+		out[g] = mergeRuns(out[g])
+	}
+	return out
+}
+
 // countUnits keeps the claim's shard's (replica, part, unit range) entries of one lookup in generation gen and
 // counts the units of parts with commit evidence: the part on >= 2 replicas, listed in Keeper, or older than
 // ConfirmAge (the test confirm() applies to hits). One unit value on two replicas in two different parts
