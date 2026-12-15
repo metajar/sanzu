@@ -2,7 +2,10 @@ package sink
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -27,6 +30,7 @@ type genCH struct {
 
 	beforeInsert func(req InsertRequest)
 	afterDetail  func()
+	hideDetail   int // so many detail queries find nothing, with every replica answering
 }
 
 type logRow struct {
@@ -64,7 +68,17 @@ func (g *genCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error)
 }
 
 func (g *genCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
-	parts, ans, err := g.fakeCH.Detail(ctx, q)
+	all, ans, err := g.fakeCH.Detail(ctx, q)
+	var parts []PartHit // like the real query: only rows received within the claim's time range
+	for _, ph := range all {
+		if len(q.Times) == 0 || ph.Time >= slices.Min(q.Times) && ph.Time <= slices.Max(q.Times) {
+			parts = append(parts, ph)
+		}
+	}
+	if g.hideDetail > 0 {
+		g.hideDetail--
+		parts = nil
+	}
 	if g.afterDetail != nil {
 		g.afterDetail()
 	}
@@ -658,4 +672,171 @@ func TestHistoryFirstReadDoesNotLookStuck(t *testing.T) {
 	if took < 2*time.Minute || shown == 0 || shown > 15 {
 		t.Fatalf("the read took %s and the gauge reached %.1f s", took, shown)
 	}
+}
+
+// A recreated topic starts again at offset 0: the old topic's rows have the same partition, day and offsets,
+// and another time_received. The new rows must be stored: one settle, the old rows counted as foreign, a WARN,
+// and no hold. The units go on after the old topic's.
+func TestRecreatedTopicKeepsIngesting(t *testing.T) {
+	g := newGenEnv(t)
+	old, _ := g.sink(Variant{})
+	g.write(old, 1, span{0, 9})
+	g.write(old, 2, span{10, 19})
+	old.Close()
+
+	lc := &logCapture{}
+	w, m := g.sink(Variant{}, func(c *Config) { c.Log = slog.New(lc) })
+	start := g.clock.Now()
+	for i := int64(0); i < 3; i++ { // the third block is past the old topic's offsets
+		blk := testBlock(0, uint64(i+1), 10*i, 10*i+9, t0+600)
+		if res, err := w.Write(context.Background(), blk); err != nil || len(res.Failures) > 0 {
+			t.Fatalf("block %d: %v, %+v", i, err, res.Failures)
+		}
+	}
+	if took := g.clock.Now().Sub(start); took > time.Minute {
+		t.Errorf("the new topic's blocks took %s", took)
+	}
+	if m.foreign.Load() != 20 || m.settles.Load() != 2 || m.inserted.Load() != 30 || m.already.Load() != 0 {
+		t.Errorf("foreign %d settles %d inserted %d already %d, want 20 2 30 0", m.foreign.Load(), m.settles.Load(), m.inserted.Load(), m.already.Load())
+	}
+	if !strings.Contains(strings.Join(lc.recs, "\n"), "another row holds this identity") {
+		t.Error("no WARN about the foreign rows")
+	}
+	if n := g.insertCalls(); n != 5 {
+		t.Errorf("%d INSERTs, want 2 of the old topic and 3 of the new", n)
+	}
+	g.f.mu.Lock()
+	defer g.f.mu.Unlock()
+	for o := int64(0); o < 30; o++ {
+		if n := g.f.rollup[0][identity{0, o, t0 + 600}]; n != 1 {
+			t.Errorf("new row %d counted %d times", o, n)
+		}
+		if n := g.f.rollup[0][identity{0, o, t0}]; o < 20 && n != 1 {
+			t.Errorf("old row %d counted %d times", o, n)
+		}
+	}
+}
+
+// The settle before a vanished hit is called foreign: the claim's own stored rows miss from one detail answer,
+// although every replica answers and nothing is queued. Without the settle the claim takes them for another
+// row's and stores them again under the next unit.
+func TestVanishedHitSettlesBeforeItIsForeign(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		t.Run(fmt.Sprintf("NoSettle=%v", broken), func(t *testing.T) {
+			g := newGenEnv(t)
+			a, _ := g.sink(Variant{})
+			g.write(a, 1, span{0, 9})
+			a.Close()
+			b, m := g.sink(Variant{NoSettle: broken})
+			g.ch.hideDetail = 1
+			g.write(b, 1, span{0, 9})
+			want, foreign := 1, int64(0)
+			if broken {
+				want, foreign = 2, 10
+			}
+			g.rollupIs(0, 9, want)
+			if m.foreign.Load() != foreign {
+				t.Errorf("foreign offsets %d, want %d", m.foreign.Load(), foreign)
+			}
+		})
+	}
+}
+
+// Rows mode, rows without provenance: never looked up, so the token alone decides. After a delete and a raise
+// the replayed row must be stored again, under the generation read at start-up and not before it is usable;
+// without a raise the same token is deduplicated as before. Start fails when no replica shows the generation.
+func TestPlainRowTokensCarryTheGeneration(t *testing.T) {
+	g := newGenEnv(t)
+	type sent struct {
+		token string
+		at    time.Time
+	}
+	var ins []sent
+	g.ch.beforeInsert = func(req InsertRequest) { ins = append(ins, sent{req.Token, g.clock.Now()}) }
+	replay := func() {
+		t.Helper()
+		w, _ := g.sink(Variant{}, func(c *Config) { c.Mode = "rows" })
+		defer w.Close()
+		blk := Block{Topic: "insert-dlq", Seq: 1, Rows: []Row{{Partition: NoProvenance, Time: t0, Token: "sanzu-dlq:p", Body: []byte(`{"plain":1}`)}}}
+		if res, err := w.Write(context.Background(), blk); err != nil || len(res.Failures) > 0 {
+			t.Fatalf("%v %+v", err, res.Failures)
+		}
+	}
+	committed := func() int {
+		g.f.mu.Lock()
+		defer g.f.mu.Unlock()
+		return len(g.f.parts)
+	}
+	replay()
+	replay()
+	if n := committed(); n != 1 {
+		t.Fatalf("%d parts after a replay without a raise, want 1", n)
+	}
+	g.clock.Add(time.Minute)
+	gen := g.raise(15 * time.Minute)
+	usable := g.clock.Now().Add(15 * time.Minute)
+	replay()
+	if n := committed(); n != 2 {
+		t.Errorf("%d parts after the raise, want 2: the replayed row was deduplicated", n)
+	}
+	last := ins[len(ins)-1]
+	if ins[0].token != "sanzu-dlq:p:g0" || ins[1].token != ins[0].token || last.token != fmt.Sprintf("sanzu-dlq:p:g%d", gen) || len(ins) != 3 {
+		t.Errorf("INSERTs %+v", ins)
+	}
+	if last.at.Before(usable) {
+		t.Errorf("sent at %s, usable from %s", last.at, usable)
+	}
+
+	s := New(Config{Topic: "flows-raw", Mode: "rows", Now: g.clock.Now, Sleep: g.clock.Sleep, ReportInterval: -1}, noAnswer{g.ch})
+	defer s.Close()
+	if err := s.Start(context.Background()); err == nil || !strings.Contains(err.Error(), "no replica answered") {
+		t.Errorf("Start with every replica silent: %v", err)
+	}
+}
+
+type noAnswer struct{ Backend }
+
+func (noAnswer) Lookup(context.Context, LookupQuery) (LookupResult, error) {
+	return LookupResult{}, nil
+}
+
+// R5 asks the logs about every attempt behind the OKs that stored nothing: those of the first OK, and the
+// failed ones, which may have created a part.
+func TestR5AsksAboutEveryAttempt(t *testing.T) {
+	g := newGenEnv(t)
+	g.f.mislabel = func(r *Row) (int32, int64, int64) { return r.Partition, r.Offset + 1000000, r.Time }
+	n := 0
+	var sent []string
+	be := &askRecorder{genCH: g.ch}
+	be.insert = func(req InsertRequest) error {
+		n++
+		sent = append(sent, req.QueryID)
+		if n == 1 || n == 3 {
+			return errors.New("connection reset")
+		}
+		return g.ch.Insert(context.Background(), req)
+	}
+	s := New(Config{Topic: "flows-raw", Now: g.clock.Now, Sleep: g.clock.Sleep, ReportInterval: -1}, be)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c := g.start(s, 1, span{0, 9})
+	c.holds(time.Hour, ReasonIdentity)
+	s.Close()
+	<-c.done
+	if len(sent) != 4 || !slices.Equal(be.asked, sent) {
+		t.Errorf("asked about %v, the attempts were %v (want 4)", be.asked, sent)
+	}
+}
+
+type askRecorder struct {
+	*genCH
+	insert func(InsertRequest) error
+	asked  []string
+}
+
+func (b *askRecorder) Insert(_ context.Context, req InsertRequest) error { return b.insert(req) }
+func (b *askRecorder) InsertCreated(ctx context.Context, day, shard int, q []string) (bool, bool, error) {
+	b.asked = slices.Clone(q)
+	return b.genCH.InsertCreated(ctx, day, shard, q)
 }
