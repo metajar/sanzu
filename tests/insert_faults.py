@@ -2917,7 +2917,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     info = {"fault": fault}
     if MODE == "exactly-once":
         info["duplicates_before"] = duplicate_positions()
-    sink_before = meter.snapshot()[0]
+    sink_before = meter.begin_fault()
     dlq_before = sum(end_offsets("flows-dlq").values())
     log_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     del FAULT_FINDINGS[:]
@@ -3501,7 +3501,7 @@ def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
     ds = Dataset(nonce, fid, 2000)
     split = ds.n // 2
     note, bad = {"sink_involved": False}, []
-    sink_before = meter.snapshot()[0]
+    sink_before = meter.begin_fault()
     first_offset = nonce % 10**9  # a made-up position: no real flows-raw record has it (no provenance columns)
     token = "flows-raw:%d:%d:%d:s1" % (900 + fid, first_offset, ds.time_of(0))
     token2 = "flows-raw:%d:%d:%d:s1" % (900 + fid, first_offset + split, ds.time_of(split))

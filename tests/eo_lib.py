@@ -278,6 +278,13 @@ class Meter:
         with self.lock:
             return dict(self.total), dict(self.gauge_max)
 
+    def begin_fault(self):
+        """The counters so far; the gauge maxima start again, so that a hold is reported by its own fault only."""
+        self.scrape()
+        with self.lock:
+            self.gauge_max.clear()
+            return dict(self.total)
+
     def close(self):
         self.stop.set()
 
@@ -422,6 +429,12 @@ def _selftest():
     m3.sources["connect"] = lambda: feed[-1]
     feed.append(text(3, already=150))
     assert total(m3, "already_stored") == 150
+    # a hold belongs to the fault it happened in; the counters go on
+    feed.append(text(3, already=150) + '\nsanzu_sink_partition_blocked_seconds{partition="1",reason="visibility"} 220')
+    assert summarize(*m3.snapshot())["blocked_visibility_max_s"] == 220
+    feed.append(text(3, already=160) + '\nsanzu_sink_partition_blocked_seconds{partition="1",reason="visibility"} 0')
+    before = m3.begin_fault()
+    assert summarize(*m3.snapshot())["blocked_visibility_max_s"] == 0 and total(m3, "already_stored") == 160, before
     _selftest_toxi()
     _selftest_drain()
     print("eo_lib: selftest OK")
