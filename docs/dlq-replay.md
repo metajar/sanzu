@@ -96,6 +96,7 @@ each exactly once, and a second run must replay none.
 - the sink first looks the row up by the `flows-raw` partition and offset the row itself carries (`kafka_partition` and `kafka_offset` in its JSON: the provenance of the original record, not the DLQ topic's own partition and offset) (the `prov_units` projection, [schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)) and **does not insert a row that is stored**; the rest goes with the deduplication token `sanzu-dlq:<topic>:<partition>:<offset>` of the record's first dead-lettering and is re-sent after any error until ClickHouse acknowledges it;
 - the sink sends the row to its shard itself, so `REPLAY_SHARDS` is not used;
 - a row ClickHouse rejects as bad data goes back to `flows-dlq` (`redlq`), as before.
+- the replay does not heal rollups and does not count: if a replay is killed, or its INSERT fails, after ClickHouse stored the row in raw and before the rollups got it, the next replay finds the row stored and goes on, so the rollups stay short by that row and no sink counter shows it. `SanzuRollupMismatch` shows it for `flows_1m`, `flows_5m` and `flows_1h`, `clickhouse/verify_rollups.sh` finds the hour, and the fix is a [rebuild of that hour](rollups.md#rebuild-a-rollup-from-raw) (drafted, from reading the code, not reproduced in a test).
 
 What follows for the guarantee:
 
@@ -173,6 +174,20 @@ same `(kafka_partition, kafka_offset)` twice = the same flow twice":
   neighbours in offset order. Replaying a decode record twice gives two pairs: the audit cannot
   see that duplicate.
 - Rows of insert records dead-lettered by 0.1.x have no provenance.
+
+## After an interrupted replay (exactly-once mode)
+
+A replay that was interrupted (Ctrl-C, a killed container or Job pod) or ended with an error may have stored a row in raw before its rollups got it (drafted, from reading the code; see the [residual](delivery.md#residuals)). Nothing counts that, so check:
+
+1. **Run the replay again until it finishes.** The same group resumes where it stopped.
+2. **Check the rollups for the affected hours** with `clickhouse/verify_rollups.sh`. The affected hours are those of the replayed flows' own `time_received`, **not** the hour of the replay; `replay.sh` prints them (UTC) on stderr when it is interrupted or fails, up to 20. Only hours that have ended can be checked, and not older than 6 days:
+   - Docker: `clickhouse/verify_rollups.sh --docker [--project NAME] --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'` (`--to` exclusive)
+   - Kubernetes: `clickhouse/verify_rollups.sh --helm --namespace NS --release NAME --from ... --to ...`
+
+   Exit 0 means every hour agrees on every replica; 1 means a difference (one line per difference on stdout); 5 means it could not check (a replica does not answer, no rows in the hours, or an hour is still changing).
+3. **If it reports a shortfall, rebuild those hours from raw** as in [rollups.md](rollups.md#rebuild-a-rollup-from-raw), and run the check again until it exits 0.
+
+A run killed hard prints nothing, so do this after any replay you know or suspect was interrupted. An earlier run's hours are not known to the next run.
 
 ## Position of a group
 

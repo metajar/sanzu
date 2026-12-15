@@ -112,16 +112,34 @@ cleanup() {
 trap cleanup EXIT
 mkfifo "$tmp/log"
 echo "0 0" >"$tmp/state"
+awk_pid=
+
+# Exactly-once mode: a replay that did not finish may have stored a row in raw before its rollups got it,
+# and nothing counts that (docs/dlq-replay.md). Say what to do, on stderr, with the hours of the insert
+# records this run received (UTC, as many as 20; their own time_received, not the hour of the replay).
+note_unfinished() {
+  { [ "$delivery" = exactly-once ] && [ "$dry" != true ]; } || return 0
+  [ -z "$awk_pid" ] || wait "$awk_pid" 2>/dev/null || true
+  echo "dlq-replay: this run did not finish. Run it again until it does, then check the rollups for the hours of the replayed rows' time_received (not the hour of the replay) with clickhouse/verify_rollups.sh and rebuild a reported shortfall from raw: docs/dlq-replay.md" >&2
+  if [ -s "$tmp/hours" ]; then
+    echo "dlq-replay: hours (UTC) of the insert records this run received:" >&2
+    sort -u "$tmp/hours" | sed -n '1,20{s/T/ /;s/$/:00/;s/^/  /;p}' >&2
+    _more=$(sort -u "$tmp/hours" | sed -n '21,$p' | wc -l)
+    [ "$_more" -eq 0 ] || echo "  and $_more more hours" >&2
+  fi
+}
 
 if [ "$dry" = true ]; then
   echo "dlq-replay: dry run of ${KAFKA_TOPIC_DLQ:-flows-dlq} (run $REPLAY_RUN)"
 else
   echo "dlq-replay: replaying ${KAFKA_TOPIC_DLQ:-flows-dlq} as group $group (run $REPLAY_RUN, $delivery)"
+  [ "$delivery" != exactly-once ] ||
+    echo "dlq-replay: if an earlier run was interrupted, check the rollups after this one (docs/dlq-replay.md)" >&2
 fi
 
 # Splits Connect's output: report lines (stdout), progress feed (state file: received,
 # done), counts (counts file), anything else (stderr).
-awk -v state="$tmp/state" -v counts="$tmp/counts" -v broken="$tmp/broken" -v dry="$dry" -v samples="$samples" '
+awk -v state="$tmp/state" -v counts="$tmp/counts" -v broken="$tmp/broken" -v hours="$tmp/hours" -v dry="$dry" -v samples="$samples" '
   function progress() { printf "%d %d\n", recv, done > state; close(state) }
   function count(action, class) { n[action " " (class == "" ? "-" : class)]++ }
   /^\{"action":/ {
@@ -134,7 +152,15 @@ awk -v state="$tmp/state" -v counts="$tmp/counts" -v broken="$tmp/broken" -v dry
     if (f[4] != "deferred_newer") { done++; progress() }
     next
   }
-  /msg="?sanzu_recv/ { recv++; progress(); next }
+  /msg="?sanzu_recv/ {
+    recv++; progress()
+    # the hour of the time_received of an insert record (replay.yaml), for the note of an unfinished run
+    if (match($0, /sanzu_recv [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]/)) {
+      h = substr($0, RSTART + 11, 13)
+      if (!(h in seenh)) { seenh[h] = 1; print h >> hours; close(hours) }
+    }
+    next
+  }
   /msg="sanzu_held / {
     s = substr($0, index($0, "msg=\"sanzu_held ") + 16); sub(/".*/, "", s); split(s, h, " ")
     # a dry run reports these through its report line
@@ -158,7 +184,7 @@ awk -v state="$tmp/state" -v counts="$tmp/counts" -v broken="$tmp/broken" -v dry
 awk_pid=$!
 "$connect" run "$here/$cfg" >"$tmp/log" 2>&1 &
 pid=$!
-trap 'echo "dlq-replay: interrupted; run again to resume" >&2; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true; exit 130' INT TERM
+trap 'echo "dlq-replay: interrupted; run again to resume" >&2; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null || true; note_unfinished; exit 130' INT TERM
 
 # Connect has no "end of topic": stop it once every record it handed out is done and
 # nothing new has arrived for $idle s. A record being retried is not done, so an outage
@@ -178,7 +204,7 @@ rc=0
 wait "$pid" || rc=$?
 pid=
 wait "$awk_pid" || true
-[ "$stopped" = 1 ] || die "Connect exited on its own (status $rc); see the messages above"
+[ "$stopped" = 1 ] || { note_unfinished; die "Connect exited on its own (status $rc); see the messages above"; }
 
 touch "$tmp/counts"
 awk -v dry="$dry" '
@@ -194,5 +220,6 @@ cat "$tmp/summary"
 # "nothing left" and "could not read" look the same from here: do not report success.
 if [ -f "$tmp/broken" ]; then
   echo "dlq-replay: Kafka connection or authorization errors (above): the run may be incomplete; fix and run again" >&2
+  note_unfinished
   exit 1
 fi

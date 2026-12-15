@@ -44,6 +44,9 @@ func TestInsertIsOneBlockSoTheTokenAloneDeduplicates(t *testing.T) {
 	if q.Get("input_format_parallel_parsing") != "0" {
 		t.Errorf("input_format_parallel_parsing = %q, want 0 (a body over 10 MiB would get a per-chunk deduplication id)", q.Get("input_format_parallel_parsing"))
 	}
+	if q.Get("async_insert") != "0" {
+		t.Errorf("async_insert = %q, want 0 (concurrent INSERTs would share a block)", q.Get("async_insert"))
+	}
 	if q.Get("max_insert_block_size_bytes") != "0" || q.Get("max_insert_block_size") != "1048576" {
 		t.Errorf("block size settings %q / %q, want 1048576 / 0", q.Get("max_insert_block_size"), q.Get("max_insert_block_size_bytes"))
 	}

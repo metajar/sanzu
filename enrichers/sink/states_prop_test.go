@@ -181,7 +181,7 @@ type statesSim struct {
 	slots    []*proc // the live process of each slot
 	live     []bool
 	avail    []int64 // per partition: the log's end so far (h.mu)
-	server   sync.WaitGroup
+	server   inflight
 	loops    sync.WaitGroup
 	draining atomic.Bool // the last event is over: every shard takes INSERTs
 	ended    chan struct{}
@@ -1005,5 +1005,33 @@ func TestPropertyStates(t *testing.T) {
 			break
 		}
 		t.Errorf("seed %d (SANZU_PROP_SEED=%d): %s", s, s, strings.Join(failed[s], "; "))
+	}
+}
+
+// inflight counts the INSERTs the fake server still works on. A sync.WaitGroup does not do: an INSERT that
+// starts (Add) while another goroutine waits (Wait) at a count of 0 is a data race.
+type inflight struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (w *inflight) Add(d int) {
+	w.mu.Lock()
+	w.n += d
+	w.mu.Unlock()
+}
+
+func (w *inflight) Done() { w.Add(-1) }
+
+// Wait returns when none is in flight (the virtual clock moves on while it polls).
+func (w *inflight) Wait() {
+	for {
+		w.mu.Lock()
+		n := w.n
+		w.mu.Unlock()
+		if n == 0 {
+			return
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

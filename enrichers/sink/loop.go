@@ -247,12 +247,21 @@ func (s *Sink) unitClaim(ci claimInfo, rem []*item) bool {
 	return !ci.plain && !(s.cfg.Mode == "rows" && rem[0].row.Token != "")
 }
 
+// sentRow: a row for which an INSERT under the unit returned OK. The OK may be that of an INSERT deduplicated
+// against another writer's, with other rows: only a row that is stored under this very unit is ours. One stored
+// under another unit came from another writer, and its rollups have to be looked at (healStored).
+type sentRow struct {
+	offset    int64
+	gen, unit uint32
+}
+
 // confirmation is what the detail query says about a lookup's hits.
 type confirmation struct {
 	hits     map[int64]bool // the rows that are stored
 	vanished int            // hits the detail query did not find
 	complete bool           // every replica of the shard that answered the lookup answered it too
-	young    []string       // parts of hits this claim did not send, young enough to heal
+	ours     map[int64]bool // those of hits that are stored under a unit this claim got an OK for
+	young    []string       // parts of hits that are not ours, young enough to heal
 	// unconfirmed: the parts that hold rows of the claim without evidence that they are committed
 	unconfirmed []string
 }
@@ -260,7 +269,8 @@ type confirmation struct {
 // confirm keeps only the hits that are committed parts with a matching
 // time_received (3.4): present on >= 2 replicas, older than ConfirmAge, or
 // listed in Keeper.
-func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookupOut, sent map[int64]bool) (cf confirmation, err error) {
+// sent: what INSERTs of this claim returned OK for.
+func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookupOut, sent map[sentRow]bool) (cf confirmation, err error) {
 	hits := lk.hits
 	// All of rem is asked, not only the hits: the detail answer is one snapshot, so that a
 	// part that committed between the lookup and now cannot be seen for some rows only
@@ -329,6 +339,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 		wantTime[it.row.Offset] = it.row.Time
 	}
 	out := map[int64]bool{}
+	cf.ours = map[int64]bool{}
 	provenSet := map[string]bool{}
 	var provenParts []string
 	defer func() { s.addProven(ci, provenParts) }()
@@ -342,11 +353,15 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 		}
 		if len(replicas[ph.Part]) >= 2 || ph.Age >= s.cfg.ConfirmAge || ph.InKeeper {
 			out[ph.Offset] = true
+			ours := sent[sentRow{ph.Offset, ph.Gen, ph.Unit}]
+			if ours {
+				cf.ours[ph.Offset] = true
+			}
 			if !ci.plain && len(shardHosts) > 0 && !provenSet[ph.Part] {
 				provenSet[ph.Part] = true
 				provenParts = append(provenParts, ph.Part)
 			}
-			if !sent[ph.Offset] && ph.Age < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] &&
+			if !ours && ph.Age < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] &&
 				(len(shardHosts) == 0 || contains(shardHosts, ph.Replica)) { // part names repeat across shards
 				youngSet[ph.Part] = true
 				cf.young = append(cf.young, ph.Part)
@@ -487,7 +502,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 	rem := items
 	m := s.cfg.Metrics
 	var (
-		sent        = map[int64]bool{}
+		sent        = map[sentRow]bool{}
 		idx         int    // unit index of the next INSERT (from the last lookup)
 		gen         uint32 // the generation the last lookup returned
 		healDone    = map[string]bool{}
@@ -580,6 +595,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		}
 		hits := lk.hits
 		var unconfirmed []string
+		var ours map[int64]bool
 		// No fast path for hits seen on >= 2 replicas: after two unknown-outcome INSERTs on two
 		// replicas each holds its own uncommitted local part of the same token (design 2.2;
 		// property test seed 1894 loses rows when such hits are trusted).
@@ -600,7 +616,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				lk.complete, lk.keeperOK = false, false
 			}
 			s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(cf.hits), "vanished", cf.vanished)
-			hits, unconfirmed = cf.hits, cf.unconfirmed
+			hits, ours, unconfirmed = cf.hits, cf.ours, cf.unconfirmed
 			if cf.vanished == 0 {
 				vanishSince = time.Time{}
 			} else {
@@ -647,7 +663,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			ins, already := 0, 0
 			for _, it := range rem {
 				if hits[it.row.Offset] {
-					if sent[it.row.Offset] {
+					if ours[it.row.Offset] {
 						ins++
 					} else {
 						already++
@@ -794,7 +810,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			needKeeper = false
 			holdSince, holdB = time.Time{}, s.cfg.BackoffInitial
 			for _, it := range rem {
-				sent[it.row.Offset] = true
+				sent[sentRow{it.row.Offset, req.Gen, req.Unit}] = true
 			}
 		case sendStale:
 		case sendGaveUp:

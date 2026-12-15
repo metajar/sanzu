@@ -188,7 +188,7 @@
     <tr><td>One goflow2 pod</td><td>The load balancer moves its exporters to another pod.</td><td>Packets in flight are lost, and v9/IPFIX data is dropped until the exporter re-sends templates. Keep template refresh at 60 s or less.</td></tr>
     <tr><td>One Kafka node</td><td>Partitions fail over. Connect's offsets live in Kafka.</td><td>After a crash, the last few milliseconds of records can be lost (goflow2 uses <code>acks=1</code>).</td></tr>
     <tr><td>One Connect pod</td><td>The group rebalances and uncommitted batches are read again.</td><td>Possible duplicates, no loss.</td></tr>
-    <tr><td>One ClickHouse replica</td><td>Inserts go to the other replica.</td><td>Acknowledged rows are in a replicated part on persistent storage.</td></tr>
+    <tr><td>One ClickHouse replica</td><td>Inserts go to the other replica.</td><td>Acknowledged rows are in a replicated part on persistent storage (not fsynced by default: a power loss or host crash can lose a part that only the crashed replica held).</td></tr>
     <tr><td>One Keeper node</td><td>Two of three remain.</td><td>Covered by the pod-kill test below.</td></tr>
   </tbody>
 </table>

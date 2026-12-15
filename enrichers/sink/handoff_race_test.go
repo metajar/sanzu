@@ -298,3 +298,33 @@ func TestHandoffRace(t *testing.T) {
 		e.checkExactlyOnce(t, held, 250)
 	})
 }
+
+// An OK says that the token is used, not that the claim's rows are stored under it: the INSERT may have been
+// deduplicated against another writer's. While the new owner's INSERT (u0, rows 0..15) is on its way, the old
+// owner stores u0 with row 0 only, then rows 1..13 as u1, and dies before u1 reaches the rollup. The new owner's
+// u0 is deduplicated and returns OK; rows 1..13 are then found stored, and their rollup must be healed.
+func TestOKOfADeduplicatedInsertDoesNotOwnOtherUnits(t *testing.T) {
+	g := newGenEnv(t)
+	old, _ := g.sink(Variant{})
+	owner, m := g.sink(Variant{})
+	onItsWay := true
+	g.ch.beforeInsert = func(InsertRequest) {
+		if !onItsWay {
+			return
+		}
+		onItsWay = false
+		g.write(old, 1, span{0, 0})
+		g.f.dropMV = func(InsertRequest) bool { old.Close(); return true }
+		if _, err := writeSpans(old, 2, span{1, 13}); err == nil {
+			t.Fatal("the old owner should have been stopped")
+		}
+		g.f.dropMV = nil
+		g.rollupIs(1, 13, 0)
+	}
+	g.write(owner, 1, span{0, 15})
+	g.rollupIs(0, 15, 1)
+	g.checkExactlyOnce(t, []span{{0, 15}})
+	if ins, already := m.inserted.Load(), m.already.Load(); ins != 3 || already != 13 {
+		t.Errorf("counted %d inserted, %d already stored; want 3 (0, 14, 15) and 13 (1..13): row 0 has the unit the owner got its OK for", ins, already)
+	}
+}

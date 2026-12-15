@@ -7,8 +7,8 @@
 --
 -- One row per raise, append-only; no row means generation 0. Written by clickhouse/raise_generation.sh only:
 -- it checks that nothing is inserting and that every replica shows the new row.
---   gen          unix time of the raise, or the previous generation + 1 if that is higher, so that a restored
---                old copy of this table cannot bring a used value back
+--   gen          unix time of the raise, or the previous generation + 1 or the highest one in raw + 1 if that is
+--                higher, so that a lost raise or a restored old copy of this table cannot bring a used value back
 --   usable_from  the sink neither sends nor heals before this time (an INSERT of the old generation may still
 --                be on its way)
 --   at, reason   when and why
@@ -32,4 +32,7 @@ CREATE TABLE IF NOT EXISTS sanzu.sink_generation ON CLUSTER '{cluster}'
     reason       String
 )
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/global/{database}/{table}', '{shard}-{replica}')
-ORDER BY gen;
+ORDER BY gen
+-- synced to disk when written, fetched and merged: a raise lost in a power failure sends every writer back unnoticed
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
+         min_compressed_bytes_to_fsync_after_fetch = 1, min_compressed_bytes_to_fsync_after_merge = 1;

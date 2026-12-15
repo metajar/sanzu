@@ -18,29 +18,23 @@ var _ FinishedBackend = (*HTTPBackend)(nil)
 // distributed_foreground_insert is 1, and Docker and Helm set it, with internal_replication true. In any case it
 // proves that the unit was used, so the worst it can cause is a hold, not a wrong row.
 // The shard is the one the token names (s<shard>of<S>), never that of the server that logged it.
-// Each server answers with one row (an aggregate), so one that did not answer is seen. Only the shard's own
-// replicas (q.Replicas) decide whether the answer is complete: a silent server of another shard never makes the
-// history be read again, and what only its log shows is not noticed if it was silent during the read.
-func (b *HTTPBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, bool, error) {
+// Each server answers with one row (an aggregate), so one that did not answer is seen, and named in silent: the
+// history reads what it missed again when it answers, whichever shard it is of.
+func (b *HTTPBackend) FinishedUnits(ctx context.Context, q FinishedQuery) (units []FinishedUnit, silent []string, err error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
-		return nil, false, err
-	}
-	names, omitted, err := b.hostNames(ctx, q.Replicas)
-	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	rows, _, err := b.selectJSON(ctx, finishedUnitsSQL(cluster, q), b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	answered := map[string]bool{}
-	var out []FinishedUnit
 	for _, r := range rows {
 		answered[jstr(r, "h")] = true
 		var us []string
 		if err := json.Unmarshal(r["us"], &us); err != nil {
-			return nil, false, fmt.Errorf("sink: reading the units of finished INSERTs: %w", err)
+			return nil, nil, fmt.Errorf("sink: reading the units of finished INSERTs: %w", err)
 		}
 		for _, u := range us {
 			var n [4]uint64 // day, partition, generation, index
@@ -51,16 +45,25 @@ func (b *HTTPBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Fin
 				ok = err == nil
 			}
 			if !ok {
-				return nil, false, fmt.Errorf("sink: reading the units of finished INSERTs: unexpected value %q", u)
+				return nil, nil, fmt.Errorf("sink: reading the units of finished INSERTs: unexpected value %q", u)
 			}
-			out = append(out, FinishedUnit{Day: int(n[0]), Partition: int32(n[1]), Gen: uint32(n[2]), Index: int(n[3])})
+			units = append(units, FinishedUnit{Day: int(n[0]), Partition: int32(n[1]), Gen: uint32(n[2]), Index: int(n[3])})
 		}
 	}
-	known := len(names) > 0 && len(omitted) == 0
-	for _, n := range names {
-		known = known && answered[n]
+	names, omitted, err := b.hostNames(ctx, q.Replicas)
+	if err != nil {
+		return nil, nil, err
 	}
-	return out, known, nil
+	for _, host := range q.Replicas { // names: of those that are not omitted, in the same order
+		if !omitted[host] {
+			name := names[0]
+			if names = names[1:]; answered[name] {
+				continue
+			}
+		}
+		silent = append(silent, host)
+	}
+	return units, silent, nil
 }
 
 // finishedUnitsSQL reads the columns the sink's user is granted on system.query_log. Only INSERTs carry an
