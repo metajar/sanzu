@@ -96,6 +96,7 @@ each exactly once, and a second run must replay none.
 - the sink first looks the row up by the `flows-raw` partition and offset the row itself carries (`kafka_partition` and `kafka_offset` in its JSON: the provenance of the original record, not the DLQ topic's own partition and offset) (the `prov_units` projection, [schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)) and **does not insert a row that is stored**; the rest goes with the deduplication token `sanzu-dlq:<topic>:<partition>:<offset>` of the record's first dead-lettering and is re-sent after any error until ClickHouse acknowledges it;
 - the sink sends the row to its shard itself, so `REPLAY_SHARDS` is not used;
 - a row ClickHouse rejects as bad data goes back to `flows-dlq` (`redlq`), as before.
+- the replay does not heal rollups and does not count: if a replay is killed, or its INSERT fails, after ClickHouse stored the row in raw and before the rollups got it, the next replay finds the row stored and goes on, so the rollups stay short by that row and no sink counter shows it. `SanzuRollupMismatch` shows it for `flows_1m`, `flows_5m` and `flows_1h`, `clickhouse/verify_rollups.sh` finds the hour, and the fix is a [rebuild of that hour](rollups.md#rebuild-a-rollup-from-raw) (drafted, from reading the code, not reproduced in a test).
 
 What follows for the guarantee:
 
