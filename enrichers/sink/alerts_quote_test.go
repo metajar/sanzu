@@ -14,7 +14,8 @@ func TestAlertsQuoteTheLogLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	rules := string(b)
-	// msgWaiting: the visibility and the window_edge clause, each at both levels; msgHoldPast: visibility
+	// msgWaiting: the visibility clause and the clause shared by generation, unit_missing, unit_history and identity, each
+	// at both levels (warning and critical); msgHoldPast: the visibility clause at both levels
 	for m, want := range map[string]int{msgWaiting: 4, msgHoldPast: 2} {
 		if n := strings.Count(rules, `\"`+m+`\"`); n != want {
 			t.Errorf("sanzu-alerts.yaml quotes %q %d times, want %d (warning and critical SanzuSinkPartitionBlocked)", m, n, want)
