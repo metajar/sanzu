@@ -53,10 +53,12 @@ type HTTPBackend struct {
 	cur     atomic.Int32
 	cluster atomic.Pointer[string] // resolved cluster name
 	nShards atomic.Int32
-	ident   identityState // hostName() <-> system.clusters host_name (identity.go)
-	window  atomic.Int64  // replicated_deduplication_window of LocalTable as Check or the last refresh read it (0: unknown)
-	tmu     sync.Mutex
-	targets []string // tables the materialized views on LocalTable write to (nil: not read yet; dedupTables)
+	// replicas of each shard (system.clusters host_name) as Check or the last refresh read them (nil: not read)
+	replicas atomic.Pointer[[][]string]
+	ident    identityState // hostName() <-> system.clusters host_name (identity.go)
+	window   atomic.Int64  // replicated_deduplication_window of LocalTable as Check or the last refresh read it (0: unknown)
+	tmu      sync.Mutex
+	targets  []string // tables the materialized views on LocalTable write to (nil: not read yet; dedupTables)
 }
 
 // NewHTTPBackend builds the backend; nothing is contacted until Check.
@@ -334,6 +336,7 @@ func (b *HTTPBackend) readTopology(ctx context.Context) (Topology, error) {
 	}
 	topo.Shards = len(topo.Replicas)
 	b.nShards.Store(int32(topo.Shards))
+	b.replicas.Store(&topo.Replicas)
 	return topo, nil
 }
 
@@ -961,31 +964,83 @@ func (b *HTTPBackend) PartStates(ctx context.Context, day int, shard int, names 
 // (the query ids the sink set, or a query a Distributed INSERT forwarded under that initial query id):
 // error 0 is a created part, 389 (INSERT_WAS_DEDUPLICATED) a deduplicated one. Needs async_insert = 0
 // (the sink's profile): an asynchronous flush logs under a query id of its own.
+//
+// "Not created" is known only when no attempt can have created a part unseen: every attempt is logged, or
+// every replica of the shard answered (and at least one attempt is logged). Every attempt counts, also one
+// that returned an error: it may have committed.
 func (b *HTTPBackend) InsertCreated(ctx context.Context, day int, shard int, queryIDs []string) (bool, bool, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
 		return false, false, err
 	}
 	var ql []string
+	attempts := map[string]bool{}
 	for _, q := range queryIDs {
 		ql = append(ql, sqlStr(q))
+		attempts[q] = true
 	}
 	if len(ql) == 0 {
 		return false, false, nil
 	}
 	list := strings.Join(ql, ",")
-	sql := fmt.Sprintf(`SELECT countIf(error = 0) AS created, count() AS logged FROM clusterAllReplicas(%s, view(`+
-		`SELECT error FROM system.part_log WHERE event_date >= today() - 1 AND event_type = 'NewPart' AND database = %s AND table = %s `+
-		`AND partition_id = %s AND (query_id IN (%s) OR query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s)))))`,
-		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), list, list)
+	// per replica: its NewPart events, the queries forwarded to it (to name the attempt), and a row that says it answered
+	sql := fmt.Sprintf(`SELECT k, h, q, i, e FROM clusterAllReplicas(%s, view(`+
+		`SELECT error AS e, hostName() AS h, query_id AS q, '' AS i, 'part' AS k FROM system.part_log WHERE event_date >= today() - 1 AND event_type = 'NewPart' AND database = %s AND table = %s `+
+		`AND partition_id = %s AND (query_id IN (%s) OR query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s))) `+
+		`UNION ALL SELECT toUInt16(0) AS e, hostName() AS h, query_id AS q, initial_query_id AS i, 'query' AS k FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s) `+
+		`UNION ALL SELECT toUInt16(0) AS e, hostName() AS h, '' AS q, '' AS i, 'answer' AS k))`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), list, list, list)
 	rows, _, err := b.selectJSON(ctx, sql, b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return false, false, err
 	}
-	if len(rows) != 1 {
+	initial := map[string]string{} // a forwarded query -> the attempt
+	answered := map[string]bool{}
+	var parts []string
+	for _, r := range rows {
+		switch jstr(r, "k") {
+		case "part":
+			if jint(r, "e") == 0 {
+				return true, true, nil
+			}
+			parts = append(parts, jstr(r, "q"))
+		case "query":
+			initial[jstr(r, "q")] = jstr(r, "i")
+		case "answer":
+			rep, err := b.replica(ctx, jstr(r, "h"))
+			if err != nil {
+				return false, false, err
+			}
+			answered[rep.host] = true
+		}
+	}
+	logged := map[string]bool{}
+	for _, q := range parts {
+		if !attempts[q] {
+			q = initial[q]
+		}
+		if attempts[q] {
+			logged[q] = true
+		}
+	}
+	if len(logged) == 0 {
 		return false, false, nil
 	}
-	return jint(rows[0], "created") > 0, jint(rows[0], "logged") > 0, nil
+	return false, len(logged) == len(attempts) || b.shardAnswered(shard, answered), nil
+}
+
+// shardAnswered: every replica of the shard (0-based) is in answered; false while the topology is not read.
+func (b *HTTPBackend) shardAnswered(shard int, answered map[string]bool) bool {
+	reps := b.replicas.Load()
+	if reps == nil || shard < 0 || shard >= len(*reps) || len((*reps)[shard]) == 0 {
+		return false
+	}
+	for _, r := range (*reps)[shard] {
+		if !answered[r] {
+			return false
+		}
+	}
+	return true
 }
 
 // FetchesPending reports whether a live replica of the shard has GET_PART
