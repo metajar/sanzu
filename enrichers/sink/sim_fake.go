@@ -59,6 +59,7 @@ type faultCfg struct {
 	pMVLong     float64 // ... and keeps failing for ~100 attempts
 	p319        float64 // Keeper outcome unknown: local part, error 319
 	pLookupErr  float64
+	pDetailMiss float64 // a detail query finds nothing although every replica answers (a merge replaced the part between the lookup and the detail query); the next lookup sees it
 	pDown       float64 // per op: a replica goes down
 	downMax     time.Duration
 	lagMax      time.Duration // replication lag to the other replicas
@@ -143,6 +144,7 @@ type fakeCH struct {
 	committedQ               map[string]bool       // QueryIDs of the attempts that committed their rows to raw
 	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
 	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
+	detailMisses             int                   // detail queries that found nothing (pDetailMiss)
 	silentLookups            int                   // lookups answered while every replica of some shard was silent
 	insertSizes              []int
 	dataErrCalls             int
@@ -916,6 +918,10 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				}
 			}
 		}
+	}
+	if f.cfg.pDetailMiss > 0 && len(out) > 0 && f.lagRNG().Float64() < f.cfg.pDetailMiss {
+		f.detailMisses++
+		out = nil
 	}
 	return out, answered, nil
 }

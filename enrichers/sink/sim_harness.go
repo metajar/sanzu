@@ -715,6 +715,9 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	if variant.NoIdenticalRetry {
 		sc.faults.pMVFail = 0.3
 	}
+	if variant.NoSettle {
+		sc.faults.pDetailMiss = 0.15 // a hit that cannot be found again with every replica answering is what the settle is about
+	}
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""
 	h.fake.logOn = dump || os.Getenv("SANZU_EVHASH") != ""

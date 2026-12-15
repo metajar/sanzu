@@ -195,6 +195,9 @@ func randStates(seed int64) statesScenario {
 			sc.faults.pMVFail, sc.faults.pMVLong = sc.faults.pMVFail/3, sc.faults.pMVLong/3 // the old draw: r*0.1, r*0.01 (same draws)
 		}
 	}
+	if !statesMixOld && r.Intn(3) == 0 {
+		sc.faults.pDetailMiss = r.Float64() * 0.1 // the new mix only: its draws come last
+	}
 	return sc
 }
 
