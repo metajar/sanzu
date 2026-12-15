@@ -277,7 +277,10 @@ class ConnectWatch:
         cid, a = e["Actor"]["ID"], e["Actor"]["Attributes"]
         name, service = a.get("name", ""), a.get("com.docker.compose.service", "")
         project = a.get("com.docker.compose.project", "")
-        if not ((service == "connect" and project == prefix()) or name in CLONES):
+        # an image that compose built carries the project and service labels, so every plain `docker run` of it (a DLQ
+        # replay, a lint) has them too; only compose itself sets container-number
+        ours = service == "connect" and project == prefix() and "com.docker.compose.container-number" in a
+        if not (ours or name in CLONES):
             return
         action = e["Action"].split(":")[0]
         when = e.get("time") or time.time()
@@ -1103,6 +1106,20 @@ def start_clone(meter, name, env=None, mounts=None):
     return full, url
 
 
+def require_shipped_connect():
+    """Before each fault: the stack's Connect runs with the shipped rebalance_timeout, whatever the last fault left
+    (zombie-late shortens it). Recreated once if not, then a Fail."""
+    want = "input.kafka_franz.rebalance_timeout=45s"
+    for recreate in (True, False):
+        cmd = json.loads(run(["docker", "inspect", container("connect")]))[0]["Config"]["Cmd"] or []
+        if want in cmd:
+            return
+        if recreate:
+            log("Connect does not run with %s: recreating it" % want)
+            recreate_connect()
+    raise Fail("Connect still does not run with %s: %s" % (want, cmd))
+
+
 def clone_metric(url, name, label):
     with urllib.request.urlopen(url + "/metrics", timeout=5) as r:
         text = r.read().decode()
@@ -1473,20 +1490,30 @@ def fault_rebalance_stall(ds, info, meter):
 def late_inserts(proxy_ip, clone_ip, since, joined, delay_s):
     """The delayed Connect's INSERTs that reached clickhouse-01 after the second one had joined (and were sent before
     it, so as the old owner), and how many of them after an INSERT of the second one for the same partition had ended
-    (the true zombies). Only INSERTs that succeeded count, on both sides."""
+    (the true zombies; each is printed). Only INSERTs that succeeded count, on both sides; one that ClickHouse
+    deduplicated has succeeded. The printed rows are read_rows: the block once per rollup view too, so equal blocks
+    show equal numbers (written_rows does not: the rollups aggregate)."""
     system_on("clickhouse-01", "SYSTEM FLUSH LOGS")
     got = rows("SELECT splitByChar(':', Settings['insert_deduplication_token'])[2] AS p, endsWith(toString(address), '%s') "
-               "AS late, toUnixTimestamp64Micro(query_start_time_microseconds) AS t, t + query_duration_ms * 1000 AS done FROM "
+               "AS late, toUnixTimestamp64Micro(query_start_time_microseconds) AS t, t + query_duration_ms * 1000 AS done, "
+               "Settings['insert_deduplication_token'], read_rows, ProfileEvents['DuplicatedInsertedBlocks'] FROM "
                "remote('clickhouse-01', system.query_log) WHERE user = 'sanzu_ingest' AND query_kind = 'Insert' AND type = 'QueryFinish' AND "
                "event_time >= toDateTime(%d) AND (late OR endsWith(toString(address), '%s')) ORDER BY t"
                % (proxy_ip, since, clone_ip))
-    written, late, zombies = {}, 0, 0  # partition -> when the second Connect's first INSERT ended
-    for p, is_late, at, done in got:
+    def clock(us):
+        return time.strftime("%H:%M:%S", time.gmtime(int(us) / 1e6)) + ".%03d" % (int(us) // 1000 % 1000)
+
+    written, late, zombies = {}, 0, 0  # partition -> the second Connect's first INSERT
+    for p, is_late, at, done, token, n, dup in got:
         if is_late == "0":
-            written.setdefault(p, int(done))
+            written.setdefault(p, (int(done), at, token, n))
         elif joined * 1e6 < int(at) < (joined + delay_s) * 1e6:
             late += 1
-            zombies += written.get(p, int(at)) < int(at)
+            if p in written and written[p][0] < int(at):
+                zombies += 1
+                b = written[p]
+                log("late INSERT, partition %s: new owner %s, %s rows read, %s to %s; old owner %s, %s rows read, arrived %s, "
+                    "%s blocks deduplicated" % (p, b[2], b[3], clock(b[1]), clock(b[0]), token, n, clock(at), dup))
     return {"delayed_inserts_after_the_join": late, "of_them_for_a_partition_the_second_had_written": zombies}
 
 
@@ -2892,6 +2919,11 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
             return None, None
         finally:
             save_fault_logs()
+    try:
+        require_shipped_connect()
+    except (Fail, OSError, subprocess.SubprocessError) as e:
+        problems.append("%s: not run: %s" % (fault, e))
+        return None, None
     missed = miss_load = None
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None

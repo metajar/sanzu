@@ -141,11 +141,23 @@ for fault in f.ALL_FAULTS:
 real_rows, real_on = f.rows, f.system_on
 f.system_on = lambda *a, **k: None
 for p, at, want in (("1", 110, (1, 1)), ("2", 110, (1, 0)), ("1", 104, (1, 0)), ("1", 99, (0, 0)), ("1", 126, (0, 0))):
-    f.rows = lambda sql: sorted([["1", "0", "103000000", "105000000"], [p, "1", str(at * 10 ** 6), str(at * 10 ** 6 + 1)]],
+    f.rows = lambda sql: sorted([["1", "0", "103000000", "105000000", "new", "60", "0"],
+                                 [p, "1", str(at * 10 ** 6), str(at * 10 ** 6 + 1), "old", "60", "6"]],
                                 key=lambda r: int(r[2]))
     got = tuple(f.late_inserts("proxy", "clone", 90, 100, 25).values())
     check(got == want, "late_inserts partition %s at %d s: %r, want %r" % (p, at, got, want))
 f.rows, f.system_on = real_rows, real_on
+
+# before a fault: a Connect that still has zombie-late's setting is recreated once, then refused
+real_run, real_container, real_recreate = f.run, f.container, f.recreate_connect
+f.container = lambda s: "cid"
+for after, want_fail in (("45s", False), ("5s", True)):
+    state, made = ["5s"], []
+    f.run = lambda cmd, **k: ('[{"Config": {"Cmd": ["--set", "input.kafka_franz.rebalance_timeout=%s"]}}]' % state[0]).encode()
+    f.recreate_connect = lambda env=None: (made.append(1), state.__setitem__(0, after))
+    e = failure(f.require_shipped_connect)
+    check(len(made) == 1 and (e is not None) == want_fail, "require_shipped_connect, %s after: %r, %d recreated" % (after, e, len(made)))
+f.run, f.container, f.recreate_connect = real_run, real_container, real_recreate
 
 # duplicates anywhere in raw: none, lasting ones, and ones that go away
 f.ch = lambda *a, **k: "3\t10\n"
