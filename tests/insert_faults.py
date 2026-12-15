@@ -1777,7 +1777,7 @@ def fault_dlq_replay_twice(ds, info):
 HOLD_S = int(os.environ.get("HOLD_S", "300"))  # raise-forgotten: how long the cell is watched holding
 HOLD_START_S = 180  # a restarted Connect must show the hold within this
 BLOCKED = "sanzu_sink_partition_blocked_seconds"
-# TODO(lead): check these against am/sink-generation once U2's sink is there (it was empty when this was written).
+# TODO(lead): check these against am/sink-generation-core once the sink is there (the branch did not exist when this was written).
 REASON_UNIT_MISSING = "unit_missing"  # spec R4
 REASON_NOT_USABLE = None  # the reason before usable_from: not named in the spec; None = any but NOT_A_HOLD
 REASONS_SHARD_SILENT = ("visibility", "transient")  # a whole shard not answering (R2)
