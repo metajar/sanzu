@@ -85,8 +85,10 @@ def settings(tmp, env):
 
 
 def numbers():
-    def q(ms, kind="QueryFinish", initial=1, files=6, dirs=18):
-        return {"type": kind, "initial": initial, "ms": ms, "FileSync": files, "FileSyncElapsedMicroseconds": 1000 * files,
+    tok = iter(range(10 ** 6))
+
+    def q(ms, kind="QueryFinish", initial=1, files=6, dirs=18, start=100.0, token=None, inside=1):
+        return {"start": start, "inside": inside, "token": "t%d" % next(tok) if token is None else token, "type": kind, "initial": initial, "ms": ms, "FileSync": files, "FileSyncElapsedMicroseconds": 1000 * files,
                 "DirectorySync": dirs, "DirectorySyncElapsedMicroseconds": 100 * dirs}
 
     def p(event, table, n, part_rows, files):
@@ -94,19 +96,31 @@ def numbers():
                 "FileSyncElapsedMicroseconds": 0, "DirectorySyncElapsedMicroseconds": 0}
 
     s = fsync.summarise({
-        "clickhouse-01": {"queries": [q(i) for i in range(1, 100)] + [q(30000, "ExceptionWhileProcessing")],
+        "clickhouse-01": {"queries": [q(i) for i in range(1, 100)] + [q(30000, "ExceptionWhileProcessing", token="again")],
                           "parts": [p("NewPart", "flows_local", 60, 60000, 60), p("NewPart", "flows_1m_local", 60, 9, 60)]},
-        "clickhouse-02": {"queries": [q(100), q(7, initial=0, files=50)],
-                          "parts": [p("NewPart", "flows_local", 40, 40000, 40), p("DownloadPart", "flows_local", 60, 60000, 0)]}})
-    want = {"n": 100, "failed": 1, "secondary": 1, "rows_per_insert": 1000,
+        "clickhouse-02": {"queries": [q(100, token="again"), q(7, initial=0, files=50), q(9000, inside=0)],
+                          "parts": [p("NewPart", "flows_local", 40, 40000, 40), p("DownloadPart", "flows_local", 60, 60000, 0)]}}, 100, 200)
+    want = {"n": 100, "failed": 1, "secondary": 1, "sent_again": 1, "without_token": 0, "rows_per_insert": 1000,
             "latency_ms": {"p50": 51, "p95": 95, "p99": 99, "max": 100}, "n_by_replica": {"clickhouse-01": 99, "clickhouse-02": 1}}
     for k, v in want.items():
         check(s[k] == v, "summarise %s: %s, want %s" % (k, s[k], v))
     check(s["per_insert"]["FileSync"] == 6 and s["per_insert"]["DirectorySync"] == 18, "per INSERT: %s" % s["per_insert"])
     check(s["written_parts"]["parts"] == 160 and s["written_parts"]["FileSync_per_part"] == 1, "written: %s" % s["written_parts"])
     check(s["fetched_parts"]["parts"] == 60 and s["fetched_parts"]["FileSync_per_part"] == 0, "fetched: %s" % s["fetched_parts"])
-    e = fsync.summarise({r: {"queries": [], "parts": []} for r in fsync.REPLICAS})
+    e = fsync.summarise({r: {"queries": [], "parts": []} for r in fsync.REPLICAS}, 100, 200)
     check(e["n"] == 0 and e["latency_ms"]["p50"] is None and e["rows_per_insert"] is None, "no INSERTs: %s" % e)
+    # 0-4 s and 2-6 s overlap, 6-8 s starts as the second ends, the last began before the window and is cut to it
+    run = fsync.running([q(4000, start=10), q(4000, start=12), q(2000, start=16), q(5000, start=6)], 10, 20)
+    check(run == {"avg": 1.1, "max": 2}, "running at once: %s, want avg 1.1 max 2" % run)
+    import report
+    def cm(err, hold):
+        return {"cm": {"c1": {'sanzu_sink_errors_total{class="transient",label="x"}': err,
+                              'sanzu_sink_partition_blocked_seconds{partition="1",reason="transient"}': hold},
+                       "c2": {'sanzu_sink_errors_total{class="transient"}': 1.0}}}
+    tr = report.sink_trouble([cm(0, 0), cm(2, 12.5), cm(2, 0)])
+    check(tr["errors_by_class"] == {"transient": 3} and tr["blocked_max_s"] == 12.5, "sink_trouble: %s" % tr)
+    g = report.lag_growth([{"t": t, "lag": 50 + 200 * t} for t in (0, 10, 20)])
+    check(abs(g - 200) < 1e-6 and report.lag_growth([]) is None, "lag_growth: %s" % g)
 
 
 def order():
@@ -121,6 +135,7 @@ echo "$ARM_NAME|$mode|${ONLY_ON:-}" >>"$SEEN"
 d=$(printf 'loadtest/results/2026%04d' "$n"); mkdir -p "$d"; : >"$d/report.txt"
 cat >"$d/report.json" <<J
 {"result": "PASS", "drain_s": 1, "duplicates": 0, "loss_pct": 0, "connect_containers": [],
+ "sustained_rows_per_s": $([ "$mode" = 1 ] && echo "${RATE_ON:-8000}" || echo 8000),
  "fsync": {"mode": ${REPORTED:-$mode}, "ok": true}, "exact": {"inserts": {"n": ${INSERTS:-5}}}}
 J
 '''
@@ -149,6 +164,10 @@ def pairs(tmp, env):
     check([f for f in files if "-on-" in f and "INVALID" not in f] == [], "ab.sh: a report of mode 0 counts for arm 1: %s" % files)
     _, _, files = go("noinserts", reps="1", INSERTS="0")
     check([f for f in files if "-on-" in f and "INVALID" not in f] == [], "ab.sh: arm 1 without INSERT numbers is valid: %s" % files)
+    r, seen, _ = go("slow", AB_STOP_SLOWER_PCT="20", RATE_ON="6300")
+    check(r.returncode == 4 and len(seen) == 2, "ab.sh: no stop at 21 %% fewer rows/s (rc %d, runs %s)" % (r.returncode, seen))
+    r, seen, _ = go("notslow", AB_STOP_SLOWER_PCT="20", RATE_ON="6500")
+    check(r.returncode == 0 and len(seen) == 4, "ab.sh: stopped at 19 %% fewer rows/s (rc %d, runs %s)" % (r.returncode, seen))
     r, seen, _ = go("disk", AB_MIN_FREE_GB="99999999")
     check(r.returncode == 3 and not seen, "ab.sh: AB_MIN_FREE_GB does not stop (rc %d, runs %s)" % (r.returncode, seen))
 

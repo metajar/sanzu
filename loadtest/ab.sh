@@ -12,6 +12,8 @@
 # a rejected attempt (same redo cap) and the run is then skipped if the cap is used up. AB_DEADLINE_S (default none) stops
 # starting new runs after that many seconds since the start. AB_SHARED_IMAGE=1 and AB_ENV_<tag> run two modes of ONE build.
 # AB_MIN_FREE_GB (default 0: off): stop before a run when the filesystem of Docker's root folder has less free.
+# AB_STOP_SLOWER_PCT=<n> (default 0: off): after a rep in which the second arm stored over n % fewer sustained rows/s
+# than the first, stop the series (exit 4). Use it with AB_ALLOW_BELOW_RATE=1, else the slow run is redone as invalid.
 # A run that ends before its report is written counts as an attempt and saves nothing.
 # (Both arms may name the same dir.) Summaries: loadtest/ab_summary.py.
 set -u
@@ -56,6 +58,7 @@ PY
 i=1
 while [ "$i" -le "$reps" ]; do
   if [ $((i % 2)) -eq 1 ]; then arms="$*"; else arms=""; for a in "$@"; do arms="$a $arms"; done; fi
+  rate_a="" rate_b=""
   for arm in $arms; do
     tag=${arm%%=*}; dir=${arm#*=}
     k=0
@@ -94,11 +97,19 @@ while [ "$i" -le "$reps" ]; do
       if (for kv in $armenv; do export "$kv"; done; valid "$latest/report.json"); then name="$stamp-$series-$tag-rep$i"; ok=1; else name="$stamp-$series-$tag-rep$i-INVALID-$k"; ok=0; fi
       cp "$latest/report.txt" "$out/$name.txt"; cp "$latest/report.json" "$out/$name.json"
       echo "ab: saved $out/$name.{txt,json} valid=$ok"
-      [ "$ok" = 1 ] && break
+      if [ "$ok" = 1 ]; then
+        rate=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("sustained_rows_per_s") or 0)' "$latest/report.json")
+        if [ "$arm" = "$1" ]; then rate_a=$rate; else rate_b=$rate; fi
+        break
+      fi
       k=$((k+1)); [ "$k" -gt "$max_redo" ] && { echo "ab: giving up rep $i arm $tag (invalid x$k)"; break; }
       [ -n "${AB_MAX_LOAD:-}" ] || sleep 0
     done
   done
+  if [ "${AB_STOP_SLOWER_PCT:-0}" != 0 ] && [ -n "$rate_a" ] && [ -n "$rate_b" ] &&
+     awk -v a="$rate_a" -v b="$rate_b" -v p="$AB_STOP_SLOWER_PCT" 'BEGIN{exit !(b < a * (1 - p / 100))}'; then
+    echo "ab: rep $i: $rate_b against $rate_a sustained rows/s, over $AB_STOP_SLOWER_PCT % fewer: stopping"; exit 4
+  fi
   i=$((i+1))
 done
 echo "ab: finished in $(( $(date +%s) - t0 )) s"
