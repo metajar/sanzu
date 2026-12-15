@@ -2415,6 +2415,23 @@ HEAL_DETAILS = {}  # log_since -> {"reason: detail": count}: the branch each cou
 NOTED = []  # every counted rollups_unverified the judge noted instead of failing, for the run summary
 
 
+HEAL_EXAMPLES = {}  # "reason: branches" -> the first full detail seen (truncated), for the logs
+
+
+def heal_branches(reason, detail):
+    """The branch names of a heal detail: the sink writes "<reason>: <branch>: specifics", several causes
+    joined by "; " (each "<branch>: specifics", at most 3, then "..."). Returns the distinct branches, sorted."""
+    if detail.startswith(reason + ": "):
+        detail = detail[len(reason) + 2:]
+    out = set()
+    for cause in detail.split("; "):
+        cause = cause.strip()
+        if not cause or cause == "...":
+            continue
+        out.add(cause.split(": ", 1)[0])
+    return " | ".join(sorted(out)) or "?"
+
+
 def heal_reasons(since):
     """Counts by reason of the sink's WARN 'their rollups may be short and could not be healed' in every
     Connect's log since `since` (None if a log could not be read)."""
@@ -2430,9 +2447,11 @@ def heal_reasons(since):
                 k = m.group(1) if m else "?"
                 out[k] = out.get(k, 0) + 1
                 d = re.search(r"detail=(.*?) partition=", l)
-                key = "%s: %s" % (k, d.group(1).strip('"') if d else "?")
+                key = "%s: %s" % (k, heal_branches(k, d.group(1).strip('"')) if d else "?")
                 HEAL_DETAILS.setdefault(since, {})
                 HEAL_DETAILS[since][key] = HEAL_DETAILS[since].get(key, 0) + 1
+                if d and key not in HEAL_EXAMPLES:
+                    HEAL_EXAMPLES[key] = d.group(1).strip('"')[:400]
     return out
 
 
@@ -3169,6 +3188,9 @@ def main(definitions):
     log("noted rollups_unverified (counted, rollups exact): %d in %d fault run(s)%s" % (
         sum(c for _, _, _, c, _ in NOTED), len(NOTED),
         "".join("\n  %s (attempt %s): %d, %s; branches %s" % (f, a, c, w, d) for f, a, w, c, d in NOTED)))
+    report["heal_examples"] = HEAL_EXAMPLES
+    for k, ex in sorted(HEAL_EXAMPLES.items()):
+        log("heal branch %s, e.g.: %s" % (k, ex))
     log("%d s, load %.1f -> %.1f; logs in %s" % (report["seconds"], report["load_start"][0], report["load_end"][0],
                                                LOG_DIR))
     if os.environ.get("REPORT_JSON"):
