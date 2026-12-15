@@ -437,7 +437,7 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 			"grant SELECT(error) ON system.part_log (clickhouse/config/server/users.d/sanzu-users.xml)", b.cfg.User, err)
 	}
 	// the units that INSERTs used (history.go), the exact query: a missing grant would hold every claim at its
-	// first read. The host filter matches nothing: a replica that does not answer is no grant problem.
+	// first read. The time range is empty: a replica that does not answer is no grant problem.
 	grantHint := "grant SELECT(query_id, initial_query_id, type, event_date, event_time, Settings) ON system.query_log, " +
 		"SELECT ON system.replicas and system.zookeeper (clickhouse/config/server/users.d/sanzu-users.xml)"
 	cluster, err := b.clusterName(ctx)
@@ -445,7 +445,7 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 		return topo, err
 	}
 	now := time.Now()
-	if _, _, err := b.selectJSON(ctx, finishedUnitsSQL(cluster, FinishedQuery{Topic: "sanzu-sink-check", Shards: 1, Since: now, Until: now}, []string{""}),
+	if _, _, err := b.selectJSON(ctx, finishedUnitsSQL(cluster, FinishedQuery{Topic: "sanzu-sink-check", Shards: 1, Since: now, Until: now}),
 		b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second); err != nil {
 		return topo, fmt.Errorf("sink: reading the units that INSERTs used (system.query_log) fails as %s: %w; %s", b.cfg.User, err, grantHint)
 	}

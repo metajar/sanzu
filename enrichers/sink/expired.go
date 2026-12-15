@@ -47,6 +47,33 @@ func (s *Sink) expired(r *Row) error {
 		at.UTC().Format(time.RFC3339), limit, ttl)
 }
 
+// futureWarnEvery: at most one WARN about rows from the future per partition in this time.
+const futureWarnEvery = 5 * time.Minute
+
+// noteFuture counts a row whose time_received is further ahead than the INSERT history reaches back before a day
+// (historyDayMargin), and warns: if its day's units are deleted from raw without a raise, the history may miss
+// that they were used. The row is stored like any other. This process's clock is the reference: against 24 h the
+// difference between it and the servers' clocks does not matter.
+func (s *Sink) noteFuture(r *Row) {
+	if s.cfg.Mode != "claims" || !r.HasProvenance() {
+		return // it takes no unit
+	}
+	now := s.cfg.Now()
+	at := time.Unix(r.Time, 0)
+	ahead := at.Sub(now)
+	if ahead <= historyDayMargin {
+		return
+	}
+	s.cfg.Metrics.FutureRows(1)
+	// the blocks of a partition are written one group at a time, so this read and store do not race with themselves
+	if last, ok := s.futureWarned.Load(r.Partition); ok && now.Sub(last.(time.Time)) < futureWarnEvery {
+		return
+	}
+	s.futureWarned.Store(r.Partition, now)
+	s.cfg.Log.Warn("sink: a row's time_received is more than 24 h ahead: check the collector's clock. The row is stored",
+		"partition", r.Partition, "offset", r.Offset, "time_received", at.UTC().Format(time.RFC3339), "ahead", ahead.Round(time.Second))
+}
+
 // startExpired logs and publishes the limit at start-up.
 func (s *Sink) startExpired(topo Topology) {
 	if s.cfg.Mode != "claims" {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -126,14 +127,14 @@ func (g *genCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedU
 	known := true
 	down := map[string]bool{}
 	g.mu.Lock()
-	for _, r := range q.Replicas {
+	for _, r := range g.allReplicas() {
 		down[r] = g.isDown(r)
-		known = known && !down[r]
+		known = known && !(down[r] && slices.Contains(q.Replicas, r))
 	}
 	g.mu.Unlock()
 	var out []FinishedUnit
 	for _, l := range g.log {
-		if (l.ok || g.failed) && !down[l.replica] && slices.Contains(q.Replicas, l.replica) && l.ct.shard == q.Shard+1 && l.ct.shards == q.Shards && !l.at.Before(q.Since) && l.at.Before(q.Until) {
+		if (l.ok || g.failed) && !down[l.replica] && l.ct.shard == q.Shard+1 && l.ct.shards == q.Shards && !l.at.Before(q.Since) && l.at.Before(q.Until) {
 			out = append(out, FinishedUnit{Day: l.ct.day, Partition: l.ct.partition, Gen: l.ct.gen, Index: l.ct.n})
 		}
 	}
@@ -277,7 +278,33 @@ func TestR1UsableFromWaitsForOldInserts(t *testing.T) {
 			a := g.start(old, 1, span{0, 9})
 			<-p.reached
 			g.raise(15 * time.Minute)
-			w, _ := g.sink(Variant{NoUsableWait: broken})
+			// The old INSERT arrives 5 minutes into the wait. The waiting claim's own Sleep lets it in: the claim moves
+			// the virtual clock, and would be past usable_from before another goroutine has looked.
+			raised := g.clock.Now()
+			var looked atomic.Bool
+			var waiting atomic.Pointer[Sink]
+			w, _ := g.sink(Variant{NoUsableWait: broken}, func(c *Config) {
+				c.Sleep = func(ctx context.Context, d time.Duration) error {
+					if !broken && g.clock.Now().Sub(raised) >= 5*time.Minute && looked.CompareAndSwap(false, true) {
+						w := waiting.Load()
+						w.bmu.Lock()
+						reason := w.blocked[0].reason
+						w.bmu.Unlock()
+						if n := g.insertCalls(); n != 0 || reason != ReasonGeneration {
+							t.Errorf("after 5 minutes: %d INSERTs, blocked for %q, want none and %q", n, reason, ReasonGeneration)
+						}
+						p.resume()
+						select {
+						case err := <-a.done:
+							a.done <- err // for a.ends
+						case <-time.After(handoffStuck):
+							t.Error("the old INSERT does not end")
+						}
+					}
+					return g.clock.Sleep(ctx, d)
+				}
+			})
+			waiting.Store(w)
 			if broken {
 				g.write(w, 1, span{0, 9})
 				p.resume()
@@ -288,12 +315,10 @@ func TestR1UsableFromWaitsForOldInserts(t *testing.T) {
 				return
 			}
 			b := g.start(w, 1, span{0, 9})
-			b.holds(5*time.Minute, ReasonGeneration)
-			if n := g.insertCalls(); n != 0 {
-				t.Fatalf("%d INSERTs before usable_from", n)
-			}
-			p.resume()
 			b.ends()
+			if !looked.Load() {
+				t.Fatal("the claim never waited 5 minutes")
+			}
 			a.ends()
 			g.checkExactlyOnce(t, []span{{0, 9}})
 			g.rollupIs(0, 9, 1)
@@ -847,10 +872,8 @@ func (b *askRecorder) InsertCreated(ctx context.Context, day, shard int, q []str
 }
 
 // States seed 178: the replica that took an INSERT was dropped with its log. The server the INSERT was sent to
-// (here one of another shard) logged it too, but the sink reads the INSERT log of the shard's replicas only: the
-// unit is used again.
+// (here one of another shard) logged it too: its log proves that the unit was used, and the claim holds.
 func TestUnitLoggedOnlyByTheServerItWasSentTo(t *testing.T) {
-	t.Skip("fails today (states seed 178): waiting for the lead's decision on the fix; remove this line to see it")
 	g := newGenEnv(t)
 	g.ch.logAt = "ch-2-1"
 	w, _ := g.sink(Variant{})

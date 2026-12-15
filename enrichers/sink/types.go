@@ -200,6 +200,8 @@ type Metrics interface {
 	// ForeignOffsets counts lookup hits that stayed invisible to the detail query although every
 	// replica answered and nothing was queued: another row holds the identity, or a part is gone.
 	ForeignOffsets(n int)
+	// FutureRows counts rows whose time_received is more than 24 h ahead of this process's clock (expired.go).
+	FutureRows(n int)
 	DetailLookups(n int)
 	InsertRows(n int)
 	Inserts(n int)
@@ -229,6 +231,7 @@ func (NopMetrics) InsertSeconds(float64)                   {}
 func (NopMetrics) LookupRowsRead(int64)                    {}
 func (NopMetrics) Settles(int)                             {}
 func (NopMetrics) ForeignOffsets(int)                      {}
+func (NopMetrics) FutureRows(int)                          {}
 func (NopMetrics) DetailLookups(int)                       {}
 func (NopMetrics) InsertRows(int)                          {}
 func (NopMetrics) Inserts(int)                             {}
@@ -385,7 +388,7 @@ type RawRow struct {
 type FinishedQuery struct {
 	Topic         string
 	Shard, Shards int      // Shard 0-based
-	Replicas      []string // the shard's
+	Replicas      []string // the shard's: the answer is complete if they all answered; any server's log counts
 	Since, Until  time.Time
 }
 
