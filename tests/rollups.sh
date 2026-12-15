@@ -421,6 +421,23 @@ expect_diff "$HOLD" 1h "0 0 0"
 expect_diff "$HLATE" 1h "0 0 0"
 expect_scrape 0 0 0
 
+# The test's rows of flows_1h moved to another exporter: the totals agree, two exporters differ (0219).
+q "INSERT INTO sanzu.flows_1h_local SELECT * REPLACE (toIPv6('::ffff:192.0.2.10') AS exporter_address)
+   FROM sanzu.flows_1h_local WHERE flow_type = '$marker' AND time_received = toDateTime($H0)" >/dev/null
+q "ALTER TABLE sanzu.flows_1h_local DELETE WHERE flow_type = '$marker' AND exporter_address = toIPv6('::ffff:192.0.2.9')
+   AND time_received = toDateTime($H0) SETTINGS mutations_sync = 2" >/dev/null
+check_now
+expect_diff "$H0" 1h "0 0 0"
+for h in $REPLICAS; do
+    got=$(chx "$h" -q "SELECT differing_exporters, differs FROM sanzu.rollup_reconcile WHERE hour = toDateTime($H0) AND \`rollup\` = '1h' ORDER BY check_time DESC LIMIT 1 FORMAT TSV")
+    [ "$got" = "$(printf '2\t1')" ] || fail "$h: rows moved between exporters: (differing_exporters, differs) is '$got', want 2 1"
+done
+check_now
+expect_scrape 0 0 1
+rebuild 1h "$H0"
+check_now
+expect_scrape 0 0 0
+
 # The INSERT without the DELETE counts the hour twice, and is caught.
 twice=$(q "SELECT -toInt64(count()), -toInt64(sum(bytes)), -toInt64(sum(packets)) FROM sanzu.flows_local
     WHERE time_received >= toDateTime($H0) AND time_received < toDateTime($H1) FORMAT TSV" | tr '\t' ' ')

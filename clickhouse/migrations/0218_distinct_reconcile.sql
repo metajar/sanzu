@@ -2,9 +2,11 @@
 -- and flows_1h only; this is the same check for flows_distinct_5m and flows_distinct_1h, the other two tables
 -- the views on flows_local write to. Both feed SanzuRollupMismatch.
 --
--- Per closed hour: the distinct source and destination addresses of each exporter, summed over the exporters,
--- from raw (uniqCombined64(14)) and from the merged states of the sketch table. The same function at the same
--- precision over the same rows gives the same number, so any difference is a difference in the rows.
+-- Per closed hour and exporter: the distinct source and destination addresses from raw (uniqCombined64(14)) and
+-- from the merged states of the sketch table. The same function at the same precision over the same rows gives
+-- the same number, so any difference is a difference in the rows. differing_exporters counts the exporters
+-- that differ, and differs is that count > 0; the sums over the exporters are recorded to show the size and the
+-- direction only (one exporter short and another over can cancel in them).
 -- What it cannot see, because a sketch is a set: a block pushed twice (it changes nothing, the sketch is
 -- still right), and a lost block whose addresses the exporter also had elsewhere in that hour. The
 -- additive rollups (0201/0202) show those.
@@ -30,8 +32,9 @@ CREATE TABLE IF NOT EXISTS sanzu.distinct_reconcile ON CLUSTER '{cluster}'
     raw_dst_addrs     UInt64,
     rollup_src_addrs  UInt64,
     rollup_dst_addrs  UInt64,
+    differing_exporters UInt64,
     checks_from       DateTime,
-    differs           UInt8 ALIAS raw_src_addrs != rollup_src_addrs OR raw_dst_addrs != rollup_dst_addrs
+    differs           UInt8 ALIAS differing_exporters > 0
 )
 ENGINE = MergeTree
 ORDER BY (hour, rollup, check_time)
@@ -42,7 +45,9 @@ REFRESH EVERY 15 MINUTE OFFSET 10 MINUTE APPEND TO sanzu.distinct_reconcile
 AS WITH
     -- (checks_from, hours). One scalar subquery, evaluated once per refresh, so that hours[N] below is a
     -- constant and the primary keys prune. The hours of 0202 (3 recent, 1 rotating, 1 at 48 hours, up to 12
-    -- still differing) without those before checks_from. An index past the end reads as 1970-01-01.
+    -- still differing) without those before checks_from. An index past the end reads as 1970-01-01: the range
+    -- of that hour is empty unless raw holds flows stamped 1970. Those would be read and recorded under
+    -- hour 1970, which nothing looks at (every reader takes the last 6 days only).
     (
         SELECT (c, arrayFilter(h -> h >= c, arrayConcat(
             [last_closed - INTERVAL 2 HOUR, last_closed - INTERVAL 1 HOUR, last_closed],
@@ -79,23 +84,24 @@ SELECT
     hostName() AS replica,
     hour,
     rollup,
-    sum(rs) AS raw_src_addrs,
-    sum(rd) AS raw_dst_addrs,
-    sum(us) AS rollup_src_addrs,
-    sum(ud) AS rollup_dst_addrs,
+    sum(xrs) AS raw_src_addrs,
+    sum(xrd) AS raw_dst_addrs,
+    sum(xus) AS rollup_src_addrs,
+    sum(xud) AS rollup_dst_addrs,
+    countIf(xrs != xus OR xrd != xud) AS differing_exporters,
     first_hour AS checks_from
 FROM
 (
-    SELECT arrayJoin(arrayPushBack(hours, toDateTime(0))) AS hour, arrayJoin(['distinct_5m', 'distinct_1h']) AS `rollup`,
-           0 AS rs, 0 AS rd, 0 AS us, 0 AS ud
-    UNION ALL
-    SELECT hour, arrayJoin(['distinct_5m', 'distinct_1h']) AS `rollup`, s AS rs, d AS rd, 0 AS us, 0 AS ud
+    SELECT hour, rollup, e, sum(rs) AS xrs, sum(rd) AS xrd, sum(us) AS xus, sum(ud) AS xud
     FROM
     (
-        SELECT hour, sum(s) AS s, sum(d) AS d
+        SELECT arrayJoin(arrayPushBack(hours, toDateTime(0))) AS hour, arrayJoin(['distinct_5m', 'distinct_1h']) AS `rollup`,
+               toIPv6('::') AS e, 0 AS rs, 0 AS rd, 0 AS us, 0 AS ud
+        UNION ALL
+        SELECT hour, arrayJoin(['distinct_5m', 'distinct_1h']) AS `rollup`, e, s AS rs, d AS rd, 0 AS us, 0 AS ud
         FROM
         (
-            SELECT toStartOfHour(time_received) AS hour, exporter_address,
+            SELECT toStartOfHour(time_received) AS hour, exporter_address AS e,
                    uniqCombined64(14)(src_addr) AS s, uniqCombined64(14)(dst_addr) AS d
             FROM sanzu.flows_local
             WHERE (time_received >= hours[1] AND time_received < hours[1] + INTERVAL 1 HOUR)
@@ -115,16 +121,11 @@ FROM
                OR (time_received >= hours[15] AND time_received < hours[15] + INTERVAL 1 HOUR)
                OR (time_received >= hours[16] AND time_received < hours[16] + INTERVAL 1 HOUR)
                OR (time_received >= hours[17] AND time_received < hours[17] + INTERVAL 1 HOUR)
-            GROUP BY hour, exporter_address
+            GROUP BY hour, e
         )
-        GROUP BY hour
-    )
-    UNION ALL
-    SELECT hour, 'distinct_5m' AS `rollup`, 0 AS rs, 0 AS rd, sum(s) AS us, sum(d) AS ud
-    FROM
-    (
-        SELECT toStartOfHour(time_received) AS hour, exporter_address,
-               uniqCombined64Merge(14)(src_addrs) AS s, uniqCombined64Merge(14)(dst_addrs) AS d
+        UNION ALL
+        SELECT toStartOfHour(time_received) AS hour, 'distinct_5m' AS `rollup`, exporter_address AS e, 0 AS rs, 0 AS rd,
+               uniqCombined64Merge(14)(src_addrs) AS us, uniqCombined64Merge(14)(dst_addrs) AS ud
         FROM sanzu.flows_distinct_5m_local
         WHERE (time_received >= hours[1] AND time_received < hours[1] + INTERVAL 1 HOUR)
            OR (time_received >= hours[2] AND time_received < hours[2] + INTERVAL 1 HOUR)
@@ -143,15 +144,10 @@ FROM
            OR (time_received >= hours[15] AND time_received < hours[15] + INTERVAL 1 HOUR)
            OR (time_received >= hours[16] AND time_received < hours[16] + INTERVAL 1 HOUR)
            OR (time_received >= hours[17] AND time_received < hours[17] + INTERVAL 1 HOUR)
-        GROUP BY hour, exporter_address
-    )
-    GROUP BY hour
-    UNION ALL
-    SELECT hour, 'distinct_1h' AS `rollup`, 0 AS rs, 0 AS rd, sum(s) AS us, sum(d) AS ud
-    FROM
-    (
-        SELECT toStartOfHour(time_received) AS hour, exporter_address,
-               uniqCombined64Merge(14)(src_addrs) AS s, uniqCombined64Merge(14)(dst_addrs) AS d
+        GROUP BY hour, e
+        UNION ALL
+        SELECT toStartOfHour(time_received) AS hour, 'distinct_1h' AS `rollup`, exporter_address AS e, 0 AS rs, 0 AS rd,
+               uniqCombined64Merge(14)(src_addrs) AS us, uniqCombined64Merge(14)(dst_addrs) AS ud
         FROM sanzu.flows_distinct_1h_local
         WHERE (time_received >= hours[1] AND time_received < hours[1] + INTERVAL 1 HOUR)
            OR (time_received >= hours[2] AND time_received < hours[2] + INTERVAL 1 HOUR)
@@ -170,9 +166,9 @@ FROM
            OR (time_received >= hours[15] AND time_received < hours[15] + INTERVAL 1 HOUR)
            OR (time_received >= hours[16] AND time_received < hours[16] + INTERVAL 1 HOUR)
            OR (time_received >= hours[17] AND time_received < hours[17] + INTERVAL 1 HOUR)
-        GROUP BY hour, exporter_address
+        GROUP BY hour, e
     )
-    GROUP BY hour
+    GROUP BY hour, rollup, e
 )
 GROUP BY hour, rollup
 SETTINGS max_threads = 2;
