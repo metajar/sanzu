@@ -140,6 +140,8 @@ type fakeCH struct {
 	ops        int
 
 	insertCalls, lookupCalls int
+	senders                  map[string]int // QueryID -> the process that sent it (states sim)
+	firstSend                map[sendKey]time.Time
 	silentLookups            int // lookups answered while every replica of some shard was silent
 	insertSizes              []int
 	dataErrCalls             int
@@ -672,7 +674,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			f.note("VERDICT %s: %d of %d tables hold its record %v", req.Token, len(held), len(f.keeper), held)
 		}
 		if req.Token != "" {
-			f.noteUse(k, req.Partition, req.Gen, req.Unit)
+			f.noteUse(k, req.Partition, req.Gen, req.Unit, req.QueryID)
 		}
 		if req.Token == "" || !f.keeper[0].has[k] {
 			if f.shardSeq == nil {

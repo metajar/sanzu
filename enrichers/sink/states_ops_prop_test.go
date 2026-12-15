@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -11,6 +12,10 @@ import (
 
 // raiseGen raises the generation and waits until every replica that is up shows it.
 func (s *statesSim) raiseGen(wait, lag time.Duration) {
+	// raise_generation.sh refuses unless every replica of every shard answers: the operator waits
+	for s.fake.someReplicaDown() {
+		time.Sleep(time.Second)
+	}
 	s.fake.raise(wait, lag)
 	s.mu.Lock()
 	s.raisedAt = time.Now()
@@ -279,6 +284,81 @@ func TestDiskLossConfirmedBothSides(t *testing.T) {
 			}
 			if got := f.diskLossConfirmed(id); got != tc.want {
 				t.Errorf("excused %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// someReplicaDown: some replica of any shard is down now.
+func (f *fakeCH) someReplicaDown() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.anyDown(f.allReplicas())
+}
+
+// raise_generation.sh refuses unless every replica of every shard answers, so the operator waits; the replica
+// that takes the INSERT shows the new generation at once, the others after the replication lag.
+func TestRaiseWaitsForEveryReplica(t *testing.T) {
+	synctest.Test(t, func(*testing.T) {
+		clock := &vclock{wall: true}
+		f := newFakeR(clock, 1, 1, 3, faultCfg{rollups: 1})
+		f.useStates(1, 1000, time.Hour, 0)
+		s := &statesSim{harness: &harness{fake: f}}
+		start := clock.Now()
+		f.setDown([]string{"ch-1-2"}, start.Add(5*time.Minute))
+		done := make(chan struct{})
+		go func() { s.raiseGen(15*time.Minute, 10*time.Second); close(done) }()
+		time.Sleep(4 * time.Minute)
+		f.mu.Lock()
+		n := len(f.logs.gens)
+		f.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("raised while a replica was down: %d rows", n)
+		}
+		<-done
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		atOnce := 0
+		for _, r := range f.logs.gens {
+			if r.at.Before(start.Add(5 * time.Minute)) {
+				t.Errorf("%s shows the generation at +%s, before every replica was up", r.replica, r.at.Sub(start))
+			}
+			if !r.at.After(r.usable.Add(-15 * time.Minute).Add(time.Second)) {
+				atOnce++
+			}
+		}
+		if atOnce != 1 {
+			t.Errorf("no replica shows it at once: %v", f.logs.gens)
+		}
+	})
+}
+
+// The index is chosen when the process first sends the token. A log row that became readable only before a
+// later retry lands is not evidence the sink could have used; one readable before the first send is.
+func TestReuseEvidenceIsJudgedAtTheFirstSend(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		firstSendAgo time.Duration // first send, before the commit
+		wantEvidence bool
+	}{
+		{"first sent before the row was readable, retry lands later", 2 * time.Minute, false},
+		{"first sent after the row was readable", 10 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			k := bkey{0, 20260101, "tok"}
+			f.truth.commit(k, 0, 5, 1) // unit 1 used, its rows are gone
+			clock.Add(time.Hour)
+			now := clock.Now()
+			flushed := now.Add(-4 * time.Minute) // readable (older than historyTTL) since 1 min ago
+			f.logs.queries = append(f.logs.queries, queryRow{ct: claimToken{units: true, day: 20260101, gen: 5, shard: 1, n: 0}, replica: "ch-1-1", at: flushed, flushed: flushed, finished: true})
+			f.senders = map[string]int{"q": 1}
+			f.firstSend = map[sendKey]time.Time{{1, "tok"}: now.Add(-tc.firstSendAgo)}
+			f.noteUse(k, 0, 5, 1, "q")
+			if got := len(f.truth.shown) > 0; got != tc.wantEvidence {
+				t.Errorf("shown=%v, want %v (rules %v)", got, tc.wantEvidence, f.truth.rules)
 			}
 		})
 	}

@@ -503,6 +503,7 @@ var errTrouble = errors.New("dial tcp: i/o timeout")
 // Insert: the server works on the INSERT whether or not the process lives on to read the answer.
 func (p *proc) Insert(ctx context.Context, req InsertRequest) (err error) {
 	defer func() { p.fakeCH.outcome(p.w.id, req, err) }()
+	p.fakeCH.sending(p.w.id, req)
 	s := p.sim
 	p.mu.Lock()
 	before := 50*time.Millisecond + time.Duration(p.rng.Int63n(int64(700*time.Millisecond)))

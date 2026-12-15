@@ -283,9 +283,14 @@ func (f *fakeCH) raise(wait, lag time.Duration) uint32 {
 	for _, r := range f.logs.gens {
 		g = max(g, r.gen+1)
 	}
-	for _, r := range f.allReplicas() {
+	reps := f.allReplicas()
+	first := 0 // the replica that took the INSERT shows it at once, the others after the replication lag
+	if lag > 0 {
+		first = f.lagRNG().Intn(len(reps))
+	}
+	for i, r := range reps {
 		at := now
-		if lag > 0 {
+		if lag > 0 && i != first {
 			at = at.Add(time.Duration(f.lagRNG().Int63n(int64(lag))))
 		}
 		if u := f.down[r]; u.After(at) {

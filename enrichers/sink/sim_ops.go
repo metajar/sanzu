@@ -2,6 +2,7 @@ package sink
 
 import (
 	"fmt"
+	"time"
 )
 
 // What an operator (or an accident) does to the stored rows, and what the fake knows about it.
@@ -59,9 +60,29 @@ const (
 	failedRowGone    = "failed_insert_log_row_gone"
 )
 
+// sendKey: the first send of a token by one process.
+type sendKey struct {
+	proc  int
+	token string
+}
+
+// sending: process proc sends this INSERT now. The first send of a token by a process is kept.
+func (f *fakeCH) sending(proc int, req InsertRequest) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.senders == nil {
+		f.senders, f.firstSend = map[string]int{}, map[sendKey]time.Time{}
+	}
+	f.senders[req.QueryID] = proc
+	k := sendKey{proc, req.Token}
+	if _, ok := f.firstSend[k]; !ok {
+		f.firstSend[k] = f.clock.Now()
+	}
+}
+
 // noteUse runs when an INSERT under k reaches raw. If k's unit was used before and its rows are gone, the index is
 // used again: truth.reused says whether the INSERT log could have told the sink so.
-func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
+func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID string) {
 	if unit == 0 {
 		return
 	}
@@ -70,6 +91,12 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 		return
 	}
 	now := f.clock.Now()
+	// The index was chosen when the process FIRST sent the token (its lookup came just before): what the INSERT log
+	// showed later, when a retry lands, was not available to that choice.
+	first := now
+	if t, ok := f.firstSend[sendKey{f.senders[queryID], k.token}]; ok {
+		first = t
+	}
 	evidence := false
 	cause := map[string]bool{}
 	cell := func(l queryRow) bool {
@@ -87,7 +114,7 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 			cause[failedRowPresent] = true // a committed INSERT whose logged row is an error (it failed after it committed), still on a live server
 		case !up:
 			cause["replica_silent_or_just_back"] = true // R4: a silent replica does not hold; read again later
-		case now.Sub(l.flushed) <= historyTTL:
+		case first.Sub(l.flushed) <= historyTTL:
 			// the sink reads new entries when its newest read is historyTTL old; the overlap (historyOverlap) covers the flush
 			cause["log_row_not_read_yet"] = true
 		default:
