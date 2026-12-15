@@ -381,7 +381,7 @@ type stopBackend struct {
 }
 
 // FinishedUnits: the embedded Backend does not promote it.
-func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, bool, error) {
+func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, []string, error) {
 	return b.h.fake.FinishedUnits(ctx, q)
 }
 

@@ -84,3 +84,70 @@ func TestHistoryTakesTheShardFromTheToken(t *testing.T) {
 		})
 	}
 }
+
+// A server that does not answer the read of the INSERT log, of the claim's shard or of another, holds nothing and
+// is not read again while it is silent. When it answers again, what it missed is read once, and counts.
+func TestHistoryReadsWhatASilentServerMissedOnce(t *testing.T) {
+	for _, server := range []string{"ch-1-2", "ch-2-1"} {
+		t.Run(server, func(t *testing.T) {
+			clock := newVClock()
+			clock.ns.Store(time.Unix(t0, 0).Add(time.Hour).UnixNano())
+			e := &handoffEnv{clock: clock, f: newFake(clock, 1, 2, faultCfg{rollups: 1})}
+			g := &genEnv{e, t, &genCH{fakeCH: e.f, gens: map[string]ReplicaGen{}}}
+			start := g.clock.Now()
+			// only this server logged u5 of shard 1, an hour ago
+			g.ch.log = append(g.ch.log, logRow{start.Add(-time.Hour), claimToken{day: ceDay, shard: 1, shards: 2, units: true, n: 5}, server, true})
+			setDown(e, server, 30*time.Minute)
+			w, m := g.sink(Variant{})
+			ci := claimInfo{partition: 0, day: ceDay, shard: 0}
+			next := func() int {
+				t.Helper()
+				n, why, err := w.historyNext(context.Background(), ci, 0)
+				if why != "" || err != nil {
+					t.Fatalf("at %s: held: %q, %v", g.clock.Now().Sub(start), why, err)
+				}
+				return n
+			}
+			next()
+			first := len(g.ch.reads)
+			for g.clock.Now().Sub(start) < 29*time.Minute { // a claim every 10 s
+				if n := next(); n != 0 {
+					t.Fatalf("%d units while the only server that logged them is silent", n)
+				}
+				g.clock.Add(10 * time.Second)
+			}
+			silent := g.ch.reads[first:]
+			if len(silent) > 10 {
+				t.Errorf("%d reads in 29 minutes, want at most one every %s", len(silent), historyTTL)
+			}
+			for _, q := range silent {
+				if d := q.Until.Sub(q.Since); d > historyTTL+historyOverlap+time.Minute {
+					t.Errorf("read %s again while the server is silent", d)
+				}
+			}
+			if m.windowRead("units_partial") == 0 {
+				t.Error("the partial reads were not counted")
+			}
+
+			back, n := len(g.ch.reads), 0
+			for g.clock.Now().Sub(start) < 90*time.Minute {
+				if n = next(); n == 0 && g.clock.Now().Sub(start) > 30*time.Minute+historyRedo+historyTTL {
+					t.Fatalf("at %s the units it logged are still not seen", g.clock.Now().Sub(start))
+				}
+				g.clock.Add(10 * time.Second)
+			}
+			if n != 6 {
+				t.Errorf("%d units used, want 6", n)
+			}
+			again := 0
+			for _, q := range g.ch.reads[back:] { // the slice that holds the entry
+				if !q.Since.After(start.Add(-time.Hour)) && q.Until.After(start.Add(-time.Hour)) {
+					again++
+				}
+			}
+			if again != 1 {
+				t.Errorf("what the server missed was read %d times after it was back, want once", again)
+			}
+		})
+	}
+}

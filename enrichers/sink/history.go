@@ -3,6 +3,7 @@ package sink
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -28,7 +29,7 @@ const (
 	// historyAhead: for a day that has not started yet (a collector's clock runs ahead) the day says nothing
 	// about when its first rows were sent: look back this far.
 	historyAhead = 24 * time.Hour
-	// historyRedo: reads that missed a silent replica are repeated at most this often once it answers.
+	// historyRedo: what silent servers missed is read again, once one of them answers, at most this often.
 	historyRedo = 3 * time.Minute
 
 	historySlice    = time.Hour // the first slice; then sized by what the last one cost
@@ -57,8 +58,11 @@ type shardHistory struct {
 	from, to time.Time
 	slice    time.Duration
 	next     map[historyKey]int // 1 + the highest index used
-	// missedFrom: the start of the earliest slice a replica did not answer (zero: none), and the last retry
-	missedFrom, redoAt time.Time
+	// missed: per server that did not answer a read, the start of the earliest slice it missed; back: those of
+	// them that answered the newest read. redoAt: the last time such slices were read again.
+	missed map[string]time.Time
+	back   map[string]bool
+	redoAt time.Time
 }
 
 func (s *Sink) history(shard int) *shardHistory {
@@ -69,15 +73,15 @@ func (s *Sink) history(shard int) *shardHistory {
 	}
 	h := s.hist[shard]
 	if h == nil {
-		h = &shardHistory{busy: make(chan struct{}, 1), slice: historySlice, next: map[historyKey]int{}}
+		h = &shardHistory{busy: make(chan struct{}, 1), slice: historySlice, next: map[historyKey]int{}, missed: map[string]time.Time{}, back: map[string]bool{}}
 		s.hist[shard] = h
 	}
 	return h
 }
 
 // historyNext returns 1 + the highest index that a finished INSERT used in the claim's cell in generation gen
-// (0: none), or why it cannot be known yet (the claim holds). A silent replica does not hold it: its log is
-// read when it answers again (WARN, counted).
+// (0: none), or why it cannot be known yet (the claim holds). A silent server, of this shard or another, does not
+// hold it: its log is read when it answers again (WARN, counted).
 func (s *Sink) historyNext(ctx context.Context, ci claimInfo, gen uint32) (next int, why string, err error) {
 	fb, ok := s.be.(FinishedBackend)
 	if !ok {
@@ -121,29 +125,46 @@ func (s *Sink) historyNext(ctx context.Context, ci claimInfo, gen uint32) (next 
 		// that is stuck. One that fails does: its claim holds and the gauge counts on.
 		s.clearBlocked(ci.partition)
 	}
-	if !h.missedFrom.IsZero() && !s.shardSilent(ci.shard) && now.Sub(h.redoAt) >= historyRedo {
-		if h.missedFrom.Before(h.to) {
-			h.to = h.missedFrom.Add(historyOverlap) // read from missedFrom on again
-		}
-		h.missedFrom, h.redoAt = time.Time{}, now
+	if err := s.historyForward(ctx, fb, ci.shard, h, now); err != nil {
+		return 0, "", err
 	}
+	// The reads of new entries show which servers answer again: nothing is read again while they are silent.
+	if len(h.back) > 0 && now.Sub(h.redoAt) >= historyRedo {
+		for r := range h.back {
+			if to := h.missed[r].Add(historyOverlap); to.Before(h.to) {
+				h.to = to // read from there on again
+			}
+			delete(h.missed, r)
+		}
+		clear(h.back)
+		h.redoAt = now
+		if err := s.historyForward(ctx, fb, ci.shard, h, now); err != nil {
+			return 0, "", err
+		}
+	}
+	return h.next[historyKey{ci.day, ci.partition, gen}], "", nil
+}
+
+// historyForward reads the entries between the newest read and now, if that is historyTTL old. The caller holds
+// h.busy. An error is ctx's: a read that fails is tried again by the next claim.
+func (s *Sink) historyForward(ctx context.Context, fb FinishedBackend, shard int, h *shardHistory, now time.Time) error {
 	for now.Sub(h.to) >= historyTTL {
 		until := h.to.Add(h.slice)
 		if until.After(now) {
 			until = now
 		}
-		if err := s.readHistory(ctx, fb, ci.shard, h, h.to.Add(-historyOverlap), until); err != nil {
+		if err := s.readHistory(ctx, fb, shard, h, h.to.Add(-historyOverlap), until); err != nil {
 			if ctx.Err() != nil {
-				return 0, "", ctx.Err()
+				return ctx.Err()
 			}
 			// what earlier reads found stays valid; only INSERTs of other processes since then are unknown
 			s.cfg.Log.Warn("sink: reading new entries of the INSERT history (system.query_log) failed; the claims go on with what earlier reads found",
-				"shard", ci.shard, "read_until", h.to, "err", err)
+				"shard", shard, "read_until", h.to, "err", err)
 			break
 		}
 		h.to = until
 	}
-	return h.next[historyKey{ci.day, ci.partition, gen}], "", nil
+	return nil
 }
 
 // readHistory reads one slice into h and sizes the next one. The caller holds h.busy.
@@ -151,7 +172,8 @@ func (s *Sink) readHistory(ctx context.Context, fb FinishedBackend, shard int, h
 	topo := s.topology()
 	s.historyRead("units")
 	start := s.cfg.Now()
-	units, known, err := fb.FinishedUnits(ctx, FinishedQuery{Topic: s.cfg.Topic, Shard: shard, Shards: topo.Shards, Replicas: myHostsOf(topo, shard), Since: since, Until: until})
+	servers := slices.Concat(topo.Replicas...)
+	units, silent, err := fb.FinishedUnits(ctx, FinishedQuery{Topic: s.cfg.Topic, Shard: shard, Shards: topo.Shards, Replicas: servers, Since: since, Until: until})
 	if err != nil {
 		h.slice = max(h.slice/4, historySliceMin)
 		return err
@@ -166,14 +188,26 @@ func (s *Sink) readHistory(ctx context.Context, fb FinishedBackend, shard int, h
 		k := historyKey{u.Day, u.Partition, u.Gen}
 		h.next[k] = max(h.next[k], u.Index+1)
 	}
-	if !known {
-		if h.missedFrom.IsZero() || since.Before(h.missedFrom) {
-			h.missedFrom = since
+	for r := range h.missed {
+		switch {
+		case !slices.Contains(servers, r): // no longer in the cluster
+			delete(h.missed, r)
+			delete(h.back, r)
+		case slices.Contains(silent, r):
+			delete(h.back, r)
+		default:
+			h.back[r] = true
 		}
-		h.redoAt = s.cfg.Now()
+	}
+	if len(silent) > 0 {
+		for _, r := range silent {
+			if at, ok := h.missed[r]; !ok || since.Before(at) {
+				h.missed[r] = since
+			}
+		}
 		s.historyRead("units_partial")
-		s.cfg.Log.Warn("sink: a replica did not answer the read of the INSERT history (system.query_log); it is read again when the replica answers. Until then a unit that only it logged and that is missing from raw is not noticed",
-			"shard", shard, "since", since, "until", until)
+		s.cfg.Log.Warn("sink: servers did not answer the read of the INSERT history (system.query_log); what they missed is read again when they answer. Until then a unit that only they logged and that is missing from raw is not noticed",
+			"servers", silent, "shard", shard, "since", since, "until", until)
 	}
 	return nil
 }

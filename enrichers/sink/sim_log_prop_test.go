@@ -23,17 +23,17 @@ func TestFakeServerLogs(t *testing.T) {
 	}
 	high := func(shard int) (int, bool) {
 		t.Helper()
-		us, known, err := f.FinishedUnits(ctx, FinishedQuery{Topic: "flows-raw", Shard: shard, Shards: 2, Replicas: f.reps[shard], Since: at.Add(-time.Minute), Until: at.Add(time.Minute)})
+		us, silent, err := f.FinishedUnits(ctx, FinishedQuery{Topic: "flows-raw", Shard: shard, Shards: 2, Replicas: f.allReplicas(), Since: at.Add(-time.Minute), Until: at.Add(time.Minute)})
 		if err != nil || len(us) > 1 {
 			t.Fatal(us, err)
 		}
 		if len(us) == 0 {
-			return -1, known
+			return -1, len(silent) == 0
 		}
 		if us[0].Partition != 3 || us[0].Day != 20260101 || us[0].Gen != 7 {
 			t.Fatalf("%+v", us[0])
 		}
-		return us[0].Index, known
+		return us[0].Index, len(silent) == 0
 	}
 	f.logs.queries = []queryRow{
 		entry(0, 1, "ch-1-1", 0, true),
@@ -49,8 +49,8 @@ func TestFakeServerLogs(t *testing.T) {
 		t.Errorf("shard 2: high %d known %v, want 9 true: the server of shard 1 it was sent through logged it", n, known)
 	}
 	f.down["ch-1-1"] = at.Add(30 * time.Second)
-	if n, known := high(1); n != -1 || !known {
-		t.Errorf("that server down: high %d known %v, want none and true", n, known)
+	if n, known := high(1); n != -1 || known {
+		t.Errorf("that server down: high %d known %v, want none and false", n, known)
 	}
 	delete(f.down, "ch-1-1")
 	f.logs.countFailed = true
