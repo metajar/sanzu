@@ -552,6 +552,11 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
+- **Exactly-once: a claim no longer goes on with an empty lookup while its whole shard is silent** (it held back only for a replica that was
+  missing from an otherwise answering shard): a unit claim now holds, with no timeout and `SanzuSinkPartitionBlocked` firing, while its lookup is
+  incomplete and Keeper has not vouched for it. A ghost is no longer carried from one claim to the next (a cached ghost could outlive its record and
+  make two writers choose different indices); a replay after a delete waits for the records to expire (runbook, backfill).
+  <!-- TODO(lead): whether d70c9eb had the same whole-shard-silent hole (U2 will say), and the final wording of this entry -->
 - **Security: one malformed record on `flows-raw` crash-looped Connect** (SIGSEGV in the `hyperpb` protobuf
   decoder that Connect uses on amd64 and arm64, found by fuzzing; `hyperpb` also read past the end of some
   records). Anyone able to write to `flows-raw` could stop ingestion: the record is never committed, so Connect
