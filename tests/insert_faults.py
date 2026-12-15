@@ -1965,6 +1965,27 @@ def hour_state(hour):
             for r in REPLICAS}
 
 
+# TODO(lead): U7's read-only verify command (am/sink-generation-ops: clickhouse/verify_rollups.sh, or a --verify mode of
+# raise_generation.sh) did not exist when this was written. Set it to a function of the hour (its start, unix time)
+# that returns the argument list, e.g. lambda hour: [os.path.join(ROOT, "clickhouse", "..."), "--docker",
+# "--project", prefix(), ...]. None fails delete-and-replay: a check that did not run is not a pass.
+VERIFY_COMMAND = None
+
+
+def verify_rollups(hour):
+    """Step 5 of the operator procedure with the shipped command: exit 0 for the hour. Returns (what it printed,
+    problems)."""
+    if VERIFY_COMMAND is None:
+        return None, ["delete-and-replay: the shipped verify command was not run: VERIFY_COMMAND is not set (TODO(lead))"]
+    try:
+        p = subprocess.run(VERIFY_COMMAND(hour), capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, ["delete-and-replay: the shipped verify command did not run: %s" % e]
+    out = (p.stdout + p.stderr).strip()[-900:]
+    return out, ["delete-and-replay: the shipped verify command exit %d for the hour: %s" % (p.returncode, out)
+                 ] if p.returncode else []
+
+
 def fault_delete_and_replay(ds, info):
     """The operator procedure of docs/delivery.md, step by step, on the dataset's whole hour (no other rows: see
     empty_hour)."""
@@ -2040,9 +2061,10 @@ def fault_delete_and_replay(ds, info):
     note.update(inserts_before_usable_from=sent, blocked_max_s_by_reason=reasons, warn_sample=warn[:2])
 
     def replayed():
-        """5. after the drain: raw and the rollups of the hour as they were."""
+        """5. after the drain: the shipped verify command agrees, and raw and the rollups of the hour are as they were."""
+        note["verify_output"], problems = verify_rollups(hour)
         after = hour_state(hour)
-        return ["delete-and-replay: %s on %s holds %s for the hour, %s before the delete" % (t, r, after[r][t], before[r][t])
+        return problems + ["delete-and-replay: %s on %s holds %s for the hour, %s before the delete" % (t, r, after[r][t], before[r][t])
                 for r in REPLICAS for t in DEDUP_TABLES if after[r][t] != before[r][t]]
 
     info["after_drain"] = replayed

@@ -103,6 +103,12 @@ except AssertionError as e:
     check(False, str(e))
 f.time.sleep = sleep
 
+# the shipped verify command: not set, missing, a difference, agreement
+check(f.verify_rollups(0)[1] if f.VERIFY_COMMAND is None else True, "an unset verify command is a problem")
+for cmd, ok in ((["/nonexistent/verify"], False), (["sh", "-c", "echo differs; exit 1"], False), (["true"], True)):
+    f.VERIFY_COMMAND = lambda hour, cmd=cmd: cmd
+    check((not f.verify_rollups(0)[1]) == ok, "verify command %r" % cmd)
+
 # 5. the longest wait per partition, and its reason
 text = ('sanzu_sink_partition_blocked_seconds{label="",partition="7",reason="unit_missing"} 41\n'
         'sanzu_sink_partition_blocked_seconds{partition="7",reason="visibility"} 0\n'
