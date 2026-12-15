@@ -197,6 +197,44 @@ def sum_series(per_replica, prefix, label=None):
     return tot
 
 
+def top_by_label(samples, name, label):
+    """{label value: highest value of the series in any sample and replica} of a /metrics series."""
+    top = {}
+    for s in samples:
+        for m in s["cm"].values():
+            for k, v in m.items():
+                if k.startswith(name + "{") and label + '="' in k:
+                    val = k.split(label + '="', 1)[1].split('"', 1)[0]
+                    top[val] = max(top.get(val, 0.0), v)
+    return top
+
+
+def sink_trouble(samples):
+    """Over the whole run (the stack is fresh): errors by class, the longest hold by reason as sampled, rollups not
+    confirmed; counters are summed over the Connect replicas, each at its highest sample."""
+    def total(name, label=None):
+        out = {}
+        for rep in {r for s in samples for r in s["cm"]}:
+            one = [{"cm": {rep: s["cm"][rep]}} for s in samples if rep in s["cm"]]
+            for k, v in top_by_label(one, name, label).items():
+                out[k] = out.get(k, 0.0) + v
+        return {k: int(v) for k, v in sorted(out.items()) if v}
+    blocked = {k: r2(v, 1) for k, v in sorted(top_by_label(samples, "sanzu_sink_partition_blocked_seconds", "reason").items()) if v}
+    return {"errors_by_class": total("sanzu_sink_errors_total", "class"),
+            "heals_by_result": total("sanzu_sink_rollup_heals_total", "result"),
+            "blocked_max_s_by_reason": blocked, "blocked_max_s": max(blocked.values()) if blocked else 0.0}
+
+
+def lag_growth(steady):
+    """Rows/s by which the consumer lag grows in the steady window (least squares); None with fewer than 3 samples."""
+    p = [(s["t"], s["lag"]) for s in steady if s["lag"] is not None]
+    if len(p) < 3:
+        return None
+    mt, ml = statistics.mean(t for t, _ in p), statistics.mean(l for _, l in p)
+    var = sum((t - mt) ** 2 for t, _ in p)
+    return sum((t - mt) * (l - ml) for t, l in p) / var if var else None
+
+
 def query_log_split(t0, t1):
     """CPU (user+sys of the queries) and counts from system.query_log of both replicas for
     [t0, t1] (epoch s), by user and query kind, initial queries only (MV pushes are inside the
@@ -323,7 +361,7 @@ def main():
         prod = prom('sum(kafka_topic_partition_current_offset{topic="flows-raw"})')
         cores = cpu_by_tier()
         cg = cgroup_cpu()
-        cm = connect_metrics() if phase == "produce" else {}
+        cm = connect_metrics()
         running, code = loader_running()
         s = {"t": round(t0 - t_start, 1), "phase": phase, "rows": rows, "lag": lag, "cg": cg, "cm": cm,
              "wall": time.time(), "load": host_load(),
@@ -444,7 +482,7 @@ def main():
         except Exception as e:  # the report must survive a failing query_log read
             exact["query_log_error"] = str(e)
         try:
-            exact["inserts"] = fsync.summarise(fsync.collect(int(a["wall"]), int(b["wall"]) + 1))
+            exact["inserts"] = fsync.summarise(fsync.collect(int(a["wall"]), int(b["wall"]) + 1), a["wall"], b["wall"])
         except Exception as e:
             exact["inserts_error"] = str(e)
     load_end = host_load()
@@ -501,6 +539,8 @@ def main():
         "sustained_rows_per_s": r2(sustained, 0),
         "steady_window_s": [r2(steady[0]["t"], 1), r2(steady[-1]["t"], 1)] if len(steady) >= 2 else None,
         "lag_max": max(lags) if lags else None, "lag_avg": r2(statistics.mean(lags), 0) if lags else None,
+        "lag_growth_rows_per_s": r2(lag_growth(steady), 0),
+        "sink_trouble": sink_trouble(samples),
         "time_to_queryable_s": {"p50": pct(ttqs, 50), "p99": pct(ttqs, 99), "max": max(ttqs) if ttqs else None},
         "drain_s": r2(drain_s, 1),
         "cpu_cores": cpu,
@@ -557,8 +597,12 @@ def main():
              "n/a (not drained)" if rep["duplicates"] is None else rep["duplicates"]))
     L.append("sustained         %s rows/s into ClickHouse (steady window %s s)" % (
         rep["sustained_rows_per_s"], rep["steady_window_s"]))
-    L.append("consumer lag      max %s, avg %s (Prometheus kafka_consumergroup_lag, 15 s scrape)" % (
-        rep["lag_max"], rep["lag_avg"]))
+    L.append("consumer lag      max %s, avg %s, growing %s rows/s in the steady window (Prometheus kafka_consumergroup_lag, "
+             "15 s scrape; over time: the timeline below)" % (rep["lag_max"], rep["lag_avg"], rep["lag_growth_rows_per_s"]))
+    tr = rep["sink_trouble"]
+    L.append("sink trouble      errors %s; longest hold %s s %s (sampled every %g s, shorter ones are missed); heals %s" % (
+        tr["errors_by_class"] or 0, tr["blocked_max_s"], tr["blocked_max_s_by_reason"] or "", SAMPLE_S,
+        tr["heals_by_result"] or 0))
     tq = rep["time_to_queryable_s"]
     L.append("time-to-queryable p50 %s s, p99 %s s, max %s s (now - newest time_received, while producing)"
              % (tq["p50"], tq["p99"], tq["max"]))
@@ -579,8 +623,9 @@ def main():
     ins = (exact or {}).get("inserts")
     if ins:
         lt, pi = ins["latency_ms"], ins["per_insert"]
-        L.append("sink INSERTs      %d (failed %d, secondary %d), %s rows each; ms p50 %s p95 %s p99 %s max %s" % (
-            ins["n"], ins["failed"], ins["secondary"], ins["rows_per_insert"], lt["p50"], lt["p95"], lt["p99"], lt["max"]))
+        L.append("sink INSERTs      %d (failed %d, sent again %d, secondary %d), running at once avg %s max %s, %s rows each; "
+                 "ms p50 %s p95 %s p99 %s max %s" % (
+            ins["n"], ins["failed"], ins["sent_again"], ins["secondary"], ins["running"]["avg"], ins["running"]["max"], ins["rows_per_insert"], lt["p50"], lt["p95"], lt["p99"], lt["max"]))
         L.append("syncs per INSERT  files %s (%s us), directories %s (%s us) (query_log; the times add up over threads)" % (
             pi["FileSync"], pi["FileSyncElapsedMicroseconds"], pi["DirectorySync"], pi["DirectorySyncElapsedMicroseconds"]))
         for k, what in (("written_parts", "written"), ("fetched_parts", "fetched")):

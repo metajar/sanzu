@@ -85,15 +85,19 @@ def collect(t0, t1):
     """{replica: {"queries": [...], "parts": [...]}} for [t0, t1] (epoch s); summarise() makes the numbers."""
     ev = ", ".join("ProfileEvents['%s'] AS %s" % (e, e) for e in EVENTS)
     evs = ", ".join("sum(ProfileEvents['%s']) AS %s" % (e, e) for e in EVENTS)
+    until = t1 + 60   # an INSERT that runs at the end of the window is logged after it: counted in "running" only
     when = "event_date >= toDate(toDateTime(%d)) AND event_time >= toDateTime(%d) AND event_time <= toDateTime(%d)" % (t0, t0, t1)
     tables = ", ".join("'%s'" % t for t in TABLES)
     out = {}
     for r in REPLICAS:
         run(r, "SYSTEM FLUSH LOGS")
         out[r] = {
-            "queries": rows(r, "SELECT toString(type) AS type, toUInt8(is_initial_query) AS initial, query_duration_ms AS ms, %s "
+            "queries": rows(r, "SELECT toString(type) AS type, toUInt8(is_initial_query) AS initial, query_duration_ms AS ms, "
+                               "toUnixTimestamp64Micro(query_start_time_microseconds) / 1e6 AS start, "
+                               "toUInt8(event_time <= toDateTime(%d)) AS inside, "
+                               "Settings['insert_deduplication_token'] AS token, %s "
                                "FROM system.query_log WHERE %s AND user = 'sanzu_ingest' AND query_kind = 'Insert' "
-                               "AND type != 'QueryStart'" % (ev, when)),
+                               "AND type != 'QueryStart'" % (t1, ev, when.replace("<= toDateTime(%d)" % t1, "<= toDateTime(%d)" % until))),
             # part_log: which tables sync, and the fetches (DownloadPart), which query_log does not have. Its file
             # count is too low: 1 for a part of 11 files in 26.8, the parallel syncs are only in query_log (66 = 6 x 11)
             "parts": rows(r, "SELECT toString(event_type) AS event, table, count() AS n, sum(rows) AS part_rows, %s "
@@ -109,13 +113,31 @@ def pct(vals, p):
     return v[min(len(v) - 1, max(0, int(round(p / 100.0 * (len(v) - 1)))))] if v else None
 
 
-def summarise(per_replica):
+def running(queries, t0, t1):
+    """INSERTs running at the same time in [t0, t1]: {"avg", "max"}."""
+    edges, busy = [], 0.0
+    for q in queries:
+        a, b = max(t0, float(q["start"])), min(t1, float(q["start"]) + int(q["ms"]) / 1e3)
+        if b > a:
+            busy += b - a
+            edges += [(a, 1), (b, -1)]
+    now = top = 0
+    for _, d in sorted(edges):   # at one instant the end of an INSERT (-1) sorts before the start of the next
+        now += d
+        top = max(top, now)
+    return {"avg": round(busy / (t1 - t0), 2) if t1 > t0 else None, "max": top}
+
+
+def summarise(per_replica, t0, t1):
     """Both replicas together, and the two counts per replica."""
-    qs = [q for x in per_replica.values() for q in x["queries"]]
+    seen = [q for x in per_replica.values() for q in x["queries"]]
+    qs = [q for q in seen if int(q["inside"])]
     parts = [p for x in per_replica.values() for p in x["parts"]]
     first = [q for q in qs if int(q["initial"])]
     ok = [q for q in first if q["type"] == "QueryFinish"]
     ms = [int(q["ms"]) for q in ok]
+    # an INSERT sent again has the token of the first attempt (one shard: one token per claim)
+    tokens = [q["token"] for q in first if q["token"]]
     n = len(ok)
     raw = sum(int(p["part_rows"]) for p in parts if p["event"] == "NewPart" and p["table"] == "flows_local")
 
@@ -129,7 +151,9 @@ def summarise(per_replica):
 
     return {
         "n": n, "failed": len(first) - n, "secondary": len(qs) - len(first),
-        "n_by_replica": {r: sum(1 for q in x["queries"] if int(q["initial"]) and q["type"] == "QueryFinish")
+        "sent_again": len(tokens) - len(set(tokens)), "without_token": len(first) - len(tokens),
+        "running": running([q for q in seen if int(q["initial"])], t0, t1),
+        "n_by_replica": {r: sum(1 for q in x["queries"] if int(q["initial"]) and int(q["inside"]) and q["type"] == "QueryFinish")
                          for r, x in per_replica.items()},
         "rows_per_insert": per(raw, n, 0),
         "latency_ms": {"p50": pct(ms, 50), "p95": pct(ms, 95), "p99": pct(ms, 99), "max": max(ms) if ms else None},

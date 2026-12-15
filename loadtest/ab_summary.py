@@ -78,6 +78,11 @@ M = [
     ("INSERT p99 ms", "exact.inserts.latency_ms.p99"),
     ("INSERT max ms", "exact.inserts.latency_ms.max"),
     ("failed INSERTs", "exact.inserts.failed"),
+    ("INSERTs sent again", "exact.inserts.sent_again"),
+    ("INSERTs at once avg", "exact.inserts.running.avg"),
+    ("INSERTs at once max", "exact.inserts.running.max"),
+    ("lag growth rows/s", "lag_growth_rows_per_s"),
+    ("longest hold s", "sink_trouble.blocked_max_s"),
     ("file syncs per INSERT", "exact.inserts.per_insert.FileSync"),
     ("dir syncs per INSERT", "exact.inserts.per_insert.DirectorySync"),
     ("part_log syncs/new part", "exact.inserts.written_parts.FileSync_per_part"),
@@ -104,6 +109,12 @@ for f in rejected:
     hl = g(r, "host_load_1m") or {}
     print("%s load %s -> %s  %s=%s  %s" % (os.path.basename(f), hl.get("start"), hl.get("end"), "sustained rows/s",
                                            r.get("sustained_rows_per_s"), "; ".join(r.get("failures") or []) or r.get("result")))
+print("\n## errors by class, holds by reason, consumer lag over time (t s: lag), per run")
+for t in (ta, tb):
+    for i, (fn, r) in sorted(runs[t].items()):
+        tr = r.get("sink_trouble") or {}
+        print("%s rep%d errors %s holds %s lag %s" % (t, i, tr.get("errors_by_class"), tr.get("blocked_max_s_by_reason"), " ".join(
+            "%d:%s" % (s["t"], "?" if s.get("lag") is None else int(s["lag"])) for s in r.get("samples") or [])))
 extra = [("sanzu_ingest INSERT CPU-s (steady window)", lambda r: ql(r, ("sanzu_ingest", "Insert"))),
          ("sanzu_ingest SELECT CPU-s (steady window)", lambda r: ql(r, ("sanzu_ingest", "Select")))]
 print("\n## per arm: median [min..max]; paired difference B - A over reps %s" % reps)
