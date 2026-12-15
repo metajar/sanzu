@@ -173,12 +173,15 @@ func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 
 func (f *fakeCH) markBad(p int32, o int64) { f.bad[identity{p, o, 0}] = true }
 
-// ghostToken registers a raw deduplication record without rows (its part was removed by TRUNCATE or
-// DROP PARTITION while the record stays in the window).
+// ghostToken registers a deduplication record without rows (its part was removed by TRUNCATE or
+// DROP PARTITION while the record stays in the window): in raw and in every rollup, as the INSERT that
+// wrote it did (TestGhostProbeAssumesRawAndRollupsHoldTheSameRecords).
 func (f *fakeCH) ghostToken(shard, day int, token string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.register(0, bkey{shard, day, token})
+	for j := 0; j <= f.cfg.rollups; j++ {
+		f.register(j, bkey{shard, day, token})
+	}
 }
 
 // expireKeeper drops every deduplication record (the cell was idle longer than the window).

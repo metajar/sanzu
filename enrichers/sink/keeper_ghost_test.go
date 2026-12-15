@@ -401,3 +401,65 @@ func TestBlockedReasonChangeKeepsTheStart(t *testing.T) {
 		t.Fatalf("after progress the gauge restarts: %.0f s, want 60", got)
 	}
 }
+
+// Documented assumption (design 3.3, "raw and every rollup hold the same records"): a deduplication record
+// of raw has the same record in every rollup (both are written by the same INSERT, and expire together by
+// age and by count). The ghost probe relies on it: the claim is sent under the ghost's index, raw
+// deduplicates it, and the rollups must too; then the claim is stored under the next index.
+// ClickHouse 26.8 pushes the materialized views of a block that raw deduplicated, each rollup deduplicating
+// against its own records only (measured: .ci-logs/u2-q3/asym.py). Where a procedure removes a rollup's
+// record but not raw's (the withdrawn window-1 "clear the records" procedure), the probe's push lands in that
+// rollup and the claim is counted twice there. This test pins both sides; it is not a sink fix.
+func TestGhostProbeAssumesRawAndRollupsHoldTheSameRecords(t *testing.T) {
+	rollupCount := func(e *handoffEnv, lo, hi int64) map[int64]int {
+		e.f.mu.Lock()
+		defer e.f.mu.Unlock()
+		out := map[int64]int{}
+		for id, n := range e.f.rollup[0] {
+			if id.p == 0 && id.o >= lo && id.o <= hi {
+				out[id.o] += n
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name      string
+		symmetric bool
+		want      int
+	}{
+		{"same records in raw and the rollup (assumption holds)", true, 1},
+		{"the rollup lost its record, raw kept it (assumption broken)", false, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newHandoffEnv()
+			dumpOnFailure(t, e)
+			k := bkey{0, ceDay, ceToken(0)}
+			e.f.mu.Lock()
+			e.f.register(0, k) // raw: a ghost (its rows were deleted inside the window)
+			if tc.symmetric {
+				e.f.register(1, k) // the same INSERT wrote the rollup's record
+			}
+			e.f.mu.Unlock()
+			m := &countMetrics{}
+			w := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, e.f)
+			if err := w.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			if _, err := writeSpans(w, 1, span{3, 6}); err != nil {
+				t.Fatal(err)
+			}
+			if m.ghostBumps.Load() != 1 {
+				t.Fatalf("climbed %d ghosts, want 1 (the probe under index 0)", m.ghostBumps.Load())
+			}
+			e.clock.Add(time.Hour)
+			e.checkExactlyOnce(t, []span{{3, 6}}) // raw is exact either way
+			got := rollupCount(e, 3, 6)
+			for o := int64(3); o <= 6; o++ {
+				if got[o] != tc.want {
+					t.Errorf("rollup holds row %d %d times, want %d (all: %v)", o, got[o], tc.want, got)
+				}
+			}
+		})
+	}
+}
