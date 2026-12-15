@@ -136,7 +136,7 @@ Connect memory limit 1G = the shipped default, no overrides):
 | `midnight`, `midnight-alt` | see above | claims across day partitions, replay with other block boundaries |
 | `rebalance-join`, `rebalance-leave-kill`, `rebalance-leave-graceful`, `rebalance-stall` | a second Connect joins / leaves (SIGKILL, SIGTERM) / both pause | cooperative-sticky hand-over: ownership, claims lost counted, no duplicate |
 | `zombie-late` | a Connect whose replies are delayed writes after its partition moved | a late writer cannot duplicate |
-| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold. `replica-down-timeout`, intended expectation (harness change pending): the hold outlasts `CONNECT_SINK_VISIBILITY_TIMEOUT`, the alert fires, nothing is counted unverified, then the drain has no duplicate (below) |
+| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold. `replica-down-wait`: `SanzuSinkPartitionBlocked` fires. `replica-down-timeout`: the hold outlasts `CONNECT_SINK_VISIBILITY_TIMEOUT` with nothing counted unverified. Both then drain with no duplicate (below) |
 | `group-reset` | offsets reset to each partition's **first test record** (`GROUP_RESET_TO=start`, not the topic start; `earliest` is the topic start) | every replayed row `already_stored`, raw and rollups unchanged |
 | `replay-late` | both consumers frozen, window 0, one killed, the other replays its partitions (below) | `already_stored` >= 1, 0 duplicates |
 | `data-error-bisect` | one record violates a CHECK constraint | the block bisects: 9,999 stored, 1 in the DLQ, `unexplained` 0 |
@@ -179,13 +179,13 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 next one writes into the same partition-day cells, where the deleted rows' records would be ghosts that each cost a
 settle. So the harness then lowers `replicated_deduplication_window` to 1 on `flows_local` and the rollup locals until
 the old records are gone, restores it and verifies it (`clear_dedup_records()`). This is cleanup between faults: no
-assertion changed.
+assertion changed. For about 12 minutes after a clear a heal cannot prove old parts and counts them (`no_log`); the harness accepts that
+count in that window only if no rollup is short, and never under `STRICT_EO=1`.
 
-**`replica-down-timeout` should expect a hold, not a counted duplicate (harness change pending).** The sink no longer proceeds after `visibility_timeout` when the part it
-needs is only on the stopped replica. The fault should expect the hold to outlast `CONNECT_SINK_VISIBILITY_TIMEOUT`, `SanzuSinkPartitionBlocked` to
-fire, nothing counted unverified, and then a drain with no duplicate. `tests/insert_faults.py` as of this writing still allows duplicates
-and requires an unverified block. The `replica-down-timeout` results
-on this page are from the old behaviour. Results with the new one:
+**`replica-down-timeout` expects a hold, not a counted duplicate.** The sink no longer proceeds after `visibility_timeout` when the part it
+needs is only on the stopped replica. The fault requires the partition still to be blocked with reason `visibility`, with nothing counted
+unverified, after three timeouts, and then a drain with no duplicate. The alert is checked in `replica-down-wait`, whose Connect Prometheus
+scrapes. The `replica-down-timeout` results on this page are from the old behaviour. Results with the new one:
 <!-- TODO(lead): replica-down-timeout results -->
 
 **How `mv-race` arms its constraint.** `ADD`/`DROP CONSTRAINT` on a Replicated table runs on one replica per shard
@@ -985,7 +985,7 @@ FAULTS=catch-up SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py   # 9
 python3 tests/eo_tables.py report1.json report2.json   # markdown tables from REPORT_JSON files (several files of one fault = reps)
 # sabotage and STRICT_EO proofs of the exactly-once checks (each must exit 1), on a fresh stack:
 SABOTAGE=lose-raw SANZU_DELIVERY=exactly-once FAULTS=mv-fail-transient RECORDS=20000 python3 tests/insert_faults.py
-STRICT_EO=1 SANZU_DELIVERY=exactly-once FAULTS=replica-down-timeout python3 tests/insert_faults.py   # written for the old behaviour (a counted duplicate)
+STRICT_EO=1 SANZU_DELIVERY=exactly-once FAULTS=replica-down-timeout python3 tests/insert_faults.py   # exited 1 under the old behaviour
 make test-insert-faults                          # the at-least-once control: all seven faults; duration in the run table above
 FAULTS="retry-block stall" python3 tests/insert_faults.py   # a subset, on a running stack
 REPORT_JSON=/tmp/faults.json python3 tests/insert_faults.py # machine-readable results

@@ -57,7 +57,8 @@ by the crash. Also counted: a heal whose Keeper query runs more than about `repl
 `identical_retry_timeout` - 2 min after the sink first saw the part (8 minutes at the smallest window the sink accepts, twice
 `identical_retry_timeout`; the heal's wait for every ClickHouse URL or a slow Keeper can take that long) can no longer prove any part old,
 because the records it must see reach back further than the window keeps them: every part it meets with no log entry is then counted
-(`no_log`), even when the rollups are right. It errs toward counting and cannot hide a short rollup. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
+(`no_log`), even when the rollups are right. The same happens for about 12 minutes after the deduplication records are cleared by hand
+([runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)). It errs toward counting and cannot hide a short rollup. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
 Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion (the [holds](#holds) and the start-up check of condition 5 are separate); a heal read that fails is retried and after 3 failures counted as `no_log`.
 
 The fault evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md#exactly-once-mode), and the
@@ -84,7 +85,7 @@ crash (verifier, 3b0a7da).
 3. A partition waits while the sink cannot read something it must see: a replica holding a committed part is down or does not answer, parts are
    still being fetched, or the sink's own INSERT cannot be confirmed ([Holds](#holds)). **This wait has no timeout** once the claim's INSERT has
    returned OK, or while Keeper lists a committed part of that day that no answering replica holds: the sink waits rather than risk a duplicate,
-   and the partition stalls until the replica is back or dropped. **Kafka retention (48 h) is now your deadline:** records Kafka deletes before
+   and the partition stalls until the replica is back or dropped (dropping it loses the rows only it held, if Kafka had committed them). **Kafka retention (48 h) is now your deadline:** records Kafka deletes before
    they are read are lost. Act on [SanzuSinkPartitionBlocked](operations-runbook.md#sanzusinkpartitionblocked);
    `SanzuKafkaRetentionHeadroomLow` and `SanzuKafkaRetentionHeadroomCritical` are the second signal. After `visibility_timeout` (60 minutes) a
    claim still goes on, and may store a block twice (counted, `sanzu_sink_unverified_blocks_total`, critical), only if it has had no OK for an
@@ -114,7 +115,7 @@ ClickHouse keeps the deduplication record of an INSERT after its rows are delete
 repeat per cell, so rows written in the last hour leave records without rows behind ("ghosts"). An INSERT that lands on a ghost is
 deduplicated: it returns OK and stores nothing. The sink waits one settle (about 10 s), takes the next index and tries again, so a replay
 climbs the ghosts at about 10 s each, per partition-day-shard cell and per Connect process. An index is taken as a ghost only when Keeper lists no
-committed part of the day that the lookup did not read, and passing a ghost already recorded also needs every replica of the shard to answer, so a
+committed part of the day that the lookup did not read, and passing a ghost already recorded also needs every replica of the shard that Keeper knows to answer, so a
 climb waits while such a replica is down. Nothing is lost or stored twice; the partitions lag
 (`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](operations-runbook.md#sanzusinkghostclimb)).
 
@@ -213,8 +214,9 @@ The sink waits, rather than guess, when it cannot tell what is stored. A held cl
 
 For a visibility or evidence gap, `visibility_timeout` decides only this. A claim that has had no OK for an INSERT of its own goes on once
 Keeper shows that every committed part of the day is on a replica that answered, counted (`sanzu_sink_unverified_blocks_total`); so does a DLQ
-replay row that keeps its own token. Every other claim keeps waiting, with no timeout, and logs one ERROR (`claim holding past the visibility
-timeout`) that names the silent replicas and the parts it waits for. The [runbook](operations-runbook.md#sanzusinkpartitionblocked) says what
+replay row that keeps its own token. Every other claim keeps waiting, with no timeout, From about 30 s, then every 5 minutes, it logs the WARN `claim is waiting`, and at `visibility_timeout` one ERROR
+(`claim holding past the visibility timeout`); both name the silent replicas and the parts it waits for, when known. A replica removed with
+`SYSTEM DROP REPLICA` stops counting once every replica Keeper still knows has answered. The [runbook](operations-runbook.md#sanzusinkpartitionblocked) says what
 to do.
 
 A claim that takes a unit index is never ended as stored on a guess. The sink treats rows as stored without seeing them only when the server logs say its INSERT created
@@ -238,7 +240,10 @@ ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT pe
 active partitions / `blocks.period` INSERTs per second. The extra storage for the lookup projection is about 0.007 bytes per row (that figure and
 the 6-7 ms were measured with its predecessor `prov_bm`, which had no `sanzu_unit` key).
 Rows per INSERT before and after unit tokens: <!-- TODO(lead): bench rows per INSERT before and after -->
-The query that counts a cell's units: <!-- TODO(lead): count query cost -->
+A lookup at the top of a synthetic end-of-day cell (17,000 units) reads 0.69 MB in 104-181 ms, using the `prov_units` projection for
+both of its halves (an earlier build of the query read 22.1 MB in 163-277 ms), and costs the sink 2.9 MB and 49,000 allocations (earlier: 17 MB,
+109,000). Reading Keeper's list of parts adds about 35-70 ms with both replicas up and 110-130 ms with one down; it happens on settle, ghost
+and hold decisions, and on every lookup of a shard while one of its replicas is silent.
 Measured against at-least-once
 ([benchmarks/exactly-once.md](benchmarks/exactly-once.md), unreleased, one shard): at 8,000 flows/s the same throughput, about 40 % less
 Connect CPU and about twice the ClickHouse CPU per row (about +5 % across Connect, ClickHouse and Keeper); at a 50,000 flows/s target

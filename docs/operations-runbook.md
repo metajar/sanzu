@@ -383,16 +383,21 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Panels.** *Pipeline health*, row *Exactly-once delivery*: *Blocked partitions*; *Consumer lag per partition*.
 
-**Act.** Fix what the reason names; the sink resumes by itself and needs no restart. Do not restart Connect to clear a hold: a restart re-reads the block and waits again, and it restarts the 60-minute clock of the ERROR below. For `reason="visibility"`, follow the steps below.
+**Act.** Fix what the reason names; the sink resumes by itself and needs no restart. Do not restart Connect to clear a hold: a restart re-reads the block and waits again, and it restarts the 60-minute clock of the ERROR below. A dropped replica needs no restart either. For `reason="visibility"`, follow the steps below.
 
 ### `reason="visibility"`: what to do
 
 The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h**, less any lag the partition already had when the hold began: after that, records Kafka deletes unread are lost. The time actually left is the retention headroom in the alerts below. `SanzuKafkaRetentionHeadroomLow` and `SanzuKafkaRetentionHeadroomCritical` are the second signal.
 
-1. **In the first hour** the ERROR is not there yet. Connect's log has the WARN `claim is waiting` (after 30 s, then every 5 minutes: reason, partition, day, token). Check `sanzu_sink_replicas_skipped_total{replica}`, and `system.replicas` and `system.replication_queue` on each replica.
-2. **After `sink.visibilityTimeout`** (60 min) a claim that keeps waiting logs one ERROR, `claim holding past the visibility timeout: ...`, with `partition`, `day`, `shard`, `silent_replicas` (the hosts that did not answer) and `blocking_parts` (`<part> (listed by <replica>)`, Keeper's replica names).
+1. **From about 30 s, then every 5 minutes,** Connect's log has the WARN `claim is waiting`, with `reason` (for a replica it starts with
+   `visibility:`), `partition`, `day`, `shard`, `token`, `waiting`, and, when known, `silent_replicas` (the hosts that did not answer) and
+   `blocking_parts` (`<part> (listed by <replica>)`, Keeper's replica names). This is all you see in the first hour, including when the
+   warning and critical alerts first fire.
+2. **At `sink.visibilityTimeout`** (60 min) a claim that keeps waiting also logs one ERROR, `claim holding past the visibility timeout: ...`,
+   with the same names and `held`. The WARN goes on. A claim that waits only because the server logs cannot say whether its INSERT created a
+   part has no such ERROR: it logs `claim holds: the server logs cannot say ...`.
 3. **Bring the replica back** (start it, fix its disk or network). The sink resumes by itself. This loses nothing.
-4. **If the replica is lost for good**, drop it, on a surviving replica of the same shard, for raw and each rollup:
+4. **Only if the replica cannot come back,** drop it, on a surviving replica of the same shard, for raw and each rollup:
 
    ```sql
    SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_local;
@@ -401,8 +406,16 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
    SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_1h_local;
    ```
 
-   `<r>` is the Keeper replica name (the one under `listed by`; `system.replicas.replica_name` on a live replica shows the naming), not the host name in `silent_replicas`. **This accepts the loss of the parts that exist only on that replica.** The sink takes its replica list from `system.clusters` when it starts, and `SYSTEM DROP REPLICA` does not change that list, so dropping the replica may not be enough for a claim that had already sent an INSERT.
-   <!-- TODO(lead): the further step(s) after SYSTEM DROP REPLICA, as the demo shows -->
+   `<r>` is the Keeper replica name (the one under `listed by`; `system.replicas.replica_name` on a live replica shows the naming), not the
+   host name in `silent_replicas`.
+
+   **Rows that existed only on the dropped replica and whose offsets Kafka had already committed are lost.** Rows not yet committed are read
+   again from Kafka and inserted. Normally only the last seconds of unreplicated parts exist on one replica alone; in a test that had stopped
+   replication on purpose, 353,315 IDs existed only on the dropped replica and 223,215 of them were lost.
+
+   The sink then releases the hold by itself, with no restart, even though `system.clusters` still lists the host: once every replica Keeper
+   still knows has answered, it treats the unknown one as dropped. In that test the survivor's replication queue cleared 11 s after the drop,
+   the partitions drained in about 106 s, and there were 0 duplicates.
 
 ## SanzuSinkUnverified
 
@@ -504,6 +517,8 @@ Tables: `sanzu.flows_local`, `sanzu.flows_1m_local`, `sanzu.flows_5m_local`, `sa
 4. Verify on every replica that each table's definition (`system.tables`, `engine_full`) holds the value before (the sink refuses to start below 100000). Only then start Connect.
 
 To replay, reset the group `sanzu-connect` on `flows-raw` to a time before the bad data while Connect is stopped (`kafka-consumer-groups.sh --reset-offsets --to-datetime ... --execute`). Rows still in raw are found stored and are not inserted again.
+
+**Expect counted rollups after a clear.** For about 12 minutes after you clear the records, a replay's rollup heal cannot prove that old parts are old, and counts them (`sanzu_sink_rollups_unverified_total`, WARN with `reason=no_log`; `SanzuSinkUnverified`, `kind="rollups"`), even when the rollups are right. Check the rollups against raw ([reconciliation](rollups.md#reconciliation-raw-against-the-rollups)) before rebuilding anything.
 
 ## SanzuConnectRestartLoop
 

@@ -568,7 +568,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 - **Exactly-once can stall a partition with no timeout.** A claim that needs a committed part held only by a replica that is down or does not
   answer (or that cannot confirm its own INSERT) waits, rather than risk a duplicate. Before, it proceeded after `visibility_timeout` (60 min).
-  **Kafka retention (48 h) is now the operator's deadline**: bring the replica back or drop it within that time, or records are lost
+  **Kafka retention (48 h) is now the operator's deadline**: bring the replica back or drop it within that time, or records are lost.
+  `SYSTEM DROP REPLICA` releases the hold without a restart, but loses the rows only that replica held and Kafka had committed
   ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)).
 - **At-least-once mode still double counts after a crash.** In `connect.delivery: at-least-once` (the 0.1.x
   pipeline), if Connect dies or loses ClickHouse's reply after ClickHouse stored a batch but before the offset is
