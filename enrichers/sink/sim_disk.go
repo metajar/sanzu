@@ -241,12 +241,36 @@ func (f *fakeCH) delivered(rows []Row) {
 	}
 }
 
-// diskLossAcked: the row's only copy was lost after the last time Kafka gave it to a process. That process had
-// the claim resolved (or resolves it as stored) and acks it: nobody reads the row again. A row given out after the
-// loss that is still missing is a real loss. Caller holds f.mu.
-func (f *fakeCH) diskLossAcked(id identity) bool {
+// ack: process proc acknowledged the block of these rows now.
+func (f *fakeCH) ack(proc int, rows []Row) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.clock.Now()
+	for _, r := range rows {
+		id := identity{r.Partition, r.Offset, r.Time}
+		if f.truth.acked[id] == nil {
+			f.truth.acked[id] = map[int]time.Time{}
+		}
+		f.truth.acked[id][proc] = now
+	}
+}
+
+// diskLossConfirmed (disk_loss_confirmed): raw's only copy of the row was lost, and a process had confirmed the
+// row as stored BEFORE that crash and acknowledged its block AFTER it, with no new read of the row from Kafka
+// after the crash. A row that no process had confirmed stays a LOSS: its claim had to look it up again.
+func (f *fakeCH) diskLossConfirmed(id identity) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	at, lost := f.truth.diskRaws[id]
-	return lost && !f.truth.delivered[id].After(at)
+	if !lost || f.truth.delivered[id].After(at) {
+		return false
+	}
+	for proc, c := range f.truth.confirmed[id] {
+		if c.Before(at) && f.truth.acked[id][proc].After(at) {
+			return true
+		}
+	}
+	return false
 }
 
 // rebuildRollups is runbook step 5 ("compare, then rebuild those hours from raw"): every rollup's rows are

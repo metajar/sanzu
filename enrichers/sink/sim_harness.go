@@ -387,7 +387,7 @@ func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Fin
 
 func (b *stopBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
 	hits, answered, err := b.Backend.Detail(ctx, q)
-	b.h.fake.met(b.id, q.Day, hits)
+	b.h.fake.met(b.id, q.Day, q.Partition, hits)
 	return hits, answered, err
 }
 
@@ -608,11 +608,16 @@ func (h *harness) check() []string {
 						if n != 0 {
 							v = append(v, fmt.Sprintf("ILLEGAL %s: row (%d,%d) must not be stored, found %d", rep, p, o, n))
 						}
-					case n == 0 && (h.gone[id] || h.fake.diskLossAcked(id)) && !h.fake.truth.diskRaws[id].IsZero():
+					case n == 0 && h.gone[id] && !h.fake.truth.diskRaws[id].IsZero():
 						if h.classes == nil {
 							h.classes = map[string]int{}
 						}
-						h.classes["disk_loss_acked"]++ // raw lost the only copy of a row whose offset was acked already
+						h.classes["disk_loss_acked"]++ // raw lost the only copy of a row whose offset was acked before the crash
+					case n == 0 && h.fake.diskLossConfirmed(id):
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["disk_loss_confirmed"]++ // confirmed before the crash, its block acknowledged after it
 					case n == 0 && h.gone[id]:
 						// deleted, and not read from Kafka since
 					case n == 0:

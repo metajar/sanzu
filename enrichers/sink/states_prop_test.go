@@ -413,6 +413,7 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 			if err != nil {
 				return
 			}
+			s.fake.ack(p.w.id, blk.Rows)
 			s.mu.Lock()
 			for _, f := range res.Failures {
 				s.failed[identity{part, blk.Rows[f.Index].Offset, 0}] = true
@@ -463,7 +464,7 @@ func (p *proc) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) 
 
 func (p *proc) Detail(ctx context.Context, q LookupQuery) (hits []PartHit, answered []string, err error) {
 	hits, err = call(p, ctx, func() (h []PartHit, e error) { h, answered, e = p.fakeCH.Detail(ctx, q); return h, e })
-	p.fakeCH.met(p.w.id, q.Day, hits)
+	p.fakeCH.met(p.w.id, q.Day, q.Partition, hits)
 	return hits, answered, err
 }
 

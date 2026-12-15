@@ -3,6 +3,7 @@ package sink
 import (
 	"fmt"
 	"math/rand"
+	"testing"
 	"time"
 )
 
@@ -237,5 +238,48 @@ func (s *statesSim) onCall() {
 		s.reach.add("hold_unit_missing_then_raise", 1)
 		s.raiseGen(15*time.Minute, 30*time.Second)
 		<-s.ops
+	}
+}
+
+// disk_loss_confirmed excuses a lost row only if a process confirmed it before the crash and acknowledged its block
+// after it, with no new read of the row from Kafka. Anything else is a LOSS.
+func TestDiskLossConfirmedBothSides(t *testing.T) {
+	id := identity{1, 7, 100}
+	for _, tc := range []struct {
+		name                       string
+		confirm, loss, ack, reread int // seconds; 0: never
+		sameProc                   bool
+		want                       bool
+	}{
+		{"confirmed, crash, acknowledged", 10, 20, 30, 0, true, true},
+		{"never confirmed", 0, 20, 30, 0, true, false},
+		{"confirmed after the crash", 25, 20, 30, 0, true, false},
+		{"never acknowledged", 10, 20, 0, 0, true, false},
+		{"acknowledged before the crash", 10, 20, 15, 0, true, false},
+		{"read again after the crash", 10, 20, 30, 25, true, false},
+		{"confirmed by one process, acknowledged by another", 10, 20, 30, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+			base := f.clock.Now()
+			at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
+			f.truth.diskRaws[id] = at(tc.loss)
+			if tc.confirm > 0 {
+				f.truth.confirmed[id] = map[int]time.Time{1: at(tc.confirm)}
+			}
+			if tc.ack > 0 {
+				proc := 1
+				if !tc.sameProc {
+					proc = 2
+				}
+				f.truth.acked[id] = map[int]time.Time{proc: at(tc.ack)}
+			}
+			if tc.reread > 0 {
+				f.truth.delivered[id] = at(tc.reread)
+			}
+			if got := f.diskLossConfirmed(id); got != tc.want {
+				t.Errorf("excused %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
