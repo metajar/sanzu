@@ -78,7 +78,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   - **Upgrading a cluster that ran the pre-release exactly-once sink:** scale Connect to 0 first (a rolling update would mix old and new tokens
     and can duplicate), upgrade (applies `0215` and `0216`), materialize `prov_units` at a quiet time, then start Connect
     ([steps](docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)). A fresh install needs none of this; an upgrade
-    from 0.1.1 needs no manual materialize but still scales Connect to 0 first.
+    from 0.1.1 needs no manual materialize but still scales Connect to 0 first. Finish (or stop and complete) any DLQ replay before upgrading:
+    plain DLQ-replay rows (rows mode without provenance) now carry the generation in their token (`<token>:g<gen>`, read once at start-up; Connect holds
+    until `usable_from`), so a replay whose INSERT by the old version had an unknown outcome gets a new token after the upgrade and could be stored twice (drafted).
 
 - Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
   `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid

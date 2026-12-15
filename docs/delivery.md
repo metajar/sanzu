@@ -336,7 +336,7 @@ does it), but still scales Connect to 0 first (condition 1).
 3. At a quiet time, build the projection for existing parts:
    `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units`
    (a background mutation). Until it finishes, lookups that touch older parts are slower, still correct.
-4. Start Connect.
+4. Start Connect. Drafted for the generation design: **finish (or stop and complete) any DLQ replay before you upgrade.** Plain DLQ-replay rows (rows mode without provenance) now carry the generation in their token (`<token>:g<gen>`, the generation read once at start-up; Connect holds until `usable_from`), so a replay whose INSERT by the old version had an unknown outcome gets a new token after the upgrade and could be stored twice.
 
 With Docker, stop the Connect container before you upgrade: a running pre-upgrade sink would keep writing first-offset tokens across the
 migration.
