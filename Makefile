@@ -47,6 +47,7 @@ test: ## Unit-level checks that need no running stack
 	tests/site_check.sh
 	python3 tests/provenance.py --static
 	tests/migrations_mv_alter.sh
+	tests/sink_generation.sh static
 	python3 tests/retention_static.py
 	python3 tests/query_lanes_static.py
 	python3 tests/enrich_metric_labels.py
@@ -135,6 +136,10 @@ test-provenance: up ## Start the stack, then check every stored flow names its f
 
 test-exactly-once-schema: up ## Start the stack, then check the exactly-once schema: prov_bm projection, dedup window, sharding key, scheduled provenance duplicate check and its alert (leaves it running)
 	tests/exactly_once_schema.sh
+
+.PHONY: test-sink-generation
+test-sink-generation: up ## Start the stack, then check sanzu.sink_generation and clickhouse/raise_generation.sh: refusals, raise, a replica that does not follow (stops and restarts Connect; leaves the stack running)
+	tests/sink_generation.sh live
 
 audit-provenance: ## Provenance audit of the running Docker stack: duplicate rows and missing flows-raw offsets, e.g. ARGS="--from 2026-12-07T00:00:00Z --to 2026-12-08T00:00:00Z" (docs/schema.md#audit)
 	python3 clickhouse/audit/provenance.py --docker $(ARGS)

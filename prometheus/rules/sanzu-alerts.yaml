@@ -231,13 +231,24 @@ groups:
   - name: sanzu-rollups
     rules:
       - alert: SanzuRollupMismatch
-        expr: max by (rollup, replica) (sanzu_rollup_mismatch_hours) > 0
+        expr: max by (rollup, replica) (sanzu_rollup_mismatch_hours{rollup!~"distinct_.*"}) > 0
         for: 5m
         labels:
           severity: warning
         annotations:
           summary: "{{ $value }} hour(s) of flows_{{ $labels.rollup }} on {{ $labels.replica }} disagree with the raw flows"
           description: "On ClickHouse replica {{ $labels.replica }}, flows, bytes or packets in flows_{{ $labels.rollup }}_local differ from flows_local for {{ $value }} closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica. Then check raw first: SanzuProvenanceDuplicates, or the provenance audit for each hour. If raw has no duplicate (partition, offset) pairs, raw is authoritative: rebuild all three rollups from raw, deleting the hour first (docs/rollups.md); in exactly-once mode one failed rollup push can leave all three over by the same amount, agreeing with each other while raw is right. If raw holds duplicates (at-least-once delivery, or a bug), the rollups may be the correct side: leave the hour and record it. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
+
+      # The same alert for the distinct-address sketches: they hold no flows, bytes or packets, and a rebuild
+      # differs, so the text does too.
+      - alert: SanzuRollupMismatch
+        expr: max by (rollup, replica) (sanzu_rollup_mismatch_hours{rollup=~"distinct_.*"}) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} hour(s) of flows_{{ $labels.rollup }} on {{ $labels.replica }} disagree with the raw flows"
+          description: "On ClickHouse replica {{ $labels.replica }}, the distinct source or destination addresses in flows_{{ $labels.rollup }}_local differ from flows_local for {{ $value }} closed hour(s), so distinct-address panels are wrong for them. Find the hours in sanzu.distinct_reconcile on that replica. Raw above the sketch: a push into the sketch was lost. Raw below it: rows were deleted from raw only. A block stored twice never shows here (a sketch counts an address once). Check SanzuRollupMismatch for flows_1m, flows_5m and flows_1h for the same hours first. The rollup rebuild in docs/rollups.md does not cover the sketch tables: keep the raw rows and record the hours. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
 
       - alert: SanzuRollupReconcileStale
         expr: max by (replica) (sanzu_rollup_check_age_seconds) > 3600
@@ -246,7 +257,7 @@ groups:
           severity: warning
         annotations:
           summary: "No rollup reconciliation check on {{ $labels.replica }} for {{ $value | humanizeDuration }}"
-          description: "sanzu.rollup_reconcile_mv should write a check every 15 minutes, and has not for over an hour on {{ $labels.replica }}, so a raw/rollup difference there would go unnoticed. On that replica look at status and exception in system.view_refreshes (view rollup_reconcile_mv); SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv runs a check now. A very large age means no check has ever been recorded."
+          description: "sanzu.rollup_reconcile_mv and sanzu.distinct_reconcile_mv should each write a check every 15 minutes, and at least one has not for over an hour on {{ $labels.replica }}, so a raw/rollup difference there would go unnoticed. On that replica look at status and exception in system.view_refreshes (both views); SYSTEM REFRESH VIEW sanzu.<view> runs a check now. A very large age means no check has ever been recorded."
 
   # Exactly-once delivery (delivery mode exactly-once: the sanzu_clickhouse output and the
   # sanzu_block processor of the Sanzu Connect build; docs/delivery.md). The sanzu_sink_* series

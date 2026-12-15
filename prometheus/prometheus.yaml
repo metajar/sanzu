@@ -68,16 +68,17 @@ scrape_configs:
     static_configs:
       - targets: ["clickhouse-01:8123", "clickhouse-02:8123"]
 
-  # Rollup reconciliation (sanzu.rollup_reconcile, migration 0201; docs/rollups.md), for
+  # Rollup reconciliation (sanzu.rollup_reconcile, migrations 0201/0202, and sanzu.distinct_reconcile for
+  # the distinct-address sketches, 0218; docs/rollups.md), for
   # SanzuRollupMismatch and SanzuRollupReconcileStale. Every replica checks its own tables and
   # keeps its own result table, so every replica is scraped.
   #   sanzu_rollup_mismatch_hours{rollup, replica}  closed hours of the last 6 days whose two
-  #     newest checks both found the same non-zero raw - rollup difference (flows, bytes,
-  #     packets). One check alone, or a difference still changing (an insert or replication in
+  #     newest checks both found the same non-zero raw - rollup difference (1m, 5m, 1h: flows,
+  #     bytes, packets; distinct_5m, distinct_1h: source, destination addresses). One check alone, or a difference still changing (an insert or replication in
   #     progress), does not count. Always present, 0 when everything agrees.
-  #   sanzu_rollup_check_age_seconds{replica}  seconds since the newest check (a very large value
-  #     when there is none yet).
-  # Reads only the small result table, as sanzu_metrics (SELECT on sanzu.rollup_reconcile).
+  #   sanzu_rollup_check_age_seconds{replica}  seconds since the newest check, of the two views the
+  #     one that is further behind (a very large value when there is none yet).
+  # Reads only the small result tables, as sanzu_metrics (SELECT on both).
   - job_name: clickhouse-rollup-reconcile
     scrape_interval: 60s
     scrape_timeout: 30s
@@ -94,22 +95,30 @@ scrape_configs:
           'Closed hours (last 6 days) whose two newest checks found the same raw-rollup difference' AS help,
           'gauge' AS type
           FROM (
-          SELECT arrayJoin(['1m', '5m', '1h']) AS rollup, 0 AS mismatch
+          SELECT arrayJoin(['1m', '5m', '1h', 'distinct_5m', 'distinct_1h']) AS rollup, 0 AS mismatch
           UNION ALL
           SELECT rollup, length(last2) = 2 AND last2[1].2 = last2[2].2 AND last2[1].2 != (0, 0, 0) AS mismatch
           FROM (
           SELECT hour, rollup, arraySlice(arrayReverseSort(groupArray((check_time,
           (raw_flows - rollup_flows, raw_bytes - rollup_bytes, raw_packets - rollup_packets)))), 1, 2) AS last2
           FROM sanzu.rollup_reconcile WHERE hour >= now() - INTERVAL 6 DAY GROUP BY hour, rollup
+          UNION ALL
+          SELECT hour, rollup, arraySlice(arrayReverseSort(groupArray((check_time,
+          (raw_src_addrs - rollup_src_addrs, raw_dst_addrs - rollup_dst_addrs, toInt64(0))))), 1, 2) AS last2
+          FROM sanzu.distinct_reconcile WHERE hour >= now() - INTERVAL 6 DAY GROUP BY hour, rollup
           )
           ) GROUP BY `rollup`
           UNION ALL
           SELECT 'sanzu_rollup_check_age_seconds' AS name,
-          toFloat64(toUnixTimestamp(now()) - toUnixTimestamp(max(check_time))) AS value,
+          toFloat64(toUnixTimestamp(now()) - toUnixTimestamp(min(newest))) AS value,
           map('replica', hostName()) AS labels,
           'Seconds since the newest rollup reconciliation check on this replica' AS help,
           'gauge' AS type
-          FROM sanzu.rollup_reconcile
+          FROM (
+          SELECT max(check_time) AS newest FROM sanzu.rollup_reconcile
+          UNION ALL
+          SELECT max(check_time) AS newest FROM sanzu.distinct_reconcile
+          )
           ) ORDER BY name FORMAT Prometheus
     static_configs:
       - targets: ["clickhouse-01:8123", "clickhouse-02:8123"]
