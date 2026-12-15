@@ -41,10 +41,12 @@ services:
       timeout: 3s
       retries: 30
       start_period: 10s
+    # Grafana 13.3.2 was OOM-killed at 256M during startup. With every dashboard panel queried it peaked at about
+    # 316 MiB of anonymous memory (2026-12-14).
     deploy:
       resources:
         limits:
-          memory: 256M
+          memory: 512M
 
 volumes:
   grafana-data:
