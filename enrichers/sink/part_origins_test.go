@@ -3,6 +3,7 @@ package sink
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +46,8 @@ type partLogCH struct {
 	eventAge     map[string]int64 // part name -> age of its part_log events (s); older than the query's window: not returned
 	blocksOldest int64            // age of the oldest legacy /blocks record; the query must not let it vouch for coverage
 	edgeAge      int64            // age (s) of the count window's oldest kept record (0: fewer records than the window: -1)
+	why          string           // the last run's incomplete reason
+	noToken      map[string]bool  // query ids query_log has no row for
 }
 
 func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
@@ -97,7 +100,7 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 			write(map[string]any{"n": f.n, "oldest": oldest, "edge": edge, "young": y})
 		case strings.Contains(q, "system.query_log") && strings.Contains(q, "initial_query_id"):
 			for _, e := range f.events {
-				if id, _ := e["query_id"].(string); id != "" && e["event_type"] == "NewPart" {
+				if id, _ := e["query_id"].(string); id != "" && e["event_type"] == "NewPart" && !f.noToken[id] {
 					write(map[string]string{"query_id": id, "initial_query_id": id, "tok": "flows-raw:3:" + id + ":1:s1"})
 				}
 			}
@@ -108,7 +111,9 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, complete, err := b.PartOrigins(context.Background(), 20261210, names, f.hosts, f.since)
+	o, why, err := b.PartOrigins(context.Background(), 20261210, names, f.hosts, f.since)
+	f.why = why
+	complete := why == ""
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,6 +250,45 @@ func TestProvablyOldCountEdge(t *testing.T) {
 		if _, complete := f.run(t, []string{"20261210_1_1_0"}); complete != tc.complete {
 			t.Errorf("count edge %d s old: complete %v, want %v", tc.edge, complete, tc.complete)
 		}
+	}
+}
+
+// An incomplete history says which branch made it so: the heal's no_log detail names it.
+func TestPartOriginsSaysWhyIncomplete(t *testing.T) {
+	many := []map[string]any{}
+	var from []string
+	for i := 1; i <= maxHealLeaves+1; i++ {
+		n := fmt.Sprintf("20261210_%d_%d_0", i, i)
+		many = append(many, ev("ch-01", n, "NewPart", fmt.Sprintf("q%d", i), 1))
+		from = append(from, n)
+	}
+	many = append(many, ev("ch-01", fmt.Sprintf("20261210_1_%d_1", maxHealLeaves+1), "MergeParts", "m", int64(maxHealLeaves+1), from...))
+	for _, tc := range []struct {
+		name, part string
+		f          *partLogCH
+		want       string
+	}{
+		{"records do not reach back", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 5, oldest: 100, hosts: shard1}, "not covered: Keeper's oldest deduplication record is 100 s old"},
+		{"no records", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 0, oldest: 0, hosts: shard1}, "not covered: Keeper holds no deduplication records"},
+		{"count edge inside the period", "20261210_1_1_0", func() *partLogCH { f := keeper(nil); f.edgeAge = 300; return f }(), "not covered: the count window's oldest kept record is 300 s old"},
+		{"young overlap", "20261210_7_7_0", keeper(nil, "20261210_7_7_0"), "young: its blocks 7..7 overlap blocks 7..7"},
+		{"unparsable name", "garbage", keeper(nil), "unparsable"},
+		{"no shard hosts", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 500, oldest: 3600}, "the shard's hosts are unknown"},
+		{"leaf without a token", "20261210_9_9_0", func() *partLogCH {
+			f := keeper([]map[string]any{ev("ch-01", "20261210_9_9_0", "NewPart", "q9", 10)})
+			f.noToken = map[string]bool{"q9": true}
+			return f
+		}(), "INSERT q9 (part 20261210_9_9_0) has no insert_deduplication_token"},
+		{"leaf cap", fmt.Sprintf("20261210_1_%d_1", maxHealLeaves+1), keeper(many), fmt.Sprintf("more than %d INSERT parts (leaf cap)", maxHealLeaves)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, complete := tc.f.run(t, []string{tc.part}); complete || !strings.Contains(tc.f.why, tc.want) {
+				t.Errorf("complete %v, why %q: want it to contain %q", complete, tc.f.why, tc.want)
+			}
+		})
+	}
+	if _, complete := keeper(nil).run(t, []string{"20261210_1_1_0"}); !complete {
+		t.Error("an old part with covering records: incomplete")
 	}
 }
 

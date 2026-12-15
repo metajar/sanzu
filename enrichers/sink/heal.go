@@ -91,11 +91,11 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 	}
 	sort.Strings(parts)
 	var origins []PartOrigin
-	var complete bool
+	var incomplete string
 	for attempt := 0; ; attempt++ {
 		denied, cause, err := s.healQuery(ctx, ci, "part_log", func(ctx context.Context) error {
 			var e error
-			origins, complete, e = s.be.PartOrigins(ctx, ci.day, parts, myHostsOf(s.topology(), ci.shard), s.cfg.Now().Sub(seenAt))
+			origins, incomplete, e = s.be.PartOrigins(ctx, ci.day, parts, myHostsOf(s.topology(), ci.shard), s.cfg.Now().Sub(seenAt))
 			return e
 		})
 		if err != nil {
@@ -107,7 +107,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		}
 		// settled: every young origin has its rollup parts logged. A missing one may only be a log that
 		// has not flushed yet: ask once more after HealLogWait, then take it as missing (never assume OK).
-		settled := complete
+		settled := incomplete == ""
 		if settled {
 			nowT := seenAt
 			for _, o := range origins {
@@ -126,8 +126,8 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			return err
 		}
 	}
-	if !complete {
-		s.healCount(ci, HealNoLog, "part_log or query_log has no entry for a part", PartOrigin{Part: strings.Join(parts, ",")})
+	if incomplete != "" {
+		s.healCount(ci, HealNoLog, "the history of the parts is incomplete: "+incomplete, PartOrigin{Part: strings.Join(parts, ",")})
 	}
 	now := seenAt
 	topoNow := s.topology()

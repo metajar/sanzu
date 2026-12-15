@@ -1087,6 +1087,7 @@ const oldRefMargin = 120 * time.Second
 type recentCommits struct {
 	loaded  bool
 	covered bool       // the records provably include every INSERT committed in the period (none evicted)
+	why     string     // when not covered: why (no_log detail)
 	young   [][2]int64 // block ranges of the parts committed in the period
 }
 
@@ -1115,10 +1116,13 @@ type recentCommits struct {
 // reading between two batches of a cleanup could see records that look old but miss a young one that was
 // evicted). A record evicted by count leaves at least the window's number of newer records: when the
 // window-th newest is inside the period, nothing is provably old (counted).
-func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, name, hostFilter string, healAge time.Duration, params url.Values, rc *recentCommits) (bool, error) {
+func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, name, hostFilter string, healAge time.Duration, params url.Values, rc *recentCommits) (string, error) {
 	lo, hi, ok := partBlocks(name)
-	if !ok || hostFilter == "" { // without the shard's hosts another shard's Keeper path could be read
-		return false, nil
+	if !ok {
+		return "its name has no block range (unparsable)", nil
+	}
+	if hostFilter == "" { // without the shard's hosts another shard's Keeper path could be read
+		return "the shard's hosts are unknown (Keeper's records cannot be read)", nil
 	}
 	if !rc.loaded {
 		rc.loaded = true
@@ -1126,10 +1130,11 @@ func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, 
 			`SELECT zookeeper_path FROM system.replicas WHERE database = %s AND table = %s%s))`,
 			sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), hostFilter), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		if len(zp) != 1 || jstr(zp[0], "p") == "" {
-			return false, nil
+			rc.why = fmt.Sprintf("not covered: the shard's replicas report %d Keeper paths for the table", len(zp))
+			return rc.why, nil
 		}
 		path := jstr(zp[0], "p")
 		period := int((healAge + oldRefMargin) / time.Second)
@@ -1141,49 +1146,59 @@ func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, 
 			hashes, hashes, win, hashes, win, period, sqlStr(strconv.Itoa(day)+"_"), hashes, sqlStr(path+"/blocks")),
 			params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
-			return false, err
+			return "", err
 		}
-		if len(rows) != 1 || jint(rows[0], "n") == 0 || jint(rows[0], "oldest") < int64(period) {
-			return false, nil
+		if len(rows) != 1 || jint(rows[0], "n") == 0 {
+			rc.why = "not covered: Keeper holds no deduplication records for the table"
+			return rc.why, nil
+		}
+		if o := jint(rows[0], "oldest"); o < int64(period) {
+			rc.why = fmt.Sprintf("not covered: Keeper's oldest deduplication record is %d s old, the period is %d s (records cleared or a young table)", o, period)
+			return rc.why, nil
 		}
 		if e := jint(rows[0], "edge"); e >= 0 && e < int64(period) {
-			return false, nil // the count edge (the window-th newest record) is inside the period: count eviction may have reached into it
+			// the count edge (the window-th newest record) is inside the period: count eviction may have reached into it
+			rc.why = fmt.Sprintf("not covered: the count window's oldest kept record is %d s old, the period is %d s", e, period)
+			return rc.why, nil
 		}
 		var young []string
 		if err := json.Unmarshal(rows[0]["young"], &young); err != nil {
-			return false, nil
+			rc.why = "not covered: Keeper's recent records could not be read"
+			return rc.why, nil
 		}
 		for _, y := range young {
 			l, h, ok := partBlocks(y)
 			if !ok {
-				return false, nil // a record we cannot place: nothing is provably old
+				rc.why = fmt.Sprintf("not covered: a recent deduplication record names %q (unparsable)", y) // nothing is provably old
+				return rc.why, nil
 			}
 			rc.young = append(rc.young, [2]int64{l, h})
 		}
 		rc.covered = true
 	}
 	if !rc.covered {
-		return false, nil
+		return rc.why, nil
 	}
 	for _, y := range rc.young {
 		if y[0] <= hi && lo <= y[1] {
-			return false, nil
+			return fmt.Sprintf("young: its blocks %d..%d overlap blocks %d..%d an INSERT committed in the period", lo, hi, y[0], y[1]), nil
 		}
 	}
-	return true, nil
+	return "", nil
 }
 
 // PartOrigins traces parts back through merges to the parts INSERTs created (system.part_log:
 // MergeParts.merged_from, NewPart.rows) and reads each creating INSERT's insert_deduplication_token
 // from system.query_log (the row of the part's query_id; a secondary query forwarded by a Distributed
-// INSERT carries the settings too, else its initial query does). complete is false when a part has no
-// part_log history or a leaf has no token (logs disabled, expired, not flushed yet).
+// INSERT carries the settings too, else its initial query does). incomplete is empty when the history is
+// complete, else why not (a part with no part_log history that is not provably old, a leaf without a token,
+// the leaf cap): the heal's no_log detail.
 // sinceSeen is the time elapsed since the sink first saw the parts: the part_log window and the age
 // Keeper's records must cover are widened by it, so a part's age is judged as of that moment (negative: 0).
-func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, hosts []string, sinceSeen time.Duration) ([]PartOrigin, bool, error) {
+func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, hosts []string, sinceSeen time.Duration) ([]PartOrigin, string, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	params := b.lookupParams("")
 	type leaf struct {
@@ -1196,10 +1211,10 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	if len(hosts) > 0 {
 		names, _, err := b.hostNames(ctx, hosts)
 		if err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 		if len(names) == 0 {
-			return nil, false, nil // none of the shard's replicas can be named: read nothing, unfiltered least of all
+			return nil, "none of the shard's replicas can be named (system.clusters)", nil // read nothing, unfiltered least of all
 		}
 		var hl []string
 		for _, h := range names {
@@ -1216,7 +1231,14 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	}
 	healAge += sinceSeen // ages are judged as of seenAt: a part young then is young now
 	var leaves []leaf
-	complete := true
+	var why []string // why the history is incomplete (empty: complete), one entry per cause
+	incomplete := func(format string, a ...any) {
+		if len(why) < 3 {
+			why = append(why, fmt.Sprintf(format, a...))
+		} else if len(why) == 3 {
+			why = append(why, "...")
+		}
+	}
 	var recent recentCommits // see provablyOld
 	// One query for the window a retry could be about: every part event of the day partition younger than
 	// that (plus a margin), on the claim's shard. The chain of merges is hundreds of levels deep under
@@ -1234,13 +1256,13 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		`AND event_date >= today() - 1 AND event_time >= now() - %d AND event_type IN ('NewPart', 'MergeParts', 'MutatePart')))`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), hostFilter, window), params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	byName := map[string][]ev{}
 	for _, r := range rows {
 		rep, err := b.replica(ctx, jstr(r, "h"))
 		if err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 		e := ev{typ: jstr(r, "event_type"), qid: jstr(r, "query_id"), host: rep.host, rows: jint(r, "rows"), at: time.Unix(jint(r, "at"), 0)}
 		_ = json.Unmarshal(r["merged_from"], &e.from)
@@ -1274,12 +1296,12 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			// it is counted, never taken as old (its INSERT may be young but unlogged: the inserting replica
 			// crashed before its log flush or is down, a fetch is not logged yet, or the shard has one
 			// replica). A replica that caught up or re-fetched an old part: skipped, not counted.
-			old, err := b.provablyOld(ctx, cluster, day, f.name, hostFilter, healAge, params, &recent)
+			notOld, err := b.provablyOld(ctx, cluster, day, f.name, hostFilter, healAge, params, &recent)
 			if err != nil {
-				return nil, false, err
+				return nil, "", err
 			}
-			if !old {
-				complete = false
+			if notOld != "" {
+				incomplete("part %s has no part_log event in the last %d s and is not provably older: %s", f.name, window, notOld)
 			}
 			continue
 		}
@@ -1294,12 +1316,12 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			}
 		}
 		if len(leaves) > maxHealLeaves {
-			complete = false
+			incomplete("the merge history has more than %d INSERT parts (leaf cap)", maxHealLeaves)
 			break
 		}
 	}
 	if len(leaves) == 0 {
-		return nil, complete, nil
+		return nil, strings.Join(why, "; "), nil
 	}
 	var qids []string
 	seenQ := map[string]bool{}
@@ -1319,7 +1341,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			`AND type IN ('QueryStart', 'QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart')))`,
 			sqlStr(cluster), strings.Join(qids, ",")), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 		var inits []string
 		for _, r := range qrows {
@@ -1338,7 +1360,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 				`FROM system.query_log WHERE event_date >= today() - 2 AND query_id IN (%s)))`,
 				sqlStr(cluster), strings.Join(inits, ",")), params, b.cfg.LookupTimeout+2*time.Second)
 			if err != nil {
-				return nil, false, err
+				return nil, "", err
 			}
 			for _, r := range irows {
 				if t := jstr(r, "tok"); t != "" {
@@ -1382,7 +1404,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 				`WHERE event_date >= today() - 1 AND Settings['insert_deduplication_token'] IN (%s) AND type = 'QueryFinish'))`,
 				sqlStr(cluster), strings.Join(tl, ",")), params, b.cfg.LookupTimeout+2*time.Second)
 			if err != nil {
-				return nil, false, err
+				return nil, "", err
 			}
 			for _, r := range trows {
 				q, t := jstr(r, "query_id"), jstr(r, "tok")
@@ -1404,7 +1426,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			`AND event_date >= today() - 1 AND event_type = 'NewPart' AND query_id IN (%s) GROUP BY query_id, table))`,
 			sqlStr(cluster), sqlStr(b.cfg.Database), strings.Join(tl, ","), hostFilter, strings.Join(q, ",")), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 		have := map[string]map[string]bool{}
 		for _, r := range mrows {
@@ -1443,7 +1465,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			tok = tokOf[initOf[l.qid]]
 		}
 		if tok == "" && !mvOK[l.qid] {
-			complete = false
+			incomplete("INSERT %s (part %s) has no insert_deduplication_token in query_log (not flushed, or a writer without one)", l.qid, l.part)
 			continue
 		}
 		k := l.part + "\x00" + tok
@@ -1453,7 +1475,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		done[k] = true
 		out = append(out, PartOrigin{Part: l.part, Host: l.host, Block: blockOfPart(l.part), ViaMerge: l.viaMerge, MVOK: mvOK[l.qid], Rows: l.rows, Token: tok, At: l.at})
 	}
-	return out, complete, nil
+	return out, strings.Join(why, "; "), nil
 }
 
 // blockOfPart is the block number of a level-0 part name <partition>_<min>_<max>_<level>.

@@ -940,7 +940,7 @@ func (f *fakeCH) rawCount(replica string) map[identity]int {
 }
 
 // PartOrigins: the fake knows every part's token, row count and creation time (part_log + query_log).
-func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts []string, sinceSeen time.Duration) ([]PartOrigin, bool, error) {
+func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts []string, sinceSeen time.Duration) ([]PartOrigin, string, error) {
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -951,10 +951,10 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 		}
 	}()
 	if f.originsErr != nil {
-		return nil, false, f.originsErr
+		return nil, "", f.originsErr
 	}
 	var out []PartOrigin
-	complete := true
+	incomplete := ""
 	seen := map[int]bool{}
 	for _, n := range names {
 		id := -1
@@ -970,7 +970,7 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 			}
 		}
 		if len(ps) == 0 || f.noQueryLog {
-			complete = false
+			incomplete = fmt.Sprintf("INSERT %d has no token in query_log (fake: logs off)", id)
 			continue
 		}
 		for _, p := range ps {
@@ -984,7 +984,7 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 			out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Block: int64(p.seq), ViaMerge: f.mergedNames, MVOK: f.mvPushed(p) && f.mvLogLag <= 0, Host: p.local, Rows: int64(len(p.rows)), Token: p.token, At: p.created})
 		}
 	}
-	return out, complete, nil
+	return out, incomplete, nil
 }
 
 // mvPushed: every rollup holds the part's token (its materialized views pushed completely).
