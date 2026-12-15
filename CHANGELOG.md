@@ -63,7 +63,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   - Hold reasons (drafted, from the sink build): `generation` (before `usable_from`, or a generation seen but not yet visible), `unit_missing` (shown after
     30 s and only once Keeper vouches; `visibility` before that), `unit_history`, `identity` and `visibility`. New heal result `old_generation` and counter
     `sanzu_sink_window_reads_total{kind}` (`units`, `units_partial`, `stats`, `edges`). Rows mode without provenance also carries `:g<gen>`, read once at
-    start-up. TODO(lead): what `unit_history` and `identity` wait for, and the reason of a hole in units 1..N.
+    start-up. TODO(lead): the reason of a hole in units 1..N.
   - Exactly-once sink: a row older than raw's DELETE TTL minus 2 days (never less than 60 hours) goes to the DLQ with the reason `expired`, counted by
     `sanzu_sink_expired_rows_total` (also `sanzu_sink_raw_ttl_seconds`, `sanzu_sink_row_age_limit_seconds`). Keep raw for at least 108 hours (4.5 days): with a
     shorter TTL ingest can stall, and the sink warns at start-up. Drafted.
