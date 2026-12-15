@@ -577,7 +577,7 @@ func TestHealDeniedDetail(t *testing.T) {
 	}
 }
 
-// KeeperParts (the ghost proof's Keeper evidence): every part Keeper lists for the shard's replicas, down
+// KeeperParts (a lookup's Keeper evidence): every part Keeper lists for the shard's replicas, down
 // or not, covered only by Active parts of that shard on replicas that answer (the part, a merge, a
 // mutation); another shard's identical name does not count.
 func TestKeeperPartsCoverage(t *testing.T) {

@@ -56,7 +56,12 @@ type Variant struct {
 	NoIdenticalRetry bool // after an INSERT error go back to the lookup instead of re-sending identically
 	VerifyLastOnly   bool // look up only the last row of a claim
 	NoConfirm        bool // trust every lookup hit
-	NoSettle         bool // take a new token as soon as no progress is seen once
+	NoSettle         bool // treat a hit that cannot be found again as not stored as soon as it is seen once
+	NoUsableWait     bool // R1: send before the generation's usable_from
+	SilentIsEmpty    bool // R2: a shard none of whose replicas answers holds nothing
+	SmallestUnused   bool // R3: fill a hole in the units
+	NoHighWater      bool // R4: ignore the units that INSERTs used
+	HealOldGen       bool // R1: heal INSERTs of older generations
 	NoHeal           bool // never heal (or count) the rollups of stored parts this process did not send
 }
 
@@ -80,9 +85,8 @@ type Config struct {
 	BackoffMax            time.Duration
 	MaxLookupAge          time.Duration // redo a lookup older than this before a new INSERT (30 s)
 	ConfirmAge            time.Duration // a part older than this counts as committed (10 min)
-	// Settle: before a winner's part is declared gone (new :v token), no progress must hold across
-	// lookups at least this far apart (10 s default; negative disables). A Keeper commit can precede
-	// the part going Active on its replica, and the other replicas may not have queued it yet.
+	// Settle: before a row that the lookup reports and the detail query cannot find is treated as not
+	// stored, that must hold across lookups at least this far apart (10 s default; negative disables).
 	Settle time.Duration
 	// NoHeal switches off the heal of rollups left short by an unknown INSERT (loop.go healStored): rows
 	// found stored that this process did not send are then only counted (default: heal).
@@ -186,7 +190,6 @@ type Metrics interface {
 	Rows(result string, n int) // inserted | already_stored | dlq
 	PartitionBlocked(partition int32, reason string, seconds float64)
 	ClaimsLost(n int)
-	UnverifiedBlocks(n int)
 	RollupsUnverified(n int)
 	Errors(class string, n int)
 	ReplicaSkipped(replica string, n int)
@@ -205,10 +208,11 @@ type Metrics interface {
 	RollupHeals(result string, n int)
 }
 
-// GhostMetrics is optional on Metrics: GhostBumps counts claims stepping past a deduplication record
-// without rows after a settle (sanzu_sink_ghost_bumps_total). A Metrics without it does not count them.
-type GhostMetrics interface {
-	GhostBumps(n int)
+// ExpiredMetrics is optional on Metrics: rows refused for their age (expired.go), and at start-up raw's DELETE
+// TTL and the age limit derived from it, in seconds (0: none).
+type ExpiredMetrics interface {
+	ExpiredRows(n int)
+	RowAgeLimit(rawTTL, limit float64)
 }
 
 // NopMetrics discards everything.
@@ -217,7 +221,6 @@ type NopMetrics struct{}
 func (NopMetrics) Rows(string, int)                        {}
 func (NopMetrics) PartitionBlocked(int32, string, float64) {}
 func (NopMetrics) ClaimsLost(int)                          {}
-func (NopMetrics) UnverifiedBlocks(int)                    {}
 func (NopMetrics) RollupsUnverified(int)                   {}
 func (NopMetrics) Errors(string, int)                      {}
 func (NopMetrics) ReplicaSkipped(string, int)              {}
@@ -237,28 +240,36 @@ const (
 	ReasonVisibility  = "visibility"
 	ReasonTransient   = "transient"
 	ReasonConfig      = "config"
-	// ReasonWindowEdge: a unit claim waits until the deduplication record of the index it would send under
-	// is held by raw and every rollup, or by none (window.go); no timeout
-	ReasonWindowEdge = "window_edge"
+	// ReasonGeneration: the generation may not be used yet (usable_from), or the replicas that answer do not
+	// show the one in use
+	ReasonGeneration = "generation"
+	// ReasonUnitMissing: a unit that INSERTs used is not in raw although every committed part was read: rows
+	// were deleted or lost. An operator must raise the generation
+	ReasonUnitMissing = "unit_missing"
+	// ReasonUnitHistory: the units that INSERTs used (system.query_log) have not been read yet
+	ReasonUnitHistory = "unit_history"
+	// ReasonIdentity: the claim's INSERTs create parts in which its rows cannot be found
+	ReasonIdentity = "identity"
 )
 
 // Topology is what the start-up checks learned from the cluster.
 type Topology struct {
 	Shards             int
-	Weights            []int      // per shard: system.clusters shard_weight (nil: all 1)
-	Replicas           [][]string // per shard (0-based): the replica names Lookup reports in Answered
-	Timezone           string     // server time zone (toYYYYMMDD uses it)
-	DedupWindowSeconds int        // replicated_deduplication_window_seconds of the local table (-1: unknown)
-	Warnings           []string   // start-up checks that could not run (missing optional grants)
+	Weights            []int         // per shard: system.clusters shard_weight (nil: all 1)
+	Replicas           [][]string    // per shard (0-based): the replica names Lookup reports in Answered
+	Timezone           string        // server time zone (toYYYYMMDD uses it)
+	DedupWindowSeconds int           // replicated_deduplication_window_seconds of the local table (-1: unknown)
+	RawTTL             time.Duration // the age at which the local table deletes rows (0: never, or unknown)
+	Warnings           []string      // start-up checks that could not run (missing optional grants)
 }
 
 // InsertRequest is one INSERT: the claim's rows, identical on every retry.
 type InsertRequest struct {
 	Rows  []*Row
 	Token string // "" = none (rows without provenance)
-	// Unit is written into every row as sanzu_unit (the claim's index in its cell + 1, design 3.3);
-	// 0: none (rows without provenance, rows mode).
-	Unit uint32
+	// Gen and Unit are written into every row as sanzu_unit = Gen<<32 | Unit: the generation, and the
+	// claim's index in its cell + 1. Unit 0: no sanzu_unit (rows without provenance, rows mode).
+	Gen, Unit uint32
 	// QueryID of this attempt (set per attempt by the sink, "" lets the server choose): InsertCreated
 	// asks the server logs whether an attempt created a part or was deduplicated.
 	QueryID   string
@@ -292,11 +303,23 @@ type LookupResult struct {
 	// read in the same snapshot as Hits. The sink keeps the claim's shard and counts the units whose
 	// part is committed.
 	Units []UnitPart
+	// Gens: what each replica that answered shows of sanzu.sink_generation (empty: generation 0).
+	Gens []ReplicaGen
 }
 
-// UnitPart: a part on a replica holds rows of units Lo..Hi (a contiguous run; a part with gaps comes as
-// several entries). Ranges, not one entry per unit: an end-of-day cell has ~17,000 units.
+// ReplicaGen: a replica's highest generation (0: none was ever raised), from when it may be used, and the
+// replica's clock at the read. UsableFrom is compared with Now, both the server's.
+type ReplicaGen struct {
+	Replica         string
+	Gen             uint32
+	UsableFrom, Now time.Time
+}
+
+// UnitPart: a part on a replica holds rows of units Lo..Hi of generation Gen (a contiguous run; a part with
+// gaps, or with several generations, comes as several entries). Ranges, not one entry per unit: an
+// end-of-day cell has ~17,000 units.
 type UnitPart struct {
+	Gen     uint32
 	Lo, Hi  uint32
 	Part    string
 	Replica string
@@ -322,15 +345,16 @@ type PartHit struct {
 
 // Heal results (RollupHeals).
 const (
-	HealOK          = "healed"
-	HealMVOK        = "mv_ok"           // the INSERT's rollup parts exist: nothing was short, nothing to heal
-	HealNoLog       = "no_log"          // part_log / query_log has no entry (disabled, TTL, not flushed)
-	HealForeign     = "foreign_token"   // the INSERT's token is not one of this sink's claim tokens
-	HealNotInClaim  = "not_in_claim"    // the original part's rows are not all rows of this resolve
-	HealMerged      = "merged"          // the original part is merged away: its rows are no longer identifiable
-	HealRowSet      = "rowset_mismatch" // the original part's rows are not what the token and row count say
-	HealFailed      = "insert_failed"   // the identical re-send failed (data error, or gave up)
-	HealWindowShort = "window_short"    // the count window may evict the INSERT's record before the re-send (span guard)
+	HealOK            = "healed"
+	HealMVOK          = "mv_ok"           // the INSERT's rollup parts exist: nothing was short, nothing to heal
+	HealNoLog         = "no_log"          // part_log / query_log has no entry (disabled, TTL, not flushed)
+	HealForeign       = "foreign_token"   // the INSERT's token is not one of this sink's claim tokens
+	HealNotInClaim    = "not_in_claim"    // the original part's rows are not all rows of this resolve
+	HealMerged        = "merged"          // the original part is merged away: its rows are no longer identifiable
+	HealRowSet        = "rowset_mismatch" // the original part's rows are not what the token and row count say
+	HealFailed        = "insert_failed"   // the identical re-send failed (data error, or gave up)
+	HealOldGeneration = "old_generation"  // the INSERT is of an older generation than sanzu.sink_generation's: never sent again
+	HealWindowShort   = "window_short"    // the count window may evict the INSERT's record before the re-send (span guard)
 )
 
 // PartOrigin is how a stored part was created, read from system.part_log (rows, time) and
@@ -351,10 +375,35 @@ type PartOrigin struct {
 // a newer INSERT: the heal cannot use it and counts.
 var ErrBlockReused = errors.New("sink: block number reused by another INSERT")
 
-// RawRow is a stored row's identity, and its sanzu_unit.
+// RawRow is a stored row's identity, and its sanzu_unit (Gen<<32 | Unit).
 type RawRow struct {
 	Offset, Time int64
-	Unit         uint32
+	Gen, Unit    uint32
+}
+
+// FinishedQuery asks which units INSERTs of a shard have used.
+type FinishedQuery struct {
+	Topic         string
+	Shard, Shards int      // Shard 0-based
+	Replicas      []string // the shard's
+	Since, Until  time.Time
+}
+
+// FinishedUnit: the highest index an INSERT that finished used in a cell of the shard and a generation.
+type FinishedUnit struct {
+	Day       int
+	Partition int32
+	Gen       uint32
+	Index     int
+}
+
+// FinishedBackend reads the INSERT log (system.query_log, rule R4). A Backend without it (a test's fake) has no
+// INSERT history: only this process's own INSERTs count.
+type FinishedBackend interface {
+	// FinishedUnits: per (day, partition, generation), the highest index among the INSERTs under unit tokens
+	// of the topic and the shard that finished without an error in [Since, Until). An INSERT that failed may
+	// have used no index, so it never counts. known is false when a replica did not answer.
+	FinishedUnits(ctx context.Context, q FinishedQuery) (units []FinishedUnit, known bool, err error)
 }
 
 // Backend is the ClickHouse side. The HTTP implementation is NewHTTPBackend;
@@ -420,7 +469,7 @@ type KeeperPart struct {
 	ListedBy  []string // Keeper replica names whose parts list holds it (for the operator: who has it)
 }
 
-// TokenUse: when INSERTs under one insert_deduplication_token ran on the shard (system.query_log): the
+// TokenUse is used by the tests' fake only (sim_fake.go) and goes with its method there: when INSERTs under one insert_deduplication_token ran on the shard (system.query_log): the
 // first start and the last event. The deduplication record of the token was created between the two.
 type TokenUse struct{ First, Last time.Time }
 
@@ -433,19 +482,8 @@ type DedupEdge struct {
 	Oldest, Newest, NthNewest time.Time
 }
 
-// WindowBackend is optional on Backend: the window-edge guard (design 3.3, 3.5). Before a unit claim
-// sends under a token an INSERT used before (a ghost probe, a hole reused, a cell emptied and replayed),
-// the sink compares the record's age with every table's window: raw and each rollup evict their records
-// on their own, so near an edge one may still hold the record and another not, and the send would store
-// the rows in one and not the other (a rollup counted twice, or short). A Backend without it is not
-// guarded.
+// WindowBackend is optional on Backend: the records a table near its count window holds (span.go).
 type WindowBackend interface {
-	// UnitsUsed: per Kafka partition, the highest unit index of the day any INSERT on the shard's replicas
-	// used (unit tokens of topic, system.query_log), among the INSERTs logged at or after since (zero: as
-	// far back as the logs are read). known is false when a replica did not answer.
-	UnitsUsed(ctx context.Context, topic string, day int, replicas []string, since time.Time) (max map[int32]int, known bool, err error)
-	// TokenUse: the INSERTs under this token on the shard's replicas; used false when none is logged.
-	TokenUse(ctx context.Context, token string, day int, replicas []string) (use TokenUse, used, known bool, err error)
 	// DedupEdges: raw's and every rollup's deduplication records on the shard (Keeper).
 	DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error)
 }
@@ -475,9 +513,9 @@ type SpanMetrics interface {
 	DedupWindowSpan(shard int, table string, seconds float64)
 }
 
-// WindowMetrics is optional on Metrics: WindowReads counts the window-edge guard's reads by kind
-// ("units": the server logs' highest unit per shard and day, incremental; "token": one token's INSERTs;
-// "edges": Keeper's records). In steady state only "units" moves, once per shard, day and windowUsesTTL.
+// WindowMetrics is optional on Metrics: WindowReads counts the reads of the INSERT history ("units": one per
+// slice; "units_partial": a replica did not answer it) and of the deduplication records ("stats", "edges":
+// span.go). In steady state "units" and "stats" move once per shard every 3 min.
 type WindowMetrics interface {
 	WindowReads(kind string, n int)
 }
