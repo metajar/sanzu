@@ -208,12 +208,10 @@ records, which are re-produced with new offsets and so stored again.
 5. **Verify.** After every INSERT the next lookup shows what is stored. A row leaves the work list when it is visible in a committed part or
    was dead-lettered by this writer, or in the counted cases under [Holds](#holds).
 6. **The unit index is the fence.** A *cell* is one Kafka partition, one day and one shard. Every claim INSERT of a cell carries an index `n`:
-   the smallest index not used by a committed unit that the lookup saw (and not a ghost this very claim has proved: a ghost is never carried to the next
-   claim, so two writers whose lookups are exact choose the same index). With no ghosts that is simply
+   the smallest index not used by a committed unit that the lookup saw (and not a ghost this process has proved). With no ghosts that is simply
    the number of committed units, read in the same query as the stored offsets. A writer whose view is out of date (a zombie after a rebalance,
    a hole in its Kafka stream, an identical retry, a lagging replica) lands on an index that is already used, so Keeper drops its INSERT and its
-   next lookup shows what the winner stored. It replaces the pre-release first-offset tokens. The fence holds only if the lookup is exact: a claim whose lookup is incomplete (a replica or a whole shard
-   silent) holds, with no timeout, until Keeper vouches for it ([condition 3](#how-it-works)). It lasts as long as ClickHouse remembers the
+   next lookup shows what the winner stored. It replaces the pre-release first-offset tokens. The fence lasts as long as ClickHouse remembers the
    token (3,600 s).
    DLQ replay is different: a row that brings its own token keeps it (with `:v<n>` after a lost claim).
 7. **Hits are confirmed.** Whenever a lookup finds hits, a Detail query checks that each is in a committed part and that `time_received`

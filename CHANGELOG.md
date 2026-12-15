@@ -10,10 +10,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 - Fixed, exactly-once mode (unreleased): a partition hand-over could store rows twice. An old owner still writing, whose Kafka stream had a hole,
   claimed at another first offset than the new owner, so their tokens differed and ClickHouse kept both (1,005 rows in one fault run).
   - Tokens are now `<topic>:<partition>:d<YYYYMMDD>:u<n>:s<shards>`, `n` the unit index of the cell (partition, day, shard): the smallest one
-    no committed unit uses. A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)). The fence holds because every claim chooses its index from its own lookup (no ghost is carried from one claim to the next), and because a claim holds without Keeper's word when its lookup is incomplete.
+    no committed unit uses. A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
     The sink holds (blocked `visibility`, WARN) when an insert outcome is unknown, evidence is missing, or its own rows are counted but not
-    confirmable; after its own OK, while a committed part is on no answering replica, or while its lookup is incomplete and Keeper has not vouched for it
-    (every replica of the shard silent), this hold has no timeout (see Known limitations).
+    confirmable; after its own OK, or while a committed part is on no answering replica, this hold has no timeout (see Known limitations).
   - Schema: column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units` in place of `prov_bm`; migration `0215` for clusters that
     ran the pre-release `0203`. It does not materialize the projection: run
     `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units` by hand.
@@ -553,7 +552,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
-- **Exactly-once: a claim no longer goes on with an empty lookup while its whole shard is silent**: a unit claim now holds, with no timeout and `SanzuSinkPartitionBlocked` firing, while its lookup is
+- **Exactly-once: a claim no longer goes on with an empty lookup while its whole shard is silent** (it held back only for a replica that was
+  missing from an otherwise answering shard): a unit claim now holds, with no timeout and `SanzuSinkPartitionBlocked` firing, while its lookup is
   incomplete and Keeper has not vouched for it. A ghost is no longer carried from one claim to the next (a cached ghost could outlive its record and
   make two writers choose different indices); a replay after a delete waits for the records to expire (runbook, backfill).
   <!-- TODO(lead): whether d70c9eb had the same whole-shard-silent hole (U2 will say), and the final wording of this entry -->
