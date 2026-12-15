@@ -82,7 +82,7 @@ func (s *Sink) history(shard int) *shardHistory {
 // historyNext returns 1 + the highest index that a finished INSERT used in the claim's cell in generation gen
 // (0: none), or why it cannot be known yet (the claim holds). A silent server, of this shard or another, does not
 // hold it: its log is read when it answers again (WARN, counted).
-func (s *Sink) historyNext(ctx context.Context, ci claimInfo, gen uint32) (next int, why string, err error) {
+func (s *Sink) historyNext(ctx context.Context, ci claimInfo, gen uint32, usable time.Time) (next int, why string, err error) {
 	fb, ok := s.be.(FinishedBackend)
 	if !ok {
 		return 0, "", nil
@@ -98,13 +98,15 @@ func (s *Sink) historyNext(ctx context.Context, ci claimInfo, gen uint32) (next 
 	if h.to.IsZero() {
 		h.from, h.to = now, now
 	}
-	// back to the start of the day or of the generation, whichever is later
+	// Back to the start of the day, or to the moment the generation could first be used, whichever is later. Not to
+	// the time its number stands for: that can lie in the future (a clock that ran ahead at a raise, or a raise above
+	// such a number), and then nothing would be read.
 	need := s.dayStart(ci.day).Add(-historyDayMargin)
 	if need.After(now) {
 		need = now.Add(-historyAhead).Truncate(historyAhead) // the same for every claim of these 24 h
 	}
-	if g := time.Unix(int64(gen), 0).Add(-clockSkew); gen > 0 && g.After(need) {
-		need = g
+	if f := usable.Add(-clockSkew); gen > 0 && f.After(need) {
+		need = f
 	}
 	for need.Before(h.from) {
 		s.setBlocked(ci.partition, ReasonUnitHistory)
