@@ -268,18 +268,18 @@ func TestPartOriginsSaysWhyIncomplete(t *testing.T) {
 		f          *partLogCH
 		want       string
 	}{
-		{"records do not reach back", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 5, oldest: 100, hosts: shard1}, "not covered: Keeper's oldest deduplication record is 100 s old"},
-		{"no records", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 0, oldest: 0, hosts: shard1}, "not covered: Keeper holds no deduplication records"},
-		{"count edge inside the period", "20261210_1_1_0", func() *partLogCH { f := keeper(nil); f.edgeAge = 300; return f }(), "not covered: the count window's oldest kept record is 300 s old"},
-		{"young overlap", "20261210_7_7_0", keeper(nil, "20261210_7_7_0"), "young: its blocks 7..7 overlap blocks 7..7"},
-		{"unparsable name", "garbage", keeper(nil), "unparsable"},
-		{"no shard hosts", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 500, oldest: 3600}, "the shard's hosts are unknown"},
+		{"records do not reach back", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 5, oldest: 100, hosts: shard1}, "source without event, keeper not covering: Keeper's oldest deduplication record is 100 s old"},
+		{"no records", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 0, oldest: 0, hosts: shard1}, "source without event, keeper not covering: Keeper holds no deduplication records"},
+		{"count edge inside the period", "20261210_1_1_0", func() *partLogCH { f := keeper(nil); f.edgeAge = 300; return f }(), "source without event, keeper not covering: the count window's oldest kept record is 300 s old"},
+		{"young overlap", "20261210_7_7_0", keeper(nil, "20261210_7_7_0"), "source without event, young-overlap: its blocks 7..7 overlap blocks 7..7"},
+		{"unparsable name", "garbage", keeper(nil), "source without event, unparsable"},
+		{"no shard hosts", "20261210_1_1_0", &partLogCH{zkPath: "/z", n: 500, oldest: 3600}, "source without event, hosts unknown"},
 		{"leaf without a token", "20261210_9_9_0", func() *partLogCH {
 			f := keeper([]map[string]any{ev("ch-01", "20261210_9_9_0", "NewPart", "q9", 10)})
 			f.noToken = map[string]bool{"q9": true}
 			return f
-		}(), "INSERT q9 (part 20261210_9_9_0) has no insert_deduplication_token"},
-		{"leaf cap", fmt.Sprintf("20261210_1_%d_1", maxHealLeaves+1), keeper(many), fmt.Sprintf("more than %d INSERT parts (leaf cap)", maxHealLeaves)},
+		}(), "leaf without token: INSERT q9 (part 20261210_9_9_0) has no insert_deduplication_token"},
+		{"leaf cap", fmt.Sprintf("20261210_1_%d_1", maxHealLeaves+1), keeper(many), fmt.Sprintf("leaf cap: the merge history has more than %d INSERT parts", maxHealLeaves)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, complete := tc.f.run(t, []string{tc.part}); complete || !strings.Contains(tc.f.why, tc.want) {

@@ -565,9 +565,9 @@ func TestHealDeniedDetail(t *testing.T) {
 		cause     error
 		want, not string
 	}{
-		{fmt.Errorf("wrapped: %w", ie), "could not be identified", "grants"},
-		{NewCHError(500, 497, "Code: 497. DB::Exception: ACCESS_DENIED"), "grants", "identified"},
-		{errors.New("dial tcp: connection refused"), "kept failing", "grants"},
+		{fmt.Errorf("wrapped: %w", ie), "no_log: read failed, replica unidentified: ", "grants"},
+		{NewCHError(500, 497, "Code: 497. DB::Exception: ACCESS_DENIED"), "no_log: read failed, grants: ", "unidentified"},
+		{errors.New("dial tcp: connection refused"), "no_log: read failed: ", "grants"},
 	}
 	for _, c := range cases {
 		got := healDeniedDetail("system.part_log / system.query_log", c.cause)

@@ -127,7 +127,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		}
 	}
 	if incomplete != "" {
-		s.healCount(ci, HealNoLog, "the history of the parts is incomplete: "+incomplete, PartOrigin{Part: strings.Join(parts, ",")})
+		s.healCount(ci, HealNoLog, "no_log: "+incomplete, PartOrigin{Part: strings.Join(parts, ",")})
 	}
 	now := seenAt
 	topoNow := s.topology()
@@ -319,13 +319,13 @@ func healDeniedDetail(what string, cause error) string {
 	var ie *IdentityError
 	switch {
 	case errors.As(cause, &ie):
-		return what + ": a replica could not be identified (" + ie.Error() + ")"
+		return "no_log: read failed, replica unidentified: " + what + " (" + ie.Error() + ")"
 	case Classify(cause) == ClassConfig:
-		return what + " not readable for the sink's user (grants)"
+		return "no_log: read failed, grants: " + what + " not readable for the sink's user"
 	case cause != nil:
-		return what + ": the read kept failing (" + cause.Error() + ")"
+		return "no_log: read failed: " + what + " (" + cause.Error() + ")"
 	}
-	return what + " not readable"
+	return "no_log: read failed: " + what + " not readable"
 }
 
 func myHostsOf(t Topology, shard int) []string {
