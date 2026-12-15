@@ -123,23 +123,25 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 		// incremental read (historyTTL): until then the sink may not have seen its rows (history.go).
 		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > historyRedo+historyTTL
 		switch {
-		case !l.finished:
-			cause[failedRowPresent] = true // a committed INSERT whose logged row is an error (it failed after it committed), still on a live server
+		case !l.finished && !f.committedQ[l.qid]:
+			// the error row of an attempt that stored nothing is no evidence of a used index
 		case !up:
 			cause["replica_silent_or_just_back"] = true // R4: a silent replica does not hold; read again later
 		case first.Sub(l.flushed) <= historyTTL:
 			// the sink reads new entries when its newest read is historyTTL old; the overlap (historyOverlap) covers the flush
 			cause["log_row_not_read_yet"] = true
+		case !l.finished:
+			cause[failedRowPresent] = true // the error row of an INSERT that committed its raw rows, readable at the lookup
 		default:
 			evidence = true
 		}
 	}
 	live := false // any row of this unit or a later one on a server that is up
 	for _, l := range f.logs.queries {
-		live = live || cell(l) && !f.isDown(l.replica)
+		live = live || cell(l) && !f.isDown(l.replica) && (l.finished || f.committedQ[l.qid])
 	}
 	for _, l := range f.logs.gone {
-		if !l.finished && cell(l.queryRow) {
+		if !l.finished && f.committedQ[l.qid] && cell(l.queryRow) {
 			cause[failedRowGone] = !live
 		}
 		if l.finished && cell(l.queryRow) {

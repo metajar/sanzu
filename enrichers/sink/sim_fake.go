@@ -140,6 +140,7 @@ type fakeCH struct {
 	ops        int
 
 	insertCalls, lookupCalls int
+	committedQ               map[string]bool       // QueryIDs of the attempts that committed their rows to raw
 	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
 	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
 	silentLookups            int                   // lookups answered while every replica of some shard was silent
@@ -724,6 +725,12 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			p.inKeeper = true
 			f.parts = append(f.parts, p)
 			f.logPart(req.QueryID, rep, true)
+			if req.QueryID != "" {
+				if f.committedQ == nil {
+					f.committedQ = map[string]bool{}
+				}
+				f.committedQ[req.QueryID] = true // this attempt stored its rows in raw
+			}
 			if req.Token != "" {
 				f.register(0, k)
 				f.truth.raw[k] = idsOf(rows)

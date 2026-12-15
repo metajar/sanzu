@@ -378,16 +378,21 @@ func TestReuseEvidenceIsJudgedAtTheLastLookup(t *testing.T) {
 func TestFailedRowReuseIsExcusedOnlyStrictly(t *testing.T) {
 	cell := cellGen{0, 20260101, 0, 5}
 	for _, tc := range []struct {
-		name     string
-		del      bool // the operator deleted rows of the cell
-		raise    bool // a raise after the delete
-		finished bool // a finished log row of the unit, readable at the lookup
-		wantFail bool
+		name      string
+		del       bool // the operator deleted rows of the cell
+		raise     bool // a raise after the delete
+		finished  bool // a finished log row of the unit, readable at the lookup
+		wantFail  bool
+		notStored bool // the error row belongs to an attempt that stored nothing
+		late      bool // the error row was written after the claim's last lookup
+		wantRule  string
 	}{
-		{"deleted, no raise, only a failed row: excused", true, false, false, false},
-		{"no delete of the cell: fails (condition 1)", false, false, false, true},
-		{"deleted, then a raise: fails (condition 1)", true, true, false, true},
-		{"a finished row was readable: fails (condition 2)", true, false, true, true},
+		{"deleted, no raise, only a failed row: excused", true, false, false, false, false, false, failedRowPresent},
+		{"no delete of the cell: fails (condition 1)", false, false, false, true, false, false, ""},
+		{"deleted, then a raise: fails (condition 1)", true, true, false, true, false, false, ""},
+		{"a finished row was readable: fails (condition 2)", true, false, true, true, false, false, ""},
+		{"an error row of an attempt that stored nothing selects no rule: fails", true, false, false, true, true, false, ""},
+		{"an error row written after the last lookup does not select it: not read yet", true, false, false, false, false, true, "log_row_not_read_yet"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := newVClock()
@@ -406,11 +411,21 @@ func TestFailedRowReuseIsExcusedOnlyStrictly(t *testing.T) {
 			}
 			old := clock.Now().Add(-10 * time.Minute)
 			ct := claimToken{units: true, day: cell.day, gen: cell.gen, shard: 1, n: 0}
-			f.logs.queries = append(f.logs.queries, queryRow{ct: ct, replica: "ch-1-1", at: old, flushed: old, finished: tc.finished})
-			f.noteUse(k, 0, cell.gen, 1, "")
+			f.committedQ = map[string]bool{"q1": !tc.notStored}
+			flushed := old
+			f.lookedAt, f.claimLook = map[lookKey]time.Time{{1, 0, 7}: clock.Now().Add(-time.Minute)}, map[string]time.Time{}
+			if tc.late {
+				flushed = clock.Now() // after the claim's last lookup
+			}
+			f.logs.queries = append(f.logs.queries, queryRow{ct: ct, replica: "ch-1-1", at: old, flushed: flushed, finished: tc.finished, qid: "q1"})
+			f.sending(1, InsertRequest{Partition: 0, QueryID: "q2", Rows: []*Row{{Partition: 0, Offset: 7}}})
+			f.noteUse(k, 0, cell.gen, 1, "q2")
 			failed := len(f.truth.unnamed)+len(f.truth.shown) > 0
 			if failed != tc.wantFail {
 				t.Errorf("failed=%v, want %v (unnamed %v, shown %v)", failed, tc.wantFail, f.truth.unnamed, f.truth.shown)
+			}
+			if tc.wantRule != "" && f.truth.rules[tc.wantRule] != 1 {
+				t.Errorf("want the rule %s, got %v", tc.wantRule, f.truth.rules)
 			}
 		})
 	}

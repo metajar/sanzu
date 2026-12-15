@@ -24,6 +24,7 @@ type queryRow struct {
 	at       time.Time // event_time
 	flushed  time.Time // readable from then on
 	finished bool      // type = QueryFinish
+	qid      string    // the INSERT attempt it belongs to (its QueryID)
 }
 
 // goneRow: a query_log row that was removed: "lost" (loseLogs) or "crash" (never flushed).
@@ -105,7 +106,7 @@ func (f *fakeCH) logQuery(req InsertRequest, rep, initiator string, finished boo
 		if f.isDown(r) {
 			continue // it went down while it worked on the INSERT
 		}
-		f.logs.queries = append(f.logs.queries, queryRow{ct: ct, replica: r, at: now, flushed: now.Add(f.flushLag()), finished: finished})
+		f.logs.queries = append(f.logs.queries, queryRow{ct: ct, replica: r, at: now, flushed: now.Add(f.flushLag()), finished: finished, qid: req.QueryID})
 	}
 }
 
