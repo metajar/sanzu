@@ -39,6 +39,7 @@ test: ## Unit-level checks that need no running stack
 	python3 generator/flowgen.py --selftest
 	python3 tests/eo_lib.py --selftest
 	python3 tests/connect_watch_selftest.py
+	python3 tests/insert_faults_selftest.py
 	tests/loadtest_static.sh
 	cd enrichers/build/connect && go test -count=1 ./golden/ ./flow/
 	tests/connect_patches.sh
@@ -110,7 +111,7 @@ dlq-replay: ## Inspect/re-send flows-dlq on the running stack, e.g. ARGS="--dry-
 	docker run --rm --network "$(or $(shell sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null),docker)_default" \
 		-e SANZU_DELIVERY -e CLICKHOUSE_URLS -e CLICKHOUSE_USER -e CLICKHOUSE_PASSWORD -v "$(CURDIR)/connect:/connect:ro" --entrypoint sh sanzu-connect:$(SANZU_VERSION) /connect/dlq/replay.sh $(ARGS)
 
-.PHONY: test-eo-faults test-eo-2shard
+.PHONY: test-eo-faults test-eo-2shard test-eo-shard-down
 test-insert-faults: up ## Start the stack, then the at-least-once control of the fault matrix: nothing missing, rollups = raw, duplicates reported (~6 min; docs/benchmarks/insert-faults.md)
 	SANZU_DELIVERY=at-least-once python3 tests/insert_faults.py
 
@@ -121,6 +122,12 @@ test-eo-2shard: ## Recreate the stack as 2 shards x 2 replicas, run retry-block,
 	$(COMPOSE) down -v
 	$(COMPOSE) -f deploy/docker/compose.2shard.yaml up -d --wait --build
 	SANZU_SHARDS=2 SANZU_DELIVERY=exactly-once FAULTS="retry-block connect-kill rebalance-stall group-reset" python3 tests/insert_faults.py; rc=$$?; \
+		$(COMPOSE) -f deploy/docker/compose.2shard.yaml down -v; exit $$rc
+
+test-eo-shard-down: ## Recreate the stack as 2 shards x 2 replicas, stop shard 2 for longer than the deduplication records live (SHARD_DOWN_S, default 65 min), then remove it (~1.5 h)
+	$(COMPOSE) down -v
+	$(COMPOSE) -f deploy/docker/compose.2shard.yaml up -d --wait --build
+	SANZU_SHARDS=2 SANZU_DELIVERY=exactly-once FAULTS=shard-down python3 tests/insert_faults.py; rc=$$?; \
 		$(COMPOSE) -f deploy/docker/compose.2shard.yaml down -v; exit $$rc
 
 test-provenance: up ## Start the stack, then check every stored flow names its flows-raw record and the provenance audit finds injected duplicates and gaps (leaves it running)

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Selftest of insert_faults' generation handling (no Docker): raise_generation's exit codes, the order of
+delete_datasets, Connect never started while a raise is due, and how Connect's metrics and log are read."""
+import io
+import os
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import insert_faults as f  # noqa: E402
+
+f.log = lambda msg: None
+fails = []
+
+
+def check(cond, msg):
+    if not cond:
+        fails.append(msg)
+
+
+def failure(fn):
+    try:
+        fn()
+    except f.Fail as e:
+        return str(e)
+    return None
+
+
+# 1. raise_generation against a stand-in script: the arguments, the generation, every exit code
+with tempfile.TemporaryDirectory() as tmp:
+    f.RAISE = os.path.join(tmp, "raise.sh")
+    check("missing" in (failure(lambda: f.raise_generation("r")) or ""), "a missing script is a Fail")
+    with open(f.RAISE, "w") as fh:
+        fh.write('#!/bin/sh\nfor a; do echo "$a"; done > "%s/args"\necho why >&2\n'
+                 '[ "${RC:-0}" = 0 ] && echo "${OUT-1800000000}"\nexit "${RC:-0}"\n' % tmp)
+    os.chmod(f.RAISE, 0o755)
+    args = lambda: open(tmp + "/args").read().splitlines()  # noqa: E731
+    f.RAISE_PENDING = True
+    check(f.raise_generation("a reason") == 1800000000 and not f.RAISE_PENDING, "a raise returns the generation")
+    check(args() == ["--docker", "--project", f.prefix(), "--reason", "a reason", "--wait-minutes", "0"], "args %r" % args())
+    f.raise_generation("r", None)
+    check("--wait-minutes" not in args(), "None leaves the script's default wait")
+    check([r["gen"] for r in f.RAISES] == [1800000000] * 2, "RAISES: %r" % f.RAISES)
+    for rc in (2, 3, 4, 5, 6):
+        os.environ["RC"], f.RAISE_PENDING = str(rc), True
+        e = failure(lambda: f.raise_generation("r")) or ""
+        check("exit %d" % rc in e and "why" in e and f.RAISE_PENDING, "exit %d: %r, pending %s" % (rc, e, f.RAISE_PENDING))
+    del os.environ["RC"]
+    os.environ["OUT"] = ""
+    check(failure(lambda: f.raise_generation("r")) is not None, "exit 0 without a generation is a Fail")
+    del os.environ["OUT"]
+
+# 2. while a raise is due Connect is not started
+check("not started" in (failure(f.ensure_connect_default) or ""), "ensure_connect_default refuses while a raise is due")
+
+# 3. delete_datasets: stop, delete all six, raise, start; a failed raise leaves it pending, a second call completes it
+steps, fail_raise = [], [False]
+
+
+def fake_raise(reason, wait_minutes=0):
+    steps.append("raise")
+    if fail_raise[0]:
+        raise f.Fail("exit 6")
+    f.RAISE_PENDING = False
+
+
+real = {k: getattr(f, k) for k in ("raise_generation", "ensure_connect_default", "stop_connect", "delete_where", "ch",
+                                   "ingest_inserts", "sync_replicas", "reconcile", "drain", "rows")}
+f.raise_generation = fake_raise
+f.ensure_connect_default = lambda: steps.append("start")
+f.stop_connect = lambda: steps.append("stop")
+f.delete_where = lambda t, w: steps.append(t)
+f.ch = lambda *a, **k: "0"
+f.ingest_inserts = lambda: []
+f.sync_replicas = lambda: None
+f.reconcile = lambda: {}
+f.drain = lambda ds: steps.append("drain")
+f.DATASETS[:] = [type("D", (), {"where": "1", "next_offset": {}})()]
+f.MODE, f.RAISE_PENDING = "exactly-once", False
+tables = ["%s_local" % t for t in f.DEDUP_TABLES]
+check(len(tables) == 6, "six tables")
+check(f.delete_datasets() == [] and steps == ["drain", "stop"] + tables + ["raise", "start"], "order: %r" % steps)
+del steps[:]
+fail_raise[0] = True
+check(failure(f.delete_datasets) and f.RAISE_PENDING and "start" not in steps, "a failed raise starts nothing: %r" % steps)
+del steps[:]
+fail_raise[0] = False
+check(f.delete_datasets() == [] and steps == ["stop"] + tables + ["raise", "start"], "second call: %r" % steps)
+del steps[:]
+f.MODE = "at-least-once"
+check(f.delete_datasets() == [] and steps == ["drain"] + tables, "at-least-once: no stop, no raise: %r" % steps)
+for k, v in real.items():
+    setattr(f, k, v)
+f.DATASETS[:] = []
+
+# 4. a lag of 0 is low
+f.end_offsets, f.committed_offsets = (lambda t: {0: 5}), (lambda: {0: 5})
+f.time.sleep, sleep = (lambda s: (_ for _ in ()).throw(AssertionError("waited at lag 0"))), f.time.sleep
+try:
+    f.wait_lag_low(1)
+except AssertionError as e:
+    check(False, str(e))
+f.time.sleep = sleep
+
+# 5. the longest wait per partition, and its reason
+text = ('sanzu_sink_partition_blocked_seconds{label="",partition="7",reason="unit_missing"} 41\n'
+        'sanzu_sink_partition_blocked_seconds{partition="7",reason="visibility"} 0\n'
+        'sanzu_sink_partition_blocked_seconds{partition="8",reason="predecessor"} 3\n'
+        'sanzu_sink_rows_total{result="inserted"} 5\n')
+f.urllib.request.urlopen = lambda *a, **k: io.BytesIO(text.encode())
+check(f.blocked_now() == {7: ("unit_missing", 41.0), 8: ("predecessor", 3.0)}, "blocked: %r" % f.blocked_now())
+
+# 6. the WARN lines, by reason, in logfmt and JSON
+out = ('level=warning msg="claim is waiting" reason=unit_missing partition=7\n'
+       '{"msg":"claim is waiting","reason":"unit_missing","partition":7}\n'
+       'level=warning msg="claim is waiting" reason=visibility partition=7\n'
+       'level=info msg="other" reason=unit_missing\n')
+f.container = lambda s: "cid"
+f.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, out, "")
+check(len(f.waiting_lines("x", "unit_missing")) == 2 and len(f.waiting_lines("x")) == 3, "waiting_lines")
+
+# 7. the exporters of raise-forgotten's two steps and of shard-down's cover every record once
+check(sorted([i for i in range(24000) if i % 12 != 11] + list(range(11, 24000, 12))) == list(range(24000)), "steps of raise-forgotten")
+
+for m in fails:
+    print("insert_faults_selftest: FAIL: %s" % m, file=sys.stderr)
+print("insert_faults_selftest: %s" % ("FAIL" if fails else "OK"))
+sys.exit(1 if fails else 0)

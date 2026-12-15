@@ -37,6 +37,16 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
                 must count every block once (an ALTER on a view changes its pushes' dedup token
                 until a restart unless the migration renames it; docs/benchmarks/enricher-rollups.md)
 
+  raise-forgotten
+                a (partition, day) cell holds at least 2 units; with Connect stopped the top one is deleted from
+                raw and every view target and its offsets are replayed WITHOUT raising the generation: the cell
+                must hold for HOLD_S (reason unit_missing, WARN in Connect's log), then, after a raise, drain
+  delete-and-replay
+                the documented operator procedure on a whole hour, with the default --wait-minutes: nothing may be
+                sent before usable_from, then the hour is replayed exactly
+  shard-down    (SANZU_SHARDS=2 only, else skipped) both replicas of shard 2 stopped for SHARD_DOWN_S while records
+                for both shards are produced: shard 2's records hold with no timeout, shard 1 goes on
+
 Records are stamped in a closed hour, so the rollup reconciliation (sanzu.rollup_reconcile)
 checks them: it is refreshed after each fault. At the end the test's rows are deleted from raw
 and the rollups and the table settings are reset (also after a failure), and both are verified.
@@ -71,7 +81,8 @@ Connect's logs are kept in EO_LOG_DIR (default .ci-logs/eo-faults/<UTC time>/): 
 at the end of each attempt, <fault>[#attempt].connect.<n>.log for a container removed before that, and
 <fault>[#attempt].<clone>.log for each extra Connect.
 
-Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40), MV_MIGRATION
+Environment: RECORDS (150000 per fault), FAULTS (space separated), STALL_S (40), HOLD_S (300), SHARD_DOWN_S
+(default replicated_deduplication_window_seconds + 300), MV_MIGRATION
 (the migration retry-block-restart applies again; default clickhouse/migrations/0303_enrich_rollups.sql),
 ENV_FILE (./.env), REPORT_JSON (write the results there), KEEP=1 (leave the test rows in),
 SABOTAGE (proof that the checks can fail, applied before counting: lose-raw, alter-raw,
@@ -115,7 +126,9 @@ T2_FAULTS = ["retry-block", "ch-kill", "connect-kill", "connect-kill-ch-down", "
 EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data", "mv-race", "midnight", "midnight-alt", "sigterm-during-unknown-insert", "catch-up",
              "rebalance-join", "rebalance-leave-kill", "rebalance-leave-graceful", "rebalance-stall",
              "zombie-late", "replica-down-wait", "replica-down-timeout", "group-reset", "replay-late",
-             "data-error-bisect", "dlq-replay-twice"]
+             "data-error-bisect", "dlq-replay-twice",
+             # new ones at the end: a fault's position is in its exporters' addresses
+             "raise-forgotten", "delete-and-replay", "shard-down"]
 ALL_FAULTS = T2_FAULTS + EO_FAULTS
 # at-least-once is the control: accuracy-guard's faults only
 FAULTS = os.environ.get("FAULTS", " ".join(T2_FAULTS if MODE == "at-least-once" else ALL_FAULTS)).split()
@@ -127,7 +140,6 @@ KEEP = os.environ.get("KEEP") == "1"
 ORIGINAL_WINDOW = None  # replicated_deduplication_window at the start of the run (None = unset)
 DATASETS = []  # every dataset produced by this run, for the final cleanup
 HOUR = 0  # start of the hour the records are stamped in
-GENERATOR_STOPPED = []
 EXPORTERS = 12
 SHARDS = int(os.environ.get("SANZU_SHARDS", "1"))
 REPLICAS = ("clickhouse-01", "clickhouse-02") + (("clickhouse-03", "clickhouse-04") if SHARDS == 2 else ())
@@ -136,7 +148,8 @@ RAW = "sanzu.flows_local" if SHARDS == 1 else "sanzu.flows"  # what a harness qu
 ROLLUPS = ("flows_1m", "flows_5m", "flows_1h")
 # every table a materialized view of flows_local writes (0211's sketches too): each keeps its own deduplication
 # records, and the window settings must be the same on all of them (0216 sets all six)
-DEDUP_TABLES = ("flows",) + ROLLUPS + ("flows_distinct_5m", "flows_distinct_1h")
+SKETCHES = ("flows_distinct_5m", "flows_distinct_1h")  # 0211: uniqCombined64(14) states of src_addr / dst_addr
+DEDUP_TABLES = ("flows",) + ROLLUPS + SKETCHES
 DEDUP_WINDOW = 250000  # replicated_deduplication_window of all six (0216); the sink refuses to start on another
 RAISE = os.path.join(ROOT, "clickhouse", "raise_generation.sh")
 RAISES = []  # every generation raised: {"fault": LOG_LABEL, "reason", "gen", "wait_minutes"}
@@ -479,11 +492,11 @@ def committed_offsets():
 class Dataset:
     """The records of one fault: identity is (exporter, sequence number)."""
 
-    def __init__(self, nonce, fid, n, midnight=False, bad=(), alternate=False):
+    def __init__(self, nonce, fid, n, midnight=False, bad=(), alternate=False, hour=None):
         self.n = n
         self.midnight, self.alternate = midnight, alternate
         self.bad = set(bad)  # records a constraint rejects: they go to the DLQ, not to raw
-        self.reconciles = not midnight  # rollup_reconcile only looks at the test hour
+        self.reconciles = not midnight and hour in (None, HOUR)  # rollup_reconcile only looks at the test hour
         # fd5a:<nonce>:<fault>:<kind 1=exporter 2=source>::<number>
         base = bytes([0xFD, 0x5A]) + nonce.to_bytes(4, "big") + bytes([0, fid])
         self.exp_base = base + bytes([0, 1, 0, 0])
@@ -495,7 +508,7 @@ class Dataset:
         self.offset = {}  # sequence number -> (partition, offset), filled by produce()
         # records span 4 minutes around this 5-minute boundary (midnight: the last day boundary at
         # least 2 hours back, so the records straddle two day partitions)
-        self.boundary = last_midnight() if midnight else free_boundary()
+        self.boundary = last_midnight() if midnight else free_boundary(hour)
         self.window = (self.boundary - 120, self.boundary + 120)  # holds every time_of()
         DATASETS.append(self)
 
@@ -534,12 +547,15 @@ class Dataset:
     def seq_of_hex(self, text):
         return int(text[-8:], 16)
 
-    def produce(self):
-        """Produce to flows-raw (key = exporter address) and read back each record's offset."""
+    def produce(self, only=None, partition=None):
+        """Produce to flows-raw (key = exporter address) and read back each record's offset. `only`: the sequence
+        numbers of this call (default all; a fault that produces in steps must cover every one in the end);
+        `partition`: all of them to this partition instead of the key's."""
+        wanted = range(self.n) if only is None else list(only)
         t0 = (int(time.time()) - 5) * 1000  # Kafka record timestamps are wall clock
         keys = [e.encode() for e in self.exp_text]
         parts = []
-        for i in range(self.n):
+        for i in wanted:
             msg = flowpb.encode({
                 "type": "IPFIX", "time_received_ns": self.time_of(i) * 10**9,
                 "time_flow_start_ns": (self.time_of(i) - 10) * 10**9,
@@ -551,7 +567,7 @@ class Dataset:
             parts.append(keys[i % EXPORTERS] + b"|SZK|" + flowpb.record(msg))
         run(["docker", "run", "--rm", "-i", "--network", NETWORK, KCAT_IMAGE, "-b", "kafka:9092",
              "-t", "flows-raw", "-P", "-K", "|SZK|", "-D", "|SZR|", "-X", "acks=all",
-             "-X", "topic.partitioner=murmur2_random"], data=b"|SZR|".join(parts))
+             "-X", "topic.partitioner=murmur2_random"] + (["-p", str(partition)] if partition is not None else []), data=b"|SZR|".join(parts))
         out = run(["docker", "run", "--rm", "--network", NETWORK, KCAT_IMAGE, "-b", "kafka:9092",
                    "-t", "flows-raw", "-C", "-e", "-q", "-o", "s@%d" % t0, "-f", "%p %o %S\n%s"],
                   timeout=180)
@@ -564,8 +580,9 @@ class Dataset:
             at = value.find(self.src_base)
             if at >= 0:
                 self.offset[int.from_bytes(value[at + 12:at + 16], "big")] = (p, o)
-        if len(self.offset) != self.n:
-            raise Fail("read back %d of %d produced records from flows-raw" % (len(self.offset), self.n))
+        lost = sum(i not in self.offset for i in wanted)
+        if lost:
+            raise Fail("read back %d of %d produced records from flows-raw" % (len(wanted) - lost, len(wanted)))
         self.partitions = sorted({p for p, _ in self.offset.values()})
         self.next_offset = {p: max(o for q, o in self.offset.values() if q == p) + 1
                             for p in self.partitions}
@@ -631,17 +648,31 @@ def choose_hour(needed, checked_only):
                                                    " (mv-race needs one of the 3 checked hours)" if checked_only else ""))
 
 
-def free_boundary():
-    """A 5-minute boundary of HOUR whose window holds no row and no other dataset's records,
+def empty_hour(back=24):
+    """Start of the newest closed hour in which raw and every view target hold no row at all. delete-and-replay
+    deletes a whole hour and replays it from its first offset: other rows there would be deleted too, and the span of
+    Kafka offsets they come from may hold records of earlier faults that were deleted on purpose."""
+    now = current_hour()
+    for k in range(1, back + 1):
+        hour = now - 3600 * k
+        if not any(int(ch("SELECT count() FROM sanzu.%s WHERE time_received >= toDateTime(%d) AND time_received < "
+                          "toDateTime(%d)" % (t, hour, hour + 3600))) for t in DEDUP_TABLES):
+            return hour
+    raise Fail("no hour without any row among the last %d closed ones" % back)
+
+
+def free_boundary(hour=None):
+    """A 5-minute boundary of `hour` (default HOUR) whose window holds no row and no other dataset's records,
     so the provenance audit over that window sees one fault."""
+    hour = HOUR if hour is None else hour
     taken = {d.boundary for d in DATASETS}
-    for b in range(HOUR + 300, HOUR + 3600, 300):
+    for b in range(hour + 300, hour + 3600, 300):
         if b not in taken and not int(ch(
                 "SELECT count() FROM sanzu.flows WHERE time_received >= toDateTime(%d) "
                 "AND time_received < toDateTime(%d)" % (b - 120, b + 120))):
             return b
     raise Fail("no free 5-minute window left in the test hour %s (free at the start: see 'test hour' above)"
-               % time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(HOUR)))
+               % time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(hour)))
 
 
 def ipv6_text(b):
@@ -1122,16 +1153,17 @@ def wait_lag_low(limit=5000):
         ends, committed = end_offsets("flows-raw"), committed_offsets()
         return sum(max(0, e - committed.get(p, 0)) for p, e in ends.items())
 
-    got = wait("consumer lag stays above %d" % limit, lambda: (lambda l: l if l < limit else None)(lag()), 900, every=5)
+    got = wait("consumer lag stays above %d" % limit, lambda: (
+        lambda l: str(l) if l < limit else None)(lag()), 900, every=5)  # str: a lag of 0 is an answer too
     log("consumer lag before the fault: %s" % got)
 
 
-def start_backlog(ds, after_start=None, on_ready=None, before_start=None):  # noqa: F811 (replaces the T2 version: a hook after Connect is up)
+def start_backlog(ds, after_start=None, on_ready=None, before_start=None, produce=None):  # noqa: F811 (replaces the T2 version: a hook after Connect is up)
     """Produce with Connect stopped, so the fault hits a Connect that is inserting flat out."""
     wait_lag_low()
     cid = container("connect")
     run(["docker", "stop", "-t", "60", cid])
-    ds.produce()
+    (produce or ds.produce)()
     if before_start:  # armed before Connect exists: its first INSERT is the one that hangs
         before_start()
     run(["docker", "start", cid])
@@ -1505,6 +1537,20 @@ def fault_replica_down(ds, info, meter, timeout):
              180, every=2)
 
 
+def set_group_offsets(offsets):
+    """Reset the stopped consumer group to {partition: offset}; the other partitions keep theirs. Fails if Kafka did
+    not take an offset (the tool moves one that retention has deleted)."""
+    csv = "\n".join("flows-raw,%d,%d" % (p, o) for p, o in sorted(offsets.items()))
+    run(COMPOSE + ["exec", "-T", "kafka", "sh", "-c",
+                   "printf '%s\\n' > /tmp/reset.csv && KAFKA_HEAP_OPTS=-Xmx64m "
+                   "/opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group sanzu-connect "
+                   "--reset-offsets --from-file /tmp/reset.csv --execute" % csv], timeout=60)
+    got = committed_offsets()
+    wrong = {p: (o, got.get(p)) for p, o in offsets.items() if got.get(p) != o}
+    if wrong:
+        raise Fail("the group's offsets were not reset as asked, {partition: (wanted, committed)}: %s" % wrong)
+
+
 def reset_group(ds, to="start"):
     """Stop Connect, reset the group's offsets (to the first record of the test, per partition;
     to='earliest': to the start of the topic), start Connect."""
@@ -1513,12 +1559,7 @@ def reset_group(ds, to="start"):
         kafka_tool("kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group sanzu-connect "
                    "--topic flows-raw --reset-offsets --to-earliest --execute")
     else:
-        first = {p: min(o for q, o in ds.offset.values() if q == p) for p in ds.partitions}
-        csv = "\n".join("flows-raw,%d,%d" % (p, o) for p, o in first.items())
-        run(COMPOSE + ["exec", "-T", "kafka", "sh", "-c",
-                       "printf '%s\\n' > /tmp/reset.csv && KAFKA_HEAP_OPTS=-Xmx64m "
-                       "/opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server kafka:9092 --group sanzu-connect "
-                       "--reset-offsets --from-file /tmp/reset.csv --execute" % csv], timeout=60)
+        set_group_offsets({p: min(o for q, o in ds.offset.values() if q == p) for p in ds.partitions})
     run(["docker", "start", container("connect")])
     wait_healthy("connect")
 
@@ -1729,6 +1770,363 @@ def fault_dlq_replay_twice(ds, info):
     info["replay_stored"] = (after1, after2)
     ds.set_bad(())  # the row is stored now: measure() expects every record, once
 
+
+
+# ---------------------------------------------------------------- generation faults (no unit index is used twice)
+
+HOLD_S = int(os.environ.get("HOLD_S", "300"))  # raise-forgotten: how long the cell is watched holding
+HOLD_START_S = 180  # a restarted Connect must show the hold within this
+BLOCKED = "sanzu_sink_partition_blocked_seconds"
+# TODO(lead): check these against am/sink-generation once U2's sink is there (it was empty when this was written).
+REASON_UNIT_MISSING = "unit_missing"  # spec R4
+REASON_NOT_USABLE = None  # the reason before usable_from: not named in the spec; None = any but NOT_A_HOLD
+REASONS_SHARD_SILENT = ("visibility", "transient")  # a whole shard not answering (R2)
+NOT_A_HOLD = ("predecessor", "transient", "config")  # what cannot stand for the hold before usable_from
+
+
+def blocked_now():
+    """{partition: (reason, seconds)} of the stack's Connect, its longest wait per partition; None: no answer."""
+    try:
+        with urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=5) as r:
+            series = eo_lib.parse_metrics(r.read().decode())
+    except Exception:  # starting, or stopped
+        return None
+    out = {}
+    for key, v in series.items():
+        if key.partition("{")[0] == BLOCKED and v > 0:
+            p, reason = (re.search(r'[{,]%s="([^"]*)"' % k, key) for k in ("partition", "reason"))
+            if p and reason and v > out.get(int(p.group(1)), ("", 0))[1]:
+                out[int(p.group(1))] = (reason.group(1), v)
+    return out
+
+
+def waiting_lines(since, reason=None):
+    """Connect's WARN lines 'claim is waiting' since `since` (with this reason, if given)."""
+    p = subprocess.run(["docker", "logs", "--since", since, container("connect")], capture_output=True, text=True,
+                       timeout=60)
+    return [l for l in (p.stdout + p.stderr).splitlines() if "claim is waiting" in l
+            and (reason is None or re.search(r"""\breason["']?[=:]\s*["']?%s\b""" % re.escape(reason), l))]
+
+
+def utc_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def flush_logs():
+    for r in REPLICAS:
+        system_on(r, "SYSTEM FLUSH LOGS")
+
+
+def stop_generators():
+    """Stop the stack's own flow generators; returns the containers to start again."""
+    ids = run(COMPOSE + ["ps", "-q", "generator", "flowgen"]).decode().split()
+    if ids:
+        run(["docker", "stop", "-t", "10"] + ids)
+    return ids
+
+
+def all_rows(where, tables=DEDUP_TABLES):
+    """{table: rows matching `where`, summed over every replica}."""
+    return {t: int(ch("SELECT count() FROM clusterAllReplicas(sanzu, sanzu.%s_local) WHERE %s" % (t, where)))
+            for t in tables}
+
+
+def cell_units(partition, day, mine):
+    """Per shard, the units of the newest generation in a cell, ascending: [unit, rows, rows matching `mine`]
+    (unit: the index + 1)."""
+    out = {}
+    for r in LEADERS:
+        got = [[int(x) for x in row] for row in rows(
+            "SELECT toUInt64(sanzu_unit) AS u, count(), countIf(%s) FROM %s WHERE kafka_partition = %d "
+            "AND toYYYYMMDD(time_received) = %d AND sanzu_unit > 0 GROUP BY u ORDER BY u"
+            % (mine, on(r, "flows"), partition, day))]
+        newest = max([u >> 32 for u, _, _ in got] or [0])
+        out[r] = [[u & 0xFFFFFFFF, n, m] for u, n, m in got if u >> 32 == newest]
+    return out
+
+
+def fault_raise_forgotten(ds, info):
+    """The operator deletes a whole unit and replays it, and forgets the raise. Records of 11 exporters, then (once
+    they are stored) those of the 12th, all to one partition with no live traffic: the 12th's are then the cell's
+    top unit and share no rollup or sketch row with another, so that they can be deleted exactly everywhere."""
+    bad = info.setdefault("violations", [])
+    last = EXPORTERS - 1
+    top = "exporter_address = toIPv6('%s')" % ds.exp_text[last]
+    part = ds.exp_base[7] % len(end_offsets("flows-raw"))  # byte 7 is the fault's id: any partition does
+    stopped = stop_generators()
+    try:
+        wait_lag_low(1)
+        start_backlog(ds, produce=lambda: ds.produce([i for i in range(ds.n) if i % EXPORTERS != last], part))
+        drain(ds)
+        settle()
+        base_rows = all_rows(ds.where, ("flows",))["flows"]
+        start_backlog(ds, produce=lambda: ds.produce(range(last, ds.n, EXPORTERS), part))
+        drain(ds)
+        settle()
+        info["stored_at_fault"] = ds.n
+        day = int(ch("SELECT any(toYYYYMMDD(time_received)) FROM %s WHERE %s" % (RAW, ds.where)))
+        cell = "kafka_partition = %d AND toYYYYMMDD(time_received) = %d" % (part, day)
+        units = cell_units(part, day, top)
+        deleted = {r: [u for u, _, m in got if m] for r, got in units.items()}
+        note = info["window"] = {"partition": part, "day": day, "units": units, "deleted_units": deleted}
+        for r, got in units.items():
+            if [u for u, _, _ in got] != list(range(1, len(got) + 1)):
+                bad.append("raise-forgotten: the committed units of partition %d day %d on %s are not 1..N: %s"
+                           % (part, day, r, [u for u, _, _ in got]))
+            k = len(deleted[r])
+            if not k or k == len(got) or any(n != m for _, n, m in got[-k:]):
+                raise Miss("raise-forgotten: on %s the replayed records are not exactly the top unit(s) above at "
+                           "least one other: [unit, rows, of them replayed] %s" % (r, got))
+
+        stop_connect()
+        wait("INSERTs by sanzu_ingest still running", lambda: not ingest_inserts(), 120, every=2)
+        for t in DEDUP_TABLES:
+            delete_where("%s_local" % t, top)
+        sync_replicas()
+        left = all_rows(top)
+        if any(left.values()) or all_rows(ds.where, ("flows",))["flows"] != base_rows:
+            raise Fail("raise-forgotten: the deletes left %s, or removed rows of other units" % left)
+        cell_rows = all_rows(cell, ("flows",))["flows"]
+        first = min(ds.offset[i][1] for i in range(last, ds.n, EXPORTERS))
+        set_group_offsets({part: first})
+        flush_logs()  # a new process knows the used indexes from query_log only
+        since = utc_now()
+        run(["docker", "start", container("connect")])
+
+        # no raise: the cell must hold
+        t0, held_at, answered, unblocked, seen = time.time(), None, 0, 0, {}
+        while True:
+            now_rows = all_rows(cell, ("flows",))["flows"]
+            if now_rows != cell_rows:
+                bad.append("raise-forgotten: the cell took rows with no raise after its top unit was deleted (%d rows "
+                           "over all replicas, %d before) %d s after Connect's start"
+                           % (now_rows, cell_rows, time.time() - t0))
+                break
+            blocked = blocked_now()
+            if blocked is not None:
+                answered += 1
+                reason, sec = blocked.get(part, (None, 0))
+                if reason:
+                    seen[reason] = max(sec, seen.get(reason, 0))
+                if reason == REASON_UNIT_MISSING:
+                    held_at = held_at or time.time()
+                elif held_at:
+                    unblocked += 1
+            if held_at and time.time() - held_at >= HOLD_S:
+                if reason_now(blocked, part) != REASON_UNIT_MISSING:
+                    bad.append("raise-forgotten: partition %d no longer shows reason=%s after %d s: %s"
+                               % (part, REASON_UNIT_MISSING, HOLD_S, blocked))
+                break
+            if not held_at and time.time() - t0 > HOLD_START_S:
+                bad.append("raise-forgotten: no %s{partition=\"%d\",reason=\"%s\"} within %d s of Connect's start "
+                           "(reasons seen for it: %s; scrapes answered: %d)"
+                           % (BLOCKED, part, REASON_UNIT_MISSING, HOLD_START_S, seen or "none", answered))
+                break
+            time.sleep(5)
+        committed = committed_offsets().get(part, 0)
+        if committed > first:
+            bad.append("raise-forgotten: offset %d of partition %d was committed past the held record %d"
+                       % (committed, part, first))
+        warn = waiting_lines(since, REASON_UNIT_MISSING)
+        if not warn:
+            bad.append("raise-forgotten: no WARN 'claim is waiting' with reason %s in Connect's log" % REASON_UNIT_MISSING)
+        view_rows = all_rows(top, DEDUP_TABLES[1:])
+        if any(view_rows.values()):
+            bad.append("raise-forgotten: rows reached the view targets during the hold: %s" % view_rows)
+        note.update(replayed_from_offset=first, held_s=round(time.time() - held_at) if held_at else 0,
+                    blocked_max_s_by_reason=seen, polls_not_unit_missing_after_the_first=unblocked,
+                    warn_sample=warn[:2])
+        try:
+            note["alert_states"] = alert_state("SanzuSinkPartitionBlocked", reason=REASON_UNIT_MISSING)
+        except Exception as e:  # reported, not judged
+            note["alert_states"] = str(e)[:200]
+
+        stop_connect()
+        wait("INSERTs by sanzu_ingest still running", lambda: not ingest_inserts(), 120, every=2)
+        note["raised_to"] = raise_generation("insert_faults raise-forgotten: the raise that was forgotten")
+        ensure_connect_default()
+        # run_one drains, settles and judges: raw and every rollup exact, no duplicate
+    finally:
+        if stopped:
+            run(["docker", "start"] + stopped)
+
+
+def reason_now(blocked, partition):
+    return (blocked or {}).get(partition, (None, 0))[0]
+
+
+def hour_state(hour):
+    """What raw and the five view targets hold for a whole hour, per replica: the numbers a replay must restore."""
+    where = "time_received >= toDateTime(%d) AND time_received < toDateTime(%d)" % (hour, hour + 3600)
+    what = dict({t: "sum(flow_count), sum(bytes), sum(packets)" for t in ROLLUPS},
+                flows="count(), uniqExact(kafka_partition, kafka_offset), sum(bytes), sum(packets)",
+                **{t: "uniqCombined64Merge(14)(src_addrs), uniqCombined64Merge(14)(dst_addrs)" for t in SKETCHES})
+    return {r: {t: rows("SELECT %s FROM %s WHERE %s" % (what[t], on(r, t), where))[0] for t in DEDUP_TABLES}
+            for r in REPLICAS}
+
+
+def fault_delete_and_replay(ds, info):
+    """The operator procedure of docs/delivery.md, step by step, on the dataset's whole hour (no other rows: see
+    empty_hour)."""
+    global RAISE_PENDING
+    bad = info.setdefault("violations", [])
+    hour = ds.boundary - ds.boundary % 3600
+    where = "time_received >= toDateTime(%d) AND time_received < toDateTime(%d)" % (hour, hour + 3600)
+    start_backlog(ds)
+    drain(ds)
+    settle()
+    info["stored_at_fault"] = ds.n
+    before = hour_state(hour)
+    total, mine, unknown = (int(x) for x in rows("SELECT count(), countIf(%s), countIf(kafka_partition = 65535) FROM "
+                                                 "sanzu.flows WHERE %s" % (ds.where, where))[0])
+    if (total, mine, unknown) != (ds.n, ds.n, 0):
+        raise Fail("delete-and-replay: nothing deleted: the hour must hold the %d test rows and no other: %d rows, %d of "
+                   "the test, %d without a Kafka position" % (ds.n, total, mine, unknown))
+    offsets = {int(p): int(o) for p, o in rows(
+        "SELECT kafka_partition, min(kafka_offset) FROM sanzu.flows WHERE %s GROUP BY kafka_partition" % where)}
+    note = info["window"] = {"hour": hour, "replayed_from": offsets}
+
+    # 1. Connect to 0; no INSERT by sanzu_ingest on any replica
+    stop_connect()
+    wait("INSERTs by sanzu_ingest still running", lambda: not ingest_inserts(), 120, every=2)
+    # 2. the same whole hour from raw and all five view targets
+    RAISE_PENDING = True
+    for t in DEDUP_TABLES:
+        delete_where("%s_local" % t, where)
+    left = all_rows(where)
+    if any(left.values()):
+        raise Fail("delete-and-replay: rows left after the deletes: %s" % left)
+    # 3. raise, with the script's default wait
+    gen = raise_generation("insert_faults delete-and-replay: one hour deleted, to be replayed", None)
+    usable, wait_s = (int(x) for x in rows("SELECT toUnixTimestamp(usable_from), usable_from - at FROM "
+                                           "sanzu.sink_generation WHERE gen = %d" % gen)[0])
+    note.update(gen=gen, usable_from=usable, wait_s=wait_s)
+    if wait_s != 900:
+        bad.append("delete-and-replay: usable_from is %d s after the raise, the documented default is 900" % wait_s)
+    # 4. the consumer group to the hour's first offsets, then Connect
+    set_group_offsets(offsets)
+    since, started = utc_now(), server_time()
+    if started > usable - 600:
+        raise Fail("delete-and-replay: only %d s left until usable_from: the hold cannot be shown" % (usable - started))
+    run(["docker", "start", container("connect")])
+    reasons, early = {}, None
+    while True:
+        got = all_rows(where)
+        now = server_time()  # read after the rows: rows seen here were there before usable_from
+        if now >= usable:
+            break
+        if any(got.values()) and not early:
+            early = "%s rows %d s before usable_from" % (got, usable - now)
+        for p, (reason, sec) in (blocked_now() or {}).items():
+            if p in offsets:
+                reasons[reason] = max(sec, reasons.get(reason, 0))
+        time.sleep(10)
+    if early:
+        bad.append("delete-and-replay: the hour took rows before usable_from: %s" % early)
+    flush_logs()
+    sent = {r: int(rows("SELECT uniqExact(query_id) FROM remote('%s', system.query_log) WHERE query_kind = 'Insert' AND "
+                        "initial_user = 'sanzu_ingest' AND query_start_time >= toDateTime(%d) AND query_start_time < "
+                        "toDateTime(%d) AND startsWith(Settings['insert_deduplication_token'], 'flows-raw:')"
+                        % (r, started, usable))[0][0]) for r in REPLICAS}
+    if any(sent.values()):
+        bad.append("delete-and-replay: the sink sent INSERTs before usable_from: %s" % sent)
+    holds = {r: s for r, s in reasons.items() if (r == REASON_NOT_USABLE if REASON_NOT_USABLE else r not in NOT_A_HOLD)}
+    if not holds:
+        bad.append("delete-and-replay: the hold before usable_from was not visible: want %s with reason %s, seen: %s"
+                   % (BLOCKED, REASON_NOT_USABLE or "other than %s" % (NOT_A_HOLD,), reasons or "none"))
+    warn = [l for r in holds for l in waiting_lines(since, r)]
+    if not warn:
+        bad.append("delete-and-replay: no WARN 'claim is waiting' that names the hold's reason in Connect's log")
+    note.update(inserts_before_usable_from=sent, blocked_max_s_by_reason=reasons, warn_sample=warn[:2])
+
+    def replayed():
+        """5. after the drain: raw and the rollups of the hour as they were."""
+        after = hour_state(hour)
+        return ["delete-and-replay: %s on %s holds %s for the hour, %s before the delete" % (t, r, after[r][t], before[r][t])
+                for r in REPLICAS for t in DEDUP_TABLES if after[r][t] != before[r][t]]
+
+    info["after_drain"] = replayed
+
+
+SHARD_DOWN_STEPS = 12  # the records of shard-down are produced in this many steps, spread over the outage
+
+
+def dedup_window_seconds():
+    """replicated_deduplication_window_seconds of the six tables (0216 sets it; they must agree)."""
+    got = {m.group(1) if m else None for m in (
+        re.search(r"replicated_deduplication_window_seconds = (\d+)", e) for _, _, e in table_definitions())}
+    if len(got) != 1 or None in got:
+        raise Fail("replicated_deduplication_window_seconds is not set, or differs between tables: %s" % got)
+    return int(got.pop())
+
+
+def fault_shard_down(ds, info):
+    """Both replicas of shard 2 stopped for longer than the deduplication records live (and than visibility_timeout,
+    60 min), while records for both shards keep coming. A sink that gave up waiting, or that took an old record for
+    an expired one, would commit past shard 2's records or store them twice afterwards."""
+    bad = info.setdefault("violations", [])
+    window = dedup_window_seconds()
+    down_s = int(os.environ.get("SHARD_DOWN_S") or window + 300)
+    if down_s <= window:
+        log("shard-down: SHARD_DOWN_S=%d is not above the record window (%d s): a shortcut by time would not show"
+            % (down_s, window))
+    steps = [range(k * ds.n // SHARD_DOWN_STEPS, (k + 1) * ds.n // SHARD_DOWN_STEPS) for k in range(SHARD_DOWN_STEPS)]
+    start_backlog(ds, produce=lambda: ds.produce(steps[0]))  # both shards have units in the cells
+    drain(ds)
+    settle()
+    info["stored_at_fault"] = ds.stored()
+    on_shard_1 = "SELECT count() FROM sanzu.flows_local WHERE %s" % ds.where  # on clickhouse-01: needs no other server
+    shard_1 = [[0, int(ch(on_shard_1))]]
+    waiting = {}  # partition -> its first record of shard 2 produced during the outage: no commit may pass it
+    note = info["window"] = {"record_window_s": window, "down_s": down_s, "shard_1_rows": shard_1}
+    reasons, longest, passed = {}, {}, {}
+    cids = [container(r) for r in REPLICAS[2:]]
+    try:
+        run(["docker", "stop", "-t", "60"] + cids, timeout=180)
+        t0, step = time.time(), 1
+        while time.time() - t0 < down_s or step < SHARD_DOWN_STEPS:
+            if step < SHARD_DOWN_STEPS and time.time() - t0 >= (step - 1) * down_s / SHARD_DOWN_STEPS:
+                ds.produce(steps[step])
+                for p, o in (ds.offset[i] for i in steps[step]):
+                    if (p + o) % 2:  # the sharding key is kafka_partition + kafka_offset, both weights 1
+                        waiting[p] = min(o, waiting.get(p, o))
+                step += 1
+            n = int(ch(on_shard_1))
+            if n != shard_1[-1][1]:
+                shard_1.append([round(time.time() - t0), n])
+            blocked = blocked_now()
+            if blocked is not None:  # None: no answer, the last one stands
+                longest = {p: sec for p, (_, sec) in blocked.items() if p in waiting}
+                for p, (reason, sec) in blocked.items():
+                    if p in waiting:
+                        reasons[reason] = max(sec, reasons.get(reason, 0))
+            try:
+                committed = committed_offsets()
+            except (Fail, OSError, subprocess.TimeoutExpired):  # one failed read must not end an hour's fault
+                committed = {}
+            for p, o in waiting.items():
+                if committed.get(p, 0) > o:
+                    passed.setdefault(p, "offset %d committed, past %d, after %d s" % (committed[p], o, time.time() - t0))
+            time.sleep(15)
+        note["down_for_s"] = round(time.time() - t0)
+    finally:
+        run(["docker", "start"] + cids, timeout=120)
+        wait_healthy(*REPLICAS[2:])
+    wait("a replica of shard 2 is still read-only", lambda: not any(int(rows(
+        "SELECT countIf(is_readonly) FROM remote('%s', system.replicas)" % r)[0][0]) for r in REPLICAS[2:]), 180, every=3)
+    note.update(partitions_with_shard_2_records=len(waiting), blocked_max_s_by_reason=reasons,
+                blocked_s_at_the_end=longest)
+    if passed:
+        bad.append("shard-down: the group committed past records only shard 2 could store, while it was down: %s" % passed)
+    if not set(reasons) & set(REASONS_SHARD_SILENT):
+        bad.append("shard-down: no partition held with reason %s; seen: %s"
+                   % (" or ".join(REASONS_SHARD_SILENT), reasons or "none"))
+    # the first records came right after the stop, so their hold is as long as the outage unless something ended it
+    if max(longest.values() or [0]) < down_s - 240:
+        bad.append("shard-down: the longest hold at the end of the outage was %d s, the outage %d s: a hold ended, or Connect "
+                   "restarted" % (max(longest.values() or [0]), note["down_for_s"]))
+    if shard_1[-1][1] <= shard_1[0][1]:
+        bad.append("shard-down: shard 1 stored nothing while shard 2 was down")
 
 
 MV_MIGRATION = os.environ.get(
@@ -2263,6 +2661,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
+         else 24000 if fault in ("raise-forgotten", "shard-down")
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
          # stall: enough backlog left for another pause when the first one falls between two INSERTs
@@ -2276,7 +2675,13 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
              # replay-late too, after a second Connect has joined: 150k are all committed by then
              or fault in ("connect-kill", "replay-late"))
          else RECORDS)
-    ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt", bad=(5000,) if fault in BAD_FAULTS else ())
+    try:
+        hour = empty_hour() if fault == "delete-and-replay" else None
+    except Fail as e:
+        problems.append("%s: not run: %s" % (fault, e))
+        return None, None
+    ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt",
+                 bad=(5000,) if fault in BAD_FAULTS else (), hour=hour)
     info = {"fault": fault}
     sink_before = meter.snapshot()[0]
     dlq_before = sum(end_offsets("flows-dlq").values())
@@ -2313,12 +2718,16 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
                  "group-reset": lambda: fault_group_reset(ds, info, meter),
                  "replay-late": lambda: fault_replay_late(ds, info, meter),
                  "data-error-bisect": lambda: fault_data_error_bisect(ds, info),
-                 "dlq-replay-twice": lambda: fault_dlq_replay_twice(ds, info)}[fault]()
+                 "dlq-replay-twice": lambda: fault_dlq_replay_twice(ds, info),
+                 "raise-forgotten": lambda: fault_raise_forgotten(ds, info),
+                 "delete-and-replay": lambda: fault_delete_and_replay(ds, info),
+                 "shard-down": lambda: fault_shard_down(ds, info)}[fault]()
         except Miss as e:  # judged as usual (drain, count); re-armed by main
             missed = str(e)
         except (Fail, OSError, subprocess.TimeoutExpired) as e:
             # stop here, but still report what the earlier faults found
             problems.append("%s: %s" % (fault, e))
+            problems += info.get("violations", [])
             stop = True
         if not stop and fault not in RB:
             try:
@@ -2327,6 +2736,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
                 problems.append("%s: %s" % (fault, e))
         if not stop:
             settle()
+            if "after_drain" in info:  # before after_fault, which would rebuild a wrong rollup
+                info["violations"] += info["after_drain"]()
         info["claim_waiting"] = claim_waiting_warnings(log_since)
         info["heal_reasons"] = heal_reasons(log_since)
         info["connect_peak_mib"] = connect_peak_mib()
@@ -2348,7 +2759,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note.update(evidence)
         if not any(evidence.values()) and not missed:
             missed = "no INSERT failed or outlasted Connect's timeout, so the fault hit nothing"
-    bad = []
+    bad = list(info.get("violations", ()))  # what the fault itself saw go wrong
     sabotage(ds)
     part, found, stored = measure(fault, ds)
     bad += found
@@ -2596,9 +3007,6 @@ def rollup_diff(table, hours):
         "GROUP BY h) b USING h WHERE a.c != b.c" % (lo, table, lo))]
 
 
-SKETCHES = ("flows_distinct_5m", "flows_distinct_1h")  # 0211: uniqCombined64(14) states of src_addr / dst_addr
-
-
 def sketch_diff(where):
     """(sketch, hour, column, raw estimate, sketch estimate) for every hour of the rows matching `where` (a
     dataset's own exporters) in which a distinct-address sketch disagrees with raw on clickhouse-01. Merging the
@@ -2671,7 +3079,8 @@ def heal_rollups(fault="", meter=None, hours=6):
         wait("INSERTs still running", lambda: all(int(rows(
             "SELECT count() FROM remote('%s', system.processes) WHERE query LIKE 'INSERT INTO sanzu.flows%%'" % r
         )[0][0]) == 0 for r in REPLICAS), 120, every=1)
-        wait_lag_low(2000)
+        if not RAISE_PENDING:  # else Connect is stopped on purpose: nothing would drain
+            wait_lag_low(2000)
     except Fail as e:
         log("heal: %s" % e)
     # live traffic moves the current hour between two reads: Connect stops first (the generator's records
@@ -3283,6 +3692,8 @@ def main(definitions):
     unknown = [f for f in FAULTS if f not in ALL_FAULTS]
     if unknown:
         raise Fail("unknown FAULTS %s (known: %s)" % (unknown, " ".join(ALL_FAULTS)))
+    if SHARDS == 1 and set(FAULTS) == {"shard-down"}:
+        raise Fail("shard-down needs 2 shards and is the only fault asked for: run `make test-eo-shard-down`")
     wait_healthy(*(s for s in SERVICES if s != "connect"))
     ensure_mode()
     CONNECT_WATCH.start()
@@ -3309,12 +3720,16 @@ def main(definitions):
     dlq_before = sum(end_offsets("flows-dlq").values())
     report = REPORT
     report.update({"mode": MODE, "shards": SHARDS, "settings": settings, "records": RECORDS,
-                   "load_start": os.getloadavg(), "faults": {}, "attempts": {}})
+                   "load_start": os.getloadavg(), "faults": {}, "attempts": {}, "skipped": {}})
     result, problems = [], []
     t_start = time.time()
     try:
         for fid, fault in enumerate(ALL_FAULTS, 1):
             if fault not in FAULTS:
+                continue
+            if fault == "shard-down" and SHARDS == 1:
+                report["skipped"][fault] = "needs 2 shards: run `make test-eo-shard-down`"
+                log("%s: SKIPPED: %s" % (fault, report["skipped"][fault]))
                 continue
             for attempt in range(1, FAULT_ATTEMPTS + 1):
                 # a fault that missed is re-armed with a fresh backlog (its own record IDs: fid + 64 per attempt)
@@ -3380,7 +3795,7 @@ def main(definitions):
     log("OK (%s, %d shard(s)): no acknowledged ID missing, " % (MODE, SHARDS) + (
         "every rollup equals raw" if not diverged else
         "rollups equal raw except %s after ch-kill, reported by the reconciliation" % ", ".join(diverged))
-        + "; logs in %s" % LOG_DIR)
+        + "".join("; NOT RUN: %s (%s)" % kv for kv in report["skipped"].items()) + "; logs in %s" % LOG_DIR)
 
 
 def on_signal(*_):
