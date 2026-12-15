@@ -197,7 +197,7 @@ for case, e in EXPECT.items():
         "GRANT SELECT ON system.replication_queue", "GRANT SELECT ON system.zookeeper",
         "GRANT SHOW COLUMNS ON system.part_log", "GRANT SHOW COLUMNS ON system.query_log",
         "GRANT SELECT(database, table, partition_id, part_name, event_type, error, rows, query_id, event_date, event_time, merged_from) ON system.part_log",
-        "GRANT SELECT(query_id, initial_query_id, type, event_date, Settings) ON system.query_log"]),
+        "GRANT SELECT(query_id, initial_query_id, type, event_date, event_time, Settings) ON system.query_log"]),
          f"{case}: ingest grants: sanzu.* plus REMOTE, the system tables of the exactly-once sink and the heal's columns of part_log/query_log")
     t.eq(users.get("sanzu_ingest/profile"), "sanzu_ingest", f"{case}: ingest profile")
     t.eq(users.get("grafana/grants/query"), ["GRANT SELECT ON sanzu.*"], f"{case}: grafana grants")

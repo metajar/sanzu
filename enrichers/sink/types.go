@@ -237,6 +237,9 @@ const (
 	ReasonVisibility  = "visibility"
 	ReasonTransient   = "transient"
 	ReasonConfig      = "config"
+	// ReasonWindowEdge: a unit claim waits until the deduplication record of the index it would send under
+	// is held by raw and every rollup, or by none (window.go); no timeout
+	ReasonWindowEdge = "window_edge"
 )
 
 // Topology is what the start-up checks learned from the cluster.

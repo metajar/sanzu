@@ -193,6 +193,17 @@ func (f *fakeCH) ghostToken(shard, day int, token string) {
 	}
 }
 
+// logToken writes a query_log entry for an INSERT under token now (the INSERT that made a ghost's record).
+func (f *fakeCH) logToken(shard, day int, token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.tokenLog == nil {
+		f.tokenLog = map[bkey]*TokenUse{}
+	}
+	now := f.clock.Now()
+	f.tokenLog[bkey{shard, day, token}] = &TokenUse{First: now, Last: now}
+}
+
 // expireKeeper drops every deduplication record (the cell was idle longer than the window).
 func (f *fakeCH) expireKeeper() {
 	f.mu.Lock()
