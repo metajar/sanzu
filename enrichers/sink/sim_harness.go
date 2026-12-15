@@ -24,6 +24,7 @@ type countMetrics struct {
 	errs                                       [3]atomic.Int64
 	detail, settles, foreign                   atomic.Int64
 	ghostBumps                                 atomic.Int64
+	windowReads                                map[string]int // guarded by mu
 	mu                                         sync.Mutex
 	heals                                      map[string]int
 	blockedMax                                 map[string]float64
@@ -78,10 +79,24 @@ func (m *countMetrics) InsertSeconds(float64)      {}
 func (m *countMetrics) LookupRowsRead(int64)       {}
 func (m *countMetrics) Settles(n int)              { m.settles.Add(int64(n)) }
 func (m *countMetrics) GhostBumps(n int)           { m.ghostBumps.Add(int64(n)) }
-func (m *countMetrics) ForeignOffsets(n int)       { m.foreign.Add(int64(n)) }
-func (m *countMetrics) DetailLookups(n int)        { m.detail.Add(int64(n)) }
-func (m *countMetrics) InsertRows(int)             {}
-func (m *countMetrics) Inserts(int)                {}
+func (m *countMetrics) WindowReads(kind string, n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.windowReads == nil {
+		m.windowReads = map[string]int{}
+	}
+	m.windowReads[kind] += n
+}
+
+func (m *countMetrics) windowRead(kind string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.windowReads[kind]
+}
+func (m *countMetrics) ForeignOffsets(n int) { m.foreign.Add(int64(n)) }
+func (m *countMetrics) DetailLookups(n int)  { m.detail.Add(int64(n)) }
+func (m *countMetrics) InsertRows(int)       {}
+func (m *countMetrics) Inserts(int)          {}
 
 type kpart struct {
 	end       int64

@@ -37,6 +37,9 @@ type Sink struct {
 	cmu   sync.Mutex
 	cells map[cellKey]*cellState // what this process proved about each cell's units
 
+	wmu  sync.Mutex
+	used map[[2]int]*unitsUsed // window-edge guard: the highest unit each partition used, per day and shard
+
 	qidPrefix string
 	qidSeq    atomic.Uint64
 

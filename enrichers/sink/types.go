@@ -414,3 +414,40 @@ type KeeperPart struct {
 	CoveredOn []string // hosts with an Active part covering it
 	ListedBy  []string // Keeper replica names whose parts list holds it (for the operator: who has it)
 }
+
+// TokenUse: when INSERTs under one insert_deduplication_token ran on the shard (system.query_log): the
+// first start and the last event. The deduplication record of the token was created between the two.
+type TokenUse struct{ First, Last time.Time }
+
+// DedupEdge: one table's deduplication records on a shard, as Keeper holds them now
+// (<zookeeper_path>/deduplication_hashes). NthNewest is the creation time of the window-th newest record
+// (zero when fewer are held): an older one goes at the next cleanup by the count rule.
+type DedupEdge struct {
+	Table                     string
+	Count                     int
+	Oldest, Newest, NthNewest time.Time
+}
+
+// WindowBackend is optional on Backend: the window-edge guard (design 3.3, 3.5). Before a unit claim
+// sends under a token an INSERT used before (a ghost probe, a hole reused, a cell emptied and replayed),
+// the sink compares the record's age with every table's window: raw and each rollup evict their records
+// on their own, so near an edge one may still hold the record and another not, and the send would store
+// the rows in one and not the other (a rollup counted twice, or short). A Backend without it is not
+// guarded.
+type WindowBackend interface {
+	// UnitsUsed: per Kafka partition, the highest unit index of the day any INSERT on the shard's replicas
+	// used (unit tokens of topic, system.query_log), among the INSERTs logged at or after since (zero: as
+	// far back as the logs are read). known is false when a replica did not answer.
+	UnitsUsed(ctx context.Context, topic string, day int, replicas []string, since time.Time) (max map[int32]int, known bool, err error)
+	// TokenUse: the INSERTs under this token on the shard's replicas; used false when none is logged.
+	TokenUse(ctx context.Context, token string, day int, replicas []string) (use TokenUse, used, known bool, err error)
+	// DedupEdges: raw's and every rollup's deduplication records on the shard (Keeper).
+	DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error)
+}
+
+// WindowMetrics is optional on Metrics: WindowReads counts the window-edge guard's reads by kind
+// ("units": the server logs' highest unit per shard and day, incremental; "token": one token's INSERTs;
+// "edges": Keeper's records). In steady state only "units" moves, once per shard, day and windowUsesTTL.
+type WindowMetrics interface {
+	WindowReads(kind string, n int)
+}

@@ -485,9 +485,9 @@ func setInFlightGauge() {
 // ---- metrics and logging ----
 
 type metrics struct {
-	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals, ghosts *service.MetricCounter
-	blocked                                                                                                               *service.MetricGauge
-	lookupT, insertT, insertRows                                                                                          *service.MetricTimer
+	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals, ghosts, window *service.MetricCounter
+	blocked                                                                                                                       *service.MetricGauge
+	lookupT, insertT, insertRows                                                                                                  *service.MetricTimer
 }
 
 func newMetrics(m *service.Metrics) *metrics {
@@ -510,6 +510,7 @@ func newMetrics(m *service.Metrics) *metrics {
 		ghosts:     m.NewCounter("sanzu_sink_ghost_bumps_total"),
 		foreign:    m.NewCounter("sanzu_sink_foreign_offsets_total"),
 		heals:      m.NewCounter("sanzu_sink_rollup_heals_total", "result"),
+		window:     m.NewCounter("sanzu_sink_window_reads_total", "kind"),
 	}
 }
 
@@ -536,6 +537,11 @@ func (m *metrics) ForeignOffsets(n int)           { m.foreign.Incr(int64(n)) }
 func (m *metrics) LookupRowsRead(n int64)         { m.lookupRows.Incr(n) }
 func (m *metrics) InsertRows(n int)               { m.insertRows.Timing(int64(n) * 1e9) }
 func (m *metrics) Inserts(n int)                  { m.inserts.Incr(int64(n)) }
+
+// WindowReads: the window-edge guard's reads (sink.WindowMetrics): kind units (the server logs' highest
+// unit per shard and day, incremental, every 3 min per active shard and day), token and edges (only before
+// an INSERT under an index an earlier INSERT used: zero in steady state).
+func (m *metrics) WindowReads(kind string, n int) { m.window.Incr(int64(n), kind) }
 
 // tee feeds two Metrics (tests read counters next to the engine's).
 type tee struct{ a, b core.Metrics }

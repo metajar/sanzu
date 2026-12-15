@@ -2,9 +2,11 @@ package sink
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -45,8 +47,8 @@ func TestCheckToleratesMissingOptionalGrants(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Check failed on missing optional grants: %v", err)
 	}
-	if topo.Shards != 1 || len(topo.Warnings) != 4 {
-		t.Fatalf("topology %+v: want 1 shard and 4 warnings (projection, window, MV dedup setting, foreground insert)", topo)
+	if topo.Shards != 1 || len(topo.Warnings) != 5 {
+		t.Fatalf("topology %+v: want 1 shard and 5 warnings (projection, window, rollup windows, MV dedup setting, foreground insert)", topo)
 	}
 }
 
@@ -59,6 +61,8 @@ func TestCheckFailsWhenRollupsDoNotDeduplicate(t *testing.T) {
 		switch {
 		case strings.Contains(q, "deduplicate_blocks_in_dependent_materialized_views"):
 			io.WriteString(w, `{"value":"0"}`+"\n")
+		case strings.Contains(q, "AS dw"):
+			io.WriteString(w, windowsReply(map[string]string{"a t_local": "100000 3600"}))
 		case strings.Contains(q, "system.clusters"):
 			io.WriteString(w, `{"shard_num":1,"shard_weight":1,"replica_num":1,"host_name":"a"}`+"\n")
 		case strings.Contains(q, "timezone()"):
@@ -173,5 +177,95 @@ func TestCheckFailsWithoutKeeperParts(t *testing.T) {
 	_, err = b.Check(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "reading Keeper's parts") {
 		t.Fatalf("Check: %v, want a refusal naming the Keeper parts read", err)
+	}
+}
+
+// windowsReply answers checkWindowsEqual's query: "host table" -> "window seconds" (an empty seconds: not in
+// the definition, the default 3600 applies).
+func windowsReply(v map[string]string) string {
+	var out string
+	keys := make([]string, 0, len(v))
+	for k := range v {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		h, t, _ := strings.Cut(k, " ")
+		n, sec, _ := strings.Cut(v[k], " ")
+		e := "ReplicatedMergeTree SETTINGS replicated_deduplication_window = " + n
+		if sec != "" {
+			e += ", replicated_deduplication_window_seconds = " + sec
+		}
+		out += fmt.Sprintf(`{"h":%q,"t":%q,"e":%q,"dw":"10000","ds":"3600"}`, h, t, e) + "\n"
+	}
+	return out
+}
+
+// Raw and every rollup must evict the same deduplication records (design 3.3): unequal windows on any table
+// or replica refuse the start, naming both; a value left to the default counts as the default.
+func TestCheckFailsWhenDedupWindowsDiffer(t *testing.T) {
+	all := func(sec1h string) map[string]string {
+		m := map[string]string{}
+		for _, h := range []string{"a", "b"} {
+			for _, tb := range []string{"t_local", "r1m", "r1h"} {
+				m[h+" "+tb] = "100000 3600"
+			}
+		}
+		m["b r1h"] = "100000 " + sec1h
+		return m
+	}
+	for _, tc := range []struct {
+		name string
+		v    map[string]string
+		want string // "" = no window error
+	}{
+		{"equal", all("3600"), ""},
+		{"equal through the default", all(""), ""},
+		{"one rollup on one replica differs", all("7200"), "a t_local has replicated_deduplication_window = 100000, replicated_deduplication_window_seconds = 3600; b r1h has 100000, 7200"},
+		{"a rollup missing", map[string]string{"a t_local": "100000 3600", "a r1m": "100000 3600"}, "r1h does not exist on a"},
+		{"a replica did not answer: a warning", map[string]string{"a t_local": "100000 3600", "a r1m": "100000 3600", "a r1h": "100000 3600"}, "warn:compared on 1 of 2 replicas"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				q := string(body) + r.URL.Query().Get("query")
+				switch {
+				case strings.Contains(q, "AS dw"):
+					io.WriteString(w, windowsReply(tc.v))
+				case strings.Contains(q, "system.clusters"):
+					io.WriteString(w, `{"shard_num":1,"shard_weight":1,"replica_num":1,"host_name":"a"}`+"\n"+`{"shard_num":1,"shard_weight":1,"replica_num":2,"host_name":"b"}`+"\n")
+				case strings.Contains(q, "timezone()"):
+					io.WriteString(w, `{"tz":"UTC"}`+"\n")
+				case strings.Contains(q, "system.tables"):
+					io.WriteString(w, `{"engine_full":"ReplicatedMergeTree replicated_deduplication_window = 100000, replicated_deduplication_window_seconds = 3600","q":"CREATE TABLE d.t_local (x UInt8, PROJECTION prov_units (SELECT 1)) ENGINE = ReplicatedMergeTree"}`+"\n")
+				case strings.Contains(q, "system.columns"):
+					io.WriteString(w, `{"table":"t"}`+"\n"+`{"table":"t_local"}`+"\n")
+				case strings.Contains(q, "system.settings"):
+					io.WriteString(w, `{"value":"1"}`+"\n")
+				}
+			}))
+			defer srv.Close()
+			b, _ := NewHTTPBackend(HTTPConfig{URLs: []string{srv.URL}, User: "u", Database: "d", Table: "t", LocalTable: "t_local", Cluster: "c",
+				MinDedupWindow: 100000, MinDedupSeconds: 1200, RollupTables: []string{"r1m", "r1h"}})
+			topo, err := b.Check(context.Background())
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("equal windows refused: %v", err)
+				}
+				if len(topo.Warnings) != 0 {
+					t.Fatalf("warnings %v, want none (both replicas answered)", topo.Warnings)
+				}
+				return
+			}
+			if w, ok := strings.CutPrefix(tc.want, "warn:"); ok {
+				if err != nil || len(topo.Warnings) != 1 || !strings.Contains(topo.Warnings[0], w) {
+					t.Fatalf("want one warning with %q, got %v / %v", w, topo.Warnings, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want an error with %q, got %v", tc.want, err)
+			}
+		})
 	}
 }

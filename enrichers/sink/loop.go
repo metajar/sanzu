@@ -509,7 +509,11 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				if why == "" {
 					why = "visibility"
 				}
-				s.cfg.Log.Error(msgHoldPast+": it waits for the replicas and parts named here rather than risk a duplicate; bring them back, or drop a lost replica (SYSTEM DROP REPLICA on a surviving one)",
+				advice := ": it waits for the replicas and parts named here rather than risk a duplicate; bring them back, or drop a lost replica (SYSTEM DROP REPLICA on a surviving one)"
+				if strings.HasPrefix(why, "window_edge") {
+					advice = ": it waits until the deduplication record of its index is gone from raw and every rollup (or held by all), rather than store its rows in one table and not another; it clears as the windows move on with new INSERTs on the shard (an idle shard's windows do not move), or when the replicas named in the reason answer again"
+				}
+				s.cfg.Log.Error(msgHoldPast+advice,
 					"partition", ci.partition, "day", ci.day, "shard", ci.shard, "first", rem[0].row.Offset, "rows", len(rem),
 					"held", s.cfg.Now().Sub(holdSince).Round(time.Second), "reason", why,
 					"silent_replicas", strings.Join(curSilent, ","), "blocking_parts", blockersText(curBlockers))
@@ -889,9 +893,28 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			continue
 		}
+		if unit {
+			// the window-edge guard: an index an earlier INSERT used is sent only when every table holds
+			// its record or none does (window.go); it never ends by timeout
+			why, err := s.windowGate(ctx, ci, idx, s.tokenFor(ci, rem, idx, v))
+			if err != nil {
+				return nil, err
+			}
+			if why != "" {
+				warnWait(why)
+				noExpire = true
+				_, err := hold()
+				noExpire = false
+				if err != nil {
+					return nil, err
+				}
+				continue
+			}
+		}
 		req := InsertRequest{Rows: rowsOf(rem), Token: s.tokenFor(ci, rem, idx, v), Shard: ci.shard, Partition: ci.partition, Day: ci.day}
 		if unit {
 			req.Unit = uint32(idx + 1)
+			s.windowSent(ci, idx)
 		}
 		s.cfg.Log.Debug("send", "p", ci.partition, "token", req.Token, "n", len(rem), "first", rem[0].row.Offset, "last", rem[len(rem)-1].row.Offset)
 		var qids []string
