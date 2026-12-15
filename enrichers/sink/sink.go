@@ -490,14 +490,45 @@ func (s *Sink) reporter() {
 	}
 }
 
+// TopologyBackend is optional on Backend: the topology alone, without the start-up checks. The periodic
+// refresh reads it every TopologyRefresh, so it must stay cheap. DedupWindowSeconds is 0 when it was not read;
+// Timezone and Warnings are the start-up check's. A Backend without it is refreshed through Check.
+type TopologyBackend interface {
+	Topology(ctx context.Context) (Topology, error)
+}
+
+var _ TopologyBackend = (*HTTPBackend)(nil)
+
+// readTopology reads the current topology for the refresh; what only the start-up check reads is kept.
+func (s *Sink) readTopology(ctx context.Context) (Topology, error) {
+	tb, ok := s.be.(TopologyBackend)
+	if !ok {
+		return s.be.Check(ctx)
+	}
+	t, err := tb.Topology(ctx)
+	if err != nil {
+		return t, err
+	}
+	if old := s.topo.Load(); old != nil {
+		t.Timezone, t.Warnings = old.Timezone, old.Warnings
+		if t.DedupWindowSeconds <= 0 {
+			t.DedupWindowSeconds = old.DedupWindowSeconds
+		}
+	}
+	return t, nil
+}
+
 func (s *Sink) refreshTopology() {
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
 	defer cancel()
-	t, err := s.be.Check(ctx)
+	t, err := s.readTopology(ctx)
 	if err != nil {
 		var ie *IdentityError
 		if !errors.As(err, &ie) {
-			return // transient; start-up checks are for Connect()
+			if s.ctx.Err() == nil { // transient: the next refresh tries again, but never silently
+				s.cfg.Log.Warn("sink: the topology refresh failed; replicas added to or removed from the cluster are not picked up until one succeeds", "err", err)
+			}
+			return
 		}
 		msg := ie.Error()
 		s.cfg.Log.Error("clickhouse error", "class", "config", "op", "topology", "err", err)

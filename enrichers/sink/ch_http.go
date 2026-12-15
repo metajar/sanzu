@@ -54,7 +54,7 @@ type HTTPBackend struct {
 	cluster atomic.Pointer[string] // resolved cluster name
 	nShards atomic.Int32
 	ident   identityState // hostName() <-> system.clusters host_name (identity.go)
-	window  atomic.Int64  // replicated_deduplication_window of LocalTable as Check read it (0: unknown)
+	window  atomic.Int64  // replicated_deduplication_window of LocalTable as Check or the last refresh read it (0: unknown)
 	tmu     sync.Mutex
 	targets []string // tables the materialized views on LocalTable write to (nil: not read yet; dedupTables)
 }
@@ -262,8 +262,44 @@ func (b *HTTPBackend) clusterName(ctx context.Context) (string, error) {
 var windowRE = regexp.MustCompile(`replicated_deduplication_window\s*=\s*(\d+)`)
 var windowSecRE = regexp.MustCompile(`replicated_deduplication_window_seconds\s*=\s*(\d+)`)
 
-// Check runs the start-up checks (3.3-3.6) and returns the topology.
-func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
+// Topology reads what can change while the sink runs (TopologyBackend): the cluster's shards and replicas,
+// which replica answers under which hostName(), and the deduplication window settings the guards compute with.
+// No grant check, no read of Keeper or of the deduplication records: it runs every TopologyRefresh.
+func (b *HTTPBackend) Topology(ctx context.Context) (Topology, error) {
+	topo, err := b.readTopology(ctx)
+	if err != nil || b.cfg.SkipChecks {
+		return topo, err
+	}
+	topo.DedupWindowSeconds = b.refreshWindows(ctx)
+	return topo, nil
+}
+
+// refreshWindows re-reads LocalTable's deduplication window settings (an operator may change them on a running
+// deployment): the count window is stored, the seconds are returned (0: unknown). A failed read, or a missing
+// optional grant, keeps what the start-up check read: it must not cost the replicas just read.
+func (b *HTTPBackend) refreshWindows(ctx context.Context) int {
+	rows, _, err := b.selectJSON(ctx, "SELECT engine_full AS e, "+
+		"(SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window') AS dw, "+
+		"(SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window_seconds') AS ds "+
+		"FROM system.tables WHERE database = "+sqlStr(b.cfg.Database)+" AND name = "+sqlStr(b.cfg.LocalTable), url.Values{}, b.cfg.LookupTimeout)
+	if err != nil || len(rows) != 1 {
+		return 0
+	}
+	value := func(re *regexp.Regexp, dflt string) int64 {
+		if m := re.FindStringSubmatch(jstr(rows[0], "e")); m != nil {
+			n, _ := strconv.ParseInt(m[1], 10, 64)
+			return n
+		}
+		return jint(rows[0], dflt)
+	}
+	if w := value(windowRE, "dw"); w > 0 {
+		b.window.Store(w)
+	}
+	return int(value(windowSecRE, "ds"))
+}
+
+// readTopology reads the cluster definition and the replicas' identities.
+func (b *HTTPBackend) readTopology(ctx context.Context) (Topology, error) {
 	var topo Topology
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
@@ -295,6 +331,16 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	}
 	topo.Shards = len(topo.Replicas)
 	b.nShards.Store(int32(topo.Shards))
+	return topo, nil
+}
+
+// Check runs the start-up checks (3.3-3.6) and returns the topology. Start-up only: the periodic refresh
+// reads Topology.
+func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
+	topo, err := b.readTopology(ctx)
+	if err != nil {
+		return topo, err
+	}
 	tz, _, err := b.selectJSON(ctx, "SELECT timezone() AS tz", url.Values{}, b.cfg.LookupTimeout)
 	if err != nil || len(tz) != 1 {
 		return topo, fmt.Errorf("sink: reading the server time zone: %v", err)
@@ -360,7 +406,7 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 			return topo, fmt.Errorf("sink: the window-edge guard's read of a token's INSERTs (system.query_log) fails as %s: %w; %s", b.cfg.User, err, grantHint)
 		}
 	}
-	if _, err := b.DedupEdges(ctx, 0); err != nil {
+	if err := b.checkDedupRecords(ctx); err != nil {
 		var ce *CHError
 		if errors.As(err, &ce) {
 			return topo, fmt.Errorf("sink: the window-edge guard's read of the deduplication records (system.replicas, system.zookeeper) fails as %s: %w; %s", b.cfg.User, err, grantHint)
@@ -428,6 +474,19 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 		return topo, fmt.Errorf("sink: distributed_foreground_insert is not 1 for user %s (profile): %v", b.cfg.User, err)
 	}
 	return topo, nil
+}
+
+// checkDedupRecords reads the columns the guards read (DedupEdges, DedupStats) from the paths they read them
+// from, but of raw's deduplication_hashes node itself: one node, whatever the number of records under it
+// (listing them costs seconds and Keeper memory at a full window).
+func (b *HTTPBackend) checkDedupRecords(ctx context.Context) error {
+	_, zk, err := b.dedupPaths(ctx, 0)
+	if err != nil {
+		return err
+	}
+	_, _, err = b.selectJSON(ctx, "SELECT path, ctime, numChildren, cversion FROM system.zookeeper WHERE path = "+sqlStr(zk[b.cfg.LocalTable])+
+		" AND name = 'deduplication_hashes'", b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
+	return err
 }
 
 // checkWindowsEqual: replicated_deduplication_window and replicated_deduplication_window_seconds are equal on
