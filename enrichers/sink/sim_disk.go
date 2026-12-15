@@ -124,15 +124,6 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 			kept = append(kept, p)
 			continue
 		}
-		if evicted {
-			// the table's cleanup ran just before the crash and its count window pushed the record out (a busy shard)
-			for j := range lost {
-				if len(lost[j]) == 0 {
-					continue // the table kept its part, so it keeps its record of the last 30 s too
-				}
-				f.forgetRecord(j, k)
-			}
-		}
 		// a copy survives on a replica that holds the part and did not lose it
 		holderUp := func(j int) (time.Time, bool) {
 			var first time.Time
@@ -166,7 +157,11 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 				f.disk.refetched++ // a rollup part: its rows are in the rollup already
 				continue
 			}
-			// the only copy of table j is gone
+			// the only copy of table j is gone. The table's cleanup may have pushed the record out just before the
+			// crash (a busy shard): the record goes with the rows. A table that refetches its part keeps its record.
+			if evicted {
+				f.forgetRecord(j, k)
+			}
 			alive := f.keeper[j].has[k]
 			restart := now
 			for rep := range lost[j] {
@@ -190,7 +185,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 			}
 			for _, row := range p.rows {
 				id := identity{row.p, row.o, row.t}
-				f.truth.diskRollup(j, id, k)
+				f.truth.diskRollup(j, id, k, now)
 				delete(f.rollup[j-1], id)
 			}
 			f.disk.rollupLost++
