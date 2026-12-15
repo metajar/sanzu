@@ -32,4 +32,7 @@ CREATE TABLE IF NOT EXISTS sanzu.sink_generation ON CLUSTER '{cluster}'
     reason       String
 )
 ENGINE = ReplicatedMergeTree('/clickhouse/tables/global/{database}/{table}', '{shard}-{replica}')
-ORDER BY gen;
+ORDER BY gen
+-- synced to disk when written, fetched and merged: a raise lost in a power failure sends every writer back unnoticed
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
+         min_compressed_bytes_to_fsync_after_fetch = 1, min_compressed_bytes_to_fsync_after_merge = 1;
