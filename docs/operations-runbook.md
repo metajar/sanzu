@@ -424,13 +424,13 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
 
 **Unreleased: exactly-once delivery mode only. Drafted for the generation design; the exact log text and the raise command are not final.**
 
-`reason="unit_missing"`: the claim's cell (one Kafka partition, one day, one shard) has a hole: the committed units of the current generation are not exactly 1..N, or fewer than the sink knows it wrote (its own OKs in this process, and the highest index of the generation that `system.query_log` shows as a finished INSERT on this shard). The sink never reuses an index and never takes the smallest unused one, so it holds, with no timeout, and `SanzuSinkPartitionBlocked` fires. Nothing is stored twice and nothing is lost within Kafka's retention (48 h).
+`reason="unit_missing"`: the claim's cell (one Kafka partition, one day, one shard) holds fewer committed units than the sink knows it wrote (a hole in the units of the current generation that is not exactly 1..N may get a different reason: TODO(lead)). The sink knows what it wrote from its own OKs in this process, and the highest index of the generation that `system.query_log` shows as a finished INSERT on this shard. The sink never reuses an index and never takes the smallest unused one, so it holds, with no timeout, and `SanzuSinkPartitionBlocked` fires. Nothing is stored twice and nothing is lost within Kafka's retention (48 h).
 
 **Typical cause.** Raw rows were deleted (a whole unit goes with them) and the generation was not raised before Connect replayed, or a replica that held the only copy of a unit was dropped (`SYSTEM DROP REPLICA`) or lost. **Fix.** Raise the generation (step 3 of [the procedure](#deleting-raw-rows-and-replaying-them-backfill)) with Connect at 0, delete and rebuild the affected hours as that procedure says, then start Connect. TODO(lead): the exact command of the raise script (usage from coder sink-generation-ops). A claim also waits, without sending anything, until the new generation's `usable_from` has passed (15 minutes after the raise).
 
 A silent replica does not make a hole by itself: the sink logs a WARN, counts it and reads again later.
 
-**After a Connect restart**, the first claim per (day, shard) reads that day's `system.query_log` in slices (about 1 s at the lab rate, up to about 35 s late in the day at 117 INSERTs/s; TODO(lead): figures from the sink coder). That does not trip `SanzuSinkPartitionBlocked` (120 s). **A raw TTL below the minimum** (TODO(lead): number) lets expiring parts leave holes that hold a cell, so ingest can stall as `unit_missing`; the sink warns at start-up.
+**After a Connect restart**, the first claim per (day, shard) reads that day's `system.query_log` in slices (about 1 s at the lab rate, up to about 35 s late in the day at 117 INSERTs/s; TODO(lead): figures from the sink coder). That does not trip `SanzuSinkPartitionBlocked` (120 s). **A raw TTL below the minimum** (TODO(lead): number) lets expiring parts leave holes in units 1..N that hold a cell, so ingest can stall: the claim holds (reason TODO(lead)); the sink warns at start-up.
 
 ## SanzuSinkUnverified
 
