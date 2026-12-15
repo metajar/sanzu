@@ -6,7 +6,7 @@
 -- The sink assumes raw and every rollup hold the same deduplication records: a block raw deduplicates is
 -- deduplicated by each rollup too (ClickHouse pushes the materialized views of a deduplicated block, each
 -- rollup checking only its own records). Each table evicts its records by its own two settings, relative
--- to its own newest record; with equal settings and the same INSERTs the four tables evict the same tokens.
+-- to its own newest record; with equal settings and the same INSERTs the six tables evict the same tokens.
 -- 0203 (flows_local, the three rollups) and 0211 (the two sketches) set the count window to 100000 on each
 -- table's CREATE; the time window was left at the server default (3600 s) on all of them, which a server
 -- profile or a later ALTER could change for one table only, and the sink checked only flows_local's count
