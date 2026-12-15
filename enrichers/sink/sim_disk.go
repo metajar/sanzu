@@ -2,6 +2,7 @@ package sink
 
 import (
 	"math/rand"
+	"os"
 	"time"
 )
 
@@ -15,6 +16,10 @@ import (
 //     stands in for about 30 s after the restart: that table's deduplication record is alive and a same-token INSERT
 //     is deduplicated with no row. Then the table's record is cleared. Tables that kept their part keep their record.
 //   - the replica's query_log rows of the last seconds can go with it.
+//
+// noDiskLoss (SANZU_NO_DISK_LOSS=1): the crash stays, diskLoss takes no part and no log row.
+var noDiskLoss = os.Getenv("SANZU_NO_DISK_LOSS") != ""
+
 const diskLossWindow = 30 * time.Second
 const emptyPartLife = 30 * time.Second
 
@@ -110,7 +115,12 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 			continue
 		}
 		k := bkey{p.shard, p.day, p.token}
-		if r.Intn(3) == 0 {
+		evicted := r.Intn(3) == 0
+		if noDiskLoss { // the same draws as with loss, no effect
+			kept = append(kept, p)
+			continue
+		}
+		if evicted {
 			// the table's cleanup ran just before the crash and its count window pushed the record out (a busy shard)
 			for j := range lost {
 				f.forgetRecord(j, k)
@@ -186,7 +196,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 	// the crashed replicas' query_log rows of the last seconds
 	for _, rep := range reps {
 		f.logs.queries = filterQueries(f.logs.queries, func(q queryRow) bool {
-			if q.replica == rep && now.Sub(q.at) <= diskLossWindow && r.Intn(10) < 8 {
+			if q.replica == rep && now.Sub(q.at) <= diskLossWindow && r.Intn(10) < 8 && !noDiskLoss {
 				f.logs.gone = append(f.logs.gone, goneRow{q, "crash"})
 				f.logs.lost++
 				return true

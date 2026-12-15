@@ -135,12 +135,22 @@ type statesScenario struct {
 	begin                                 time.Duration // the scenario starts this long after noon of the log's first day
 }
 
+// statesMixOld (SANZU_MIX=old) selects the event mix and draws of the sweep before d806630: 2-5 events per seed, the
+// event drawn from 10 (5 operator, 1 lost replica, 1 raise while writers run, 2 outages, 1 restart), no late-commit
+// delay, 25% of the seeds with rollup push faults at 0.1/0.01. Default: the new mix (3-7 events, drawn from 12:
+// 4 operator, 1 lost replica, 3 raises while writers run, 3 outages, 1 restart; late commits in half of the seeds;
+// 50% push faults at 0.3/0.03).
+var statesMixOld = os.Getenv("SANZU_MIX") == "old"
+
 func randStates(seed int64) statesScenario {
 	r := rand.New(rand.NewSource(seed * 6700417))
 	sc := statesScenario{seed: seed, procs: 2 + r.Intn(2), partitions: 1 + r.Intn(3), rows: 40 + r.Intn(120),
 		shards: min(2, 1+r.Intn(4)), reps: 1 + r.Intn(2), maxBlock: 2 + r.Intn(20), depth: 1 + r.Intn(3), maxRows: []int{50000, 25}[r.Intn(2)],
 		span: 2*time.Hour + time.Duration(r.Int63n(int64(4*time.Hour))), window: 100000,
 		pMid: r.Float64() * 0.15, handoffEvery: 10*time.Minute + time.Duration(r.Int63n(int64(80*time.Minute))), events: 3 + r.Intn(5)}
+	if statesMixOld {
+		sc.events = 2 + r.Intn(4) // the same draw count as before d806630
+	}
 	sc.begin = time.Duration(r.Int63n(int64(24 * time.Hour)))
 	shortest := time.Hour
 	for s := 0; s < sc.shards; s++ {
@@ -162,8 +172,11 @@ func randStates(seed int64) statesScenario {
 		sc.pPartial = r.Float64() * 0.05
 	}
 	sc.mvFaults = r.Intn(2) == 0
+	if statesMixOld {
+		sc.mvFaults = r.Intn(4) == 0
+	}
 	// the commit of an INSERT comes late (a writer paused between lookup and send): an old-generation INSERT that commits after a raise
-	if r.Intn(2) == 0 {
+	if !statesMixOld && r.Intn(2) == 0 {
 		sc.faultDelay = time.Duration(1+r.Intn(120)) * time.Second
 	}
 	sc.faults = faultCfg{rollups: 2, pErrBefore: r.Float64() * 0.1, pLostReply: r.Float64() * 0.1, p319: r.Float64() * 0.06,
@@ -171,6 +184,9 @@ func randStates(seed int64) statesScenario {
 	sc.faults.delayMax = sc.faultDelay
 	if sc.mvFaults {
 		sc.faults.pMVFail, sc.faults.pMVLong = r.Float64()*0.3, r.Float64()*0.03
+		if statesMixOld {
+			sc.faults.pMVFail, sc.faults.pMVLong = sc.faults.pMVFail/3, sc.faults.pMVLong/3 // the old draw: r*0.1, r*0.01 (same draws)
+		}
 	}
 	return sc
 }
@@ -829,6 +845,27 @@ func (s *statesSim) run() []string {
 			time.Sleep(w)
 		}
 		var k int
+		if statesMixOld {
+			s.draw(func(r *rand.Rand) { k = r.Intn(10) })
+			switch { // the event mix before d806630
+			case k < 5:
+				s.operate("")
+			case k == 5:
+				s.operate(s.loseReplica())
+			case k == 6:
+				s.ops <- struct{}{}
+				s.reach.add("raise_running", 1)
+				s.raiseGen(15*time.Minute, s.dur(time.Second, 2*time.Minute))
+				<-s.ops
+			case k < 9:
+				s.outage(0.6)
+			default:
+				s.ops <- struct{}{}
+				s.restart()
+				<-s.ops
+			}
+			continue
+		}
 		s.draw(func(r *rand.Rand) { k = r.Intn(12) })
 		switch {
 		case k < 4:
