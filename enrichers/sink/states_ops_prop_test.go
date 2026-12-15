@@ -293,7 +293,14 @@ func TestDiskLossConfirmedBothSides(t *testing.T) {
 func (f *fakeCH) someReplicaDown() bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.anyDown(f.allReplicas())
+	now := f.clock.Now()
+	for _, r := range f.allReplicas() {
+		// a lost replica (down for a year, then rebuilt) is not waited for: the operator removes it first
+		if f.isDown(r) && f.down[r].Sub(now) < 24*time.Hour {
+			return true
+		}
+	}
+	return false
 }
 
 // raise_generation.sh refuses unless every replica of every shard answers, so the operator waits; the replica
