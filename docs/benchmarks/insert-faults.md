@@ -181,7 +181,7 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 deleted rows leave ghost records that every new Connect climbs at 10-15 s per ghost and cell, up to 2.5 minutes per cell measured and growing with
 every fault, which makes the matrix infeasible. Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
 `flows_local`, the three rollup locals and the two sketch locals, waits until all six tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
-everywhere is the same everywhere, which is what the sink assumes.
+everywhere is the same everywhere, which is what the sink assumes. The harness keeps Connect stopped past the window-edge guard's margin after a clear, so no claim waits on `window_edge`; an operator must not do any of this ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)).
 
 **The exactly-once runs may show noted `rollups_unverified` counts.** The sink's heal counts `sanzu_sink_rollups_unverified_total` (`reason=no_log`)
 when it cannot prove that the source parts of a merge chain are older than its deduplication window, and counts rather than assumes. The harness
