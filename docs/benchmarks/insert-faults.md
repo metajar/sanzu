@@ -983,9 +983,9 @@ make test-eo-2shard                              # 2 shards x 2 replicas: retry-
 FAULTS="sigterm-during-unknown-insert" SIGTERM_FAULT_KILL=1 SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py  # SIGKILL variant
 FAULTS=catch-up SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py   # 900,000-record backlog at the shipped 1G
 python3 tests/eo_tables.py report1.json report2.json   # markdown tables from REPORT_JSON files (several files of one fault = reps)
-# sabotage and STRICT_EO proofs of the exactly-once checks (each must exit 1), on a fresh stack:
+# sabotage and STRICT_EO proofs of the exactly-once checks (each must exit 1, except as noted), on a fresh stack:
 SABOTAGE=lose-raw SANZU_DELIVERY=exactly-once FAULTS=mv-fail-transient RECORDS=20000 python3 tests/insert_faults.py
-STRICT_EO=1 SANZU_DELIVERY=exactly-once FAULTS=replica-down-timeout python3 tests/insert_faults.py   # exited 1 under the old behaviour
+STRICT_EO=1 SANZU_DELIVERY=exactly-once FAULTS=replica-down-timeout python3 tests/insert_faults.py   # exited 1 under the old behaviour; the sink now holds instead
 make test-insert-faults                          # the at-least-once control: all seven faults; duration in the run table above
 FAULTS="retry-block stall" python3 tests/insert_faults.py   # a subset, on a running stack
 REPORT_JSON=/tmp/faults.json python3 tests/insert_faults.py # machine-readable results

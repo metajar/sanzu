@@ -214,9 +214,12 @@ The sink waits, rather than guess, when it cannot tell what is stored. A held cl
 
 For a visibility or evidence gap, `visibility_timeout` decides only this. A claim that has had no OK for an INSERT of its own goes on once
 Keeper shows that every committed part of the day is on a replica that answered, counted (`sanzu_sink_unverified_blocks_total`); so does a DLQ
-replay row that keeps its own token. Every other claim keeps waiting, with no timeout, From about 30 s, then every 5 minutes, it logs the WARN `claim is waiting`, and at `visibility_timeout` one ERROR
-(`claim holding past the visibility timeout`); both name the silent replicas and the parts it waits for, when known. A replica removed with
-`SYSTEM DROP REPLICA` stops counting once every replica Keeper still knows has answered. The [runbook](operations-runbook.md#sanzusinkpartitionblocked) says what
+replay row that keeps its own token. Every other claim keeps waiting, with no timeout.
+
+A waiting claim logs the WARN `claim is waiting` from about 30 s, then every 5 minutes. At `visibility_timeout`, a claim that waits with no
+timeout for a replica or a part also logs one ERROR (`claim holding past the visibility timeout`). Both name the silent replicas and the parts
+it waits for, when known. A replica removed with `SYSTEM DROP REPLICA` stops counting once every replica Keeper still knows has answered.
+The [runbook](operations-runbook.md#sanzusinkpartitionblocked) says what
 to do.
 
 A claim that takes a unit index is never ended as stored on a guess. The sink treats rows as stored without seeing them only when the server logs say its INSERT created
