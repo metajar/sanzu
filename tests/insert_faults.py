@@ -1037,8 +1037,24 @@ def wait_clone_consuming(url, what="the second Connect never fetched a record"):
     wait(what, lambda: clone_metric(url, "input_received", "flows_raw") > 0, 180, every=1)
 
 
+CLONE_STOP_OFFSETS = {}  # flows-raw end offsets when clones were stopped: heal_rollups waits for their commit
+
+
 def stop_clones(meter):
+    """Stop the extra Connects like the main one (SIGTERM, so an INSERT in flight finishes with its MV push,
+    instead of a SIGKILL that can cut it between the raw commit and the MVs), then remove them; and note the
+    topic's end offsets, which the main Connect must have committed (healed or counted what the clones left)
+    before heal_rollups compares. A kill that is the fault itself happens inside the fault, not here."""
+    if CLONES:
+        for p, o in end_offsets("flows-raw").items():
+            CLONE_STOP_OFFSETS[p] = max(o, CLONE_STOP_OFFSETS.get(p, 0))
     for full in list(CLONES):
+        try:
+            if state(full)[0] == "paused":
+                run(["docker", "unpause", full])
+            run(["docker", "stop", "-t", "60", full], timeout=120)
+        except Exception as e:
+            log("stop_clones: %s did not stop gracefully: %s" % (full, e))
         CONNECT_WATCH.remove(full)
         meter.drop_source(full)
         CLONES.pop(full)
@@ -2428,6 +2444,25 @@ def heal_rollups(fault="", meter=None, hours=6):
     in the final output), and only then healed with the documented rebuild-from-raw of docs/rollups.md, so
     the next fault starts from agreeing tables."""
     found = []
+    # what stopped clones left uncommitted must be processed by the main Connect first: a commit follows the
+    # claim's resolve, which heals or counts the rollups of rows found stored, so committed >= the end offsets
+    # at the stop means every such row has been healed or counted
+    if CLONE_STOP_OFFSETS:
+        try:
+            cid = container("connect")
+            st = state(cid)[0]
+            if st == "paused":
+                run(["docker", "unpause", cid])
+            elif st != "running":
+                run(["docker", "start", cid])
+            want = dict(CLONE_STOP_OFFSETS)
+            wait("the main Connect has not committed what the stopped clones left (%s)" % want,
+                 lambda: (lambda c: all(c.get(p, 0) >= o for p, o in want.items()))(committed_offsets()),
+                 600, every=5)
+        except Fail as e:
+            log("heal: %s" % e)
+        finally:
+            CLONE_STOP_OFFSETS.clear()
     # Connect must not be stopped under an INSERT of the live traffic that is still running or unknown (the
     # failpoint of keeper-unknown can land on it): a SIGTERM cancels the retry and the next owner's lookup
     # settles the block from raw alone, leaving the rollups short (measured, reported to the lead)
