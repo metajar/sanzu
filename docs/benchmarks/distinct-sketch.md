@@ -105,7 +105,7 @@ one window for all of wave-b.
 
 ## Edge rows and exactly-once conditions
 
-- Target tables are `ReplicatedAggregatingMergeTree` with `replicated_deduplication_window = 100000`, `ON CLUSTER`,
+- Target tables are `ReplicatedAggregatingMergeTree` with `replicated_deduplication_window = 250000` (set by 0216, equal to raw's and the rollups'; 0211 left the server default of 10000), `ON CLUSTER`,
   `_local` + Distributed pair, TTL 90 d (5m) / 365 d (1h), like the rollups.
   *(2026-12-09: migration `0214` shortens the 5m TTL to 30 d; [tiered-retention.md](tiered-retention.md#5-minute-sketch-retention).)*
 - The MVs only call `toStartOfFiveMinutes` / `toStartOfHour` and `uniqCombined64State` over a non-nullable

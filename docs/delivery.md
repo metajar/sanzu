@@ -48,8 +48,8 @@ subset under the original token and never a fresh token for stored rows. Needs `
 defaults; the chart and compose keep them), their columns granted to `sanzu_ingest`, `deduplicate_blocks_in_dependent_materialized_views = 1` in its profile and
 `replicated_deduplication_window_seconds` of at least twice `identical_retry_timeout` (start-up checks). **Residual, rollups short:** (i) Connect stays down for longer than 10 min after a hard stop during an unknown INSERT: a part the new process first sees older than `identical_retry_timeout`, or a part with no log entry that Keeper shows older, is neither healed nor counted;
 (ii) the heal cannot prove the row set (counted, see the metrics);
-(iii) Keeper's deduplication records hide a young INSERT while looking complete: only when count eviction (`replicated_deduplication_window` = 100,000) reaches into the last 12
-minutes, i.e. more than about 139 INSERTs/s per shard, and a heal reads between two batches of a cleanup. (A part's age is judged as of when the sink first saw it, however late the heal's query runs, and legacy `/blocks` records no longer vouch for the records' reach: only `deduplication_hashes` does.) The rollup reconciliation reports all of them, and a rebuild from raw fixes them after the provenance audit shows raw is clean.
+(iii) Keeper's deduplication records hide a young INSERT while looking complete: only when count eviction (`replicated_deduplication_window` = 250,000) reaches into the last 12
+minutes, i.e. more than about 347 INSERTs/s per shard (the [span guard](#how-it-works) counts instead of re-sending well before that, from about 260/s), and a heal reads between two batches of a cleanup. (A part's age is judged as of when the sink first saw it, however late the heal's query runs, and legacy `/blocks` records no longer vouch for the records' reach: only `deduplication_hashes` does.) The rollup reconciliation reports all of them, and a rebuild from raw fixes them after the provenance audit shows raw is clean.
 **Counted without a shortfall:** for about 12 minutes after a ClickHouse replica crash (`identical_retry_timeout` + 2 min; the alert then
 stays up to 30 minutes), a heal that meets parts committed shortly before the crash, whose log rows the crash lost, cannot prove their
 pushes and counts them (`SanzuSinkUnverified`, `kind="rollups"`), even when the rollups are right. A count later than that is not explained
@@ -95,17 +95,25 @@ crash (verifier, 3b0a7da).
    exactly-once mode the sink refuses to start without those grants (it names the missing one), and without the column `sanzu_unit` and the projection `prov_units` (migration 0203 or 0215). Connect refuses to start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 for `sanzu_ingest`
    or the deduplication window in seconds is below twice `identical_retry_timeout`.
 6. Every materialized view on `flows_local` is part of the guarantee: new targets must be replicated tables with a
-   `replicated_deduplication_window` of at least 100000, and a view must not fail on data raw accepts.
-7. `replicated_deduplication_window` on `flows_local` and the rollups stays at 100000 or more while Connect runs, and both settings
-   (`replicated_deduplication_window` and `replicated_deduplication_window_seconds`) are equal on all four tables, on every replica: migration 0216
-   sets 100000 and 3600 explicitly, and the sink refuses to start unless all four tables hold equal values, naming the host and table that differ.
+   `replicated_deduplication_window` of at least 250000 (the sink refuses to start below it), and a view must not fail on data raw accepts.
+7. `replicated_deduplication_window` on `flows_local` and every table its materialized views write to stays at 250000 or more while Connect runs, and both settings
+   (`replicated_deduplication_window` and `replicated_deduplication_window_seconds`) are equal on all six tables (`flows_local`, `flows_1m_local`, `flows_5m_local`,
+   `flows_1h_local`, `flows_distinct_5m_local`, `flows_distinct_1h_local`), on every replica: migration 0216
+   sets 250000 and 3600 explicitly, and the sink refuses to start below 250000 or unless all six tables hold equal values, naming the host and table that differ.
    **Never change these settings on one table without the others**, nor at all while Connect runs. The sink checks them only at
    start-up. Lowered at runtime (to 0 in the `keeper-stall-nodedup` fault), a first INSERT that commits after its retry was sent is stored
    next to it, and the sink cannot count it: 548 and 500 duplicate rows in two of three runs
    ([insert-faults](benchmarks/insert-faults.md#exactly-once-mode)).
-   **The count window binds before the 1 h time window** once a shard takes more than about 107 INSERTs/s (100,000 / 930 s; 930 s is the
-   about 10.5 minutes a token's record must outlive its first INSERT for identical retries and heals, plus 5 minutes of cleanup lag between tables).
-   Above that rate, raise the window on all four tables, or lower the INSERT rate (larger claims).
+   **How long the count window keeps a record.** The INSERT rate per shard is at most partitions x `claim_concurrency` / the shortest INSERT: 24 x 1 / 0.205 s,
+   about 117/s measured on Docker. At 250000 records the window spans at least 32 minutes up to 130 INSERTs/s per shard and at least 16 minutes up to 260/s
+   (an identical retry or a heal needs about 16: `identical_retry_timeout` 10 min + 1 min clock skew + 5 min for the rate's measurement), and the 1 h time
+   window binds first below 69/s. Above that rate the sink's span guard (estimated from Keeper's record counters) counts instead of re-sending: an
+   identical retry gives up (`sendGaveUp`: the claim's rows are looked up and its rollups counted unverified if they are found stored), and a heal
+   counts result `window_short` (`sanzu_sink_rollups_unverified_total`). Nothing is stored twice; rollups may be short. `SanzuSinkDedupWindowShort` fires at a span under
+   32 minutes (critical under 16) and `sanzu_sink_dedup_window_span_seconds{shard,table}` shows it. To go higher, raise the window on all six tables to the same value
+   ([runbook](operations-runbook.md#sanzusinkdedupwindowshort)), or lower the INSERT rate (larger claims). Cost: Keeper holds min(window, INSERT rate x 1 h) records per
+   table and shard, about 500 B each (measured on 26.8; 211 B of node data): at the lab rate of 4.8 INSERT/s that is about 17,000 per table, about 50 MB for six; the full
+   window is 6 x 250,000 = 1.5 M records per shard, 0.75-2.4 GB per shard on every Keeper replica, reached only above 69 INSERTs/s per shard sustained for an hour.
 8. Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
 9. Do not remove raw rows that were written within the last hour of a day that Connect still writes or will replay, unless you follow
    [Deleting raw rows and replaying them](#deleting-raw-rows-and-replaying-them). This covers `ALTER TABLE ... DELETE`, `TRUNCATE`,
@@ -116,7 +124,7 @@ crash (verifier, 3b0a7da).
 The realistic case: bad data reached a recent day, you delete that day's raw rows and replay them from Kafka (a backfill).
 
 ClickHouse keeps the deduplication record of an INSERT after its rows are deleted, for
-`replicated_deduplication_window_seconds` (3,600 s: the ClickHouse 26.8 default, which migration 0216 sets explicitly with the 100,000-block window). The sink's tokens
+`replicated_deduplication_window_seconds` (3,600 s: the ClickHouse 26.8 default, which migration 0216 sets explicitly with the 250,000-block window). The sink's tokens
 repeat per cell, so rows written in the last hour leave records without rows behind ("ghosts"). An INSERT that lands on a ghost is
 deduplicated: it returns OK and stores nothing. The sink waits one settle (about 10 s), takes the next index and tries again, so a replay
 climbs the ghosts at about 10 s each, per partition-day-shard cell and per Connect process. An index is taken as a ghost only when Keeper lists no
@@ -276,6 +284,7 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total`, `sanzu_sink_settles_total` | races lost to another writer, offsets held by another identity, settle waits |
 | `sanzu_sink_ghost_bumps_total` | unit indices skipped because their deduplication record had no rows (no labels) |
+| `sanzu_sink_dedup_window_span_seconds{shard,table}` | how long the count window keeps a record at the INSERT rate measured from Keeper's counters (a fresh or quiet table reports the 1 h cap); `SanzuSinkDedupWindowShort` fires under 32 min (critical under 16; thresholds assume `identical_retry_timeout` 10m) |
 | `sanzu_sink_window_reads_total{kind}` | the window-edge guard's reads: `units`, `units_partial` (a replica's INSERT log could not be read), `token`, `edges` |
 | `sanzu_sink_errors_total{class}` | `config` errors alert at once |
 | `sanzu_sink_lookup_seconds`, `sanzu_sink_insert_seconds`, `sanzu_sink_insert_rows`, `sanzu_sink_detail_lookups_total` | lookup and INSERT cost |
@@ -318,7 +327,7 @@ does it), but still scales Connect to 0 first (condition 1).
 1. **Scale Connect to 0 before you upgrade**, and wait for the pods to be gone. The chart's Connect Deployment rolls, so old and new pods would
    overlap, and old first-offset tokens next to new unit tokens can store rows twice.
 2. Upgrade, which applies migration 0215 (column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units`, which replaces `prov_bm`) and
-   0216 (both deduplication window settings, set explicitly and equal on `flows_local` and the three rollup locals; the sink refuses to start without it).
+   0216 (both deduplication window settings, set explicitly and equal, 250000 and 3600, on `flows_local`, the three rollup locals and the two sketch locals; the sink refuses to start without it). A stack that ran the earlier 0216 (100000) keeps that value: run the six `ALTER ... MODIFY SETTING replicated_deduplication_window = 250000` of [the runbook](operations-runbook.md#sanzusinkdedupwindowshort).
 3. At a quiet time, build the projection for existing parts:
    `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units`
    (a background mutation). Until it finishes, lookups that touch older parts are slower, still correct.

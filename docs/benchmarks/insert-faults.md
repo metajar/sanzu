@@ -61,7 +61,7 @@ Connect memory limit 1G = the shipped default, no overrides):
   exactly one member; lag < 5,000 (the group is reset to the latest offset between faults; leftover lag started a
   catch-up that OOM-killed Connect at 512M and later hid faults); the running Connect image lists
   `sanzu_clickhouse` and `sanzu_block` (image tags are global on the Docker host: each stack uses a private
-  `SANZU_VERSION`); `replicated_deduplication_window` = 100,000. Connect gets 60 s to stop.
+  `SANZU_VERSION`); `replicated_deduplication_window` = 250,000 (100,000 in the runs dated before 0216 raised it). Connect gets 60 s to stop.
 - **Evidence of hit**: a fault that misses (its precondition does not hold, or it hits nothing: a harness timing
   miss, not evidence) is judged as usual and then re-armed with a fresh backlog, up to `FAULT_ATTEMPTS` (3)
   attempts; only a miss on the last attempt fails, and the attempts used are reported. A violation (missing,
@@ -152,9 +152,9 @@ and applies them at the unpause, so nothing is left to replay (the reason `freez
 second Connect joins; the partitions of the first are read from the group (`--members --verbose`); at 30 % of a
 1,500,000-record backlog (600,000 missed 3 of 3: the unit-token sink drained it before the second Connect had joined and the group was stable, so every record of the first one's partitions was already committed at the freeze) both are frozen (`docker pause`; the second is unpaused and frozen again, up to 6 times, until it has no INSERT unanswered,
 `system.processes` / `query_log` by its address, else the attempt misses), 3 s passing after each freeze. Then `replicated_deduplication_window`
-is set to 0 on `flows_local` and the three rollup locals, which turns deduplication off, so a block sent again would be stored again unless the
+is set to 0 on `flows_local`, the three rollup locals and the two sketch locals, which turns deduplication off, so a block sent again would be stored again unless the
 sink's lookup finds its rows. Records already held are ignored at window 0, and on 26.8 the cleanup thread then removes
-them within one cleanup period: the harness waits until all four tables hold none (under `deduplication_hashes`) before it restores the window,
+them within one cleanup period: the harness waits until all six tables (`flows_local`, the three rollup locals and the two distinct-address sketch locals) hold none (under `deduplication_hashes`) before it restores the window,
 after the second Connect has committed what the stopped ones left. The first Connect is then SIGKILLed. Before the second
 runs again, the precondition is
 checked: some stored test row on the dead one's partitions is at or above its partition's committed offset. If not,
@@ -180,7 +180,7 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill): nothing there touches the records). Without it each fault's
 deleted rows leave ghost records that every new Connect climbs at 10-15 s per ghost and cell, up to 2.5 minutes per cell measured and growing with
 every fault, which makes the matrix infeasible. Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
-`flows_local` and all three rollup locals, waits until all four tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
+`flows_local`, the three rollup locals and the two sketch locals, waits until all six tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
 everywhere is the same everywhere, which is what the sink assumes.
 
 **The exactly-once runs may show noted `rollups_unverified` counts.** The sink's heal counts `sanzu_sink_rollups_unverified_total` (`reason=no_log`)
@@ -196,7 +196,7 @@ after the release.
 against its own, and a deduplicated raw block still pushes its materialized views), so a block re-sent under a reused token landed in one rollup
 and not another. That caused the rollup findings.
 
-The two faults that set the window to 0 (`keeper-stall-nodedup`, `replay-late`) also wait until all four tables hold no record before they
+The two faults that set the window to 0 (`keeper-stall-nodedup`, `replay-late`) also wait until all six tables hold no record before they
 restore it.
 
 `midnight` now polls from Connect's start (it missed 3 of 3 before).
@@ -382,12 +382,12 @@ Failures of the full run (`final22`) and what the reruns showed:
 | `replay-late`, `data-error-bisect`, `dlq-replay-twice` | not reached | pass (`final25`, 0 missing, 0 duplicates) |
 
 `keeper-stall-nodedup` sets `replicated_deduplication_window = 0` on purpose while Connect runs. That breaks a condition
-of the exactly-once mode: [delivery.md](../delivery.md) requires a window of at least 100000, and the sink checks it only
+of the exactly-once mode: [delivery.md](../delivery.md) requires a window of at least 250000, and the sink checks it only
 at start-up. Exactly-once relies on ClickHouse's deduplication for every INSERT whose outcome is unknown; nothing else
 guards against a first INSERT that commits after its retry was sent, because a lookup cannot see an INSERT still in
 flight. So these duplicates are **outside the guarantee, not a pass of it**, and the sink cannot count them (every sink
 counter was 0). They are the same (partition, offset) rows, `claims_lost` 0, no `:v<n>` token; 0 rows were missing.
-The fault does not model a real window expiry either: the sink re-sends within seconds, long before 100,000 later
+The fault does not model a real window expiry either: the sink re-sends within seconds, long before 250,000 later
 INSERTs could push its block out of the window. Measured: 548 and 500 duplicate rows in two of three runs after the
 single-block fix, 0 in every run before it. Why it appears now is not measured; a possible reason (unmeasured) is that
 single-block parsing makes each INSERT slower, so more are in flight when Keeper stalls. In exactly-once mode the
@@ -432,7 +432,7 @@ run 2 both exit 0, 0 duplicates. Before the fix the same sequence duplicated in 
   - Each record's value is the part name and its `ctime` the commit time. A repeated token adds none.
   - `sanzu_ingest` reads them (`system.replicas`, `system.zookeeper` grants).
   - Eviction order was not measured: the cleanup thread did not run within 2 minutes. The rule relies on the window
-    (`replicated_deduplication_window_seconds` at least 20 min, a start-up check; count window 100,000) and on its own coverage
+    (`replicated_deduplication_window_seconds` at least 20 min, a start-up check; count window 100,000 then; 250,000 since 0216) and on its own coverage
     check (the oldest record at least 12 minutes old).
 - **Block numbering, same table, as `default` user.** `INSERT` x3 gave blocks 0-2; `ALTER TABLE ... DROP PARTITION`, then 2
   INSERTs, gave 4-5; `TRUNCATE TABLE ... SYNC`, then 2 INSERTs, gave 7-8; another DROP PARTITION and 70 s, then 1 INSERT, gave 10.
@@ -673,7 +673,7 @@ the run is stored.
 | `connect-kill-ch-down` | `docker pause` clickhouse-01, start Connect on the backlog, wait 12 s (over two commit periods), SIGKILL Connect while its INSERTs are unanswered (Kafka up); unpause, read the committed offsets, restart. |
 | `stall` | `docker pause` clickhouse-01 for 40 s (Connect's HTTP timeout is 30 s). |
 | `keeper-stall` | `docker pause` clickhouse-keeper for 40 s: clickhouse-01 has the whole request but cannot commit it before Connect gives up and sends it again. |
-| `keeper-stall-nodedup` | `keeper-stall` with `replicated_deduplication_window=0` on `flows_local` and the three rollups while it runs. |
+| `keeper-stall-nodedup` | `keeper-stall` with `replicated_deduplication_window=0` on `flows_local`, the three rollups and the two sketch tables while it runs (before 0216, on `flows_local` and the three rollups). |
 
 After each fault the test waits until the `sanzu-connect` group has committed past every record it
 produced, flushes the async insert queues, waits for abandoned INSERTs to finish, runs

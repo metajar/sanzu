@@ -125,7 +125,10 @@ clickhouse:
       storageClass: ""
     resources:
       requests: {cpu: 250m, memory: 512Mi}
-      limits: {memory: 1Gi}
+      # 3Gi: in exactly-once mode Keeper holds up to replicated_deduplication_window (250000, migration 0216)
+      # deduplication records per table and shard, six tables, about 500 B each: 0.75 GB at the full window, up
+      # to 2.4 GB on a busy shard (deploy/helm/README.md, Memory). Size it for your shard count.
+      limits: {memory: 3Gi}
     # Keeper Prometheus endpoint (/metrics).
     metricsPort: 7000
   # Users. Passwords come from existingSecret (keys admin-password, ingest-password,

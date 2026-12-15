@@ -16,9 +16,21 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   - Schema: column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units` in place of `prov_bm`; migration `0215` for clusters that
     ran the pre-release `0203`. It does not materialize the projection: run
     `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units` by hand.
-  - Migration `0216` sets `replicated_deduplication_window` (100000) and `replicated_deduplication_window_seconds` (3600) explicitly on
-    `flows_local` and the three rollup locals; the sink refuses to start unless all four tables hold equal values on every replica, naming the
-    host and table. Never change them on one table without the others. Past about 107 INSERTs/s per shard the count window binds first.
+  - Migration `0216` sets `replicated_deduplication_window` (250000) and `replicated_deduplication_window_seconds` (3600) explicitly on
+    `flows_local`, the three rollup locals and the two distinct-address sketch locals (`flows_distinct_5m_local`, `flows_distinct_1h_local`); the
+    sink refuses to start below 250000 or unless all six tables hold equal values on every replica, naming the host and table. Never change them on
+    one table without the others. A stack that already ran an earlier `0216` (100000) keeps that value and the sink refuses to start: run the six
+    `ALTER TABLE sanzu.<t> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = 250000, replicated_deduplication_window_seconds = 3600`.
+    At 250000 the window spans at least 32 min up to 130 INSERTs/s per shard and the 1 h time window binds below 69/s; the INSERT rate per shard is
+    at most about 117/s measured.
+  - Span guard: the sink estimates, per table and shard, how long the count window keeps a record (from Keeper's record counters) and, below 16 min,
+    counts instead of re-sending (an identical retry gives up and its rollups are counted unverified; a heal counts result `window_short`): nothing is
+    stored twice, rollups may be short. New gauge `sanzu_sink_dedup_window_span_seconds{shard,table}` and alert `SanzuSinkDedupWindowShort`
+    (warning under 32 min, critical under 16;
+    [runbook](docs/operations-runbook.md#sanzusinkdedupwindowshort)).
+  - Keeper memory: it holds up to 250000 records per table and shard, six tables, about 500 B each (0.75-2.4 GB per shard at the full window, reached only
+    above 69 INSERTs/s per shard for an hour; about 50 MB at the lab rate). The chart's Keeper memory limit is raised from 1Gi to 3Gi (requests unchanged).
+  <!-- TODO(lead): the sketch tables flows_distinct_5m/1h (0211) were on the default 10000-record window and outside the window checks on main: U2's exposure statement -->
   - New hold `window_edge` (WARN, its own gauge reason `window_edge`) and counter `sanzu_sink_window_reads_total{kind}`: after rows are deleted inside the
     window the sink waits until a token is clearly inside or outside every table's deduplication window.
   - `sanzu_ingest` needs `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user

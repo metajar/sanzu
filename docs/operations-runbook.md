@@ -592,6 +592,18 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 **Act.** Nothing is urgent, because the stored data is correct. For `data_file`, rebuild the data with `make enrich-data` and restart Connect ([data workflow](enrichment.md#data-workflow)); both forms read data files only at start. For `enum`, update `flow.proto` with the goflow2 release. For `metadata` and `decode`, find the other input or producer. Until then, give Connect the CPU, or accept the lag.
 
+## SanzuSinkDedupWindowShort
+
+**Unreleased: exactly-once delivery mode only.** Warning under 32 minutes, critical under 16 minutes.
+
+**Meaning.** The sink's estimate of how long the deduplication count window keeps a record is below 32 min (critical: 16 min, the span an identical retry or heal needs). It comes from Keeper's record counters per table and shard, read every few minutes while Connect writes the shard, and is the gauge `sanzu_sink_dedup_window_span_seconds{shard,table}` (a fresh or quiet table reports the 1 h cap; the thresholds assume `identical_retry_timeout` 10m).
+
+**Impact on accuracy.** None while it is a warning. Below 16 min the sink counts instead of re-sending (`sanzu_sink_rollups_unverified_total`, heal result `window_short`; an identical retry gives up and its rollups are counted unverified): nothing is stored twice, but rollups may be short ([SanzuSinkUnverified](#sanzusinkunverified)).
+
+**Check.** Which `table` and `shard` the alert names, and the INSERT rate of that shard (`connect.blocks.count` / `connect.blocks.period`, other writers into `flows_local`). The current setting is in `SHOW CREATE TABLE sanzu.<table>`; migration 0216 sets 250000.
+
+**Act.** Raise `replicated_deduplication_window` on all six tables to the same value (`flows_local`, `flows_1m_local`, `flows_5m_local`, `flows_1h_local`, `flows_distinct_5m_local`, `flows_distinct_1h_local`): `ALTER TABLE sanzu.<t> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = <n>` for each of the six. Size Keeper memory at about 500 B per record x 6 x n per shard on every Keeper replica. Or lower the INSERT rate: fewer, larger blocks, or fewer other writers. Do not set the six to different values: the sink refuses to start unless they are equal ([delivery.md](delivery.md#how-it-works), condition 7).
+
 ## SanzuSinkForeignOffsets
 
 **Unreleased: exactly-once delivery mode only.** Warning.

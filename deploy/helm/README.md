@@ -183,6 +183,8 @@ Where it comes from, measured on the Docker stack with the NetBox test double (p
 | 300,000 | 446 MiB | 392 MiB | 1.3 KiB |
 | 600,000 | 705 MiB | 651 MiB | 1.1 KiB |
 
+**Keeper (exactly-once mode).** Keeper holds one deduplication record per remembered INSERT, per table and shard: min(`replicated_deduplication_window`, INSERT rate x 1 h) records per table, six tables (`flows_local`, the three rollups and the two sketch tables), about 500 B each (measured on ClickHouse 26.8; 211 B of that is node data). At the lab rate of 4.8 INSERT/s that is about 17,000 records per table, about 50 MB for the six. The full window, 6 x 250,000 = 1.5 M records per shard, takes 0.75-2.4 GB on every Keeper replica; it is reached only above 69 INSERT/s per shard sustained for an hour. The chart's Keeper limit (`clickhouse.keeper.resources.limits.memory`) is 3Gi; size it for your shard count (one Keeper ensemble serves every shard).
+
 The table itself is smaller: 252-277 heap bytes per interface entry (`sanzu_enrich_bytes` estimates 242-258). The rest is the re-sync. Each enricher is also capped at `max_bytes` (256 MiB of table, about a million entries): a larger list is refused (alert `SanzuEnricherSyncRejected`), so raise `settings.max_bytes` and the memory together. Lookup-only enrichers hold only the keys seen, under the same cap.
 
 ## Query lanes
