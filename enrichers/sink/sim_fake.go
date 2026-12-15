@@ -148,6 +148,7 @@ type fakeCH struct {
 
 	insertCalls, lookupCalls int
 	committedQ               map[string]bool       // QueryIDs of the attempts that committed their rows to raw
+	raiseAhead               time.Duration         // the next raise takes now+this as its number (a clock that ran ahead)
 	reads                    []historyRead         // every read of the INSERT history (FinishedUnitsBy)
 	claimProc                map[string]int        // QueryID -> the process that sent it
 	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)

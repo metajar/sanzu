@@ -16,6 +16,18 @@ func (s *statesSim) raiseGen(wait, lag time.Duration) {
 	for s.fake.someReplicaDown() {
 		time.Sleep(time.Second)
 	}
+	// some raises use a number in the future (a clock that ran ahead). Drawn from a source of its own, derived from
+	// the seed, so the other draws of every seed stay as they are.
+	s.mu.Lock()
+	s.raiseN++
+	nth := s.raiseN
+	s.mu.Unlock()
+	if r := rand.New(rand.NewSource(s.st.seed*104729 + int64(nth))); r.Intn(4) == 0 && !statesMixOld {
+		s.fake.mu.Lock()
+		s.fake.raiseAhead = time.Duration(1+r.Intn(8)) * time.Hour
+		s.fake.mu.Unlock()
+		s.reach.add("raise_future_generation", 1)
+	}
 	s.fake.raise(wait, lag)
 	s.mu.Lock()
 	s.raisedAt = time.Now()

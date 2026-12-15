@@ -288,7 +288,8 @@ func (f *fakeCH) raise(wait, lag time.Duration) uint32 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock.Now()
-	g := uint32(now.Unix())
+	g := uint32(now.Add(f.raiseAhead).Unix()) // raiseAhead: a clock that ran ahead of the real time
+	f.raiseAhead = 0
 	for _, r := range f.logs.gens {
 		g = max(g, r.gen+1)
 	}
