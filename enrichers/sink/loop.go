@@ -998,9 +998,12 @@ func rowsOf(items []*item) []*Row {
 	return rs
 }
 
-// storedAfterError looks up, until the view misses nothing, which rows of a rejected INSERT are stored.
+// storedAfterError looks up, until the view misses nothing, which rows of a rejected INSERT are stored. Hits that the
+// detail query does not find are looked up once more: "not stored" sends a single row to the DLQ, and one answer may
+// miss a row that is there. Two in a row: another row holds the identity.
 func (s *Sink) storedAfterError(ctx context.Context, ci claimInfo, rem []*item) (map[int64]bool, error) {
 	b := s.cfg.BackoffInitial
+	missed := false // the last answer, with a complete view, did not find the hits
 	for {
 		lk, err := s.lookup(ctx, ci, rem)
 		if err != nil {
@@ -1011,9 +1014,11 @@ func (s *Sink) storedAfterError(ctx context.Context, ci claimInfo, rem []*item) 
 				return lk.hits, nil
 			}
 			cf, err := s.confirm(ctx, ci, rem, lk, nil)
-			if err != nil || len(cf.hits) > 0 || cf.complete && s.evidence(lk, false) {
+			none := err == nil && len(cf.hits) == 0 && cf.complete && s.evidence(lk, false)
+			if err != nil || len(cf.hits) > 0 || none && missed {
 				return cf.hits, err
 			}
+			missed = none
 		} else if s.evidence(lk, false) {
 			return nil, nil
 		}

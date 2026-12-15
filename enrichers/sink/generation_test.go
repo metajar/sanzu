@@ -1052,3 +1052,65 @@ func TestUnitLoggedOnlyByTheServerItWasSentTo(t *testing.T) {
 	w2, _ := g.sink(Variant{})
 	g.start(w2, 1, span{0, 9}).holds(time.Hour, ReasonUnitMissing)
 }
+
+// dataErrOnce: the first INSERT commits in raw, then a view rejects its data. One detail answer misses the rows.
+type dataErrOnce struct {
+	*genCH
+	done bool
+}
+
+func (d *dataErrOnce) Insert(ctx context.Context, r InsertRequest) error {
+	err := d.genCH.Insert(ctx, r)
+	if err == nil && !d.done {
+		d.done = true
+		d.hideDetail = 1
+		return dataErr()
+	}
+	return err
+}
+
+// Rows that raw stored before the INSERT failed for its data are not sent to the DLQ, nor again, when one detail
+// answer misses them; their rollups are counted as unverified.
+func TestStoredRowsOfADataErrorAreLookedUpTwice(t *testing.T) {
+	for _, sp := range []span{{0, 0}, {0, 9}} {
+		t.Run(fmt.Sprintf("%d-%d", sp.from, sp.to), func(t *testing.T) {
+			g := newGenEnv(t)
+			m := &countMetrics{}
+			s := New(Config{Topic: "flows-raw", Now: g.clock.Now, Sleep: g.clock.Sleep, ReportInterval: -1, Metrics: m}, &dataErrOnce{genCH: g.ch})
+			if err := s.Start(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.Close)
+			g.write(s, 1, sp) // no failure: nothing for the DLQ
+			if n := sp.to - sp.from + 1; m.inserted.Load() != n || m.dlq.Load() != 0 || m.rollupsUnver.Load() != 1 {
+				t.Errorf("inserted %d, DLQ %d, unverified %d; want %d, 0, 1", m.inserted.Load(), m.dlq.Load(), m.rollupsUnver.Load(), n)
+			}
+			if n := g.insertCalls(); n != 1 {
+				t.Errorf("%d INSERTs, want 1", n)
+			}
+			if s.isBlocked(0) {
+				t.Error("still blocked after the claim ended")
+			}
+			g.checkExactlyOnce(t, []span{sp})
+		})
+	}
+}
+
+// A bad row whose identity another row holds ends in the DLQ after the second look: no hold.
+func TestBadRowUnderAForeignIdentityEndsInTheDLQ(t *testing.T) {
+	g := newGenEnv(t)
+	g.mustStore(0, 2, 2, t0+600)
+	g.f.bad = map[identity]bool{{0, 2, 0}: true}
+	w, m := g.sink(Variant{})
+	start := g.clock.Now()
+	failed, err := writeSpans(w, 1, span{2, 2})
+	if err != nil || len(failed) != 1 || m.dlq.Load() != 1 || m.inserted.Load() != 0 || m.rollupsUnver.Load() != 0 {
+		t.Errorf("err %v, %d failures, DLQ %d, inserted %d, unverified %d; want nil, 1, 1, 0, 0", err, len(failed), m.dlq.Load(), m.inserted.Load(), m.rollupsUnver.Load())
+	}
+	if took := g.clock.Now().Sub(start); took > 30*time.Second {
+		t.Errorf("took %s: a settle and one more look take about 12 s", took)
+	}
+	if w.isBlocked(0) {
+		t.Error("still blocked after the claim ended")
+	}
+}
