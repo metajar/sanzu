@@ -13,7 +13,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     (partition, day, shard) in generation `gen`: the committed units of the generation must be exactly 1..N and the claim is sent at N; the sink never
     reuses an index and never takes the smallest unused one (no ghosts, no climbing: a hole holds). A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
     The sink holds (blocked `visibility`, WARN) when an insert outcome is unknown, evidence is missing, or its own rows are counted but not
-    confirmable; after its own OK, or while a committed part is on no answering replica, this hold has no timeout (see Known limitations).
+    confirmable; after its own OK, while a committed part is on no answering replica, or while its lookup is incomplete (a replica or the whole shard silent) and
+    Keeper has not vouched for it, this hold has no timeout (see Known limitations): a claim is sent only once every replica of its shard has answered or Keeper vouches.
   - Schema: column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units` in place of `prov_bm`; migration `0215` for clusters that
     ran the pre-release `0203`. It does not materialize the projection: run
     `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units` by hand.
@@ -564,10 +565,6 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   same after deleting rows).
   ClickHouse expires deduplication records relative to each table's newest insert, not the clock: with ingest stopped nothing expires, and a
   replayed row could be dropped silently (measured on 26.8.55.16 for synchronous inserts).
-- **Exactly-once: a claim no longer goes on with an empty lookup while its whole shard is silent** (drafted for the generation design): a unit claim
-  is sent only if every replica of its shard answered or Keeper vouches for the lookup, and the committed units of the generation form exactly 1..N; otherwise
-  it holds, with no timeout and `SanzuSinkPartitionBlocked` firing.
-  <!-- TODO(lead): whether d70c9eb had the same whole-shard-silent hole (U2 will say), and the final wording of this entry -->
 - **Security: one malformed record on `flows-raw` crash-looped Connect** (SIGSEGV in the `hyperpb` protobuf
   decoder that Connect uses on amd64 and arm64, found by fuzzing; `hyperpb` also read past the end of some
   records). Anyone able to write to `flows-raw` could stop ingestion: the record is never committed, so Connect
