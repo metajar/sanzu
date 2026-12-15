@@ -485,10 +485,11 @@ func setInFlightGauge() {
 // ---- metrics and logging ----
 
 type metrics struct {
-	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals, window *service.MetricCounter
-	spans                                                                                                                 *service.MetricGauge
-	blocked                                                                                                               *service.MetricGauge
-	lookupT, insertT, insertRows                                                                                          *service.MetricTimer
+	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals, window, expired *service.MetricCounter
+	spans                                                                                                                          *service.MetricGauge
+	blocked                                                                                                                        *service.MetricGauge
+	rawTTL, ageLimit                                                                                                               *service.MetricGauge
+	lookupT, insertT, insertRows                                                                                                   *service.MetricTimer
 }
 
 func newMetrics(m *service.Metrics) *metrics {
@@ -510,6 +511,9 @@ func newMetrics(m *service.Metrics) *metrics {
 		settles:    m.NewCounter("sanzu_sink_settles_total"),
 		foreign:    m.NewCounter("sanzu_sink_foreign_offsets_total"),
 		heals:      m.NewCounter("sanzu_sink_rollup_heals_total", "result"),
+		expired:    m.NewCounter("sanzu_sink_expired_rows_total"),
+		rawTTL:     m.NewGauge("sanzu_sink_raw_ttl_seconds"),
+		ageLimit:   m.NewGauge("sanzu_sink_row_age_limit_seconds"),
 		window:     m.NewCounter("sanzu_sink_window_reads_total", "kind"),
 		spans:      m.NewGauge("sanzu_sink_dedup_window_span_seconds", "shard", "table"),
 	}
@@ -538,14 +542,22 @@ func (m *metrics) LookupRowsRead(n int64)         { m.lookupRows.Incr(n) }
 func (m *metrics) InsertRows(n int)               { m.insertRows.Timing(int64(n) * 1e9) }
 func (m *metrics) Inserts(n int)                  { m.inserts.Incr(int64(n)) }
 
+// ExpiredRows, RowAgeLimit: rows refused for their age, raw's DELETE TTL and the limit (sink.ExpiredMetrics).
+func (m *metrics) ExpiredRows(n int) { m.expired.Incr(int64(n)) }
+func (m *metrics) RowAgeLimit(rawTTL, limit float64) {
+	m.rawTTL.SetFloat64(rawTTL)
+	m.ageLimit.SetFloat64(limit)
+}
+
 // WindowReads: reads of the INSERT history (units, units_partial) and of the deduplication records
 // (stats, edges); sink.WindowMetrics.
 func (m *metrics) WindowReads(kind string, n int) { m.window.Incr(int64(n), kind) }
 
 // the guards' optional metrics: a missing method would drop them silently
 var (
-	_ core.WindowMetrics = (*metrics)(nil)
-	_ core.SpanMetrics   = (*metrics)(nil)
+	_ core.WindowMetrics  = (*metrics)(nil)
+	_ core.SpanMetrics    = (*metrics)(nil)
+	_ core.ExpiredMetrics = (*metrics)(nil)
 )
 
 // DedupWindowSpan: how long the count window keeps a deduplication record at the INSERT rate measured, per

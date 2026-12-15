@@ -637,3 +637,25 @@ func TestR5LostTwiceGoesOn(t *testing.T) {
 		t.Errorf("claims lost %d, want 2", m.claimsLost.Load())
 	}
 }
+
+// The first read of the history after a start late in the day, at the highest INSERT rate, takes 35 s or more:
+// the blocked gauge, which alerts above 120 s, counts one slice of it at most, also when older days follow.
+func TestHistoryFirstReadDoesNotLookStuck(t *testing.T) {
+	g := newGenEnv(t)
+	g.clock.ns.Store(time.Unix(t0, 0).Add(59 * time.Hour).UnixNano()) // three days of log to read
+	w, m := g.sink(Variant{})
+	start := g.clock.Now()
+	g.ch.cost = func(q FinishedQuery) time.Duration {
+		// the reporter's tick at the end of the slice: what is shown then is the most it ever shows
+		d := q.Until.Sub(q.Since) * 22 / 36000 // 2.2 s per hour of log
+		g.clock.Add(d)
+		w.report()
+		return 0
+	}
+	g.write(w, 1, span{0, 9})
+	took, shown := g.clock.Now().Sub(start), m.maxBlocked(ReasonUnitHistory)
+	t.Logf("read in %s, gauge at most %.1f s", took, shown)
+	if took < 2*time.Minute || shown == 0 || shown > 15 {
+		t.Fatalf("the read took %s and the gauge reached %.1f s", took, shown)
+	}
+}
