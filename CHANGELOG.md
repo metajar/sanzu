@@ -11,7 +11,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   claimed at another first offset than the new owner, so their tokens differed and ClickHouse kept both (1,005 rows in one fault run).
   - Tokens are now `<topic>:<partition>:d<YYYYMMDD>:g<gen>:u<n>:s<shard>of<S>` (drafted for the generation design), `n` the unit index of the cell
     (partition, day, shard) in generation `gen`: the committed units of the generation must be exactly 1..N and the claim is sent at N; the sink never
-    reuses an index and never takes the smallest unused one (a hole holds). A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
+    reuses an index it knows was used ([the residual on deletes without a raise](docs/delivery.md#residuals)) and never takes the smallest unused one (a hole holds). A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
     The sink holds (blocked `visibility`, WARN) when an insert outcome is unknown, evidence is missing, or its own rows are counted but not
     confirmable; after its own OK, while a committed part is on no answering replica, or while its lookup is incomplete (a replica or the whole shard silent) and
     Keeper has not vouched for it, this hold has no timeout (see Known limitations): a claim is sent only once every replica of its shard has answered or Keeper vouches.
@@ -52,7 +52,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
       when the operator also removed the sketch's rows, e.g. a day cleared everywhere and replayed.
     - 0216 sets both windows explicitly and equal on all six tables (count 250000, time 3600 s). The sink now reads the views' targets from
       `system.tables` and refuses to start unless they all hold equal values on every replica. The count-window span guard reads the
-      records of all six tables. With the generation design the index is never reused, so no send depends on a record at a window's edge.
+      records of all six tables. With the generation design an index the sink knows was used is never reused, so no send depends on a record at a window's edge.
   - Generations (drafted; nothing here is verified): new replicated table `sanzu.sink_generation(gen UInt32, usable_from DateTime, at, reason)`, one
     Keeper path for all shards, append-only; `gen` is the unix time of the raise, no row means 0. `sanzu_unit` is now `UInt64` = `gen<<32 | n+1` (0203
     and 0215 change the column type; the sink refuses to start on `UInt32`, so a dev stack that ran the earlier 0215 must change it). Every lookup reads the
