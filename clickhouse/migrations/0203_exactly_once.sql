@@ -2,8 +2,9 @@
 -- Safe to run twice: every statement is IF NOT EXISTS / OR REPLACE / a repeatable MODIFY.
 --
 -- 1. Column sanzu_unit on flows_local (and, through the CREATE OR REPLACE below, on sanzu.flows): the
---    claim's index in its cell (Kafka partition, day, shard) + 1, written by the sink; 0 for rows
---    written without it (before the upgrade, at-least-once). A per-part constant: compresses to ~0.
+--    claim's unit, written by the sink: generation << 32 | index in its cell (Kafka partition, day,
+--    shard) + 1 (generation: sanzu.sink_generation, 0217); 0 for rows written without it (before the
+--    upgrade, at-least-once). A per-part constant: compresses to ~0.
 -- 2. Projection prov_units on flows_local: per (day, partition, offset / 1024, sanzu_unit) the bitmap
 --    of stored Kafka offsets. The sink's lookup reads from it, in one query, which of a claim's offsets
 --    are stored and which units each part of the cell holds; ~128 projection rows per claim instead of
@@ -20,7 +21,7 @@
 --    (both treat anything but a data error as transient).
 
 ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}'
-    ADD COLUMN IF NOT EXISTS sanzu_unit UInt32 DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS sanzu_unit UInt64 DEFAULT 0;
 
 ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}'
     ADD PROJECTION IF NOT EXISTS prov_units
