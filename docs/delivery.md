@@ -80,7 +80,7 @@ crash (verifier, 3b0a7da).
    rows twice.
 2. Raw retention must outlast Kafka retention plus the longest consumer lag. The chart checks `retentionHours` + 24 h against the 15-day raw TTL
    (360 h). If a replayed row has already expired from raw, it is stored again and counted again in `flows_1h` (365 days). Rows with
-   `time_received` = 0 land in 1970 and expire at once; replays of them always re-insert. With the generation design (drafted), a row older than raw's TTL minus 2 days (13 days with the shipped 15-day TTL, and 1970, for example) is sent to the DLQ instead of raw, because parts of such a day expire one by one and the holes would hold the cell for ever. TODO(lead): the DLQ reason text and the counter name (U2). **Raw's TTL must stay above a minimum** (TODO(lead): the number: Kafka's 48 h cutoff + 2 days + a margin): with a shorter TTL, expiring parts can leave holes that hold a cell, so ingest can stall. The sink warns at start-up (drafted).
+   `time_received` = 0 land in 1970 and expire at once; replays of them always re-insert. With the generation design (drafted), a row older than max(raw's DELETE TTL - 48 h, 60 h) goes to the DLQ with the reason `expired: ...` (DLQ class `insert:`) in claims mode; rows mode, and a raw without a TTL, take every row, and an unreadable TTL rule gives a start-up warning and no limit. With the shipped TTL (0213: 360 h, 15 days) the limit is 312 h (13 days). Parts of such a day expire one by one and the holes would hold the cell for ever. **Keep raw for at least 108 hours (4.5 days)**: Kafka's 48 h retention + 12 h margin + 48 h. With a shorter TTL ingest can stall, and Connect warns at start-up (`INGEST CAN STALL: raw's DELETE TTL is too short`). Counted by `sanzu_sink_expired_rows_total`; `sanzu_sink_raw_ttl_seconds` and `sanzu_sink_row_age_limit_seconds` show what the sink read.
 3. A partition waits while the sink cannot read something it must see: a replica holding a committed part is down or does not answer, parts are
    still being fetched, or the sink's own INSERT cannot be confirmed ([Holds](#holds)). **This wait has no timeout** once the claim's INSERT has
    returned OK, or while Keeper lists a committed part of that day that no answering replica holds, or while the lookup is incomplete and Keeper has not vouched for it: the sink waits rather than risk a duplicate,
@@ -261,13 +261,13 @@ partitions for the session timeout. The stop time at the final defaults has not 
 
 ### Cost
 
-**After a Connect restart** the first claim per (day, shard) reads that day's `system.query_log` in slices: about 1 s at the lab rate, and up to about 35 s late in the day at the 117 INSERTs/s bound (TODO(lead): figures from the sink coder, drafted). It does not trip `SanzuSinkPartitionBlocked` (threshold 120 s).
+**After a Connect restart** the first claim per (day, shard) reads that day's `system.query_log` in slices (hold reason `unit_history`): about 1 s in all at the lab rate; at the 117 INSERTs/s bound the gauge peaks at about 2 s, because it restarts after each slice read (simulated with the measured cost of 2.2 s per hour of log, not measured live). A failing slice does not restart it, so a real fault still alerts; `SanzuSinkPartitionBlocked` triggers at 120 s (drafted).
 
 ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT per claim, at most
 active partitions / `blocks.period` INSERTs per second. The extra storage for the lookup projection is about 0.007 bytes per row (that figure and
 the 6-7 ms were measured with its predecessor `prov_bm`, which had no `sanzu_unit` key).
 Rows per INSERT before and after unit tokens (`make bench-loadtest LOADTEST_RATE=8000 LOADTEST_DURATION=180`, Docker, one shard): about 1,630 before (7,786 rows/s at 4.78 INSERTs/s, quiet host) and about 2,110 after (7,855 rows/s at 3.72 INSERTs/s, PASS), with no duplicate, unverified block or error in either run. Fewer, larger INSERTs: a claim waits for its lookup, so more rows gather behind it.
-A lookup at the top of a synthetic end-of-day cell (17,000 units) reads 0.69 MB in 104-181 ms, using the `prov_units` projection for
+On a 17,000-unit cell (a normal lab day) the lookup's p50 is 245 ms against 178 ms on an empty cell (host loaded; drafted). A lookup at the top of a synthetic end-of-day cell (17,000 units) reads 0.69 MB in 104-181 ms, using the `prov_units` projection for
 both of its halves (an earlier build of the query read 22.1 MB in 163-277 ms), and costs the sink 2.9 MB and 49,000 allocations (earlier: 17 MB,
 109,000). Reading Keeper's list of parts adds about 35-70 ms with both replicas up and 110-130 ms with one down; it happens on hold
 decisions, and on every lookup of a shard while one of its replicas is silent.
@@ -286,6 +286,7 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | `sanzu_sink_rows_total{result}` | rows `inserted`, `already_stored` (duplicates prevented) or sent to the `dlq` |
 | `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `generation`, `unit_missing`, `unit_history`, `identity`, `transient`, `config` |
 | `sanzu_sink_rollups_unverified_total` | a rollup could not be verified (critical) |
+| `sanzu_sink_expired_rows_total`, `sanzu_sink_raw_ttl_seconds`, `sanzu_sink_row_age_limit_seconds` | rows sent to the DLQ as `expired`; the raw DELETE TTL the sink read; the row-age limit it applies (drafted) |
 | `sanzu_sink_window_reads_total{kind}` | the sink's reads of the INSERT log and Keeper's counters: `units`, `units_partial` (a replica's INSERT log could not be read), `stats`, `edges` (drafted: kinds from the sink build) |
 | `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total` | races lost to another writer, offsets held by another identity |

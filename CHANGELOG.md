@@ -64,8 +64,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     30 s and only once Keeper vouches; `visibility` before that), `unit_history`, `identity` and `visibility`. New heal result `old_generation` and counter
     `sanzu_sink_window_reads_total{kind}` (`units`, `units_partial`, `stats`, `edges`). Rows mode without provenance also carries `:g<gen>`, read once at
     start-up. TODO(lead): what `unit_history` and `identity` wait for, and the reason of a hole in units 1..N.
-  - Rows older than raw's TTL minus 2 days (13 days with the shipped 15-day TTL; 1970, for example) go to the DLQ rather than raw: parts of such a day expire
-    one by one and the holes would hold the cell for ever. TODO(lead): the DLQ reason and the counter name (U2).
+  - Exactly-once sink: a row older than raw's DELETE TTL minus 2 days (never less than 60 hours) goes to the DLQ with the reason `expired`, counted by
+    `sanzu_sink_expired_rows_total` (also `sanzu_sink_raw_ttl_seconds`, `sanzu_sink_row_age_limit_seconds`). Keep raw for at least 108 hours (4.5 days): with a
+    shorter TTL ingest can stall, and the sink warns at start-up. Drafted.
   - `sanzu_ingest` needs `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user
     needs them; Connect names the missing grant); in exactly-once mode Connect refuses to start without it, or without the column and
     projection.

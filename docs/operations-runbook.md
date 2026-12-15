@@ -433,7 +433,7 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
 
 A silent replica does not make a hole by itself: the sink logs a WARN, counts it and reads again later.
 
-**After a Connect restart**, the first claim per (day, shard) reads that day's `system.query_log` in slices (about 1 s at the lab rate, up to about 35 s late in the day at 117 INSERTs/s; TODO(lead): figures from the sink coder). That does not trip `SanzuSinkPartitionBlocked` (120 s). **A raw TTL below the minimum** (TODO(lead): number) lets expiring parts leave holes in units 1..N that hold a cell, so ingest can stall: the claim holds (reason TODO(lead)); the sink warns at start-up.
+**After a Connect restart**, the first claim per (day, shard) reads that day's `system.query_log` in slices; the hold reason is `unit_history`, about 1 s in all at the lab rate and a gauge peak of about 2 s at 117 INSERTs/s (simulated from the measured 2.2 s per hour of log, not measured live), because the gauge restarts after each slice. A failing slice does not restart it, so a real fault still alerts. **Keep raw for at least 108 hours (4.5 days)**: with a shorter DELETE TTL expiring parts leave holes in units 1..N that hold a cell, so ingest can stall (reason TODO(lead)); Connect warns at start-up, `INGEST CAN STALL: raw's DELETE TTL is too short`. Rows older than max(TTL - 48 h, 60 h) go to the DLQ as `expired` (`sanzu_sink_expired_rows_total`).
 
 ## SanzuSinkUnverified
 
