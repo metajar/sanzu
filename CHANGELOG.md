@@ -29,7 +29,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     (warning under 32 min, critical under 16;
     [runbook](docs/operations-runbook.md#sanzusinkdedupwindowshort)).
   - Keeper memory: it holds up to 250000 records per table and shard, six tables, about 500 B each (0.75-2.4 GB per shard at the full window, reached only
-    above 69 INSERTs/s per shard for an hour; about 50 MB at the lab rate). The chart's Keeper memory limit is raised from 1Gi to 3Gi (requests unchanged).
+    above 69 INSERTs/s per shard for an hour; about 50 MB at the lab rate). The chart's Keeper memory limit is raised from 1Gi to 3Gi (requests unchanged): it covers the baseline up to 4 shards and the one-shard worst case; at the worst case 2 shards need 4Gi and 4 shards 6Gi, and Keeper refuses writes at 0.9 x its limit (INSERTs fail, nothing is stored twice; no Keeper-memory alert yet), see [deploy/helm/README.md](deploy/helm/README.md#memory).
   - Distinct-address sketches and the deduplication windows. `flows_local` feeds five materialized views: the three rollups and the sketches
     `flows_distinct_5m_local` and `flows_distinct_1h_local` (0211). 0211 gave the sketches the same count window as raw
     (`replicated_deduplication_window = 100000`), but the time window was the server default on all six tables, and the sink checked neither the
