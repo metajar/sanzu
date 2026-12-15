@@ -56,7 +56,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     Keeper path for all shards, append-only; `gen` is the unix time of the raise, no row means 0. `sanzu_unit` is now `UInt64` = `gen<<32 | n+1` (0203
     and 0215 change the column type; the sink refuses to start on `UInt32`, so a dev stack that ran the earlier 0215 must change it). Every lookup reads the
     generation, nothing is sent before `usable_from`, and rows of older generations count as stored. An operator raises the generation after any manual change
-    to raw or a rollup (delete and replay, restore, lost replica): TODO(lead): the raise script's command. If the raise is forgotten the sink holds with
+    to raw or a rollup (delete and replay, restore, lost replica): The raise script is `clickhouse/raise_generation.sh` (`--docker` or `--helm`, `--reason`, `--wait-minutes`; refuses unless Connect and the DLQ replay are at 0), and `clickhouse/verify_rollups.sh` checks raw against all five view targets per replica, hour and exporter, read-only. If the raise is forgotten the sink holds with
     gauge reason `unit_missing` (`SanzuSinkPartitionBlocked`) instead of storing anything. 0.1.1 rows have unit 0 and are ignored. See the
     [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
   - Rows older than raw's TTL minus 2 days (13 days with the shipped 15-day TTL; 1970, for example) go to the DLQ rather than raw: parts of such a day expire
