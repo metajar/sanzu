@@ -265,7 +265,7 @@ in title, description and legend, and read `flows_distinct_5m` for ranges that s
 - With sampling, the addresses are those of stored flow records, so the value is a lower bound of the number of hosts.
 - A row with large cardinalities costs about 2 x 12.3 KB at precision 14 (two states). Sketch bytes follow the number of (bucket, exporter, interface pair, boundary pair) keys, not the flow rate. Against the dataset's 260 exporters the key population was 16,341 rows per bucket (see [Disk of the sketch tables](#disk-of-the-sketch-tables)); a real fleet's was not measured.
 - The two views add about 48 ms CPU (+16 %) per 50,000 inserted rows on top of the rollups, with a rep-to-rep spread of +-30 % on a loaded host: read it as tens of milliseconds. Connect rows/s with and without them was not measured in this study.
-- The sketch tables are not counts and are **not covered by the reconciliation** below. Rebuilding or backfilling does not apply to them.
+- The sketch tables are not counts. They **are reconciled** since migration 0218 (drafted: the migration and the exact comparison are not in the tree this text was written against; TODO(lead): what the check compares for a sketch). A sketch cannot show a double, because a repeated push changes nothing. Rebuilding or backfilling as described below does not apply to them.
 
 `make test-distinct-sketch` checks them against `uniqExact` on both replicas. Method, tables of error and bytes: [benchmarks/distinct-sketch.md](benchmarks/distinct-sketch.md).
 
