@@ -430,6 +430,8 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
 
 A silent replica does not make a hole by itself: the sink logs a WARN, counts it and reads again later.
 
+**After a Connect restart**, the first claim per (day, shard) reads that day's `system.query_log` in slices (about 1 s at the lab rate, up to about 35 s late in the day at 117 INSERTs/s; TODO(lead): figures from the sink coder). That does not trip `SanzuSinkPartitionBlocked` (120 s). **A raw TTL below the minimum** (TODO(lead): number) lets expiring parts leave holes that hold a cell, so ingest can stall as `unit_missing`; the sink warns at start-up.
+
 ## SanzuSinkUnverified
 
 **Unreleased: exactly-once delivery mode only.** Critical. Two kinds, label `kind`.

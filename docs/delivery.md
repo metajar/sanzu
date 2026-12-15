@@ -80,7 +80,7 @@ crash (verifier, 3b0a7da).
    rows twice.
 2. Raw retention must outlast Kafka retention plus the longest consumer lag. The chart checks `retentionHours` + 24 h against the 15-day raw TTL
    (360 h). If a replayed row has already expired from raw, it is stored again and counted again in `flows_1h` (365 days). Rows with
-   `time_received` = 0 land in 1970 and expire at once; replays of them always re-insert. With the generation design (drafted), a row older than raw's TTL minus 2 days (13 days with the shipped 15-day TTL, and 1970, for example) is sent to the DLQ instead of raw, because parts of such a day expire one by one and the holes would hold the cell for ever. TODO(lead): the DLQ reason text and the counter name (U2).
+   `time_received` = 0 land in 1970 and expire at once; replays of them always re-insert. With the generation design (drafted), a row older than raw's TTL minus 2 days (13 days with the shipped 15-day TTL, and 1970, for example) is sent to the DLQ instead of raw, because parts of such a day expire one by one and the holes would hold the cell for ever. TODO(lead): the DLQ reason text and the counter name (U2). **Raw's TTL must stay above a minimum** (TODO(lead): the number: Kafka's 48 h cutoff + 2 days + a margin): with a shorter TTL, expiring parts can leave holes that hold a cell, so ingest can stall. The sink warns at start-up (drafted).
 3. A partition waits while the sink cannot read something it must see: a replica holding a committed part is down or does not answer, parts are
    still being fetched, or the sink's own INSERT cannot be confirmed ([Holds](#holds)). **This wait has no timeout** once the claim's INSERT has
    returned OK, or while Keeper lists a committed part of that day that no answering replica holds, or while the lookup is incomplete and Keeper has not vouched for it: the sink waits rather than risk a duplicate,
@@ -256,6 +256,8 @@ On SIGTERM the sink stops waiting, resolves what it can and leaves the consumer 
 partitions for the session timeout. The stop time at the final defaults has not been measured on a quiet host; it is not quoted.
 
 ### Cost
+
+**After a Connect restart** the first claim per (day, shard) reads that day's `system.query_log` in slices: about 1 s at the lab rate, and up to about 35 s late in the day at the 117 INSERTs/s bound (TODO(lead): figures from the sink coder, drafted). It does not trip `SanzuSinkPartitionBlocked` (threshold 120 s).
 
 ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT per claim, at most
 active partitions / `blocks.period` INSERTs per second. The extra storage for the lookup projection is about 0.007 bytes per row (that figure and
