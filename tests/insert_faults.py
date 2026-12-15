@@ -708,6 +708,10 @@ KILL_ATTEMPTS = int(os.environ.get("KILL_ATTEMPTS", "3"))
 # margin) a later fault's heal may meet young parts it cannot prove and count them (rollups_unverified)
 CH_CRASHED_AT = 0.0
 CH_CRASH_SHADOW_S = 720
+# when clear_dedup_records last cut the deduplication records: the heal vouches for a part older than its part_log
+# window only through the oldest record in Keeper being at least as old (provablyOld), so for the same 720 s a
+# heal may count parts it cannot prove (reason=no_log), conservatively, with the rollups equal to raw
+DEDUP_CLEARED_AT = 0.0
 
 
 def fault_ch_kill(ds, info):
@@ -1372,7 +1376,10 @@ def fault_replica_down(ds, info, meter, timeout):
     clickhouse-01 goes down and Connect restarts: it cannot see the rows, and Keeper drops its
     identical INSERT as a duplicate of the winner. The partition must hold (reason=visibility);
     when clickhouse-01 is back and fetches resume it continues with no duplicate. timeout: the sink
-    runs with CONNECT_SINK_VISIBILITY_TIMEOUT=20s and, after it, stores the block again (counted)."""
+    runs with CONNECT_SINK_VISIBILITY_TIMEOUT=20s; the hold must outlast it (a part committed in Keeper
+    that no answering replica covers has no timeout since unit tokens: never stored again, never
+    counted unverified). wait: the stack's Connect holds (the clone of timeout is not scraped by
+    Prometheus), and SanzuSinkPartitionBlocked must fire before clickhouse-01 comes back."""
     server = container("clickhouse-01")
     both = {"CLICKHOUSE_URLS": "http://clickhouse-01:8123,http://clickhouse-02:8123"}
     sync_stop_fetches(True)
@@ -1438,9 +1445,21 @@ def fault_replica_down(ds, info, meter, timeout):
                        "Connect %s; last /metrics: %s" % (pending, st, last))
         time.sleep(meter_wait)
         if timeout:
-            wait("visibility_timeout did not count an unverified block", lambda: eo_lib.metric_sum(
-                eo_lib.parse_metrics(urllib.request.urlopen(url + "/metrics", timeout=5).read().decode()),
-                "sanzu_sink_unverified_blocks_total") > 0, 300, every=2)
+            # three visibility_timeouts (20 s) on: the partition still holds and nothing is counted unverified
+            time.sleep(60)
+            m = eo_lib.parse_metrics(urllib.request.urlopen(url + "/metrics", timeout=5).read().decode())
+            info["timeout_check"] = {
+                "held_for_s": 60 + meter_wait,
+                "blocked_visibility_s": eo_lib.metric_sum(m, "sanzu_sink_partition_blocked_seconds", reason="visibility"),
+                "unverified_blocks": eo_lib.metric_sum(m, "sanzu_sink_unverified_blocks_total")}
+            if not info["timeout_check"]["blocked_visibility_s"] or info["timeout_check"]["unverified_blocks"]:
+                raise Fail("replica-down-timeout: past visibility_timeout the partition must still hold with nothing "
+                           "counted unverified: %s" % info["timeout_check"])
+        else:
+            # the alert fires while the stack's Connect holds (warning: blocked > 120 s for 1 m)
+            info["alert_states"] = wait("SanzuSinkPartitionBlocked did not fire while the partition held", lambda: (
+                "firing" in alert_state("SanzuSinkPartitionBlocked") and alert_state("SanzuSinkPartitionBlocked")),
+                420, every=10)
     finally:
         run(["docker", "start", server])
         wait_healthy("clickhouse-01")
@@ -1547,7 +1566,7 @@ FREEZE_TRIES = 6  # all within the group's session timeout: the frozen member ke
 
 def fault_replay_late(ds, info, meter):
     """A replay after the dedup window: two Connects share the partitions; both are frozen (docker pause),
-    the window is forced to 0 until Keeper's block ids are gone, the stack's Connect is SIGKILLed, and the
+    the window is forced to 0 (INSERTs then ignore the deduplication records Keeper still holds), the stack's Connect is SIGKILLed, and the
     second one, unfrozen, takes its partitions and re-reads blocks whose tokens no longer exist. (Pausing
     Kafka to block the commits does not work: see freeze_kill_connect. The sink asserts the window at
     start, so no Connect is started while it is low.)
@@ -1584,8 +1603,9 @@ def fault_replay_late(ds, info, meter):
                 raise Miss("replay-late: the second Connect had an INSERT unanswered at each of %d freezes (%s)"
                            % (len(tries), tries))
             time.sleep(0.5)
+        # window 0: INSERTs ignore the deduplication records Keeper still holds (measured on 26.8: a token stored
+        # once is stored again; the record stays in deduplication_hashes), as if every token had expired
         set_window(0)
-        wait("Keeper still holds block ids", lambda: keeper_blocks() == 0, 240, every=5)
         run(["docker", "kill", "--signal", "KILL", victim])  # a paused container is killed without running again
         # precondition, while the second Connect cannot commit: rows stored on the dead one's partitions above
         # their committed offset, which the second one must read again
@@ -1593,7 +1613,7 @@ def fault_replay_late(ds, info, meter):
         stored = ds.stored_ids()
         pending = sum(1 for i in stored if ds.offset[i][0] in owned and ds.offset[i][1] >= committed.get(ds.offset[i][0], 0))
         info["stored_at_fault"] = len(stored)
-        info["window"] = {"keeper_block_ids_at_kill": keeper_blocks(), "killed_connect_partitions": sorted(owned),
+        info["window"] = {"keeper_dedup_records_at_kill": keeper_blocks(), "killed_connect_partitions": sorted(owned),
                           "committed_at_kill": {p: committed.get(p, 0) for p in sorted(owned)},
                           "stored_but_uncommitted_on_them": pending, "second_connect_freeze_inserts_unanswered": tries}
         log("replay-late precondition: %s" % json.dumps(info["window"]))
@@ -1612,9 +1632,11 @@ def fault_replay_late(ds, info, meter):
 
 
 def keeper_blocks():
-    """Block ids Keeper holds for flows_local (shard 1), summed over the table's znode."""
-    return int(ch("SELECT count() FROM system.zookeeper WHERE path = "
-                  "'/clickhouse/tables/01/sanzu/flows_local/blocks'"))
+    """Deduplication records Keeper holds for flows_local (shard 1): on 26.8 under deduplication_hashes
+    (/blocks stays empty). Evidence only: with the window at 0 they are kept but no longer consulted."""
+    return int(ch("SELECT count() FROM system.zookeeper WHERE path IN ("
+                  "'/clickhouse/tables/01/sanzu/flows_local/deduplication_hashes', "
+                  "'/clickhouse/tables/01/sanzu/flows_local/blocks')"))
 
 
 def fault_data_error_bisect(ds, info):
@@ -1941,7 +1963,9 @@ def clear_dedup_records():
     held = dedup_records()
     if not any(held.values()):  # the fault just inserted under tokens: none found means a wrong path, not a clean Keeper
         raise Fail("clear_dedup_records: no deduplication record under %s; is the Keeper path right?" % sorted(held))
+    global DEDUP_CLEARED_AT
     t0, since = time.time(), ch("SELECT toString(now())").strip()
+    DEDUP_CLEARED_AT = t0
     set_window(1)
     try:
         wait("Keeper still holds deduplication records older than %s" % since,
@@ -2001,7 +2025,6 @@ ALLOW = {
     # a hard stop during an unknown INSERT may leave the rollups short: allowed only when counted
     # (judge_exactly_once requires rollups_unverified > 0 for any short rollup)
     "sigterm-during-unknown-insert": {"rollups_unverified", "rollup_short:all"},
-    "replica-down-timeout": {"dups", "unverified_blocks"},
     # replicated_deduplication_window = 0 while Connect runs breaks a documented condition (at least 100000,
     # checked at start-up only): a first INSERT that commits after its retry was sent is stored twice and the
     # sink cannot see it. Outside the guarantee: reported, never failed on; a missing row still fails.
@@ -2062,11 +2085,17 @@ def judge_exactly_once(fault, ds, part, note, info):
         bad.append("%s: sanzu_sink_unverified_blocks_total = %d" % (fault, sk["unverified_blocks"]))
     if sk.get("rollups_unverified") and "rollups_unverified" not in allow:
         since = note.get("since_ch_crash_s")
+        since_clear = note.get("since_dedup_clear_s")
         short = [d for d in note.get("reconcile", {}).get("divergence", ()) if max(d["raw_minus_rollup"]) > 0]
         if since is not None and since < CH_CRASH_SHADOW_S and not short and not STRICT_EO:
             # counted, never silent: heals of parts from the crash's minutes cannot be proved (lost part_log
             # rows, re-fetched parts); the rollups agree with raw, so this is the conservative count
             note["rollups_unverified_after_ch_crash"] = {"count": sk["rollups_unverified"], "crash_s_before_fault": since}
+        elif since_clear is not None and since_clear < CH_CRASH_SHADOW_S and not short and not STRICT_EO:
+            # the harness's own clear_dedup_records left only young records in Keeper, so the heal could not
+            # vouch for an old part through them (reason=no_log); counted, and the rollups agree with raw
+            note["rollups_unverified_after_dedup_clear"] = {"count": sk["rollups_unverified"],
+                                                            "clear_s_before_fault": since_clear}
         else:
             bad.append("%s: sanzu_sink_rollups_unverified_total = %d" % (fault, sk["rollups_unverified"]))
     need = []  # (condition, message): the fault must have produced this evidence
@@ -2082,10 +2111,12 @@ def judge_exactly_once(fault, ds, part, note, info):
     if fault == "mv-fail-transient":
         need.append((sk.get("rollups_unverified", 0) == 0, "transient MV failure left rollups_unverified > 0"))
     if fault == "replica-down-wait":
-        need.append((sk.get("blocked_visibility_max_s", 0) > 0, "no partition was held with reason=visibility"))
+        need.append((sk.get("blocked_visibility_max_s", 0) > 0 and "firing" in info.get("alert_states", []),
+                     "no partition was held with reason=visibility, or SanzuSinkPartitionBlocked did not fire"))
     if fault == "replica-down-timeout":
-        need.append((sk.get("blocked_visibility_max_s", 0) > 0 and sk.get("unverified_blocks", 0) > 0,
-                     "no visibility hold followed by an unverified block"))
+        need.append((sk.get("blocked_visibility_max_s", 0) > 0 and sk.get("unverified_blocks", 0) == 0
+                     and "timeout_check" in info,
+                     "no visibility hold past visibility_timeout with nothing counted unverified"))
     if fault in ("group-reset", "replay-late"):
         need.append((sk.get("already_stored", 0) >= 1, "replay found no row already stored"))
     if fault == "group-reset":
@@ -2131,6 +2162,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     missed = None
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
+    since_dedup_clear = round(t0 - DEDUP_CLEARED_AT) if DEDUP_CLEARED_AT else None
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
@@ -2266,6 +2298,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note["drain_seconds"] = info["drain_seconds"]
     if since_ch_crash is not None:
         note["since_ch_crash_s"] = since_ch_crash
+    if since_dedup_clear is not None:
+        note["since_dedup_clear_s"] = since_dedup_clear
     note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
     note["claim_waiting_warnings"] = info.get("claim_waiting", {}).get("count")
     if info.get("claim_waiting", {}).get("sample"):
@@ -2368,6 +2402,11 @@ def localize_shortfall(table, hour):
             "AND toStartOfMinute(p.event_time) >= toDateTime(%d) - 600 AND toStartOfMinute(p.event_time) <= "
             "toDateTime(%d) + 3600 ORDER BY p.event_time LIMIT 40" % (m, m, m))
     out["raw_parts_near"] = parts[:40]
+    # the short minutes' raw rows by Kafka partition and part, to tie a shortfall to the parts a heal counted
+    out["short_minutes_by_partition_part"] = [
+        rows("SELECT %d, kafka_partition, _part, count() FROM sanzu.flows_local WHERE toStartOfMinute(time_received) "
+             "= toDateTime(%d) GROUP BY kafka_partition, _part ORDER BY kafka_partition, _part LIMIT 60"
+             % (int(m), int(m))) for m, _, _ in mins[:5]]
     tokens = sorted({r[6] for r in parts if len(r) > 6 and r[6]})[:10]
     out["inserts_by_token"] = {}
     for tok in tokens:
@@ -2404,6 +2443,12 @@ def heal_rollups(fault="", meter=None, hours=6):
     except Exception as e:
         log("heal: Connect did not stop: %s" % e)
     time.sleep(3)
+    # every replica holds every part before raw and the rollups are compared: a replica that has just come back
+    # fetches each table's parts separately, and a raw part fetched before its rollup parts reads as a shortfall
+    try:
+        sync_replicas()
+    except Exception as e:
+        log("heal: SYNC REPLICA: %s" % e)
     for table in ("flows_1m", "flows_5m", "flows_1h"):
         diff = rows(
             "SELECT toUnixTimestamp(h), a.c, b.c FROM (SELECT toStartOfHour(time_received) h, count() c FROM "

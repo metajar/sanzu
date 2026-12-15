@@ -230,7 +230,7 @@ func TestConfirmDoesNotMixSameNamedPartsOfOtherShards(t *testing.T) {
 	}
 	defer s.Close()
 	rem := []*item{{row: &Row{Partition: 0, Offset: 5, Time: t0}}}
-	confirmed, _, _, _, err := s.confirm(context.Background(), claimInfo{partition: 0, day: 20261209, shard: 0}, rem, map[int64]bool{5: true}, nil)
+	confirmed, _, _, _, err := s.confirm(context.Background(), claimInfo{partition: 0, day: 20261209, shard: 0}, rem, map[int64]bool{5: true}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

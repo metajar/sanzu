@@ -365,12 +365,16 @@ connect:
   sink:
     # Rows per INSERT (exactly-once).
     maxRows: 50000
-    # How long a block that may have reached ClickHouse is re-sent identically before the sink looks it
-    # up under a new token.
+    # How long an INSERT whose outcome is unknown (timeout, lost reply) is re-sent identically, same token
+    # and rows, before the sink looks its rows up again.
     identicalRetryTimeout: 10m
-    # How long a block waits for a stored part that is not visible yet (a replica that is down).
+    # When a claim waiting for a replica or a part it cannot read (a replica down, parts still being
+    # fetched) logs its ERROR naming them. It is no timeout: an exactly-once claim never goes on by
+    # guessing; it waits until the replica is back or dropped (SYSTEM DROP REPLICA), or, before its first
+    # INSERT, until Keeper shows that nothing committed is unread. Kafka retention bounds the wait.
     visibilityTimeout: 60m
-    # Quiet time before a part counts as gone and the block is sent under a new token.
+    # Quiet time before an index whose INSERT was deduplicated without rows (a deduplication record whose
+    # part is gone) counts as used, and the claim takes the next index.
     settle: 10s
     # Rows held in memory by blocks waiting for their turn or for ClickHouse: -1 = derived (40 % of the Go
     # memory limit / 3 KB per held row), 0 = no bound, else the number of rows.
