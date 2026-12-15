@@ -36,6 +36,8 @@ type truth struct {
 	confirmed  map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row
 	acked      map[identity]map[int]time.Time // per process: the last time it acknowledged the row's block
 	delivered  map[identity]time.Time         // when Kafka last gave the row to a process (states sim)
+	opDeleted  map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
+	failedRow  []failedRowCell                // reuses excused as reuse_failed_row_present: raw must be exact in their partition
 	lostRows   []lostRow                      // rows that a rollup lost with the only copy of its part
 	rollupLost map[pushKey]bool               // rollup j lost the part of the token's INSERT with its only copy
 	sent       map[bkey]map[int]bool          // the processes that sent an INSERT under the token and got an error last
@@ -66,7 +68,7 @@ type seenKey struct{ part, proc int }
 const healMargin = time.Minute
 
 func newTruth(rollups int) *truth {
-	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, diskRaws: map[identity]time.Time{}, delivered: map[identity]time.Time{}, confirmed: map[identity]map[int]time.Time{}, acked: map[identity]map[int]time.Time{}, rollupLost: map[pushKey]bool{}, rules: map[string]int{}, example: map[string]string{},
+	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, diskRaws: map[identity]time.Time{}, delivered: map[identity]time.Time{}, confirmed: map[identity]map[int]time.Time{}, acked: map[identity]map[int]time.Time{}, rollupLost: map[pushKey]bool{}, opDeleted: map[cellGen]time.Time{}, rules: map[string]int{}, example: map[string]string{},
 		gaveUp: map[int]map[bkey]bool{}, seen: map[seenKey]time.Time{}, ended: map[int]time.Time{}}
 	for i := 0; i < rollups; i++ {
 		t.pushes = append(t.pushes, map[identity][]push{})
@@ -335,4 +337,24 @@ func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, giveUps map[int]int
 		}
 	}
 	return false
+}
+
+type failedRowCell struct {
+	partition int32
+	token     string
+}
+
+// failedRowRawNotExact: condition 3 of reuse_failed_row_present. Raw must be exact at the end: any row lost or
+// stored twice in a partition where such a reuse was excused fails it (the partition, not just the cell: a stricter
+// reading). v: the violations so far.
+func (t *truth) failedRowRawNotExact(v []string) (out []string) {
+	for _, fr := range t.failedRow {
+		for _, s := range v {
+			if (strings.HasPrefix(s, "DUP") || strings.HasPrefix(s, "LOSS")) && strings.Contains(s, fmt.Sprintf("(%d,", fr.partition)) {
+				out = append(out, fmt.Sprintf("REUSE %s: reuse_failed_row_present is excused only if raw is exact afterwards, but %s", fr.token, s))
+				break
+			}
+		}
+	}
+	return out
 }

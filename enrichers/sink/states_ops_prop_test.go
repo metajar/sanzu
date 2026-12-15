@@ -371,3 +371,59 @@ func TestReuseEvidenceIsJudgedAtTheLastLookup(t *testing.T) {
 		})
 	}
 }
+
+// reuse_failed_row_present is an approved residual only if: (1) rows of that very cell were deleted, or its
+// partition dropped, with no raise after; (2) the only log evidence is a failed INSERT; (3) raw is exact at the end.
+// Each condition that is missing fails the check.
+func TestFailedRowReuseIsExcusedOnlyStrictly(t *testing.T) {
+	cell := cellGen{0, 20260101, 0, 5}
+	for _, tc := range []struct {
+		name     string
+		del      bool // the operator deleted rows of the cell
+		raise    bool // a raise after the delete
+		finished bool // a finished log row of the unit, readable at the lookup
+		wantFail bool
+	}{
+		{"deleted, no raise, only a failed row: excused", true, false, false, false},
+		{"no delete of the cell: fails (condition 1)", false, false, false, true},
+		{"deleted, then a raise: fails (condition 1)", true, true, false, true},
+		{"a finished row was readable: fails (condition 2)", true, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			k := bkey{0, cell.day, "tok"}
+			f.truth.commit(k, 0, cell.gen, 1)
+			clock.Add(time.Hour)
+			if tc.del {
+				f.truth.opDeleted[cell] = clock.Now()
+				clock.Add(time.Minute)
+			}
+			if tc.raise {
+				f.raise(0, 0)
+				clock.Add(time.Minute)
+			}
+			old := clock.Now().Add(-10 * time.Minute)
+			ct := claimToken{units: true, day: cell.day, gen: cell.gen, shard: 1, n: 0}
+			f.logs.queries = append(f.logs.queries, queryRow{ct: ct, replica: "ch-1-1", at: old, flushed: old, finished: tc.finished})
+			f.noteUse(k, 0, cell.gen, 1, "")
+			failed := len(f.truth.unnamed)+len(f.truth.shown) > 0
+			if failed != tc.wantFail {
+				t.Errorf("failed=%v, want %v (unnamed %v, shown %v)", failed, tc.wantFail, f.truth.unnamed, f.truth.shown)
+			}
+		})
+	}
+	t.Run("raw not exact afterwards: fails (condition 3)", func(t *testing.T) {
+		tr := &truth{failedRow: []failedRowCell{{0, "tok"}}}
+		if got := tr.failedRowRawNotExact([]string{"DUP ch-1-1: row (0,7) stored 2 times"}); len(got) != 1 {
+			t.Errorf("a duplicate in the partition must fail it: %v", got)
+		}
+		if got := tr.failedRowRawNotExact([]string{"LOSS ch-1-1: row (0,3) missing"}); len(got) != 1 {
+			t.Errorf("a lost row in the partition must fail it: %v", got)
+		}
+		if got := tr.failedRowRawNotExact([]string{"DUP ch-1-1: row (1,7) stored 2 times", "ROLLUP0 row (0,7) SHORT"}); len(got) != 0 {
+			t.Errorf("another partition's row and a rollup violation are not condition 3: %v", got)
+		}
+	})
+}

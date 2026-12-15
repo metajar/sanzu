@@ -688,6 +688,7 @@ func (h *harness) check() []string {
 			v = append(v, fmt.Sprintf("DECODE row (%d,%d) was not returned", k.p, k.o))
 		}
 	}
+	v = append(v, h.fake.truth.failedRowRawNotExact(v)...)
 	if len(v) > 12 {
 		sort.Strings(v)
 		v = append(v[:12], fmt.Sprintf("... and %d more", len(v)-12))

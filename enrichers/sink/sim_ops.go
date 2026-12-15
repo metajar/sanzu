@@ -160,7 +160,13 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 			}
 		}
 		if rule == failedRowPresent {
-			f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: %s (a live server has the failed INSERT's log row; not approved)", k.token, failedRowPresent))
+			// approved residual, strictly: (1) rows of the very cell were deleted, or its partition dropped, with no
+			// raise after it; (2) the only log evidence is a failed INSERT (the rule order above gives it last);
+			// (3) raw exact at the end (checked in check())
+			if !f.deletedWithoutRaise(c) {
+				f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: %s, but no rows of its cell were deleted (or its partition dropped) without a raise after", k.token, failedRowPresent))
+			}
+			f.truth.failedRow = append(f.truth.failedRow, failedRowCell{partition, k.token})
 		}
 		if rule == "" {
 			rule = "UNNAMED"
@@ -191,6 +197,7 @@ func (f *fakeCH) deleteWhere(rollups bool, match func(p *fpart, r frow) bool) ma
 		var kept []frow
 		for _, r := range p.rows {
 			if match(p, r) {
+				f.truth.opDeleted[cellGen{r.p, p.day, p.shard, p.gen}] = f.clock.Now()
 				gone[identity{r.p, r.o, r.t}] = true
 			} else {
 				kept = append(kept, r)
@@ -226,6 +233,7 @@ func (f *fakeCH) dropRawDay(shard, day int, rollups bool) map[identity]bool {
 			continue
 		}
 		for _, r := range p.rows {
+			f.truth.opDeleted[cellGen{r.p, p.day, p.shard, p.gen}] = f.clock.Now()
 			gone[identity{r.p, r.o, r.t}] = true
 		}
 	}
@@ -295,4 +303,24 @@ func (f *fakeCH) dropReplica(r string) map[identity]bool {
 	f.rowsGone(gone, true)
 	f.note("DROP REPLICA %s: %d rows lost", r, len(gone))
 	return gone
+}
+
+// deletedWithoutRaise: the operator deleted rows of the cell or dropped its partition, and no raise came after.
+func (f *fakeCH) deletedWithoutRaise(c cellGen) bool {
+	at, ok := f.truth.opDeleted[c]
+	if !ok {
+		return false
+	}
+	first := map[uint32]time.Time{} // per raised generation: when its first replica showed it (the raise itself)
+	for _, r := range f.logs.gens {
+		if t, ok := first[r.gen]; !ok || r.at.Before(t) {
+			first[r.gen] = r.at
+		}
+	}
+	for g, t := range first {
+		if g > c.gen && t.After(at) {
+			return false
+		}
+	}
+	return true
 }
