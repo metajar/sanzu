@@ -287,9 +287,17 @@ func (f *fakeCH) raise(wait, lag time.Duration) uint32 {
 		g = max(g, r.gen+1)
 	}
 	reps := f.allReplicas()
-	first := 0 // the replica that took the INSERT shows it at once, the others after the replication lag
+	first := -1 // the replica that took the INSERT (a live one: the operator's connection works) shows it at once
 	if lag > 0 {
-		first = f.lagRNG().Intn(len(reps))
+		var live []int
+		for i, r := range reps {
+			if !f.isDown(r) && !f.dropped[r] {
+				live = append(live, i)
+			}
+		}
+		if len(live) > 0 {
+			first = live[f.lagRNG().Intn(len(live))]
+		}
 	}
 	for i, r := range reps {
 		at := now

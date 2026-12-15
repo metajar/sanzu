@@ -27,7 +27,10 @@ package sink
 //
 //	SANZU_PROP_ITER=20000   seeds, without a time budget (default: as many as fit in statesBudget)
 //	SANZU_PROP_ALL=1        print every failing seed's violations, not only the first five
-//	SANZU_PROP_SEED=17      one seed, run SANZU_PROP_ITER times (default 20); SINK_DUMP=<dir> writes its log
+//	SANZU_PROP_SEED=17      one seed, run SANZU_PROP_ITER times (default 20); SINK_DUMP=<dir> writes its log.
+//	                        To replay a failing seed run it with GOMAXPROCS=1: the event log is then the same in
+//	                        about 99 of 100 runs (at GOMAXPROCS=6 a seed gives 4-10 different logs in 20 runs).
+//	                        SANZU_EVHASH=1 prints a hash of the event log of each run, to measure that.
 
 import (
 	"context"

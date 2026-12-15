@@ -442,3 +442,51 @@ func TestFailedRowReuseIsExcusedOnlyStrictly(t *testing.T) {
 		}
 	})
 }
+
+// The replica that takes the raise (shows it at once) is a live one, never a dropped or a down replica.
+func TestRaiseIsTakenByALiveReplica(t *testing.T) {
+	clock := newVClock()
+	f := newFakeR(clock, 1, 1, 3, faultCfg{rollups: 1})
+	f.useStates(1, 1000, time.Hour, 0)
+	f.dropped = map[string]bool{"ch-1-1": true}
+	f.setDown([]string{"ch-1-1"}, clock.Now().Add(365*24*time.Hour))
+	for range 60 {
+		clock.Add(time.Minute)
+		f.raise(time.Minute, 20*time.Second)
+	}
+	now := time.Time{}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	atOnce := map[uint32]string{}
+	for _, r := range f.logs.gens {
+		if now = r.usable.Add(-time.Minute); !r.at.After(now.Add(time.Second)) {
+			atOnce[r.gen] = r.replica
+		}
+	}
+	for g, rep := range atOnce {
+		if rep == "ch-1-1" {
+			t.Errorf("generation %d: the dropped replica took the raise", g)
+		}
+	}
+	if len(atOnce) == 0 {
+		t.Error("no replica showed a raise at once")
+	}
+}
+
+// Nobody deleted the cell's rows; a replica was dropped with the only copy: reuse_failed_row_replica_lost, a failure.
+func TestFailedRowReuseAfterAReplicaWasLost(t *testing.T) {
+	clock := newVClock()
+	f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+	f.useStates(1, 1000, time.Hour, 0)
+	k := bkey{0, 20260101, "tok"}
+	f.truth.commit(k, 0, 5, 1)
+	clock.Add(time.Hour)
+	f.dropped = map[string]bool{"ch-1-2": true}
+	old := clock.Now().Add(-10 * time.Minute)
+	f.committedQ = map[string]bool{"q1": true}
+	f.logs.queries = append(f.logs.queries, queryRow{ct: claimToken{units: true, day: 20260101, gen: 5, shard: 1, n: 0}, replica: "ch-1-1", at: old, flushed: old, qid: "q1"})
+	f.noteUse(k, 0, 5, 1, "")
+	if f.truth.rules["reuse_failed_row_replica_lost"] != 1 || len(f.truth.unnamed) != 1 {
+		t.Errorf("rules %v, unnamed %v", f.truth.rules, f.truth.unnamed)
+	}
+}

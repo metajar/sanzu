@@ -725,12 +725,6 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			p.inKeeper = true
 			f.parts = append(f.parts, p)
 			f.logPart(req.QueryID, rep, true)
-			if req.QueryID != "" {
-				if f.committedQ == nil {
-					f.committedQ = map[string]bool{}
-				}
-				f.committedQ[req.QueryID] = true // this attempt stored its rows in raw
-			}
 			if req.Token != "" {
 				f.register(0, k)
 				f.truth.raw[k] = idsOf(rows)
@@ -741,6 +735,12 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			}
 		}
 		if req.Token != "" && f.keeper[0].has[k] {
+			if req.QueryID != "" { // this attempt stored its rows in raw, or the record existed and it was deduplicated: its index counted
+				if f.committedQ == nil {
+					f.committedQ = map[string]bool{}
+				}
+				f.committedQ[req.QueryID] = true
+			}
 			f.logPart(req.QueryID, rep, false) // deduplicated (part_log error 389), unless an earlier day created
 		}
 		if unk && !committed319 {
