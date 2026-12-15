@@ -127,6 +127,9 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 		if evicted {
 			// the table's cleanup ran just before the crash and its count window pushed the record out (a busy shard)
 			for j := range lost {
+				if len(lost[j]) == 0 {
+					continue // the table kept its part, so it keeps its record of the last 30 s too
+				}
 				f.forgetRecord(j, k)
 			}
 		}

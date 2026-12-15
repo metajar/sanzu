@@ -196,9 +196,7 @@ func randStates(seed int64) statesScenario {
 		}
 	}
 	if !statesMixOld && r.Intn(3) == 0 {
-		if p := r.Float64() * 0.1; os.Getenv("SANZU_DETAIL_MISS") != "" { // off until its failures are understood
-			sc.faults.pDetailMiss = p
-		}
+		sc.faults.pDetailMiss = r.Float64() * 0.1
 	}
 	return sc
 }
