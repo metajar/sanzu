@@ -140,9 +140,12 @@ for fault in f.ALL_FAULTS:
 # zombie-late: joined at 100 s, delay 25 s; the second Connect's INSERT for partition 1 ended at 105 s
 real_rows, real_on = f.rows, f.system_on
 f.system_on = lambda *a, **k: None
-for p, at, want in (("1", 110, (1, 1)), ("2", 110, (1, 0)), ("1", 104, (1, 0)), ("1", 99, (0, 0)), ("1", 126, (0, 0))):
-    f.rows = lambda sql: sorted([["1", "0", "103000000", "105000000", "new", "60", "0"],
-                                 [p, "1", str(at * 10 ** 6), str(at * 10 ** 6 + 1), "old", "60", "6"]],
+for p, at, tok, want in (("1", 110, "t:1:d20261215:g7:u4:s1of1", (1, 1, 1)), ("1", 110, "t:1:d20261214:g7:u5:s1of1", (1, 1, 0)),
+                         ("1", 110, "t:1:d20261215:g7:u5:s2of2", (1, 1, 0)), ("2", 110, "t:2:d20261215:g7:u5:s1of1", (1, 0, 0)),
+                         ("1", 104, "t:1:d20261215:g7:u5:s1of1", (1, 0, 0)), ("1", 99, "t:1:d20261215:g7:u5:s1of1", (0, 0, 0)),
+                         ("1", 126, "t:1:d20261215:g7:u5:s1of1", (0, 0, 0))):
+    f.rows = lambda sql: sorted([["1", "0", "103000000", "105000000", "t:1:d20261215:g7:u5:s1of1", "60", "0"],
+                                 [p, "1", str(at * 10 ** 6), str(at * 10 ** 6 + 1), tok, "60", "6"]],
                                 key=lambda r: int(r[2]))
     got = tuple(f.late_inserts("proxy", "clone", 90, 100, 25).values())
     check(got == want, "late_inserts partition %s at %d s: %r, want %r" % (p, at, got, want))
