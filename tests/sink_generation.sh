@@ -155,6 +155,15 @@ live() {
              FROM clusterAllReplicas('{cluster}', system.replicas) WHERE database = 'sanzu' AND table = 'sink_generation' FORMAT TSV" | tr '\t' ' ')
     [ "$got" = "$N 1 $N $N" ] || fail "sink_generation (replicas, Keeper paths, replica names, replicas in Keeper) is '$got', want '$N 1 $N $N'"
 
+    # only the operator writes it: sanzu_ingest reads it on every replica (below) and is refused everything else
+    for s in "INSERT INTO sanzu.sink_generation SELECT 4294967295, now(), now(), 'by sanzu_ingest'" \
+             "ALTER TABLE sanzu.sink_generation DELETE WHERE 1" "TRUNCATE TABLE sanzu.sink_generation" "DROP TABLE sanzu.sink_generation"; do
+        for h in clickhouse-01 "$OTHER"; do
+            got=$(chx "$h" --user sanzu_ingest -q "$s" 2>&1) && fail "sanzu_ingest on $h was allowed: $s"
+            case $got in *ACCESS_DENIED*) ;; *) fail "sanzu_ingest on $h: not refused for lack of a grant: $s: $got" ;; esac
+        done
+    done
+
     compose start connect >/dev/null 2>&1
     before=$(gens)
     # shellcheck disable=SC2086
@@ -163,8 +172,8 @@ live() {
         compose stop connect >/dev/null 2>&1
 
         # An INSERT by sanzu_ingest on another replica that takes 15 s and stores nothing (sleepEachRow is 0)
-        chx "$OTHER" --user sanzu_ingest --max_block_size 1 --max_threads 1 -q "INSERT INTO sanzu.sink_generation
-            SELECT 1, now(), now(), 'never stored' FROM numbers(15) WHERE sleepEachRow(1) = 1" >/dev/null 2>"$tmp/ins" &
+        chx "$OTHER" --user sanzu_ingest --max_block_size 1 --max_threads 1 -q "INSERT INTO sanzu.schema_migrations
+            SELECT 'never stored', now() FROM numbers(15) WHERE sleepEachRow(1) = 1" >/dev/null 2>"$tmp/ins" &
         ins=$!
         _i=0
         until [ "$(chx "$OTHER" -q "SELECT count() FROM system.processes WHERE user = 'sanzu_ingest' AND query_kind = 'Insert'")" != 0 ]; do

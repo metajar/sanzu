@@ -191,8 +191,10 @@ for case, e in EXPECT.items():
     t.eq(users.get("sanzu_admin/grants/query"), ["GRANT ALL ON *.* WITH GRANT OPTION"], f"{case}: admin grants")
     igrants = users.get("sanzu_ingest/grants/query") or []
     t.eq(igrants, DOCKER_INGEST_GRANTS, f"{case}: ingest grants = Docker's")
+    t.ok("REVOKE INSERT, ALTER, TRUNCATE, DROP ON sanzu.sink_generation" in igrants and igrants.index("REVOKE INSERT, ALTER, TRUNCATE, DROP ON sanzu.sink_generation") > igrants.index("GRANT INSERT, SELECT ON sanzu.*"),
+         f"{case}: sanzu_ingest cannot write sanzu.sink_generation (the REVOKE comes after the GRANT)")
     t.eq(sorted(igrants), sorted([
-        "GRANT INSERT, SELECT ON sanzu.*", "GRANT REMOTE ON *.*", "GRANT SELECT ON system.clusters", "GRANT SELECT ON system.macros",
+        "GRANT INSERT, SELECT ON sanzu.*", "REVOKE INSERT, ALTER, TRUNCATE, DROP ON sanzu.sink_generation", "GRANT REMOTE ON *.*", "GRANT SELECT ON system.clusters", "GRANT SELECT ON system.macros",
         "GRANT SELECT ON system.merge_tree_settings", "GRANT SELECT ON system.parts", "GRANT SELECT ON system.replicas",
         "GRANT SELECT ON system.replication_queue", "GRANT SELECT ON system.zookeeper",
         "GRANT SHOW COLUMNS ON system.part_log", "GRANT SHOW COLUMNS ON system.query_log",

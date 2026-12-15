@@ -155,6 +155,9 @@
             <quota>default</quota>
             <grants>
                 <query>GRANT INSERT, SELECT ON sanzu.*</query>
+                <!-- only the operator raises the sink's generation (clickhouse/raise_generation.sh). After the
+                     GRANT: the entries are applied in order. -->
+                <query>REVOKE INSERT, ALTER, TRUNCATE, DROP ON sanzu.sink_generation</query>
                 <query>GRANT REMOTE ON *.*</query>
                 <query>GRANT SELECT ON system.clusters</query>
                 <query>GRANT SELECT ON system.macros</query>

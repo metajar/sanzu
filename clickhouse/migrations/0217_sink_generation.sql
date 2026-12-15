@@ -21,7 +21,8 @@
 --     SELECT hostName() AS h, max(gen) AS g, argMax(usable_from, (gen, usable_from)) AS u, now() AS t
 --     FROM sanzu.sink_generation))
 --
--- No grant of its own: sanzu_ingest has SELECT on sanzu.*, the admin user everything.
+-- sanzu_ingest reads it (SELECT on sanzu.*) but cannot write it: its INSERT on sanzu.* is revoked for this table
+-- (users.d/sanzu-users.xml, the Helm chart's chi.yaml). The admin user writes it.
 
 CREATE TABLE IF NOT EXISTS sanzu.sink_generation ON CLUSTER '{cluster}'
 (

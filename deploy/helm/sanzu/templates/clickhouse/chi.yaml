@@ -154,6 +154,9 @@ spec:
       # (sanzu_clickhouse) reads clusterAllReplicas and four system tables.
       sanzu_ingest/grants/query:
         - GRANT INSERT, SELECT ON sanzu.*
+        # only the operator raises the sink's generation (clickhouse/raise_generation.sh); after the GRANT:
+        # the entries are applied in order
+        - REVOKE INSERT, ALTER, TRUNCATE, DROP ON sanzu.sink_generation
         - GRANT REMOTE ON *.*
         - GRANT SELECT ON system.clusters
         - GRANT SELECT ON system.macros
