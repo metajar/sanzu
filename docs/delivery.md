@@ -137,11 +137,11 @@ climb waits while such a replica is down. Nothing is lost or stored twice; the p
 (`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](operations-runbook.md#sanzusinkghostclimb)).
 
 How long that takes, reasoned from the index rule and not measured as a backfill: typically about nothing, because the records still alive sit at the top of the
-index range (the last hour's INSERTs), and a replay that restarts at index 0 rarely climbs that high before they expire. The worst case is about an hour per cell, all partitions in
-parallel, after which the records have expired. Measured on smaller cases: 20 ghosts cost 168 s of stall summed over 6
+index range (the last hour's INSERTs), and a replay that restarts at index 0 rarely climbs that high before they expire. The worst case is about an hour of the shard's INSERT activity per cell, all partitions in
+parallel: the records expire relative to each table's newest record, not the clock. Measured on smaller cases: 20 ghosts cost 168 s of stall summed over 6
 claims (57 s at most for one claim), and a simulated 66 ghosts cost 11 minutes.
 
-To avoid the stall: With Connect stopped, deduplication records do not expire: ClickHouse expires them relative to each table's newest record, not the clock, so waiting does not clear them. The procedure for deleting and replaying raw rows on an exactly-once deployment is being redesigned; until then, do not delete and replay raw rows that are still inside the deduplication window. Do nothing to Keeper's
+There is no tested way to avoid the stall. With Connect stopped, deduplication records do not expire: ClickHouse expires them relative to each table's newest record, not the clock, so waiting does not clear them. The procedure for deleting and replaying raw rows on an exactly-once deployment is being redesigned; until then, do not delete and replay raw rows that are still inside the deduplication window. Do nothing to Keeper's
 records instead: the tables deduplicate each against their own records, so records cleared on some and not others can leave the rollups double-counted or
 short. Why the rollups of the range have to be deleted too is in the
 [runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).

@@ -315,7 +315,7 @@ kubectl delete -n sanzu job/sanzu-dlq-replay configmap/sanzu-dlq-replay</code></
 <h2 id="limits">Limits</h2>
 <ul>
   <li><strong>Speed.</strong> Insert records go one at a time per partition of the topic, and the chart's topic has one. On the Docker stack this measured about 8 rows/s (554 rows in 70 s) <span class="badge badge-measured">measured</span>, so 10,000 rows take about 20 minutes. Each insert also leaves a small part for ClickHouse to merge. For a very large backlog, consider loading the rows in bulk by hand.</li>
-  <li><strong>A recreated topic</strong> restarts offsets, so new records can reuse tokens ClickHouse still remembers, and such a row is silently dropped. Wait out the window before replaying.</li>
+  <li><strong>A recreated topic</strong> restarts offsets, so new records can reuse tokens ClickHouse still remembers, and such a row is silently dropped. With Connect stopped, deduplication records do not expire: ClickHouse expires them relative to each table's newest record, not the clock, so waiting does not clear them. Until the procedure for deleting and replaying on an exactly-once deployment is settled, do not replay records whose tokens may still be inside the deduplication window.</li>
   <li><strong>The pipeline is at-least-once.</strong> If it dead-lettered a row twice, replay inserts it twice.</li>
   <li><strong>Partitions.</strong> Dry runs read partitions 0 to 255. A real run supports up to 63.</li>
 </ul>
