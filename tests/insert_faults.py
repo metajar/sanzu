@@ -1647,7 +1647,7 @@ def fault_replay_late(ds, info, meter):
     finally:  # a failure above must not leave either one frozen under the heal (both are no-ops otherwise)
         for cid in (name, victim):
             subprocess.run(["docker", "unpause", cid], capture_output=True)
-    # the stack's Connect is restarted only after the window is restored (it refuses to start below 100000)
+    # the stack's Connect is restarted only after the window is restored (it refuses to start below 250000)
     time.sleep(REPLAY_LATE_S)
 
 
@@ -1997,7 +1997,7 @@ ALLOW = {
     # a hard stop during an unknown INSERT may leave the rollups short: allowed only when counted
     # (judge_exactly_once requires rollups_unverified > 0 for any short rollup)
     "sigterm-during-unknown-insert": {"rollups_unverified", "rollup_short:all"},
-    # replicated_deduplication_window = 0 while Connect runs breaks a documented condition (at least 100000,
+    # replicated_deduplication_window = 0 while Connect runs breaks a documented condition (at least 250000,
     # checked at start-up only): a first INSERT that commits after its retry was sent is stored twice and the
     # sink cannot see it. Outside the guarantee: reported, never failed on; a missing row still fails.
     "keeper-stall-nodedup": {"dups"},
