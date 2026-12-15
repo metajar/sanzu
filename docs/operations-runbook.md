@@ -435,6 +435,15 @@ A silent replica does not make a hole by itself: the sink logs a WARN, counts it
 
 **After a Connect restart**, the first claim per (day, shard) reads that day's `system.query_log` in slices; the hold reason is `unit_history`, about 1 s in all at the lab rate; the first read reaches back up to 48 h (it was 25 h), up to about 70 s in all at the bound (estimate), in slices; the gauge peak is of about 2 s at 117 INSERTs/s (simulated from the measured 2.2 s per hour of log, not measured live), because the gauge restarts after each slice. A failing slice does not restart it, so a real fault still alerts. **Keep raw for at least 108 hours (4.5 days)**: with a shorter DELETE TTL expiring parts leave holes in units 1..N that hold a cell, so ingest can stall (reason `unit_missing`; fix the TTL and raise the generation); Connect warns at start-up, `INGEST CAN STALL: raw's DELETE TTL is too short`. Rows older than max(TTL - 48 h, 60 h) go to the DLQ as `expired` (`sanzu_sink_expired_rows_total`).
 
+### `unit_history` holds
+
+Drafted (2026-12-15). `reason="unit_history"`: after a Connect start the sink reads which units earlier INSERTs used from `system.query_log`, before its first claim of each (day, shard).
+
+- **How long it takes** (computed from a synthetic log on one server, 0.73 s per 4 h of `query_log` at 117 INSERTs/s; not measured with real logs). The first read after a start reaches back 48 h. At the sink's maximum rate, 117 INSERTs/s per shard, in the worst case that one server logged all of them: about 35 s with 2 shards and about 140 s with 4. At 5 INSERTs/s per shard: one or two seconds with 2 shards. It is a pause after a start; no data is wrong. TODO(lead): the figure U8 measures with real logs.
+- **The dependency.** The read asks the servers of all shards. A server of another shard that answers but reads its `system.query_log` slowly delays this shard's first claims.
+- **The alert** is `SanzuSinkPartitionBlocked` with reason `unit_history`: a warning after 2 minutes, critical after 15. TODO(lead): the gauge is being changed (U10) so that the alert also fires when the read is slow but keeps succeeding: it then counts on after the first read has lasted 5 minutes in all, so in that case the warning comes after about 8 minutes, not 2. Until that commit is merged, the text above is the current behaviour.
+- **What to do.** Find the slow server: `system.processes` on each server, or the `system.query_log` of `sanzu_ingest` for its queries on `system.query_log`. Then look at that server's disk and at the size of its `system.query_log`.
+
 ## SanzuSinkUnverified
 
 **Unreleased: exactly-once delivery mode only.** Critical, no `for`: `sum by (instance) (increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m])) > 0`. It is about rollups only, and the `kind` label is always `rollups` (drafted from the alert rules on `am/sink-generation-ops`).
