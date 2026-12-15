@@ -69,7 +69,7 @@ store rows twice ([the finding and its fix](benchmarks/insert-faults.md#exactly-
 
 Topology: the full matrix ran on one shard x two replicas, on the image with
 the single-block INSERT. On two shards x two replicas (`make test-eo-2shard`), `retry-block`, `connect-kill`, `rebalance-stall` and `group-reset`
-passed on that image (0 missing, 0 duplicates, rollups = raw; run on 68fe3db, rerun by the verifier on 1bb7366);
+passed on that image (0 missing, 0 duplicates, rollups = raw; run on 68fe3db, rerun by the verifier on 1bb7366), but for `rebalance-stall` see the note above: the rebalance came after almost all records were stored;
 `sigterm-during-unknown-insert` ran on two shards only before that change. The heal's age rule for parts with no log entry (Keeper's
 deduplication records, d278311) ran under faults on one shard x two replicas, and on two shards x two replicas without a ClickHouse
 crash (verifier, 3b0a7da).

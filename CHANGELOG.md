@@ -132,7 +132,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   materialized-view write failure (then short), or that combined with a same-unit-index race (then short or over):
   counted when the sink can see it, reported by the reconciliation, and fixed by a rebuild from raw after the
   provenance audit shows raw is clean. Conditions and what is not
-  covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode; throughput
+  covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode (drafted, 2026-12-15: in the earlier runs the rebalance faults and `zombie-late` ran with 125,000-150,000 of their 150,000 records already stored, so their 0 duplicates says little about a rebalance during inserts; the harness now requires records left to insert, results pending); throughput
   and CPU against at-least-once in docs/benchmarks/exactly-once.md: at 8,000 flows/s both modes keep up, exactly-once uses about 40 %
   less Connect CPU and about twice the ClickHouse CPU per row (about +5 % in total); at a 50,000 flows/s target both stop at
   about 18,000 rows/s (at-least-once limited by Connect CPU, exactly-once most likely by ClickHouse: its INSERT replica was
