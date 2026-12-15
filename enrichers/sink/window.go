@@ -88,7 +88,6 @@ func (s *Sink) windowGate(ctx context.Context, ci claimInfo, idx int, token stri
 		// answers (a residual: a deletion and a replay inside that outage, near a window's edge). Before any
 		// complete read the claim holds (nothing is known about the cell's past INSERTs).
 		s.refreshSpans(ctx, ci.shard) // the span guard's counters (span.go), on the same period
-		s.refreshSpans(ctx, ci.shard) // the span guard's counters (span.go), on the same period
 		count("units")
 		mx, known, err := wb.UnitsUsed(ctx, s.cfg.Topic, ci.day, replicas, since)
 		if err != nil && ctx.Err() != nil {
