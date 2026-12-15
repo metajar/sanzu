@@ -231,8 +231,9 @@ Drafted for the generation design: the hold reasons on the gauge are `generation
   it reads.
 - **`unit_missing`**: a unit the sink wrote is not visible in raw (deleted, or a replica lost it). Shown after 30 s and only once Keeper vouches
   for the lookup; `visibility` before that. No timeout; raise the generation as the [runbook](operations-runbook.md#unit_missing-holds) says.
-- **`unit_history`**: TODO(lead): what it waits for. **`identity`**: TODO(lead): what it waits for. A hole in units 1..N (and the stall from a raw TTL below the minimum) holds with a
-  reason TODO(lead).
+- **`unit_history`**: the sink must first read from `system.query_log` which units earlier INSERTs used. After a start this takes moments, longer on a day with very many INSERTs; if it lasts, the read keeps failing (the log line names the error: `system.query_log` off, not readable by `sanzu_ingest`, or ClickHouse overloaded).
+- **`identity`**: ClickHouse stored a part for this block, but its rows cannot be found under their `kafka_partition`, `kafka_offset` and `time_received`, so the sink stopped inserting it: every further INSERT would add a copy, and those already sent may have. No timeout. Check that the records carry these three fields unchanged into `sanzu.flows` (a changed mapping or view).
+- A hole in units 1..N (and the stall from a raw TTL below the minimum) holds with a reason TODO(lead).
 - **An unknown insert outcome**: an INSERT returned OK, its rows do not show up, and `system.part_log` cannot say whether it created a part or
   was deduplicated. No timeout.
 
