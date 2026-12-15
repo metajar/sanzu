@@ -2066,6 +2066,8 @@ def judge_exactly_once(fault, ds, part, note, info):
             # counted, never silent: heals of parts from the crash's minutes cannot be proved (lost part_log
             # rows, re-fetched parts); the rollups agree with raw, so this is the conservative count
             note["rollups_unverified_after_ch_crash"] = {"count": sk["rollups_unverified"], "crash_s_before_fault": since}
+            NOTED.append((fault, note.get("attempt"), "after a ClickHouse crash", sk["rollups_unverified"],
+                          note.get("heal_details")))
         elif not short and only_no_log and not STRICT_EO:
             # every counted heal is reason=no_log: the heal could not prove a merge chain's sources older than its
             # window (the harness's own cleanup, ALTER DELETE with mutations_sync, rewrites every part of the day as
@@ -2074,7 +2076,9 @@ def judge_exactly_once(fault, ds, part, note, info):
             # d70c9eb). The rollups agreed with raw before any rebuild, so this is a conservative over-count:
             # noted, not failed (accepted by the lead, reported to the orchestrator)
             note["rollups_unverified_no_log_only"] = {"count": sk["rollups_unverified"], "reasons": reasons,
+                                                      "details": note.get("heal_details"),
                                                       "clear_s_before_fault": since_clear}
+            NOTED.append((fault, note.get("attempt"), "no_log only", sk["rollups_unverified"], note.get("heal_details")))
         else:
             bad.append("%s: sanzu_sink_rollups_unverified_total = %d" % (fault, sk["rollups_unverified"]))
     # rollups against raw as heal_rollups found them, before its rebuild (all hours, live traffic included):
@@ -2296,6 +2300,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note["since_dedup_clear_s"] = since_dedup_clear
     note["rollup_findings"] = list(FAULT_FINDINGS)
     note["heal_reasons"] = info.get("heal_reasons")
+    note["heal_details"] = HEAL_DETAILS.get(log_since)
+    note["attempt"] = attempt
     note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
     note["claim_waiting_warnings"] = info.get("claim_waiting", {}).get("count")
     if info.get("claim_waiting", {}).get("sample"):
@@ -2405,6 +2411,10 @@ def restore_window_symmetric():
         set_window(ORIGINAL_WINDOW)
 
 
+HEAL_DETAILS = {}  # log_since -> {"reason: detail": count}: the branch each counted heal names
+NOTED = []  # every counted rollups_unverified the judge noted instead of failing, for the run summary
+
+
 def heal_reasons(since):
     """Counts by reason of the sink's WARN 'their rollups may be short and could not be healed' in every
     Connect's log since `since` (None if a log could not be read)."""
@@ -2419,6 +2429,10 @@ def heal_reasons(since):
                 m = re.search(r"reason=(\S+)", l)
                 k = m.group(1) if m else "?"
                 out[k] = out.get(k, 0) + 1
+                d = re.search(r"detail=(.*?) partition=", l)
+                key = "%s: %s" % (k, d.group(1).strip('"') if d else "?")
+                HEAL_DETAILS.setdefault(since, {})
+                HEAL_DETAILS[since][key] = HEAL_DETAILS[since].get(key, 0) + 1
     return out
 
 
@@ -3149,6 +3163,12 @@ def main(definitions):
     print(table(result))
     print(sink_table(report))
     log("attempts of re-armed faults: %s" % (", ".join("%s %d" % kv for kv in report["attempts"].items()) or "none"))
+    # counted heals the judge noted instead of failing (rollups exact before any rebuild): every one, with its branch
+    report["noted_rollups_unverified"] = [
+        {"fault": f, "attempt": a, "why": w, "count": c, "branches": d} for f, a, w, c, d in NOTED]
+    log("noted rollups_unverified (counted, rollups exact): %d in %d fault run(s)%s" % (
+        sum(c for _, _, _, c, _ in NOTED), len(NOTED),
+        "".join("\n  %s (attempt %s): %d, %s; branches %s" % (f, a, c, w, d) for f, a, w, c, d in NOTED)))
     log("%d s, load %.1f -> %.1f; logs in %s" % (report["seconds"], report["load_start"][0], report["load_end"][0],
                                                LOG_DIR))
     if os.environ.get("REPORT_JSON"):
