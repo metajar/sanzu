@@ -1562,7 +1562,7 @@ FREEZE_TRIES = 6  # all within the group's session timeout: the frozen member ke
 
 def fault_replay_late(ds, info, meter):
     """A replay after the dedup window: two Connects share the partitions; both are frozen (docker pause),
-    the window is forced to 0 until Keeper's block ids are gone, the stack's Connect is SIGKILLed, and the
+    the window is forced to 0 (INSERTs then ignore the deduplication records Keeper still holds), the stack's Connect is SIGKILLed, and the
     second one, unfrozen, takes its partitions and re-reads blocks whose tokens no longer exist. (Pausing
     Kafka to block the commits does not work: see freeze_kill_connect. The sink asserts the window at
     start, so no Connect is started while it is low.)
@@ -1599,8 +1599,9 @@ def fault_replay_late(ds, info, meter):
                 raise Miss("replay-late: the second Connect had an INSERT unanswered at each of %d freezes (%s)"
                            % (len(tries), tries))
             time.sleep(0.5)
+        # window 0: INSERTs ignore the deduplication records Keeper still holds (measured on 26.8: a token stored
+        # once is stored again; the record stays in deduplication_hashes), as if every token had expired
         set_window(0)
-        wait("Keeper still holds block ids", lambda: keeper_blocks() == 0, 240, every=5)
         run(["docker", "kill", "--signal", "KILL", victim])  # a paused container is killed without running again
         # precondition, while the second Connect cannot commit: rows stored on the dead one's partitions above
         # their committed offset, which the second one must read again
@@ -1608,7 +1609,7 @@ def fault_replay_late(ds, info, meter):
         stored = ds.stored_ids()
         pending = sum(1 for i in stored if ds.offset[i][0] in owned and ds.offset[i][1] >= committed.get(ds.offset[i][0], 0))
         info["stored_at_fault"] = len(stored)
-        info["window"] = {"keeper_block_ids_at_kill": keeper_blocks(), "killed_connect_partitions": sorted(owned),
+        info["window"] = {"keeper_dedup_records_at_kill": keeper_blocks(), "killed_connect_partitions": sorted(owned),
                           "committed_at_kill": {p: committed.get(p, 0) for p in sorted(owned)},
                           "stored_but_uncommitted_on_them": pending, "second_connect_freeze_inserts_unanswered": tries}
         log("replay-late precondition: %s" % json.dumps(info["window"]))
@@ -1627,9 +1628,11 @@ def fault_replay_late(ds, info, meter):
 
 
 def keeper_blocks():
-    """Block ids Keeper holds for flows_local (shard 1), summed over the table's znode."""
-    return int(ch("SELECT count() FROM system.zookeeper WHERE path = "
-                  "'/clickhouse/tables/01/sanzu/flows_local/blocks'"))
+    """Deduplication records Keeper holds for flows_local (shard 1): on 26.8 under deduplication_hashes
+    (/blocks stays empty). Evidence only: with the window at 0 they are kept but no longer consulted."""
+    return int(ch("SELECT count() FROM system.zookeeper WHERE path IN ("
+                  "'/clickhouse/tables/01/sanzu/flows_local/deduplication_hashes', "
+                  "'/clickhouse/tables/01/sanzu/flows_local/blocks')"))
 
 
 def fault_data_error_bisect(ds, info):
