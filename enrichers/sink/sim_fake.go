@@ -116,6 +116,8 @@ type fakeCH struct {
 
 	// logs: system.query_log, system.part_log and sanzu.sink_generation (sim_log.go)
 	logs serverLogs
+	// truth: what happened to every rollup push (sim_truth.go)
+	truth *truth
 	// script (test hook): forces the outcome of an INSERT before the random faults are drawn
 	script func(req InsertRequest) *scripted
 	// mislabel (test hook): the identity a row is stored under (its JSON says another partition,
@@ -142,10 +144,6 @@ type fakeCH struct {
 	trace                    map[identity][]string
 	evlog                    []string
 	logOn                    bool
-	sig                      map[bkey]string
-	mismatch                 int
-	staleDropped             map[[2]int64]bool             // positions of a cancelled INSERT's part seen only after identical_retry_timeout: the documented residual
-	mvTouched                map[[2]int64]bool             // (partition, offset) of rows whose rollup push failed inside ClickHouse, or was retried under a token whose push failed
 	extraInsert              func(req InsertRequest) error // test hook, may fail an INSERT before any effect
 	afterInsert              func(req InsertRequest)       // test hook, after an INSERT's effect (f.mu held)
 	dropMV                   func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
@@ -185,7 +183,7 @@ func newFake(clock *vclock, seed int64, S int, cfg faultCfg) *fakeCH {
 // newFakeR: R replicas per shard.
 func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 	f := &fakeCH{clock: clock, rng: rand.New(rand.NewSource(seed)), cfg: cfg, S: S,
-		mvFail: map[bkey]int{}, sig: map[bkey]string{}, down: map[string]time.Time{}, bad: map[identity]bool{}}
+		mvFail: map[bkey]int{}, down: map[string]time.Time{}, bad: map[identity]bool{}}
 	if cfg.window == 0 {
 		f.cfg.window = 100000
 	}
@@ -196,6 +194,7 @@ func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 		}
 		f.reps = append(f.reps, reps)
 	}
+	f.truth = newTruth(cfg.rollups)
 	for i := 0; i <= cfg.rollups; i++ {
 		f.keeper = append(f.keeper, &keeperTable{has: map[bkey]bool{}, at: map[bkey]time.Time{}, created: map[int]int64{}})
 		if i > 0 {
@@ -424,6 +423,7 @@ func (f *fakeCH) deleteRows(p int32, lo, hi int64) {
 		for id := range m {
 			if id.p == p && id.o >= lo && id.o <= hi {
 				delete(m, id)
+				f.truth.deleted(id, true)
 			}
 		}
 	}
@@ -669,12 +669,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			f.note("VERDICT %s: %d of %d tables hold its record %v", req.Token, len(held), len(f.keeper), held)
 		}
 		if req.Token != "" {
-			sg := fmt.Sprint(len(rows), rows[0].Offset, rows[len(rows)-1].Offset)
-			if old, ok := f.sig[k]; ok && old != sg {
-				f.mismatch++ // same token, different content: a deduplicated loser (design hole, see report)
-			} else if !ok && !(unk && !committed319) {
-				f.sig[k] = sg
-			}
+			f.noteUse(k, req.Partition, req.Gen, req.Unit)
 		}
 		if req.Token == "" || !f.keeper[0].has[k] {
 			if f.shardSeq == nil {
@@ -726,6 +721,11 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			f.logPart(req.QueryID, rep, true)
 			if req.Token != "" {
 				f.register(0, k)
+				f.truth.raw[k] = idsOf(rows)
+				f.truth.commit(k, req.Partition, req.Gen, req.Unit)
+				if req.Unit > 0 && req.Gen < f.maxGen() {
+					f.logs.oldGenCommits++
+				}
 			}
 		}
 		if req.Token != "" && f.keeper[0].has[k] {
@@ -741,17 +741,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				}
 			}
 			// the query died after the raw commit: its rollup pushes are lost, nothing is registered.
-			// Later INSERTs under this token (a longer claim of the next owner) push their rows to the
-			// starved rollup: those positions are touched as well (as for a failed push).
-			if _, ok := f.mvFail[k]; !ok {
-				f.mvFail[k] = 0
-			}
-			for _, row := range rows {
-				if f.mvTouched == nil {
-					f.mvTouched = map[[2]int64]bool{}
-				}
-				f.mvTouched[[2]int64{int64(row.Partition), row.Offset}] = true
-			}
+			f.truth.pushFailed(1, k, func(j int) bool { return f.keeper[j].has[k] })
 			return context.Canceled
 		}
 		// materialized views push to the rollups, each deduplicated by the same token
@@ -768,16 +758,9 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 					f.mvFail[k] = n
 				}
 			}
-			if _, failed := f.mvFail[k]; failed {
-				if f.mvTouched == nil {
-					f.mvTouched = map[[2]int64]bool{}
-				}
-				for _, row := range rows {
-					f.mvTouched[[2]int64{int64(row.Partition), row.Offset}] = true
-				}
-			}
 			if n := f.mvFail[k]; n > 0 && j == mvIdx {
 				f.mvFail[k] = n - 1
+				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
 				return NewCHError(500, 0, "Code: 999. DB::Exception: Keeper hiccup in materialized view")
 			}
 			for _, row := range rows {
@@ -787,6 +770,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 					f.trace[id] = append(f.trace[id], fmt.Sprintf("rollup%d tok=%s nrows=%d first=%d", j, req.Token, len(req.Rows), req.Rows[0].Offset))
 				}
 			}
+			f.truth.pushed(j, k, rows)
 			f.register(j, k)
 			if f.states != nil {
 				f.states.pushed[pushKey{j, k}] = true
@@ -911,14 +895,6 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				for _, row := range p.rows {
 					if row.p == q.Partition && want[row.o] {
 						name := f.partName(p)
-						// the documented residual: a part first seen older than identical_retry_timeout (the sink was
-						// away for that long) whose rollup push failed cannot be healed by an identical re-send
-						if (p.mvDropped || f.mvTouched[[2]int64{int64(row.p), row.o}]) && now.Sub(p.created) >= 10*time.Minute {
-							if f.staleDropped == nil {
-								f.staleDropped = map[[2]int64]bool{}
-							}
-							f.staleDropped[[2]int64{int64(row.p), row.o}] = true
-						}
 						out = append(out, PartHit{Offset: row.o, Time: row.t, Part: name, Replica: r,
 							Age: now.Sub(p.created), InKeeper: p.inKeeper})
 					}
@@ -962,9 +938,9 @@ func (f *fakeCH) FetchesPending(ctx context.Context, day, shard int) (bool, erro
 
 // settle heals everything: all replicas up, all lag over, all unknown outcomes resolved.
 func (f *fakeCH) settle() {
+	f.clock.Add(24 * time.Hour) // not under the lock: a goroutine that waits for it would stop a synctest bubble's time
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.clock.Add(24 * time.Hour)
 	f.down = map[string]time.Time{}
 	f.sweep()
 }

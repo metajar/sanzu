@@ -1,0 +1,271 @@
+package sink
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// The ledger of what really happened to each row's rollup pushes, and to whom the sink owed what. check() judges
+// every deviation of a rollup by it, row by row. A rollup may be wrong for a row only if (docs/delivery.md):
+//
+//   - short, counted: a push of the row's INSERT failed after raw committed, and the sink counted that INSERT (a
+//     heal that gave up names its token or part; an identical retry given up is counted by the process that
+//     sent it);
+//   - short, stale: the push died with its sender, and no process met the part while it was young enough to heal;
+//   - short or over, race: the push of an INSERT failed and another writer's INSERT under the same token, with
+//     other rows, reached the rollups first;
+//   - index reused: units were deleted without a raise and the INSERT log no longer shows that they were used;
+//   - over, rows left: an operator deleted rows from raw and not from the rollups, and they were replayed.
+type truth struct {
+	pushes []map[identity][]push       // per rollup: what it counts for the row
+	raw    map[bkey][]identity         // what the INSERT that created the token's raw part held
+	failed map[pushKey]bool            // the push to that rollup failed after raw committed
+	used   map[cellGen]map[uint32]bool // the units committed INSERTs used
+	// reused: an INSERT went out under the index of a unit whose rows were gone; true: although the INSERT log showed it
+	reused map[bkey]bool
+	sent   map[bkey]map[int]bool // the processes that sent an INSERT under the token and got an error last
+
+	cmu     sync.Mutex
+	counted []countedHeal
+	gaveUp  map[int]map[bkey]bool // filled by check: tokens excused by a process's count of given-up retries
+	seen    map[seenKey]time.Time // when the process first met the part while it could heal it
+	ended   map[int]time.Time     // processes that are gone
+}
+
+type push struct {
+	token string
+	left  bool // the operator deleted the row from raw and left it here
+}
+
+type countedHeal struct {
+	partition int32
+	day       int
+	token     string
+	parts     []string
+}
+
+type seenKey struct{ part, proc int }
+
+// healMargin: a part this much younger than identical_retry_timeout was certainly young when the sink judged it.
+const healMargin = time.Minute
+
+func newTruth(rollups int) *truth {
+	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{},
+		gaveUp: map[int]map[bkey]bool{}, seen: map[seenKey]time.Time{}, ended: map[int]time.Time{}}
+	for i := 0; i < rollups; i++ {
+		t.pushes = append(t.pushes, map[identity][]push{})
+	}
+	return t
+}
+
+func idsOf(rows []*Row) (out []identity) {
+	for _, r := range rows {
+		out = append(out, identity{r.Partition, r.Offset, r.Time})
+	}
+	return out
+}
+
+// pushed: rollup j took the rows under k. Caller holds f.mu, as for the next ones.
+func (t *truth) pushed(j int, k bkey, rows []*Row) {
+	for _, id := range idsOf(rows) {
+		t.pushes[j-1][id] = append(t.pushes[j-1][id], push{token: k.token})
+	}
+}
+
+// pushFailed: the INSERT under k ended before it reached the rollups from j on; has says which hold k already.
+func (t *truth) pushFailed(j int, k bkey, has func(j int) bool) {
+	for ; j <= len(t.pushes); j++ {
+		if !has(j) {
+			t.failed[pushKey{j, k}] = true
+		}
+	}
+}
+
+// deleted: the operator deleted the row from raw, and from the rollups too or not.
+func (t *truth) deleted(id identity, rollups bool) {
+	for _, m := range t.pushes {
+		if rollups {
+			delete(m, id)
+			continue
+		}
+		for i := range m[id] {
+			m[id][i].left = true
+		}
+	}
+}
+
+// outcome: process proc sent an INSERT under the token and got err.
+func (f *fakeCH) outcome(proc int, req InsertRequest, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := bkey{req.Shard, req.Day, req.Token}
+	if f.truth.sent[k] == nil {
+		f.truth.sent[k] = map[int]bool{}
+	}
+	f.truth.sent[k][proc] = err != nil
+}
+
+// met: a detail query showed process proc rows of these parts.
+func (f *fakeCH) met(proc int, day int, hits []PartHit) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.clock.Now()
+	for _, h := range hits {
+		if h.Age >= 10*time.Minute-healMargin {
+			continue
+		}
+		for _, p := range f.parts {
+			if p.day == day && f.partName(p) == h.Part && contains(f.reps[p.shard], h.Replica) {
+				k := seenKey{p.id, proc}
+				if _, ok := f.truth.seen[k]; !ok {
+					f.truth.seen[k] = now
+				}
+			}
+		}
+	}
+}
+
+// gone: the process is stopped.
+func (f *fakeCH) gone(proc int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.truth.ended[proc]; !ok {
+		f.truth.ended[proc] = f.clock.Now()
+	}
+}
+
+// countLog collects the heals that were only counted from the sink's WARN, and passes every record on.
+type countLog struct {
+	t    *truth
+	next slog.Handler // nil: none
+}
+
+func (c *countLog) Enabled(ctx context.Context, l slog.Level) bool {
+	return l >= slog.LevelWarn || c.next != nil && c.next.Enabled(ctx, l)
+}
+
+func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
+	if strings.HasPrefix(r.Message, "rows found stored that this process did not send") {
+		h := countedHeal{}
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "partition":
+				h.partition = int32(a.Value.Int64())
+			case "day":
+				h.day = int(a.Value.Int64())
+			case "token":
+				h.token = a.Value.String()
+			case "part":
+				h.parts = strings.Split(a.Value.String(), ",")
+			}
+			return true
+		})
+		c.t.cmu.Lock()
+		c.t.counted = append(c.t.counted, h)
+		c.t.cmu.Unlock()
+	}
+	if c.next != nil {
+		return c.next.Handle(ctx, r)
+	}
+	return nil
+}
+func (c *countLog) WithAttrs([]slog.Attr) slog.Handler { return c }
+func (c *countLog) WithGroup(string) slog.Handler      { return c }
+
+// rollupVerdict judges what rollup j (1..) counts for a row whose raw part is p: the class of an allowed
+// deviation ("" if the count is right), or why it is wrong. giveUps: per process, how many identical retries it
+// counted as given up. Caller holds f.mu.
+func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int) (class, bad string) {
+	t := f.truth
+	ps := t.pushes[j-1][id]
+	if len(ps) == 1 {
+		return "", ""
+	}
+	own := bkey{p.shard, p.day, p.token}
+	blind := func(k bkey) bool { evidence, ok := t.reused[k]; return ok && !evidence }
+	if len(ps) > 1 {
+		left, race, reused := 0, 0, 0
+		for _, x := range ps {
+			k := bkey{p.shard, p.day, x.token}
+			switch {
+			case x.left:
+				left++
+			case x.token != p.token && blind(k):
+				reused++ // raw still had the record of the deleted unit, the rollup did not
+			case x.token != p.token && !slices.Contains(t.raw[k], id) && f.anyFailed(k):
+				race++ // pushed under another INSERT's token, whose own push had failed
+			}
+		}
+		if len(ps)-left-race-reused > 1 {
+			return "", fmt.Sprintf("DOUBLE: pushed under %v, raw holds it under %s", ps, p.token)
+		}
+		if left > 0 {
+			return "rollup_over_rows_left", ""
+		}
+		if reused > 0 {
+			return "rollup_over_index_reused", ""
+		}
+		return "rollup_over_race", ""
+	}
+	if blind(own) {
+		return "rollup_short_index_reused", ""
+	}
+	if !t.failed[pushKey{j, own}] {
+		return "", fmt.Sprintf("SHORT: raw holds it under %s, whose push did not fail", p.token)
+	}
+	if f.keeper[j].has[own] || f.states != nil && f.states.pushed[pushKey{j, own}] || f.otherRows(j, own) {
+		return "rollup_short_race", ""
+	}
+	t.cmu.Lock()
+	defer t.cmu.Unlock()
+	for _, c := range t.counted {
+		if c.partition == id.p && c.day == p.day && (c.token == p.token || contains(c.parts, f.partName(p))) {
+			return "rollup_short_counted", ""
+		}
+	}
+	for proc, failed := range t.sent[own] {
+		if failed && (t.gaveUp[proc][own] || len(t.gaveUp[proc]) < giveUps[proc]) {
+			if t.gaveUp[proc] == nil {
+				t.gaveUp[proc] = map[bkey]bool{}
+			}
+			t.gaveUp[proc][own] = true
+			return "rollup_short_counted", ""
+		}
+	}
+	for k, at := range t.seen {
+		if k.part != p.id {
+			continue
+		}
+		if end, ok := t.ended[k.proc]; !ok || end.Sub(at) > 2*time.Minute {
+			return "", fmt.Sprintf("SHORT: the push of %s failed, process %d met its part %s after its commit, and nobody counted it", p.token, k.proc, at.Sub(p.created).Round(time.Second))
+		}
+	}
+	return "rollup_short_stale", ""
+}
+
+// anyFailed: a rollup push of the token failed after raw committed.
+func (f *fakeCH) anyFailed(k bkey) bool {
+	for j := 1; j <= len(f.truth.pushes); j++ {
+		if f.truth.failed[pushKey{j, k}] {
+			return true
+		}
+	}
+	return false
+}
+
+// otherRows: rollup j took rows under k that k's raw part does not hold.
+func (f *fakeCH) otherRows(j int, k bkey) bool {
+	for id, ps := range f.truth.pushes[j-1] {
+		for _, x := range ps {
+			if x.token == k.token && !slices.Contains(f.truth.raw[k], id) {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -36,6 +36,18 @@ func (m *countMetrics) healCount(result string) int {
 	return m.heals[result]
 }
 
+// healsCounted: heals that gave up and counted their INSERT.
+func (m *countMetrics) healsCounted() (n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for r, c := range m.heals {
+		if r != HealOK && r != HealMVOK {
+			n += c
+		}
+	}
+	return n
+}
+
 func (m *countMetrics) Rows(r string, n int) {
 	switch r {
 	case "inserted":
@@ -198,6 +210,8 @@ type harness struct {
 	dead      map[int]bool      // writers stopped by a cancelled INSERT
 	stops     int
 	decSet    map[identity]bool
+	gone      map[identity]bool // rows an operator deleted for good (until they are read again)
+	classes   map[string]int    // rollup deviations of documented classes (rows), filled by check
 }
 
 func randScenario(seed int64) scenario {
@@ -284,9 +298,11 @@ func newHarness(sc scenario) *harness {
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: visibility, MaxInFlight: 4,
 			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.clock.Sleep,
 			Metrics: m, Variant: sc.variant, ReportInterval: -1, Settle: 10 * time.Second, NoHeal: sc.variant.NoHeal}
+		var dump slog.Handler
 		if os.Getenv("SINK_DUMP") != "" {
-			cfg.Log = slog.New(&evHandler{f: h.fake, id: i})
+			dump = &evHandler{f: h.fake, id: i}
 		}
+		cfg.Log = slog.New(&countLog{t: h.fake.truth, next: dump})
 		mk := sc.factory
 		if mk == nil {
 			mk = coreFactory
@@ -366,12 +382,20 @@ func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Fin
 	return b.h.fake.FinishedUnits(ctx, q)
 }
 
-func (b *stopBackend) Insert(ctx context.Context, req InsertRequest) error {
+func (b *stopBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
+	hits, answered, err := b.Backend.Detail(ctx, q)
+	b.h.fake.met(b.id, q.Day, hits)
+	return hits, answered, err
+}
+
+func (b *stopBackend) Insert(ctx context.Context, req InsertRequest) (err error) {
+	defer func() { b.h.fake.outcome(b.id, req, err) }()
 	if !b.h.shouldStop(b.id) {
 		return b.Backend.Insert(ctx, req)
 	}
+	defer b.h.fake.gone(b.id)
 	req.dropMV = true // the raw part commits, the rollup pushes die with the query
-	err := b.Backend.Insert(ctx, req)
+	err = b.Backend.Insert(ctx, req)
 	b.h.writers[b.id].sink.Close() // the process stops: no identical retry
 	if err == nil {
 		err = context.Canceled
@@ -541,23 +565,22 @@ var SimHealed, SimHealCounted atomic.Int64
 
 func (h *harness) check() []string {
 	var v []string
-	// Rollup deviations are allowed only where the fake recorded an MV failure for the position
-	// (a rollup write that fails inside ClickHouse after the raw write: the accepted residual,
-	// reported by the hourly reconciliation). Every other deviation fails.
-	// A touched position is excused only if the sink also could not heal it: a counted
-	// rollups_unverified (identical retry given up) or a same-token-different-
-	// content INSERT (the shorter winner's rollup push failed, the loser's rows healed it). Without
-	// that condition a sink that never retries identically would pass.
-	var unver int64 = int64(h.fake.mismatch)
+	// Raw: every row once. The rollups: every row once, or a documented deviation that the fake's ledger proves
+	// for that very row (sim_truth.go).
+	giveUps := map[int]int{}
 	for _, w := range h.writers {
 		SimHealed.Add(int64(w.metrics.healCount(HealOK)))
-		SimHealCounted.Add(w.metrics.rollupsUnver.Load())
-		unver += w.metrics.rollupsUnver.Load()
+		counts := w.metrics.rollupsUnver.Load()
+		SimHealCounted.Add(counts)
+		// a heal that gave up is counted under its reason too; the rest are identical retries given up
+		giveUps[w.id] = int(counts) - w.metrics.healsCounted()
 	}
-	explained := 0
 	var dups int
 	for si, reps := range h.fake.reps {
 		for _, rep := range reps {
+			if h.fake.dropped[rep] {
+				continue
+			}
 			raw := h.fake.rawCount(rep)
 			for p := 0; p < h.sc.partitions; p++ {
 				for o := int64(0); o < int64(h.sc.rows); o++ {
@@ -576,6 +599,8 @@ func (h *harness) check() []string {
 						if n != 0 {
 							v = append(v, fmt.Sprintf("ILLEGAL %s: row (%d,%d) must not be stored, found %d", rep, p, o, n))
 						}
+					case n == 0 && h.gone[id]:
+						// deleted, and not read from Kafka since
 					case n == 0:
 						v = append(v, fmt.Sprintf("LOSS %s: row (%d,%d) missing", rep, p, o))
 					case n > 1:
@@ -586,40 +611,45 @@ func (h *harness) check() []string {
 			}
 		}
 	}
-	short := 0
-	for j, tbl := range h.fake.rollup {
+	holder := map[identity]*fpart{}
+	h.fake.mu.Lock()
+	for _, p := range h.fake.parts {
+		if p.inKeeper {
+			for _, r := range p.rows {
+				holder[identity{r.p, r.o, r.t}] = p
+			}
+		}
+	}
+	for j := range h.fake.rollup {
 		for p := 0; p < h.sc.partitions; p++ {
 			for o := int64(0); o < int64(h.sc.rows); o++ {
 				row := h.kparts[p].rows[o]
 				id := identity{row.Partition, row.Offset, row.Time}
 				key := identity{row.Partition, row.Offset, 0}
-				n := tbl[id]
 				if h.badSet[key] || h.decSet[key] {
-					if n != 0 {
+					if h.fake.rollup[j][id] != 0 {
 						v = append(v, fmt.Sprintf("ROLLUP%d ILLEGAL row (%d,%d)", j, p, o))
 					}
 					continue
 				}
-				touched := h.fake.mvTouched[[2]int64{int64(p), o}]
-				if n > 1 || n == 0 {
-					// a part of a cancelled INSERT first seen after identical_retry_timeout is the documented
-					// residual (nobody can recover its token in time; the reconciliation reports it)
-					if h.fake.staleDropped[[2]int64{int64(p), o}] {
-						explained++
-					} else if touched && unver > 0 {
-						explained++
-					} else if n > 1 {
-						v = append(v, fmt.Sprintf("ROLLUP%d DOUBLE row (%d,%d) counted %d without an MV failure", j, p, o, n))
-					} else {
-						short++
-						v = append(v, fmt.Sprintf("ROLLUP%d SHORT row (%d,%d) without an MV failure", j, p, o))
+				part := holder[id]
+				if part == nil {
+					continue // reported above
+				}
+				class, bad := h.fake.rollupVerdict(j+1, id, part, giveUps)
+				if bad != "" {
+					v = append(v, fmt.Sprintf("ROLLUP%d row (%d,%d) %s", j, p, o, bad))
+				} else if class != "" {
+					if h.classes == nil {
+						h.classes = map[string]int{}
 					}
+					h.classes[class]++
+					SimMVExplained.Add(1)
 				}
 			}
 		}
 	}
-	_ = short
-	SimMVExplained.Add(int64(explained))
+	h.fake.mu.Unlock()
 	for k := range h.badSet {
 		if !h.failed[k] {
 			v = append(v, fmt.Sprintf("BAD row (%d,%d) was not dead-lettered", k.p, k.o))

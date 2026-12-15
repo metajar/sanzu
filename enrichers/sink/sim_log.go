@@ -49,8 +49,8 @@ type serverLogs struct {
 	// countFailed (broken variant of R4): FinishedUnits also counts the INSERTs that failed
 	countFailed bool
 	// reach counters
-	failed, forwarded, unflushed, lost, partialReads, oldGenShown int
-	failedOnly                                                    int // failed INSERTs whose unit no finished INSERT used and raw does not hold, as a read met them
+	failed, forwarded, unflushed, lost, partialReads, oldGenShown, oldGenCommits int
+	failedOnly                                                                   int // failed INSERTs whose unit no finished INSERT used and raw does not hold, as a read met them
 }
 
 // flushLag: the logs flush every 7.5 s. Caller holds f.mu.

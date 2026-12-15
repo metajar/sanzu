@@ -1,0 +1,196 @@
+package sink
+
+import (
+	"time"
+)
+
+// What an operator (or an accident) does to the stored rows, and what the fake knows about it.
+
+// cellGen: a cell in one generation.
+type cellGen struct {
+	p     int32
+	day   int
+	shard int
+	gen   uint32
+}
+
+// maxGen: the highest generation raised so far. Caller holds f.mu, as for the next ones.
+func (f *fakeCH) maxGen() (g uint32) {
+	for _, r := range f.logs.gens {
+		g = max(g, r.gen)
+	}
+	return g
+}
+
+// held: the units of the cell that committed parts with rows hold.
+func (f *fakeCH) held(c cellGen) map[uint32]bool {
+	out := map[uint32]bool{}
+	for _, p := range f.parts {
+		if p.inKeeper && p.unit > 0 && len(p.rows) > 0 && (cellGen{p.rows[0].p, p.day, p.shard, p.gen}) == c {
+			out[p.unit] = true
+		}
+	}
+	return out
+}
+
+// unitMissing: a used unit of the partition in the current generation is in no committed part.
+func (f *fakeCH) unitMissing(partition int32) bool {
+	g := f.maxGen()
+	for c, used := range f.truth.used {
+		if c.p != partition || c.gen != g {
+			continue
+		}
+		held := f.held(c)
+		for u := range used {
+			if !held[u] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// noteUse runs when an INSERT under k reaches raw. If k's unit was used before and its rows are gone, the index is
+// used again: truth.reused says whether the INSERT log could have told the sink so.
+func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
+	if unit == 0 {
+		return
+	}
+	c := cellGen{partition, k.day, k.shard, gen}
+	if !f.truth.used[c][unit] || f.held(c)[unit] {
+		return
+	}
+	now := f.clock.Now()
+	evidence := false
+	for _, l := range f.logs.queries {
+		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > 10*time.Minute // the history is read again after it is back
+		if l.finished && up && now.Sub(l.flushed) > 10*time.Minute && l.ct.shard == k.shard+1 && l.ct.partition == partition && l.ct.day == k.day && l.ct.gen == gen && l.ct.n+1 >= int(unit) {
+			evidence = true
+		}
+	}
+	f.truth.reused[k] = f.truth.reused[k] || evidence
+	f.note("REUSE %s: its rows are gone; the INSERT log shows it: %v", k.token, evidence)
+}
+
+// committed records a used unit.
+func (t *truth) commit(k bkey, partition int32, gen, unit uint32) {
+	c := cellGen{partition, k.day, k.shard, gen}
+	if t.used[c] == nil {
+		t.used[c] = map[uint32]bool{}
+	}
+	t.used[c][unit] = true
+}
+
+// deleteWhere is ALTER TABLE raw DELETE (records stay), and the same on the rollups or not. It returns the rows
+// that are gone.
+func (f *fakeCH) deleteWhere(rollups bool, match func(p *fpart, r frow) bool) map[identity]bool {
+	gone := map[identity]bool{}
+	for _, p := range f.parts {
+		var kept []frow
+		for _, r := range p.rows {
+			if match(p, r) {
+				gone[identity{r.p, r.o, r.t}] = true
+			} else {
+				kept = append(kept, r)
+			}
+		}
+		p.rows = kept
+	}
+	f.rowsGone(gone, rollups)
+	return gone
+}
+
+// rowsGone: the rows are gone from raw; the operator deletes them from the rollups too or not.
+func (f *fakeCH) rowsGone(gone map[identity]bool, rollups bool) {
+	for id := range gone {
+		f.truth.deleted(id, rollups)
+		if rollups {
+			for _, m := range f.rollup {
+				delete(m, id)
+			}
+		}
+	}
+}
+
+// dropRawDay: ALTER TABLE raw DROP (DETACH, TRUNCATE) PARTITION day on a shard. ClickHouse 26.8 removes the
+// table's deduplication records of that partition with it (getClearBlocksInPartitionOps); the rollups keep theirs.
+func (f *fakeCH) dropRawDay(shard, day int, rollups bool) map[identity]bool {
+	f.evict()
+	gone := map[identity]bool{}
+	kept := f.parts[:0:0]
+	for _, p := range f.parts {
+		if p.shard != shard || p.day != day {
+			kept = append(kept, p)
+			continue
+		}
+		for _, r := range p.rows {
+			gone[identity{r.p, r.o, r.t}] = true
+		}
+	}
+	f.parts = kept
+	t := f.keeper[0]
+	order := t.order[:0:0]
+	for _, k := range t.order {
+		if k.shard == shard && k.day == day {
+			delete(t.has, k)
+			delete(t.at, k)
+			continue
+		}
+		order = append(order, k)
+	}
+	t.order = order
+	f.rowsGone(gone, rollups)
+	f.note("DROP PARTITION %d on raw, shard%d: %d rows", day, shard, len(gone))
+	return gone
+}
+
+// onlyCopy: an up replica that alone holds a committed part while another replica of its shard is up ("": none).
+func (f *fakeCH) onlyCopy() string {
+	now := f.clock.Now()
+	for _, p := range f.parts {
+		if !p.inKeeper || len(p.rows) == 0 {
+			continue
+		}
+		on, others := "", 0
+		n := 0
+		for _, r := range f.reps[p.shard] {
+			switch {
+			case f.dropped[r] || f.isDown(r):
+			case p.visibleOn(r, now):
+				on = r
+				n++
+			default:
+				others++
+			}
+		}
+		if n == 1 && others > 0 {
+			return on
+		}
+	}
+	return ""
+}
+
+// dropReplica: SYSTEM DROP REPLICA of a replica that is down for good. The parts only it held are lost; the
+// rollups' rows of them are deleted (the runbook rebuilds those hours).
+func (f *fakeCH) dropReplica(r string) map[identity]bool {
+	if f.dropped == nil {
+		f.dropped = map[string]bool{}
+	}
+	f.dropped[r] = true
+	now := f.clock.Now()
+	gone := map[identity]bool{}
+	kept := f.parts[:0:0]
+	for _, p := range f.parts {
+		if !f.lostWithDropped(p, now) {
+			kept = append(kept, p)
+			continue
+		}
+		for _, x := range p.rows {
+			gone[identity{x.p, x.o, x.t}] = true
+		}
+	}
+	f.parts = kept
+	f.rowsGone(gone, true)
+	f.note("DROP REPLICA %s: %d rows lost", r, len(gone))
+	return gone
+}

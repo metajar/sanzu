@@ -98,6 +98,7 @@ type statesScenario struct {
 	badRows                               int
 	handoffEvery                          time.Duration
 	events                                int
+	begin                                 time.Duration // the scenario starts this long after noon of the log's first day
 }
 
 func randStates(seed int64) statesScenario {
@@ -106,6 +107,7 @@ func randStates(seed int64) statesScenario {
 		shards: min(2, 1+r.Intn(4)), reps: 1 + r.Intn(2), maxBlock: 2 + r.Intn(20), depth: 1 + r.Intn(3), maxRows: []int{50000, 25}[r.Intn(2)],
 		span: 2*time.Hour + time.Duration(r.Int63n(int64(4*time.Hour))), window: 100000,
 		pMid: r.Float64() * 0.15, handoffEvery: 10*time.Minute + time.Duration(r.Int63n(int64(80*time.Minute))), events: 2 + r.Intn(4)}
+	sc.begin = time.Duration(r.Int63n(int64(24 * time.Hour)))
 	shortest := time.Hour
 	for s := 0; s < sc.shards; s++ {
 		d := []time.Duration{0, 8 * time.Second, 20 * time.Second, time.Minute, 4 * time.Minute}[r.Intn(5)]
@@ -145,6 +147,9 @@ type statesSim struct {
 	draining atomic.Bool // the last event is over: every shard takes INSERTs
 	ended    chan struct{}
 	reach    *reach
+	ops      sync.Mutex // one operator action at a time
+	raisedAt time.Time  // the last raise (h.mu)
+	wrong    []string   // violations met on the way (h.mu)
 }
 
 // proc is one Connect process and its view of ClickHouse: latencies on every call, and INSERTs that go on
@@ -235,9 +240,11 @@ func (s *statesSim) start(slot int) {
 	m := &countMetrics{}
 	cfg := Config{Topic: "flows-raw", MaxRows: s.st.maxRows, MinInsertInterval: time.Duration(p.rng.Intn(3)) * time.Second, CloseGrace: 15 * time.Second,
 		Now: s.clock.Now, Sleep: s.clock.Sleep, Metrics: m, ReportInterval: -1}
+	var dump slog.Handler
 	if s.fake.logOn {
-		cfg.Log = slog.New(&evHandler{f: s.fake, id: id})
+		dump = &evHandler{f: s.fake, id: id}
 	}
+	cfg.Log = slog.New(&countLog{t: s.fake.truth, next: dump})
 	sk := New(cfg, p)
 	for sk.Start(ctx) != nil {
 		time.Sleep(time.Second)
@@ -264,6 +271,7 @@ func (s *statesSim) end(slot int, kill bool) {
 	}
 	p.w.sink.Close()
 	p.die()
+	s.fake.gone(p.w.id)
 }
 
 // handoff gives partition p to a live process other than the one in slot `from` if there is one.
@@ -343,6 +351,11 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 		n := min(int64(1+r.Intn(s.st.maxBlock)), avail-pos)
 		rows := make([]Row, n)
 		copy(rows, kp.rows[pos:pos+n])
+		s.mu.Lock()
+		for _, r := range rows {
+			delete(s.gone, identity{r.Partition, r.Offset, r.Time})
+		}
+		s.mu.Unlock()
 		start, end := pos, pos+n
 		pos = end
 		select {
@@ -409,6 +422,7 @@ func (p *proc) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) 
 
 func (p *proc) Detail(ctx context.Context, q LookupQuery) (hits []PartHit, answered []string, err error) {
 	hits, err = call(p, ctx, func() (h []PartHit, e error) { h, answered, e = p.fakeCH.Detail(ctx, q); return h, e })
+	p.fakeCH.met(p.w.id, q.Day, hits)
 	return hits, answered, err
 }
 
@@ -428,7 +442,8 @@ func (p *proc) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error) {
 var errTrouble = errors.New("dial tcp: i/o timeout")
 
 // Insert: the server works on the INSERT whether or not the process lives on to read the answer.
-func (p *proc) Insert(ctx context.Context, req InsertRequest) error {
+func (p *proc) Insert(ctx context.Context, req InsertRequest) (err error) {
+	defer func() { p.fakeCH.outcome(p.w.id, req, err) }()
 	s := p.sim
 	p.mu.Lock()
 	before := 50*time.Millisecond + time.Duration(p.rng.Int63n(int64(700*time.Millisecond)))
@@ -486,6 +501,9 @@ func (s *statesSim) shardDown(shard int, whole bool, d time.Duration) {
 	} else {
 		s.reach.add("replica_down", 1)
 	}
+	if now := time.Now().UTC(); now.Day() != now.Add(d).Day() {
+		s.reach.add("down_across_midnight", 1)
+	}
 	s.fake.setDown(reps, time.Now().Add(d))
 }
 
@@ -500,83 +518,87 @@ func (s *statesSim) outage(pWhole float64) {
 	s.shardDown(shard, s.chance(pWhole), d)
 }
 
-// operate: Connect is stopped, rows are deleted and/or records lost and/or the group is rewound, and
-// Connect starts again with new processes.
-func (s *statesSim) operate() {
+// operate: Connect is stopped, rows are deleted, records or logs lost, the group is rewound, the generation is
+// raised or (the operator forgot) not, and Connect starts again with new processes. lost: the replica that failed
+// for good before ("": none).
+func (s *statesSim) operate(lost string) {
+	s.ops.Lock()
+	defer s.ops.Unlock()
+	kill := s.chance(0.4)
 	for i := range s.slots {
 		s.mu.Lock()
 		on := s.live[i]
 		s.mu.Unlock()
 		if on {
-			s.end(i, false)
+			s.end(i, kill)
 		}
 	}
 	s.server.Wait() // what the server still worked on has landed
+	s.mu.Lock()
 	for p := range s.kparts {
-		s.mu.Lock()
 		s.kparts[p].owner = -1
-		s.mu.Unlock()
 	}
-	raise := s.chance(0.2)
-	if raise {
-		s.dropDay()
+	s.mu.Unlock()
+	raise := s.chance(0.6)
+	replay := s.chance(0.85)
+	var kinds []string
+	did := func(kind string, gone map[identity]bool, replay bool) {
+		if kind == "" || len(gone) == 0 {
+			return
+		}
+		kinds = append(kinds, kind)
+		s.replay(gone, replay)
 	}
-	del, lose, rewind := s.chance(0.5), s.chance(0.5), s.chance(0.8)
-	for p := range s.kparts {
+	if lost != "" {
+		s.fake.mu.Lock()
+		gone := s.fake.dropReplica(lost)
+		s.fake.mu.Unlock()
+		if len(gone) == 0 {
+			s.reach.add("drop_replica_nothing_lost", 1)
+		}
+		did("drop_replica", gone, true)
+	}
+	if s.chance(0.2) {
+		kind, gone := s.dropDay()
+		did(kind, gone, true)
+	}
+	if s.chance(0.6) {
+		for n := 1 + s.pick(3); n > 0; n-- {
+			kind, gone := s.deleteRows()
+			did(kind, gone, replay)
+		}
+	}
+	for _, k := range kinds {
+		if raise {
+			s.reach.add("del_"+k+"_raise", 1)
+		} else {
+			s.reach.add("del_"+k+"_no_raise", 1)
+		}
+	}
+	if s.chance(0.4) {
 		s.mu.Lock()
-		have, committed := s.avail[p], s.kparts[p].committed
-		var lo, hi int64
-		part := have > 0 && s.rng.Intn(3) > 0
-		if part {
-			lo = s.rng.Int63n(have)
-			hi = lo + s.rng.Int63n(have-lo)
-			if s.rng.Intn(3) == 0 {
-				lo = 0
-			}
-			if s.rng.Intn(2) == 0 {
-				hi = have - 1
-			}
-		}
-		s.mu.Unlock()
-		if !part {
-			continue
-		}
-		if del {
-			s.reach.add("delete_replay", 1)
-			raise = true
-			s.note("DELETE p%d [%d..%d]", p, lo, hi)
-			s.fake.deleteRows(int32(p), lo, hi)
-			s.fake.mu.Lock()
-			for _, marks := range []map[[2]int64]bool{s.fake.mvTouched, s.fake.staleDropped} {
-				for k := range marks {
-					if k[0] == int64(p) && k[1] >= lo && k[1] <= hi {
-						delete(marks, k) // the deviation went with the rows
-					}
-				}
-			}
-			s.fake.mu.Unlock()
-		}
-		if (del || rewind) && lo < committed {
-			if !del {
+		for _, kp := range s.kparts {
+			if kp.committed > 0 && s.rng.Intn(2) == 0 {
+				kp.committed = s.rng.Int63n(kp.committed)
 				s.reach.add("rewind", 1)
 			}
-			s.note("REWIND p%d to %d (was %d)", p, lo, committed)
-			s.mu.Lock()
-			s.kparts[p].committed = lo
-			s.mu.Unlock()
 		}
+		s.mu.Unlock()
 	}
+	raise = raise && len(kinds) > 0
 	if raise {
 		wait := time.Duration(0)
 		if s.chance(0.5) {
 			wait = 15 * time.Minute
 		}
-		s.fake.raise(wait, 5*time.Second)
-		s.reach.add("raise", 1)
-		time.Sleep(6 * time.Second) // the operator checks that every replica that is up shows it
+		s.raiseGen(wait, 5*time.Second)
+		s.reach.add("raise_stopped", 1)
 	}
-	if lose {
-		s.lose()
+	if s.chance(0.5) {
+		s.lose(raise)
+	}
+	if s.chance(0.25) {
+		s.loseQueryLog()
 	}
 	if s.chance(0.5) {
 		time.Sleep(s.dur(time.Second, 25*time.Minute)) // Connect stays stopped, other INSERTs go on
@@ -599,43 +621,10 @@ func (s *statesSim) operate() {
 	}
 }
 
-// dropDay: a day's partition is dropped on raw, on every shard or on one, the rollups' rows of it are deleted
-// and the group goes back to the first of the rows that are gone.
-func (s *statesSim) dropDay() {
-	day, only := 0, -1
-	s.draw(func(r *rand.Rand) {
-		rows := s.kparts[r.Intn(len(s.kparts))].rows
-		day = Day(rows[r.Intn(len(rows))].Time, time.UTC)
-		if r.Intn(3) == 0 {
-			only = r.Intn(s.st.shards)
-		}
-	})
-	s.reach.add("drop_partition_raw", 1)
-	dropped := func(p int32, o, t int64) bool {
-		return Day(t, time.UTC) == day && (only < 0 || ShardOf(p, o, UniformWeights(s.st.shards)) == only)
-	}
-	for shard := 0; shard < s.st.shards; shard++ {
-		if only < 0 || shard == only {
-			s.fake.dropRawPartition(shard, day)
-		}
-	}
-	s.fake.deleteRollups(func(id identity) bool { return dropped(id.p, id.o, id.t) })
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, kp := range s.kparts {
-		for _, r := range kp.rows[:kp.committed] {
-			if dropped(r.Partition, r.Offset, r.Time) {
-				kp.committed = r.Offset
-				break
-			}
-		}
-	}
-}
-
 // lose: deduplication records are gone, from some tables or the same ones from all.
-func (s *statesSim) lose() {
-	if s.st.mvFaults {
-		// a part whose pushes failed is healed by an identical re-send for 10 min: raw's record is needed
+func (s *statesSim) lose(raised bool) {
+	if s.st.mvFaults && !raised {
+		// a part whose pushes failed is healed by an identical re-send for 10 min: raw's record is needed (after a raise it is not healed)
 		time.Sleep(11 * time.Minute)
 	}
 	now := time.Now()
@@ -773,6 +762,8 @@ func (s *statesSim) run() []string {
 			}
 		}
 	}()
+	s.loops.Add(1)
+	go s.onCall()
 	// events at random times
 	var at []time.Duration
 	s.draw(func(r *rand.Rand) {
@@ -789,12 +780,21 @@ func (s *statesSim) run() []string {
 		var k int
 		s.draw(func(r *rand.Rand) { k = r.Intn(10) })
 		switch {
-		case k < 6:
-			s.operate()
-		case k < 8:
+		case k < 5:
+			s.operate("")
+		case k == 5:
+			s.operate(s.loseReplica())
+		case k == 6:
+			s.ops.Lock()
+			s.reach.add("raise_running", 1)
+			s.raiseGen(15*time.Minute, s.dur(time.Second, 2*time.Minute))
+			s.ops.Unlock()
+		case k < 9:
 			s.outage(0.6)
 		default:
+			s.ops.Lock()
 			s.restart()
+			s.ops.Unlock()
 		}
 	}
 	if w := time.Until(end); w > 0 {
@@ -825,10 +825,22 @@ func (s *statesSim) run() []string {
 	s.loops.Wait()
 	s.server.Wait()
 	s.fake.settle()
+	v = append(v, s.wrong...)
 	v = append(v, s.check()...)
 	for _, w := range s.writers {
-		s.reach.add("rollups_counted_unverified", int(w.metrics.rollupsUnver.Load()))
+		s.reach.add("rollup_inserts_counted", int(w.metrics.rollupsUnver.Load()))
 	}
+	for c, n := range s.classes {
+		s.reach.add(c, n)
+	}
+	s.reach.add("log_failed_insert", s.fake.logs.failed)
+	s.reach.add("log_failed_unit_unused", s.fake.logs.failedOnly)
+	s.reach.add("log_unflushed_lost", s.fake.logs.unflushed)
+	s.reach.add("log_rows_lost", s.fake.logs.lost)
+	s.reach.add("log_read_partial", s.fake.logs.partialReads)
+	s.reach.add("old_generation_shown", s.fake.logs.oldGenShown)
+	s.reach.add("old_generation_commit", s.fake.logs.oldGenCommits)
+	s.reach.add("index_reused", len(s.fake.truth.reused))
 	s.reach.add("records_expired", s.fake.states.evicted)
 	s.reach.add("query_lost_replica", s.fake.states.partial)
 	s.reach.add("virtual_hours", int(time.Since(begin)/time.Hour))
@@ -838,8 +850,8 @@ func (s *statesSim) run() []string {
 // runStates runs the scenario of one seed and returns the violations of the guarantee.
 func runStates(t *testing.T, seed int64, rc *reach) (v []string) {
 	synctest.Test(t, func(*testing.T) {
-		time.Sleep(time.Until(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)))
 		sc := randStates(seed)
+		time.Sleep(time.Until(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).Add(sc.begin)))
 		s := newStatesSim(sc, rc)
 		dir := os.Getenv("SINK_DUMP")
 		s.fake.logOn = dir != ""

@@ -13,7 +13,7 @@ import (
 //   - Records expire per table and shard, only when that table's cleanup thread runs (every 30-300 s, each
 //     table on its own), by age relative to the table's own newest record and by count.
 //   - Records are lost from some tables or from all (loseRecords).
-//   - DROP / DETACH / TRUNCATE PARTITION on raw (dropRawPartition): raw's parts and records of that day are
+//   - DROP / DETACH / TRUNCATE PARTITION on raw (dropRawDay, sim_ops.go): raw's parts and records of that day are
 //     gone, its records of other days and all records of the rollups stay.
 //   - Any set of replicas is down, a whole shard included (setDown). Parts only they hold are fetched by
 //     the others once they are back. With no replica of a shard up, what HTTPBackend reads through that
@@ -140,56 +140,6 @@ func (f *fakeCH) loseRecords(tables []int, shard int, from, to time.Time, newPat
 	}
 }
 
-// dropRawPartition: ALTER TABLE raw DROP (DETACH, TRUNCATE) PARTITION day on a shard. ClickHouse 26.8 removes
-// the table's deduplication records of that partition with it (getClearBlocksInPartitionOps). The rollups
-// keep theirs: their rows are deleted with a mutation (deleteRollups), which leaves records alone.
-func (f *fakeCH) dropRawPartition(shard, day int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.evict()
-	kept := f.parts[:0:0]
-	for _, p := range f.parts {
-		if p.shard != shard || p.day != day {
-			kept = append(kept, p)
-		}
-	}
-	gone := len(f.parts) - len(kept)
-	f.parts = kept
-	t := f.keeper[0]
-	order, n, left := t.order[:0:0], 0, 0
-	for _, k := range t.order {
-		if k.shard == shard && k.day == day {
-			delete(t.has, k)
-			delete(t.at, k)
-			n++
-			continue
-		}
-		if k.shard == shard {
-			left++
-		}
-		order = append(order, k)
-	}
-	t.order = order
-	f.note("DROP PARTITION %d on raw, shard%d: %d parts, %d records (%d of other days stay)", day, shard, gone, n, left)
-}
-
-// deleteRollups removes the rows match selects from every rollup (ALTER DELETE: records stay) and forgets
-// deviations noted for them.
-func (f *fakeCH) deleteRollups(match func(id identity) bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, m := range f.rollup {
-		for id := range m {
-			if match(id) {
-				delete(m, id)
-				k := [2]int64{int64(id.p), id.o}
-				delete(f.mvTouched, k)
-				delete(f.staleDropped, k)
-			}
-		}
-	}
-}
-
 // newLife: an INSERT is about to create a raw part under a token with no raw record: what the fake kept
 // about an earlier INSERT under it (another life of the token) is not this one's. Caller holds f.mu.
 func (f *fakeCH) newLife(k bkey) {
@@ -203,7 +153,6 @@ func (f *fakeCH) newLife(k bkey) {
 	for j := 1; j <= f.cfg.rollups; j++ {
 		delete(f.states.pushed, pushKey{j, k})
 	}
-	delete(f.sig, k)
 	delete(f.mvFail, k)
 }
 
