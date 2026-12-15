@@ -1379,6 +1379,18 @@ def fault_midnight(ds, info, meter):
         raise Fail("midnight: the records fell in %d day partition(s), need 2" % days)
 
 
+REBALANCE_FAULTS = ("rebalance-join", "rebalance-leave-kill", "rebalance-leave-graceful", "rebalance-stall", "zombie-late")
+
+
+def still_inserting(ds, info, when):
+    """Precondition of the rebalance faults: a tenth of the records at least is not stored yet, so that the fault meets
+    INSERTs. (With 150,000 records 83 to 100 % were stored before it in every matrix run up to 2026-12-15.)"""
+    n = ds.stored()
+    info.setdefault("window", {})["stored_" + when] = n
+    if n > ds.n * 0.9:
+        raise Miss("%d of %d records were stored %s: nothing left for the fault to hit" % (n, ds.n, when.replace("_", " ")))
+
+
 def fault_rebalance(ds, info, meter, leave=None):
     """A second Connect joins the consumer group under steady ingest; `leave` = kill | graceful: it
     then leaves again (SIGKILL / docker stop)."""
@@ -1387,8 +1399,10 @@ def fault_rebalance(ds, info, meter, leave=None):
     name, url = start_clone(meter, "join")
     wait_clone_consuming(url)
     info["window"] = {"second_connect_fetched": clone_metric(url, "input_received", "flows_raw")}
+    still_inserting(ds, info, "at_the_join")
     if leave:
-        wait("not 30%% stored before the leave", lambda: ds.stored() >= ds.n * 0.3, 120, every=0.5)
+        wait("not 30% stored before the leave", lambda: ds.stored() >= ds.n * 0.3, 120, every=0.5)
+        still_inserting(ds, info, "before_the_leave")
         if leave == "kill":
             run(["docker", "kill", "--signal", "KILL", name])
         else:
@@ -1402,6 +1416,7 @@ def fault_rebalance_stall(ds, info, meter):
     owner's."""
     start_backlog(ds)
     info["stored_at_fault"] = wait_part_stored(ds)
+    still_inserting(ds, info, "before_the_pause")
     cids = [container(r) for r in REPLICAS]
     for c in cids:
         run(["docker", "pause", c])
@@ -1417,7 +1432,7 @@ def fault_rebalance_stall(ds, info, meter):
         for c in cids:
             run(["docker", "unpause", c])
     wait_healthy(*REPLICAS)
-    info["window"] = {"second_connect_fetched": clone_metric(url, "input_received", "flows_raw")}
+    info["window"]["second_connect_fetched"] = clone_metric(url, "input_received", "flows_raw")
 
 
 def fault_zombie_late(ds, info, meter):
@@ -1427,13 +1442,14 @@ def fault_zombie_late(ds, info, meter):
     recreate_connect(via_proxy(t))
     start_backlog(ds)
     info["stored_at_fault"] = wait_part_stored(ds)
+    still_inserting(ds, info, "before_the_delay")
     t.toxic("latency", "upstream", latency=ZOMBIE_DELAY_MS)
     time.sleep(2)
     name, url = start_clone(meter, "late")
     wait_clone_consuming(url)
     time.sleep(ZOMBIE_DELAY_MS / 1000.0 + 5)
     t.clear()
-    info["window"] = {"second_connect_fetched": clone_metric(url, "input_received", "flows_raw")}
+    info["window"]["second_connect_fetched"] = clone_metric(url, "input_received", "flows_raw")
 
 
 def sync_stop_fetches(on):
@@ -2738,7 +2754,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
          # replica-down: stored rows must still be uncommitted at the kill; 150k drain before it on a warm stack
          # replay-late: the unit-token sink drains 600k before the second Connect has joined and the group is
          # stable (3 of 3 misses, 2026-12-15), so the victim's partitions are all committed by the freeze
-         else 1500000 if "RECORDS" not in os.environ and fault == "replay-late"
+         else 1500000 if "RECORDS" not in os.environ and (
+             fault == "replay-late" or fault in REBALANCE_FAULTS and MODE == "exactly-once")
          else 600000 if "RECORDS" not in os.environ and (
              (fault in ("ch-kill", "stall", "replica-down-wait", "replica-down-timeout") and MODE == "exactly-once")
              # connect-kill freezes Connect while it is still inserting: at-least-once stores 150k before that too
