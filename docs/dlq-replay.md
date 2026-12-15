@@ -175,6 +175,20 @@ same `(kafka_partition, kafka_offset)` twice = the same flow twice":
   see that duplicate.
 - Rows of insert records dead-lettered by 0.1.x have no provenance.
 
+## After an interrupted replay (exactly-once mode)
+
+A replay that was interrupted (Ctrl-C, a killed container or Job pod) or ended with an error may have stored a row in raw before its rollups got it (drafted, from reading the code; see the [residual](delivery.md#residuals)). Nothing counts that, so check:
+
+1. **Run the replay again until it finishes.** The same group resumes where it stopped.
+2. **Check the rollups for the affected hours** with `clickhouse/verify_rollups.sh`. The affected hours are those of the replayed flows' own `time_received`, **not** the hour of the replay; `replay.sh` prints them (UTC) on stderr when it is interrupted or fails, up to 20. Only hours that have ended can be checked, and not older than 6 days:
+   - Docker: `clickhouse/verify_rollups.sh --docker [--project NAME] --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'` (`--to` exclusive)
+   - Kubernetes: `clickhouse/verify_rollups.sh --helm --namespace NS --release NAME --from ... --to ...`
+
+   Exit 0 means every hour agrees on every replica; 1 means a difference (one line per difference on stdout); 5 means it could not check (a replica does not answer, no rows in the hours, or an hour is still changing).
+3. **If it reports a shortfall, rebuild those hours from raw** as in [rollups.md](rollups.md#rebuild-a-rollup-from-raw), and run the check again until it exits 0.
+
+A run killed hard prints nothing, so do this after any replay you know or suspect was interrupted. An earlier run's hours are not known to the next run.
+
 ## Position of a group
 
 A run commits each record to its group once it has been dealt with, so an interrupted run
