@@ -150,7 +150,7 @@ Connect memory limit 1G = the shipped default, no overrides):
 **How `replay-late` is injected.** Kafka stays up: a paused Kafka's kernel still accepts the commits Connect sends
 and applies them at the unpause, so nothing is left to replay (the reason `freeze_kill_connect` freezes Connect). A
 second Connect joins; the partitions of the first are read from the group (`--members --verbose`); at 30 % of a
-600,000-record backlog both are frozen (`docker pause`; the second is unpaused and frozen again, up to 6 times, until it has no INSERT unanswered,
+1,500,000-record backlog (600,000 missed 3 of 3: the unit-token sink drained it before the second Connect had joined and the group was stable, so every record of the first one's partitions was already committed at the freeze) both are frozen (`docker pause`; the second is unpaused and frozen again, up to 6 times, until it has no INSERT unanswered,
 `system.processes` / `query_log` by its address, else the attempt misses), 3 s passing after each freeze. Then `replicated_deduplication_window`
 is set to 0 on `flows_local` and the three rollup locals, which turns deduplication off, so a block sent again would be stored again unless the
 sink's lookup finds its rows. Records already held are ignored at window 0, and on 26.8 the cleanup thread then removes
@@ -180,9 +180,9 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill): nothing there touches the records). Without it each fault's
 deleted rows leave ghost records that every new Connect climbs at 10-15 s per ghost and cell, up to 2.5 minutes per cell measured and growing with
 every fault, which makes the matrix infeasible. Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
-`flows_local` and all three rollup locals, waits until all four tables hold no record, restores the window, and starts Connect. Empty
+`flows_local` and all three rollup locals, waits until all four tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
 everywhere is the same everywhere, which is what the sink assumes. For about 12 minutes afterwards a heal cannot prove an old part old through
-Keeper and counts it (`reason=no_log`); the judge excuses only that: every counted heal is `no_log` and there is no rollup finding.
+Keeper and counts it (`reason=no_log`); the judge excuses only that: every counted heal is `no_log` and no rollup is short of raw.
 
 *History:* the harness used to clear by setting the window to 1, which left the tables holding different records (each table deduplicates only
 against its own, and a deduplicated raw block still pushes its materialized views), so a block re-sent under a reused token landed in one rollup
