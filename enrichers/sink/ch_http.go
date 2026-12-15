@@ -1113,7 +1113,8 @@ type recentCommits struct {
 // twice identical_retry_timeout) and by count (replicated_deduplication_window, migration 0216). The
 // oldest-record test proves coverage only while count eviction has not reached into the period (a heal
 // reading between two batches of a cleanup could see records that look old but miss a young one that was
-// evicted): with 90 % of the count window or more held, nothing is provably old (counted).
+// evicted). A record evicted by count leaves at least the window's number of newer records: when the
+// window-th newest is inside the period, nothing is provably old (counted).
 func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, name, hostFilter string, healAge time.Duration, params url.Values, rc *recentCommits) (bool, error) {
 	lo, hi, ok := partBlocks(name)
 	if !ok || hostFilter == "" { // without the shard's hosts another shard's Keeper path could be read
@@ -1133,9 +1134,11 @@ func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, 
 		path := jstr(zp[0], "p")
 		period := int((healAge + oldRefMargin) / time.Second)
 		hashes := sqlStr(path + "/deduplication_hashes")
+		win := b.countWindow()
 		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT countIf(path = %s) AS n, maxIf(dateDiff('second', ctime, now()), path = %s) AS oldest, `+
+			`if(n >= %d, dateDiff('second', arrayElement(arrayReverseSort(groupArrayIf(ctime, path = %s)), %d), now()), -1) AS edge, `+
 			`groupArrayIf(value, ctime > now() - %d AND startsWith(name, %s)) AS young FROM system.zookeeper WHERE path IN (%s, %s)`,
-			hashes, hashes, period, sqlStr(strconv.Itoa(day)+"_"), hashes, sqlStr(path+"/blocks")),
+			hashes, hashes, win, hashes, win, period, sqlStr(strconv.Itoa(day)+"_"), hashes, sqlStr(path+"/blocks")),
 			params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return false, err
@@ -1143,8 +1146,8 @@ func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, 
 		if len(rows) != 1 || jint(rows[0], "n") == 0 || jint(rows[0], "oldest") < int64(period) {
 			return false, nil
 		}
-		if jint(rows[0], "n") >= b.countWindow()*9/10 {
-			return false, nil // the count window binds (or nearly): eviction by count may reach into the period
+		if e := jint(rows[0], "edge"); e >= 0 && e < int64(period) {
+			return false, nil // the count edge (the window-th newest record) is inside the period: count eviction may have reached into it
 		}
 		var young []string
 		if err := json.Unmarshal(rows[0]["young"], &young); err != nil {

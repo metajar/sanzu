@@ -83,16 +83,19 @@ func TestSpanGuardIdenticalRetry(t *testing.T) {
 // A heal re-sends the identical INSERT of a stored part whose rollup push died (heal.go): raw must still hold
 // its record. Here other writers made 70 INSERTs since (window 60): the re-send would store raw twice. With
 // the guard the heal counts "window_short" (the rollup stays short, counted). At a low rate (10 other
-// INSERTs) the guard lets the heal go and the rollup is healed.
+// INSERTs) the guard lets the heal go and the rollup is healed. A burst already over when the counters were
+// last read (the rate since looks low) is still seen: the count edge itself is young.
 func TestSpanGuardHeal(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		others  int
 		guarded bool
+		quiet   bool // the counters were read after the burst, then nothing for 2 min: the rate looks low
 	}{
-		{"window overrun/without the guard", 70, false},
-		{"window overrun/with the guard", 70, true},
-		{"low rate/with the guard", 10, true},
+		{"window overrun/without the guard", 70, false, false},
+		{"window overrun/with the guard", 70, true, false},
+		{"window overrun, burst over/with the guard", 70, true, true},
+		{"low rate/with the guard", 10, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := newVClock()
@@ -102,6 +105,12 @@ func TestSpanGuardHeal(t *testing.T) {
 			f.otherWriters(0, tc.others)
 			clock.Add(time.Minute)
 			s2, m := spanSink(t, f, clock, tc.guarded)
+			if tc.quiet {
+				if _, err := s2.readSpans(context.Background(), f, 0, 0); err != nil {
+					t.Fatal(err)
+				}
+				clock.Add(2 * time.Minute)
+			}
 			if _, err := s2.Write(context.Background(), testBlock(0, 1, 0, 99, t0)); err != nil {
 				t.Fatal(err)
 			}

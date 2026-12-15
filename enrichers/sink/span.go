@@ -13,7 +13,8 @@ import (
 // the rate the sink can produce, but other writers, more partitions or faster servers can still drive a
 // table past it: then a record can go after a few minutes, and a re-send under it is stored again (raw
 // twice, or a rollup twice). The guard estimates, per table, how long the count window keeps a record at
-// the INSERT rate measured from Keeper's counters, and does not re-send when that is below spanMargin:
+// the INSERT rate measured from Keeper's counters, and does not re-send when that is below spanMargin, or
+// when a table is near its count window and its count edge (the window-th newest record) is younger:
 // the re-send is counted instead (an identical retry gives up: the claim's rows are looked up and its
 // rollups counted unverified if they are found stored; a heal counts "window_short"). Holding would not
 // help: the record only gets older while the rate lasts.
@@ -36,6 +37,7 @@ type spanState struct {
 	min      time.Duration // the shortest span, of minTable
 	minTable string
 	window   int
+	full     bool // a table holds 90 % of its count window or more: count eviction may have run
 }
 
 // spanMargin: an identical re-send's reach (identical_retry_timeout plus clock skew), plus windowCleanupMax
@@ -101,6 +103,9 @@ func (s *Sink) readSpans(ctx context.Context, sb SpanBackend, shard int, maxAge 
 			}
 		}
 		st.span[d.Table] = sp
+		if d.Window > 0 && d.Records >= d.Window*9/10 {
+			st.full = true
+		}
 		if i == 0 || sp < st.min {
 			st.min, st.minTable, st.window = sp, d.Table, d.Window
 		}
@@ -147,7 +152,31 @@ func (s *Sink) spanShort(ctx context.Context, shard int) string {
 			return fmt.Sprintf("reading the deduplication record counters (Keeper) failed and no estimate of the last %s exists: %v", spanStale, err)
 		}
 	}
-	if m := s.spanMargin(); st.min < m {
+	m := s.spanMargin()
+	// A burst that is over by now leaves a low rate but a young count edge: when count eviction may have run
+	// (a table near its count window), the edge itself decides. Below that no record was evicted by count: a
+	// record evicted by count leaves at least the window's number of newer records, all still held (younger).
+	if st.full {
+		wb, ok := s.be.(WindowBackend)
+		if !ok {
+			return fmt.Sprintf("a table of shard %d holds 90 %% of its count window or more and its records' ages cannot be read", shard+1)
+		}
+		if wm, ok := s.cfg.Metrics.(WindowMetrics); ok {
+			wm.WindowReads("edges", 1)
+		}
+		edges, err := wb.DedupEdges(ctx, shard)
+		if err != nil {
+			return fmt.Sprintf("a table of shard %d holds 90 %% of its count window or more and reading its records (Keeper) failed: %v", shard+1, err)
+		}
+		now := s.cfg.Now()
+		for _, e := range edges {
+			if !e.NthNewest.IsZero() && now.Sub(e.NthNewest) < m {
+				return fmt.Sprintf("%s's count edge (its %d-th newest deduplication record) is only %s old on shard %d, less than the %s a re-send needs: raise replicated_deduplication_window on raw and every rollup, or lower the INSERT rate",
+					e.Table, st.window, now.Sub(e.NthNewest).Round(time.Second), shard+1, m)
+			}
+		}
+	}
+	if st.min < m {
 		return fmt.Sprintf("%s keeps its newest %d deduplication records for about %s at the INSERT rate measured on shard %d, less than the %s a re-send needs: raise replicated_deduplication_window on raw and every rollup, or lower the INSERT rate",
 			st.minTable, st.window, st.min.Round(time.Second), shard+1, m)
 	}
