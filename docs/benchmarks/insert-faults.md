@@ -218,6 +218,8 @@ absent before B; 60 s, else a failure naming the replica). The seconds until eac
 
 Records are 100,000 per fault (900,000 for `catch-up`, 10,000 for the bisect faults, 20,000 for `retry-block`, 200 for `midnight-alt`). "extra" is rollup minus what was produced; "dups" are rows in raw beyond one per ID. "load" is the 1-minute load average at the start and end. Rates and peak RSS are indicative (host shared).
 
+The `unverified_blocks` column counts `sanzu_sink_unverified_blocks_total` of the sink versions measured then. The current sink has no such outcome (a claim holds until it can verify) and no such metric.
+
 | mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | exactly-once | catch-up | 1 | 900000 | 0 | 0 / 0 | +0 / +0 / +0 | 912456 | 0 | 0 | 0 | 0 | 0 | - | 295 | 295 | 0 | 0 | 827 | 28 -> 23 |
