@@ -515,3 +515,39 @@ func TestFailedRowReuseAfterAReplicaWasLost(t *testing.T) {
 		})
 	}
 }
+
+// log_row_not_read_yet holds only if the reusing process had not read the INSERT history of that shard, on the row's
+// server, after the row was flushed and before the claim's last lookup.
+func TestNotReadYetNeedsNoReadAfterTheFlush(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		readAgo   time.Duration // the process's read of the history, before the lookup
+		wantShown bool
+	}{
+		{"a new process read the whole history after the row was flushed: evidence", 30 * time.Second, true},
+		{"a running process whose last read was before the flush: excused", 2 * time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			k := bkey{0, 20260101, "tok"}
+			f.truth.commit(k, 0, 5, 1)
+			clock.Add(time.Hour)
+			now := clock.Now()
+			flushed := now.Add(-time.Minute) // flushed 1 min before the lookup
+			row := queryRow{ct: claimToken{units: true, day: 20260101, gen: 5, shard: 1, n: 0}, replica: "ch-1-1", at: flushed, flushed: flushed, finished: true, qid: "q1"}
+			f.logs.queries = append(f.logs.queries, row)
+			f.reads = []historyRead{{proc: 7, shard: 0, since: now.Add(-time.Hour), until: now.Add(-tc.readAgo + time.Second), at: now.Add(-tc.readAgo), asked: map[string]bool{"ch-1-1": true, "ch-1-2": true}}}
+			f.lookedAt, f.claimLook, f.claimProc = map[lookKey]time.Time{{7, 0, 3}: now}, map[string]time.Time{}, map[string]int{}
+			f.sending(7, InsertRequest{Partition: 0, QueryID: "q2", Rows: []*Row{{Partition: 0, Offset: 3}}})
+			f.noteUse(k, 0, 5, 1, "q2")
+			if got := len(f.truth.shown) > 0; got != tc.wantShown {
+				t.Errorf("shown=%v, want %v (rules %v)", got, tc.wantShown, f.truth.rules)
+			}
+			if !tc.wantShown && f.truth.rules["log_row_not_read_yet"] != 1 {
+				t.Errorf("rules %v", f.truth.rules)
+			}
+		})
+	}
+}

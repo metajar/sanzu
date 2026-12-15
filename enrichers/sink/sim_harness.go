@@ -383,7 +383,7 @@ type stopBackend struct {
 
 // FinishedUnits: the embedded Backend does not promote it.
 func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, []string, error) {
-	return b.h.fake.FinishedUnits(ctx, q)
+	return b.h.fake.FinishedUnitsBy(b.id, ctx, q)
 }
 
 func (b *stopBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {

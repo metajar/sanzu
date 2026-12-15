@@ -142,6 +142,8 @@ type fakeCH struct {
 
 	insertCalls, lookupCalls int
 	committedQ               map[string]bool       // QueryIDs of the attempts that committed their rows to raw
+	reads                    []historyRead         // every read of the INSERT history (FinishedUnitsBy)
+	claimProc                map[string]int        // QueryID -> the process that sent it
 	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
 	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
 	detailMisses             int                   // detail queries that found nothing (pDetailMiss)
