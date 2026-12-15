@@ -9,6 +9,9 @@
 #           disk on every replica; --check shows every replica, also while Connect runs, and finds a replica
 #           that is down or behind and a raise that only raw still knows. Connect is
 #           stopped and started again; the generations raised stay (usable at once at the end).
+#           DESTROY_REPLICA=1 adds a last step: the last server is removed WITH ITS VOLUMES (a stack for tests only);
+#           --dropped-replica is refused until the printed SYSTEM DROP REPLICA commands have run, then the raise and
+#           verify_rollups.sh go on without it; the server is rebuilt empty and --check passes again.
 # Env overrides: ENV_FILE (./.env), COMPOSE_FILES (extra -f files, e.g. deploy/docker/compose.2shard.yaml).
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,17 +46,28 @@ case "$*" in
     case "$0 $*" in */kubectl*) [ "$(echo "$sql" | head -n 1)" = s3cret ] || exit 1; sql=$(echo "$sql" | tail -n +2) ;; esac
     echo "SQL $sql" >>"$LOG"
     [ -z "${DOWN:-}" ] || case $sql in *"$DOWN"*) exit 210 ;; esac
+    # LESS: the queries that contain it are answered by one server only, not two
+    n=2; [ -z "${LESS:-}" ] || case $sql in *"$LESS"*) n=1 ;; esac
+    case $sql in   # without the flag nobody may be left out; with it every answer is checked for the lost server
+      *"SELECT rep, me"*|*"SELECT t.table"*|*"if(g = 0"*) ;;
+      *"skip_unavailable_shards = 1"*) case $sql in *"throwIf(rep = 'ch-2',"*) ;; *) echo "not guarded: $sql" >&2; exit 99 ;; esac ;;
+      *clusterAllReplicas*) [ -z "${LOSTMODE:-}" ] || { echo "needs the lost server: $sql" >&2; exit 99; } ;;
+    esac
     case $sql in
       *"INSERT INTO"*) ;;
-      *"SELECT host_name"*) printf 'ch-1\nch-2\n' ;;
-      *system.clusters*) echo 2 ;;
-      *nowInBlock64*) echo "SQL clocks" >>"$LOG"; printf '%b\n' "${CLOCKS:-0\t12\tch-1 A, ch-2 B}" ;;
-      *"GROUP BY u"*) echo "${RAWGEN:-0}" ;;
+      # per table and Keeper path: a server, how many names Keeper lists, the names of no server that answered
+      *"SELECT t.table"*) for _t in flows_1h flows_1m flows_5m flows_distinct_1h flows_distinct_5m flows; do
+                              printf '%s_local\tch-1\t1\t\n%s_local\tch-20\t1\t\n' $_t $_t; done >"$LOG.k"
+                          printf 'sink_generation\tch-1\t2\t\n' >>"$LOG.k"; sed "${KEEPER:-}" "$LOG.k" ;;
+      *"SELECT rep, me"*) printf '%b' "${UP-ch-1\tch-1\t01\t7\t1\nch-20\tch-20\t02\t7\t0\n}" ;;
+      *"SELECT host_name"*) printf "${HOSTS:-ch-1\nch-2\n}" ;;
+      *nowInBlock64*) echo "SQL clocks" >>"$LOG"; printf '%b\t%s\n' "${CLOCKS:-0\t12\tch-1 A, ch-2 B}" $n ;;
+      *"GROUP BY u"*) printf '%s\t%s\n' $n "${RAWGEN:-0}" ;;
       *"if(g = 0"*) printf '%b' "${HELD-ch-1\t1790000000\t2026-09-21 14:28:20\nch-2\t1790000000\t2026-09-21 14:28:20\n}" ;;
       *system.replicas*) printf '%b\n' "${STATE:-2\t1\t0}" ;;
-      *system.processes*) printf '%b' "${RUNNING:-}" ;;
+      *system.processes*) printf 'ch-1\t\n'; [ $n = 1 ] || printf '%b' "${RUNNING:-ch-2\t\n}" ;;
       *greatest*) _g=$(echo "$sql" | sed -n 's/.*toUInt64(\([0-9]*\)) + 1.*/\1/p'); [ -n "$_g" ] || exit 1
-                  [ "$_g" -lt 1800000000 ] && echo "${GEN:-1800000000}" || echo $((_g + 1)) ;;
+                  [ "$_g" -lt 1800000000 ] && _g=${GEN:-1800000000} || _g=$((_g + 1)); printf '%s\t%s\n' $n $_g ;;
       *view*) _i=0; while [ $_i -lt "${SHOWN:-2}" ]; do _i=$((_i + 1)); printf 'ch-%s\t1800000000\t2027-01-15 08:15:00\n' $_i; done ;;
       *) echo "unexpected SQL: $sql" >&2; exit 1 ;;
     esac ;;
@@ -71,7 +85,7 @@ esac
 SH2
     chmod +x "$tmp/bin/docker"; cp "$tmp/bin/docker" "$tmp/bin/kubectl"
     PATH="$tmp/bin:$PATH"; LOG="$tmp/log"; export PATH LOG
-    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RUNNING SHOWN DOWN GEN DEPLOYMENT HELD RAWGEN CLOCKS 2>/dev/null || true
+    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RUNNING SHOWN DOWN GEN DEPLOYMENT HELD RAWGEN CLOCKS HOSTS UP KEEPER LESS LOSTMODE 2>/dev/null || true
     D="--docker --project right --confirm-seconds 1"
     H="--helm --namespace ns --release rel --confirm-seconds 1"
     inserted() { grep -q 'INSERT INTO sanzu.sink_generation' "$LOG"; }
@@ -106,7 +120,7 @@ b"
         raised "helm" $H --reason "it is a test"
         ! grep -v '^SQL' "$LOG" | grep -q s3cret || fail "helm: the password is on a command line"
         for m in "$D" "$H"; do
-            refuse 4 "INSERT running ($m)" "RUNNING=ch-2\tq1\t3\n" $m --reason r
+            refuse 4 "INSERT running ($m)" "RUNNING=ch-2\tq1 3\n" $m --reason r
             refuse 5 "table missing on a replica ($m)" "STATE=1\t1\t0" $m --reason r
             refuse 5 "one Keeper path per shard ($m)" "STATE=2\t2\t0" $m --reason r
             refuse 5 "read-only replica ($m)" "STATE=2\t1\t1" $m --reason r
@@ -159,6 +173,59 @@ b"
             SHOWN=1; export SHOWN; run 6 "one replica behind ($m)" $m --reason r; unset SHOWN
             DOWN="INSERT INTO"; export DOWN; run 6 "INSERT fails ($m)" $m --reason r; unset DOWN
         done
+        # --dropped-replica: ch-2 of ch-1, ch-2, ch-20 is lost; every condition that fails is a refusal without an INSERT
+        HOSTS="ch-1\nch-2\nch-20\n" LOSTMODE=1; export HOSTS LOSTMODE
+        for m in "$D" "$H"; do
+            L="$m --dropped-replica ch-2"
+            raise_lost() { # raise_lost WHAT: exactly one INSERT, and the reason names the server
+                : >"$LOG"; run 0 "$1" $L --reason "it is a test"; [ "$out" = 1800000000 ] || fail "$1: stdout is '$out'"
+                [ "$(grep -c 'INSERT INTO sanzu.sink_generation' "$LOG")" = 1 ] || fail "$1: not exactly one INSERT"
+                grep -q -- '--param_reason=it is a test (without ch-2)' "$LOG" || fail "$1: the reason does not name the server: $(cat "$LOG")"
+            }
+            lost() { # lost WHAT VAR=VALUE MESSAGE: refused, for a raise and for --check
+                for a in "--reason r" --check; do
+                    refuse 5 "$1 ($m $a)" "$2" $L $a; says "$3" "$1 ($m $a)"
+                    HOSTS="ch-1\nch-2\nch-20\n"; export HOSTS   # refuse unsets what it was given
+                done
+            }
+            raise_lost "a server lost for good ($m)"; says "going on without ch-2.*other 2 server" "a server lost for good ($m)"
+            says "on all 2 replica" "a server lost for good ($m)"
+            refuse 0 "--check, a server lost for good ($m)" X=1 $L --check; says "passed on 2 replica" "--check, lost ($m)"
+            lost "HOST is not listed" "HOSTS=ch-1\nch-20\n" "ch-2 is not in system.clusters, which lists: ch-1 ch-20\."
+            lost "HOST answers" "UP=ch-1\tch-1\t01\t7\t1\nch-2\tch-2\t01\t7\t1\nch-20\tch-20\t02\t7\t0\n" "ch-2 answers: it is not lost"
+            lost "another server is silent" "UP=ch-1\tch-1\t01\t7\t1\n" "ch-20 does not answer either"
+            lost "names differ" "UP=ch-1\tother\t01\t7\t1\nch-20\tch-20\t02\t7\t0\n" "name servers differently: ch-1 is other"
+            lost "no own entry" "UP=ch-1\t\t01\t7\t1\nch-20\tch-20\t02\t7\t0\n" "name servers differently: ch-1 is nobody in"
+            lost "a table is missing" "UP=ch-1\tch-1\t01\t6\t1\nch-20\tch-20\t02\t7\t0\n" "seven replicated tables: ch-1 has 6"
+            lost "no survivor in the shard" "UP=ch-1\tch-1\t01\t7\t0\nch-20\tch-20\t02\t7\t0\n" "no other server of the shard of ch-2"
+            lost "the servers cannot be asked" "DOWN=SELECT rep, me" "cannot ask the servers"
+            lost "Keeper does not answer" "DOWN=SELECT t.table" "cannot read from Keeper"
+            lost "Keeper lists nobody for a table" "KEEPER=3s/\t1\t/\t0\t/" "cannot read from Keeper"
+            lost "a table is not in Keeper" "KEEPER=3d" "cannot read from Keeper"
+            for i in 1 3 5 7 9 11; do lost "still in Keeper, line $i" "KEEPER=${i}s/\$/ch-2/" "on ch-1: SYSTEM DROP REPLICA 'ch-2' FROM TABLE sanzu.flows_"; done
+            lost "sink_generation still in Keeper" "KEEPER=13s/\$/01-ch-2/" "on ch-1: SYSTEM DROP REPLICA '01-ch-2' FROM TABLE sanzu.sink_generation"
+            lost "an unknown replica in Keeper" "KEEPER=1s/\$/ch-200/" "unknown replica ch-200 of sanzu.flows_1h_local"
+            [ "$(grep -c 'SYSTEM DROP' "$tmp/err")" = 0 ] || fail "a command for an unknown replica is printed"
+            # a second server falls silent after the conditions were checked
+            refuse 5 "silent: the table's state ($m)" "STATE=1\t1\t0" $L --reason r
+            for q in nowInBlock64 system.processes 'greatest(toUInt64'; do refuse 5 "silent: $q ($m)" "LESS=$q" $L --reason r; done
+            LESS="GROUP BY u"; export LESS; raise_lost "silent: raw ($m)"; unset LESS; says "WARN: cannot read the highest" "silent: raw ($m)"
+            refuse 5 "--check, silent: raw ($m)" "LESS=GROUP BY u" $L --check
+            refuse 5 "--check, silent: the generations ($m)" "HELD=ch-1\t1\tx\n" $L --check
+            SHOWN=1; export SHOWN; run 6 "silent after the raise ($m)" $L --reason r; unset SHOWN
+            refuse 2 "the flag twice ($m)" X=1 $L --dropped-replica ch-3 --reason r
+            refuse 2 "SQL in the name ($m)" X=1 $m --dropped-replica "a'b" --reason r
+        done
+        unset LOSTMODE
+        refuse 5 "no flag, a server is down" DOWN=system.replicas $D --reason r; says "dropped-replica HOST.*lost for good" "no flag, a server is down"
+        refuse 5 "no flag, --check" "HELD=ch-1\t1\tx\nch-20\t1\tx\n" $D --check; says "dropped-replica HOST.*lost for good" "no flag, --check"
+        unset HOSTS
+        # the lost server is the one the script would ask
+        refuse 5 "clickhouse-01 is lost" X=1 $D --dropped-replica clickhouse-01 --reason r
+        grep -q 'service=clickhouse-02' "$LOG" && ! grep -q 'service=clickhouse-01' "$LOG" || fail "clickhouse-01 is lost: not another server asked"
+        refuse 5 "the first pod is lost" X=1 $H --dropped-replica chi-rel-0-0 --reason r
+        grep -q 'exec -i chi-rel-0-1-0 ' "$LOG" && ! grep -q 'exec -i chi-rel-0-0-0 ' "$LOG" || fail "the first pod is lost: not another pod asked"
+        refuse 3 "connect up, a server lost" "CONNECT=right-connect-1\n" $D --dropped-replica ch-2 --reason r
         refuse 3 "connect up" "CONNECT=right-connect-1\n" $D --reason r
         refuse 3 "--check, connect up" "CONNECT=right-connect-1\n" $D --check
         says "ch-1.1790000000" "--check while Connect runs"
@@ -173,6 +240,68 @@ b"
         refuse 3 "replay job" "DLQ=pod/rel-dlq-replay-x\n" $H --reason r
         refuse 5 "two deployments" "DEPLOYMENT=deployment.apps/a-connect\ndeployment.apps/b-connect" $H --reason r
     }
+}
+
+# The last server of the cluster is lost with its disk. Uses what live() has set.
+lose_a_server() {
+    LOST=clickhouse-0$N
+    q "SYSTEM FLUSH LOGS" >/dev/null
+    tables=$(chx "$LOST" -q "SELECT count() FROM system.tables WHERE database = 'sanzu'")
+    for _v in data cold; do docker volume inspect "${PROJECT}_$LOST-$_v" >/dev/null || fail "no volume ${PROJECT}_$LOST-$_v"; done
+    compose rm -sf "$LOST" >/dev/null 2>&1
+    docker volume rm "${PROJECT}_$LOST-data" "${PROJECT}_$LOST-cold" >/dev/null || fail "the volumes of $LOST are still there"
+    # shellcheck disable=SC2086
+    {
+        run 5 "$LOST is lost, no flag" $R --reason test
+        grep -q "dropped-replica HOST" "$tmp/err" || fail "$LOST is lost: the refusal does not name the flag: $(cat "$tmp/err")"
+        run 5 "$LOST is lost, not dropped yet" $R --reason test --dropped-replica "$LOST"
+        sed -n 's/^  on \([^ ]*\): \(SYSTEM DROP REPLICA .*\)/\1 \2/p' "$tmp/err" >"$tmp/drop"
+        [ "$(wc -l <"$tmp/drop")" = 7 ] || fail "$LOST is lost: not seven commands: $(cat "$tmp/err")"
+        while read -r _h _sql; do
+            _i=0   # Keeper calls the server active until its session has ended
+            until chx "$_h" -q "$_sql" 2>"$tmp/ins"; do
+                _i=$((_i + 1)); [ $_i -lt 60 ] || fail "$_h: $_sql: $(cat "$tmp/ins")"; sleep 1
+            done
+        done <"$tmp/drop"
+        run 5 "dropped, no flag" $R --reason test
+        run 5 "a server that answers" $R --reason test --dropped-replica clickhouse-01
+        run 0 "--check without $LOST" $R --check --dropped-replica "$LOST"
+        run 0 "raise without $LOST" $R --reason "disk lost" --wait-minutes 0 --dropped-replica "$LOST"
+        g2=$out
+        got=$(q "SELECT count(), countIf(g = $g2) FROM clusterAllReplicas('{cluster}', view(SELECT max(gen) AS g FROM sanzu.sink_generation)) SETTINGS skip_unavailable_shards = 1 FORMAT TSV" | tr '\t' ' ')
+        [ "$got" = "$((N - 1)) $((N - 1))" ] || fail "after the raise without $LOST (replicas, showing $g2): '$got', want $((N - 1)) of both"
+        got=$(q "SELECT reason FROM sanzu.sink_generation WHERE gen = $g2")
+        [ "$got" = "disk lost (without $LOST)" ] || fail "the reason of the raise without $LOST: '$got'"
+    }
+    _from=$(echo "$planted" | cut -c1-16); _to=$(q "SELECT formatDateTime(toDateTime('$planted') + 3600, '%Y-%m-%d %H:00')")
+    "$ROOT/clickhouse/verify_rollups.sh" --docker --project "$PROJECT" --from "$_from" --to "$_to" --dropped-replica "$LOST" 2>"$tmp/err" ||
+        fail "verify_rollups.sh without $LOST: status $?: $(cat "$tmp/err")"
+    grep -q "Left out: $LOST" "$tmp/err" || fail "verify_rollups.sh does not say that $LOST was left out: $(cat "$tmp/err")"
+
+    # rebuild: the same name, an empty disk, the tables of a server of its shard (views last)
+    compose up -d --no-deps "$LOST" >/dev/null 2>&1
+    _i=0; until chx "$LOST" -q "SELECT 1" >/dev/null 2>&1; do _i=$((_i + 1)); [ $_i -lt 90 ] || fail "$LOST does not start"; sleep 1; done
+    # shellcheck disable=SC2086
+    run 5 "$LOST without tables" $R --check
+    peer=clickhouse-0$((N - 1))
+    # the eighth replicated table, migrate.sh's own: the raise does not need it, but its CREATE fails while Keeper lists
+    # the old replica
+    chx "$peer" -q "SYSTEM DROP REPLICA '$LOST' FROM TABLE sanzu.schema_migrations"
+    chx "$LOST" -q "CREATE DATABASE IF NOT EXISTS sanzu"
+    for _try in 1 2 3; do : >"$tmp/ins"   # what depends on another object succeeds in a later round
+        chx "$peer" -q "SELECT name FROM system.tables WHERE database = 'sanzu' ORDER BY engine LIKE '%View%', engine = 'Distributed', name" >"$tmp/names"
+        while read -r _t; do
+            [ "$(chx "$LOST" -q "EXISTS sanzu.\`$_t\`")" = 1 ] ||
+                chx "$LOST" -q "$(chx "$peer" -q "SELECT create_table_query FROM system.tables WHERE database = 'sanzu' AND name = '$_t' FORMAT TSVRaw")" >/dev/null 2>>"$tmp/ins" || true
+        done <"$tmp/names"
+    done
+    got=$(chx "$LOST" -q "SELECT count() FROM system.tables WHERE database = 'sanzu'")
+    [ "$got" = "$tables" ] || fail "$LOST has $got tables after the rebuild, had $tables: $(cat "$tmp/ins")"
+    wait_up
+    _i=0
+    # shellcheck disable=SC2086
+    until "$RAISE" $R --check >/dev/null 2>"$tmp/err"; do _i=$((_i + 1)); [ $_i -lt 30 ] || fail "--check after the rebuild of $LOST: $(cat "$tmp/err")"; sleep 2; done
+    [ "$(shows)" = "$N" ] || fail "--check after the rebuild does not show all $N replicas: $(cat "$tmp/err")"
 }
 
 live() {
@@ -205,6 +334,7 @@ live() {
     OTHER=clickhouse-02; [ "$SHARDS" = 1 ] || OTHER=clickhouse-03   # another shard when there is one
     # shellcheck disable=SC2064
     trap "compose start clickhouse-02 >/dev/null 2>&1 || true
+          [ \"\${LOST:-}\" = '' ] || compose up -d --no-deps \"\$LOST\" >/dev/null 2>&1 || true
           chx $OTHER -q 'SYSTEM START FETCHES sanzu.sink_generation' >/dev/null 2>&1 || true
           # a failed run may leave a generation that is usable only in 15 minutes: the sink would hold until then
           [ \"\$done\" = 1 ] || ( compose stop connect; wait_up; '$RAISE' --docker --project '$PROJECT' --reason 'test cleanup' --wait-minutes 0 ) >/dev/null 2>&1 || true
@@ -288,8 +418,9 @@ live() {
 
         # a raise every replica lost: raw holds a unit of a higher generation than the table
         lost=$((g1 + 100000))
+        planted=$(q "SELECT toStartOfHour(now() - 30 * 3600)")
         q "INSERT INTO sanzu.flows_local (time_received, exporter_address, kafka_partition, kafka_offset, sanzu_unit)
-           SELECT now() - 30 * 3600, toIPv6('$EXP'), 7774, 1, bitShiftLeft(toUInt64($lost), 32) + 1"
+           SELECT toDateTime('$planted') + 60, toIPv6('$EXP'), 7774, 1, bitShiftLeft(toUInt64($lost), 32) + 1"
         run 5 "--check, raw is ahead of the table" $R --check
         grep -q "units of generation $lost" "$tmp/err" || fail "--check does not name the lost generation $lost: $(cat "$tmp/err")"
         done=0
@@ -297,6 +428,8 @@ live() {
         [ "$out" -gt "$lost" ] || fail "the repair raised to $out, not above the lost generation $lost"
         done=1
         run 0 "--check after the repair" $R --check
+        [ "${DESTROY_REPLICA:-0}" = 1 ] || { echo "sink_generation: the step with a lost server was not run (DESTROY_REPLICA=1)" >&2; return 0; }
+        lose_a_server
     }
 }
 

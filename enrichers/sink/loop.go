@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -267,7 +269,7 @@ type sentRow struct {
 // confirmation is what the detail query says about a lookup's hits.
 type confirmation struct {
 	hits     map[int64]bool // the rows that are stored
-	vanished int            // hits the detail query did not find
+	vanished []int64        // hits the detail query did not find
 	complete bool           // every replica of the shard that answered the lookup answered it too
 	ours     map[int64]bool // those of hits that are stored under a unit this claim got an OK for
 	young    []string       // parts of hits that are not ours, young enough to heal
@@ -390,7 +392,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	// part), or its only holder went silent in between. Not knowing which, the caller waits.
 	for _, o := range hitOffs {
 		if !found[o] {
-			cf.vanished++
+			cf.vanished = append(cf.vanished, o)
 		}
 	}
 	cf.hits = out
@@ -515,11 +517,12 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		idx         int    // unit index of the next INSERT (from the last lookup)
 		gen         uint32 // the generation the last lookup returned
 		healDone    = map[string]bool{}
-		unitless    = map[string]bool{} // parts without units that held unconfirmed hits (see disagree)
-		vanishSince time.Time           // a hit has been invisible with a complete view since (zero: none)
-		unverified  bool                // gave up an identical retry: a rollup may be short if rows turn out stored
-		wantKeeper  bool                // read Keeper's committed parts before each lookup
-		needKeeper  bool                // send only on Keeper's word (an identical retry was given up)
+		unitless    = map[string]bool{}    // parts without units that held unconfirmed hits (see disagree)
+		vanishSince map[int64]time.Time    // per row: its hit has been invisible with a complete view since
+		vanishUnits map[uint32][]unitRange // the cell's units at the last lookup with such a hit
+		unverified  bool                   // gave up an identical retry: a rollup may be short if rows turn out stored
+		wantKeeper  bool                   // read Keeper's committed parts before each lookup
+		needKeeper  bool                   // send only on Keeper's word (an identical retry was given up)
 
 		// the last INSERT that returned OK, until its effect was judged (ok.n 0: none)
 		ok struct {
@@ -624,10 +627,10 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				// committed part may sit only there)
 				lk.complete, lk.keeperOK = false, false
 			}
-			s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(cf.hits), "vanished", cf.vanished)
+			s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(cf.hits), "vanished", len(cf.vanished))
 			hits, ours, unconfirmed = cf.hits, cf.ours, cf.unconfirmed
-			if cf.vanished == 0 {
-				vanishSince = time.Time{}
+			if len(cf.vanished) == 0 {
+				vanishSince = nil
 			} else {
 				// With every replica answering and nothing queued for the day partition, a hit the
 				// detail query cannot find is gone (a dropped local part) or was never this row (a
@@ -643,28 +646,50 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					gone = !pend
 				}
 				if !gone {
-					vanishSince = time.Time{}
+					vanishSince = nil
 					if err := hold(ReasonVisibility, "a row the lookup reports could not be found again (a replica went silent, or its part was dropped)", lk); err != nil {
 						return nil, err
 					}
 					continue
 				}
 				if s.cfg.Settle > 0 && !s.cfg.Variant.NoSettle {
-					if vanishSince.IsZero() {
-						vanishSince = lk.at
+					// every row settles for itself: one that is new here may have been stored just now, and be
+					// missing from this one answer only
+					if vanishSince == nil {
 						m.Settles(1)
 					}
+					since, newest := make(map[int64]time.Time, len(cf.vanished)), time.Time{}
+					for _, o := range cf.vanished {
+						at, ok := vanishSince[o]
+						if !ok {
+							at = lk.at
+						}
+						since[o] = at
+						if at.After(newest) {
+							newest = at
+						}
+					}
+					vanishSince = since
+					// A foreign row keeps the hit up while the claim's own row is stored next to it: then this is the
+					// first answer that could show it. Two in a row must miss it, with the same units in the cell.
+					units := s.cellUnits(ci, lk.rawUnits)
+					same := maps.EqualFunc(units, vanishUnits, slices.Equal[[]unitRange])
+					vanishUnits = units
 					// between lookups (lk.at), not by the clock: a stall is not a view that held
-					if wait := s.cfg.Settle - lk.at.Sub(vanishSince); wait > 0 {
+					wait := s.cfg.Settle - lk.at.Sub(newest)
+					if wait <= 0 && !same {
+						wait = s.cfg.BackoffInitial // not a whole settle: other claims may store in the cell all the time
+					}
+					if wait > 0 {
 						if err := s.sleep(ctx, wait); err != nil {
 							return nil, err
 						}
 						continue
 					}
 				}
-				m.ForeignOffsets(cf.vanished)
+				m.ForeignOffsets(len(cf.vanished))
 				s.cfg.Log.Warn("a lookup hit stayed invisible with every replica answering and nothing queued: another row holds this identity (or its part is gone); the claim's own row is treated as not stored", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "offsets", cf.vanished)
-				vanishSince = time.Time{}
+				vanishSince = nil
 			}
 		}
 		progress := len(hits) > 0

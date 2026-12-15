@@ -793,6 +793,45 @@ func TestVanishedHitSettlesBeforeItIsForeign(t *testing.T) {
 	}
 }
 
+// The settle belongs to the row, not to the claim (property seed 162). A claim settles for a foreign row; meanwhile
+// another writer stores the claim's own rows, and they miss from one detail answer: their settle starts then. With
+// the foreign row's, already over, they were taken for foreign at once and stored a second time.
+// A claim of the foreign row's identity alone (seeds 369, 966) has no new row to settle for: the cell's units changed.
+func TestVanishedRowHasItsOwnSettle(t *testing.T) {
+	for _, claim := range []span{{0, 9}, {2, 2}} {
+		t.Run(fmt.Sprintf("%d-%d", claim.from, claim.to), func(t *testing.T) { vanishedRowStoredMeanwhile(t, claim) })
+	}
+}
+
+func vanishedRowStoredMeanwhile(t *testing.T, claim span) {
+	g := newGenEnv(t)
+	store := func(n int, from, to, at int64) {
+		blk := testBlock(0, 1, from, to, at)
+		r := InsertRequest{Unit: uint32(n + 1), Day: Day(t0, time.UTC)}
+		r.Token = fmt.Sprintf("flows-raw:0:d%d:g0:u%d:s1of1", r.Day, n)
+		for i := range blk.Rows {
+			r.Rows = append(r.Rows, &blk.Rows[i])
+		}
+		if err := g.f.Insert(context.Background(), r); err != nil {
+			t.Error(err)
+		}
+	}
+	store(0, 2, 2, t0+600) // another row with the identity (partition 0, offset 2)
+	details := 0
+	g.ch.afterDetail = func() {
+		if details++; details == 1 {
+			store(1, claim.from, claim.to, t0)
+			g.ch.hideDetail = 1
+		}
+	}
+	w, _ := g.sink(Variant{})
+	g.write(w, 1, claim)
+	g.rollupIs(claim.from, claim.to, 1)
+	if n := g.insertCalls(); n != 2 {
+		t.Errorf("%d INSERTs, want the two of the other writers only", n)
+	}
+}
+
 // Rows mode, rows without provenance: never looked up, so the token alone decides. After a delete and a raise
 // the replayed row must be stored again, under the generation read at start-up and not before it is usable;
 // without a raise the same token is deduplicated as before. Start fails when no replica shows the generation.

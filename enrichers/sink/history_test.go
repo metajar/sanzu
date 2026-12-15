@@ -2,6 +2,9 @@ package sink
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 )
@@ -230,5 +233,97 @@ func TestHistoryReadsBackToUsableFrom(t *testing.T) {
 				t.Errorf("read back to %s, want %s", first.UTC(), c.want(now).UTC())
 			}
 		})
+	}
+}
+
+// A read of the INSERT history that takes very long shows in the gauge the alert reads, and once in the log, also
+// when every slice of it succeeds. One that takes as long as measured does not.
+func TestHistorySlowReadShowsInTheGauge(t *testing.T) {
+	const alert = 120 // seconds, SanzuSinkPartitionBlocked
+	for _, c := range []struct {
+		name  string
+		cost  func(FinishedQuery) time.Duration
+		fires bool
+	}{
+		// 144 s for 48 h of log: more than was measured for four shards at once
+		{"as measured", func(q FinishedQuery) time.Duration { return q.Until.Sub(q.Since) / 1200 }, false},
+		// every read succeeds, after 3 s however short the slice: they shrink to the smallest
+		{"a slow server", func(FinishedQuery) time.Duration { return 3 * time.Second }, true},
+	} {
+		for _, back := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a server is back: %v", c.name, back), func(t *testing.T) {
+				g := newGenEnv(t)
+				lc := &logCapture{}
+				w, m := g.sink(Variant{}, func(cfg *Config) { cfg.Log = slog.New(lc) })
+				next := func(day int) {
+					t.Helper()
+					if _, why, err := w.historyNext(context.Background(), claimInfo{partition: 0, day: day}, 0, time.Time{}); why != "" || err != nil {
+						t.Fatalf("held: %q, %v", why, err)
+					}
+				}
+				if back { // it was silent during the first read
+					setDown(g.handoffEnv, "ch-1-2", 30*time.Minute)
+					next(ceDay)
+					g.clock.Add(31 * time.Minute)
+				}
+				before := len(g.ch.reads)
+				g.ch.cost = func(q FinishedQuery) time.Duration {
+					g.clock.Add(c.cost(q))
+					w.report() // the most the gauge ever shows is at the end of a slice
+					return 0
+				}
+				next(ceDay)
+				if !c.fires { // replays of older days: reads of 72 s each, together longer than historyLong
+					for day := 20260228; day > 20260223; day-- {
+						next(day)
+					}
+				}
+				var read time.Duration
+				for _, q := range g.ch.reads[before:] {
+					read += q.Until.Sub(q.Since)
+				}
+				if read < 30*time.Hour {
+					t.Fatalf("read only %s of the log", read)
+				}
+				if sec := m.maxBlocked(ReasonUnitHistory); sec == 0 || (sec > alert) != c.fires {
+					t.Errorf("the gauge reached %.0f s, the alert fires above %d; want it to fire: %v", sec, alert, c.fires)
+				}
+				warned := 0
+				for _, r := range lc.recs {
+					if strings.Contains(r, "takes long") {
+						warned++
+						t.Log(r)
+					}
+				}
+				if want := map[bool]int{true: 1}[c.fires]; warned != want {
+					t.Errorf("%d WARN lines, want %d", warned, want)
+				}
+				if w.isBlocked(0) {
+					t.Error("still blocked after the read")
+				}
+			})
+		}
+	}
+}
+
+// The reads of new entries during a hold for another reason leave its gauge alone: the alert on it must go on.
+func TestHistoryReadsKeepTheGaugeOfAHold(t *testing.T) {
+	g := newGenEnv(t)
+	w, _ := g.sink(Variant{})
+	g.write(w, 1, span{0, 4}, span{5, 9})
+	g.f.mu.Lock()
+	g.f.deleteWhere(true, func(_ *fpart, r frow) bool { return r.o >= 5 })
+	g.f.mu.Unlock()
+	g.clock.Add(10 * time.Minute)
+	b, _ := g.sink(Variant{})
+	reads := len(g.ch.reads)
+	g.start(b, 1, span{5, 9}).holds(time.Hour, ReasonUnitMissing)
+	g.ch.gmu.Lock()
+	reads = len(g.ch.reads) - reads
+	g.ch.gmu.Unlock()
+	b.bmu.Lock()
+	defer b.bmu.Unlock()
+	if d := g.clock.Now().Sub(b.blocked[0].since); d < 55*time.Minute || reads < 15 {
+		t.Errorf("the gauge shows %s after an hour with %d reads of the INSERT log", d, reads)
 	}
 }

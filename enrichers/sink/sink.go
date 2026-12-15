@@ -491,6 +491,13 @@ func (s *Sink) setBlocked(p int32, reason string) {
 	s.blocked[p] = blockedState{reason: reason, since: since}
 }
 
+func (s *Sink) isBlocked(p int32) bool {
+	s.bmu.Lock()
+	defer s.bmu.Unlock()
+	_, ok := s.blocked[p]
+	return ok
+}
+
 func (s *Sink) clearBlocked(p int32) {
 	s.bmu.Lock()
 	delete(s.blocked, p)
