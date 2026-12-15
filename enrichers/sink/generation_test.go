@@ -23,8 +23,9 @@ type genCH struct {
 	gmu    sync.Mutex
 	gens   map[string]ReplicaGen // by replica; none: generation 0
 	log    []logRow
-	failed bool  // FinishedUnits also returns INSERTs that failed (no QueryFinish filter)
-	logErr error // FinishedUnits fails
+	logAt  string // the INSERT log row is written on this host instead of the shard's first replica
+	failed bool   // FinishedUnits also returns INSERTs that failed (no QueryFinish filter)
+	logErr error  // FinishedUnits fails
 	reads  []FinishedQuery
 	cost   func(q FinishedQuery) time.Duration // how long a read takes
 
@@ -102,7 +103,11 @@ func (g *genCH) Insert(ctx context.Context, req InsertRequest) error {
 	err := g.fakeCH.Insert(ctx, req)
 	if ct, ok := parseClaimToken(req.Token); ok {
 		g.gmu.Lock()
-		g.log = append(g.log, logRow{g.clock.Now(), ct, g.reps[req.Shard][0], err == nil})
+		host := g.reps[req.Shard][0]
+		if g.logAt != "" {
+			host = g.logAt
+		}
+		g.log = append(g.log, logRow{g.clock.Now(), ct, host, err == nil})
 		g.gmu.Unlock()
 	}
 	return err
@@ -128,7 +133,7 @@ func (g *genCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedU
 	g.mu.Unlock()
 	var out []FinishedUnit
 	for _, l := range g.log {
-		if (l.ok || g.failed) && !down[l.replica] && l.ct.shard == q.Shard+1 && l.ct.shards == q.Shards && !l.at.Before(q.Since) && l.at.Before(q.Until) {
+		if (l.ok || g.failed) && !down[l.replica] && slices.Contains(q.Replicas, l.replica) && l.ct.shard == q.Shard+1 && l.ct.shards == q.Shards && !l.at.Before(q.Since) && l.at.Before(q.Until) {
 			out = append(out, FinishedUnit{Day: l.ct.day, Partition: l.ct.partition, Gen: l.ct.gen, Index: l.ct.n})
 		}
 	}
@@ -839,4 +844,22 @@ func (b *askRecorder) Insert(_ context.Context, req InsertRequest) error { retur
 func (b *askRecorder) InsertCreated(ctx context.Context, day, shard int, q []string) (bool, bool, error) {
 	b.asked = slices.Clone(q)
 	return b.genCH.InsertCreated(ctx, day, shard, q)
+}
+
+// States seed 178: the replica that took an INSERT was dropped with its log. The server the INSERT was sent to
+// (here one of another shard) logged it too, but the sink reads the INSERT log of the shard's replicas only: the
+// unit is used again.
+func TestUnitLoggedOnlyByTheServerItWasSentTo(t *testing.T) {
+	t.Skip("fails today (states seed 178): waiting for the lead's decision on the fix; remove this line to see it")
+	g := newGenEnv(t)
+	g.ch.logAt = "ch-2-1"
+	w, _ := g.sink(Variant{})
+	g.write(w, 1, span{0, 9})
+	w.Close()
+	g.f.mu.Lock()
+	g.f.dropRawDay(0, ceDay, true) // the only copy is gone with the replica
+	g.f.mu.Unlock()
+	g.clock.Add(65 * time.Minute)
+	w2, _ := g.sink(Variant{})
+	g.start(w2, 1, span{0, 9}).holds(time.Hour, ReasonUnitMissing)
 }

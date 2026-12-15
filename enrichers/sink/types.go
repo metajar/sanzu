@@ -472,10 +472,6 @@ type KeeperPart struct {
 	ListedBy  []string // Keeper replica names whose parts list holds it (for the operator: who has it)
 }
 
-// TokenUse is used by the tests' fake only (sim_fake.go) and goes with its method there: when INSERTs under one insert_deduplication_token ran on the shard (system.query_log): the
-// first start and the last event. The deduplication record of the token was created between the two.
-type TokenUse struct{ First, Last time.Time }
-
 // DedupEdge: one table's deduplication records on a shard, as Keeper holds them now
 // (<zookeeper_path>/deduplication_hashes). NthNewest is the creation time of the window-th newest record
 // (zero when fewer are held): an older one goes at the next cleanup by the count rule.

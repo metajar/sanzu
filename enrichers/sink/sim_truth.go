@@ -27,8 +27,12 @@ type truth struct {
 	failed map[pushKey]bool            // the push to that rollup failed after raw committed
 	used   map[cellGen]map[uint32]bool // the units committed INSERTs used
 	// reused: an INSERT went out under the index of a unit whose rows were gone; true: although the INSERT log showed it
-	reused map[bkey]bool
-	sent   map[bkey]map[int]bool // the processes that sent an INSERT under the token and got an error last
+	reused  map[bkey]bool
+	rules   map[string]int        // reused indexes the INSERT log did not show, by the rule that excuses it
+	example map[string]string     // one token per rule
+	shown   []string              // an index reused although the INSERT log showed it: an R4 (or R3) violation
+	unnamed []string              // an index reused, not shown by the log, and no rule excuses it: a violation
+	sent    map[bkey]map[int]bool // the processes that sent an INSERT under the token and got an error last
 
 	cmu     sync.Mutex
 	counted []countedHeal
@@ -55,7 +59,7 @@ type seenKey struct{ part, proc int }
 const healMargin = time.Minute
 
 func newTruth(rollups int) *truth {
-	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{},
+	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, rules: map[string]int{}, example: map[string]string{},
 		gaveUp: map[int]map[bkey]bool{}, seen: map[seenKey]time.Time{}, ended: map[int]time.Time{}}
 	for i := 0; i < rollups; i++ {
 		t.pushes = append(t.pushes, map[identity][]push{})

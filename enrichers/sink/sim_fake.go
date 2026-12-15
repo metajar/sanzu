@@ -139,6 +139,7 @@ type fakeCH struct {
 	ops        int
 
 	insertCalls, lookupCalls int
+	silentLookups            int // lookups answered while every replica of some shard was silent
 	insertSizes              []int
 	dataErrCalls             int
 	trace                    map[identity][]string
@@ -801,6 +802,9 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 	}
 	f.sweep()
 	now := f.clock.Now()
+	if f.wholeShardDown() {
+		f.silentLookups++
+	}
 	want := map[int64]bool{}
 	for _, o := range q.Offsets {
 		want[o] = true
@@ -1179,4 +1183,51 @@ func (f *fakeCH) lostWithDropped(p *fpart, now time.Time) bool {
 		}
 	}
 	return on
+}
+
+// wholeShardDown: every replica of some shard is silent. Caller holds f.mu.
+func (f *fakeCH) wholeShardDown() bool {
+	for _, reps := range f.reps {
+		all := len(reps) > 0
+		for _, r := range reps {
+			all = all && (f.isDown(r) || f.dropped[r])
+		}
+		if all {
+			return true
+		}
+	}
+	return false
+}
+
+// unequalShards counts the (partition, day, generation) cells whose shards used different numbers of units.
+func (f *fakeCH) unequalShards() (n int) {
+	type cell struct {
+		p   int32
+		day int
+		gen uint32
+	}
+	units := map[cell]map[int]map[uint32]bool{}
+	for _, p := range f.parts {
+		if !p.inKeeper || p.unit == 0 || len(p.rows) == 0 {
+			continue
+		}
+		c := cell{p.rows[0].p, p.day, p.gen}
+		if units[c] == nil {
+			units[c] = map[int]map[uint32]bool{}
+		}
+		if units[c][p.shard] == nil {
+			units[c][p.shard] = map[uint32]bool{}
+		}
+		units[c][p.shard][p.unit] = true
+	}
+	for _, by := range units {
+		sizes := map[int]bool{}
+		for _, u := range by {
+			sizes[len(u)] = true
+		}
+		if len(by) > 1 && len(sizes) > 1 {
+			n++
+		}
+	}
+	return n
 }

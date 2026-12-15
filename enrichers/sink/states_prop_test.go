@@ -69,6 +69,36 @@ func (r *reach) add(k string, n int) {
 	r.n[k] += int64(n)
 }
 
+func (r *reach) get(k string) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.n[k]
+}
+
+// statesFullRun: from this many seeds on a run is a full one, and every required state must have been reached.
+const statesFullRun = 150
+
+// statesRequired lists the states the spec says the sweep must express ("States the property test must
+// express"); a full default run that never reaches one of them fails.
+func statesRequired() []string {
+	req := []string{"handoff", "handoff_mid_claim", "hold_unit_missing_then_raise", "index_reused", "kill", "restart", "rewind",
+		"log_failed_insert", "log_failed_unit_unused", "log_read_partial", "log_rows_lost", "log_unflushed_lost", "query_log_lost", "query_lost_replica",
+		"old_generation_commit", "old_generation_shown", "raise_running", "raise_stopped", "records_expired", "records_lost_all",
+		"records_lost_some", "records_lost_snapshot", "replica_down", "shard_down", "down_across_midnight",
+		"lookup_whole_shard_silent", "shards_unequal_units"}
+	for _, d := range []string{"cell", "top", "middle", "part", "range", "drop_partition", "drop_replica"} {
+		for _, raw := range []string{"", "_raw_only"} {
+			for _, r := range []string{"raise", "no_raise"} {
+				if d == "drop_replica" && raw != "" {
+					continue
+				}
+				req = append(req, "del_"+d+raw+"_"+r)
+			}
+		}
+	}
+	return req
+}
+
 func (r *reach) String() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -85,6 +115,8 @@ func (r *reach) String() string {
 
 // statesScenario is drawn from the seed alone.
 type statesScenario struct {
+	variant                               Variant // a safeguard removed on purpose (TestStatesBrokenVariantsFail)
+	countFailed                           bool    // the fake's INSERT log: R4 without the QueryFinish filter
 	seed                                  int64
 	procs, partitions, rows, shards, reps int
 	maxBlock, depth, maxRows              int
@@ -98,6 +130,7 @@ type statesScenario struct {
 	badRows                               int
 	handoffEvery                          time.Duration
 	events                                int
+	faultDelay                            time.Duration
 	begin                                 time.Duration // the scenario starts this long after noon of the log's first day
 }
 
@@ -106,7 +139,7 @@ func randStates(seed int64) statesScenario {
 	sc := statesScenario{seed: seed, procs: 2 + r.Intn(2), partitions: 1 + r.Intn(3), rows: 40 + r.Intn(120),
 		shards: min(2, 1+r.Intn(4)), reps: 1 + r.Intn(2), maxBlock: 2 + r.Intn(20), depth: 1 + r.Intn(3), maxRows: []int{50000, 25}[r.Intn(2)],
 		span: 2*time.Hour + time.Duration(r.Int63n(int64(4*time.Hour))), window: 100000,
-		pMid: r.Float64() * 0.15, handoffEvery: 10*time.Minute + time.Duration(r.Int63n(int64(80*time.Minute))), events: 2 + r.Intn(4)}
+		pMid: r.Float64() * 0.15, handoffEvery: 10*time.Minute + time.Duration(r.Int63n(int64(80*time.Minute))), events: 3 + r.Intn(5)}
 	sc.begin = time.Duration(r.Int63n(int64(24 * time.Hour)))
 	shortest := time.Hour
 	for s := 0; s < sc.shards; s++ {
@@ -127,11 +160,16 @@ func randStates(seed int64) statesScenario {
 	if r.Intn(2) == 0 {
 		sc.pPartial = r.Float64() * 0.05
 	}
-	sc.mvFaults = r.Intn(4) == 0
+	sc.mvFaults = r.Intn(2) == 0
+	// the commit of an INSERT comes late (a writer paused between lookup and send): an old-generation INSERT that commits after a raise
+	if r.Intn(2) == 0 {
+		sc.faultDelay = time.Duration(1+r.Intn(120)) * time.Second
+	}
 	sc.faults = faultCfg{rollups: 2, pErrBefore: r.Float64() * 0.1, pLostReply: r.Float64() * 0.1, p319: r.Float64() * 0.06,
 		pLookupErr: r.Float64() * 0.03, lagMax: time.Duration(1+r.Intn(30)) * time.Second, pActivate: r.Float64() * 0.2, activateMax: 5 * time.Second}
+	sc.faults.delayMax = sc.faultDelay
 	if sc.mvFaults {
-		sc.faults.pMVFail, sc.faults.pMVLong = r.Float64()*0.1, r.Float64()*0.01
+		sc.faults.pMVFail, sc.faults.pMVLong = r.Float64()*0.3, r.Float64()*0.03
 	}
 	return sc
 }
@@ -172,6 +210,7 @@ func newStatesSim(sc statesScenario, rc *reach) *statesSim {
 		rng: rand.New(rand.NewSource(sc.seed * 7919)), failed: map[identity]bool{}, badSet: map[identity]bool{}, decSet: map[identity]bool{}, dead: map[int]bool{}}
 	h.fake = newFakeR(clock, sc.seed*31+1, sc.shards, sc.reps, sc.faults)
 	h.fake.useStates(sc.seed*131+7, sc.window, time.Hour, sc.pPartial)
+	h.fake.logs.countFailed = sc.countFailed
 	// other INSERTs: the two days of the log, and late data of an older day
 	h.fake.states.days = []int{20260101, 20260102, 20260102, 20251231}
 	s := &statesSim{harness: h, st: sc, slots: make([]*proc, sc.procs), live: make([]bool, sc.procs), avail: make([]int64, sc.partitions),
@@ -239,7 +278,7 @@ func (s *statesSim) start(slot int) {
 	p := &proc{fakeCH: s.fake, sim: s, ctx: ctx, die: die, rng: rand.New(rand.NewSource(s.st.seed*977 + int64(id)))}
 	m := &countMetrics{}
 	cfg := Config{Topic: "flows-raw", MaxRows: s.st.maxRows, MinInsertInterval: time.Duration(p.rng.Intn(3)) * time.Second, CloseGrace: 15 * time.Second,
-		Now: s.clock.Now, Sleep: s.clock.Sleep, Metrics: m, ReportInterval: -1}
+		Now: s.clock.Now, Sleep: s.clock.Sleep, Metrics: m, ReportInterval: -1, Variant: s.st.variant, NoHeal: s.st.variant.NoHeal}
 	var dump slog.Handler
 	if s.fake.logOn {
 		dump = &evHandler{f: s.fake, id: id}
@@ -778,18 +817,18 @@ func (s *statesSim) run() []string {
 			time.Sleep(w)
 		}
 		var k int
-		s.draw(func(r *rand.Rand) { k = r.Intn(10) })
+		s.draw(func(r *rand.Rand) { k = r.Intn(12) })
 		switch {
-		case k < 5:
+		case k < 4:
 			s.operate("")
-		case k == 5:
+		case k == 4:
 			s.operate(s.loseReplica())
-		case k == 6:
+		case k < 8: // a raise while the writers run is the state R1 is about: often
 			s.ops <- struct{}{}
 			s.reach.add("raise_running", 1)
 			s.raiseGen(15*time.Minute, s.dur(time.Second, 2*time.Minute))
 			<-s.ops
-		case k < 9:
+		case k < 11:
 			s.outage(0.6)
 		default:
 			s.ops <- struct{}{}
@@ -833,6 +872,8 @@ func (s *statesSim) run() []string {
 	for c, n := range s.classes {
 		s.reach.add(c, n)
 	}
+	s.reach.add("lookup_whole_shard_silent", s.fake.silentLookups)
+	s.reach.add("shards_unequal_units", s.fake.unequalShards())
 	s.reach.add("log_failed_insert", s.fake.logs.failed)
 	s.reach.add("log_failed_unit_unused", s.fake.logs.failedOnly)
 	s.reach.add("log_unflushed_lost", s.fake.logs.unflushed)
@@ -841,6 +882,13 @@ func (s *statesSim) run() []string {
 	s.reach.add("old_generation_shown", s.fake.logs.oldGenShown)
 	s.reach.add("old_generation_commit", s.fake.logs.oldGenCommits)
 	s.reach.add("index_reused", len(s.fake.truth.reused))
+	s.reach.add("reuse_log_showed", len(s.fake.truth.shown))
+	for r, n := range s.fake.truth.rules {
+		s.reach.add("reuse_excused_by_"+r, n)
+		if os.Getenv("SANZU_REUSE_REPORT") != "" {
+			fmt.Fprintf(os.Stderr, "REUSEREPORT seed=%d rule=%s token=%s\n", s.st.seed, r, s.fake.truth.example[r])
+		}
+	}
 	s.reach.add("records_expired", s.fake.states.evicted)
 	s.reach.add("query_lost_replica", s.fake.states.partial)
 	s.reach.add("virtual_hours", int(time.Since(begin)/time.Hour))
@@ -849,8 +897,13 @@ func (s *statesSim) run() []string {
 
 // runStates runs the scenario of one seed and returns the violations of the guarantee.
 func runStates(t *testing.T, seed int64, rc *reach) (v []string) {
+	return runStatesWith(t, seed, rc, Variant{}, false)
+}
+
+func runStatesWith(t *testing.T, seed int64, rc *reach, variant Variant, countFailed bool) (v []string) {
 	synctest.Test(t, func(*testing.T) {
 		sc := randStates(seed)
+		sc.variant, sc.countFailed = variant, countFailed
 		time.Sleep(time.Until(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).Add(sc.begin)))
 		s := newStatesSim(sc, rc)
 		dir := os.Getenv("SINK_DUMP")
@@ -919,6 +972,13 @@ func TestPropertyStates(t *testing.T) {
 	t.Logf("states reached: %s", rc.String())
 	if ran.Load() < int64(min(n, 40)) {
 		t.Errorf("only %d seeds ran within the budget", ran.Load())
+	}
+	if one == 0 && os.Getenv("SANZU_PROP_ITER") == "" && !testing.Short() && ran.Load() >= statesFullRun {
+		for _, k := range statesRequired() {
+			if rc.get(k) == 0 {
+				t.Errorf("the state %q was never reached in %d seeds", k, ran.Load())
+			}
+		}
 	}
 	var seeds []int64
 	for s := range failed {

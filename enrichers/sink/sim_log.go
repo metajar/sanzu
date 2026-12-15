@@ -26,6 +26,12 @@ type queryRow struct {
 	finished bool      // type = QueryFinish
 }
 
+// goneRow: a query_log row that was removed: "lost" (loseLogs) or "crash" (never flushed).
+type goneRow struct {
+	queryRow
+	why string
+}
+
 // partRow is a NewPart row of a replica's system.part_log.
 type partRow struct {
 	qid     string
@@ -46,6 +52,7 @@ type serverLogs struct {
 	parts   []partRow
 	ended   map[string]time.Time // per attempt: from when on its absence from the logs means something
 	gens    []genRow
+	gone    []goneRow // rows that left queries, and why: the proof of which rule excuses a reused index
 	// countFailed (broken variant of R4): FinishedUnits also counts the INSERTs that failed
 	countFailed bool
 	// reach counters
@@ -131,7 +138,13 @@ func (f *fakeCH) attemptEnded(qid string, err error) {
 func (f *fakeCH) crash(replica string) {
 	now := f.clock.Now()
 	n := len(f.logs.queries) + len(f.logs.parts)
-	f.logs.queries = slices.DeleteFunc(f.logs.queries, func(q queryRow) bool { return q.replica == replica && q.flushed.After(now) })
+	f.logs.queries = slices.DeleteFunc(f.logs.queries, func(q queryRow) bool {
+		gone := q.replica == replica && q.flushed.After(now)
+		if gone {
+			f.logs.gone = append(f.logs.gone, goneRow{q, "crash"})
+		}
+		return gone
+	})
 	f.logs.parts = slices.DeleteFunc(f.logs.parts, func(p partRow) bool { return p.replica == replica && p.flushed.After(now) })
 	f.logs.unflushed += n - len(f.logs.queries) - len(f.logs.parts)
 }
@@ -141,7 +154,13 @@ func (f *fakeCH) loseLogs(replica string, from, to time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n := len(f.logs.queries)
-	f.logs.queries = slices.DeleteFunc(f.logs.queries, func(q queryRow) bool { return q.replica == replica && !q.at.Before(from) && q.at.Before(to) })
+	f.logs.queries = slices.DeleteFunc(f.logs.queries, func(q queryRow) bool {
+		gone := q.replica == replica && !q.at.Before(from) && q.at.Before(to)
+		if gone {
+			f.logs.gone = append(f.logs.gone, goneRow{q, "lost"})
+		}
+		return gone
+	})
 	f.logs.lost += n - len(f.logs.queries)
 	f.note("LOSE query_log of %s: %d rows in [%s, %s)", replica, n-len(f.logs.queries), from.Format("15:04:05"), to.Format("15:04:05"))
 }

@@ -1,7 +1,7 @@
 package sink
 
 import (
-	"time"
+	"fmt"
 )
 
 // What an operator (or an accident) does to the stored rows, and what the fake knows about it.
@@ -62,14 +62,57 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 	}
 	now := f.clock.Now()
 	evidence := false
+	cause := map[string]bool{}
+	cell := func(l queryRow) bool {
+		return l.ct.shard == k.shard+1 && l.ct.partition == partition && l.ct.day == k.day && l.ct.gen == gen && l.ct.n+1 >= int(unit)
+	}
 	for _, l := range f.logs.queries {
-		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > 10*time.Minute // the history is read again after it is back
-		if l.finished && up && now.Sub(l.flushed) > 10*time.Minute && l.ct.shard == k.shard+1 && l.ct.partition == partition && l.ct.day == k.day && l.ct.gen == gen && l.ct.n+1 >= int(unit) {
+		if !cell(l) {
+			continue
+		}
+		// A replica that was silent is read again historyRedo after it answers, and the read waits for the next
+		// incremental read (historyTTL): until then the sink may not have seen its rows (history.go).
+		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > historyRedo+historyTTL
+		switch {
+		case !l.finished:
+			cause["failed_inserts_only"] = true // R4: a failed INSERT may have used no index
+		case !up:
+			cause["replica_silent_or_just_back"] = true // R4: a silent replica does not hold; read again later
+		case now.Sub(l.flushed) <= historyTTL:
+			// the sink reads new entries when its newest read is historyTTL old; the overlap (historyOverlap) covers the flush
+			cause["log_row_not_read_yet"] = true
+		default:
 			evidence = true
 		}
 	}
+	for _, l := range f.logs.gone {
+		if l.finished && cell(l.queryRow) {
+			cause["query_log_"+map[string]string{"lost": "lost_everywhere", "crash": "crash"}[l.why]] = true // spec table: query_log rows lost -> rollup short only; a crashed replica lost its unflushed rows
+		}
+	}
 	f.truth.reused[k] = f.truth.reused[k] || evidence
-	f.note("REUSE %s: its rows are gone; the INSERT log shows it: %v", k.token, evidence)
+	rule := ""
+	if evidence {
+		f.truth.shown = append(f.truth.shown, fmt.Sprintf("R4: %s used again although the INSERT log showed it used and its rows are gone", k.token))
+	}
+	if !evidence {
+		// a live server that still has the row, silent or not read yet, comes before the rows that are gone
+		for _, r := range []string{"replica_silent_or_just_back", "log_row_not_read_yet", "query_log_lost_everywhere", "query_log_crash", "failed_inserts_only"} {
+			if cause[r] {
+				rule = r
+				break
+			}
+		}
+		if rule == "" {
+			rule = "UNNAMED"
+			f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: its rows are gone, the INSERT log did not show it, and no rule of the spec excuses that", k.token))
+		}
+		f.truth.rules[rule]++
+		if f.truth.example[rule] == "" {
+			f.truth.example[rule] = k.token
+		}
+	}
+	f.note("REUSE %s: its rows are gone; the INSERT log shows it: %v; excused by: %q", k.token, evidence, rule)
 }
 
 // committed records a used unit.
