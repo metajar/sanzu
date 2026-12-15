@@ -541,7 +541,11 @@ So a visible hold is not absolute for undocumented deletes: only `SanzuRollupMis
 Drafted from `clickhouse/raise_generation.sh --help` and the lead's notes; not tested end to end.
 
 1. **Check the generation.** Run `clickhouse/raise_generation.sh --check` (`--docker [--project NAME]`, or `--helm --namespace NS --release NAME`); it raises nothing. Connect may stay up. After the **rebuild of a replica from an empty disk**, run it **before** you start Connect. It prints the generation that every replica holds.
-   - **Exit 5**: the replicas differ, one does not answer, or raw holds flows of a higher generation than the table shows, which means a raise was lost: **stop Connect and raise again** ([the procedure above](#deleting-raw-rows-and-replaying-them-backfill)).
+   - **Exit 5** names its cause; the remedy differs:
+     - *A replica does not answer* ("N replica(s) do not answer or lack the table"): bring it back first (or drop it, if it is lost for good), then run `--check` again. A raise is refused while a replica is down.
+     - *The replicas show different generations* ("the replicas show different generations. The highest is G; behind: ..."): look at `system.replicas` and `system.replication_queue` for `sanzu.sink_generation` on the replicas it names. Usually they catch up by themselves; run `--check` again. If one does not catch up: **stop Connect and raise again**.
+     - *Raw holds flows of a higher generation than the table* ("raw flows hold units of generation R, but the table only shows G: a raise was lost"): **stop Connect and raise again** ([the procedure above](#deleting-raw-rows-and-replaying-them-backfill)).
+     - *It could not read the generation in raw* ("cannot read the highest generation in raw ... on every replica"): find out why that replica does not answer the query, then run it again.
    - With Connect running and nothing wrong it prints the table and ends with **exit 3**: that is expected, because the script reports that Connect is not at 0.
 2. **If all replicas agree, still compare the number with the one the last raise printed.** So write that number down at every raise.
 
