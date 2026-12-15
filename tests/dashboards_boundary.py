@@ -164,6 +164,11 @@ def main():
                 live.ch(f"ALTER TABLE sanzu.{t} DELETE WHERE flow_type = '{marker}'")
             except (RuntimeError, OSError):
                 pass
+        for t in ("flows_distinct_5m_local", "flows_distinct_1h_local"):  # no flow_type there
+            try:
+                live.ch(f"ALTER TABLE sanzu.{t} DELETE WHERE toString(exporter_address) IN ('{addr_a}', '{addr_b}', '{addr_c}')")
+            except (RuntimeError, OSError):
+                pass
     for e in errs:
         print("dashboards_boundary: FAIL: " + e, file=sys.stderr)
     return 1 if errs else 0

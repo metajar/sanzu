@@ -117,6 +117,10 @@ cleanup() {
     for t in $TABLES; do
         q "ALTER TABLE sanzu.$t DELETE WHERE startsWith(flow_type, '$marker') SETTINGS mutations_sync = 2" >/dev/null 2>&1 || true
     done
+    # the sketches have no flow_type; 192.0.2.9 is this test's exporter only
+    for t in flows_distinct_5m_local flows_distinct_1h_local; do
+        q "ALTER TABLE sanzu.$t DELETE WHERE exporter_address = toIPv6('::ffff:192.0.2.9') SETTINGS mutations_sync = 2" >/dev/null 2>&1 || true
+    done
     [ "$checked" = 0 ] || (check_now) >/dev/null 2>&1 || true
 }
 trap cleanup EXIT

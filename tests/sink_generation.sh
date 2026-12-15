@@ -133,6 +133,7 @@ live() {
     q() { chx clickhouse-01 -q "$1"; }
     gens() { q "SELECT count(), uniqExact(g), max(g) FROM clusterAllReplicas('{cluster}', view(SELECT max(gen) AS g FROM sanzu.sink_generation)) FORMAT TSV" | tr '\t' ' '; }
     R="--docker --project $PROJECT"
+    done=0   # 1: the last generation raised is usable
     wait_up() { # wait until every replica answers and has joined Keeper
         _i=0
         until [ "$(q "SELECT count() FROM clusterAllReplicas('{cluster}', system.replicas) WHERE table = 'sink_generation' AND NOT is_readonly" 2>/dev/null)" = "$N" ]; do
@@ -145,6 +146,8 @@ live() {
     # shellcheck disable=SC2064
     trap "compose start clickhouse-02 >/dev/null 2>&1 || true
           chx $OTHER -q 'SYSTEM START FETCHES sanzu.sink_generation' >/dev/null 2>&1 || true
+          # a failed run may leave a generation that is usable only in 15 minutes: the sink would hold until then
+          [ \"\$done\" = 1 ] || ( compose stop connect; wait_up; '$RAISE' --docker --project '$PROJECT' --reason 'test cleanup' --wait-minutes 0 ) >/dev/null 2>&1 || true
           compose start connect >/dev/null 2>&1 || true
           rm -rf '$tmp'" EXIT
 
@@ -197,6 +200,7 @@ live() {
         run 0 "raise, usable at once" $R --reason "end of the test" --wait-minutes 0
         [ "$out" -gt "$g1" ] || fail "the second generation $out is not above $g1"
         [ "$(gens)" = "$N 1 $out" ] || fail "after the last raise: '$(gens)', want '$N 1 $out'"
+        done=1
     }
 }
 
