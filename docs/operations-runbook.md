@@ -504,7 +504,7 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 **Check.** Connect's log, `claim climbed deduplication records without rows` (WARN, with partition, day, shard, ghosts, stall). Was raw deleted or replayed in the last hour? `system.mutations` and `system.query_log`. Consumer lag.
 
-**When it is benign.** After a deliberate delete or a backfill of the range, while lag is falling: do nothing. While Connect keeps writing, the records expire an hour after they were written (relative to each table's newest record, not the clock), at the latest about an hour per cell, and the alert clears. A restarted Connect climbs the ones still alive again, so do not restart it to clear this. If nobody removed rows, treat it as a finding: note the log lines and check `system.part_log` for dropped or detached parts.
+**When it is benign.** After a deliberate delete or a backfill of the range, while lag is falling: do nothing. Records expire relative to each table's newest record (the time window) and by count, not an hour after they were written: with no INSERTs into a table nothing expires, so the alert clears only as Connect writes. A restarted Connect climbs the ones still alive again, so do not restart it to clear this. If nobody removed rows, treat it as a finding: note the log lines and check `system.part_log` for dropped or detached parts.
 
 **Panels.** No panel shows the ghost counter; *Pipeline health*, *Consumer lag per partition* shows the effect.
 
