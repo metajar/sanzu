@@ -7,12 +7,12 @@
 -- deduplicated by each rollup too (ClickHouse pushes the materialized views of a deduplicated block, each
 -- rollup checking only its own records). Each table evicts its records by its own two settings, relative
 -- to its own newest record; with equal settings and the same INSERTs the four tables evict the same tokens.
--- 0203 set the count window on flows_local and the three rollups only: the distinct-address sketches
--- (0211) kept the server default of 10000 records, which at the default 4.8 INSERT/s per shard is about
--- 35 min, so their records went before raw's. The time window was left at the server default (3600 s) on
--- all of them, which a server profile or a later ALTER could change for one table only. The sink refuses to
--- start unless flows_local and every view target hold equal values on every replica (it reads the views'
--- targets from system.tables). A missed push only lowers a sketch (a repeated one changes nothing).
+-- 0203 (flows_local, the three rollups) and 0211 (the two sketches) set the count window to 100000 on each
+-- table's CREATE; the time window was left at the server default (3600 s) on all of them, which a server
+-- profile or a later ALTER could change for one table only, and the sink checked only flows_local's count
+-- window. The sink refuses to start unless flows_local and every view target hold equal values on every
+-- replica (it reads the views' targets from system.tables). A missed push only lowers a sketch (a repeated
+-- one changes nothing).
 --
 -- The count window is 250000 (0203: 100000). The sink's INSERT rate per shard is at most
 -- partitions x claim_concurrency / the shortest INSERT (24 x 1 / 0.205 s measured on Docker = about
