@@ -186,6 +186,9 @@ func (b *HTTPBackend) lookupParams(query string) url.Values {
 	v.Set("log_queries_min_query_duration_ms", "1000")
 	v.Set("max_result_rows", "0")
 	v.Set("enable_parallel_replicas", "0")
+	// offsets and units are two branches of one UNION ALL: with two snapshots a unit committed in between
+	// would be counted while its rows are not seen, and the claim would store them again
+	v.Set("enable_shared_storage_snapshot_in_query", "1")
 	// a claim of 50000 offsets is a ~400 KB array literal; the default max_query_size is 256 KiB
 	v.Set("max_query_size", "16777216")
 	v.Set("max_ast_elements", "10000000")
