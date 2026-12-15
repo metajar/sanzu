@@ -30,7 +30,27 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     [runbook](docs/operations-runbook.md#sanzusinkdedupwindowshort)).
   - Keeper memory: it holds up to 250000 records per table and shard, six tables, about 500 B each (0.75-2.4 GB per shard at the full window, reached only
     above 69 INSERTs/s per shard for an hour; about 50 MB at the lab rate). The chart's Keeper memory limit is raised from 1Gi to 3Gi (requests unchanged).
-  <!-- TODO(lead): the sketch tables flows_distinct_5m/1h (0211) were on the default 10000-record window and outside the window checks on main: U2's exposure statement -->
+  - Distinct-address sketches and the deduplication windows. `flows_local` feeds five materialized views: the three rollups and the sketches
+    `flows_distinct_5m_local` and `flows_distinct_1h_local` (0211). 0211 gave the sketches the same count window as raw
+    (`replicated_deduplication_window = 100000`), but the time window was the server default on all six tables, and the sink checked neither the
+    sketches' settings nor their records: its start-up check read only `flows_local`'s count window, and its rollup checks covered the three
+    rollups only. A table deduplicates an INSERT's block against its own records and evicts them relative to its own newest record, by its own
+    cleanup thread (every 30-300 s), so near a window's edge, for up to about 5 minutes, raw and a sketch can disagree about a token. A day-spanning
+    INSERT also writes two records in raw but one in the monthly `flows_distinct_1h_local`, so under a binding count window (above about 28
+    INSERTs/s per shard) their count edges drift apart. A send under a token used before then reaches raw and a sketch differently. On main, three
+    paths send under a used token: an identical retry (at most `identical_retry_timeout`, 10 min, after the first attempt); a rollup heal's identical
+    re-send (parts younger than 10 min); and a replay of a claim whose rows were deleted (`ALTER DELETE`, `DROP`/`TRUNCATE PARTITION`, a lost part)
+    under the same first-offset token, at any age inside the window. The first two reach an edge only if the count window spans less than about 15
+    minutes (over about 107 INSERTs/s per shard); only the third meets the time edge at normal rates.
+    - Where raw deduplicates and a sketch stores (the sketch's record gone, raw's alive), the sketch receives the rows again; when the claim then
+      moves to a new token, raw and every view store them and the sketch receives them once more. `uniqCombined64` states merge idempotently for
+      the same addresses, so a double push to a sketch is harmless (unlike a `SummingMergeTree` rollup, which counts it twice).
+    - Where raw stores and a sketch deduplicates (raw's record gone, the sketch's alive), the sketch misses that push. That is harmless if the
+      sketch still holds the rows' addresses from their first push (a `DELETE` on raw does not touch the views' tables); the sketch is low only
+      when the operator also removed the sketch's rows, e.g. a day cleared everywhere and replayed.
+    - 0216 sets both windows explicitly and equal on all six tables (count 250000, time 3600 s). The sink now reads the views' targets from
+      `system.tables` and refuses to start unless they all hold equal values on every replica. The window-edge guard (`window_edge` hold) and the
+      count-window span guard read the records of all six tables, so no send under a used token goes out while the tables could disagree about it.
   - New hold `window_edge` (WARN, its own gauge reason `window_edge`) and counter `sanzu_sink_window_reads_total{kind}`: after rows are deleted inside the
     window the sink waits until a token is clearly inside or outside every table's deduplication window.
   - `sanzu_ingest` needs `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user
@@ -589,6 +609,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   **Kafka retention (48 h) is now the operator's deadline**: bring the replica back or drop it within that time, or records are lost.
   `SYSTEM DROP REPLICA` releases the hold without a restart, but loses the rows only that replica held and Kafka had committed
   ([runbook](docs/operations-runbook.md#sanzusinkpartitionblocked)).
+- **The rollup heal does not check the sketches.** It judges an INSERT's views complete from the three rollups only, so a push that died in a
+  sketch alone is neither healed nor counted. It can lower a sketch. Unchanged in this release.
 - **At-least-once mode still double counts after a crash.** In `connect.delivery: at-least-once` (the 0.1.x
   pipeline), if Connect dies or loses ClickHouse's reply after ClickHouse stored a batch but before the offset is
   committed, the records are stored again in raw and all three rollups alike (measured with `async_insert=0`:
