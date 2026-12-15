@@ -30,6 +30,7 @@ type truth struct {
 	reused  map[bkey]bool
 	rules   map[string]int        // reused indexes the INSERT log did not show, by the rule that excuses it
 	example map[string]string     // one token per rule
+	shown   []string              // an index reused although the INSERT log showed it: an R4 (or R3) violation
 	unnamed []string              // an index reused, not shown by the log, and no rule excuses it: a violation
 	sent    map[bkey]map[int]bool // the processes that sent an INSERT under the token and got an error last
 

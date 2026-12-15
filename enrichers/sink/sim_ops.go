@@ -92,6 +92,9 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 	}
 	f.truth.reused[k] = f.truth.reused[k] || evidence
 	rule := ""
+	if evidence {
+		f.truth.shown = append(f.truth.shown, fmt.Sprintf("R4: %s used again although the INSERT log showed it used and its rows are gone", k.token))
+	}
 	if !evidence {
 		// a live server that still has the row, silent or not read yet, comes before the rows that are gone
 		for _, r := range []string{"replica_silent_or_just_back", "log_row_not_read_yet", "query_log_lost_everywhere", "query_log_crash", "failed_inserts_only"} {

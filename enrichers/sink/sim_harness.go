@@ -564,8 +564,15 @@ var SimMVExplained atomic.Int64
 // SimHealed / SimHealCounted: heals done and heal attempts that only counted, over all scenarios.
 var SimHealed, SimHealCounted atomic.Int64
 
+// failOnShownReuse: an index used again although the INSERT log showed it is a violation by itself. Off until
+// the sink's fixes for the two known gaps (day ahead, the log of other shards' servers) are in; SANZU_FAIL_SHOWN=1 turns it on.
+var failOnShownReuse = os.Getenv("SANZU_FAIL_SHOWN") != ""
+
 func (h *harness) check() []string {
 	v := slices.Clone(h.fake.truth.unnamed)
+	if failOnShownReuse {
+		v = append(v, h.fake.truth.shown...)
+	}
 	// Raw: every row once. The rollups: every row once, or a documented deviation that the fake's ledger proves
 	// for that very row (sim_truth.go).
 	giveUps := map[int]int{}
