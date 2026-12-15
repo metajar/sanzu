@@ -417,6 +417,11 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
    still knows has answered, it treats the unknown one as dropped. In that test the survivor's replication queue cleared 11 s after the drop,
    the partitions drained in about 106 s, and there were 0 duplicates.
 
+### `window_edge` holds
+
+A `visibility` hold whose WARN (`claim is waiting`) has a `reason` starting `window_edge:` is the deduplication-window guard, not a replica problem: after rows were deleted inside the window, the sink waits until the token it must re-send under is clearly inside, or clearly outside, the window of every table (raw and each rollup), so that raw and a rollup cannot disagree about it. The reason names the token, when it was used, and each table's record count, oldest and newest record. Count `sanzu_sink_window_reads_total{kind}` (`units`, `units_partial`, `token`, `edges`); `units_partial` means a replica's INSERT log could not be read.
+<!-- TODO(lead): what clears the hold and its maximum, from U2 -->
+
 ## SanzuSinkUnverified
 
 **Unreleased: exactly-once delivery mode only.** Critical. Two kinds, label `kind`.

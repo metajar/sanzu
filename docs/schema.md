@@ -194,7 +194,7 @@ Measured 2026-12-08 on 1,200,000 rows of load-test traffic (`make bench-loadtest
 
 ## Exactly-once delivery: what it needs from the schema
 
-**Unreleased.** Migrations 0203, 0204, 0205 and 0215 (0205: persist `_block_number` per row on `flows_local`, +0.17 % of its compressed size, so that the sink can identify an INSERT's rows after a merge) belong to exactly-once delivery ([delivery.md](delivery.md)); they are applied by the same migrator as every other and are safe to run twice.
+**Unreleased.** Migrations 0203, 0204, 0205, 0215 and 0216 (0205: persist `_block_number` per row on `flows_local`, +0.17 % of its compressed size, so that the sink can identify an INSERT's rows after a merge) belong to exactly-once delivery ([delivery.md](delivery.md)); they are applied by the same migrator as every other and are safe to run twice.
 
 | Piece | What it is | Why |
 |---|---|---|
@@ -242,6 +242,8 @@ Each replica serves Prometheus metrics on `:9363/metrics`.
 ## Migrations
 
 `clickhouse/migrate.sh` (service `clickhouse-migrate`) waits for Keeper and every replica in cluster `sanzu`, creates database `sanzu` and `sanzu.schema_migrations` ON CLUSTER, then applies `clickhouse/migrations/NNNN_*.sql` in numeric order. It skips files already recorded and stops with a non-zero exit at the first failure. Env vars: `CLICKHOUSE_HOST` (`clickhouse-01`), `CLICKHOUSE_PORT` (`9000`), `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, `MIGRATIONS_DIR` (`/migrations`). Changes are additive (PRD S9), except that 0203 (unreleased) replaces `sanzu.flows` with a Distributed table that has a different sharding key and 0215 drops the pre-release projection `prov_bm`.
+
+`0216_dedup_windows.sql` (unreleased) sets `replicated_deduplication_window = 100000` and `replicated_deduplication_window_seconds = 3600` explicitly on `flows_local`, `flows_1m_local`, `flows_5m_local` and `flows_1h_local`. It is idempotent and applies on fresh installs and upgrades alike. The exactly-once sink refuses to start unless all four tables hold equal values for both settings on every replica ([delivery.md](delivery.md#how-it-works), condition 7); never change them on one table without the others.
 
 `0215_sanzu_unit.sql` (unreleased) is for clusters that ran the pre-release 0203: it adds `sanzu_unit` to `flows_local` and `flows`, adds `prov_units` and drops `prov_bm`; after a current 0203 it does nothing. It does not materialize the projection. Those clusters scale Connect to 0 first and run `MATERIALIZE PROJECTION prov_units` by hand: [upgrade steps](delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink).
 

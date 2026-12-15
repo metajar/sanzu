@@ -96,10 +96,16 @@ crash (verifier, 3b0a7da).
    or the deduplication window in seconds is below twice `identical_retry_timeout`.
 6. Every materialized view on `flows_local` is part of the guarantee: new targets must be replicated tables with a
    `replicated_deduplication_window` of at least 100000, and a view must not fail on data raw accepts.
-7. `replicated_deduplication_window` on `flows_local` and the rollups stays at 100000 or more while Connect runs; the sink checks it only at
+7. `replicated_deduplication_window` on `flows_local` and the rollups stays at 100000 or more while Connect runs, and both settings
+   (`replicated_deduplication_window` and `replicated_deduplication_window_seconds`) are equal on all four tables, on every replica: migration 0216
+   sets 100000 and 3600 explicitly, and the sink refuses to start unless all four tables hold equal values, naming the host and table that differ.
+   **Never change these settings on one table without the others**, nor at all while Connect runs. The sink checks them only at
    start-up. Lowered at runtime (to 0 in the `keeper-stall-nodedup` fault), a first INSERT that commits after its retry was sent is stored
    next to it, and the sink cannot count it: 548 and 500 duplicate rows in two of three runs
    ([insert-faults](benchmarks/insert-faults.md#exactly-once-mode)).
+   **The count window binds before the 1 h time window** once a shard takes more than about 107 INSERTs/s (100,000 / 930 s; 930 s is the
+   about 10.5 minutes a token's record must outlive its first INSERT for identical retries and heals, plus 5 minutes of cleanup lag between tables).
+   Above that rate, raise the window on all four tables, or lower the INSERT rate (larger claims).
 8. Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
 9. Do not remove raw rows that were written within the last hour of a day that Connect still writes or will replay, unless you follow
    [Deleting raw rows and replaying them](#deleting-raw-rows-and-replaying-them). This covers `ALTER TABLE ... DELETE`, `TRUNCATE`,
@@ -110,7 +116,7 @@ crash (verifier, 3b0a7da).
 The realistic case: bad data reached a recent day, you delete that day's raw rows and replay them from Kafka (a backfill).
 
 ClickHouse keeps the deduplication record of an INSERT after its rows are deleted, for
-`replicated_deduplication_window_seconds` (3,600 s, the ClickHouse 26.8 default; Sanzu sets only the 100,000-block window). The sink's tokens
+`replicated_deduplication_window_seconds` (3,600 s: the ClickHouse 26.8 default, which migration 0216 sets explicitly with the 100,000-block window). The sink's tokens
 repeat per cell, so rows written in the last hour leave records without rows behind ("ghosts"). An INSERT that lands on a ghost is
 deduplicated: it returns OK and stores nothing. The sink waits one settle (about 10 s), takes the next index and tries again, so a replay
 climbs the ghosts at about 10 s each, per partition-day-shard cell and per Connect process. An index is taken as a ghost only when Keeper lists no
@@ -209,6 +215,11 @@ The sink waits, rather than guess, when it cannot tell what is stored. A held cl
 
 - **A visibility or evidence gap**: a replica does not answer, parts are still being fetched, a unit's part cannot be judged, Keeper lists a
   committed part that no answering replica holds, or a lookup hit or counted unit cannot yet be confirmed.
+- **A deduplication-window edge** (WARN starting `window_edge:`, gauge reason `visibility`): after rows were deleted inside the window, the sink
+  may have to re-send under a token whose record sits at the edge of the window, where raw and a rollup can briefly disagree (one still holds the
+  record, the other no longer does). It holds the claim until the token is clearly inside, or clearly outside, every table's window. See
+  [the runbook](operations-runbook.md#window_edge-holds). Residuals: an earlier INSERT with no `system.query_log` row (the log is off or its row
+  expired), or one logged only on a replica that has been silent since the last complete read, is not seen.
 - **An unknown insert outcome**: an INSERT returned OK, its rows do not show up, and `system.part_log` cannot say whether it created a part or
   was deduplicated. No timeout.
 
@@ -265,6 +276,7 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total`, `sanzu_sink_settles_total` | races lost to another writer, offsets held by another identity, settle waits |
 | `sanzu_sink_ghost_bumps_total` | unit indices skipped because their deduplication record had no rows (no labels) |
+| `sanzu_sink_window_reads_total{kind}` | the window-edge guard's reads: `units`, `units_partial` (a replica's INSERT log could not be read), `token`, `edges` |
 | `sanzu_sink_errors_total{class}` | `config` errors alert at once |
 | `sanzu_sink_lookup_seconds`, `sanzu_sink_insert_seconds`, `sanzu_sink_insert_rows`, `sanzu_sink_detail_lookups_total` | lookup and INSERT cost |
 | `sanzu_block_in_flight_rows`, `sanzu_block_budget_wait_seconds` | the memory budget |
@@ -300,12 +312,13 @@ and the [`kafka_franz` patch](#redpanda-connect-patch) in the Sanzu Connect imag
 ### Upgrading a cluster that ran the pre-release exactly-once sink
 
 This applies only if the cluster already ran the unreleased 0203 that built the projection `prov_bm` (since replaced by `prov_units`). A fresh install
-needs none of it: 0203 creates the column and `prov_units`, and 0215 does nothing. An upgrade from 0.1.1 needs no manual `MATERIALIZE` (0203
+needs none of it: 0203 creates the column and `prov_units`, 0215 does nothing, and 0216 sets the windows. An upgrade from 0.1.1 needs no manual `MATERIALIZE` (0203
 does it), but still scales Connect to 0 first (condition 1).
 
 1. **Scale Connect to 0 before you upgrade**, and wait for the pods to be gone. The chart's Connect Deployment rolls, so old and new pods would
    overlap, and old first-offset tokens next to new unit tokens can store rows twice.
-2. Upgrade, which applies migration 0215 (column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units`, which replaces `prov_bm`).
+2. Upgrade, which applies migration 0215 (column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units`, which replaces `prov_bm`) and
+   0216 (both deduplication window settings, set explicitly and equal on `flows_local` and the three rollup locals; the sink refuses to start without it).
 3. At a quiet time, build the projection for existing parts:
    `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units`
    (a background mutation). Until it finishes, lookups that touch older parts are slower, still correct.
@@ -314,6 +327,6 @@ does it), but still scales Connect to 0 first (condition 1).
 With Docker, stop the Connect container before you upgrade: a running pre-upgrade sink would keep writing first-offset tokens across the
 migration.
 
-With Helm, `helm upgrade` runs 0215 in its pre-upgrade hook and then sets the replica count from your values again, so Connect can start before
+With Helm, `helm upgrade` runs 0215 and 0216 in its pre-upgrade hook and then sets the replica count from your values again, so Connect can start before
 step 3. Lookups then stay correct but can be slow (they read the columns of older parts) until the projection is built. The upgrade also adds the `error` grant; Connect refuses to start until ClickHouse has it.
 
