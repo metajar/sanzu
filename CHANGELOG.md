@@ -552,7 +552,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Fixed
 
-- **Docs:** the 0.1.1 docs said to wait out the deduplication window (an hour) before replaying into a recreated topic or after deleting rows.
+- **Docs:** the 0.1.1 docs said to wait out the deduplication window (an hour) before replaying into a recreated topic (the pre-release docs said the
+  same after deleting rows).
   ClickHouse expires deduplication records relative to each table's newest insert, not the clock: with ingest stopped nothing expires, and a
   replayed row could be dropped silently (unverified on 26.8).
 - **Exactly-once: a claim no longer goes on with an empty lookup while its whole shard is silent** (lands with the next sink fix, not in the code
