@@ -374,6 +374,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 |---|---|
 | `predecessor` | an earlier block of the same partition is not resolved yet (it is being retried or is held for one of the reasons below) |
 | `visibility` | something the sink must see before it goes on: typically a replica that is down or far behind in replication and holds a committed part, or an INSERT of its own that it cannot confirm (also when the server logs cannot say whether it created a part: "the server logs cannot say whether its INSERT created a part"). **The hold has no timeout** ([what to do](#reasonvisibility-what-to-do)), except for the two cases that proceed and count ([SanzuSinkUnverified](#sanzusinkunverified)) |
+| `window_edge` | rows of the partition were deleted and are being replayed, and the deduplication record of the claim's index is held by some of the tables but not all ([what it is](#window_edge-holds)) |
 | `transient` | ClickHouse keeps failing the INSERT or a lookup (down, overloaded, too many parts, timeouts). The sink retries without limit |
 | `config` | a configuration error: see `SanzuSinkConfigError` |
 
@@ -419,8 +420,13 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
 
 ### `window_edge` holds
 
-A `visibility` hold whose WARN (`claim is waiting`) has a `reason` starting `window_edge:` is the deduplication-window guard, not a replica problem: after rows were deleted inside the window, the sink waits until the token it must re-send under is clearly inside, or clearly outside, the window of every table (raw and each rollup), so that raw and a rollup cannot disagree about it. The reason names the token, when it was used, and each table's record count, oldest and newest record. Count `sanzu_sink_window_reads_total{kind}` (`units`, `units_partial`, `token`, `edges`); `units_partial` means a replica's INSERT log could not be read.
-<!-- TODO(lead): what clears the hold and its maximum, from U2 -->
+`reason="window_edge"`: rows of the partition were deleted and are being replayed, and the deduplication record of the claim's index is held by some of raw and the rollups but not all (each table evicts its records on its own). Inserting now would count the flows twice in a rollup or leave it short, so the sink waits.
+
+**No timeout; it clears by itself.** Once every table has dropped the record: normally within about 30 minutes (twice `identical_retry_timeout` + 1 minute, plus Keeper's cleanup period of up to 5 minutes) while the shard takes INSERTs. On a shard without other INSERTs it ends 5 minutes after raw and every rollup are seen to hold the same records. It also ends when the replicas named in the reason answer again, if that is what it waited for.
+
+**Log.** From about 30 s the Connect log has the WARN `claim is waiting` with `reason` starting `window_edge:`, naming the token, when INSERTs used it, and each table's record count, oldest and newest record and edge (when the guard cannot read, it names the failed read instead). At `sink.visibilityTimeout` the one ERROR `claim holding past the visibility timeout` repeats this with its own advice. Nothing needs doing; do not restart Connect, which starts the wait again. `sanzu_sink_window_reads_total{kind}` counts the guard's reads: `units` steadily, `token` and `edges` only on such replays, and `units_partial` when a replica's INSERT log could not be read.
+
+Residuals: an earlier INSERT with no `system.query_log` row (the log is off or its row expired), or one logged only on a replica that has been silent since the last complete read, is not seen by the guard.
 
 ## SanzuSinkUnverified
 
@@ -480,7 +486,7 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 **Impact on accuracy.** None while it holds, as for a blocked partition: delayed now, lost at retention (48 h).
 
-**Check.** The Connect log line with `class=config` has ClickHouse's message. Compare `sanzu_ingest`'s grants with `clickhouse/config/server/users.d/sanzu-users.xml`: the sink needs `REMOTE` (shown as `READ ON REMOTE`) and `SELECT` on a few system tables, beyond `INSERT, SELECT ON sanzu.*` ([schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)). A missing migration after an upgrade also stops the sink: without the column `sanzu_unit` or the projection `prov_units` it refuses to start and names migration 0215; a missing 0204 looks like a missing table or function. It also refuses to start without `SELECT(error)` on `system.part_log`.
+**Check.** The Connect log line with `class=config` has ClickHouse's message. Compare `sanzu_ingest`'s grants with `clickhouse/config/server/users.d/sanzu-users.xml`: the sink needs `REMOTE` (shown as `READ ON REMOTE`) and `SELECT` on a few system tables, beyond `INSERT, SELECT ON sanzu.*` ([schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)). A missing migration after an upgrade also stops the sink: without the column `sanzu_unit` or the projection `prov_units` it refuses to start and names migration 0215; a missing 0204 looks like a missing table or function. It also refuses to start without `SELECT(error)` on `system.part_log` or `SELECT(event_time)` on `system.query_log`: the sink needs `error` on `system.part_log` and `event_time` on `system.query_log`; the chart and compose grant both, a custom user needs them.
 
 **Panels.** *Exactly-once delivery* row.
 

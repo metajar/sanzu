@@ -91,8 +91,8 @@ crash (verifier, 3b0a7da).
    INSERT of its own and Keeper shows that no committed part is unread, or if it is a DLQ replay row that keeps its own token.
 4. A partition that keeps failing transiently holds, with an alert, until the cause is fixed.
 5. The heal and the holds need ClickHouse `system.part_log` and `system.query_log` enabled (the defaults), and `sanzu_ingest` must have its column-level grants on them
-   (`users.xml`, or `chi.yaml` in the chart), including `error` on `system.part_log`. In exactly-once mode the sink refuses to start without that
-   column, and without the column `sanzu_unit` and the projection `prov_units` (migration 0203 or 0215). Connect refuses to start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 for `sanzu_ingest`
+   (`users.xml`, or `chi.yaml` in the chart), including `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user needs them). In
+   exactly-once mode the sink refuses to start without those grants (it names the missing one), and without the column `sanzu_unit` and the projection `prov_units` (migration 0203 or 0215). Connect refuses to start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 for `sanzu_ingest`
    or the deduplication window in seconds is below twice `identical_retry_timeout`.
 6. Every materialized view on `flows_local` is part of the guarantee: new targets must be replicated tables with a
    `replicated_deduplication_window` of at least 100000, and a view must not fail on data raw accepts.
@@ -215,7 +215,7 @@ The sink waits, rather than guess, when it cannot tell what is stored. A held cl
 
 - **A visibility or evidence gap**: a replica does not answer, parts are still being fetched, a unit's part cannot be judged, Keeper lists a
   committed part that no answering replica holds, or a lookup hit or counted unit cannot yet be confirmed.
-- **A deduplication-window edge** (WARN starting `window_edge:`, gauge reason `visibility`): after rows were deleted inside the window, the sink
+- **A deduplication-window edge** (WARN reason starting `window_edge:`, gauge reason `window_edge`, its own reason, not `visibility`): after rows were deleted inside the window, the sink
   may have to re-send under a token whose record sits at the edge of the window, where raw and a rollup can briefly disagree (one still holds the
   record, the other no longer does). It holds the claim until the token is clearly inside, or clearly outside, every table's window. See
   [the runbook](operations-runbook.md#window_edge-holds). Residuals: an earlier INSERT with no `system.query_log` row (the log is off or its row
@@ -271,7 +271,7 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | Metric | Meaning |
 |---|---|
 | `sanzu_sink_rows_total{result}` | rows `inserted`, `already_stored` (duplicates prevented) or sent to the `dlq` |
-| `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `transient`, `config` |
+| `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `window_edge`, `transient`, `config` |
 | `sanzu_sink_unverified_blocks_total`, `sanzu_sink_rollups_unverified_total` | the guarantee may have been broken for a block / a rollup could not be verified (critical) |
 | `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total`, `sanzu_sink_settles_total` | races lost to another writer, offsets held by another identity, settle waits |
@@ -328,5 +328,5 @@ With Docker, stop the Connect container before you upgrade: a running pre-upgrad
 migration.
 
 With Helm, `helm upgrade` runs 0215 and 0216 in its pre-upgrade hook and then sets the replica count from your values again, so Connect can start before
-step 3. Lookups then stay correct but can be slow (they read the columns of older parts) until the projection is built. The upgrade also adds the `error` grant; Connect refuses to start until ClickHouse has it.
+step 3. Lookups then stay correct but can be slow (they read the columns of older parts) until the projection is built. The upgrade also adds the grants the sink needs: `error` on `system.part_log` and `event_time` on `system.query_log`. The chart and compose grant both; a custom user needs them. Connect refuses to start until ClickHouse has them, and names the grant.
 
