@@ -527,7 +527,6 @@ failure lines (first lines of each):
 `STRICT_EO=1` removes the excusals:
 
 - `STRICT_EO=1 FAULTS=mv-fail-data` (exit 1): `mv-fail-data: sanzu_sink_rollups_unverified_total = 15`
-- `STRICT_EO=1 FAULTS=replica-down-timeout` (exit 1, old behaviour: the sink no longer proceeds there): `replica-down-timeout: exactly-once: 8596 duplicate rows in raw on clickhouse-01` (+10 more)
 
 ### Findings
 
@@ -566,7 +565,7 @@ failure lines (first lines of each):
    `unverified_blocks` 8 (12,000 rows a block on average), `claims_lost` 4. The duplicate count is the rows of the
    blocks held on the stopped replica at the timeout, so it scales with how many claims were held and how large they
    were (a claim coalesces up to 50,000 rows); the run's INFO-level log has no per-block lines, so the split of the
-   96,000 rows over the 8 blocks is not known. It fails under `STRICT_EO=1`; `keeper-stall-nodedup` (outside the
+   96,000 rows over the 8 blocks is not known. It failed under `STRICT_EO=1`; `keeper-stall-nodedup` (outside the
    guarantee, see the post-fix section) is the only other exactly-once run with duplicates.
 6. **An `ALTER … MODIFY QUERY` of a rollup MV** makes later identical re-sends of blocks sent before it count twice in
    the rollups (wave-b, ClickHouse 26.8 source: the MV push's dedup id carries the view UUID after any ALTER of the
@@ -983,9 +982,8 @@ make test-eo-2shard                              # 2 shards x 2 replicas: retry-
 FAULTS="sigterm-during-unknown-insert" SIGTERM_FAULT_KILL=1 SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py  # SIGKILL variant
 FAULTS=catch-up SANZU_DELIVERY=exactly-once python3 tests/insert_faults.py   # 900,000-record backlog at the shipped 1G
 python3 tests/eo_tables.py report1.json report2.json   # markdown tables from REPORT_JSON files (several files of one fault = reps)
-# sabotage and STRICT_EO proofs of the exactly-once checks (each must exit 1, except as noted), on a fresh stack:
+# sabotage and STRICT_EO proofs of the exactly-once checks (each must exit 1), on a fresh stack:
 SABOTAGE=lose-raw SANZU_DELIVERY=exactly-once FAULTS=mv-fail-transient RECORDS=20000 python3 tests/insert_faults.py
-STRICT_EO=1 SANZU_DELIVERY=exactly-once FAULTS=replica-down-timeout python3 tests/insert_faults.py   # exited 1 under the old behaviour; the sink now holds instead
 make test-insert-faults                          # the at-least-once control: all seven faults; duration in the run table above
 FAULTS="retry-block stall" python3 tests/insert_faults.py   # a subset, on a running stack
 REPORT_JSON=/tmp/faults.json python3 tests/insert_faults.py # machine-readable results
