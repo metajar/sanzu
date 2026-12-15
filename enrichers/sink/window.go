@@ -33,8 +33,9 @@ const windowSkew = time.Minute
 const windowUsesTTL = 3 * time.Minute
 
 type unitsUsed struct {
-	readAt time.Time
-	max    map[int32]int
+	readAt   time.Time // the last read (complete or not)
+	complete bool      // a read answered by every replica of the shard has been merged
+	max      map[int32]int
 }
 
 // windowGate returns a non-empty reason when the unit claim must not send under index idx yet.
@@ -61,42 +62,56 @@ func (s *Sink) windowGate(ctx context.Context, ci claimInfo, idx int, token stri
 		s.used = map[[2]int]*unitsUsed{}
 	}
 	st := s.used[key]
-	stale := st == nil || now.Sub(st.readAt) >= windowUsesTTL
+	stale := st == nil || !st.complete || now.Sub(st.readAt) >= windowUsesTTL
 	var since time.Time
 	if st != nil {
 		since = st.readAt.Add(-windowSkew)
 	}
 	s.wmu.Unlock()
 	if stale {
+		// A refresh that fails or misses a replica keeps what earlier reads found (and merges what it got):
+		// only INSERTs another process made since, logged only on the silent replica, stay unknown until it
+		// answers (a residual: a deletion and a replay inside that outage, near a window's edge). Before any
+		// complete read the claim holds (nothing is known about the cell's past INSERTs).
 		count("units")
 		mx, known, err := wb.UnitsUsed(ctx, s.cfg.Topic, ci.day, replicas, since)
-		if err != nil {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			return fmt.Sprintf("window_edge: reading which unit tokens INSERTs used (system.query_log) failed: %v", err), nil
-		}
-		if !known {
-			return "window_edge: a replica of the shard did not answer the read of which unit tokens INSERTs used (system.query_log)", nil
+		if err != nil && ctx.Err() != nil {
+			return "", ctx.Err()
 		}
 		s.wmu.Lock()
 		if st = s.used[key]; st == nil {
 			st = &unitsUsed{max: map[int32]int{}}
 			s.used[key] = st
 		}
-		for p, n := range mx {
-			if m, ok := st.max[p]; !ok || n > m {
-				st.max[p] = n
+		if err == nil {
+			for p, n := range mx {
+				if m, ok := st.max[p]; !ok || n > m {
+					st.max[p] = n
+				}
 			}
+			st.complete = st.complete || known
 		}
 		st.readAt = now
-		// days long past are dropped with the cells (at most the newest two kept)
-		for k := range s.used {
-			if k[0] < ci.day-1 {
+		for k, u := range s.used { // shards and days no claim asked about for an hour
+			if now.Sub(u.readAt) > time.Hour {
 				delete(s.used, k)
 			}
 		}
+		complete := st.complete
 		s.wmu.Unlock()
+		if err != nil || !known {
+			count("units_partial")
+			if s.cfg.Log != nil {
+				s.cfg.Log.Warn("sink: the window-edge guard could not read every replica's INSERT log; it goes on with what earlier reads found",
+					"day", ci.day, "shard", ci.shard, "complete_before", complete, "err", err)
+			}
+		}
+		if !complete {
+			if err != nil {
+				return fmt.Sprintf("window_edge: reading which unit tokens INSERTs used (system.query_log) failed, and no read of this shard and day has been complete yet: %v", err), nil
+			}
+			return "window_edge: a replica of the shard did not answer the read of which unit tokens INSERTs used (system.query_log), and no read of this shard and day has been complete yet", nil
+		}
 	}
 	s.wmu.Lock()
 	m, ok := st.max[ci.partition]
@@ -160,7 +175,7 @@ func (s *Sink) windowGate(ctx context.Context, ci claimInfo, idx int, token stri
 	for _, e := range edges {
 		detail += fmt.Sprintf(" %s: %d records, oldest %s, newest %s;", e.Table, e.Count, e.Oldest.UTC().Format(time.RFC3339), e.Newest.UTC().Format(time.RFC3339))
 	}
-	return fmt.Sprintf("window_edge: token %s was used from %s to %s, near the edge of a deduplication window (held by every table from %s, gone from every table before %s, margin %s):%s it waits until no table holds it",
+	return fmt.Sprintf("window_edge: token %s was used from %s to %s, near the edge of a deduplication window (held by every table from %s, gone from every table before %s, margin %s):%s it waits until no table holds it (the windows move with new INSERTs on the shard)",
 		token, use.First.UTC().Format(time.RFC3339), use.Last.UTC().Format(time.RFC3339), heldFrom.UTC().Format(time.RFC3339),
 		goneBefore.UTC().Format(time.RFC3339), margin, detail), nil
 }

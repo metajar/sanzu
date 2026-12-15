@@ -509,7 +509,11 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				if why == "" {
 					why = "visibility"
 				}
-				s.cfg.Log.Error(msgHoldPast+": it waits for the replicas and parts named here rather than risk a duplicate; bring them back, or drop a lost replica (SYSTEM DROP REPLICA on a surviving one)",
+				advice := ": it waits for the replicas and parts named here rather than risk a duplicate; bring them back, or drop a lost replica (SYSTEM DROP REPLICA on a surviving one)"
+				if strings.HasPrefix(why, "window_edge") {
+					advice = ": it waits until the deduplication record of its index is gone from raw and every rollup (or held by all), rather than store its rows in one table and not another; it clears as the windows move on with new INSERTs on the shard (an idle shard's windows do not move), or when the replicas named in the reason answer again"
+				}
+				s.cfg.Log.Error(msgHoldPast+advice,
 					"partition", ci.partition, "day", ci.day, "shard", ci.shard, "first", rem[0].row.Offset, "rows", len(rem),
 					"held", s.cfg.Now().Sub(holdSince).Round(time.Second), "reason", why,
 					"silent_replicas", strings.Join(curSilent, ","), "blocking_parts", blockersText(curBlockers))

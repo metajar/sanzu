@@ -375,7 +375,7 @@ func (f *fakeCH) UnitsUsed(ctx context.Context, topic string, day int, replicas 
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.logDark {
+	if f.logDark || f.anyDown(replicas) {
 		return nil, false, nil
 	}
 	shard := f.shardOf(replicas)
@@ -400,7 +400,7 @@ func (f *fakeCH) TokenUse(ctx context.Context, token string, day int, replicas [
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.logDark {
+	if f.logDark || f.anyDown(replicas) {
 		return TokenUse{}, false, false, nil
 	}
 	u := f.tokenLog[bkey{f.shardOf(replicas), day, token}]
@@ -433,6 +433,16 @@ func (f *fakeCH) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error)
 		out = append(out, e)
 	}
 	return out, nil
+}
+
+// anyDown: a replica of the list is down (its system.query_log does not answer). Caller holds f.mu.
+func (f *fakeCH) anyDown(replicas []string) bool {
+	for _, r := range replicas {
+		if f.isDown(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *fakeCH) shardOf(replicas []string) int {

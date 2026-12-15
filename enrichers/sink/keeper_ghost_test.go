@@ -410,6 +410,10 @@ func TestBlockedReasonChangeKeepsTheStart(t *testing.T) {
 // against its own records only (measured: .ci-logs/u2-q3/asym.py). Where a procedure removes a rollup's
 // record but not raw's (the withdrawn window-1 "clear the records" procedure), the probe's push lands in that
 // rollup and the claim is counted twice there. This test pins both sides; it is not a sink fix.
+//
+// The asymmetric case is what the window-edge guard (window.go, TestWindowEdgeGuard) prevents when the
+// earlier INSERT is in the server logs; here the record has no log row (the documented residual: a
+// record whose INSERT left no query_log entry), so the guard does not see it and the probe goes.
 func TestGhostProbeAssumesRawAndRollupsHoldTheSameRecords(t *testing.T) {
 	rollupCount := func(e *handoffEnv, lo, hi int64) map[int64]int {
 		e.f.mu.Lock()

@@ -100,3 +100,91 @@ func TestWindowEdgeGuard(t *testing.T) {
 		}
 	}
 }
+
+// Well inside the window (a replay 5 min after the delete) every table holds the record: the guard lets
+// the probe go, it is deduplicated everywhere and the claim climbs (exact, no hold). And while a replica's
+// INSERT log cannot be read: before any complete read the claim holds (nothing is known of the cell's past
+// INSERTs) and goes on once the replica answers; after one, a refresh that misses the replica keeps the
+// cache and steady state goes on.
+func TestWindowEdgeGuardInsideAndDark(t *testing.T) {
+	t.Run("inside every window: probe and climb", func(t *testing.T) {
+		e := newHandoffEnv()
+		dumpOnFailure(t, e)
+		e.f.winSec, e.f.evictLag = time.Hour, []time.Duration{10 * time.Minute, 0}
+		m1 := &countMetrics{}
+		w1 := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m1}, e.f)
+		if err := w1.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writeSpans(w1, 1, span{3, 6}); err != nil {
+			t.Fatal(err)
+		}
+		w1.Close()
+		e.f.deleteRows(0, 3, 6)
+		e.clock.Add(5 * time.Minute)
+		m2 := &countMetrics{}
+		w2 := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m2}, e.f)
+		if err := w2.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer w2.Close()
+		start := e.clock.Now()
+		if _, err := writeSpans(w2, 1, span{3, 6}); err != nil {
+			t.Fatal(err)
+		}
+		if m2.ghostBumps.Load() != 1 || m2.windowRead("edges") == 0 {
+			t.Fatalf("climbed %d ghosts after %d edge reads: want 1 climb after the guard looked", m2.ghostBumps.Load(), m2.windowRead("edges"))
+		}
+		if took := e.clock.Now().Sub(start); took > 10*time.Minute {
+			t.Fatalf("the replay took %s: the guard held a probe every table deduplicates", took)
+		}
+		e.clock.Add(time.Hour)
+		e.checkExactlyOnce(t, []span{{3, 6}})
+	})
+	t.Run("a replica's log dark", func(t *testing.T) {
+		e := newHandoffEnv()
+		dumpOnFailure(t, e)
+		m := &countMetrics{}
+		w := New(Config{Topic: "flows-raw", Now: e.clock.Now, Sleep: e.clock.Sleep, ReportInterval: -1, Metrics: m}, e.f)
+		if err := w.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		// no complete read yet: holds until the log answers
+		e.f.mu.Lock()
+		e.f.logDark = true
+		e.f.mu.Unlock()
+		done := make(chan error, 1)
+		go func() { _, err := writeSpans(w, 1, span{3, 6}); done <- err }()
+		deadline := time.Now().Add(5 * time.Second)
+		for m.windowRead("units") < 3 && time.Now().Before(deadline) {
+			time.Sleep(time.Millisecond)
+		}
+		e.f.mu.Lock()
+		calls := e.f.insertCalls
+		e.f.logDark = false
+		e.f.mu.Unlock()
+		if calls != 0 {
+			t.Fatalf("%d INSERTs before any complete read of the INSERT log", calls)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		// after a complete read: dark refreshes keep the cache, new indices go on
+		e.f.mu.Lock()
+		e.f.logDark = true
+		e.f.mu.Unlock()
+		for i := 0; i < 4; i++ {
+			e.clock.Add(windowUsesTTL)
+			lo := int64(7 + 4*i)
+			if _, err := writeSpans(w, uint64(2+i), span{lo, lo + 3}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if m.windowRead("units_partial") < 4 || m.windowRead("token") != 0 {
+			t.Fatalf("partial reads %d, token reads %d: want >= 4 and 0", m.windowRead("units_partial"), m.windowRead("token"))
+		}
+		e.clock.Add(time.Hour)
+		e.checkExactlyOnce(t, []span{{3, 22}})
+	})
+}
