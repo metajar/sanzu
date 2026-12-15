@@ -506,7 +506,7 @@ For replacing bad data of a recent day from Kafka. Records are only in `flows-ra
 
 In both cases **delete the rollup rows of the same range too** (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`): the replay runs the materialized views again, so rollup rows left in place are counted twice. See [rebuild a rollup](rollups.md#rebuild-a-rollup-from-raw) for the statements. Delete with mutations (`ALTER TABLE ... DELETE`, [schema.md](schema.md#deleting-raw-rows-gdpr-style)), not a lightweight `DELETE`.
 
-**Clearing the records** (the steps of `clear_dedup_records()` in `tests/insert_faults.py`, measured on ClickHouse 26.8, where a window of 0 disables deduplication but never removes records, and a window of 1 let the cleanup thread remove all but the newest in 90-140 s):
+**Clearing the records** (the steps of `clear_dedup_records()` in `tests/insert_faults.py`, measured on ClickHouse 26.8, where a window of 0 disables deduplication and the cleanup thread then removes every record within one cleanup period, and a window of 1 let the cleanup thread remove all but the newest in 90-140 s):
 
 Preconditions: the deleting mutations are done on every replica (`system.mutations`, `is_done = 1`); Connect is stopped. While the window is 1 nothing written to these tables is deduplicated: an INSERT retried meanwhile is stored twice. So nothing else may write to them (including a DLQ replay).
 Tables: `sanzu.flows_local`, `sanzu.flows_1m_local`, `sanzu.flows_5m_local`, `sanzu.flows_1h_local`.

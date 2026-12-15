@@ -763,7 +763,7 @@ sent again. Report only: nothing here prevents it.
 
 **How (c) is emulated.** `replicated_deduplication_window=0` on `flows_local` and the three rollup
 tables during the fault, reset afterwards. After the window expires, ClickHouse no longer has the
-block's hash; with a window of 0 it does not deduplicate (on 26.8 the records already held are not removed). Either way the resent block's
+block's hash; with a window of 0 it does not deduplicate (on 26.8 the records already held are ignored, and the cleanup thread removes them within one cleanup period). Either way the resent block's
 hash does not stop it (equivalence by ClickHouse's description of the setting; a real expiry after 3,600 s was not
 waited for). Connect, its batches and the `sanzu_ingest` profile are unchanged, so the only
 difference from (a) is that the hash no longer deduplicates.
