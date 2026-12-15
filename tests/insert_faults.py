@@ -3009,21 +3009,23 @@ def rollup_diff(table, hours):
 
 def sketch_diff(where):
     """(sketch, hour, column, raw estimate, sketch estimate) for every hour of the rows matching `where` (a
-    dataset's own exporters) in which a distinct-address sketch disagrees with raw on clickhouse-01. Merging the
+    dataset's own exporters) in which a distinct-address sketch disagrees with raw on the first replica of a shard
+    (each shard's views fill its own sketches; the name carries the replica when there are two). Merging the
     sketch's states gives exactly uniqCombined64(14) of raw over the same rows (checked on a live stack:
     equal for every exporter), so any difference is a lost (or foreign) push. A push repeated into a sketch
     changes nothing, so this finds only shortfalls."""
     out = []
-    for t in SKETCHES:
-        for h, rs, ss, rd, sd in rows(
-                "SELECT toUnixTimestamp(h), a.s, b.s, a.d, b.d FROM (SELECT toStartOfHour(time_received) h, "
-                "uniqCombined64(14)(src_addr) s, uniqCombined64(14)(dst_addr) d FROM sanzu.flows_local WHERE %s GROUP BY h) a "
-                "FULL OUTER JOIN (SELECT toStartOfHour(time_received) h, uniqCombined64Merge(14)(src_addrs) s, "
-                "uniqCombined64Merge(14)(dst_addrs) d FROM sanzu.%s_local WHERE %s GROUP BY h) b USING h "
-                "WHERE a.s != b.s OR a.d != b.d" % (where, t, where)):
-            for col, r, k in (("src_addr", rs, ss), ("dst_addr", rd, sd)):
-                if int(r or 0) != int(k or 0):
-                    out.append((t, int(h), col, int(r or 0), int(k or 0)))
+    for leader in LEADERS:
+        for t in SKETCHES:
+            for h, rs, ss, rd, sd in rows(
+                    "SELECT toUnixTimestamp(h), a.s, b.s, a.d, b.d FROM (SELECT toStartOfHour(time_received) h, "
+                    "uniqCombined64(14)(src_addr) s, uniqCombined64(14)(dst_addr) d FROM %s WHERE %s GROUP BY h) a "
+                    "FULL OUTER JOIN (SELECT toStartOfHour(time_received) h, uniqCombined64Merge(14)(src_addrs) s, "
+                    "uniqCombined64Merge(14)(dst_addrs) d FROM %s WHERE %s GROUP BY h) b USING h "
+                    "WHERE a.s != b.s OR a.d != b.d" % (on(leader, "flows"), where, on(leader, t), where)):
+                for col, r, k in (("src_addr", rs, ss), ("dst_addr", rd, sd)):
+                    if int(r or 0) != int(k or 0):
+                        out.append((t if SHARDS == 1 else "%s on %s" % (t, leader), int(h), col, int(r or 0), int(k or 0)))
     return out
 
 
