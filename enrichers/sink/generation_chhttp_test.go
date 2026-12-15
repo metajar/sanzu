@@ -84,6 +84,8 @@ func TestFinishedUnits(t *testing.T) {
 	}{
 		{"both answered", `{"h":"a","us":["20260301:0:0:5","20260228:3:17:2"]}` + "\n" + `{"h":"b","us":[]}` + "\n", true, 2},
 		{"one did not answer", `{"h":"a","us":["20260301:0:0:5"]}` + "\n", false, 1},
+		{"only another shard's server logged a unit", `{"h":"a","us":[]}` + "\n" + `{"h":"b","us":[]}` + "\n" + `{"h":"c","us":["20260301:0:0:5"]}` + "\n", true, 1},
+		{"one did not answer, another shard's did", `{"h":"a","us":["20260301:0:0:5"]}` + "\n" + `{"h":"c","us":[]}` + "\n", false, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := chReply(t, func(q string) string {
@@ -91,6 +93,9 @@ func TestFinishedUnits(t *testing.T) {
 					if !strings.Contains(q, want) {
 						t.Errorf("no %s in %s", want, q)
 					}
+				}
+				if strings.Contains(q, " IN (") {
+					t.Errorf("reads only some servers: %s", q)
 				}
 				return tc.reply
 			})

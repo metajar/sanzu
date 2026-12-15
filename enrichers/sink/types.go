@@ -388,7 +388,7 @@ type RawRow struct {
 type FinishedQuery struct {
 	Topic         string
 	Shard, Shards int      // Shard 0-based
-	Replicas      []string // the shard's
+	Replicas      []string // the shard's: the answer is complete if they all answered; any server's log counts
 	Since, Until  time.Time
 }
 

@@ -126,14 +126,14 @@ func (g *genCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedU
 	known := true
 	down := map[string]bool{}
 	g.mu.Lock()
-	for _, r := range q.Replicas {
+	for _, r := range g.allReplicas() {
 		down[r] = g.isDown(r)
-		known = known && !down[r]
+		known = known && !(down[r] && slices.Contains(q.Replicas, r))
 	}
 	g.mu.Unlock()
 	var out []FinishedUnit
 	for _, l := range g.log {
-		if (l.ok || g.failed) && !down[l.replica] && slices.Contains(q.Replicas, l.replica) && l.ct.shard == q.Shard+1 && l.ct.shards == q.Shards && !l.at.Before(q.Since) && l.at.Before(q.Until) {
+		if (l.ok || g.failed) && !down[l.replica] && l.ct.shard == q.Shard+1 && l.ct.shards == q.Shards && !l.at.Before(q.Since) && l.at.Before(q.Until) {
 			out = append(out, FinishedUnit{Day: l.ct.day, Partition: l.ct.partition, Gen: l.ct.gen, Index: l.ct.n})
 		}
 	}
@@ -847,10 +847,8 @@ func (b *askRecorder) InsertCreated(ctx context.Context, day, shard int, q []str
 }
 
 // States seed 178: the replica that took an INSERT was dropped with its log. The server the INSERT was sent to
-// (here one of another shard) logged it too, but the sink reads the INSERT log of the shard's replicas only: the
-// unit is used again.
+// (here one of another shard) logged it too: its log proves that the unit was used, and the claim holds.
 func TestUnitLoggedOnlyByTheServerItWasSentTo(t *testing.T) {
-	t.Skip("fails today (states seed 178): waiting for the lead's decision on the fix; remove this line to see it")
 	g := newGenEnv(t)
 	g.ch.logAt = "ch-2-1"
 	w, _ := g.sink(Variant{})
