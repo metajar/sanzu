@@ -147,9 +147,9 @@ type statesSim struct {
 	draining atomic.Bool // the last event is over: every shard takes INSERTs
 	ended    chan struct{}
 	reach    *reach
-	ops      sync.Mutex // one operator action at a time
-	raisedAt time.Time  // the last raise (h.mu)
-	wrong    []string   // violations met on the way (h.mu)
+	ops      chan struct{} // one operator action at a time (a channel: waiting for a mutex would stop the bubble's time)
+	raisedAt time.Time     // the last raise (h.mu)
+	wrong    []string      // violations met on the way (h.mu)
 }
 
 // proc is one Connect process and its view of ClickHouse: latencies on every call, and INSERTs that go on
@@ -175,7 +175,7 @@ func newStatesSim(sc statesScenario, rc *reach) *statesSim {
 	// other INSERTs: the two days of the log, and late data of an older day
 	h.fake.states.days = []int{20260101, 20260102, 20260102, 20251231}
 	s := &statesSim{harness: h, st: sc, slots: make([]*proc, sc.procs), live: make([]bool, sc.procs), avail: make([]int64, sc.partitions),
-		ended: make(chan struct{}), reach: rc}
+		ended: make(chan struct{}), ops: make(chan struct{}, 1), reach: rc}
 	midnight := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).Unix()
 	for p := 0; p < sc.partitions; p++ {
 		kp := &kpart{end: int64(sc.rows), owner: -1}
@@ -522,8 +522,8 @@ func (s *statesSim) outage(pWhole float64) {
 // raised or (the operator forgot) not, and Connect starts again with new processes. lost: the replica that failed
 // for good before ("": none).
 func (s *statesSim) operate(lost string) {
-	s.ops.Lock()
-	defer s.ops.Unlock()
+	s.ops <- struct{}{}
+	defer func() { <-s.ops }()
 	kill := s.chance(0.4)
 	for i := range s.slots {
 		s.mu.Lock()
@@ -785,16 +785,16 @@ func (s *statesSim) run() []string {
 		case k == 5:
 			s.operate(s.loseReplica())
 		case k == 6:
-			s.ops.Lock()
+			s.ops <- struct{}{}
 			s.reach.add("raise_running", 1)
 			s.raiseGen(15*time.Minute, s.dur(time.Second, 2*time.Minute))
-			s.ops.Unlock()
+			<-s.ops
 		case k < 9:
 			s.outage(0.6)
 		default:
-			s.ops.Lock()
+			s.ops <- struct{}{}
 			s.restart()
-			s.ops.Unlock()
+			<-s.ops
 		}
 	}
 	if w := time.Until(end); w > 0 {

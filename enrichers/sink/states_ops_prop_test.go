@@ -233,9 +233,9 @@ func (s *statesSim) onCall() {
 		if !missing || recent {
 			continue
 		}
-		s.ops.Lock() // not while Connect is being stopped or started
+		s.ops <- struct{}{} // not while Connect is being stopped or started
 		s.reach.add("hold_unit_missing_then_raise", 1)
 		s.raiseGen(15*time.Minute, 30*time.Second)
-		s.ops.Unlock()
+		<-s.ops
 	}
 }
