@@ -374,7 +374,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 |---|---|
 | `predecessor` | an earlier block of the same partition is not resolved yet (it is being retried or is held for one of the reasons below) |
 | `visibility` | something the sink must see before it goes on: typically a replica that is down or far behind in replication and holds a committed part, or an INSERT of its own that it cannot confirm (also when the server logs cannot say whether it created a part: "the server logs cannot say whether its INSERT created a part"). **The hold has no timeout** ([what to do](#reasonvisibility-what-to-do)), except for the two cases that proceed and count ([SanzuSinkUnverified](#sanzusinkunverified)) |
-| `window_edge` | rows of the partition were deleted and are being replayed, and the deduplication record of the claim's index is held by some of the tables but not all ([what it is](#window_edge-holds)) |
+| `unit_missing` | a unit the sink itself wrote (an INSERT it got OK for, or one `system.query_log` shows as finished) is not visible in raw: it was deleted, or a replica lost it. The sink never takes an index below it ([what to do](#unit_missing-holds)) |
 | `transient` | ClickHouse keeps failing the INSERT or a lookup (down, overloaded, too many parts, timeouts). The sink retries without limit |
 | `config` | a configuration error: see `SanzuSinkConfigError` |
 
@@ -420,15 +420,15 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
    still knows has answered, it treats the unknown one as dropped. In that test the survivor's replication queue cleared 11 s after the drop,
    the partitions drained in about 106 s, and there were 0 duplicates.
 
-### `window_edge` holds
+### `unit_missing` holds
 
-`reason="window_edge"`: rows of the partition were deleted and are being replayed, and the deduplication record of the claim's index is held by some of raw and the rollups but not all (each table evicts its records on its own). Inserting now would count the flows twice in a rollup or leave it short, so the sink waits.
+**Unreleased: exactly-once delivery mode only. Drafted for the generation design; the exact log text and the raise command are not final.**
 
-**No timeout; it clears by itself.** Once every table has dropped the record: normally within about 30 minutes (twice `identical_retry_timeout` + 1 minute, plus Keeper's cleanup period of up to 5 minutes) while the shard takes INSERTs. On a shard without other INSERTs it ends 5 minutes after raw and every rollup are seen to hold the same records. It also ends when the replicas named in the reason answer again, if that is what it waited for.
+`reason="unit_missing"`: the claim's cell (one Kafka partition, one day, one shard) has a hole: the committed units of the current generation are not exactly 1..N, or fewer than the sink knows it wrote (its own OKs in this process, and the highest index of the generation that `system.query_log` shows as a finished INSERT on this shard). The sink never reuses an index and never takes the smallest unused one, so it holds, with no timeout, and `SanzuSinkPartitionBlocked` fires. Nothing is stored twice and nothing is lost within Kafka's retention (48 h).
 
-**Log.** From about 30 s the Connect log has the WARN `claim is waiting` with `reason` starting `window_edge:`, naming the token, when INSERTs used it, and each table's record count, oldest and newest record and edge (when the guard cannot read, it names the failed read instead). At `sink.visibilityTimeout` the one ERROR `claim holding past the visibility timeout` repeats this with its own advice. Nothing needs doing; do not restart Connect, which starts the wait again. `sanzu_sink_window_reads_total{kind}` counts the guard's reads: `units` steadily, `token` and `edges` only on such replays, and `units_partial` when a replica's INSERT log could not be read.
+**Typical cause.** Raw rows were deleted (a whole unit goes with them) and the generation was not raised before Connect replayed, or a replica that held the only copy of a unit was dropped (`SYSTEM DROP REPLICA`) or lost. **Fix.** Raise the generation (step 3 of [the procedure](#deleting-raw-rows-and-replaying-them-backfill)) with Connect at 0, delete and rebuild the affected hours as that procedure says, then start Connect. TODO(lead): the exact command of the raise script (usage from coder sink-generation-ops). A claim also waits, without sending anything, until the new generation's `usable_from` has passed (15 minutes after the raise).
 
-Residuals: an earlier INSERT with no `system.query_log` row (the log is off or its row expired), or one logged only on a replica that has been silent since the last complete read, is not seen by the guard.
+A silent replica does not make a hole by itself: the sink logs a WARN, counts it and reads again later.
 
 ## SanzuSinkUnverified
 
@@ -494,36 +494,33 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 **Act.** Fix the grant, run the migration, or correct the credentials in the Connect environment (`CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD`, the cluster name). The sink resumes by itself.
 
-## SanzuSinkGhostClimb
+## Deleting raw rows and replaying them (backfill)
 
-**Unreleased: exactly-once delivery mode only.** Warning.
+**Unreleased: exactly-once delivery mode only. Drafted for the generation design: it applies when that code lands.**
 
-**Meaning.** Ghost bumps (`sanzu_sink_ghost_bumps_total`) in every 2-minute window for 10 minutes. The sink keeps finding unit tokens whose deduplication record outlived its rows: an INSERT under them returns OK, stores nothing, and after one settle (10 s) the sink takes the next index ([delivery.md](delivery.md#deleting-raw-rows-and-replaying-them)). The cause is rows removed inside the deduplication window (an hour) from days the sink still writes or is replaying: `ALTER TABLE ... DELETE`, `TRUNCATE`, `DROP PARTITION` or `DETACH PARTITION`.
+For replacing bad data of a recent day from Kafka, and also after restoring from a backup or losing a replica. The records must still be in `flows-raw` (48 hours). The sink never reuses a unit index: the token and the rows carry a **generation** that every lookup reads from ClickHouse (`sanzu.sink_generation`), and an operator raises it after any manual change to raw or a rollup. Without the raise the sink holds (`unit_missing`) rather than guess.
 
-**Impact on accuracy.** None: nothing is lost or stored twice. The partitions lag by about 10 s per ghost, per partition-day-shard cell and Connect process. A climb also waits (`reason="visibility"`) while a replica of the shard is down. Lag that outlasts the 48 h of `flows-raw` would lose records.
+1. Scale Connect to 0. Check `system.processes` on every replica: no INSERT by `sanzu_ingest` is running.
+2. Delete the same whole hours from raw (`flows_local`) and from all five view targets (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`, `flows_distinct_5m_local`, `flows_distinct_1h_local`), with `mutations_sync = 2`. The replay runs the materialized views again, so rows left in a rollup are counted twice ([rebuild a rollup](rollups.md#rebuild-a-rollup-from-raw)).
+3. Raise the generation: insert a row into `sanzu.sink_generation` with `gen = greatest(now, max(gen) + 1)` (the unix time of the raise, so a restored backup cannot lead to an old value being used again) and `usable_from = now + 15 min`. Check that every replica shows it. The 15 minutes cover a send of the old generation that is still in flight (30 s lookup age, up to 10 minutes of identical retries, 30 s INSERT) and leave no part young enough to be healed. TODO(lead): the exact command or script usage.
+4. Reset the consumer group `sanzu-connect` on `flows-raw` to a time before the bad data (`kafka-consumer-groups.sh --reset-offsets --to-datetime ... --execute`) and start Connect. It holds until `usable_from`, then replays. Rows of older generations count as stored; their units are ignored.
+5. Compare raw with the rollups ([reconciliation](rollups.md#reconciliation-raw-against-the-rollups)). After a lost replica, rebuild those hours from raw.
 
-**Check.** Connect's log, `claim climbed deduplication records without rows` (WARN, with partition, day, shard, ghosts, stall). Was raw deleted or replayed in the last hour? `system.mutations` and `system.query_log`. Consumer lag.
+Deleting from a day that is neither written nor replayed needs no raise. A GDPR-style delete on a current day does: it can remove a whole small unit.
 
-**When it is benign.** After a deliberate delete or a backfill of the range, while lag is falling: do nothing. Records expire relative to each table's newest record (the time window) and by count, not an hour after they were written: with no INSERTs into a table nothing expires, so the alert clears only as Connect writes. A restarted Connect climbs the ones still alive again, so do not restart it to clear this. If nobody removed rows, treat it as a finding: note the log lines and check `system.part_log` for dropped or detached parts.
+**Do not touch Keeper's deduplication records or `replicated_deduplication_window`.** Never clear the records, and never change the window on these tables while Connect runs, nor on one table and not the others: each table deduplicates only against its own records, and a raw block that is deduplicated still pushes its materialized views, so tables holding different records can double-count or shorten the rollups. The generation, not Keeper's records, is what makes a replay safe after Keeper lost its data or was restored from an old snapshot: raise it as above.
 
-**Panels.** No panel shows the ghost counter; *Pipeline health*, *Consumer lag per partition* shows the effect.
+**What can still go wrong** (the design's table; none of it is verified here):
 
-**Act.** Stop removing rows of days Connect still writes. Before the next such delete, follow the procedure below. Do not touch Keeper to shorten a climb (see below).
+| Case | Result | How it shows |
+|---|---|---|
+| Raise forgotten; whole units deleted by any command, at any age | The sink holds before any send | `unit_missing`, `SanzuSinkPartitionBlocked` |
+| Same, but the `query_log` rows are lost or only on a silent replica, after `DROP PARTITION` | A rollup is short | `SanzuRollupMismatch` only |
+| Part of a unit deleted, rollups left alone, then replayed | A rollup counts twice. No check can see this: the index is new | `SanzuRollupMismatch` only |
+| `DROP REPLICA` loses a committed unit | Holds until a raise | `unit_missing` |
+| A process frozen for more than 15 minutes between its age check and its send | Raw duplicate | `SanzuProvenanceDuplicates` |
 
-### Deleting raw rows and replaying them (backfill)
-
-For replacing bad data of a recent day from Kafka. Records are only in `flows-raw` for 48 hours. Either:
-
-- **(a) Waiting does not work.** With Connect stopped, deduplication records do not expire: ClickHouse expires them relative to each table's newest record, not the clock, so waiting does not clear them. The procedure for deleting and replaying raw rows on an exactly-once deployment is being redesigned; until then, do not delete and replay raw rows that are still inside the deduplication window.
-- **(b) Delete and replay at once.** Stop Connect, delete, reset the consumer group, start Connect. The deleted rows' deduplication records are ghosts, which the sink steps past at one settle (about 10 s) per partition-day-shard cell and Connect process (`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](#sanzusinkghostclimb)); the records expire an hour after they were written.
-
-**Never clear the deduplication records or set `replicated_deduplication_window` to 0 on a running exactly-once deployment.** If it was done (or Keeper lost its data, was restored from an old snapshot, or the tables were restored or re-created under new Keeper paths), expect claims replaying tokens used before to wait with `reason=window_edge` for up to about 1 hour plus 11 minutes (until the cleared tokens leave the time window); nothing is lost within Kafka's retention.
-
-**Do nothing to Keeper's records.** Do not clear them, and never change `replicated_deduplication_window` on these tables while Connect runs, nor on one table and not the others. Each table (`flows_local` and each rollup local) deduplicates only against its own records, and a raw block that is deduplicated still pushes its materialized views. Tables that hold different records can therefore take a re-sent block under a reused token in one rollup and not in another: the rollups end up double-counted or short, with raw exact and nothing counted.
-
-In both cases **delete the rollup rows of the same range too** (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`): the replay runs the materialized views again, so rollup rows left in place are counted twice. See [rebuild a rollup](rollups.md#rebuild-a-rollup-from-raw) for the statements. Delete with mutations (`ALTER TABLE ... DELETE`, [schema.md](schema.md#deleting-raw-rows-gdpr-style)), not a lightweight `DELETE`.
-
-To replay, reset the group `sanzu-connect` on `flows-raw` to a time before the bad data while Connect is stopped (`kafka-consumer-groups.sh --reset-offsets --to-datetime ... --execute`). Rows still in raw are found stored and are not inserted again. Afterwards check the rollups against raw ([reconciliation](rollups.md#reconciliation-raw-against-the-rollups)).
+So a visible hold is not absolute for undocumented deletes: only `SanzuRollupMismatch` sees some of them.
 
 ## SanzuConnectRestartLoop
 

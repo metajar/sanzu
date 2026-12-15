@@ -149,7 +149,6 @@ There are two sets of alerts, and thresholds in both are starting points. The [o
 | `SanzuSinkConfigError` | **unreleased, exactly-once mode.** The ClickHouse sink got a configuration-class error (grant, table, credentials) |
 | `SanzuSinkForeignOffsets` | **unreleased, exactly-once mode.** In the last 15 m the sink found a block's `flows-raw` partition and offset already held by another row in `sanzu.flows` ([runbook](docs/operations-runbook.md#sanzusinkforeignoffsets)) |
 | `SanzuSinkDedupWindowShort` | **unreleased, exactly-once mode.** The deduplication count window of a table spans under 32 min (critical: 16) at the INSERT rate the sink measured; below 16 min it counts instead of re-sending ([runbook](docs/operations-runbook.md#sanzusinkdedupwindowshort)) |
-| `SanzuSinkGhostClimb` | **unreleased, exactly-once mode.** For 10 minutes the sink kept stepping past deduplication records without rows (rows deleted within the last hour); nothing is lost, partitions lag ([runbook](docs/operations-runbook.md#sanzusinkghostclimb)) |
 | `SanzuProvenanceDuplicates` | **unreleased.** A replica's raw table holds a row beyond the first for one `flows-raw` record in the closed hours of the last 3 days, for 5 m |
 | `SanzuProvenanceCheckStale` | **unreleased.** A replica has recorded no provenance duplicate check for over 1 h |
 

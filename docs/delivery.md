@@ -80,7 +80,7 @@ crash (verifier, 3b0a7da).
    rows twice.
 2. Raw retention must outlast Kafka retention plus the longest consumer lag. The chart checks `retentionHours` + 24 h against the 15-day raw TTL
    (360 h). If a replayed row has already expired from raw, it is stored again and counted again in `flows_1h` (365 days). Rows with
-   `time_received` = 0 land in 1970 and expire at once; replays of them always re-insert.
+   `time_received` = 0 land in 1970 and expire at once; replays of them always re-insert. With the generation design (drafted), a row older than raw's TTL minus 2 days (13 days with the shipped 15-day TTL, and 1970, for example) is sent to the DLQ instead of raw, because parts of such a day expire one by one and the holes would hold the cell for ever. TODO(lead): the DLQ reason text and the counter name (U2).
 3. A partition waits while the sink cannot read something it must see: a replica holding a committed part is down or does not answer, parts are
    still being fetched, or the sink's own INSERT cannot be confirmed ([Holds](#holds)). **This wait has no timeout** once the claim's INSERT has
    returned OK, or while Keeper lists a committed part of that day that no answering replica holds, or while the lookup is incomplete and Keeper has not vouched for it: the sink waits rather than risk a duplicate,
@@ -119,35 +119,24 @@ crash (verifier, 3b0a7da).
    ([sizing and arithmetic](../deploy/helm/README.md#memory)). The Docker stack's Keeper (`mem_limit: 512m`, soft limit 460.8 MiB) holds the baseline (one shard 52 MB, the 2-shard compose 104 MB, on top of about 200 MiB of base RSS). Taking base RSS and no
    log cache, it reaches its soft limit at about 25 INSERT/s per shard on one shard and about 12.6 per shard on the 2-shard compose ((460.8 - 201) MiB / 500 B = 545,000 records over 6 tables x shards x 3600 s); the log caches (unmeasured at this size) lower that. Docker is a dev/test stack, not sized for the full window.
 8. Never `ALTER` an insert materialized view (`MODIFY QUERY`, `MODIFY COMMENT`, `SQL SECURITY`, ...) while Connect runs. On ClickHouse 26.8, an MV's deduplication id includes the view's identity, which is its name after CREATE, ATTACH or a restart but its UUID after any ALTER on the MV in that server process (from the ClickHouse 26.8.55.16 source, `InsertDeduplication.cpp`, found in wave-b's work). A block re-sent across the ALTER then counts twice in the rollups. Procedure: stop Connect (scale to 0), ALTER, then RENAME the view away and back (back to the name form), then start Connect. Sanzu's migrations do this, and `make test` rejects a migration that ALTERs an insert MV without the rename pair (`tests/migrations_mv_alter.sh`).
-9. Do not remove raw rows that were written within the last hour of a day that Connect still writes or will replay, unless you follow
+9. Do not remove raw rows of a day that Connect still writes or will replay, unless you follow
    [Deleting raw rows and replaying them](#deleting-raw-rows-and-replaying-them). This covers `ALTER TABLE ... DELETE`, `TRUNCATE`,
    `DROP PARTITION` and `DETACH PARTITION`.
 
 ### Deleting raw rows and replaying them
 
-The realistic case: bad data reached a recent day, you delete that day's raw rows and replay them from Kafka (a backfill).
+**Drafted for the generation design; applies when that code lands.**
 
-ClickHouse keeps the deduplication record of an INSERT after its rows are deleted, for
-`replicated_deduplication_window_seconds` (3,600 s: the ClickHouse 26.8 default, which migration 0216 sets explicitly with the 250,000-block window). The sink's tokens
-repeat per cell, so rows written in the last hour leave records without rows behind ("ghosts"). An INSERT that lands on a ghost is
-deduplicated: it returns OK and stores nothing. The sink waits one settle (about 10 s), takes the next index and tries again, so a replay
-climbs the ghosts at about 10 s each, per partition-day-shard cell and per Connect process. An index is taken as a ghost only when Keeper lists no
-committed part of the day that the lookup did not read, and passing a ghost already recorded also needs every replica of the shard that Keeper knows to answer, so a
-climb waits while such a replica is down. Nothing is lost or stored twice; the partitions lag
-(`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](operations-runbook.md#sanzusinkghostclimb)).
-
-How long that takes, reasoned from the index rule and not measured as a backfill: typically about nothing, because the records still alive sit at the top of the
-index range (the last hour's INSERTs), and a replay that restarts at index 0 rarely climbs that high before they expire. The worst case is about an hour of the shard's INSERT activity per cell, all partitions in
-parallel: the records expire relative to each table's newest record, not the clock. Measured on smaller cases: 20 ghosts cost 168 s of stall summed over 6
-claims (57 s at most for one claim), and a simulated 66 ghosts cost 11 minutes.
-
-There is no tested way to avoid the stall. With Connect stopped, deduplication records do not expire: ClickHouse expires them relative to each table's newest record, not the clock, so waiting does not clear them. The procedure for deleting and replaying raw rows on an exactly-once deployment is being redesigned; until then, do not delete and replay raw rows that are still inside the deduplication window. Do nothing to Keeper's
-records instead: the tables deduplicate each against their own records, so records cleared on some and not others can leave the rollups double-counted or
-short. Why the rollups of the range have to be deleted too is in the
-[runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
+The realistic case: bad data reached a recent day, you delete that day's raw rows and replay them from Kafka (a backfill). The sink never reuses a unit
+index, so it does not depend on ClickHouse's deduplication records for this: every token and every row carries a **generation**, read from
+`sanzu.sink_generation` on every lookup, which an operator raises after any manual change to raw or a rollup. The steps (Connect at 0, delete the same
+whole hours from raw and the five view targets, raise the generation with `usable_from` 15 minutes ahead, reset the consumer group, start Connect,
+compare with the rollups) are in the [runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill). If you forget the raise, the sink holds
+(`unit_missing`) instead of storing anything. Do nothing to Keeper's records: the tables deduplicate each against their own records, so records cleared on
+some and not others can leave the rollups double-counted or short.
 
 A delete of single addresses ([schema.md](schema.md#deleting-raw-rows-gdpr-style)) normally removes only part of an INSERT's rows, so the unit
-stays visible and there is no ghost (an INSERT whose rows all matched would leave one).
+stays visible, so no unit goes missing (an INSERT whose rows all matched would remove its unit: raise the generation first, as above).
 
 ### Redpanda Connect patch
 
@@ -171,11 +160,11 @@ Besides the conditions above, exactly-once rests on these, and can fail when the
   hides it (above). The reconciliation reports the difference.
 - **A process frozen longer than the deduplication window** between the lookup-age check (30 s) and the send of an INSERT: the record that would
   have stopped it has expired.
-- **The proof behind every ghost bump**: an index whose rows and unit are still invisible a settle (10 s) after an OK, on a lookup for which
-  Keeper lists no committed part of the day that no answering replica holds, is taken to have no rows. This rests on Keeper listing every
-  committed part: a part's node and its deduplication record are written in one multi-request (from a reading of the ClickHouse 26.8.55.16
-  source).
-- **The ghost cache is per process**: a restarted Connect climbs the ghosts that are still live again.
+- **A process frozen for more than 15 minutes** between its age check and its send, after the generation was raised, can store a raw duplicate
+  (`SanzuProvenanceDuplicates`).
+- **A visible hold is not absolute for undocumented deletes.** What the sink can see is the units its lookup and `system.query_log` show. A delete
+  it cannot see (a partial delete of a unit followed by a replay, `query_log` rows lost, or logged only on a silent replica, after `DROP PARTITION`)
+  leaves a short or doubled rollup that only `SanzuRollupMismatch` reports.
 
 ### Out of scope
 
@@ -195,7 +184,7 @@ records, which are re-produced with new offsets and so stored again.
 3. **Look up, then insert.** Before inserting, the sink asks ClickHouse which of the claim's (partition, offset) pairs are already stored, and
    which units its cell holds, through the `prov_units` projection (a bitmap of stored offsets per day, partition, 1024-offset bucket and
    `sanzu_unit`; [schema](schema.md)). It sends only the rest, with
-   `insert_deduplication_token = <topic>:<partition>:d<YYYYMMDD>:u<n>:s<shards>`, and writes `sanzu_unit = n+1` in every row (item 6).
+   `insert_deduplication_token = <topic>:<partition>:d<YYYYMMDD>:g<gen>:u<n>:s<shard>of<S>` (`g<gen>` the generation, `s<shard>of<S>` the shard and the shard count), and writes `sanzu_unit = gen<<32 | n+1` (`UInt64`) in every row (item 6).
    Each claim is sent as **one INSERT parsed as one block**: the sink sets `input_format_parallel_parsing=0`, `max_insert_block_size=1048576`
    and `max_insert_block_size_bytes=0` on every INSERT itself. The reason: on ClickHouse 26.8 an HTTP INSERT body larger than 10 MiB
    (`min_chunk_bytes_for_parallel_parsing`) is parsed in chunks when `input_format_parallel_parsing=1` (the default) and each chunk gets its
@@ -207,13 +196,19 @@ records, which are re-produced with new offsets and so stored again.
    heals the rollups, because the raw part is recognised and the views push again.
 5. **Verify.** After every INSERT the next lookup shows what is stored. A row leaves the work list when it is visible in a committed part or
    was dead-lettered by this writer, or in the counted cases under [Holds](#holds).
-6. **The unit index is the fence.** A *cell* is one Kafka partition, one day and one shard. Every claim INSERT of a cell carries an index `n`:
-   the smallest index not used by a committed unit that the lookup saw (and not a ghost this process has proved). With no ghosts that is simply
-   the number of committed units, read in the same query as the stored offsets. A writer whose view is out of date (a zombie after a rebalance,
-   a hole in its Kafka stream, an identical retry, a lagging replica) lands on an index that is already used, so Keeper drops its INSERT and its
-   next lookup shows what the winner stored. It replaces the pre-release first-offset tokens. The fence lasts as long as ClickHouse remembers the
-   token (3,600 s).
-   DLQ replay is different: a row that brings its own token keeps it (with `:v<n>` after a lost claim).
+6. **The unit index is the fence.** A *cell* is one Kafka partition, one day and one shard. The *generation* `G` is the highest `gen` any answering replica
+   reports from `sanzu.sink_generation` (no row: 0). Every claim INSERT of a cell carries an index `n`: the committed units of generation `G` must be exactly
+   1..N, and the claim is sent at `n = N`. A hole holds the claim; the sink never takes the smallest unused index and never steps past an index (there are
+   no ghosts and no climbing). A writer whose view is out of date (a zombie after a rebalance, a hole in its Kafka stream, an identical retry, a lagging
+   replica) lands on an index that is already used, so Keeper drops its INSERT and its next lookup shows what the winner stored. Before sending, the sink also
+   needs every replica of the shard to have answered, or Keeper to vouch for the lookup (no timeout), and that the cell's highest known index is not above N: it takes
+   the larger of the OKs this process got in the cell and one more than the highest index of `G` that `system.query_log` shows as a finished INSERT on the shard; if N is
+   below it a unit is missing and the claim holds (`unit_missing`). Nothing is sent before the generation's `usable_from`. Rows of older generations count as stored and their
+   units are ignored. After an OK at `n` the sink waits for N > n and sends what is left at the new N; if two OKs in a row store none of the claim's rows it asks
+   whether the INSERT created a part (deduplicated: go on; created or unknown: hold), never "treated as stored". Because an index is never reused, the fence
+   does not depend on how long ClickHouse remembers a token: Keeper's records matter only for races and identical retries, where they are fresh. It replaces
+   the pre-release first-offset tokens.
+   DLQ replay is different: a row that brings its own token keeps it, with `:g<G>` added, and a lost claim holds instead of taking `:v<n>`.
 7. **Hits are confirmed.** Whenever a lookup finds hits, a Detail query checks that each is in a committed part and that `time_received`
    matches. A hit held by another identity (a recreated topic, a manual INSERT with the same offset) is counted
    (`sanzu_sink_foreign_offsets_total`) and the row is inserted ([runbook](operations-runbook.md#sanzusinkforeignoffsets)). A unit is counted
@@ -227,11 +222,8 @@ The sink waits, rather than guess, when it cannot tell what is stored. A held cl
 
 - **A visibility or evidence gap**: a replica does not answer, parts are still being fetched, a unit's part cannot be judged, Keeper lists a
   committed part that no answering replica holds, or a lookup hit or counted unit cannot yet be confirmed.
-- **A deduplication-window edge** (WARN reason starting `window_edge:`, gauge reason `window_edge`, its own reason, not `visibility`): after rows were deleted inside the window, the sink
-  may have to re-send under a token whose record sits at the edge of the window, where raw and a rollup can briefly disagree (one still holds the
-  record, the other no longer does). It holds the claim until the token is clearly inside, or clearly outside, every table's window. See
-  [the runbook](operations-runbook.md#window_edge-holds). Residuals: an earlier INSERT with no `system.query_log` row (the log is off or its row
-  expired), or one logged only on a replica that has been silent since the last complete read, is not seen.
+- **A missing unit** (gauge reason `unit_missing`): a unit the sink wrote is not visible in raw (deleted, or a replica lost it). No timeout; raise the
+  generation as the [runbook](operations-runbook.md#unit_missing-holds) says. The sink also waits, sending nothing, until the generation's `usable_from`.
 - **An unknown insert outcome**: an INSERT returned OK, its rows do not show up, and `system.part_log` cannot say whether it created a part or
   was deduplicated. No timeout.
 
@@ -268,8 +260,8 @@ the 6-7 ms were measured with its predecessor `prov_bm`, which had no `sanzu_uni
 Rows per INSERT before and after unit tokens (`make bench-loadtest LOADTEST_RATE=8000 LOADTEST_DURATION=180`, Docker, one shard): about 1,630 before (7,786 rows/s at 4.78 INSERTs/s, quiet host) and about 2,110 after (7,855 rows/s at 3.72 INSERTs/s, PASS), with no duplicate, unverified block or error in either run. Fewer, larger INSERTs: a claim waits for its lookup, so more rows gather behind it.
 A lookup at the top of a synthetic end-of-day cell (17,000 units) reads 0.69 MB in 104-181 ms, using the `prov_units` projection for
 both of its halves (an earlier build of the query read 22.1 MB in 163-277 ms), and costs the sink 2.9 MB and 49,000 allocations (earlier: 17 MB,
-109,000). Reading Keeper's list of parts adds about 35-70 ms with both replicas up and 110-130 ms with one down; it happens on settle, ghost
-and hold decisions, and on every lookup of a shard while one of its replicas is silent.
+109,000). Reading Keeper's list of parts adds about 35-70 ms with both replicas up and 110-130 ms with one down; it happens on hold
+decisions, and on every lookup of a shard while one of its replicas is silent.
 Measured against at-least-once
 ([benchmarks/exactly-once.md](benchmarks/exactly-once.md), unreleased, one shard): at 8,000 flows/s the same throughput, about 40 % less
 Connect CPU and about twice the ClickHouse CPU per row (about +5 % across Connect, ClickHouse and Keeper); at a 50,000 flows/s target
@@ -283,20 +275,18 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | Metric | Meaning |
 |---|---|
 | `sanzu_sink_rows_total{result}` | rows `inserted`, `already_stored` (duplicates prevented) or sent to the `dlq` |
-| `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `window_edge`, `transient`, `config` |
+| `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `unit_missing`, `transient`, `config` |
 | `sanzu_sink_unverified_blocks_total`, `sanzu_sink_rollups_unverified_total` | the guarantee may have been broken for a block / a rollup could not be verified (critical) |
 | `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
-| `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total`, `sanzu_sink_settles_total` | races lost to another writer, offsets held by another identity, settle waits |
-| `sanzu_sink_ghost_bumps_total` | unit indices skipped because their deduplication record had no rows (no labels) |
+| `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total` | races lost to another writer, offsets held by another identity |
 | `sanzu_sink_dedup_window_span_seconds{shard,table}` | how long the count window keeps a record at the INSERT rate measured from Keeper's counters (a fresh or quiet table reports the 1 h cap); `SanzuSinkDedupWindowShort` fires under 32 min (critical under 16; thresholds assume `identical_retry_timeout` 10m) |
-| `sanzu_sink_window_reads_total{kind}` | the window-edge guard's reads: `units`, `units_partial` (a replica's INSERT log could not be read), `token`, `edges` |
 | `sanzu_sink_errors_total{class}` | `config` errors alert at once |
 | `sanzu_sink_lookup_seconds`, `sanzu_sink_insert_seconds`, `sanzu_sink_insert_rows`, `sanzu_sink_detail_lookups_total` | lookup and INSERT cost |
 | `sanzu_block_in_flight_rows`, `sanzu_block_budget_wait_seconds` | the memory budget |
 | `sanzu_provenance_duplicate_rows`, `sanzu_provenance_check_age_seconds` | the scheduled check for duplicate (partition, offset) pairs in raw ([migration 0204](schema.md)) |
 
 Alerts: SanzuSinkPartitionBlocked, SanzuSinkUnverified, SanzuSinkConfigError, SanzuSinkForeignOffsets, SanzuProvenanceDuplicates,
-SanzuProvenanceCheckStale, SanzuRollupMismatch, and SanzuSinkGhostClimb (warning: ghost bumps in every 2-minute window for 10 minutes).
+SanzuProvenanceCheckStale, SanzuRollupMismatch.
 Each has an entry in the [runbook](operations-runbook.md).
 
 ## Choosing a mode, and changing it
@@ -318,7 +308,7 @@ lightweight `DELETE` on raw (see [schema](schema.md)).
 
 ### What at-least-once mode gets
 
-The sink changes (unit tokens, holds, ghost records) do not affect at-least-once mode: `pipeline-at-least-once.yaml` inserts through Connect's
+The sink changes (unit tokens, generations, holds) do not affect at-least-once mode: `pipeline-at-least-once.yaml` inserts through Connect's
 `http_client` output, not the sink. It only gets the column `sanzu_unit` (0 in its rows) and the projection `prov_units` from the migrations,
 and the [`kafka_franz` patch](#redpanda-connect-patch) in the Sanzu Connect image.
 

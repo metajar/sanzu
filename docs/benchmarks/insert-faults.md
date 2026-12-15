@@ -176,7 +176,7 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 ([delivery.md](../delivery.md#redpanda-connect-patch)). Results with the fix:
 <!-- TODO(lead): test-eo-faults results with unit tokens -->
 
-**The harness clears all deduplication records between faults, symmetrically (exactly-once).** This is test hygiene, not an operator procedure
+**The harness clears all deduplication records between faults, symmetrically (exactly-once).** (Drafted for the generation design: the harness then raises the generation once per fault, with `usable_from` = now and Connect stopped, instead of clearing records; the paragraph describes the current harness until that lands.) This is test hygiene, not an operator procedure
 ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill): nothing there touches the records). Without it each fault's
 deleted rows leave ghost records that every new Connect climbs at 10-15 s per ghost and cell, up to 2.5 minutes per cell measured and growing with
 every fault, which makes the matrix infeasible. Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
