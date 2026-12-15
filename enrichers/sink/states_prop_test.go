@@ -517,7 +517,8 @@ func (s *statesSim) operate() {
 		s.kparts[p].owner = -1
 		s.mu.Unlock()
 	}
-	if s.chance(0.2) {
+	raise := s.chance(0.2)
+	if raise {
 		s.dropDay()
 	}
 	del, lose, rewind := s.chance(0.5), s.chance(0.5), s.chance(0.8)
@@ -542,6 +543,7 @@ func (s *statesSim) operate() {
 		}
 		if del {
 			s.reach.add("delete_replay", 1)
+			raise = true
 			s.note("DELETE p%d [%d..%d]", p, lo, hi)
 			s.fake.deleteRows(int32(p), lo, hi)
 			s.fake.mu.Lock()
@@ -563,6 +565,15 @@ func (s *statesSim) operate() {
 			s.kparts[p].committed = lo
 			s.mu.Unlock()
 		}
+	}
+	if raise {
+		wait := time.Duration(0)
+		if s.chance(0.5) {
+			wait = 15 * time.Minute
+		}
+		s.fake.raise(wait, 5*time.Second)
+		s.reach.add("raise", 1)
+		time.Sleep(6 * time.Second) // the operator checks that every replica that is up shows it
 	}
 	if lose {
 		s.lose()

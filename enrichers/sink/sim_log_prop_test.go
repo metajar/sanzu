@@ -1,0 +1,145 @@
+package sink
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+// The fake's logs answer as the server's do (ch_http.go InsertCreated, ch_finished.go): what is not flushed, on a
+// replica that is down, of another shard or an INSERT that failed does not count.
+func TestFakeServerLogs(t *testing.T) {
+	ctx := context.Background()
+	clock := newVClock()
+	f := newFakeR(clock, 1, 2, 2, faultCfg{rollups: 1})
+	at := clock.Now()
+	entry := func(shard, n int, rep string, flushed time.Duration, finished bool) queryRow {
+		ct, ok := parseClaimToken(UnitToken("flows-raw", 3, 20260101, 7, n, shard, 2))
+		if !ok {
+			t.Fatal("token")
+		}
+		return queryRow{ct: ct, replica: rep, at: at, flushed: at.Add(flushed), finished: finished}
+	}
+	high := func(shard int) (int, bool) {
+		t.Helper()
+		us, known, err := f.FinishedUnits(ctx, FinishedQuery{Topic: "flows-raw", Shard: shard, Shards: 2, Replicas: f.reps[shard], Since: at.Add(-time.Minute), Until: at.Add(time.Minute)})
+		if err != nil || len(us) > 1 {
+			t.Fatal(us, err)
+		}
+		if len(us) == 0 {
+			return -1, known
+		}
+		if us[0].Partition != 3 || us[0].Day != 20260101 || us[0].Gen != 7 {
+			t.Fatalf("%+v", us[0])
+		}
+		return us[0].Index, known
+	}
+	f.logs.queries = []queryRow{
+		entry(0, 1, "ch-1-1", 0, true),
+		entry(0, 2, "ch-1-2", 0, true),
+		entry(0, 4, "ch-1-1", 0, false),
+		entry(1, 9, "ch-1-1", 0, true), // sent through a replica of the other shard
+		entry(0, 3, "ch-1-1", time.Minute, true),
+	}
+	if n, known := high(0); n != 2 || !known {
+		t.Errorf("high %d known %v, want 2 true", n, known)
+	}
+	if n, _ := high(1); n != -1 {
+		t.Errorf("shard 2: %d, want none: its replicas logged nothing", n)
+	}
+	f.logs.countFailed = true
+	if n, _ := high(0); n != 4 {
+		t.Errorf("with the failed INSERTs: %d, want 4", n)
+	}
+	f.logs.countFailed = false
+	f.down["ch-1-2"] = at.Add(30 * time.Second)
+	if n, known := high(0); n != 1 || known {
+		t.Errorf("a replica down: high %d known %v, want 1 false", n, known)
+	}
+	clock.Add(2 * time.Minute)
+	if n, known := high(0); n != 3 || !known {
+		t.Errorf("flushed, and the replica back: high %d known %v, want 3 true", n, known)
+	}
+
+	// InsertCreated
+	now := clock.Now()
+	for _, tc := range []struct {
+		name           string
+		parts          []partRow
+		ended          map[string]time.Time
+		down           bool
+		created, known bool
+	}{
+		{name: "nothing logged"},
+		{name: "created", parts: []partRow{{"b", "ch-1-1", now, true}}, created: true, known: true},
+		{name: "created, not flushed", parts: []partRow{{"b", "ch-1-1", now.Add(time.Minute), true}, {"a", "ch-1-1", now, false}},
+			ended: map[string]time.Time{"b": now.Add(time.Minute)}},
+		{name: "all logged, a replica down", parts: []partRow{{"a", "ch-1-1", now, false}, {"b", "ch-1-1", now, false}}, down: true, known: true},
+		{name: "one attempt not logged, ended long ago", parts: []partRow{{"a", "ch-1-1", now, false}}, known: true},
+		{name: "one attempt not logged, a replica down", parts: []partRow{{"a", "ch-1-1", now, false}}, down: true},
+	} {
+		f.logs.parts, f.logs.ended, f.down = tc.parts, tc.ended, map[string]time.Time{}
+		if tc.down {
+			f.down["ch-1-2"] = now.Add(time.Hour)
+		}
+		created, known, err := f.InsertCreated(ctx, 20260101, 0, []string{"a", "b"})
+		if err != nil || created != tc.created || known != tc.known {
+			t.Errorf("%s: created %v known %v err %v, want %v %v", tc.name, created, known, err, tc.created, tc.known)
+		}
+	}
+
+	// generations: a replica that is down shows a raise once it is back, and the next one is higher
+	f.down = map[string]time.Time{"ch-2-1": now.Add(time.Hour)}
+	g1 := f.raise(time.Minute, 0)
+	if a, b := f.genOf("ch-1-1").Gen, f.genOf("ch-2-1").Gen; a != g1 || b != 0 {
+		t.Errorf("generations %d and %d, want %d and 0", a, b, g1)
+	}
+	if g2 := f.raise(0, 0); g2 != g1+1 {
+		t.Errorf("second raise %d, want %d", g2, g1+1)
+	}
+}
+
+// An INSERT is logged as finished when the server finished it, also when the answer is lost or it was deduplicated.
+func TestFakeLogsWhatTheServerDid(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name     string
+		cfg      faultCfg
+		again    bool
+		finished int
+	}{
+		{"ok", faultCfg{}, false, 1},
+		{"deduplicated", faultCfg{}, true, 2},
+		{"answer lost", faultCfg{pLostReply: 1}, false, 1},
+		{"connection lost before any effect", faultCfg{pErrBefore: 1}, false, 0},
+		{"unknown outcome", faultCfg{p319: 1}, false, 0},
+		{"a rollup push failed", faultCfg{pMVFail: 1, rollups: 1}, false, 0},
+	} {
+		f := newFake(newVClock(), 1, 1, tc.cfg)
+		req := InsertRequest{Rows: []*Row{{Offset: 1, Time: t0}}, Gen: 5, Unit: 1, Token: UnitToken("flows-raw", 0, 20260101, 5, 0, 0, 1), QueryID: "q", Day: 20260101}
+		n := 1
+		if tc.again {
+			n = 2
+		}
+		for i := 0; i < n; i++ {
+			if err := f.Insert(ctx, req); errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+		}
+		got := 0
+		for _, q := range f.logs.queries {
+			if q.finished {
+				got++
+			}
+		}
+		if got != tc.finished || len(f.logs.queries) != n {
+			t.Errorf("%s: %d of %d rows finished, want %d of %d", tc.name, got, len(f.logs.queries), tc.finished, n)
+		}
+		for _, p := range f.parts {
+			if p.gen != 5 || p.unit != 1 {
+				t.Errorf("%s: part of generation %d unit %d", tc.name, p.gen, p.unit)
+			}
+		}
+	}
+}

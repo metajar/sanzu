@@ -75,7 +75,7 @@ type fpart struct {
 	shard       int
 	day         int
 	token       string
-	unit        uint32 // sanzu_unit of its rows (one INSERT, one unit)
+	gen, unit   uint32 // sanzu_unit of its rows (one INSERT, one unit)
 	rows        []frow
 	mvDropped   bool // the INSERT that created it was cancelled after the raw commit (rollup pushes lost)
 	local       string
@@ -114,9 +114,8 @@ type fakeCH struct {
 	S     int
 	reps  [][]string
 
-	// created: per INSERT attempt (query id) whether it created a committed raw part (part_log NewPart
-	// without error) or not (deduplicated, or an uncommitted 319 part). Absent: no log entry.
-	created map[string]bool
+	// logs: system.query_log, system.part_log and sanzu.sink_generation (sim_log.go)
+	logs serverLogs
 	// script (test hook): forces the outcome of an INSERT before the random faults are drawn
 	script func(req InsertRequest) *scripted
 	// mislabel (test hook): the identity a row is stored under (its JSON says another partition,
@@ -186,7 +185,7 @@ func newFake(clock *vclock, seed int64, S int, cfg faultCfg) *fakeCH {
 // newFakeR: R replicas per shard.
 func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 	f := &fakeCH{clock: clock, rng: rand.New(rand.NewSource(seed)), cfg: cfg, S: S,
-		mvFail: map[bkey]int{}, sig: map[bkey]string{}, down: map[string]time.Time{}, bad: map[identity]bool{}, created: map[string]bool{}}
+		mvFail: map[bkey]int{}, sig: map[bkey]string{}, down: map[string]time.Time{}, bad: map[identity]bool{}}
 	if cfg.window == 0 {
 		f.cfg.window = 100000
 	}
@@ -534,6 +533,12 @@ func (f *fakeCH) shardOf(replicas []string) int {
 }
 
 func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
+	err := f.insert(ctx, req)
+	f.attemptEnded(req.QueryID, err)
+	return err
+}
+
+func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 	f.tick()
 	if err := ctx.Err(); err != nil {
 		return err
@@ -601,6 +606,9 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 	if f.afterInsert != nil {
 		defer f.afterInsert(req) // runs before the unlock
 	}
+	finished := false // without an error in the server: what its query_log says (the answer may be lost)
+	initiator := f.initiator(rep)
+	defer func() { f.logQuery(req, rep, initiator, finished) }()
 	if errBefore {
 		return errConn
 	}
@@ -673,7 +681,7 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 				f.shardSeq = map[int]int{}
 			}
 			f.shardSeq[req.Shard]++
-			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, unit: req.Unit, local: rep, created: now,
+			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, gen: req.Gen, unit: req.Unit, local: rep, created: now,
 				visibleAt: map[string]time.Time{}}
 			f.nextID++
 			for _, row := range rows {
@@ -710,18 +718,18 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 					p.discardAt = now.Add(time.Hour)
 				}
 				f.parts = append(f.parts, p)
-				f.logCreated(req.QueryID, false)
+				f.logPart(req.QueryID, rep, false)
 				continue
 			}
 			p.inKeeper = true
 			f.parts = append(f.parts, p)
-			f.logCreated(req.QueryID, true)
+			f.logPart(req.QueryID, rep, true)
 			if req.Token != "" {
 				f.register(0, k)
 			}
 		}
 		if req.Token != "" && f.keeper[0].has[k] {
-			f.logCreated(req.QueryID, false) // deduplicated (part_log error 389), unless an earlier day created
+			f.logPart(req.QueryID, rep, false) // deduplicated (part_log error 389), unless an earlier day created
 		}
 		if unk && !committed319 {
 			continue
@@ -788,6 +796,7 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 	if unk {
 		return NewCHError(500, 319, "Code: 319. DB::Exception: Unknown status, client must retry (UNKNOWN_STATUS_OF_INSERT)")
 	}
+	finished = true
 	if lost {
 		return errors.New("read: timeout awaiting response headers")
 	}
@@ -841,7 +850,7 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 					}
 				}
 				if inCell && p.unit > 0 {
-					units = append(units, UnitPart{Lo: p.unit, Hi: p.unit, Part: f.partName(p), Replica: r})
+					units = append(units, UnitPart{Gen: p.gen, Lo: p.unit, Hi: p.unit, Part: f.partName(p), Replica: r})
 				}
 			}
 		}
@@ -854,6 +863,9 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 		}
 	}
 	res := LookupResult{Answered: answered, Units: units}
+	for _, r := range answered {
+		res.Gens = append(res.Gens, f.genOf(r))
+	}
 	for o := range hits {
 		res.Hits = append(res.Hits, o)
 	}
@@ -1082,7 +1094,7 @@ func (f *fakeCH) PartRows(ctx context.Context, day int, partition int32, block i
 		}
 		for _, row := range p.rows {
 			if row.p == partition {
-				out = append(out, RawRow{Offset: row.o, Time: row.t, Unit: p.unit})
+				out = append(out, RawRow{Offset: row.o, Time: row.t, Gen: p.gen, Unit: p.unit})
 			}
 		}
 	}
@@ -1094,14 +1106,6 @@ func (f *fakeCH) partName(p *fpart) string {
 		return fmt.Sprintf("m%d", p.seq)
 	}
 	return fmt.Sprintf("p%d", p.seq)
-}
-
-// logCreated records an INSERT attempt in the fake's part_log (a created part is never overwritten).
-func (f *fakeCH) logCreated(qid string, created bool) {
-	if qid == "" || f.created[qid] {
-		return
-	}
-	f.created[qid] = created
 }
 
 // PartStates: age and Keeper listing of the named parts on the shard's live replicas.
@@ -1199,29 +1203,4 @@ func (f *fakeCH) lostWithDropped(p *fpart, now time.Time) bool {
 		}
 	}
 	return on
-}
-
-// InsertCreated: the fake's part_log by query id.
-func (f *fakeCH) InsertCreated(ctx context.Context, day int, shard int, qids []string) (bool, bool, error) {
-	f.tick()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.unreachable(-1) {
-		return false, false, errConn
-	}
-	if f.noQueryLog {
-		return false, false, nil
-	}
-	if f.originsErr != nil {
-		return false, false, f.originsErr
-	}
-	known := false
-	for _, q := range qids {
-		c, ok := f.created[q]
-		if c {
-			return true, true, nil
-		}
-		known = known || ok
-	}
-	return false, known, nil
 }

@@ -214,8 +214,16 @@ func (f *fakeCH) setDown(reps []string, until time.Time) {
 	defer f.mu.Unlock()
 	now := f.clock.Now()
 	for _, r := range reps {
+		if !f.isDown(r) {
+			f.crash(r)
+		}
 		if !f.down[r].After(until) {
 			f.down[r] = until
+		}
+		for i := range f.logs.gens {
+			if g := &f.logs.gens[i]; g.replica == r && g.at.After(now) && g.at.Before(until) {
+				g.at = until.Add(time.Second)
+			}
 		}
 	}
 	for _, p := range f.parts {

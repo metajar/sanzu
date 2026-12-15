@@ -361,6 +361,11 @@ type stopBackend struct {
 	id int
 }
 
+// FinishedUnits: the embedded Backend does not promote it.
+func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, bool, error) {
+	return b.h.fake.FinishedUnits(ctx, q)
+}
+
 func (b *stopBackend) Insert(ctx context.Context, req InsertRequest) error {
 	if !b.h.shouldStop(b.id) {
 		return b.Backend.Insert(ctx, req)
