@@ -333,16 +333,17 @@ func TestRaiseWaitsForEveryReplica(t *testing.T) {
 	})
 }
 
-// The index is chosen when the process first sends the token. A log row that became readable only before a
-// later retry lands is not evidence the sink could have used; one readable before the first send is.
-func TestReuseEvidenceIsJudgedAtTheFirstSend(t *testing.T) {
+// The index is chosen at the claim's last lookup before the send that lands. An identical retry that lands after the
+// log row became readable is excused by the cause of the first reuse; a send after a NEW lookup that could have
+// seen the row is a failure.
+func TestReuseEvidenceIsJudgedAtTheLastLookup(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
-		firstSendAgo time.Duration // first send, before the commit
+		lookupAgo    time.Duration // the claim's last lookup, before the commit
 		wantEvidence bool
 	}{
-		{"first sent before the row was readable, retry lands later", 2 * time.Minute, false},
-		{"first sent after the row was readable", 10 * time.Second, true},
+		{"identical retry: the lookup came before the row was readable", 2 * time.Minute, false},
+		{"a new lookup after the row was readable", 10 * time.Second, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := newVClock()
@@ -354,8 +355,8 @@ func TestReuseEvidenceIsJudgedAtTheFirstSend(t *testing.T) {
 			now := clock.Now()
 			flushed := now.Add(-4 * time.Minute) // readable (older than historyTTL) since 1 min ago
 			f.logs.queries = append(f.logs.queries, queryRow{ct: claimToken{units: true, day: 20260101, gen: 5, shard: 1, n: 0}, replica: "ch-1-1", at: flushed, flushed: flushed, finished: true})
-			f.senders = map[string]int{"q": 1}
-			f.firstSend = map[sendKey]time.Time{{1, "tok"}: now.Add(-tc.firstSendAgo)}
+			f.lookedAt, f.claimLook = map[lookKey]time.Time{{1, 0, 7}: now.Add(-tc.lookupAgo)}, map[string]time.Time{}
+			f.sending(1, InsertRequest{Partition: 0, QueryID: "q", Rows: []*Row{{Partition: 0, Offset: 7}}})
 			f.noteUse(k, 0, 5, 1, "q")
 			if got := len(f.truth.shown) > 0; got != tc.wantEvidence {
 				t.Errorf("shown=%v, want %v (rules %v)", got, tc.wantEvidence, f.truth.rules)

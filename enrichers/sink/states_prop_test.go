@@ -479,6 +479,7 @@ func call[T any](p *proc, ctx context.Context, f func() (T, error)) (T, error) {
 }
 
 func (p *proc) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
+	p.fakeCH.looking(p.w.id, q)
 	return call(p, ctx, func() (LookupResult, error) { return p.fakeCH.Lookup(ctx, q) })
 }
 

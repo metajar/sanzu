@@ -60,23 +60,36 @@ const (
 	failedRowGone    = "failed_insert_log_row_gone"
 )
 
-// sendKey: the first send of a token by one process.
-type sendKey struct {
-	proc  int
-	token string
+// lookKey: a claim of one process, by its partition and first offset.
+type lookKey struct {
+	proc      int
+	partition int32
+	first     int64
 }
 
-// sending: process proc sends this INSERT now. The first send of a token by a process is kept.
+// looking: process proc looks the claim up now (its last lookup before the next send).
+func (f *fakeCH) looking(proc int, q LookupQuery) {
+	if len(q.Offsets) == 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lookedAt == nil {
+		f.lookedAt, f.claimLook = map[lookKey]time.Time{}, map[string]time.Time{}
+	}
+	f.lookedAt[lookKey{proc, q.Partition, q.Offsets[0]}] = f.clock.Now()
+}
+
+// sending: process proc sends this INSERT now; the time of the claim's last lookup is kept for this attempt. An
+// identical retry keeps it; a new lookup before a send starts again.
 func (f *fakeCH) sending(proc int, req InsertRequest) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.senders == nil {
-		f.senders, f.firstSend = map[string]int{}, map[sendKey]time.Time{}
+	if f.lookedAt == nil || len(req.Rows) == 0 {
+		return
 	}
-	f.senders[req.QueryID] = proc
-	k := sendKey{proc, req.Token}
-	if _, ok := f.firstSend[k]; !ok {
-		f.firstSend[k] = f.clock.Now()
+	if t, ok := f.lookedAt[lookKey{proc, req.Partition, req.Rows[0].Offset}]; ok {
+		f.claimLook[req.QueryID] = t
 	}
 }
 
@@ -91,10 +104,10 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 		return
 	}
 	now := f.clock.Now()
-	// The index was chosen when the process FIRST sent the token (its lookup came just before): what the INSERT log
-	// showed later, when a retry lands, was not available to that choice.
+	// The index was chosen at the claim's last lookup before the send that landed: what the INSERT log showed
+	// later, when an identical retry lands, was not available to that choice.
 	first := now
-	if t, ok := f.firstSend[sendKey{f.senders[queryID], k.token}]; ok {
+	if t, ok := f.claimLook[queryID]; ok {
 		first = t
 	}
 	evidence := false

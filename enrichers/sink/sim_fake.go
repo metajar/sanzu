@@ -140,9 +140,9 @@ type fakeCH struct {
 	ops        int
 
 	insertCalls, lookupCalls int
-	senders                  map[string]int // QueryID -> the process that sent it (states sim)
-	firstSend                map[sendKey]time.Time
-	silentLookups            int // lookups answered while every replica of some shard was silent
+	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
+	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
+	silentLookups            int                   // lookups answered while every replica of some shard was silent
 	insertSizes              []int
 	dataErrCalls             int
 	trace                    map[identity][]string
