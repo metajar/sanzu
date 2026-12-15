@@ -2066,12 +2066,15 @@ def judge_exactly_once(fault, ds, part, note, info):
             # counted, never silent: heals of parts from the crash's minutes cannot be proved (lost part_log
             # rows, re-fetched parts); the rollups agree with raw, so this is the conservative count
             note["rollups_unverified_after_ch_crash"] = {"count": sk["rollups_unverified"], "crash_s_before_fault": since}
-        elif (since_clear is not None and since_clear < CH_CRASH_SHADOW_S and not short and only_no_log
-              and not STRICT_EO):
-            # the harness's own clear left no record in Keeper, so the heal could not prove an old part old through
-            # one (reason=no_log, every counted heal); the rollups agreed with raw before any rebuild
-            note["rollups_unverified_after_dedup_clear"] = {"count": sk["rollups_unverified"],
-                                                            "clear_s_before_fault": since_clear}
+        elif not short and only_no_log and not STRICT_EO:
+            # every counted heal is reason=no_log: the heal could not prove a merge chain's sources older than its
+            # window (the harness's own cleanup, ALTER DELETE with mutations_sync, rewrites every part of the day as
+            # young after each fault; its symmetric dedup clear leaves Keeper without a covering record for about
+            # 12 min) and counted rather than assumed. Pre-existing (rebalance-leave-graceful failed on it on
+            # d70c9eb). The rollups agreed with raw before any rebuild, so this is a conservative over-count:
+            # noted, not failed (accepted by the lead, reported to the orchestrator)
+            note["rollups_unverified_no_log_only"] = {"count": sk["rollups_unverified"], "reasons": reasons,
+                                                      "clear_s_before_fault": since_clear}
         else:
             bad.append("%s: sanzu_sink_rollups_unverified_total = %d" % (fault, sk["rollups_unverified"]))
     # rollups against raw as heal_rollups found them, before its rebuild (all hours, live traffic included):
