@@ -495,30 +495,20 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 **Panels.** No panel shows the ghost counter; *Pipeline health*, *Consumer lag per partition* shows the effect.
 
-**Act.** Stop removing rows of days Connect still writes. Before the next such delete, follow the procedure below. To shorten a climb that matters, stop Connect and clear the records ("Clearing the records", below).
+**Act.** Stop removing rows of days Connect still writes. Before the next such delete, follow the procedure below. Do not touch Keeper to shorten a climb (see below).
 
 ### Deleting raw rows and replaying them (backfill)
 
-For replacing bad data of a recent day from Kafka. Records are only in `flows-raw` for 48 hours. Use one of:
+For replacing bad data of a recent day from Kafka. Records are only in `flows-raw` for 48 hours. Either:
 
 - **(a) Wait out the window.** Stop Connect (0 replicas). Wait 1 hour, plus a few minutes for ClickHouse's cleanup thread. Delete, reset the consumer group, start Connect.
-- **(b) Clear the records.** Stop Connect, delete, clear the records (below), reset the consumer group, start Connect.
+- **(b) Delete and replay at once.** Stop Connect, delete, reset the consumer group, start Connect. The deleted rows' deduplication records are ghosts, which the sink steps past at one settle (about 10 s) per partition-day-shard cell and Connect process (`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](#sanzusinkghostclimb)); the records expire an hour after they were written.
+
+**Do nothing to Keeper's records.** Do not clear them, and never change `replicated_deduplication_window` on these tables while Connect runs, nor on one table and not the others. Each table (`flows_local` and each rollup local) deduplicates only against its own records, and a raw block that is deduplicated still pushes its materialized views. Tables that hold different records can therefore take a re-sent block under a reused token in one rollup and not in another: the rollups end up double-counted or short, with raw exact and nothing counted.
 
 In both cases **delete the rollup rows of the same range too** (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`): the replay runs the materialized views again, so rollup rows left in place are counted twice. See [rebuild a rollup](rollups.md#rebuild-a-rollup-from-raw) for the statements. Delete with mutations (`ALTER TABLE ... DELETE`, [schema.md](schema.md#deleting-raw-rows-gdpr-style)), not a lightweight `DELETE`.
 
-**Clearing the records** (the steps of `clear_dedup_records()` in `tests/insert_faults.py`, measured on ClickHouse 26.8, where a window of 0 disables deduplication but never removes records, and a window of 1 let the cleanup thread remove all but the newest in 90-140 s):
-
-Preconditions: the deleting mutations are done on every replica (`system.mutations`, `is_done = 1`); Connect is stopped. While the window is 1 nothing written to these tables is deduplicated: an INSERT retried meanwhile is stored twice. So nothing else may write to them (including a DLQ replay).
-Tables: `sanzu.flows_local`, `sanzu.flows_1m_local`, `sanzu.flows_5m_local`, `sanzu.flows_1h_local`.
-
-1. Note `T = SELECT now()`. Note each table's current `replicated_deduplication_window` (100000 for Sanzu). For each table: `ALTER TABLE sanzu.<table> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = 1` (use your cluster's name).
-2. Wait (up to about 10 min) until, for each `zookeeper_path` of these tables in `system.replicas` (one per table and shard), `SELECT count() FROM system.zookeeper WHERE path = '<zookeeper_path>/deduplication_hashes' AND ctime < T` returns at most 1 (the newest record is always kept).
-3. Restore the window, for each table: `MODIFY SETTING replicated_deduplication_window = <value before>` (`RESET SETTING replicated_deduplication_window` if it was not set).
-4. Verify on every replica that each table's definition (`system.tables`, `engine_full`) holds the value before (the sink refuses to start below 100000). Only then start Connect.
-
-To replay, reset the group `sanzu-connect` on `flows-raw` to a time before the bad data while Connect is stopped (`kafka-consumer-groups.sh --reset-offsets --to-datetime ... --execute`). Rows still in raw are found stored and are not inserted again.
-
-**Expect counted rollups after a clear.** For about 12 minutes after you clear the records, a replay's rollup heal cannot prove that old parts are old, and counts them (`sanzu_sink_rollups_unverified_total`, WARN with `reason=no_log`; `SanzuSinkUnverified`, `kind="rollups"`), even when the rollups are right. Check the rollups against raw ([reconciliation](rollups.md#reconciliation-raw-against-the-rollups)) before rebuilding anything.
+To replay, reset the group `sanzu-connect` on `flows-raw` to a time before the bad data while Connect is stopped (`kafka-consumer-groups.sh --reset-offsets --to-datetime ... --execute`). Rows still in raw are found stored and are not inserted again. Afterwards check the rollups against raw ([reconciliation](rollups.md#reconciliation-raw-against-the-rollups)).
 
 ## SanzuConnectRestartLoop
 

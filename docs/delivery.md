@@ -57,8 +57,7 @@ by the crash. Also counted: a heal whose Keeper query runs more than about `repl
 `identical_retry_timeout` - 2 min after the sink first saw the part (8 minutes at the smallest window the sink accepts, twice
 `identical_retry_timeout`; the heal's wait for every ClickHouse URL or a slow Keeper can take that long) can no longer prove any part old,
 because the records it must see reach back further than the window keeps them: every part it meets with no log entry is then counted
-(`no_log`), even when the rollups are right. The same happens for about 12 minutes after the deduplication records are cleared by hand
-([runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)). It errs toward counting and cannot hide a short rollup. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
+(`no_log`), even when the rollups are right. It errs toward counting and cannot hide a short rollup. The reconciliation tells the two apart ([runbook](operations-runbook.md#rollup-heals-and-unverified-rollups-sanzu_sink_rollup_heals_total-sanzu_sink_rollups_unverified_total)).
 Without the logs or grants the heal counts (`result="no_log"`) and never blocks ingestion (the [holds](#holds) and the start-up check of condition 5 are separate); a heal read that fails is retried and after 3 failures counted as `no_log`.
 
 The fault evidence is in [benchmarks/insert-faults.md](benchmarks/insert-faults.md#exactly-once-mode), and the
@@ -121,12 +120,13 @@ climb waits while such a replica is down. Nothing is lost or stored twice; the p
 
 How long that takes, reasoned from the index rule and not measured as a backfill: typically about nothing, because the records still alive sit at the top of the
 index range (the last hour's INSERTs), and a replay that restarts at index 0 rarely climbs that high before they expire. The worst case is about an hour per cell, all partitions in
-parallel, after which the records have expired. Measured on smaller cases: 20 ghosts after a harness cleanup cost 168 s of stall summed over 6
+parallel, after which the records have expired. Measured on smaller cases: 20 ghosts cost 168 s of stall summed over 6
 claims (57 s at most for one claim), and a simulated 66 ghosts cost 11 minutes.
 
-To avoid the stall, either (a) stop Connect, wait 1 hour (plus a few minutes for ClickHouse's cleanup thread), then delete and replay; or
-(b) stop Connect and clear the records before you start it again. Both, and why the rollups of the range have to be deleted too, are in the
-[runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill). Setting the window to 0 does **not** clear records on 26.8.
+To avoid the stall, stop Connect, wait 1 hour (plus a few minutes for ClickHouse's cleanup thread), then delete and replay. Do nothing to Keeper's
+records instead: the tables deduplicate each against their own records, so records cleared on some and not others can leave the rollups double-counted or
+short. Why the rollups of the range have to be deleted too is in the
+[runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
 
 A delete of single addresses ([schema.md](schema.md#deleting-raw-rows-gdpr-style)) normally removes only part of an INSERT's rows, so the unit
 stays visible and there is no ghost (an INSERT whose rows all matched would leave one).
