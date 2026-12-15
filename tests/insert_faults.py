@@ -1958,10 +1958,10 @@ def delete_datasets():
     for t in ("flows",) + ROLLUPS:
         delete_where("%s_local" % t, where)
     sync_replicas()
-    # no clear of the deduplication records: the deleted rows' records are ghosts the sink climbs (one settle per
-    # cell and process). Each table deduplicates only against its own records (a deduplicated raw block still
-    # pushes its MVs), so clearing them leaves raw and the rollups holding different records, and a later block
-    # under a reused token is then stored in one and dropped in another (measured on 26.8 by the U2 coder)
+    if MODE == "exactly-once":
+        # the deleted rows' records would be ghosts for the next fault's claims in the same cells (one settle,
+        # 10-15 s, per ghost and cell for every new Connect: minutes per fault, measured)
+        clear_dedup_records_symmetric()
     left = {t: int(ch("SELECT count() FROM clusterAllReplicas(sanzu, sanzu.%s_local) WHERE %s"
                       % (t, where))) for t in ("flows",) + ROLLUPS}
     after = reconcile()
@@ -2056,10 +2056,19 @@ def judge_exactly_once(fault, ds, part, note, info):
         since = note.get("since_ch_crash_s")
         short = [d for d in note.get("reconcile", {}).get("divergence", ()) if max(d["raw_minus_rollup"]) > 0]
         short = short or note.get("rollup_findings")  # the reconcile runs after the heal's rebuild
+        since_clear = note.get("since_dedup_clear_s")
+        reasons = note.get("heal_reasons") or {}
+        only_no_log = set(reasons) == {"no_log"} and reasons["no_log"] == sk["rollups_unverified"]
         if since is not None and since < CH_CRASH_SHADOW_S and not short and not STRICT_EO:
             # counted, never silent: heals of parts from the crash's minutes cannot be proved (lost part_log
             # rows, re-fetched parts); the rollups agree with raw, so this is the conservative count
             note["rollups_unverified_after_ch_crash"] = {"count": sk["rollups_unverified"], "crash_s_before_fault": since}
+        elif (since_clear is not None and since_clear < CH_CRASH_SHADOW_S and not short and only_no_log
+              and not STRICT_EO):
+            # the harness's own clear left no record in Keeper, so the heal could not prove an old part old through
+            # one (reason=no_log, every counted heal); the rollups agreed with raw before any rebuild
+            note["rollups_unverified_after_dedup_clear"] = {"count": sk["rollups_unverified"],
+                                                            "clear_s_before_fault": since_clear}
         else:
             bad.append("%s: sanzu_sink_rollups_unverified_total = %d" % (fault, sk["rollups_unverified"]))
     # rollups against raw as heal_rollups found them, before its rebuild (all hours, live traffic included):
@@ -2136,11 +2145,15 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     missed = None
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
+    since_dedup_clear = round(t0 - DEDUP_CLEARED_AT) if DEDUP_CLEARED_AT else None
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
          # stall: enough backlog left for another pause when the first one falls between two INSERTs
          # replica-down: stored rows must still be uncommitted at the kill; 150k drain before it on a warm stack
+         # replay-late: the unit-token sink drains 600k before the second Connect has joined and the group is
+         # stable (3 of 3 misses, 2026-12-15), so the victim's partitions are all committed by the freeze
+         else 1500000 if "RECORDS" not in os.environ and fault == "replay-late"
          else 600000 if "RECORDS" not in os.environ and (
              (fault in ("ch-kill", "stall", "replica-down-wait", "replica-down-timeout") and MODE == "exactly-once")
              # connect-kill freezes Connect while it is still inserting: at-least-once stores 150k before that too
@@ -2273,6 +2286,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note["drain_seconds"] = info["drain_seconds"]
     if since_ch_crash is not None:
         note["since_ch_crash_s"] = since_ch_crash
+    if since_dedup_clear is not None:
+        note["since_dedup_clear_s"] = since_dedup_clear
     note["rollup_findings"] = list(FAULT_FINDINGS)
     note["heal_reasons"] = info.get("heal_reasons")
     note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
@@ -2326,6 +2341,50 @@ def claim_waiting_warnings(since):
         count += len(lines)
         sample += lines[:3]
     return {"count": count, "sample": sample[:3]}
+
+
+DEDUP_CLEARED_AT = 0.0
+DEDUP_RECORDS_SEEN = False
+
+
+def clear_dedup_records_symmetric():
+    """Test hygiene between faults, not an operator procedure: remove EVERY deduplication record of flows_local
+    and the three rollups, with Connect stopped, so that every table is left with none.
+
+    Each table deduplicates only against its own records, and a deduplicated raw block still pushes its MVs; the
+    sink's re-sends (heal, ghost probe, identical retry) assume raw and every rollup hold the same records. A
+    partial clear (window 1, 1494fa1) left them holding different ones: blocks stored in raw and dropped by a
+    rollup, or the reverse (both test-eo-faults runs on 9b3371a). Empty everywhere is the same everywhere: window
+    0 on all four tables lets the cleanup thread remove every record within one cleanup period (46 s measured), an
+    INSERT at window 0 writes none, and Connect is stopped meanwhile. The window is restored only once all four
+    hold zero. For about 12 min afterwards the heal cannot prove a part old through Keeper (provablyOld) and counts
+    it (reason=no_log): see the dedup-clear shadow in judge_exactly_once."""
+    global DEDUP_CLEARED_AT, DEDUP_RECORDS_SEEN
+    held = dedup_records()
+    if not any(held.values()):
+        if not DEDUP_RECORDS_SEEN:  # the fault just inserted under tokens: none found means a wrong Keeper path
+            raise Fail("clear_dedup_records_symmetric: no deduplication record under %s; is the Keeper path right?"
+                       % sorted(held))
+        log("cleanup: no deduplication record to clear")
+        return
+    DEDUP_RECORDS_SEEN = True
+    before = windows()
+    cid = container("connect")
+    run(["docker", "stop", "-t", "60", cid], timeout=120)
+    t0 = time.time()
+    DEDUP_CLEARED_AT = t0
+    set_window(0)
+    try:
+        wait("deduplication records left at window 0 with Connect stopped", lambda: not any(dedup_records().values()),
+             600, every=10)
+    finally:
+        set_window(ORIGINAL_WINDOW)
+        ensure_connect_default()
+    if windows() != before:
+        raise Fail("clear_dedup_records_symmetric: window not restored on every replica: before %s, now %s"
+                   % (before, windows()))
+    log("cleanup: every deduplication record of flows_local and the rollups removed (%d before: %s) in %.0f s; window "
+        "restored to %s on every replica" % (sum(held.values()), held, time.time() - t0, ORIGINAL_WINDOW))
 
 
 def restore_window_symmetric():
