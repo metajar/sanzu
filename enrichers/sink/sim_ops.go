@@ -50,10 +50,14 @@ func (f *fakeCH) unitMissing(partition int32) bool {
 	return false
 }
 
-// unjudged names a reuse whose unit a committed INSERT used but whose log rows are all errors: the INSERT failed
-// AFTER it committed. noteUse only meets units that a committed INSERT used, so an INSERT that never committed
-// (the case R4's QueryFinish filter is about) cannot reach it. Undecided: check() fails it.
-const unjudged = "reuse_after_failed_insert_unjudged"
+// failedRowPresent names a reuse of a unit that a committed INSERT used, whose only log rows are errors (the INSERT
+// failed after it committed) and a live server still has one of them. Not approved: a failure (the sink may have
+// to read part_log there). failedRowGone is the approved residual: no live server has any row of the unit or a
+// later one, and the unit's failed row is among those that were lost (spec: "no live server logged the unit").
+const (
+	failedRowPresent = "reuse_failed_row_present"
+	failedRowGone    = "failed_insert_log_row_gone"
+)
 
 // noteUse runs when an INSERT under k reaches raw. If k's unit was used before and its rows are gone, the index is
 // used again: truth.reused says whether the INSERT log could have told the sink so.
@@ -80,7 +84,7 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > historyRedo+historyTTL
 		switch {
 		case !l.finished:
-			cause[unjudged] = true // a committed INSERT whose every logged row is an error (it failed after it committed)
+			cause[failedRowPresent] = true // a committed INSERT whose logged row is an error (it failed after it committed), still on a live server
 		case !up:
 			cause["replica_silent_or_just_back"] = true // R4: a silent replica does not hold; read again later
 		case now.Sub(l.flushed) <= historyTTL:
@@ -90,9 +94,13 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 			evidence = true
 		}
 	}
+	live := false // any row of this unit or a later one on a server that is up
+	for _, l := range f.logs.queries {
+		live = live || cell(l) && !f.isDown(l.replica)
+	}
 	for _, l := range f.logs.gone {
 		if !l.finished && cell(l.queryRow) {
-			cause[unjudged] = true // the same, and its row is lost too
+			cause[failedRowGone] = !live
 		}
 		if l.finished && cell(l.queryRow) {
 			cause["query_log_"+map[string]string{"lost": "lost_everywhere", "crash": "crash"}[l.why]] = true // spec table: query_log rows lost -> rollup short only; a crashed replica lost its unflushed rows
@@ -105,14 +113,14 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 	}
 	if !evidence {
 		// a live server that still has the row, silent or not read yet, comes before the rows that are gone
-		for _, r := range []string{"replica_silent_or_just_back", "log_row_not_read_yet", "query_log_lost_everywhere", "query_log_crash", unjudged} {
+		for _, r := range []string{"replica_silent_or_just_back", "log_row_not_read_yet", "query_log_lost_everywhere", "query_log_crash", failedRowGone, failedRowPresent} {
 			if cause[r] {
 				rule = r
 				break
 			}
 		}
-		if rule == unjudged {
-			f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: %s (the lead has not judged this case)", k.token, unjudged))
+		if rule == failedRowPresent {
+			f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: %s (a live server has the failed INSERT's log row; not approved)", k.token, failedRowPresent))
 		}
 		if rule == "" {
 			rule = "UNNAMED"
