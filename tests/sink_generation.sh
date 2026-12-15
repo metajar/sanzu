@@ -1,0 +1,207 @@
+#!/bin/sh
+# clickhouse/raise_generation.sh and migration 0217. Quiet on success; non-zero with a reason on failure.
+#   static  (make test) no stack: docker and kubectl are doubles that answer from a scenario. Checks every exit
+#           status, that nothing is inserted on a refusal, and that the Helm password is on no command line.
+#   live    (make test-sink-generation) the running Docker stack, one or two shards: the table is one
+#           replicated table over all replicas of all shards; the script refuses while Connect runs, while an
+#           INSERT by sanzu_ingest runs on another replica, and while a replica is down; a raise shows on every
+#           replica, also to sanzu_ingest; a replica that does not fetch gives status 6. Connect is
+#           stopped and started again; the generations raised stay (usable at once at the end).
+# Env overrides: ENV_FILE (./.env), COMPOSE_FILES (extra -f files, e.g. deploy/docker/compose.2shard.yaml).
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+RAISE="$ROOT/clickhouse/raise_generation.sh"
+ENV_FILE="${ENV_FILE:-$ROOT/.env}"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' INT TERM
+fail() { echo "sink_generation: FAIL: $*" >&2; exit 1; }
+
+# run WANT_STATUS WHAT [args...]: runs the script; stdout in $out, stderr in $tmp/err
+run() {
+    _want=$1; _what=$2; shift 2
+    _rc=0
+    out=$("$RAISE" "$@" 2>"$tmp/err") || _rc=$?
+    [ "$_rc" = "$_want" ] || fail "$_what: exit status $_rc, want $_want: $(cat "$tmp/err")"
+    [ "$_want" = 0 ] || [ -z "$out" ] || fail "$_what: a failed run printed '$out' on stdout"
+}
+
+static() {
+    mkdir "$tmp/bin"
+    # The double of both tools. Its answers come from the environment: CONNECT (what runs), REPLICAS
+    # (spec.replicas), PODS, STATE (replicas, paths, read-only), RUNNING (INSERTs), SHOWN (replicas that show
+    # the new generation), DOWN (the SQL that fails). It logs arguments, and the SQL it gets.
+    cat >"$tmp/bin/docker" <<'SH2'
+#!/bin/sh
+echo "$(basename "$0") $*" >>"$LOG"
+case "$*" in
+  *exec*)
+    sql=$(cat)
+    case "$0 $*" in */kubectl*) [ "$(echo "$sql" | head -n 1)" = s3cret ] || exit 1; sql=$(echo "$sql" | tail -n +2) ;; esac
+    echo "SQL $sql" >>"$LOG"
+    [ -z "${DOWN:-}" ] || case $sql in *"$DOWN"*) exit 210 ;; esac
+    case $sql in
+      *"INSERT INTO"*) ;;
+      *system.clusters*) echo 2 ;;
+      *system.replicas*) printf '%b\n' "${STATE:-2\t1\t0}" ;;
+      *system.processes*) printf '%b' "${RUNNING:-}" ;;
+      *greatest*) echo "${GEN:-1800000000}" ;;
+      *view*) _i=0; while [ $_i -lt "${SHOWN:-2}" ]; do _i=$((_i + 1)); printf 'ch-%s\t1800000000\t2027-01-15 08:15:00\n' $_i; done ;;
+      *) echo "unexpected SQL: $sql" >&2; exit 1 ;;
+    esac ;;
+  ps*service=clickhouse-01*) case "$*" in *project=right*) echo c0ffee ;; esac ;;
+  ps*service=connect*) printf '%b' "${CONNECT:-}" ;;
+  ps*network=right_default*) printf 'right-kafka-1 apache/kafka:4\n%b' "${NETWORK:-}" ;;
+  *spec.replicas*) printf %s "${REPLICAS:-0}" ;;
+  *"get deployment"*) printf '%b\n' "${DEPLOYMENT:-deployment.apps/rel-connect}" ;;
+  *component=connect*) printf '%b' "${PODS:-}" ;;
+  *component=dlq-replay*) printf '%b' "${DLQ:-}" ;;
+  *altinity.com/chi=rel\ *) printf 'chi-rel-0-0-0 chi-rel-0-1-0' ;;
+  *"get secret rel-clickhouse-users"*) printf s3cret | base64 ;;
+  *) echo "unexpected call: $*" >&2; exit 1 ;;
+esac
+SH2
+    chmod +x "$tmp/bin/docker"; cp "$tmp/bin/docker" "$tmp/bin/kubectl"
+    PATH="$tmp/bin:$PATH"; LOG="$tmp/log"; export PATH LOG
+    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RUNNING SHOWN DOWN GEN DEPLOYMENT 2>/dev/null || true
+    D="--docker --project right --confirm-seconds 1"
+    H="--helm --namespace ns --release rel --confirm-seconds 1"
+    inserted() { grep -q 'INSERT INTO sanzu.sink_generation' "$LOG"; }
+    # refuse STATUS WHAT VAR=VALUE args...: that status, and no INSERT
+    refuse() {
+        _w=$1; _t=$2; _v=$3; shift 3
+        : >"$LOG"
+        # shellcheck disable=SC2163  # NAME=VALUE
+        export "$_v"; run "$_w" "$_t" "$@"; unset "${_v%%=*}"
+        ! inserted || fail "$_t: an INSERT was sent"
+    }
+    raised() { # raised WHAT args...
+        _t=$1; shift; : >"$LOG"
+        run 0 "$_t" "$@"
+        [ "$out" = 1800000000 ] || fail "$_t: stdout is '$out', want the generation alone"
+        [ "$(grep -c 'INSERT INTO sanzu.sink_generation' "$LOG")" = 1 ] || fail "$_t: not exactly one INSERT"
+        grep -q -- '--param_gen=1800000000 --param_wait=15 --param_reason=it is a test' "$LOG" || fail "$_t: wrong parameters: $(cat "$LOG")"
+    }
+    # shellcheck disable=SC2086  # $D and $H are lists of words
+    {
+        refuse 2 "no mode" X=1 --reason r
+        refuse 2 "both modes" X=1 --docker --helm --reason r
+        refuse 2 "no reason" X=1 $D
+        refuse 2 "two-line reason" X=1 $D --reason "a
+b"
+        refuse 2 "bad wait" X=1 $D --reason r --wait-minutes 1h
+        refuse 2 "wait too long" X=1 $D --reason r --wait-minutes 1441
+        refuse 2 "no release" X=1 --helm --namespace ns --reason r
+        raised "docker" $D --reason "it is a test"
+        raised "helm" $H --reason "it is a test"
+        ! grep -v '^SQL' "$LOG" | grep -q s3cret || fail "helm: the password is on a command line"
+        for m in "$D" "$H"; do
+            refuse 4 "INSERT running ($m)" "RUNNING=ch-2\tq1\t3\n" $m --reason r
+            refuse 5 "table missing on a replica ($m)" "STATE=1\t1\t0" $m --reason r
+            refuse 5 "one Keeper path per shard ($m)" "STATE=2\t2\t0" $m --reason r
+            refuse 5 "read-only replica ($m)" "STATE=2\t1\t1" $m --reason r
+            for q in system.clusters system.replicas system.processes greatest; do
+                refuse 5 "$q fails ($m)" "DOWN=$q" $m --reason r
+            done
+            refuse 5 "generation beyond UInt32 ($m)" GEN=4294967296 $m --reason r
+            refuse 0 "--check ($m)" X=1 $m --check
+            [ -z "$out" ] || fail "--check printed '$out'"
+            SHOWN=1; export SHOWN; run 6 "one replica behind ($m)" $m --reason r; unset SHOWN
+            DOWN="INSERT INTO"; export DOWN; run 6 "INSERT fails ($m)" $m --reason r; unset DOWN
+        done
+        refuse 3 "connect up" "CONNECT=right-connect-1\n" $D --reason r
+        refuse 3 "DLQ replay up" "NETWORK=lazy_wu sanzu-connect:0.2.0\n" $D --reason r
+        refuse 5 "wrong project" X=1 --docker --project wrong --reason r
+        refuse 3 "replicas 2" REPLICAS=2 $H --reason r
+        refuse 3 "pod terminating" "PODS=pod/rel-connect-x\n" $H --reason r
+        refuse 3 "replay job" "DLQ=pod/rel-dlq-replay-x\n" $H --reason r
+        refuse 5 "two deployments" "DEPLOYMENT=deployment.apps/a-connect\ndeployment.apps/b-connect" $H --reason r
+    }
+}
+
+live() {
+    PROJECT=${COMPOSE_PROJECT_NAME:-}
+    [ -n "$PROJECT" ] || [ ! -f "$ENV_FILE" ] || PROJECT=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$ENV_FILE" | tail -n 1)
+    PROJECT=${PROJECT:-docker}
+    compose() {
+        # shellcheck disable=SC2046  # words
+        set -- -f "$ROOT/deploy/docker/compose.yaml" $(for _f in ${COMPOSE_FILES:-}; do echo "-f $_f"; done) "$@"
+        [ ! -f "$ENV_FILE" ] || set -- --env-file "$ENV_FILE" "$@"
+        docker compose -p "$PROJECT" "$@"
+    }
+    chx() { _h=$1; shift; compose exec -T "$_h" clickhouse-client "$@" </dev/null; }
+    q() { chx clickhouse-01 -q "$1"; }
+    gens() { q "SELECT count(), uniqExact(g), max(g) FROM clusterAllReplicas('{cluster}', view(SELECT max(gen) AS g FROM sanzu.sink_generation)) FORMAT TSV" | tr '\t' ' '; }
+    R="--docker --project $PROJECT"
+    wait_up() { # wait until every replica answers and has joined Keeper
+        _i=0
+        until [ "$(q "SELECT count() FROM clusterAllReplicas('{cluster}', system.replicas) WHERE table = 'sink_generation' AND NOT is_readonly" 2>/dev/null)" = "$N" ]; do
+            _i=$((_i + 1)); [ $_i -lt 60 ] || fail "the replicas are not back after 60 s"; sleep 1
+        done
+    }
+    N=$(q "SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster')")
+    SHARDS=$(q "SELECT uniqExact(shard_num) FROM system.clusters WHERE cluster = getMacro('cluster')")
+    OTHER=clickhouse-02; [ "$SHARDS" = 1 ] || OTHER=clickhouse-03   # another shard when there is one
+    # shellcheck disable=SC2064
+    trap "compose start clickhouse-02 >/dev/null 2>&1 || true
+          chx $OTHER -q 'SYSTEM START FETCHES sanzu.sink_generation' >/dev/null 2>&1 || true
+          compose start connect >/dev/null 2>&1 || true
+          rm -rf '$tmp'" EXIT
+
+    got=$(q "SELECT count(), uniqExact(zookeeper_path), uniqExact(replica_name), any(total_replicas)
+             FROM clusterAllReplicas('{cluster}', system.replicas) WHERE database = 'sanzu' AND table = 'sink_generation' FORMAT TSV" | tr '\t' ' ')
+    [ "$got" = "$N 1 $N $N" ] || fail "sink_generation (replicas, Keeper paths, replica names, replicas in Keeper) is '$got', want '$N 1 $N $N'"
+
+    compose start connect >/dev/null 2>&1
+    before=$(gens)
+    # shellcheck disable=SC2086
+    {
+        run 3 "Connect runs" $R --reason test
+        compose stop connect >/dev/null 2>&1
+
+        # An INSERT by sanzu_ingest on another replica that takes 15 s and stores nothing (sleepEachRow is 0)
+        chx "$OTHER" --user sanzu_ingest --max_block_size 1 --max_threads 1 -q "INSERT INTO sanzu.sink_generation
+            SELECT 1, now(), now(), 'never stored' FROM numbers(15) WHERE sleepEachRow(1) = 1" >/dev/null 2>"$tmp/ins" &
+        ins=$!
+        _i=0
+        until [ "$(chx "$OTHER" -q "SELECT count() FROM system.processes WHERE user = 'sanzu_ingest' AND query_kind = 'Insert'")" != 0 ]; do
+            _i=$((_i + 1)); [ $_i -lt 10 ] || fail "the slow INSERT did not start: $(cat "$tmp/ins")"; sleep 1
+        done
+        run 4 "an INSERT runs on $OTHER" $R --reason test
+        wait "$ins" || fail "the slow INSERT failed: $(cat "$tmp/ins")"
+
+        compose stop clickhouse-02 >/dev/null 2>&1
+        run 5 "clickhouse-02 is down" $R --reason test
+        compose start clickhouse-02 >/dev/null 2>&1
+        wait_up
+        run 0 "--check" $R --check
+        [ "$(gens)" = "$before" ] || fail "a refused raise or --check changed the generation: '$(gens)', was '$before'"
+
+        t0=$(q "SELECT toUnixTimestamp(now())")
+        run 0 "raise" $R --reason "it's a test: 100 % {x}"
+        g1=$out
+        [ "$g1" -ge "$t0" ] || fail "generation $g1 is below the unix time $t0"
+        [ "$(gens)" = "$N 1 $g1" ] || fail "after the raise (replicas, generations, max) is '$(gens)', want '$N 1 $g1'"
+        got=$(q "SELECT usable_from - at, reason FROM sanzu.sink_generation WHERE gen = $g1 FORMAT TSVRaw")
+        [ "$got" = "$(printf "900\tit's a test: 100 %% {x}")" ] || fail "usable_from - at, reason: '$got'"
+        # the sink's read, as its user; a replica with an empty table answers too, with 0
+        got=$(chx clickhouse-01 --user sanzu_ingest -q "SELECT count(), countIf(g = $g1 AND u > t) FROM clusterAllReplicas('{cluster}', view(
+            SELECT hostName() AS h, max(gen) AS g, argMax(usable_from, (gen, usable_from)) AS u, now() AS t FROM sanzu.sink_generation)) FORMAT TSV" | tr '\t' ' ')
+        [ "$got" = "$N $N" ] || fail "the sink's read as sanzu_ingest (replicas, showing $g1): '$got', want '$N $N'"
+        got=$(q "SELECT count(), sum(g) FROM clusterAllReplicas('{cluster}', view(SELECT hostName() AS h, max(gen) AS g FROM sanzu.sink_generation WHERE gen = 0)) FORMAT TSV" | tr '\t' ' ')
+        [ "$got" = "$N 0" ] || fail "the read without rows gives (replicas, sum) '$got', want '$N 0'"
+
+        chx "$OTHER" -q "SYSTEM STOP FETCHES sanzu.sink_generation"
+        run 6 "$OTHER does not fetch" $R --reason test --confirm-seconds 5
+        chx "$OTHER" -q "SYSTEM START FETCHES sanzu.sink_generation"
+        run 0 "raise, usable at once" $R --reason "end of the test" --wait-minutes 0
+        [ "$out" -gt "$g1" ] || fail "the second generation $out is not above $g1"
+        [ "$(gens)" = "$N 1 $out" ] || fail "after the last raise: '$(gens)', want '$N 1 $out'"
+    }
+}
+
+case ${1:-} in
+    static) static ;;
+    live) live ;;
+    *) echo "usage: tests/sink_generation.sh static|live" >&2; exit 2 ;;
+esac
