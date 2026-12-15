@@ -727,6 +727,9 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				// Keeper outcome unknown and it did not commit: a local part that vanishes later
 				p.visibleAt = map[string]time.Time{rep: now}
 				p.discardAt = now.Add(time.Duration(1+f.rng.Intn(300)) * time.Second)
+				if amplify {
+					p.discardAt = now.Add(time.Duration(1+f.rng.Intn(8000)) * time.Millisecond) // the draw above stays: only the value changes
+				}
 				if sc != nil {
 					p.discardAt = now.Add(time.Hour)
 				}

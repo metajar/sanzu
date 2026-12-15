@@ -568,6 +568,11 @@ var SimMVExplained atomic.Int64
 var SimHealed, SimHealCounted atomic.Int64
 
 // failOnShownReuse: an index used again although the INSERT log showed it is a violation by itself. SANZU_FAIL_SHOWN=0 turns it off.
+// amplify (SANZU_AMPLIFY=1, older sweep, default off, no draw changes): a detail miss in most claims, many unknown
+// Keeper outcomes, and uncommitted local parts that live 1 ms to 8 s instead of 1 to 300 s. It makes the class of
+// seed 3111 (a unit that shows uncommitted and commits under the same token during the settle) frequent.
+var amplify = os.Getenv("SANZU_AMPLIFY") != ""
+
 var failOnShownReuse = os.Getenv("SANZU_FAIL_SHOWN") != "0"
 
 func (h *harness) check() []string {
@@ -718,6 +723,9 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	if variant.NoSettle || seed%3 == 0 && os.Getenv("SANZU_NO_DETAIL_MISS") == "" {
 		// a hit missing from ONE detail answer with every replica answering, there again in the next: what the settle is about (a third of the seeds, without a new draw)
 		sc.faults.pDetailMiss = 0.15
+	}
+	if amplify {
+		sc.faults.pDetailMiss, sc.faults.p319 = 0.75, 0.35
 	}
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""
