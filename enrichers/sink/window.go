@@ -63,8 +63,10 @@ func (s *Sink) windowGate(ctx context.Context, ci claimInfo, idx int, token stri
 	}
 	st := s.used[key]
 	stale := st == nil || !st.complete || now.Sub(st.readAt) >= windowUsesTTL
-	var since time.Time
-	if st != nil {
+	// the first read reaches back over the window and the margin (an older INSERT's record is gone from every
+	// table while the shard takes INSERTs: the residual is a shard idle for longer); later reads are incremental
+	since := now.Add(-s.windowSpan() - s.windowMargin())
+	if st != nil && st.complete {
 		since = st.readAt.Add(-windowSkew)
 	}
 	s.wmu.Unlock()
@@ -144,12 +146,9 @@ func (s *Sink) windowGate(ctx context.Context, ci claimInfo, idx int, token stri
 	if len(edges) == 0 {
 		return "window_edge: the deduplication records of the shard (Keeper) could not be read", nil
 	}
-	ws := time.Duration(topo.DedupWindowSeconds) * time.Second
-	if ws <= 0 {
-		ws = time.Hour
-	}
-	margin := s.cfg.IdenticalRetryTimeout + windowSkew
+	ws, margin := s.windowSpan(), s.windowMargin()
 	var heldFrom, goneBefore time.Time // held by every table from; gone from every table before
+	edgeOf := make([]time.Time, len(edges))
 	for i, e := range edges {
 		h := e.Newest.Add(-ws)
 		if e.Count == 0 {
@@ -158,6 +157,7 @@ func (s *Sink) windowGate(ctx context.Context, ci claimInfo, idx int, token stri
 		if e.NthNewest.After(h) {
 			h = e.NthNewest
 		}
+		edgeOf[i] = h
 		if i == 0 || h.After(heldFrom) {
 			heldFrom = h
 		}
@@ -172,8 +172,13 @@ func (s *Sink) windowGate(ctx context.Context, ci claimInfo, idx int, token stri
 		return "", nil // well outside every window: no table holds it
 	}
 	var detail string
-	for _, e := range edges {
-		detail += fmt.Sprintf(" %s: %d records, oldest %s, newest %s;", e.Table, e.Count, e.Oldest.UTC().Format(time.RFC3339), e.Newest.UTC().Format(time.RFC3339))
+	for i, e := range edges {
+		if e.Count == 0 {
+			detail += fmt.Sprintf(" %s: no records;", e.Table)
+			continue
+		}
+		detail += fmt.Sprintf(" %s: %d records, oldest %s, newest %s, edge %s;", e.Table, e.Count, e.Oldest.UTC().Format(time.RFC3339),
+			e.Newest.UTC().Format(time.RFC3339), edgeOf[i].UTC().Format(time.RFC3339))
 	}
 	return fmt.Sprintf("window_edge: token %s was used from %s to %s, near the edge of a deduplication window (held by every table from %s, gone from every table before %s, margin %s):%s it waits until no table holds it (the windows move with new INSERTs on the shard)",
 		token, use.First.UTC().Format(time.RFC3339), use.Last.UTC().Format(time.RFC3339), heldFrom.UTC().Format(time.RFC3339),
@@ -190,3 +195,14 @@ func (s *Sink) windowSent(ci claimInfo, idx int) {
 		}
 	}
 }
+
+// windowSpan: replicated_deduplication_window_seconds as Check read it (1 h when unknown).
+func (s *Sink) windowSpan() time.Duration {
+	if ws := time.Duration(s.topology().DedupWindowSeconds) * time.Second; ws > 0 {
+		return ws
+	}
+	return time.Hour
+}
+
+// windowMargin: an identical retry's span plus the clock skew between query_log and Keeper.
+func (s *Sink) windowMargin() time.Duration { return s.cfg.IdenticalRetryTimeout + windowSkew }

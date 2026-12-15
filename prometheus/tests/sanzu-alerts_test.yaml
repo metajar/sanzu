@@ -639,6 +639,33 @@ tests:
               summary: "Partition 9 has not been inserted into ClickHouse for 17m 0s (visibility)"
               description: 'Connect connect:4195 has held partition 9 of flows-raw back for more than 15 minutes (reason visibility). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The visibility hold has NO timeout: the sink waits rather than risk a duplicate, until the replica holding the part is back or dropped (SYSTEM DROP REPLICA on a surviving replica); from about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, silent_replicas and blocking_parts: the replicas and parts it waits for; at visibility_timeout (60 min) one ERROR per claim, "claim holding past the visibility timeout", names them again. Flows are lost only when Kafka retention (48 h) deletes them unread: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
 
+  # reason=window_edge: the hold has no timeout and clears by itself as the windows move; both levels say so.
+  - name: sink partition blocked on window_edge
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_partition_blocked_seconds{job="connect", instance="connect:4195", partition="4", reason="window_edge"}'
+        values: '0 0 60+60x30'
+    alert_rule_test:
+      - eval_time: 18m
+        alertname: SanzuSinkPartitionBlocked
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: connect:4195
+              partition: "4"
+              reason: window_edge
+            exp_annotations:
+              summary: "Partition 4 has not been inserted into ClickHouse for 17m 0s (window_edge)"
+              description: 'Connect connect:4195 holds partition 4 of flows-raw back: reason window_edge. predecessor: an earlier block of the partition is not resolved; visibility: the sink waits for a ClickHouse replica or a committed part it must see first (a replica down or not answering, parts still being fetched); transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical. The window_edge hold has NO timeout: rows of the partition were deleted and are being replayed, and the deduplication record of the index the claim would send under is held by some of raw and the rollups but not all (each table evicts its records on its own); inserting now would count the flows twice in a rollup or leave it short. It clears by itself once every table has dropped the record (or all hold it): normally within about 30 min (twice the margin of identical_retry_timeout plus 1 min, plus the Keeper cleanup period of up to 5 min) while the shard takes INSERTs; the windows of a shard that takes no INSERTs do not move. From about 30 s the Connect log has WARN "claim is waiting" lines with reason window_edge: the token, when INSERTs used it, and each table''s record count, oldest, newest and edge. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
+          - exp_labels:
+              severity: critical
+              instance: connect:4195
+              partition: "4"
+              reason: window_edge
+            exp_annotations:
+              summary: "Partition 4 has not been inserted into ClickHouse for 17m 0s (window_edge)"
+              description: 'Connect connect:4195 has held partition 4 of flows-raw back for more than 15 minutes (reason window_edge). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The window_edge hold has NO timeout: rows of the partition were deleted and are being replayed, and the deduplication record of the index the claim would send under is held by some of raw and the rollups but not all (each table evicts its records on its own); inserting now would count the flows twice in a rollup or leave it short. It clears by itself once every table has dropped the record (or all hold it): normally within about 30 min (twice the margin of identical_retry_timeout plus 1 min, plus the Keeper cleanup period of up to 5 min) while the shard takes INSERTs; the windows of a shard that takes no INSERTs do not move. From about 30 s the Connect log has WARN "claim is waiting" lines with reason window_edge: the token, when INSERTs used it, and each table''s record count, oldest, newest and edge. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
+
   # SanzuSinkGhostClimb: bumps every minute from 5m to 20m fire after 10 minutes of it and clear after;
   # a 3-minute burst (connect-b) and a flat counter (connect-c) stay silent.
   - name: sink ghost climb

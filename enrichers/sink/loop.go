@@ -452,6 +452,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		curBlockers []KeeperPart        // the last lookup: Keeper's parts no answering replica covers
 		lastWhy     string              // the last reason the claim waited (warnWait)
 		noExpire    bool                // the current hold may not end by timeout (set by its caller)
+		holdReason  = ReasonVisibility  // the gauge reason of the current hold (set by its caller)
 	)
 	// warnWait logs a claim that has been holding or settling for more than 30 s (counted from its
 	// first wait): once, then at most every 5 min.
@@ -484,7 +485,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			holdSince = s.cfg.Now()
 		}
 		if s.cfg.Now().Sub(holdSince) < s.cfg.VisibilityTimeout {
-			s.setBlocked(ci.partition, ReasonVisibility)
+			s.setBlocked(ci.partition, holdReason)
 			if err := s.sleep(ctx, holdB); err != nil {
 				return false, err
 			}
@@ -518,7 +519,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					"held", s.cfg.Now().Sub(holdSince).Round(time.Second), "reason", why,
 					"silent_replicas", strings.Join(curSilent, ","), "blocking_parts", blockersText(curBlockers))
 			}
-			s.setBlocked(ci.partition, ReasonVisibility)
+			s.setBlocked(ci.partition, holdReason)
 			if err := s.sleep(ctx, s.cfg.BackoffMax); err != nil {
 				return false, err
 			}
@@ -902,9 +903,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			if why != "" {
 				warnWait(why)
-				noExpire = true
+				noExpire, holdReason = true, ReasonWindowEdge
 				_, err := hold()
-				noExpire = false
+				noExpire, holdReason = false, ReasonVisibility
 				if err != nil {
 					return nil, err
 				}
