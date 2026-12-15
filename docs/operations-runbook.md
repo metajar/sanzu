@@ -374,6 +374,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 |---|---|
 | `predecessor` | an earlier block of the same partition is not resolved yet (it is being retried or is held for one of the reasons below) |
 | `visibility` | something the sink must see before it goes on: typically a replica that is down or far behind in replication and holds a committed part, or an INSERT of its own that it cannot confirm (also when the server logs cannot say whether it created a part: "the server logs cannot say whether its INSERT created a part"). **The hold has no timeout** ([what to do](#reasonvisibility-what-to-do)), except for the two cases that proceed and count ([SanzuSinkUnverified](#sanzusinkunverified)) |
+| `window_edge` | rows of the partition were deleted and are being replayed, and the deduplication record of the claim's index is held by some of the tables but not all ([what it is](#window_edge-holds)) |
 | `transient` | ClickHouse keeps failing the INSERT or a lookup (down, overloaded, too many parts, timeouts). The sink retries without limit |
 | `config` | a configuration error: see `SanzuSinkConfigError` |
 
@@ -416,6 +417,16 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
    The sink then releases the hold by itself, with no restart, even though `system.clusters` still lists the host: once every replica Keeper
    still knows has answered, it treats the unknown one as dropped. In that test the survivor's replication queue cleared 11 s after the drop,
    the partitions drained in about 106 s, and there were 0 duplicates.
+
+### `window_edge` holds
+
+`reason="window_edge"`: rows of the partition were deleted and are being replayed, and the deduplication record of the claim's index is held by some of raw and the rollups but not all (each table evicts its records on its own). Inserting now would count the flows twice in a rollup or leave it short, so the sink waits.
+
+**No timeout; it clears by itself.** Once every table has dropped the record: normally within about 30 minutes (twice `identical_retry_timeout` + 1 minute, plus Keeper's cleanup period of up to 5 minutes) while the shard takes INSERTs. On a shard without other INSERTs it ends 5 minutes after raw and every rollup are seen to hold the same records. It also ends when the replicas named in the reason answer again, if that is what it waited for.
+
+**Log.** From about 30 s the Connect log has the WARN `claim is waiting` with `reason` starting `window_edge:`, naming the token, when INSERTs used it, and each table's record count, oldest and newest record and edge (when the guard cannot read, it names the failed read instead). At `sink.visibilityTimeout` the one ERROR `claim holding past the visibility timeout` repeats this with its own advice. Nothing needs doing; do not restart Connect, which starts the wait again. `sanzu_sink_window_reads_total{kind}` counts the guard's reads: `units` steadily, `token` and `edges` only on such replays, and `units_partial` when a replica's INSERT log could not be read.
+
+Residuals: an earlier INSERT with no `system.query_log` row (the log is off or its row expired), or one logged only on a replica that has been silent since the last complete read, is not seen by the guard.
 
 ## SanzuSinkUnverified
 
@@ -475,7 +486,7 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 **Impact on accuracy.** None while it holds, as for a blocked partition: delayed now, lost at retention (48 h).
 
-**Check.** The Connect log line with `class=config` has ClickHouse's message. Compare `sanzu_ingest`'s grants with `clickhouse/config/server/users.d/sanzu-users.xml`: the sink needs `REMOTE` (shown as `READ ON REMOTE`) and `SELECT` on a few system tables, beyond `INSERT, SELECT ON sanzu.*` ([schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)). A missing migration after an upgrade also stops the sink: without the column `sanzu_unit` or the projection `prov_units` it refuses to start and names migration 0215; a missing 0204 looks like a missing table or function. It also refuses to start without `SELECT(error)` on `system.part_log`.
+**Check.** The Connect log line with `class=config` has ClickHouse's message. Compare `sanzu_ingest`'s grants with `clickhouse/config/server/users.d/sanzu-users.xml`: the sink needs `REMOTE` (shown as `READ ON REMOTE`) and `SELECT` on a few system tables, beyond `INSERT, SELECT ON sanzu.*` ([schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)). A missing migration after an upgrade also stops the sink: without the column `sanzu_unit` or the projection `prov_units` it refuses to start and names migration 0215; a missing 0204 looks like a missing table or function. It also refuses to start without `SELECT(error)` on `system.part_log` or `SELECT(event_time)` on `system.query_log`: the sink needs `error` on `system.part_log` and `event_time` on `system.query_log`; the chart and compose grant both, a custom user needs them.
 
 **Panels.** *Exactly-once delivery* row.
 
@@ -495,30 +506,20 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 **Panels.** No panel shows the ghost counter; *Pipeline health*, *Consumer lag per partition* shows the effect.
 
-**Act.** Stop removing rows of days Connect still writes. Before the next such delete, follow the procedure below. To shorten a climb that matters, stop Connect and clear the records ("Clearing the records", below).
+**Act.** Stop removing rows of days Connect still writes. Before the next such delete, follow the procedure below. Do not touch Keeper to shorten a climb (see below).
 
 ### Deleting raw rows and replaying them (backfill)
 
-For replacing bad data of a recent day from Kafka. Records are only in `flows-raw` for 48 hours. Use one of:
+For replacing bad data of a recent day from Kafka. Records are only in `flows-raw` for 48 hours. Either:
 
 - **(a) Wait out the window.** Stop Connect (0 replicas). Wait 1 hour, plus a few minutes for ClickHouse's cleanup thread. Delete, reset the consumer group, start Connect.
-- **(b) Clear the records.** Stop Connect, delete, clear the records (below), reset the consumer group, start Connect.
+- **(b) Delete and replay at once.** Stop Connect, delete, reset the consumer group, start Connect. The deleted rows' deduplication records are ghosts, which the sink steps past at one settle (about 10 s) per partition-day-shard cell and Connect process (`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](#sanzusinkghostclimb)); the records expire an hour after they were written.
+
+**Do nothing to Keeper's records.** Do not clear them, and never change `replicated_deduplication_window` on these tables while Connect runs, nor on one table and not the others. Each table (`flows_local` and each rollup local) deduplicates only against its own records, and a raw block that is deduplicated still pushes its materialized views. Tables that hold different records can therefore take a re-sent block under a reused token in one rollup and not in another: the rollups end up double-counted or short, with raw exact and nothing counted.
 
 In both cases **delete the rollup rows of the same range too** (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`): the replay runs the materialized views again, so rollup rows left in place are counted twice. See [rebuild a rollup](rollups.md#rebuild-a-rollup-from-raw) for the statements. Delete with mutations (`ALTER TABLE ... DELETE`, [schema.md](schema.md#deleting-raw-rows-gdpr-style)), not a lightweight `DELETE`.
 
-**Clearing the records** (the steps of `clear_dedup_records()` in `tests/insert_faults.py`, measured on ClickHouse 26.8, where a window of 0 disables deduplication and the cleanup thread then removes every record within one cleanup period, and a window of 1 let the cleanup thread remove all but the newest in 90-140 s):
-
-Preconditions: the deleting mutations are done on every replica (`system.mutations`, `is_done = 1`); Connect is stopped. While the window is 1 nothing written to these tables is deduplicated: an INSERT retried meanwhile is stored twice. So nothing else may write to them (including a DLQ replay).
-Tables: `sanzu.flows_local`, `sanzu.flows_1m_local`, `sanzu.flows_5m_local`, `sanzu.flows_1h_local`.
-
-1. Note `T = SELECT now()`. Note each table's current `replicated_deduplication_window` (100000 for Sanzu). For each table: `ALTER TABLE sanzu.<table> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = 1` (use your cluster's name).
-2. Wait (up to about 10 min) until, for each `zookeeper_path` of these tables in `system.replicas` (one per table and shard), `SELECT count() FROM system.zookeeper WHERE path = '<zookeeper_path>/deduplication_hashes' AND ctime < T` returns at most 1 (the newest record is always kept).
-3. Restore the window, for each table: `MODIFY SETTING replicated_deduplication_window = <value before>` (`RESET SETTING replicated_deduplication_window` if it was not set).
-4. Verify on every replica that each table's definition (`system.tables`, `engine_full`) holds the value before (the sink refuses to start below 100000). Only then start Connect.
-
-To replay, reset the group `sanzu-connect` on `flows-raw` to a time before the bad data while Connect is stopped (`kafka-consumer-groups.sh --reset-offsets --to-datetime ... --execute`). Rows still in raw are found stored and are not inserted again.
-
-**Expect counted rollups after a clear.** For about 12 minutes after you clear the records, a replay's rollup heal cannot prove that old parts are old, and counts them (`sanzu_sink_rollups_unverified_total`, WARN with `reason=no_log`; `SanzuSinkUnverified`, `kind="rollups"`), even when the rollups are right. Check the rollups against raw ([reconciliation](rollups.md#reconciliation-raw-against-the-rollups)) before rebuilding anything.
+To replay, reset the group `sanzu-connect` on `flows-raw` to a time before the bad data while Connect is stopped (`kafka-consumer-groups.sh --reset-offsets --to-datetime ... --execute`). Rows still in raw are found stored and are not inserted again. Afterwards check the rollups against raw ([reconciliation](rollups.md#reconciliation-raw-against-the-rollups)).
 
 ## SanzuConnectRestartLoop
 

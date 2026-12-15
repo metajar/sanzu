@@ -93,10 +93,10 @@ Connect memory limit 1G = the shipped default, no overrides):
   fixed time: it fails after `NO_PROGRESS_S` (120) with no committed offset of a partition still behind advancing and
   no `sanzu_sink_inserts_total` / `detail_lookups_total` increase in any Connect, or at `DRAIN_MAX_S` (900); the
   message says which and lists the partitions behind. The note records `drain_seconds`.
-- **Rollup shortfalls are findings, never silent**: after a fault the harness compares raw with each rollup for the
+- **Rollup shortfalls are findings, never silent, and judged** (before, the harness rebuilt the hours before the judge and a finding never failed a run): after a fault the harness compares raw with each rollup for the
   last 6 hours at rest (Connect stopped), records the difference per hour and rollup, the differing minutes, the
   parts near them (`part_log`), every INSERT with the same `insert_deduplication_token` and the sink counters in
-  `rollup-findings.jsonl` in the run's log directory (below) and as a `FINDING:` line, and only then rebuilds the hour from raw
+  `rollup-findings.jsonl` in the run's log directory (below) and as a `FINDING:` line, judges it (a rollup over raw always fails the run; a shortfall passes only for a fault allowed a counted shortfall, and only when the sink counted it), and only then rebuilds the hour from raw
   (`docs/rollups.md`: `SET deduplicate_insert = 'disable'`, `ALTER TABLE … DELETE … SETTINGS mutations_sync = 2`,
   `INSERT … SELECT … GROUP BY ALL`; a lightweight DELETE is refused on `flows_local` since migration 0203).
   The test hour is the newest **closed** hour (the 15-minute `rollup_reconcile_mv` never looks at the current
@@ -153,9 +153,9 @@ second Connect joins; the partitions of the first are read from the group (`--me
 600,000-record backlog both are frozen (`docker pause`; the second is unpaused and frozen again, up to 6 times, until it has no INSERT unanswered,
 `system.processes` / `query_log` by its address, else the attempt misses), 3 s passing after each freeze. Then `replicated_deduplication_window`
 is set to 0 on `flows_local` and the three rollup locals, which turns deduplication off, so a block sent again would be stored again unless the
-sink's lookup finds its rows. It does not remove the records already held: ClickHouse 26.8 keeps them under `deduplication_hashes`
-(`clear_dedup_records()` docstring). The harness also waits until the `blocks` node of `flows_local` (shard 1) in Keeper has no children; 26.8
-does not keep its records there, so that wait does not show that any record is gone. The first Connect is then SIGKILLed. Before the second
+sink's lookup finds its rows. Records already held are ignored at window 0, and on 26.8 the cleanup thread then removes
+them within one cleanup period: the harness waits until all four tables hold none (under `deduplication_hashes`) before it restores the window,
+after the second Connect has committed what the stopped ones left. The first Connect is then SIGKILLed. Before the second
 runs again, the precondition is
 checked: some stored test row on the dead one's partitions is at or above its partition's committed offset. If not,
 the attempt misses (and is re-armed); if so, `already_stored` = 0 is a failure. The evidence (partitions, committed
@@ -176,12 +176,22 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 ([delivery.md](../delivery.md#redpanda-connect-patch)). Results with the fix:
 <!-- TODO(lead): test-eo-faults results with unit tokens -->
 
-**Deduplication records are cleared between faults (exactly-once).** Each fault deletes its rows afterwards, and the
-next one writes into the same partition-day cells, where the deleted rows' records would be ghosts that each cost a
-settle. So the harness then lowers `replicated_deduplication_window` to 1 on `flows_local` and the rollup locals until
-the old records are gone, restores it and verifies it (`clear_dedup_records()`). This is cleanup between faults: no
-assertion changed. For about 12 minutes after a clear a heal cannot prove old parts and counts them (`no_log`); the harness accepts that
-count in that window only if no rollup is short, and never under `STRICT_EO=1`.
+**The harness clears all deduplication records between faults, symmetrically (exactly-once).** This is test hygiene, not an operator procedure
+([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill): nothing there touches the records). Without it each fault's
+deleted rows leave ghost records that every new Connect climbs at 10-15 s per ghost and cell, up to 2.5 minutes per cell measured and growing with
+every fault, which makes the matrix infeasible. Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
+`flows_local` and all three rollup locals, waits until all four tables hold no record, restores the window, and starts Connect. Empty
+everywhere is the same everywhere, which is what the sink assumes. For about 12 minutes afterwards a heal cannot prove an old part old through
+Keeper and counts it (`reason=no_log`); the judge excuses only that: every counted heal is `no_log` and there is no rollup finding.
+
+*History:* the harness used to clear by setting the window to 1, which left the tables holding different records (each table deduplicates only
+against its own, and a deduplicated raw block still pushes its materialized views), so a block re-sent under a reused token landed in one rollup
+and not another. That caused the rollup findings.
+
+The two faults that set the window to 0 (`keeper-stall-nodedup`, `replay-late`) also wait until all four tables hold no record before they
+restore it.
+
+`midnight` now polls from Connect's start (it missed 3 of 3 before).
 
 **`replica-down-timeout` expects a hold, not a counted duplicate.** The sink no longer proceeds after `visibility_timeout` when the part it
 needs is only on the stopped replica. The fault requires the partition still to be blocked with reason `visibility`, with nothing counted

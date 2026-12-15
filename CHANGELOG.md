@@ -16,7 +16,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   - Schema: column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units` in place of `prov_bm`; migration `0215` for clusters that
     ran the pre-release `0203`. It does not materialize the projection: run
     `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units` by hand.
-  - `sanzu_ingest` needs `error` on `system.part_log`; in exactly-once mode Connect refuses to start without it, or without the column and
+  - Migration `0216` sets `replicated_deduplication_window` (100000) and `replicated_deduplication_window_seconds` (3600) explicitly on
+    `flows_local` and the three rollup locals; the sink refuses to start unless all four tables hold equal values on every replica, naming the
+    host and table. Never change them on one table without the others. Past about 107 INSERTs/s per shard the count window binds first.
+  - New hold `window_edge` (WARN, its own gauge reason `window_edge`) and counter `sanzu_sink_window_reads_total{kind}`: after rows are deleted inside the
+    window the sink waits until a token is clearly inside or outside every table's deduplication window.
+  - `sanzu_ingest` needs `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user
+    needs them; Connect names the missing grant); in exactly-once mode Connect refuses to start without it, or without the column and
     projection.
   - New counter `sanzu_sink_ghost_bumps_total` and alert `SanzuSinkGhostClimb`. New condition: do not remove raw rows written in the last hour
     without the [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
@@ -24,7 +30,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     build patches it (pinned by version and sha256; upstream issue drafted, not filed). A revoke between the poll returning and the generation
     read is still missed. Bento 1.23.0's `kafka_franz` has the same bug (source reading) and is not patched.
   - **Upgrading a cluster that ran the pre-release exactly-once sink:** scale Connect to 0 first (a rolling update would mix old and new tokens
-    and can duplicate), upgrade (applies `0215`), materialize `prov_units` at a quiet time, then start Connect
+    and can duplicate), upgrade (applies `0215` and `0216`), materialize `prov_units` at a quiet time, then start Connect
     ([steps](docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)). A fresh install needs none of this; an upgrade
     from 0.1.1 needs no manual materialize but still scales Connect to 0 first.
 
