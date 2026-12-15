@@ -72,8 +72,8 @@ func outputSpec() *service.ConfigSpec {
 		Field(service.NewIntField("claim_concurrency").Description("Claims of one block (a block is cut at every day change, so a midnight with interleaved collector clocks gives many short ones) resolved at a time; 1 = one at a time. EXPERIMENTAL above 1: the property test (which covers the claim state machine) runs claims one at a time.").Default(1)).
 		Field(service.NewDurationField("min_insert_interval").Description("Minimum time between INSERTs of one partition.").Default("5s")).
 		Field(service.NewDurationField("identical_retry_timeout").Default("10m")).
-		Field(service.NewDurationField("visibility_timeout").Default("60m")).
-		Field(service.NewDurationField("settle").Description("Before a winner's part is declared gone (new :v token) no progress must hold across lookups this far apart; negative disables.").Default("10s")).
+		Field(service.NewDurationField("visibility_timeout").Description("A claim that has held this long for evidence is logged as an error, once. It keeps holding: no timeout makes the sink send.").Default("60m")).
+		Field(service.NewDurationField("settle").Description("A row that the lookup reports and the detail query cannot find is treated as not stored once that holds across lookups this far apart; negative disables.").Default("10s")).
 		Field(service.NewDurationField("shutdown_grace").Description("At a graceful stop the output waits this long, after the engine's own shutdown_timeout, for the INSERTs being written to finish (their identical retry goes on) before it cancels them. A cancelled INSERT of unknown outcome can leave the rollups short. Keep shutdown_timeout + this below the container's stop grace period (60 s).").Default("15s")).
 		Field(service.NewDurationField("predecessor_watchdog").Description("A partition that has waited this long for a block sequence number that never reached the sink cannot make progress: the process exits (code 3) so that it is restarted; unacknowledged offsets are read again and deduplicated. A head block that is being written, however slowly, does not count.").Default("5m")).
 		Field(service.NewDurationField("lookup_timeout").Default("10s")).
@@ -485,10 +485,10 @@ func setInFlightGauge() {
 // ---- metrics and logging ----
 
 type metrics struct {
-	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals, ghosts, window *service.MetricCounter
-	spans                                                                                                                         *service.MetricGauge
-	blocked                                                                                                                       *service.MetricGauge
-	lookupT, insertT, insertRows                                                                                                  *service.MetricTimer
+	rows, claimsLost, unverified, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, heals, window *service.MetricCounter
+	spans                                                                                                                 *service.MetricGauge
+	blocked                                                                                                               *service.MetricGauge
+	lookupT, insertT, insertRows                                                                                          *service.MetricTimer
 }
 
 func newMetrics(m *service.Metrics) *metrics {
@@ -508,7 +508,6 @@ func newMetrics(m *service.Metrics) *metrics {
 		inserts:    m.NewCounter("sanzu_sink_inserts_total"),
 		detail:     m.NewCounter("sanzu_sink_detail_lookups_total"),
 		settles:    m.NewCounter("sanzu_sink_settles_total"),
-		ghosts:     m.NewCounter("sanzu_sink_ghost_bumps_total"),
 		foreign:    m.NewCounter("sanzu_sink_foreign_offsets_total"),
 		heals:      m.NewCounter("sanzu_sink_rollup_heals_total", "result"),
 		window:     m.NewCounter("sanzu_sink_window_reads_total", "kind"),
@@ -534,15 +533,13 @@ func (m *metrics) LookupSeconds(s float64)        { m.lookupT.Timing(int64(s * 1
 func (m *metrics) InsertSeconds(s float64)        { m.insertT.Timing(int64(s * 1e9)) }
 func (m *metrics) DetailLookups(n int)            { m.detail.Incr(int64(n)) }
 func (m *metrics) Settles(n int)                  { m.settles.Incr(int64(n)) }
-func (m *metrics) GhostBumps(n int)               { m.ghosts.Incr(int64(n)) }
 func (m *metrics) ForeignOffsets(n int)           { m.foreign.Incr(int64(n)) }
 func (m *metrics) LookupRowsRead(n int64)         { m.lookupRows.Incr(n) }
 func (m *metrics) InsertRows(n int)               { m.insertRows.Timing(int64(n) * 1e9) }
 func (m *metrics) Inserts(n int)                  { m.inserts.Incr(int64(n)) }
 
-// WindowReads: the window-edge guard's reads (sink.WindowMetrics): kind units (the server logs' highest
-// unit per shard and day, incremental, every 3 min per active shard and day), token and edges (only before
-// an INSERT under an index an earlier INSERT used: zero in steady state).
+// WindowReads: reads of the INSERT history (units, units_partial) and of the deduplication records
+// (stats, edges); sink.WindowMetrics.
 func (m *metrics) WindowReads(kind string, n int) { m.window.Incr(int64(n), kind) }
 
 // the guards' optional metrics: a missing method would drop them silently
@@ -574,18 +571,11 @@ func (t tee) LookupSeconds(s float64)        { t.a.LookupSeconds(s); t.b.LookupS
 func (t tee) InsertSeconds(s float64)        { t.a.InsertSeconds(s); t.b.InsertSeconds(s) }
 func (t tee) DetailLookups(n int)            { t.a.DetailLookups(n); t.b.DetailLookups(n) }
 func (t tee) Settles(n int)                  { t.a.Settles(n); t.b.Settles(n) }
-func (t tee) GhostBumps(n int) {
-	for _, m := range []core.Metrics{t.a, t.b} {
-		if g, ok := m.(core.GhostMetrics); ok {
-			g.GhostBumps(n)
-		}
-	}
-}
-func (t tee) ForeignOffsets(n int)        { t.a.ForeignOffsets(n); t.b.ForeignOffsets(n) }
-func (t tee) LookupRowsRead(n int64)      { t.a.LookupRowsRead(n); t.b.LookupRowsRead(n) }
-func (t tee) InsertRows(n int)            { t.a.InsertRows(n); t.b.InsertRows(n) }
-func (t tee) Inserts(n int)               { t.a.Inserts(n); t.b.Inserts(n) }
-func (t tee) RollupHeals(r string, n int) { t.a.RollupHeals(r, n); t.b.RollupHeals(r, n) }
+func (t tee) ForeignOffsets(n int)           { t.a.ForeignOffsets(n); t.b.ForeignOffsets(n) }
+func (t tee) LookupRowsRead(n int64)         { t.a.LookupRowsRead(n); t.b.LookupRowsRead(n) }
+func (t tee) InsertRows(n int)               { t.a.InsertRows(n); t.b.InsertRows(n) }
+func (t tee) Inserts(n int)                  { t.a.Inserts(n); t.b.Inserts(n) }
+func (t tee) RollupHeals(r string, n int)    { t.a.RollupHeals(r, n); t.b.RollupHeals(r, n) }
 
 // logHandler writes the core's slog records to the engine's logger.
 type logHandler struct {

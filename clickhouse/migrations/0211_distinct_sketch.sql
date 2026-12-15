@@ -4,7 +4,8 @@
 -- dst_addr. Merge the states (uniqCombined64Merge(14)) over any set of rows for "how many distinct
 -- source / destination addresses" without a raw scan. Estimates only: the dashboard shows the measured
 -- error next to every value. Precision 14 per the pick rule in the benchmark doc.
--- The MVs read sanzu.flows_local, like the rollup MVs; the 0201 reconcile checks do not read these tables.
+-- The MVs read sanzu.flows_local, like the rollup MVs; the 0201 reconcile checks do not read these tables (0218
+-- has their own).
 -- New rows only (no backfill: states cannot be rebuilt from the rollups, which have no addresses).
 
 CREATE TABLE IF NOT EXISTS sanzu.flows_distinct_5m_local ON CLUSTER '{cluster}'

@@ -53,10 +53,12 @@ type HTTPBackend struct {
 	cur     atomic.Int32
 	cluster atomic.Pointer[string] // resolved cluster name
 	nShards atomic.Int32
-	ident   identityState // hostName() <-> system.clusters host_name (identity.go)
-	window  atomic.Int64  // replicated_deduplication_window of LocalTable as Check read it (0: unknown)
-	tmu     sync.Mutex
-	targets []string // tables the materialized views on LocalTable write to (nil: not read yet; dedupTables)
+	// replicas of each shard (system.clusters host_name) as Check or the last refresh read them (nil: not read)
+	replicas atomic.Pointer[[][]string]
+	ident    identityState // hostName() <-> system.clusters host_name (identity.go)
+	window   atomic.Int64  // replicated_deduplication_window of LocalTable as Check or the last refresh read it (0: unknown)
+	tmu      sync.Mutex
+	targets  []string // tables the materialized views on LocalTable write to (nil: not read yet; dedupTables)
 }
 
 // NewHTTPBackend builds the backend; nothing is contacted until Check.
@@ -186,6 +188,9 @@ func (b *HTTPBackend) lookupParams(query string) url.Values {
 	v.Set("log_queries_min_query_duration_ms", "1000")
 	v.Set("max_result_rows", "0")
 	v.Set("enable_parallel_replicas", "0")
+	// offsets and units are two branches of one UNION ALL: with two snapshots a unit committed in between
+	// would be counted while its rows are not seen, and the claim would store them again
+	v.Set("enable_shared_storage_snapshot_in_query", "1")
 	// a claim of 50000 offsets is a ~400 KB array literal; the default max_query_size is 256 KiB
 	v.Set("max_query_size", "16777216")
 	v.Set("max_ast_elements", "10000000")
@@ -236,6 +241,12 @@ func jint(m map[string]json.RawMessage, k string) int64 {
 	return n
 }
 
+// juint: a UInt64, which may be over the int64 range (sanzu_unit of a generation raised after 2038).
+func juint(m map[string]json.RawMessage, k string) uint64 {
+	n, _ := strconv.ParseUint(strings.Trim(string(m[k]), `"`), 10, 64)
+	return n
+}
+
 func sqlStr(s string) string {
 	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
 }
@@ -262,8 +273,44 @@ func (b *HTTPBackend) clusterName(ctx context.Context) (string, error) {
 var windowRE = regexp.MustCompile(`replicated_deduplication_window\s*=\s*(\d+)`)
 var windowSecRE = regexp.MustCompile(`replicated_deduplication_window_seconds\s*=\s*(\d+)`)
 
-// Check runs the start-up checks (3.3-3.6) and returns the topology.
-func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
+// Topology reads what can change while the sink runs (TopologyBackend): the cluster's shards and replicas,
+// which replica answers under which hostName(), and the deduplication window settings the guards compute with.
+// No grant check, no read of Keeper or of the deduplication records: it runs every TopologyRefresh.
+func (b *HTTPBackend) Topology(ctx context.Context) (Topology, error) {
+	topo, err := b.readTopology(ctx)
+	if err != nil || b.cfg.SkipChecks {
+		return topo, err
+	}
+	topo.DedupWindowSeconds = b.refreshWindows(ctx)
+	return topo, nil
+}
+
+// refreshWindows re-reads LocalTable's deduplication window settings (an operator may change them on a running
+// deployment): the count window is stored, the seconds are returned (0: unknown). A failed read, or a missing
+// optional grant, keeps what the start-up check read: it must not cost the replicas just read.
+func (b *HTTPBackend) refreshWindows(ctx context.Context) int {
+	rows, _, err := b.selectJSON(ctx, "SELECT engine_full AS e, "+
+		"(SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window') AS dw, "+
+		"(SELECT value FROM system.merge_tree_settings WHERE name = 'replicated_deduplication_window_seconds') AS ds "+
+		"FROM system.tables WHERE database = "+sqlStr(b.cfg.Database)+" AND name = "+sqlStr(b.cfg.LocalTable), url.Values{}, b.cfg.LookupTimeout)
+	if err != nil || len(rows) != 1 {
+		return 0
+	}
+	value := func(re *regexp.Regexp, dflt string) int64 {
+		if m := re.FindStringSubmatch(jstr(rows[0], "e")); m != nil {
+			n, _ := strconv.ParseInt(m[1], 10, 64)
+			return n
+		}
+		return jint(rows[0], dflt)
+	}
+	if w := value(windowRE, "dw"); w > 0 {
+		b.window.Store(w)
+	}
+	return int(value(windowSecRE, "ds"))
+}
+
+// readTopology reads the cluster definition and the replicas' identities.
+func (b *HTTPBackend) readTopology(ctx context.Context) (Topology, error) {
 	var topo Topology
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
@@ -295,6 +342,17 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	}
 	topo.Shards = len(topo.Replicas)
 	b.nShards.Store(int32(topo.Shards))
+	b.replicas.Store(&topo.Replicas)
+	return topo, nil
+}
+
+// Check runs the start-up checks (3.3-3.6) and returns the topology. Start-up only: the periodic refresh
+// reads Topology.
+func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
+	topo, err := b.readTopology(ctx)
+	if err != nil {
+		return topo, err
+	}
 	tz, _, err := b.selectJSON(ctx, "SELECT timezone() AS tz", url.Values{}, b.cfg.LookupTimeout)
 	if err != nil || len(tz) != 1 {
 		return topo, fmt.Errorf("sink: reading the server time zone: %v", err)
@@ -318,7 +376,7 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	}
 	// the lookup as the configured user (grants: READ ON REMOTE, SELECT on the tables)
 	if _, err := b.Lookup(ctx, LookupQuery{Partition: 0, Day: 19700101, Offsets: nil}); err != nil {
-		return topo, fmt.Errorf("sink: the lookup query fails for user %s: %w", b.cfg.User, err)
+		return topo, fmt.Errorf("sink: the lookup query fails for user %s (it reads %s and %s: migrations 0215 and 0217): %w", b.cfg.User, b.tbl(b.cfg.LocalTable), b.tbl(GenerationTable), err)
 	}
 	if _, _, err := b.Detail(ctx, LookupQuery{Partition: 0, Day: 19700101, Offsets: []int64{0}, Times: []int64{0}}); err != nil {
 		return topo, fmt.Errorf("sink: the detail query fails for user %s: %w", b.cfg.User, err)
@@ -326,44 +384,34 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 	if _, err := b.FetchesPending(ctx, 19700101, 0); err != nil {
 		return topo, fmt.Errorf("sink: reading system.replication_queue as %s: %w", b.cfg.User, err)
 	}
-	// the insert outcome (system.part_log column error, query_log initial_query_id): a claim whose unit
-	// stays invisible after OK INSERTs holds until the logs say whether its INSERT created a part, so
-	// without the grant such a claim (a deduplication record without rows, e.g. after a DELETE or DROP
-	// PARTITION inside the window) would hold for ever: refuse to start instead
-	// Keeper's list of committed parts (the ghost proof and a hold's way out): without it such claims would hold
-	// for ever, silently, at the first deduplication record without rows: refuse to start instead
+	// Keeper's list of committed parts: it tells a unit that is gone from one no replica shows yet, and it
+	// alone lets claims go on while a replica is down
 	if _, _, err := b.KeeperParts(ctx, 19700101, 0); err != nil {
 		return topo, fmt.Errorf("sink: reading Keeper's parts (system.replicas, system.zookeeper, system.parts) as %s: %w", b.cfg.User, err)
 	}
+	// the insert outcome (system.part_log column error, query_log initial_query_id): a claim two of whose
+	// INSERTs stored none of its rows holds until the logs say whether they created a part
 	if _, _, err := b.InsertCreated(ctx, 19700101, 0, []string{"sanzu-sink-check"}); err != nil {
 		return topo, fmt.Errorf("sink: reading insert outcomes (system.part_log column error, system.query_log) as %s: %w; "+
 			"grant SELECT(error) ON system.part_log (clickhouse/config/server/users.d/sanzu-users.xml)", b.cfg.User, err)
 	}
-	// the window-edge guard (window.go): its own three reads, as it makes them (system.query_log Settings and
-	// event_time on the shard's replicas; system.replicas and system.zookeeper deduplication_hashes). A missing
-	// grant would hold every unit claim for ever at its first read: refuse to start instead. (A replica that
-	// does not answer, or an empty cluster view, is not a grant problem: the guard handles those at run time.)
+	// the units that INSERTs used (history.go), the exact query: a missing grant would hold every claim at its
+	// first read. The host filter matches nothing: a replica that does not answer is no grant problem.
 	grantHint := "grant SELECT(query_id, initial_query_id, type, event_date, event_time, Settings) ON system.query_log, " +
 		"SELECT ON system.replicas and system.zookeeper (clickhouse/config/server/users.d/sanzu-users.xml)"
-	if _, _, err := b.selectJSON(ctx, "SELECT count() AS n FROM system.query_log WHERE event_date = today() AND event_time > now() "+
-		"AND startsWith(Settings['insert_deduplication_token'], 'sanzu-sink-check:')", b.lookupParams(""), b.cfg.LookupTimeout); err != nil {
-		return topo, fmt.Errorf("sink: reading when INSERTs used a token (system.query_log event_time, Settings) as %s: %w; %s", b.cfg.User, err, grantHint)
-	}
-	// the exact queries, with a host filter that matches nothing (no identity map needed)
-	if cluster, err := b.clusterName(ctx); err != nil {
+	cluster, err := b.clusterName(ctx)
+	if err != nil {
 		return topo, err
-	} else {
-		if _, _, err := b.selectJSON(ctx, unitsUsedSQL(cluster, "sanzu-sink-check", 19700101, time.Now(), "''"), b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second); err != nil {
-			return topo, fmt.Errorf("sink: the window-edge guard's read of unit tokens (system.query_log) fails as %s: %w; %s", b.cfg.User, err, grantHint)
-		}
-		if _, _, err := b.selectJSON(ctx, tokenUseSQL(cluster, "sanzu-sink-check:0:d19700101:u0:s1", "''"), b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second); err != nil {
-			return topo, fmt.Errorf("sink: the window-edge guard's read of a token's INSERTs (system.query_log) fails as %s: %w; %s", b.cfg.User, err, grantHint)
-		}
 	}
-	if _, err := b.DedupEdges(ctx, 0); err != nil {
+	now := time.Now()
+	if _, _, err := b.selectJSON(ctx, finishedUnitsSQL(cluster, FinishedQuery{Topic: "sanzu-sink-check", Shards: 1, Since: now, Until: now}, []string{""}),
+		b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second); err != nil {
+		return topo, fmt.Errorf("sink: reading the units that INSERTs used (system.query_log) fails as %s: %w; %s", b.cfg.User, err, grantHint)
+	}
+	if err := b.checkDedupRecords(ctx); err != nil {
 		var ce *CHError
 		if errors.As(err, &ce) {
-			return topo, fmt.Errorf("sink: the window-edge guard's read of the deduplication records (system.replicas, system.zookeeper) fails as %s: %w; %s", b.cfg.User, err, grantHint)
+			return topo, fmt.Errorf("sink: the span guard's read of the deduplication records (system.replicas, system.zookeeper) fails as %s: %w; %s", b.cfg.User, err, grantHint)
 		}
 	}
 	// replicated_deduplication_window on the local table
@@ -428,6 +476,19 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 		return topo, fmt.Errorf("sink: distributed_foreground_insert is not 1 for user %s (profile): %v", b.cfg.User, err)
 	}
 	return topo, nil
+}
+
+// checkDedupRecords reads the columns the guards read (DedupEdges, DedupStats) from the paths they read them
+// from, but of raw's deduplication_hashes node itself: one node, whatever the number of records under it
+// (listing them costs seconds and Keeper memory at a full window).
+func (b *HTTPBackend) checkDedupRecords(ctx context.Context) error {
+	_, zk, err := b.dedupPaths(ctx, 0)
+	if err != nil {
+		return err
+	}
+	_, _, err = b.selectJSON(ctx, "SELECT path, ctime, numChildren, cversion FROM system.zookeeper WHERE path = "+sqlStr(zk[b.cfg.LocalTable])+
+		" AND name = 'deduplication_hashes'", b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
+	return err
 }
 
 // checkWindowsEqual: replicated_deduplication_window and replicated_deduplication_window_seconds are equal on
@@ -512,11 +573,12 @@ func (b *HTTPBackend) checkWindowsEqual(ctx context.Context, denied func(string,
 	return "", nil
 }
 
-// checkUnitSchema: the column sanzu_unit on the Distributed and the local table and the projection
+// checkUnitSchema: the column sanzu_unit, UInt64, on the Distributed and the local table and the projection
 // prov_units on the local table (migrations 0203 / 0215). Without them every INSERT would fail (Unknown
-// field) or every lookup would read the whole day.
+// field) or every lookup would read the whole day. A UInt32 column cannot hold the generation: ClickHouse
+// would store the value cut to its low half, so units of different generations would look the same.
 func (b *HTTPBackend) checkUnitSchema(ctx context.Context, denied func(string, error) bool) error {
-	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT table FROM system.columns WHERE database = %s AND table IN (%s, %s) AND name = 'sanzu_unit'`,
+	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT table, type FROM system.columns WHERE database = %s AND table IN (%s, %s) AND name = 'sanzu_unit'`,
 		sqlStr(b.cfg.Database), sqlStr(b.cfg.Table), sqlStr(b.cfg.LocalTable)), url.Values{}, b.cfg.LookupTimeout)
 	if err != nil && !denied("column sanzu_unit", err) {
 		return fmt.Errorf("sink: reading the columns of %s: %w", b.cfg.Database, err)
@@ -525,6 +587,9 @@ func (b *HTTPBackend) checkUnitSchema(ctx context.Context, denied func(string, e
 		have := map[string]bool{}
 		for _, r := range rows {
 			have[jstr(r, "table")] = true
+			if typ := jstr(r, "type"); typ != "UInt64" {
+				return fmt.Errorf("sink: %s.sanzu_unit is %s, need UInt64: this stack ran an unreleased form of migration 0203 or 0215; rebuild it (ADD COLUMN IF NOT EXISTS does not change an existing column)", b.tbl(jstr(r, "table")), typ)
+			}
 		}
 		for _, t := range []string{b.cfg.Table, b.cfg.LocalTable} {
 			if !have[t] {
@@ -550,7 +615,7 @@ func (b *HTTPBackend) checkUnitSchema(ctx context.Context, denied func(string, e
 func (b *HTTPBackend) Insert(ctx context.Context, req InsertRequest) error {
 	var buf bytes.Buffer
 	for _, r := range req.Rows {
-		buf.Write(withUnit(bytes.TrimRight(r.Body, "\n"), req.Unit))
+		buf.Write(withUnit(bytes.TrimRight(r.Body, "\n"), sanzuUnit(req.Gen, req.Unit)))
 		buf.WriteByte('\n')
 	}
 	v := url.Values{}
@@ -585,9 +650,21 @@ var insertBlockSettings = map[string]string{
 	"max_insert_block_size_bytes":   "0",
 }
 
+// sanzuUnit is the stored value: the generation above, the unit within it (index + 1) below. Unit 0 (a row
+// without a unit) is 0 in every generation.
+func sanzuUnit(gen, unit uint32) uint64 {
+	if unit == 0 {
+		return 0
+	}
+	return uint64(gen)<<32 | uint64(unit)
+}
+
+// splitUnit is the inverse of sanzuUnit.
+func splitUnit(v uint64) (gen, unit uint32) { return uint32(v >> 32), uint32(v) }
+
 // withUnit appends "sanzu_unit":unit to a JSON object line (unit 0: the line as it is). A line that is
 // not an object is left alone: ClickHouse rejects it as a data error.
-func withUnit(line []byte, unit uint32) []byte {
+func withUnit(line []byte, unit uint64) []byte {
 	if unit == 0 {
 		return line
 	}
@@ -602,7 +679,7 @@ func withUnit(line []byte, unit uint32) []byte {
 		out = append(out, ',')
 	}
 	out = append(out, `"sanzu_unit":`...)
-	out = strconv.AppendUint(out, uint64(unit), 10)
+	out = strconv.AppendUint(out, unit, 10)
 	return append(out, '}')
 }
 
@@ -626,12 +703,17 @@ func offsetsList(offs []int64) string {
 // (day, partition, offset / 1024, sanzu_unit) the bitmap of stored Kafka offsets.
 const UnitProjection = "prov_units"
 
+// GenerationTable holds the generations the operator raised (migration 0217), the same rows on every replica
+// of every shard.
+const GenerationTable = "sink_generation"
+
 // Lookup returns which offsets are stored, the cell's units per replica and part, and which replicas
-// answered, from one query: the projection prov_units (migration 0215) answers it from projection rows
+// answered and which generation each of them shows, from one query: the projection prov_units (migration 0215) answers it from projection rows
 // (one per part, unit and 1024 offsets; parts without it answer slower). The bitmap is read for the
 // offsets' buckets, the units for the whole cell (day, partition). A unit range without holes comes
 // back as min and max, otherwise as a list. Each replica returns at least one row, so a missing
-// replica did not answer.
+// replica did not answer. The generation is read in the same query: no second round trip per claim, and
+// units and generation are one view.
 func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
@@ -642,24 +724,24 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 		lo, hi = q.Offsets[0], q.Offsets[len(q.Offsets)-1]
 	}
 	// Two branches over the prov_units projection. Hits: the claim's buckets only (WHERE on the bucket, as before
-	// unit tokens), bitmap states read for those buckets alone. Units: the whole cell (the index is a mex over
-	// it), but grouped by key columns only, so no bitmap state is read; the empty state is added outside the
-	// projection query. Plus one sentinel row per replica (it answered).
+	// unit tokens), bitmap states read for those buckets alone. Units: the whole cell, per generation, but grouped by key columns only, so no bitmap state is read; the empty state is added outside the
+	// projection query. Plus one row per replica from sink_generation (an aggregate: also from an empty table).
 	tbl := b.tbl(b.cfg.LocalTable)
-	sql := fmt.Sprintf(`SELECT h, part, minIf(u, u > 0) AS umin, maxIf(u, u > 0) AS umax, uniqExactIf(u, u > 0) AS un, `+
+	sql := fmt.Sprintf(`SELECT h, part, gen, max(g) AS rgen, toUnixTimestamp(max(uf)) AS usable, toUnixTimestamp(max(t)) AS tnow, minIf(u, u > 0) AS umin, maxIf(u, u > 0) AS umax, uniqExactIf(u, u > 0) AS un, `+
 		`if(un = 0 OR un = umax - umin + 1, [], groupUniqArrayIf(u, u > 0)) AS ulist, `+
 		`bitmapToArray(bitmapAnd(groupBitmapMergeState(s), bitmapBuild(CAST([%[1]s] AS Array(UInt64))))) AS found `+
 		`FROM clusterAllReplicas(%[2]s, view(`+
-		`SELECT hostName() AS h, '' AS part, toUInt32(0) AS u, groupBitmapState(kafka_offset) AS s FROM %[3]s `+
+		`SELECT hostName() AS h, '' AS part, toUInt32(0) AS gen, toUInt32(0) AS u, groupBitmapState(kafka_offset) AS s, toUInt32(0) AS g, toDateTime(0) AS uf, toDateTime(0) AS t FROM %[3]s `+
 		`WHERE toYYYYMMDD(time_received) = %[4]d AND kafka_partition = %[5]d AND intDiv(kafka_offset, 1024) BETWEEN %[6]d AND %[7]d `+
 		`GROUP BY toYYYYMMDD(time_received), kafka_partition, intDiv(kafka_offset, 1024) `+
-		`UNION ALL SELECT h, part, u, groupBitmapStateIf(toUInt64(0), 0) AS s FROM (`+
-		`SELECT hostName() AS h, _part AS part, sanzu_unit AS u FROM %[3]s `+
+		`UNION ALL SELECT h, part, toUInt32(bitShiftRight(su, 32)) AS gen, toUInt32(bitAnd(su, 4294967295)) AS u, groupBitmapStateIf(toUInt64(0), 0) AS s, toUInt32(0) AS g, toDateTime(0) AS uf, toDateTime(0) AS t FROM (`+
+		`SELECT hostName() AS h, _part AS part, sanzu_unit AS su FROM %[3]s `+
 		`WHERE toYYYYMMDD(time_received) = %[4]d AND kafka_partition = %[5]d `+
-		`GROUP BY toYYYYMMDD(time_received), kafka_partition, sanzu_unit, _part) GROUP BY h, part, u `+
-		`UNION ALL SELECT hostName() AS h, '' AS part, toUInt32(0) AS u, groupBitmapStateIf(toUInt64(0), 0) AS s)) `+
-		`GROUP BY h, part ORDER BY h, part`,
-		offsetsList(q.Offsets), sqlStr(cluster), tbl, q.Day, q.Partition, lo/1024, hi/1024)
+		`GROUP BY toYYYYMMDD(time_received), kafka_partition, sanzu_unit, _part) GROUP BY h, part, gen, u `+
+		`UNION ALL SELECT hostName() AS h, '' AS part, toUInt32(0) AS gen, toUInt32(0) AS u, groupBitmapStateIf(toUInt64(0), 0) AS s, `+
+		`max(sg.gen) AS g, argMax(sg.usable_from, (sg.gen, sg.usable_from)) AS uf, now() AS t FROM %[8]s AS sg)) `+
+		`GROUP BY h, part, gen ORDER BY h, part, gen`,
+		offsetsList(q.Offsets), sqlStr(cluster), tbl, q.Day, q.Partition, lo/1024, hi/1024, b.tbl(GenerationTable))
 	rows, resp, err := b.selectJSON(ctx, sql, b.lookupParams(sql), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return LookupResult{}, err
@@ -685,15 +767,21 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 			}
 		}
 		part := jstr(r, "part")
-		if part == "" || jint(r, "un") == 0 {
+		if part == "" {
+			res.Gens = append(res.Gens, ReplicaGen{Replica: rep.host, Gen: uint32(jint(r, "rgen")),
+				UsableFrom: time.Unix(jint(r, "usable"), 0), Now: time.Unix(jint(r, "tnow"), 0)})
 			continue
 		}
+		if jint(r, "un") == 0 {
+			continue
+		}
+		gen := uint32(jint(r, "gen"))
 		var list []json.Number
 		if err := json.Unmarshal(r["ulist"], &list); err != nil {
 			return LookupResult{}, fmt.Errorf("sink: lookup answer: %w", err)
 		}
 		if len(list) == 0 { // contiguous: umin..umax
-			res.Units = append(res.Units, UnitPart{Lo: uint32(jint(r, "umin")), Hi: uint32(jint(r, "umax")), Part: part, Replica: rep.host})
+			res.Units = append(res.Units, UnitPart{Gen: gen, Lo: uint32(jint(r, "umin")), Hi: uint32(jint(r, "umax")), Part: part, Replica: rep.host})
 			continue
 		}
 		us := make([]uint32, 0, len(list))
@@ -707,7 +795,7 @@ func (b *HTTPBackend) Lookup(ctx context.Context, q LookupQuery) (LookupResult, 
 			for j+1 < len(us) && us[j+1] == us[j]+1 {
 				j++
 			}
-			res.Units = append(res.Units, UnitPart{Lo: us[i], Hi: us[j], Part: part, Replica: rep.host})
+			res.Units = append(res.Units, UnitPart{Gen: gen, Lo: us[i], Hi: us[j], Part: part, Replica: rep.host})
 			i = j + 1
 		}
 	}
@@ -899,31 +987,83 @@ func (b *HTTPBackend) PartStates(ctx context.Context, day int, shard int, names 
 // (the query ids the sink set, or a query a Distributed INSERT forwarded under that initial query id):
 // error 0 is a created part, 389 (INSERT_WAS_DEDUPLICATED) a deduplicated one. Needs async_insert = 0
 // (the sink's profile): an asynchronous flush logs under a query id of its own.
+//
+// "Not created" is known only when no attempt can have created a part unseen: every attempt is logged, or
+// every replica of the shard answered (and at least one attempt is logged). Every attempt counts, also one
+// that returned an error: it may have committed.
 func (b *HTTPBackend) InsertCreated(ctx context.Context, day int, shard int, queryIDs []string) (bool, bool, error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
 		return false, false, err
 	}
 	var ql []string
+	attempts := map[string]bool{}
 	for _, q := range queryIDs {
 		ql = append(ql, sqlStr(q))
+		attempts[q] = true
 	}
 	if len(ql) == 0 {
 		return false, false, nil
 	}
 	list := strings.Join(ql, ",")
-	sql := fmt.Sprintf(`SELECT countIf(error = 0) AS created, count() AS logged FROM clusterAllReplicas(%s, view(`+
-		`SELECT error FROM system.part_log WHERE event_date >= today() - 1 AND event_type = 'NewPart' AND database = %s AND table = %s `+
-		`AND partition_id = %s AND (query_id IN (%s) OR query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s)))))`,
-		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), list, list)
+	// per replica: its NewPart events, the queries forwarded to it (to name the attempt), and a row that says it answered
+	sql := fmt.Sprintf(`SELECT k, h, q, i, e FROM clusterAllReplicas(%s, view(`+
+		`SELECT error AS e, hostName() AS h, query_id AS q, '' AS i, 'part' AS k FROM system.part_log WHERE event_date >= today() - 1 AND event_type = 'NewPart' AND database = %s AND table = %s `+
+		`AND partition_id = %s AND (query_id IN (%s) OR query_id IN (SELECT query_id FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s))) `+
+		`UNION ALL SELECT toUInt16(0) AS e, hostName() AS h, query_id AS q, initial_query_id AS i, 'query' AS k FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s) `+
+		`UNION ALL SELECT toUInt16(0) AS e, hostName() AS h, '' AS q, '' AS i, 'answer' AS k))`,
+		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), list, list, list)
 	rows, _, err := b.selectJSON(ctx, sql, b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return false, false, err
 	}
-	if len(rows) != 1 {
+	initial := map[string]string{} // a forwarded query -> the attempt
+	answered := map[string]bool{}
+	var parts []string
+	for _, r := range rows {
+		switch jstr(r, "k") {
+		case "part":
+			if jint(r, "e") == 0 {
+				return true, true, nil
+			}
+			parts = append(parts, jstr(r, "q"))
+		case "query":
+			initial[jstr(r, "q")] = jstr(r, "i")
+		case "answer":
+			rep, err := b.replica(ctx, jstr(r, "h"))
+			if err != nil {
+				return false, false, err
+			}
+			answered[rep.host] = true
+		}
+	}
+	logged := map[string]bool{}
+	for _, q := range parts {
+		if !attempts[q] {
+			q = initial[q]
+		}
+		if attempts[q] {
+			logged[q] = true
+		}
+	}
+	if len(logged) == 0 {
 		return false, false, nil
 	}
-	return jint(rows[0], "created") > 0, jint(rows[0], "logged") > 0, nil
+	return false, len(logged) == len(attempts) || b.shardAnswered(shard, answered), nil
+}
+
+// shardAnswered: every replica of the shard (0-based) is in answered; false while the topology is not read.
+func (b *HTTPBackend) shardAnswered(shard int, answered map[string]bool) bool {
+	reps := b.replicas.Load()
+	if reps == nil || shard < 0 || shard >= len(*reps) || len((*reps)[shard]) == 0 {
+		return false
+	}
+	for _, r := range (*reps)[shard] {
+		if !answered[r] {
+			return false
+		}
+	}
+	return true
 }
 
 // FetchesPending reports whether a live replica of the shard has GET_PART
@@ -1521,7 +1661,8 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 		if int32(jint(r, "p")) != partition {
 			return nil, nil, fmt.Errorf("%w: block %d holds rows of kafka partition %d, expected %d", ErrBlockReused, block, jint(r, "p"), partition)
 		}
-		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t"), Unit: uint32(jint(r, "u"))})
+		gen, unit := splitUnit(juint(r, "u"))
+		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t"), Gen: gen, Unit: unit})
 	}
 	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), params, b.cfg.LookupTimeout+2*time.Second)

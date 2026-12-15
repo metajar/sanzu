@@ -426,6 +426,11 @@ def live():
                 lv.ch(f"ALTER TABLE sanzu.{t} DELETE WHERE flow_type = '{marker}'")
             except (RuntimeError, OSError):
                 pass
+        for t in ("flows_distinct_5m_local", "flows_distinct_1h_local"):  # no flow_type there
+            try:
+                lv.ch(f"ALTER TABLE sanzu.{t} DELETE WHERE toString(exporter_address) IN ({', '.join(map(repr, addr.values()))})")
+            except (RuntimeError, OSError):
+                pass
     for e in errs:
         print("sampling_error: FAIL: " + e, file=sys.stderr)
     if not errs:

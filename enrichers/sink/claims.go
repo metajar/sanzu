@@ -5,21 +5,21 @@ import (
 	"time"
 )
 
-// UnitToken returns the insert_deduplication_token of a claim at index n of its cell (design 3.3):
-// <topic>:<p>:d<YYYYMMDD>:u<n>:s<S>. Its rows carry sanzu_unit = n+1. Keeper keeps one INSERT per
-// token, so two writers at the same index store one of their claims, and a writer whose view of the
-// cell misses a committed unit lands on an index that is already used.
-func UnitToken(topic string, partition int32, day, n, shards int) string {
+// UnitToken returns the insert_deduplication_token of a claim at index n of its cell in generation gen:
+// <topic>:<p>:d<YYYYMMDD>:g<gen>:u<n>:s<shard>of<S>; shard is 0-based here and 1-based in the token (as
+// insert_shard_id). Its rows carry sanzu_unit = gen<<32 | n+1. Keeper keeps one INSERT per token, so two
+// writers at the same index store one of their claims. The shard is in the token because a server logs the
+// INSERTs it forwards to other shards too: system.query_log must tell each shard's INSERTs apart.
+func UnitToken(topic string, partition int32, day int, gen uint32, n, shard, shards int) string {
 	if shards < 1 {
 		shards = 1
 	}
-	return fmt.Sprintf("%s:%d:d%d:u%d:s%d", topic, partition, day, n, shards)
+	return fmt.Sprintf("%s:%d:d%d:g%d:u%d:s%dof%d", topic, partition, day, gen, n, shard+1, shards)
 }
 
 // Token returns the insert_deduplication_token of the first-offset format:
 // <topic>:<p>:<o>:<t>:s<S>, plus :v<n> after a retry with a fresh token. Claims used it before the unit
-// tokens (UnitToken); rows mode (DLQ replay with a token per row) still suffixes a row's token with :v<n>.
-// The heal parses both.
+// tokens (UnitToken); the heal still parses it.
 func Token(topic string, partition int32, firstOffset, firstTime int64, shards, v int) string {
 	if shards < 1 {
 		shards = 1

@@ -19,8 +19,23 @@ import (
 // rollups counted unverified if they are found stored; a heal counts "window_short"). Holding would not
 // help: the record only gets older while the rate lasts.
 //
-// Cost: one read of a few Keeper node stats per shard every windowUsesTTL while unit claims run (with the
-// window-edge guard's units refresh), and one before an identical re-send.
+// Cost: one read of a few Keeper node stats per shard every spanTTL while unit claims run, and one before an
+// identical re-send.
+
+// spanTTL: how often the counters are read while unit claims run.
+const spanTTL = 3 * time.Minute
+
+// windowCleanupMax: the longest a table's cleanup thread waits between runs (ClickHouse backs off from
+// 30 s to 300 s).
+const windowCleanupMax = 300 * time.Second
+
+// windowSpan: replicated_deduplication_window_seconds as Check read it (1 h when unknown).
+func (s *Sink) windowSpan() time.Duration {
+	if ws := time.Duration(s.topology().DedupWindowSeconds) * time.Second; ws > 0 {
+		return ws
+	}
+	return time.Hour
+}
 
 // spanRateMin: the rate is measured over at least this long (a burst read sooner after the last read is
 // spread over spanRateMin: still seen, not overstated), and the baseline moves only that often.
@@ -41,9 +56,10 @@ type spanState struct {
 }
 
 // spanMargin: an identical re-send's reach (identical_retry_timeout plus clock skew), plus windowCleanupMax
-// for the rate's measurement: it is the average since the last read (up to windowUsesTTL before) and may
-// rise later.
-func (s *Sink) spanMargin() time.Duration { return s.windowMargin() + windowCleanupMax }
+// for the rate's measurement: it is the average since the last read (up to spanTTL before) and may rise later.
+func (s *Sink) spanMargin() time.Duration {
+	return s.cfg.IdenticalRetryTimeout + clockSkew + windowCleanupMax
+}
 
 // readSpans returns the shard's span estimate, reading the counters unless the last read is younger than
 // maxAge (0: always read).
@@ -124,14 +140,13 @@ func (s *Sink) readSpans(ctx context.Context, sb SpanBackend, shard int, maxAge 
 	return st, nil
 }
 
-// refreshSpans: the periodic read (with the window-edge guard's units refresh). Errors only leave the
-// last estimate in place.
+// refreshSpans: the periodic read. Errors only leave the last estimate in place.
 func (s *Sink) refreshSpans(ctx context.Context, shard int) {
 	sb, ok := s.be.(SpanBackend)
 	if !ok {
 		return
 	}
-	if _, err := s.readSpans(ctx, sb, shard, windowUsesTTL); err != nil && ctx.Err() == nil && s.cfg.Log != nil {
+	if _, err := s.readSpans(ctx, sb, shard, spanTTL); err != nil && ctx.Err() == nil && s.cfg.Log != nil {
 		s.cfg.Log.Warn("sink: reading the deduplication record counters (Keeper) failed; the count window's span is not updated", "shard", shard, "err", err)
 	}
 }

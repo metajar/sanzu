@@ -3,15 +3,16 @@ package sink
 import (
 	"context"
 	"errors"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// claimToken is a parsed claim token: UnitToken() topic:partition:d<day>:u<n>:s<shards>, or the
-// first-offset format of Token() topic:partition:firstOffset:firstTime:s<shards>[:v<n>] (parts written
-// before the upgrade, rows mode).
+// claimToken is a parsed claim token: UnitToken() topic:partition:d<day>:g<gen>:u<n>:s<shard>of<shards>;
+// its pre-release form topic:partition:d<day>:u<n>:s<shards> (generation 0, shard unknown); or the
+// first-offset format of Token() topic:partition:firstOffset:firstTime:s<shards>[:v<n>] (generation 0).
 type claimToken struct {
 	topic     string
 	partition int32
@@ -19,16 +20,32 @@ type claimToken struct {
 	// unit tokens
 	units bool
 	day   int
-	n     int // the index: rows carry sanzu_unit n+1
+	gen   uint32
+	shard int // 1-based; 0: the token does not say
+	n     int // the index: rows carry unit n+1 of generation gen
 	// first-offset tokens
 	offset int64
 	time   int64
 	v      int
 }
 
+var unitTokenRE = regexp.MustCompile(`^(.+):(\d+):d(\d{8}):g(\d+):u(\d+):s(\d+)of(\d+)$`)
+
 func parseClaimToken(tok string) (claimToken, bool) {
 	f := strings.Split(tok, ":")
 	var ct claimToken
+	if m := unitTokenRE.FindStringSubmatch(tok); m != nil {
+		p, e1 := strconv.ParseInt(m[2], 10, 32)
+		d, e2 := strconv.Atoi(m[3])
+		g, e3 := strconv.ParseUint(m[4], 10, 32)
+		u, e4 := strconv.ParseUint(m[5], 10, 32)
+		sh, e5 := strconv.Atoi(m[6])
+		of, e6 := strconv.Atoi(m[7])
+		if errors.Join(e1, e2, e3, e4, e5, e6) != nil || sh < 1 || sh > of {
+			return ct, false
+		}
+		return claimToken{topic: m[1], partition: int32(p), shards: of, units: true, day: d, gen: uint32(g), shard: sh, n: int(u)}, true
+	}
 	if n := len(f); n >= 5 && len(f[n-1]) > 1 && f[n-1][0] == 's' && len(f[n-2]) > 1 && f[n-2][0] == 'u' && len(f[n-3]) > 1 && f[n-3][0] == 'd' {
 		sh, e1 := strconv.Atoi(f[n-1][1:])
 		u, e2 := strconv.Atoi(f[n-2][1:])
@@ -85,7 +102,7 @@ func (s *Sink) healCount(ci claimInfo, result, detail string, o PartOrigin) {
 // part, read by its name (so a sender that skipped rows stored earlier is reproduced, not guessed).
 // All of them must be rows this resolve holds. A merged-away part cannot be read this way: counted
 // ("merged"). A subset is never sent, nor a fresh token.
-func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts []string, done map[string]bool, seenAt time.Time) error {
+func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts []string, gen uint32, done map[string]bool, seenAt time.Time) error {
 	if s.cfg.NoHeal || ci.plain || s.cfg.Mode != "claims" || len(parts) == 0 {
 		return nil
 	}
@@ -166,6 +183,12 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			s.healCount(ci, HealForeign, "token is not this sink's claim token", o)
 			continue
 		}
+		if ct.gen != gen && !s.cfg.Variant.HealOldGen {
+			// R1: its deduplication record may be gone from one table and not another since the operator
+			// deleted rows; what its rollups miss is the operator's to rebuild
+			s.healCount(ci, HealOldGeneration, "the INSERT is of an older generation", o)
+			continue
+		}
 		// Membership is proved in the original part itself: its rows, read by its name (it must not have
 		// been merged, which hides which rows an INSERT carried), are the claim's rows. The sender's claim
 		// may have skipped rows that were stored already, so the claim is not "the next o.Rows rows".
@@ -235,7 +258,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			// (PartRows reads the partition and day) and carries the token's unit
 			foreignUnit := false
 			for _, r := range prows {
-				if r.Unit != uint32(ct.n+1) {
+				if r.Gen != ct.gen || r.Unit != uint32(ct.n+1) {
 					foreignUnit = true
 				}
 			}
@@ -267,7 +290,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		lo := cand[0].row.Offset
 		req := InsertRequest{Rows: rowsOf(cand), Token: o.Token, Shard: ci.shard, Partition: ci.partition, Day: ci.day}
 		if ct.units {
-			req.Unit = uint32(ct.n + 1) // the original unit: the re-send is identical
+			req.Gen, req.Unit = ct.gen, uint32(ct.n+1) // the original unit: the re-send is identical
 		}
 		if why := s.spanShort(ctx, ci.shard); why != "" { // the re-send relies on raw still holding the record
 			if ctx.Err() != nil {
