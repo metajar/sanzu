@@ -2,6 +2,7 @@ package sink
 
 import (
 	"fmt"
+	"time"
 )
 
 // What an operator (or an accident) does to the stored rows, and what the fake knows about it.
@@ -50,9 +51,51 @@ func (f *fakeCH) unitMissing(partition int32) bool {
 	return false
 }
 
+// failedRowPresent names a reuse of a unit that a committed INSERT used, whose only log rows are errors (the INSERT
+// failed after it committed) and a live server still has one of them. Not approved: a failure (the sink may have
+// to read part_log there). failedRowGone is the approved residual: no live server has any row of the unit or a
+// later one, and the unit's failed row is among those that were lost (spec: "no live server logged the unit").
+const (
+	failedRowPresent = "reuse_failed_row_present"
+	failedRowGone    = "failed_insert_log_row_gone"
+)
+
+// lookKey: a claim of one process, by its partition and first offset.
+type lookKey struct {
+	proc      int
+	partition int32
+	first     int64
+}
+
+// looking: process proc looks the claim up now (its last lookup before the next send).
+func (f *fakeCH) looking(proc int, q LookupQuery) {
+	if len(q.Offsets) == 0 {
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lookedAt == nil {
+		f.lookedAt, f.claimLook = map[lookKey]time.Time{}, map[string]time.Time{}
+	}
+	f.lookedAt[lookKey{proc, q.Partition, q.Offsets[0]}] = f.clock.Now()
+}
+
+// sending: process proc sends this INSERT now; the time of the claim's last lookup is kept for this attempt. An
+// identical retry keeps it; a new lookup before a send starts again.
+func (f *fakeCH) sending(proc int, req InsertRequest) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lookedAt == nil || len(req.Rows) == 0 {
+		return
+	}
+	if t, ok := f.lookedAt[lookKey{proc, req.Partition, req.Rows[0].Offset}]; ok {
+		f.claimLook[req.QueryID] = t
+	}
+}
+
 // noteUse runs when an INSERT under k reaches raw. If k's unit was used before and its rows are gone, the index is
 // used again: truth.reused says whether the INSERT log could have told the sink so.
-func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
+func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID string) {
 	if unit == 0 {
 		return
 	}
@@ -61,6 +104,12 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 		return
 	}
 	now := f.clock.Now()
+	// The index was chosen at the claim's last lookup before the send that landed: what the INSERT log showed
+	// later, when an identical retry lands, was not available to that choice.
+	first := now
+	if t, ok := f.claimLook[queryID]; ok {
+		first = t
+	}
 	evidence := false
 	cause := map[string]bool{}
 	cell := func(l queryRow) bool {
@@ -74,20 +123,26 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 		// incremental read (historyTTL): until then the sink may not have seen its rows (history.go).
 		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > historyRedo+historyTTL
 		switch {
-		case !l.finished:
-			cause["failed_inserts_only"] = true // R4: a failed INSERT may have used no index
+		case !l.finished && !f.committedQ[l.qid]:
+			// the error row of an attempt that stored nothing is no evidence of a used index
 		case !up:
 			cause["replica_silent_or_just_back"] = true // R4: a silent replica does not hold; read again later
-		case now.Sub(l.flushed) <= historyTTL:
+		case first.Sub(l.flushed) <= historyTTL:
 			// the sink reads new entries when its newest read is historyTTL old; the overlap (historyOverlap) covers the flush
 			cause["log_row_not_read_yet"] = true
+		case !l.finished:
+			cause[failedRowPresent] = true // the error row of an INSERT that committed its raw rows, readable at the lookup
 		default:
 			evidence = true
 		}
 	}
+	live := false // any row of this unit or a later one on a server that is up
+	for _, l := range f.logs.queries {
+		live = live || cell(l) && !f.isDown(l.replica) && (l.finished || f.committedQ[l.qid])
+	}
 	for _, l := range f.logs.gone {
-		if !l.finished && cell(l.queryRow) {
-			cause["failed_inserts_only"] = true // its row is lost too, but would not have counted
+		if !l.finished && f.committedQ[l.qid] && cell(l.queryRow) {
+			cause[failedRowGone] = !live
 		}
 		if l.finished && cell(l.queryRow) {
 			cause["query_log_"+map[string]string{"lost": "lost_everywhere", "crash": "crash"}[l.why]] = true // spec table: query_log rows lost -> rollup short only; a crashed replica lost its unflushed rows
@@ -100,11 +155,25 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 	}
 	if !evidence {
 		// a live server that still has the row, silent or not read yet, comes before the rows that are gone
-		for _, r := range []string{"replica_silent_or_just_back", "log_row_not_read_yet", "query_log_lost_everywhere", "query_log_crash", "failed_inserts_only"} {
+		for _, r := range []string{"replica_silent_or_just_back", "log_row_not_read_yet", "query_log_lost_everywhere", "query_log_crash", failedRowGone, failedRowPresent} {
 			if cause[r] {
 				rule = r
 				break
 			}
+		}
+		if rule == failedRowPresent {
+			// approved residual, strictly: (1) rows of the very cell were deleted, or its partition dropped, with no
+			// raise after it; (2) the only log evidence is a failed INSERT (the rule order above gives it last);
+			// (3) raw exact at the end (checked in check())
+			switch {
+			case f.noRaiseAfter(f.truth.opDeleted, c):
+			case f.noRaiseAfter(f.truth.replicaLost, c):
+				// SYSTEM DROP REPLICA lost committed rows of the very cell, no raise after: a residual of its own
+				rule = "reuse_failed_row_replica_lost"
+			default:
+				f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: %s, but no rows of its cell were deleted, its partition dropped, or lost with a dropped replica, without a raise after", k.token, failedRowPresent))
+			}
+			f.truth.failedRow = append(f.truth.failedRow, failedRowCell{partition, k.token})
 		}
 		if rule == "" {
 			rule = "UNNAMED"
@@ -135,6 +204,7 @@ func (f *fakeCH) deleteWhere(rollups bool, match func(p *fpart, r frow) bool) ma
 		var kept []frow
 		for _, r := range p.rows {
 			if match(p, r) {
+				f.truth.opDeleted[cellGen{r.p, p.day, p.shard, p.gen}] = f.clock.Now()
 				gone[identity{r.p, r.o, r.t}] = true
 			} else {
 				kept = append(kept, r)
@@ -170,6 +240,7 @@ func (f *fakeCH) dropRawDay(shard, day int, rollups bool) map[identity]bool {
 			continue
 		}
 		for _, r := range p.rows {
+			f.truth.opDeleted[cellGen{r.p, p.day, p.shard, p.gen}] = f.clock.Now()
 			gone[identity{r.p, r.o, r.t}] = true
 		}
 	}
@@ -233,10 +304,34 @@ func (f *fakeCH) dropReplica(r string) map[identity]bool {
 		}
 		for _, x := range p.rows {
 			gone[identity{x.p, x.o, x.t}] = true
+			if p.inKeeper {
+				f.truth.replicaLost[cellGen{x.p, p.day, p.shard, p.gen}] = now
+			}
 		}
 	}
 	f.parts = kept
 	f.rowsGone(gone, true)
 	f.note("DROP REPLICA %s: %d rows lost", r, len(gone))
 	return gone
+}
+
+// noRaiseAfter: the operator did something to the cell (at[c]: deleted rows, dropped its partition, dropped a
+// replica that held its rows) and no raise came after.
+func (f *fakeCH) noRaiseAfter(m map[cellGen]time.Time, c cellGen) bool {
+	at, ok := m[c]
+	if !ok {
+		return false
+	}
+	first := map[uint32]time.Time{} // per raised generation: when its first replica showed it (the raise itself)
+	for _, r := range f.logs.gens {
+		if t, ok := first[r.gen]; !ok || r.at.Before(t) {
+			first[r.gen] = r.at
+		}
+	}
+	for g, t := range first {
+		if g > c.gen && t.After(at) {
+			return false
+		}
+	}
+	return true
 }

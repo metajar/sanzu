@@ -27,10 +27,14 @@ package sink
 //
 //	SANZU_PROP_ITER=20000   seeds, without a time budget (default: as many as fit in statesBudget)
 //	SANZU_PROP_ALL=1        print every failing seed's violations, not only the first five
-//	SANZU_PROP_SEED=17      one seed, run SANZU_PROP_ITER times (default 20); SINK_DUMP=<dir> writes its log
+//	SANZU_PROP_SEED=17      one seed, run SANZU_PROP_ITER times (default 20); SINK_DUMP=<dir> writes its log.
+//	                        To replay a failing seed run it with GOMAXPROCS=1: the event log is then the same in
+//	                        about 99 of 100 runs (at GOMAXPROCS=6 a seed gives 4-10 different logs in 20 runs).
+//	                        SANZU_EVHASH=1 prints a hash of the event log of each run, to measure that.
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -86,7 +90,7 @@ func statesRequired() []string {
 		"old_generation_commit", "old_generation_shown", "raise_running", "raise_stopped", "records_expired", "records_lost_all",
 		"records_lost_some", "records_lost_snapshot", "replica_down", "shard_down", "down_across_midnight",
 		"lookup_whole_shard_silent", "shards_unequal_units",
-		"disk_only_copy_log_kept", "disk_only_copy_log_lost", "disk_record_expired", "disk_refetched"}
+		"disk_only_copy_log_kept", "disk_only_copy_log_lost", "disk_record_expired", "disk_refetched", "rollup_rebuild"}
 	for _, d := range []string{"cell", "top", "middle", "part", "range", "drop_partition", "drop_replica"} {
 		for _, raw := range []string{"", "_raw_only"} {
 			for _, r := range []string{"raise", "no_raise"} {
@@ -135,12 +139,25 @@ type statesScenario struct {
 	begin                                 time.Duration // the scenario starts this long after noon of the log's first day
 }
 
+// statesMixOld (SANZU_MIX=old) selects the event mix and draws of the sweep before d806630: 2-5 events per seed, the
+// event drawn from 10 (5 operator, 1 lost replica, 1 raise while writers run, 2 outages, 1 restart), no late-commit
+// delay, 25% of the seeds with rollup push faults at 0.1/0.01. Default: the new mix (3-7 events, drawn from 12:
+// 4 operator, 1 lost replica, 3 raises while writers run, 3 outages, 1 restart; late commits in half of the seeds;
+// 50% push faults at 0.3/0.03).
+// statesSeedBase (SANZU_SEED_BASE=n): the seeds run are n+1 .. n+SANZU_PROP_ITER (fresh seed numbers).
+var statesSeedBase, _ = strconv.ParseInt(os.Getenv("SANZU_SEED_BASE"), 10, 64)
+
+var statesMixOld = os.Getenv("SANZU_MIX") == "old"
+
 func randStates(seed int64) statesScenario {
 	r := rand.New(rand.NewSource(seed * 6700417))
 	sc := statesScenario{seed: seed, procs: 2 + r.Intn(2), partitions: 1 + r.Intn(3), rows: 40 + r.Intn(120),
 		shards: min(2, 1+r.Intn(4)), reps: 1 + r.Intn(2), maxBlock: 2 + r.Intn(20), depth: 1 + r.Intn(3), maxRows: []int{50000, 25}[r.Intn(2)],
 		span: 2*time.Hour + time.Duration(r.Int63n(int64(4*time.Hour))), window: 100000,
 		pMid: r.Float64() * 0.15, handoffEvery: 10*time.Minute + time.Duration(r.Int63n(int64(80*time.Minute))), events: 3 + r.Intn(5)}
+	if statesMixOld {
+		sc.events = 2 + r.Intn(4) // the same draw count as before d806630
+	}
 	sc.begin = time.Duration(r.Int63n(int64(24 * time.Hour)))
 	shortest := time.Hour
 	for s := 0; s < sc.shards; s++ {
@@ -162,8 +179,11 @@ func randStates(seed int64) statesScenario {
 		sc.pPartial = r.Float64() * 0.05
 	}
 	sc.mvFaults = r.Intn(2) == 0
+	if statesMixOld {
+		sc.mvFaults = r.Intn(4) == 0
+	}
 	// the commit of an INSERT comes late (a writer paused between lookup and send): an old-generation INSERT that commits after a raise
-	if r.Intn(2) == 0 {
+	if !statesMixOld && r.Intn(2) == 0 {
 		sc.faultDelay = time.Duration(1+r.Intn(120)) * time.Second
 	}
 	sc.faults = faultCfg{rollups: 2, pErrBefore: r.Float64() * 0.1, pLostReply: r.Float64() * 0.1, p319: r.Float64() * 0.06,
@@ -171,6 +191,9 @@ func randStates(seed int64) statesScenario {
 	sc.faults.delayMax = sc.faultDelay
 	if sc.mvFaults {
 		sc.faults.pMVFail, sc.faults.pMVLong = r.Float64()*0.3, r.Float64()*0.03
+		if statesMixOld {
+			sc.faults.pMVFail, sc.faults.pMVLong = sc.faults.pMVFail/3, sc.faults.pMVLong/3 // the old draw: r*0.1, r*0.01 (same draws)
+		}
 	}
 	return sc
 }
@@ -396,6 +419,7 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 			delete(s.gone, identity{r.Partition, r.Offset, r.Time})
 		}
 		s.mu.Unlock()
+		s.fake.delivered(rows)
 		start, end := pos, pos+n
 		pos = end
 		select {
@@ -412,6 +436,7 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 			if err != nil {
 				return
 			}
+			s.fake.ack(p.w.id, blk.Rows)
 			s.mu.Lock()
 			for _, f := range res.Failures {
 				s.failed[identity{part, blk.Rows[f.Index].Offset, 0}] = true
@@ -457,12 +482,13 @@ func call[T any](p *proc, ctx context.Context, f func() (T, error)) (T, error) {
 }
 
 func (p *proc) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
+	p.fakeCH.looking(p.w.id, q)
 	return call(p, ctx, func() (LookupResult, error) { return p.fakeCH.Lookup(ctx, q) })
 }
 
 func (p *proc) Detail(ctx context.Context, q LookupQuery) (hits []PartHit, answered []string, err error) {
 	hits, err = call(p, ctx, func() (h []PartHit, e error) { h, answered, e = p.fakeCH.Detail(ctx, q); return h, e })
-	p.fakeCH.met(p.w.id, q.Day, hits)
+	p.fakeCH.met(p.w.id, q.Day, q.Partition, hits)
 	return hits, answered, err
 }
 
@@ -484,6 +510,7 @@ var errTrouble = errors.New("dial tcp: i/o timeout")
 // Insert: the server works on the INSERT whether or not the process lives on to read the answer.
 func (p *proc) Insert(ctx context.Context, req InsertRequest) (err error) {
 	defer func() { p.fakeCH.outcome(p.w.id, req, err) }()
+	p.fakeCH.sending(p.w.id, req)
 	s := p.sim
 	p.mu.Lock()
 	before := 50*time.Millisecond + time.Duration(p.rng.Int63n(int64(700*time.Millisecond)))
@@ -638,6 +665,10 @@ func (s *statesSim) operate(lost string) {
 		}
 		s.raiseGen(wait, 5*time.Second)
 		s.reach.add("raise_stopped", 1)
+		if s.chance(0.4) { // runbook step 5: the rollups are rebuilt from raw while Connect is stopped
+			s.fake.rebuildRollups()
+			s.reach.add("rollup_rebuild", 1)
+		}
 	}
 	if s.chance(0.5) {
 		s.lose(raise)
@@ -823,6 +854,27 @@ func (s *statesSim) run() []string {
 			time.Sleep(w)
 		}
 		var k int
+		if statesMixOld {
+			s.draw(func(r *rand.Rand) { k = r.Intn(10) })
+			switch { // the event mix before d806630
+			case k < 5:
+				s.operate("")
+			case k == 5:
+				s.operate(s.loseReplica())
+			case k == 6:
+				s.ops <- struct{}{}
+				s.reach.add("raise_running", 1)
+				s.raiseGen(15*time.Minute, s.dur(time.Second, 2*time.Minute))
+				<-s.ops
+			case k < 9:
+				s.outage(0.6)
+			default:
+				s.ops <- struct{}{}
+				s.restart()
+				<-s.ops
+			}
+			continue
+		}
 		s.draw(func(r *rand.Rand) { k = r.Intn(12) })
 		switch {
 		case k < 4:
@@ -918,8 +970,15 @@ func runStatesWith(t *testing.T, seed int64, rc *reach, variant Variant, countFa
 		time.Sleep(time.Until(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).Add(sc.begin)))
 		s := newStatesSim(sc, rc)
 		dir := os.Getenv("SINK_DUMP")
-		s.fake.logOn = dir != ""
+		s.fake.logOn = dir != "" || os.Getenv("SANZU_EVHASH") != ""
 		v = s.run()
+		if os.Getenv("SANZU_EVHASH") != "" { // replay measurement: the same seed, the same event log?
+			h := sha256.Sum256([]byte(strings.Join(s.fake.evlog, "\n")))
+			if d := os.Getenv("SANZU_EVHASH"); len(d) > 1 { // a directory: keep each distinct log
+				os.WriteFile(fmt.Sprintf("%s/ev%d.%x", d, seed, h[:4]), []byte(strings.Join(s.fake.evlog, "\n")), 0o644)
+			}
+			fmt.Fprintf(os.Stderr, "EVHASH seed=%d %x events=%d violations=%d\n", seed, h[:6], len(s.fake.evlog), len(v))
+		}
 		if dir != "" && len(v) > 0 {
 			out := fmt.Sprintf("%+v\n%s\n%s\n", sc, strings.Join(v, "\n"), strings.Join(s.fake.evlog, "\n"))
 			if err := os.WriteFile(fmt.Sprintf("%s/states%d.log", dir, seed), []byte(out), 0o644); err != nil {
@@ -963,7 +1022,7 @@ func TestPropertyStates(t *testing.T) {
 					if i > int64(n) {
 						return
 					}
-					seed := i
+					seed := i + statesSeedBase
 					if one != 0 {
 						seed = one
 					}

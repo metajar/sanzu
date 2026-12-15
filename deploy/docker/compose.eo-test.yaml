@@ -8,4 +8,5 @@ services:
         limits:
           memory: ${EO_TEST_CONNECT_MEMORY:-${CONNECT_MEMORY_LIMIT:-1G}}
     # EO_LOG_LEVEL=DEBUG makes the sink log every Write (partition, seq, rows, offsets); the pipeline's own level is INFO
-    command: [ "run", "--chilled", "--set", "logger.level=${EO_LOG_LEVEL:-INFO}", "--set", "http.debug_endpoints=${EO_DEBUG_ENDPOINTS:-false}", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-exactly-once}.yaml" ]
+    # EO_REBALANCE_TIMEOUT: how long Kafka waits for a member that does not rejoin (45s = Connect's default; zombie-late shortens it)
+    command: [ "run", "--chilled", "--set", "logger.level=${EO_LOG_LEVEL:-INFO}", "--set", "http.debug_endpoints=${EO_DEBUG_ENDPOINTS:-false}", "--set", "input.kafka_franz.rebalance_timeout=${EO_REBALANCE_TIMEOUT:-45s}", "-r", "/connect/processors/*.yaml", "/connect/pipeline-${SANZU_DELIVERY:-exactly-once}.yaml" ]

@@ -5,7 +5,7 @@
 
 One row per fault: reps, records, missing, duplicates in raw (per replica), extra flows in each rollup (flows_1m,
 flows_5m, flows_1h: rollup minus what was produced, per replica worst), the sink counters (inserted, already_stored,
-dlq, claims_lost, unverified_blocks, rollups_unverified, detail lookups, inserts, settles, claim-is-waiting WARNs),
+dlq, claims_lost, rollups_unverified, detail lookups, inserts, settles, claim-is-waiting WARNs),
 Connect peak RSS and the host load average at the start and end of the run.
 """
 import json
@@ -19,8 +19,8 @@ def main(files):
         for name, r in d["faults"].items():
             by_fault.setdefault((d["mode"], name), []).append((d, r))
     print("| mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | "
-          "claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |")
-    print("|" + "---|" * 20)
+          "claims_lost | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |")
+    print("|" + "---|" * 19)
     for (mode, name), runs in sorted(by_fault.items()):
         recs = runs[0][1]["rows"]
 
@@ -45,10 +45,10 @@ def main(files):
         rss = max([(r["note"].get("connect_peak_rss_mib") or 0) for _, r in runs] or [0])
         acked = max(x.get("acked", 0) for x in recs if x["table"] == "flows")
         load = "%.0f -> %.0f" % (runs[-1][0]["load_start"][0], runs[-1][0]["load_end"][0])
-        print("| %s | %s | %d | %d | %d | %s | %s | %d | %d | %d | %d | %d | %d | %s | %d | %d | %d | %d | %s | %s |" % (
+        print("| %s | %s | %d | %d | %d | %s | %s | %d | %d | %d | %d | %d | %s | %d | %d | %d | %d | %s | %s |" % (
             mode, name, len(runs), acked, missing, " / ".join(dups), " / ".join(extra),
             sk.get("inserted", 0), sk.get("already_stored", 0), sk.get("dlq", 0), sk.get("claims_lost", 0),
-            sk.get("unverified_blocks", 0), sk.get("rollups_unverified", 0), heals_s, sk.get("detail_lookups", 0),
+            sk.get("rollups_unverified", 0), heals_s, sk.get("detail_lookups", 0),
             sk.get("inserts", 0), sk.get("settles", 0), waits, rss or "-", load))
 
 

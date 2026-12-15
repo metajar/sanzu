@@ -136,8 +136,8 @@ Connect memory limit 1G = the shipped default, no overrides):
 | `mv-fail-data` | CHECK constraint on `flows_5m_local`: Code 469 after raw committed | raw complete; all three rollups short (the failed push aborts the others); counted in `sanzu_sink_rollups_unverified_total`; reconciliation reports it; rebuild from raw heals it |
 | `midnight`, `midnight-alt` | see above | claims across day partitions, replay with other block boundaries |
 | `rebalance-join`, `rebalance-leave-kill`, `rebalance-leave-graceful`, `rebalance-stall` | a second Connect joins / leaves (SIGKILL, SIGTERM) / both pause | cooperative-sticky hand-over: ownership, claims lost counted, no duplicate |
-| `zombie-late` | a Connect whose replies are delayed writes after its partition moved | a late writer cannot duplicate |
-| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold. `replica-down-wait`: `SanzuSinkPartitionBlocked` fires. `replica-down-timeout`: the hold outlasts `CONNECT_SINK_VISIBILITY_TIMEOUT` with nothing counted unverified. Both then drain with no duplicate (below) |
+| `zombie-late` | the first Connect's INSERTs are held 25 s in a proxy while Kafka gives its partitions to a second one (`rebalance_timeout` 5 s for this fault, default 45 s). Evidence: at least one of them reaches ClickHouse after an INSERT of the second Connect for the same partition has ended | a late writer cannot duplicate |
+| `replica-down-wait` / `replica-down-timeout` | the winner part exists only on clickhouse-01, Connect killed and clickhouse-01 stopped | `reason=visibility` hold. `replica-down-wait`: `SanzuSinkPartitionBlocked` fires. `replica-down-timeout`: the hold outlasts `CONNECT_SINK_VISIBILITY_TIMEOUT` and still holds. Both then drain with no duplicate (below) |
 | `group-reset` | offsets reset to each partition's **first test record** (`GROUP_RESET_TO=start`, not the topic start; `earliest` is the topic start) | every replayed row `already_stored`, raw and rollups unchanged |
 | `replay-late` | both consumers frozen, window 0, one killed, the other replays its partitions (below) | `already_stored` >= 1, 0 duplicates |
 | `data-error-bisect` | one record violates a CHECK constraint | the block bisects: 9,999 stored, 1 in the DLQ, `unexplained` 0 |
@@ -176,17 +176,30 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 ([delivery.md](../delivery.md#redpanda-connect-patch)). Results with the fix:
 <!-- TODO(lead): test-eo-faults results with unit tokens -->
 
-**The harness clears all deduplication records between faults, symmetrically (exactly-once).** This is test hygiene, not an operator procedure
-([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill): nothing there touches the records). Without it each fault's
-deleted rows leave ghost records that every new Connect climbs at 10-15 s per ghost and cell, up to 2.5 minutes per cell measured and growing with
-every fault, which makes the matrix infeasible. Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
+> **What the cited runs show, fault by fault (2026-12-15, drafted; from the evidence audit of every cited run).** A fault counts as shown only where its run met live work of its own: unfinished or re-sent INSERTs, or thousands of `already_stored` rows (live traffic alone gives at most about 850). Not shown, or shown only in part:
+>
+> - **Leaving a group with work unfinished** (`rebalance-leave-graceful`, the leave half of `rebalance-leave-kill`): shown in no cited run. At the leave 149,452-150,000 of 150,000 records were stored (`final20`, `final22`), 98,154-100,000 of 100,000 in the first matrix (matrix A). "Rebalance" is backed by the join and the stall, not the leave. (`final19`, before the fix, found a duplicate in `rebalance-leave-graceful`, so two writers met there, at the join or the leave.) TODO(lead): results of the final runs with records left at the leave.
+> - **`midnight-alt`**: no cited run proves it (matrix A: nothing replayed, 0 `already_stored`; `final22`: its 200 records are not shown replayed, 152 `already_stored` in all). TODO(lead): results of the final runs.
+> - **`replay-late`**: weak in matrix A and `final25` (all records stored at the freeze, no count of uncommitted rows).
+> - **`zombie-late`**: matrix A had both Connects delayed; only `final22` shows two writers meeting (`claims_lost` 2, 25,352 `already_stored`), and there too both Connects were delayed. TODO(lead): results of `zombie-late` with a fast second writer.
+> - **`rebalance-stall`**: weak in matrix A and in the `68fe3db` two-shard run; hit in `final10`, `final12`, `final15`, `final20`, `final22` and the `1bb7366` rerun. **`stall`**: `final22` and `final23` missed, `final24` hit.
+> - **`keeper-stall`, `keeper-stall-nodedup` and `mv-fail-*` in matrix A and B**: the failed INSERTs were mostly live traffic's, and the duplicate check looked at the test's own records only; `final22` covers `keeper-stall` (17 % unstored) and `mv-fail` (11 %, 50 %) with the test's own records.
+> - **`sigterm-during-unknown-insert`, SIGKILL variant** (`final2`, `final16`): the replay is shown, the cut INSERT is not. `ch-kill` in `final17-full` did not hit.
+> - **Kubernetes** ([k8s-chaos.md](k8s-chaos.md)): the counts were exact in every run; that the sink survived a Keeper loss in the middle of an INSERT is not shown.
+>
+> The verdicts rest on `already_stored`, not on the unstored share at the moment of the join. What the other cited faults showed (`connect-kill`, `lost-reply`, `retry-block`, `group-reset`, `replica-down-*`, the rebalance join and stall) met live work. Final runs now print a per-fault `hit:` line.
+
+**The harness clears all deduplication records between faults, symmetrically (exactly-once).** (Drafted for the generation design: the harness then raises the generation once per fault, with `usable_from` = now and Connect stopped, instead of clearing records; the paragraph describes the current harness until that lands.) This is test hygiene, not an operator procedure
+([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)). Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
 `flows_local`, the three rollup locals and the two sketch locals, waits until all six tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
-everywhere is the same everywhere, which is what the sink assumes. The harness keeps Connect stopped past the window-edge guard's margin after a clear, so no claim waits on `window_edge`; an operator must not do any of this ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)).
+everywhere is the same everywhere, which is what the sink assumes. An operator must not do any of this ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)).
 
 **The exactly-once runs may show noted `rollups_unverified` counts.** The sink's heal counts `sanzu_sink_rollups_unverified_total` (`reason=no_log`)
 when it cannot prove that the source parts of a merge chain are older than its deduplication window, and counts rather than assumes. The harness
 causes this itself: its cleanup after each fault (`ALTER … DELETE` with `mutations_sync = 2`) rewrites every part of the day as young, and the symmetric
 clear above leaves Keeper without a covering record for about 12 minutes. This is not new (`rebalance-leave-graceful` failed on it on d70c9eb).
+**What the harness requires after every fault** (drafted for the generation design): 0 duplicates. No record of the fault is stored twice (compared ID by ID on every replica, and by the provenance audit), and the whole raw table, live traffic included, has no more duplicate (partition, offset) rows than before the fault (an increase still there 30 s later fails). `keeper-stall-nodedup`, which sets the deduplication window to 0, is reported only; `mv-race` has its own judge.
+
 The judge's rule: a fault whose counted heals are all `reason=no_log`, with no rollup finding (the rollups are compared to raw exactly, before any
 rebuild), is noted, not failed. Any finding, any other reason, or `STRICT_EO=1` still fails. Every noted count is listed in the run summary
 (`noted_rollups_unverified`) with its fault, count and the heal's named branch. A proof by block number that would remove most of them is a follow-up
@@ -202,8 +215,8 @@ restore it.
 `midnight` now polls from Connect's start (it missed 3 of 3 before).
 
 **`replica-down-timeout` expects a hold, not a counted duplicate.** The sink no longer proceeds after `visibility_timeout` when the part it
-needs is only on the stopped replica. The fault requires the partition still to be blocked with reason `visibility`, with nothing counted
-unverified, after three timeouts, and then a drain with no duplicate. The alert is checked in `replica-down-wait`, whose Connect Prometheus
+needs is only on the stopped replica. The fault requires the partition still to be blocked with reason `visibility`, still holding,
+after three timeouts, and then a drain with no duplicate. The alert is checked in `replica-down-wait`, whose Connect Prometheus
 scrapes. The `replica-down-timeout` results on this page are from the old behaviour. Results with the new one:
 <!-- TODO(lead): replica-down-timeout results -->
 
@@ -219,6 +232,8 @@ absent before B; 60 s, else a failure naming the replica). The seconds until eac
 #### Exactly-once, 1 shard x 2 replicas, matrix A (image `5b889ced…`, each fault its own process, generator live)
 
 Records are 100,000 per fault (900,000 for `catch-up`, 10,000 for the bisect faults, 20,000 for `retry-block`, 200 for `midnight-alt`). "extra" is rollup minus what was produced; "dups" are rows in raw beyond one per ID. "load" is the 1-minute load average at the start and end. Rates and peak RSS are indicative (host shared).
+
+The `unverified_blocks` column counts `sanzu_sink_unverified_blocks_total` of the sink versions measured then. The current sink has no such outcome (a claim holds until it can verify) and no such metric.
 
 | mode | fault | reps | records | missing | dups raw (01/02) | extra 1m / 5m / 1h | inserted | already_stored | dlq | claims_lost | unverified_blocks | rollups_unverified | heals | lookups | inserts | settles | claim waits | peak RSS MiB | load |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -949,7 +964,7 @@ Six runs of five of the faults, three per setting, were made first, with a versi
 `connect-kill` 15,235 to 64,701 in all six; `retry-block` 35,000 in each `async_insert=1` run and 0
 in each `async_insert=0` run; `stall` 0, 1,507 and 2,724 with `async_insert=1`, 0 in all three with
 `async_insert=0`; none elsewhere. No distinct ID was missing and no rollup differed from raw. The
-first `async_insert=1` run had no `keeper-stall`.
+first `async_insert=1` run had no `keeper-stall`. In that run `ch-kill` and `stall` recorded no evidence of meeting an INSERT (not auditable, 2026-12-15, drafted); the analysis of its `stall` below shows the double flush.
 
 ## Limits of this evidence
 

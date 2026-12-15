@@ -7,6 +7,7 @@ package sink
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -387,7 +388,7 @@ func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Fin
 
 func (b *stopBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
 	hits, answered, err := b.Backend.Detail(ctx, q)
-	b.h.fake.met(b.id, q.Day, hits)
+	b.h.fake.met(b.id, q.Day, q.Partition, hits)
 	return hits, answered, err
 }
 
@@ -608,11 +609,16 @@ func (h *harness) check() []string {
 						if n != 0 {
 							v = append(v, fmt.Sprintf("ILLEGAL %s: row (%d,%d) must not be stored, found %d", rep, p, o, n))
 						}
-					case n == 0 && h.gone[id] && h.fake.truth.diskRaws[id]:
+					case n == 0 && h.gone[id] && !h.fake.truth.diskRaws[id].IsZero():
 						if h.classes == nil {
 							h.classes = map[string]int{}
 						}
-						h.classes["disk_loss_acked"]++ // raw lost the only copy of a row whose offset was acked already
+						h.classes["disk_loss_acked"]++ // raw lost the only copy of a row whose offset was acked before the crash
+					case n == 0 && h.fake.diskLossConfirmed(id):
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["disk_loss_confirmed"]++ // confirmed before the crash, its block acknowledged after it
 					case n == 0 && h.gone[id]:
 						// deleted, and not read from Kafka since
 					case n == 0:
@@ -663,6 +669,14 @@ func (h *harness) check() []string {
 			}
 		}
 	}
+	for _, lr := range h.fake.truth.lostRows {
+		if h.fake.rollup[lr.j-1][lr.id] == 1 {
+			if h.classes == nil {
+				h.classes = map[string]int{}
+			}
+			h.classes["rollup_disk_lost_row_healed"]++
+		}
+	}
 	h.fake.mu.Unlock()
 	for k := range h.badSet {
 		if !h.failed[k] {
@@ -674,6 +688,7 @@ func (h *harness) check() []string {
 			v = append(v, fmt.Sprintf("DECODE row (%d,%d) was not returned", k.p, k.o))
 		}
 	}
+	v = append(v, h.fake.truth.failedRowRawNotExact(v)...)
 	if len(v) > 12 {
 		sort.Strings(v)
 		v = append(v[:12], fmt.Sprintf("... and %d more", len(v)-12))
@@ -702,11 +717,17 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	}
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""
-	h.fake.logOn = dump
+	h.fake.logOn = dump || os.Getenv("SANZU_EVHASH") != ""
 	if dump {
 		h.fake.trace = map[identity][]string{}
 	}
 	v := h.run(timeout)
+	if os.Getenv("SANZU_EVHASH") != "" { // replay measurement: the same seed, the same event log?
+		h.fake.mu.Lock()
+		x := sha256.Sum256([]byte(strings.Join(h.fake.evlog, "\n")))
+		fmt.Fprintf(os.Stderr, "EVHASH seed=%d %x events=%d violations=%d\n", seed, x[:6], len(h.fake.evlog), len(v))
+		h.fake.mu.Unlock()
+	}
 	if dump && len(v) > 0 {
 		var b strings.Builder
 		fmt.Fprintf(&b, "%+v\n%v\n", sc, v)

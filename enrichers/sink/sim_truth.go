@@ -27,14 +27,21 @@ type truth struct {
 	failed map[pushKey]bool            // the push to that rollup failed after raw committed
 	used   map[cellGen]map[uint32]bool // the units committed INSERTs used
 	// reused: an INSERT went out under the index of a unit whose rows were gone; true: although the INSERT log showed it
-	reused     map[bkey]bool
-	rules      map[string]int        // reused indexes the INSERT log did not show, by the rule that excuses it
-	example    map[string]string     // one token per rule
-	shown      []string              // an index reused although the INSERT log showed it: an R4 (or R3) violation
-	unnamed    []string              // an index reused, not shown by the log, and no rule excuses it: a violation
-	diskRaws   map[identity]bool     // raw rows lost with their only copy (power loss)
-	rollupLost map[pushKey]bool      // rollup j lost the part of the token's INSERT with its only copy
-	sent       map[bkey]map[int]bool // the processes that sent an INSERT under the token and got an error last
+	reused      map[bkey]bool
+	rules       map[string]int                 // reused indexes the INSERT log did not show, by the rule that excuses it
+	example     map[string]string              // one token per rule
+	shown       []string                       // an index reused although the INSERT log showed it: an R4 (or R3) violation
+	unnamed     []string                       // an index reused, not shown by the log, and no rule excuses it: a violation
+	diskRaws    map[identity]time.Time         // raw rows lost with their only copy (power loss), and when
+	confirmed   map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row
+	acked       map[identity]map[int]time.Time // per process: the last time it acknowledged the row's block
+	delivered   map[identity]time.Time         // when Kafka last gave the row to a process (states sim)
+	replicaLost map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
+	opDeleted   map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
+	failedRow   []failedRowCell                // reuses excused as reuse_failed_row_present: raw must be exact in their partition
+	lostRows    []lostRow                      // rows that a rollup lost with the only copy of its part
+	rollupLost  map[pushKey]bool               // rollup j lost the part of the token's INSERT with its only copy
+	sent        map[bkey]map[int]bool          // the processes that sent an INSERT under the token and got an error last
 
 	cmu     sync.Mutex
 	counted []countedHeal
@@ -62,7 +69,7 @@ type seenKey struct{ part, proc int }
 const healMargin = time.Minute
 
 func newTruth(rollups int) *truth {
-	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, diskRaws: map[identity]bool{}, rollupLost: map[pushKey]bool{}, rules: map[string]int{}, example: map[string]string{},
+	t := &truth{raw: map[bkey][]identity{}, failed: map[pushKey]bool{}, sent: map[bkey]map[int]bool{}, used: map[cellGen]map[uint32]bool{}, reused: map[bkey]bool{}, diskRaws: map[identity]time.Time{}, delivered: map[identity]time.Time{}, confirmed: map[identity]map[int]time.Time{}, acked: map[identity]map[int]time.Time{}, rollupLost: map[pushKey]bool{}, opDeleted: map[cellGen]time.Time{}, replicaLost: map[cellGen]time.Time{}, rules: map[string]int{}, example: map[string]string{},
 		gaveUp: map[int]map[bkey]bool{}, seen: map[seenKey]time.Time{}, ended: map[int]time.Time{}}
 	for i := 0; i < rollups; i++ {
 		t.pushes = append(t.pushes, map[identity][]push{})
@@ -107,8 +114,8 @@ func (t *truth) deleted(id identity, rollups bool) {
 }
 
 // diskRaw: raw lost the row with its only copy; the rollups keep it (or not: their own parts decide).
-func (t *truth) diskRaw(id identity) {
-	t.diskRaws[id] = true
+func (t *truth) diskRaw(id identity, at time.Time) {
+	t.diskRaws[id] = at
 	for _, m := range t.pushes {
 		for i := range m[id] {
 			m[id][i].left, m[id][i].disk = true, true
@@ -116,8 +123,14 @@ func (t *truth) diskRaw(id identity) {
 	}
 }
 
+type lostRow struct {
+	j  int
+	id identity
+}
+
 // diskRollup: rollup j lost the part of the INSERT under k with its only copy.
 func (t *truth) diskRollup(j int, id identity, k bkey) {
+	t.lostRows = append(t.lostRows, lostRow{j, id})
 	delete(t.pushes[j-1], id)
 	t.rollupLost[pushKey{j, k}] = true
 }
@@ -134,10 +147,21 @@ func (f *fakeCH) outcome(proc int, req InsertRequest, err error) {
 }
 
 // met: a detail query showed process proc rows of these parts.
-func (f *fakeCH) met(proc int, day int, hits []PartHit) {
+func (f *fakeCH) met(proc int, day int, partition int32, hits []PartHit) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock.Now()
+	for _, h := range hits {
+		if !h.InKeeper {
+			continue
+		}
+		// a committed part of the row is shown to the process: it can confirm the row as stored (units.go confirm)
+		id := identity{partition, h.Offset, h.Time}
+		if f.truth.confirmed[id] == nil {
+			f.truth.confirmed[id] = map[int]time.Time{}
+		}
+		f.truth.confirmed[id][proc] = now
+	}
 	for _, h := range hits {
 		if h.Age >= 10*time.Minute-healMargin {
 			continue
@@ -245,7 +269,11 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 		return "rollup_short_index_reused", ""
 	}
 	if t.rollupLost[pushKey{j, own}] {
-		return "rollup_short_disk_lost_rollup_part", "" // the rollup's part was lost with its only copy and its record cleared
+		// the rollup's part was lost with its only copy and its record cleared: did the sink count it?
+		if f.wasCounted(id, p, own, giveUps) {
+			return "rollup_short_disk_lost_rollup_part_counted", ""
+		}
+		return "rollup_short_disk_lost_rollup_part_neither", "" // neither healed nor counted
 	}
 	if !t.failed[pushKey{j, own}] {
 		return "", fmt.Sprintf("SHORT: raw holds it under %s, whose push did not fail", p.token)
@@ -253,21 +281,8 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	if f.keeper[j].has[own] || f.states != nil && f.states.pushed[pushKey{j, own}] || f.otherRows(j, own) {
 		return "rollup_short_race", ""
 	}
-	t.cmu.Lock()
-	defer t.cmu.Unlock()
-	for _, c := range t.counted {
-		if c.partition == id.p && c.day == p.day && (c.token == p.token || contains(c.parts, f.partName(p))) {
-			return "rollup_short_counted", ""
-		}
-	}
-	for proc, failed := range t.sent[own] {
-		if failed && (t.gaveUp[proc][own] || len(t.gaveUp[proc]) < giveUps[proc]) {
-			if t.gaveUp[proc] == nil {
-				t.gaveUp[proc] = map[bkey]bool{}
-			}
-			t.gaveUp[proc][own] = true
-			return "rollup_short_counted", ""
-		}
+	if f.wasCounted(id, p, own, giveUps) {
+		return "rollup_short_counted", ""
 	}
 	for k, at := range t.seen {
 		if k.part != p.id {
@@ -300,4 +315,47 @@ func (f *fakeCH) otherRows(j int, k bkey) bool {
 		}
 	}
 	return false
+}
+
+// wasCounted: the sink counted the row's raw part as unverified (RollupsUnverified), or a process gave up its
+// identical retries of the token and counted them.
+func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, giveUps map[int]int) bool {
+	t := f.truth
+	t.cmu.Lock()
+	defer t.cmu.Unlock()
+	for _, c := range t.counted {
+		if c.partition == id.p && c.day == p.day && (c.token == p.token || contains(c.parts, f.partName(p))) {
+			return true
+		}
+	}
+	for proc, failed := range t.sent[own] {
+		if failed && (t.gaveUp[proc][own] || len(t.gaveUp[proc]) < giveUps[proc]) {
+			if t.gaveUp[proc] == nil {
+				t.gaveUp[proc] = map[bkey]bool{}
+			}
+			t.gaveUp[proc][own] = true
+			return true
+		}
+	}
+	return false
+}
+
+type failedRowCell struct {
+	partition int32
+	token     string
+}
+
+// failedRowRawNotExact: condition 3 of reuse_failed_row_present. Raw must be exact at the end: any row lost or
+// stored twice in a partition where such a reuse was excused fails it (the partition, not just the cell: a stricter
+// reading). v: the violations so far.
+func (t *truth) failedRowRawNotExact(v []string) (out []string) {
+	for _, fr := range t.failedRow {
+		for _, s := range v {
+			if (strings.HasPrefix(s, "DUP") || strings.HasPrefix(s, "LOSS")) && strings.Contains(s, fmt.Sprintf("(%d,", fr.partition)) {
+				out = append(out, fmt.Sprintf("REUSE %s: reuse_failed_row_present is excused only if raw is exact afterwards, but %s", fr.token, s))
+				break
+			}
+		}
+	}
+	return out
 }
