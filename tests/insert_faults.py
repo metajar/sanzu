@@ -1470,30 +1470,34 @@ def fault_rebalance_stall(ds, info, meter):
     info["window"]["second_connect_fetched"] = clone_metric(url, "input_received", "flows_raw")
 
 
-def late_inserts(proxy_ip, clone_ip, since, joined):
-    """The delayed Connect's INSERTs that reached clickhouse-01 after the second one had joined, and how many of them
-    for a partition the second one had written to before (the true zombies)."""
+def late_inserts(proxy_ip, clone_ip, since, joined, delay_s):
+    """The delayed Connect's INSERTs that reached clickhouse-01 after the second one had joined (and were sent before
+    it, so as the old owner), and how many of them after an INSERT of the second one for the same partition had ended
+    (the true zombies). Only INSERTs that succeeded count, on both sides."""
     system_on("clickhouse-01", "SYSTEM FLUSH LOGS")
     got = rows("SELECT splitByChar(':', Settings['insert_deduplication_token'])[2] AS p, endsWith(toString(address), '%s') "
-               "AS late, toUnixTimestamp64Micro(query_start_time_microseconds) AS t FROM remote('clickhouse-01', "
-               "system.query_log) WHERE user = 'sanzu_ingest' AND query_kind = 'Insert' AND type != 'QueryStart' AND "
+               "AS late, toUnixTimestamp64Micro(query_start_time_microseconds) AS t, t + query_duration_ms * 1000 AS done FROM "
+               "remote('clickhouse-01', system.query_log) WHERE user = 'sanzu_ingest' AND query_kind = 'Insert' AND type = 'QueryFinish' AND "
                "event_time >= toDateTime(%d) AND (late OR endsWith(toString(address), '%s')) ORDER BY t"
                % (proxy_ip, since, clone_ip))
-    first, late, zombies = {}, 0, 0  # partition -> the second Connect's first INSERT
-    for p, is_late, at in got:
+    written, late, zombies = {}, 0, 0  # partition -> when the second Connect's first INSERT ended
+    for p, is_late, at, done in got:
         if is_late == "0":
-            first.setdefault(p, int(at))
-        elif int(at) > joined * 1e6:
+            written.setdefault(p, int(done))
+        elif joined * 1e6 < int(at) < (joined + delay_s) * 1e6:
             late += 1
-            zombies += p in first
+            zombies += written.get(p, int(at)) < int(at)
     return {"delayed_inserts_after_the_join": late, "of_them_for_a_partition_the_second_had_written": zombies}
 
 
 def fault_zombie_late(ds, info, meter):
-    """The first Connect's INSERTs are delayed (toxiproxy latency) past many of the second one's
-    blocks: after the rebalance it is a zombie whose writes land late."""
+    """The first Connect's INSERTs are delayed (toxiproxy latency) until the second one has taken its partitions and
+    written to them: they land late, from an owner that lost them. The delay cannot be raised much: ClickHouse drops a
+    connection that is silent for 30 s (http_receive_timeout). So the handover is shortened instead: the first Connect
+    does not rejoin while its INSERTs hang, and Kafka waits rebalance_timeout for it (the second Connect is a copy
+    with the same one, as the group uses its members' highest)."""
     t = toxi()
-    recreate_connect(via_proxy(t))
+    recreate_connect(dict(via_proxy(t), EO_REBALANCE_TIMEOUT=ZOMBIE_REBALANCE_TIMEOUT))
     start_backlog(ds)
     info["stored_at_fault"] = wait_part_stored(ds)
     still_inserting(ds, info, "before_the_delay")
@@ -1505,7 +1509,8 @@ def fault_zombie_late(ds, info, meter):
     wait_clone_consuming(url)
     joined = time.time()
     time.sleep(ZOMBIE_DELAY_MS / 1000.0 + 5)
-    info["window"].update(late_inserts(container_ip(t.name), container_ip(name), since, joined))
+    info["window"].update(late_inserts(container_ip(t.name), container_ip(name), since, joined,
+                                       ZOMBIE_DELAY_MS / 1000.0))
     t.clear()
     info["window"]["second_connect_fetched"] = clone_metric(url, "input_received", "flows_raw")
 
@@ -2590,7 +2595,8 @@ def delete_datasets():
 LOST_REPLY_S = int(os.environ.get("LOST_REPLY_S", "25"))  # replies cut for this long (> Connect's 30 s timeout is not needed)
 MV_FAIL_S = int(os.environ.get("MV_FAIL_S", "8"))
 REBALANCE_STALL_S = int(os.environ.get("REBALANCE_STALL_S", "20"))
-ZOMBIE_DELAY_MS = int(os.environ.get("ZOMBIE_DELAY_MS", "25000"))
+ZOMBIE_DELAY_MS = int(os.environ.get("ZOMBIE_DELAY_MS", "25000"))  # below ClickHouse's http_receive_timeout (30 s)
+ZOMBIE_REBALANCE_TIMEOUT = os.environ.get("ZOMBIE_REBALANCE_TIMEOUT", "5s")
 REPLICA_DOWN_HOLD_S = int(os.environ.get("REPLICA_DOWN_HOLD_S", "20"))
 REPLAY_LATE_S = int(os.environ.get("REPLAY_LATE_S", "30"))
 STRICT_EO = os.environ.get("STRICT_EO") == "1"  # proof that the exactly-once checks fail: no fault is excused
@@ -2696,9 +2702,9 @@ def hit_line(fault, ds, info, note):
         return n > 0, "%d INSERTs in flight during the pause, %s before it, second Connect fetched %d" % (
             n, left(w.get("stored_before_the_pause")), get("second_connect_fetched"))
     if fault == "zombie-late":
-        n = get("delayed_inserts_after_the_join")
+        n = get("of_them_for_a_partition_the_second_had_written")
         return n > 0, "%d delayed INSERTs landed after the join, %d of them for a partition the second Connect had " \
-            "written, %s before the delay" % (n, get("of_them_for_a_partition_the_second_had_written"),
+            "written, %s before the delay" % (get("delayed_inserts_after_the_join"), n,
                                               left(w.get("stored_before_the_delay")))
     if fault in REBALANCE_FAULTS:
         when = "before_the_leave" if "stored_before_the_leave" in w else "at_the_join"

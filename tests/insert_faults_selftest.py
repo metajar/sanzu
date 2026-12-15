@@ -126,7 +126,8 @@ for fault, window, note, want in (
         ("ch-kill", {}, {"unfinished_insert_parts": 2}, True), ("ch-kill", {}, {"connect_failed_batches": 0}, False),
         ("midnight-alt", {"stored_but_uncommitted": 0, "stored_at_kill": 1000}, {}, False),
         ("rebalance-stall", {"inserts_in_flight_during_the_pause": 0}, {}, False),
-        ("zombie-late", {"delayed_inserts_after_the_join": 3}, {}, True),
+        ("zombie-late", {"delayed_inserts_after_the_join": 3, "of_them_for_a_partition_the_second_had_written": 0}, {}, False),
+        ("zombie-late", {"delayed_inserts_after_the_join": 3, "of_them_for_a_partition_the_second_had_written": 1}, {}, True),
         ("dlq-replay-twice", {"replay_1": ["total=2 replayed=1"], "replay_2": ["total=2 replayed=0"]}, {}, False),
         ("dlq-replay-twice", {"replay_1": ["total=2 replayed=1"], "replay_2": ["total=2 replayed=1"]}, {}, True),
         ("group-reset", {"connect_own_rows_total": {"already_stored": 999}}, {}, False)):
@@ -135,6 +136,16 @@ for fault, window, note, want in (
 for fault in f.ALL_FAULTS:
     got = f.hit_line(fault, ds1, {"inserts_sent": 0}, {})
     check(fault == "mv-race" or "no evidence defined" not in got[1] and not got[0], "hit_line without evidence, %s: %r" % (fault, got))
+
+# zombie-late: joined at 100 s, delay 25 s; the second Connect's INSERT for partition 1 ended at 105 s
+real_rows, real_on = f.rows, f.system_on
+f.system_on = lambda *a, **k: None
+for p, at, want in (("1", 110, (1, 1)), ("2", 110, (1, 0)), ("1", 104, (1, 0)), ("1", 99, (0, 0)), ("1", 126, (0, 0))):
+    f.rows = lambda sql: sorted([["1", "0", "103000000", "105000000"], [p, "1", str(at * 10 ** 6), str(at * 10 ** 6 + 1)]],
+                                key=lambda r: int(r[2]))
+    got = tuple(f.late_inserts("proxy", "clone", 90, 100, 25).values())
+    check(got == want, "late_inserts partition %s at %d s: %r, want %r" % (p, at, got, want))
+f.rows, f.system_on = real_rows, real_on
 
 # duplicates anywhere in raw: none, lasting ones, and ones that go away
 f.ch = lambda *a, **k: "3\t10\n"
