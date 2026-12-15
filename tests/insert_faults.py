@@ -62,6 +62,11 @@ replica and rollup: flows, bytes, packets). A rollup short of what was produced 
 materialized views are not crash-durable together (ClickHouse issue 104661). The test prints
 "ch-kill: rollup divergence (crash-durability), detected by reconciliation".
 
+In exactly-once mode the sink never uses a unit index twice, so after the test rows of a fault are deleted the
+harness does what an operator must: with Connect stopped it raises the sink's generation
+(clickhouse/raise_generation.sh --wait-minutes 0), then starts Connect. The new generation is in the report of the
+fault ("generations"); a raise that fails fails the fault and Connect stays stopped until one succeeds.
+
 Connect's logs are kept in EO_LOG_DIR (default .ci-logs/eo-faults/<UTC time>/): <fault>[#attempt].connect.log
 at the end of each attempt, <fault>[#attempt].connect.<n>.log for a container removed before that, and
 <fault>[#attempt].<clone>.log for each extra Connect.
@@ -130,8 +135,13 @@ LEADERS = REPLICAS[::2]  # one replica per shard: together they hold every row o
 RAW = "sanzu.flows_local" if SHARDS == 1 else "sanzu.flows"  # what a harness query reads on clickhouse-01
 ROLLUPS = ("flows_1m", "flows_5m", "flows_1h")
 # every table a materialized view of flows_local writes (0211's sketches too): each keeps its own deduplication
-# records, and the window settings and the symmetric clear must cover all of them (0216 sets all six)
+# records, and the window settings must be the same on all of them (0216 sets all six)
 DEDUP_TABLES = ("flows",) + ROLLUPS + ("flows_distinct_5m", "flows_distinct_1h")
+DEDUP_WINDOW = 250000  # replicated_deduplication_window of all six (0216); the sink refuses to start on another
+RAISE = os.path.join(ROOT, "clickhouse", "raise_generation.sh")
+RAISES = []  # every generation raised: {"fault": LOG_LABEL, "reason", "gen", "wait_minutes"}
+RAISE_PENDING = False  # rows were deleted and the generation is not raised yet: Connect must not be started
+REPORT = {}  # what REPORT_JSON gets (write_report)
 AUDIT = os.path.join(ROOT, "clickhouse", "audit", "provenance.py")
 FAULT_AT = 0.15  # fault once this share of the run is stored
 FAULT_ATTEMPTS = int(os.environ.get("FAULT_ATTEMPTS", "3"))  # attempts of a fault that misses (see Miss)
@@ -338,7 +348,7 @@ def system_on(replica, *statements):
 
 def sync_replicas():
     for r in REPLICAS:
-        system_on(r, *("SYSTEM SYNC REPLICA sanzu.%s_local" % t for t in ("flows",) + ROLLUPS))
+        system_on(r, *("SYSTEM SYNC REPLICA sanzu.%s_local" % t for t in DEDUP_TABLES))
 
 
 def container(service):
@@ -378,6 +388,9 @@ def wait_healthy(*services):
 def restore():
     """Leave the stack running and unpaused, whatever happened."""
     for s in SERVICES:
+        if s == "connect" and RAISE_PENDING:
+            log("restore: Connect stays stopped: rows were deleted and the generation is not raised yet")
+            continue
         try:
             cid = container(s)
             st = state(cid)[0]
@@ -388,7 +401,7 @@ def restore():
         except Exception as e:  # keep restoring the others
             log("restore %s: %s" % (s, e))
     try:
-        wait_healthy(*SERVICES)
+        wait_healthy(*(s for s in SERVICES if not (s == "connect" and RAISE_PENDING)))
     except Fail as e:
         log("restore: %s" % e)
 
@@ -1798,6 +1811,16 @@ def windows():
     return out
 
 
+def check_windows():
+    """The start-up check: replicated_deduplication_window is DEDUP_WINDOW on raw and all five view targets, on
+    every replica. Returns it."""
+    got = windows()
+    if len(got) != len(DEDUP_TABLES) * len(REPLICAS) or set(got.values()) != {DEDUP_WINDOW}:
+        raise Fail("replicated_deduplication_window must be %d on %d tables of %d replicas (left over from a killed "
+                   "run?): %s" % (DEDUP_WINDOW, len(DEDUP_TABLES), len(REPLICAS), got))
+    return DEDUP_WINDOW
+
+
 def set_window(value):
     """Set (or, None, remove) the window on flows_local and the rollups, every replica."""
     alter_window("RESET SETTING replicated_deduplication_window" if value is None
@@ -1927,7 +1950,13 @@ def cleanup(definitions):
     else:
         log("cleanup: deduplication settings of flows_local and the rollups as before, on every replica")
     if not KEEP and DATASETS:
-        problems += delete_datasets()
+        try:
+            problems += delete_datasets()
+        except (Fail, OSError, subprocess.TimeoutExpired) as e:
+            problems.append(str(e))
+    if RAISE_PENDING:
+        problems.append("Connect is left stopped: rows were deleted and the generation was not raised. Run "
+                        "clickhouse/raise_generation.sh --docker --project %s --reason ..., then start Connect" % prefix())
     if problems:
         raise Fail("cleanup: " + "; ".join(problems))
 
@@ -1935,10 +1964,9 @@ def cleanup(definitions):
 DEDUP_NODES = ("deduplication_hashes", "blocks", "async_blocks")  # 26.8 keeps them in deduplication_hashes
 
 
-def dedup_records(older_than=None):
+def dedup_records():
     """Deduplication records Keeper holds for flows_local and every view target (DEDUP_TABLES), every shard:
-    {zookeeper_path: number of records under it}, counting only records created before older_than
-    (a ClickHouse DateTime string) when it is given."""
+    {zookeeper_path: number of records under it} (restore_window_symmetric)."""
     tables = DEDUP_TABLES
     paths = sorted({zp for (zp,) in rows("SELECT DISTINCT zookeeper_path FROM clusterAllReplicas(sanzu, system.replicas) "
                                          "WHERE database = 'sanzu' AND table IN (%s)"
@@ -1946,28 +1974,94 @@ def dedup_records(older_than=None):
     if len(paths) != len(tables) * SHARDS:
         raise Fail("dedup_records: expected %d replicated tables (%d per shard), Keeper paths %s"
                    % (len(tables) * SHARDS, len(tables), paths))
-    age = " AND ctime < toDateTime('%s')" % older_than if older_than else ""
-    return {zp: int(ch("SELECT count() FROM system.zookeeper WHERE path IN (%s)%s"
-                       % (", ".join("'%s/%s'" % (zp, n) for n in DEDUP_NODES), age))) for zp in paths}
+    return {zp: int(ch("SELECT count() FROM system.zookeeper WHERE path IN (%s)"
+                       % ", ".join("'%s/%s'" % (zp, n) for n in DEDUP_NODES))) for zp in paths}
 
 
-def delete_datasets():
+def stop_connect():
+    """The stack's Connect stopped gracefully. A clone still running would defeat the point: Fail."""
+    if CLONES:
+        raise Fail("extra Connects still running, they would insert while the stack's is stopped: %s" % sorted(CLONES))
+    run(["docker", "stop", "-t", "60", container("connect")], timeout=120)
+
+
+def ingest_inserts():
+    """INSERTs by sanzu_ingest running on every replica (system.processes): [replica, query_id, seconds]."""
+    return [[r] + x for r in REPLICAS for x in rows(
+        "SELECT query_id, round(elapsed) FROM remote('%s', system.processes) "
+        "WHERE (user = 'sanzu_ingest' OR initial_user = 'sanzu_ingest') AND query_kind = 'Insert'" % r)]
+
+
+RAISE_EXIT = {2: "usage, or a tool is missing", 3: "Connect or a DLQ replay is up", 4: "an INSERT by sanzu_ingest is running",
+              5: "a check could not be made", 6: "sent, but not confirmed on every replica: Connect must not be started"}
+
+
+def raise_generation(reason, wait_minutes=0):
+    """clickhouse/raise_generation.sh on this stack, Connect stopped (it refuses otherwise); returns the new
+    generation. wait_minutes None: the script's own default, as an operator runs it. Any non-zero exit is a Fail."""
+    global RAISE_PENDING
+    if not os.path.exists(RAISE):
+        raise Fail("%s is missing: this tree has no migration 0217 (sanzu.sink_generation)" % RAISE)
+    cmd = [RAISE, "--docker", "--project", prefix(), "--reason", reason] + (
+        [] if wait_minutes is None else ["--wait-minutes", str(wait_minutes)])
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    out = p.stdout.strip()
+    if p.returncode or not out.isdigit():
+        raise Fail("raise_generation.sh exit %d (%s): %s" % (
+            p.returncode, RAISE_EXIT.get(p.returncode, "no generation on stdout: %r" % out[-100:]), p.stderr.strip()[-900:]))
+    RAISE_PENDING = False
+    RAISES.append({"fault": LOG_LABEL, "reason": reason, "gen": int(out),
+                   "wait_minutes": "default" if wait_minutes is None else wait_minutes})
+    log("generation raised to %s (%s)" % (out, reason))
+    return int(out)
+
+
+def drain_datasets():
+    """Wait for every dataset's records; returns what did not drain (an aborted fault may have left some in flight)."""
+    late = []
     for ds in DATASETS:
-        if hasattr(ds, "next_offset"):  # an aborted fault may still have records in flight
+        if hasattr(ds, "next_offset"):
             try:
                 drain(ds)
             except Fail as e:
-                log("cleanup: %s" % e)
+                late.append(str(e))
+    return late
+
+
+def delete_datasets():
+    """Delete this run's rows from raw and every view target; returns problems. Exactly-once: Connect is stopped
+    from before the deletes until the generation is raised (the deleted rows' unit indexes are used up: without a
+    raise the cells they were in hold for ever). A Fail leaves Connect stopped and RAISE_PENDING set; calling this
+    again deletes what is left and raises again, which does no harm."""
+    global RAISE_PENDING
+    exactly_once = MODE == "exactly-once"
+    if not RAISE_PENDING:  # else Connect is stopped on purpose, and nothing can drain
+        late = drain_datasets()
+        if late and exactly_once:
+            # an aborted fault may have left deleted units behind, whose cells hold until a raise: records still
+            # in Kafka would be stored again after the deletes below
+            log("cleanup: %s; raising the generation, then waiting once more" % "; ".join(late))
+            stop_connect()
+            RAISE_PENDING = True
+            wait("INSERTs by sanzu_ingest still running", lambda: not ingest_inserts(), 120, every=2)
+            raise_generation("insert_faults %s: records left behind" % LOG_LABEL)
+            ensure_connect_default()
+            late = drain_datasets()
+        for e in late:
+            log("cleanup: %s" % e)
+    if exactly_once:
+        stop_connect()
+        wait("INSERTs by sanzu_ingest still running", lambda: not ingest_inserts(), 120, every=2)
+        RAISE_PENDING = True
     where = "(%s)" % " OR ".join(ds.where for ds in DATASETS)
-    for t in ("flows",) + ROLLUPS + SKETCHES:
+    for t in DEDUP_TABLES:
         delete_where("%s_local" % t, where)
     sync_replicas()
-    if MODE == "exactly-once":
-        # the deleted rows' records would be ghosts for the next fault's claims in the same cells (one settle,
-        # 10-15 s, per ghost and cell for every new Connect: minutes per fault, measured)
-        clear_dedup_records_symmetric()
+    if exactly_once:
+        raise_generation("insert_faults %s" % LOG_LABEL)
+        ensure_connect_default()
     left = {t: int(ch("SELECT count() FROM clusterAllReplicas(sanzu, sanzu.%s_local) WHERE %s"
-                      % (t, where))) for t in ("flows",) + ROLLUPS + SKETCHES}
+                      % (t, where))) for t in DEDUP_TABLES}
     after = reconcile()
     differing = sum(c["differs"] for rep in after.values() for c in rep.values())
     if any(left.values()) or differing:
@@ -2060,7 +2154,6 @@ def judge_exactly_once(fault, ds, part, note, info):
         since = note.get("since_ch_crash_s")
         short = [d for d in note.get("reconcile", {}).get("divergence", ()) if max(d["raw_minus_rollup"]) > 0]
         short = short or note.get("rollup_findings")  # the reconcile runs after the heal's rebuild
-        since_clear = note.get("since_dedup_clear_s")
         reasons = note.get("heal_reasons") or {}
         only_no_log = set(reasons) == {"no_log"} and reasons["no_log"] == sk["rollups_unverified"]
         if since is not None and since < CH_CRASH_SHADOW_S and not short and not STRICT_EO:
@@ -2072,13 +2165,11 @@ def judge_exactly_once(fault, ds, part, note, info):
         elif not short and only_no_log and not STRICT_EO:
             # every counted heal is reason=no_log: the heal could not prove a merge chain's sources older than its
             # window (the harness's own cleanup, ALTER DELETE with mutations_sync, rewrites every part of the day as
-            # young after each fault; its symmetric dedup clear leaves Keeper without a covering record for about
-            # 12 min) and counted rather than assumed. Pre-existing (rebalance-leave-graceful failed on it on
-            # d70c9eb). The rollups agreed with raw before any rebuild, so this is a conservative over-count:
-            # noted, not failed (accepted by the lead, reported to the orchestrator)
+            # young after each fault) and counted rather than assumed. Pre-existing (rebalance-leave-graceful failed
+            # on it on d70c9eb). The rollups agreed with raw before any rebuild, so this is a conservative
+            # over-count: noted, not failed (accepted by the lead, reported to the orchestrator)
             note["rollups_unverified_no_log_only"] = {"count": sk["rollups_unverified"], "reasons": reasons,
-                                                      "details": note.get("heal_details"),
-                                                      "clear_s_before_fault": since_clear}
+                                                      "details": note.get("heal_details")}
             NOTED.append((fault, note.get("attempt"), "no_log only", sk["rollups_unverified"], note.get("heal_details")))
         else:
             bad.append("%s: sanzu_sink_rollups_unverified_total = %d" % (fault, sk["rollups_unverified"]))
@@ -2171,7 +2262,6 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     missed = None
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
-    since_dedup_clear = round(t0 - DEDUP_CLEARED_AT) if DEDUP_CLEARED_AT else None
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
@@ -2312,8 +2402,6 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note["drain_seconds"] = info["drain_seconds"]
     if since_ch_crash is not None:
         note["since_ch_crash_s"] = since_ch_crash
-    if since_dedup_clear is not None:
-        note["since_dedup_clear_s"] = since_dedup_clear
     note["rollup_findings"] = list(FAULT_FINDINGS)
     note["heal_reasons"] = info.get("heal_reasons")
     note["heal_details"] = HEAL_DETAILS.get(log_since)
@@ -2371,102 +2459,11 @@ def claim_waiting_warnings(since):
     return {"count": count, "sample": sample[:3]}
 
 
-DEDUP_CLEARED_AT = 0.0
-DEDUP_RECORDS_SEEN = False
-
-
-def clear_dedup_records_symmetric():
-    """Test hygiene between faults, not an operator procedure: remove EVERY deduplication record of flows_local
-    and the three rollups, with Connect stopped, so that every table is left with none.
-
-    Each table deduplicates only against its own records, and a deduplicated raw block still pushes its MVs; the
-    sink's re-sends (heal, ghost probe, identical retry) assume raw and every rollup hold the same records. A
-    partial clear (window 1, 1494fa1) left them holding different ones: blocks stored in raw and dropped by a
-    rollup, or the reverse (both test-eo-faults runs on 9b3371a). Empty everywhere is the same everywhere: window
-    0 on all four tables lets the cleanup thread remove every record within one cleanup period (46 s measured), an
-    INSERT at window 0 writes none, and Connect is stopped meanwhile. The window is restored only once all four
-    hold zero. For about 12 min afterwards the heal cannot prove a part old through Keeper (provablyOld) and counts
-    it (reason=no_log): see the dedup-clear shadow in judge_exactly_once."""
-    global DEDUP_CLEARED_AT, DEDUP_RECORDS_SEEN
-    held = dedup_records()
-    if not any(held.values()):
-        if not DEDUP_RECORDS_SEEN:  # the fault just inserted under tokens: none found means a wrong Keeper path
-            raise Fail("clear_dedup_records_symmetric: no deduplication record under %s; is the Keeper path right?"
-                       % sorted(held))
-        log("cleanup: no deduplication record to clear")
-        return
-    DEDUP_RECORDS_SEEN = True
-    before = windows()
-    cid = container("connect")
-    run(["docker", "stop", "-t", "60", cid], timeout=120)
-    t0 = time.time()
-    DEDUP_CLEARED_AT = t0
-    set_window(0)
-    try:
-        wait("deduplication records left at window 0 with Connect stopped", lambda: not any(dedup_records().values()),
-             600, every=10)
-    finally:
-        set_window(ORIGINAL_WINDOW)
-        try:
-            wait_past_guard_margin()
-        finally:
-            ensure_connect_default()
-    if windows() != before:
-        raise Fail("clear_dedup_records_symmetric: window not restored on every replica: before %s, now %s"
-                   % (before, windows()))
-    log("cleanup: every deduplication record of flows_local and the rollups removed (%d before: %s) in %.0f s; window "
-        "restored to %s on every replica" % (sum(held.values()), held, time.time() - t0, ORIGINAL_WINDOW))
-
-
-# The sink's window-edge guard (enrichers/sink/window.go) sends under a token used before only when every table
-# holds it, or when its last use is older than every table's oldest record by its margin (identical_retry_timeout
-# + 1 min). A clear makes every table's oldest record the first INSERT after Connect restarts; a fault that then
-# reuses a unit index of the deleted test rows, last used less than the margin before that INSERT, is held until
-# the token leaves the 1 h time window (both test-eo-faults runs on b5b3b42: lost-reply, mv-fail-transient). No
-# operator step clears records, so production never sees that edge; the harness keeps Connect stopped instead.
-GUARD_MARGIN_S = int(os.environ.get("GUARD_MARGIN_S", str(10 * 60 + 60)))  # identical_retry_timeout 10m + 1 min skew
-GUARD_SLACK_S = int(os.environ.get("GUARD_SLACK_S", "90"))  # second-resolution log times, the read's own lag
-
-
-def last_token_insert():
-    """The server time of the newest INSERT under a deduplication token on any replica (query start or end), or
-    None if there is none in the last 2 hours."""
-    newest = None
-    for r in REPLICAS:
-        system_on(r, "SYSTEM FLUSH LOGS")
-        v = rows("SELECT toUnixTimestamp(max(event_time)) FROM remote('%s', system.query_log) WHERE query_kind = 'Insert' "
-                 "AND event_date >= yesterday() AND event_time >= now() - 7200 "
-                 "AND Settings['insert_deduplication_token'] != ''" % r)[0][0]
-        v = int(float(v))
-        if v > 0 and (newest is None or v > newest):
-            newest = v
-    return newest
-
-
-def wait_past_guard_margin():
-    """With Connect (and every clone) stopped after a clear: wait until the newest token INSERT is older than the
-    guard's margin plus slack, so the first record after the restart is past the margin of every earlier use."""
-    if CLONES:  # after_fault stops them before the datasets are deleted; a clone writing now defeats the clear
-        raise Fail("wait_past_guard_margin: extra Connects still running during a clear: %s" % sorted(CLONES))
-    last = last_token_insert()
-    if last is None:
-        return
-    until = last + GUARD_MARGIN_S + GUARD_SLACK_S
-    left = until - server_time()
-    if left > 0:
-        log("cleanup: Connect stays stopped %d s more: the newest token INSERT (%s) must be %d s older than the first "
-            "record after the restart (window-edge guard margin %d s + %d s slack)" % (
-                left, time.strftime("%H:%M:%S", time.gmtime(last)), GUARD_MARGIN_S + GUARD_SLACK_S, GUARD_MARGIN_S,
-                GUARD_SLACK_S))
-        wait("server time past the guard's margin after the newest token INSERT",
-             lambda: server_time() >= until, left + 120, every=10)
-
-
 def restore_window_symmetric():
     """After a fault that held the window at 0: wait until the cleanup thread has removed every deduplication
     record of flows_local AND each rollup (at window 0 it removes them all within one cleanup period, 46 s seen,
     and an INSERT writes none), then restore the window. Restored earlier, one table could keep records another
-    has lost, and a block under a reused token would be stored in one and dropped in the other."""
+    has lost, and an identical re-send of an unresolved INSERT would be stored in one and dropped in the other."""
     try:
         wait("deduplication records left at window 0: %s" % dedup_records(), lambda: not any(dedup_records().values()),
              600, every=10)
@@ -2646,6 +2643,7 @@ def heal_rollups(fault="", meter=None, hours=6):
     minutes, the parts and INSERTs involved, the sink counters) in rollup-findings.jsonl in LOG_DIR (and
     in the final output), and only then healed with the documented rebuild-from-raw of docs/rollups.md, so
     the next fault starts from agreeing tables."""
+    global RAISE_PENDING
     found = []
     # what stopped clones left uncommitted must be processed by the main Connect first: a commit follows the
     # claim's resolve, which heals or counts the rollups of rows found stored, so committed >= the end offsets
@@ -2729,14 +2727,21 @@ def heal_rollups(fault="", meter=None, hours=6):
         with open(os.path.join(LOG_DIR, "rollup-findings.jsonl"), "a") as fh:
             for f in found:
                 fh.write(json.dumps(f, default=str) + "\n")
+    if found and MODE == "exactly-once":  # a rollup changed by hand: raise before Connect starts, as an operator must
+        wait("INSERTs by sanzu_ingest still running", lambda: not ingest_inserts(), 120, every=2)
+        RAISE_PENDING = True
     for f in found:
         log("healing %s for hour %d from raw (documented rebuild)" % (f["table"], f["hour"]))
         rebuild_rollup(f["table"], f["hour"])
+    if RAISE_PENDING:
+        raise_generation("insert_faults %s: rollups rebuilt from raw" % LOG_LABEL)
 
 
 def ensure_connect_default():
     """Connect running with the stack's default environment in MODE."""
     global CONNECT_OVERRIDDEN
+    if RAISE_PENDING:
+        raise Fail("Connect not started: rows were deleted and the generation is not raised yet")
     if CONNECT_OVERRIDDEN:
         recreate_connect()
         CONNECT_OVERRIDDEN = False
@@ -2935,7 +2940,7 @@ def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
     report["faults"]["mv-race"] = {"note": note, "rows": part}
     result += part
     problems += ["mv-race: " + b if not b.startswith("mv-race") else b for b in bad]
-    for t in TABLES:
+    for t in DEDUP_TABLES:  # no raise: direct INSERTs have no kafka_partition, so no cell of the sink holds them
         delete_where("%s_local" % t, ds.where)
     sync_replicas()
     return reconcile()
@@ -3220,10 +3225,10 @@ STACK_UP_CMD = os.environ.get("STACK_UP_CMD", "make up")  # how a full reset bri
 
 
 def recover_stack(fault, rest):
-    """After a fault that stopped the matrix: first in place (delete its records, the symmetric clear with the
-    guard's margin, Connect back to default, lag low), then, if that fails, a fresh stack (make down, then
-    STACK_UP_CMD). Returns the new reconciliation baseline, or None if neither worked."""
-    global HOUR, ORIGINAL_WINDOW, CH_CRASHED_AT, DEDUP_CLEARED_AT
+    """After a fault that stopped the matrix: first in place (delete its records with Connect stopped, raise
+    the generation, Connect back to default, lag low), then, if that fails, a fresh stack (make down, then
+    STACK_UP_CMD; its generation is 0, with no rows to clash with). Returns the new reconciliation baseline, or None if neither worked."""
+    global HOUR, ORIGINAL_WINDOW, CH_CRASHED_AT, RAISE_PENDING
     log("%s stopped the matrix; recovering the stack for %d more fault(s): %s" % (fault, len(rest), " ".join(rest)))
     try:
         if DATASETS:
@@ -3242,12 +3247,11 @@ def recover_stack(fault, rest):
         run(["make", "-C", ROOT, "down"], timeout=600)
         CONNECT_WATCH.note_command(["docker", "compose", "up", "connect"])
         run(["sh", "-c", "cd %s && %s" % (ROOT, STACK_UP_CMD)], timeout=3600)
+        RAISE_PENDING = False  # the rows and their generation are gone with the volumes
         wait_healthy(*(s for s in SERVICES if s != "connect"))
         ensure_mode()
-        if len(set(windows().values())) != 1:
-            raise Fail("replicated_deduplication_window differs between tables after the reset: %s" % windows())
-        ORIGINAL_WINDOW = next(iter(windows().values()))
-        CH_CRASHED_AT = DEDUP_CLEARED_AT = 0.0
+        ORIGINAL_WINDOW = check_windows()
+        CH_CRASHED_AT = 0.0
         HOUR = choose_hour(1, "mv-race" in rest)
         wait_lag_low()
         log("recover: fresh stack, window %s, test hour %s" % (ORIGINAL_WINDOW, HOUR))
@@ -3255,6 +3259,18 @@ def recover_stack(fault, rest):
     except Exception as e:
         log("recover: the stack reset failed: %s" % e)
         return None
+
+
+def write_report():
+    """REPORT_JSON, with every generation raised under its fault. Called again after the final cleanup, which raises
+    the last one."""
+    if "problems" not in REPORT or not os.environ.get("REPORT_JSON"):  # no problems: the run did not get to its end
+        return
+    REPORT["generations"] = RAISES
+    for label, v in REPORT["faults"].items():
+        v["note"]["generations"] = [x["gen"] for x in RAISES if x["fault"] == label]
+    with open(os.environ["REPORT_JSON"], "w") as f:
+        json.dump(REPORT, f, indent=1)
 
 
 def main(definitions):
@@ -3272,10 +3288,7 @@ def main(definitions):
         "toString(getSetting('%s'))" % n for n in names), user="sanzu_ingest").split()))
     log("sanzu_ingest: " + " ".join("%s=%s" % kv for kv in settings.items()))
     definitions.extend(table_definitions())
-    if len(set(windows().values())) != 1:
-        raise Fail("replicated_deduplication_window differs between tables (left over from a killed "
-                   "run?): %s" % windows())
-    ORIGINAL_WINDOW = next(iter(windows().values()))
+    ORIGINAL_WINDOW = check_windows()
     log("replicated_deduplication_window at start: %s" % ORIGINAL_WINDOW)
     nonce = int(time.time())
     # The test records go into the newest closed hour with enough 5-minute windows without any other row (the
@@ -3290,8 +3303,9 @@ def main(definitions):
     meter.add_source("connect", lambda: urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=4).read().decode())
     meter.start()
     dlq_before = sum(end_offsets("flows-dlq").values())
-    report = {"mode": MODE, "shards": SHARDS, "settings": settings, "records": RECORDS, "load_start": os.getloadavg(), "faults": {},
-              "attempts": {}}
+    report = REPORT
+    report.update({"mode": MODE, "shards": SHARDS, "settings": settings, "records": RECORDS,
+                   "load_start": os.getloadavg(), "faults": {}, "attempts": {}})
     result, problems = [], []
     t_start = time.time()
     try:
@@ -3309,7 +3323,13 @@ def main(definitions):
                 if not KEEP and not SABOTAGE and DATASETS and (len(FAULTS) > 1 or missed):
                     # one process runs many faults but a test hour has only 11 free 5-minute windows: delete this
                     # attempt's rows (raw and rollups) now, so its windows are free again for the next one
-                    problems += ["%s: %s" % (fault, p) for p in delete_datasets()]
+                    try:
+                        problems += ["%s: %s" % (fault, p) for p in delete_datasets()]
+                    except (Fail, OSError, subprocess.TimeoutExpired) as e:
+                        # no raise, no next fault: recover_stack deletes and raises again, or resets the stack
+                        problems.append("%s: cleanup: %s" % (fault, e))
+                        reconciled = None
+                        break
                     DATASETS.clear()
                     reconciled = reconcile()  # the baseline of the next fault's "grew by" check
                 if not missed:
@@ -3348,9 +3368,7 @@ def main(definitions):
         log("heal branch %s, e.g.: %s" % (k, ex))
     log("%d s, load %.1f -> %.1f; logs in %s" % (report["seconds"], report["load_start"][0], report["load_end"][0],
                                                LOG_DIR))
-    if os.environ.get("REPORT_JSON"):
-        with open(os.environ["REPORT_JSON"], "w") as f:
-            json.dump(report, f, indent=1)
+    write_report()
     if problems:
         raise Fail("\n  " + "\n  ".join(map(with_logs, problems)) + "\n  Connect logs: %s" % LOG_DIR)
     diverged = sorted({d["table"] for f in report["faults"].values()
@@ -3381,4 +3399,5 @@ if __name__ == "__main__":
             except (Fail, OSError, subprocess.TimeoutExpired) as e:
                 print("insert_faults: FAIL: %s" % e, file=sys.stderr)
                 status = 1
+        write_report()
     sys.exit(status)
