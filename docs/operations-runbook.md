@@ -399,7 +399,7 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
    `visibility:`), `partition`, `day`, `shard`, `token`, `waiting`, and, when known, `silent_replicas` (the hosts that did not answer) and
    `blocking_parts` (`<part> (listed by <replica>)`, Keeper's replica names). This is all you see in the first hour, including when the
    warning and critical alerts first fire.
-2. **At `sink.visibilityTimeout`** (60 min; drafted, TODO(lead): confirm) a claim that keeps waiting also logs one ERROR, `claim holding past the visibility timeout: ...`,
+2. **At `sink.visibilityTimeout`** (60 min) a claim that keeps waiting also logs one ERROR per claim, `claim holding past the visibility timeout: ...`,
    with the same names and `held`. The WARN goes on. A claim that waits only because the server logs cannot say whether its INSERT created a
    part has no such ERROR: it logs `claim holds: the server logs cannot say ...`.
 3. **Bring the replica back** (start it, fix its disk or network). The sink resumes by itself. This loses nothing.

@@ -237,7 +237,7 @@ Drafted for the generation design: the hold reasons on the gauge are `generation
 - **An unknown insert outcome**: an INSERT returned OK, its rows do not show up, and `system.part_log` cannot say whether it created a part or
   was deduplicated. No timeout.
 
-Every hold has no timeout; `visibility_timeout` only decides when the ERROR below is logged (drafted; TODO(lead): confirm the chart key stays).
+Every hold has no timeout; `visibility_timeout` only decides when the ERROR below is logged (60 minutes by default); the hold continues after it.
 
 A waiting claim logs the WARN `claim is waiting` from about 30 s, then every 5 minutes. At `visibility_timeout`, a claim that waits for a replica or a part also logs one ERROR (`claim holding past the visibility timeout`). Both name the silent replicas and the parts
 it waits for, when known. A replica removed with `SYSTEM DROP REPLICA` stops counting once every replica Keeper still knows has answered.
