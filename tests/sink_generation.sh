@@ -47,6 +47,7 @@ case "$*" in
       *"INSERT INTO"*) ;;
       *"SELECT host_name"*) printf 'ch-1\nch-2\n' ;;
       *system.clusters*) echo 2 ;;
+      *nowInBlock64*) echo "SQL clocks" >>"$LOG"; printf '%b\n' "${CLOCKS:-0\t12\tch-1 A, ch-2 B}" ;;
       *"GROUP BY u"*) echo "${RAWGEN:-0}" ;;
       *"if(g = 0"*) printf '%b' "${HELD-ch-1\t1790000000\t2026-09-21 14:28:20\nch-2\t1790000000\t2026-09-21 14:28:20\n}" ;;
       *system.replicas*) printf '%b\n' "${STATE:-2\t1\t0}" ;;
@@ -70,7 +71,7 @@ esac
 SH2
     chmod +x "$tmp/bin/docker"; cp "$tmp/bin/docker" "$tmp/bin/kubectl"
     PATH="$tmp/bin:$PATH"; LOG="$tmp/log"; export PATH LOG
-    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RUNNING SHOWN DOWN GEN DEPLOYMENT HELD RAWGEN 2>/dev/null || true
+    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RUNNING SHOWN DOWN GEN DEPLOYMENT HELD RAWGEN CLOCKS 2>/dev/null || true
     D="--docker --project right --confirm-seconds 1"
     H="--helm --namespace ns --release rel --confirm-seconds 1"
     inserted() { grep -q 'INSERT INTO sanzu.sink_generation' "$LOG"; }
@@ -133,6 +134,25 @@ b"
             says "WARN: cannot read the highest generation in raw" "raise, raw cannot be read ($m)"
             RAWGEN='\\N'; export RAWGEN; raised "raise, raw gives no number ($m)" $m --reason "it is a test"; unset RAWGEN
             says "WARN: cannot read" "raise, raw gives no number ($m)"
+            # clocks: over 5 s a warning, over 60 s a refusal; a slow measurement is repeated, three in all
+            for c in 0 5000; do
+                CLOCKS="$c\t12\tch-1 A, ch-2 B"; export CLOCKS
+                raised "clocks $c ms apart ($m)" $m --reason "it is a test"; ! grep -q WARN "$tmp/err" || fail "clocks $c ms apart ($m): a warning"
+                run 0 "--check, clocks $c ms apart ($m)" $m --check; ! grep -q WARN "$tmp/err" || fail "--check, clocks $c ms apart ($m): a warning"
+            done
+            for c in 5001 10000 60000; do
+                CLOCKS="$c\t12\tch-1 A, ch-2 B"; export CLOCKS
+                raised "clocks $c ms apart ($m)" $m --reason "it is a test"; says "WARN.*$c ms.*ch-1 A, ch-2 B" "clocks $c ms apart ($m)"
+                run 0 "--check, clocks $c ms apart ($m)" $m --check; says "WARN.*$c ms.*ch-1 A, ch-2 B" "--check, clocks $c ms apart ($m)"
+            done
+            for c in 60001 90000; do for a in "--reason r" --check; do
+                refuse 5 "clocks $c ms apart ($m $a)" "CLOCKS=$c\t12\tch-1 A, ch-2 B" $m $a
+                says "$c ms, over 60 s: ch-1 A, ch-2 B. Fix the clocks first" "clocks $c ms apart ($m $a)"
+            done; done
+            CLOCKS="0\t7000\tch-1 A, ch-2 B"; export CLOCKS; raised "slow clock query ($m)" $m --reason "it is a test"; unset CLOCKS
+            says "WARN: reading the clocks took 7000 ms: they may differ by up to 14000 ms" "slow clock query ($m)"
+            [ "$(grep -c '^SQL clocks' "$LOG")" = 3 ] || fail "slow clock query ($m): not measured three times"
+            for a in "--reason r" --check; do refuse 5 "clocks cannot be read ($m $a)" DOWN=nowInBlock64 $m $a; done
             # what only --check looks at does not stop a raise: it is the repair
             HELD="ch-1\t1790000000\tx\nch-2\t0\t0\n" RAWGEN=1790000001; export HELD RAWGEN
             raised "raise with a replica behind ($m)" $m --reason "it is a test"; unset HELD RAWGEN
@@ -142,6 +162,8 @@ b"
         refuse 3 "connect up" "CONNECT=right-connect-1\n" $D --reason r
         refuse 3 "--check, connect up" "CONNECT=right-connect-1\n" $D --check
         says "ch-1.1790000000" "--check while Connect runs"
+        CONNECT="right-connect-1\n"; export CONNECT
+        refuse 5 "--check, connect up, clocks 90 s apart" "CLOCKS=90000\t12\tch-1 A, ch-2 B" $D --check; unset CONNECT
         refuse 3 "--check, replicas 2" REPLICAS=2 $H --check
         says "ch-1.1790000000" "--check while Connect runs (helm)"
         refuse 3 "DLQ replay up" "NETWORK=lazy_wu sanzu-connect:0.2.0\n" $D --reason r
