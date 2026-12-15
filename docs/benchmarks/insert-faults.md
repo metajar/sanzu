@@ -30,7 +30,8 @@ Connect memory limit 1G = the shipped default, no overrides):
   every rollup equal to raw in every fault, except two that break a condition on purpose**:
   `replica-down-timeout` (the sink gives up its visibility hold after `CONNECT_SINK_VISIBILITY_TIMEOUT` and stores
   the held blocks again: 11,944 and 96,000 duplicate rows, counted in `unverified_blocks`; `STRICT_EO=1` failed it;
-that is how the sink behaved in these runs, it now holds, see `replica-down-timeout` below) and `keeper-stall-nodedup` (dedup window set to 0 while Connect runs: 548 and 500 duplicate rows in
+  that is how the sink behaved in these runs, it now holds, see `replica-down-timeout` below) and
+  `keeper-stall-nodedup` (dedup window set to 0 while Connect runs: 548 and 500 duplicate rows in
   two of three runs, not counted; outside the guarantee). **Before that fix**, a rebalance stored one 1,000-row
   batch twice (`final17-full` `rebalance-stall`, `final19` `rebalance-leave-graceful`; finding 8). The at-least-once control, same faults, same
   data, produced up to 38,104 duplicate rows per replica (`connect-kill`) and 30,022 (`keeper-stall-nodedup`).
