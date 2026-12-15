@@ -99,6 +99,10 @@ pipeline:
         # the token of the rows-mode insert, with the prefix at-least-once uses (replay-at-least-once.yaml)
         meta sanzu_replay_token = "sanzu-dlq:" + $replay_of
         meta payload = content()
+        # the hour of the row's time_received, for replay.sh's note after an unfinished run (exactly-once)
+        meta hour = if $stage == "insert" && $action == "replayed" && env("REPLAY_DRY_RUN") != "true" {
+          content().string().parse_json().time_received.number().ts_format("2006-01-02T15", "UTC").catch("")
+        } else { "" }
         meta report = {
           "action": $action, "class": $class, "partition": @kafka_partition, "offset": @kafka_offset
         }.assign(if env("REPLAY_DRY_RUN") == "true" {
@@ -119,7 +123,7 @@ pipeline:
         - processors:
             - log:
                 level: WARN
-                message: sanzu_recv
+                message: 'sanzu_recv ${! @hour }'
     - switch:
         - check: '@do == "hold"'
           processors:

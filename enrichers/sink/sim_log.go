@@ -167,23 +167,25 @@ func (f *fakeCH) loseLogs(replica string, from, to time.Time) {
 }
 
 // FinishedUnits (R4): the highest index per cell and generation among the finished INSERTs that name the shard.
-func (f *fakeCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, bool, error) {
+func (f *fakeCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, []string, error) {
 	f.tick()
 	if err := ctx.Err(); err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.unreachable(-1) {
-		return nil, false, errConn
+		return nil, nil, errConn
 	}
-	known := true
+	var silent []string
 	asked := map[string]bool{}
-	for _, r := range f.allReplicas() { // every server's log counts; only the shard's replicas decide known
+	for _, r := range f.allReplicas() { // every server's log counts
 		asked[r] = !f.isDown(r)
-		known = known && (asked[r] || !slices.Contains(q.Replicas, r))
+		if !asked[r] && slices.Contains(q.Replicas, r) {
+			silent = append(silent, r)
+		}
 	}
-	if !known {
+	if len(silent) > 0 {
 		f.logs.partialReads++
 	}
 	now := f.clock.Now()
@@ -219,7 +221,7 @@ func (f *fakeCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Finished
 		}
 		return int(int64(a.Gen) - int64(b.Gen))
 	})
-	return out, known, nil
+	return out, silent, nil
 }
 
 // unusedUnit: no committed part holds the token's unit. Caller holds f.mu.

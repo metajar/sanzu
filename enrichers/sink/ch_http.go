@@ -691,7 +691,10 @@ func (b *HTTPBackend) Insert(ctx context.Context, req InsertRequest) error {
 // were both stored when one of them was over 10 MiB (measured: 1,000 rows stored twice in
 // rebalance-leave-graceful). Identical re-sends were not affected (same content, same chunks). A claim
 // holds at most max_rows (50,000) rows, far below max_insert_block_size; the bytes limit is off.
+// async_insert (on by default in 26.8) would put concurrent INSERTs into one block, and part_log would no longer
+// name our query (InsertCreated). The shipped profile of sanzu_ingest turns it off; a stack without it must not differ.
 var insertBlockSettings = map[string]string{
+	"async_insert":                  "0",
 	"input_format_parallel_parsing": "0",
 	"max_insert_block_size":         "1048576",
 	"max_insert_block_size_bytes":   "0",
@@ -896,7 +899,8 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 	}
 	// PREWHERE on the offset range: read that column first, then the others only for matching rows.
 	// time_received and exporter_address are the primary key's first two columns.
-	sql := fmt.Sprintf(`SELECT hostName() AS h, _part AS part, kafka_offset AS o, toUnixTimestamp(time_received) AS t `+
+	sql := fmt.Sprintf(`SELECT hostName() AS h, _part AS part, kafka_offset AS o, toUnixTimestamp(time_received) AS t, `+
+		`toUInt32(bitShiftRight(sanzu_unit, 32)) AS g, toUInt32(bitAnd(sanzu_unit, 4294967295)) AS u `+
 		`FROM clusterAllReplicas(%s, %s) PREWHERE kafka_offset BETWEEN %d AND %d `+
 		`WHERE toYYYYMMDD(time_received) = %d%s%s AND kafka_partition = %d`,
 		sqlStr(cluster), b.tbl(b.cfg.LocalTable), lo, hi, q.Day, timeFilter, expFilter, q.Partition)
@@ -914,7 +918,7 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 		if err != nil {
 			return nil, nil, err
 		}
-		h := PartHit{Offset: jint(r, "o"), Time: jint(r, "t"), Part: jstr(r, "part"), Replica: rep.host}
+		h := PartHit{Offset: jint(r, "o"), Time: jint(r, "t"), Part: jstr(r, "part"), Replica: rep.host, Gen: uint32(jint(r, "g")), Unit: uint32(jint(r, "u"))}
 		hits = append(hits, h)
 		parts[h.Part] = true
 	}

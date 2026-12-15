@@ -23,18 +23,24 @@
 #   --wait-minutes N      the new generation is usable N minutes from now (default 15, 0 to 1440). 15 covers an
 #                         INSERT of the old generation that is still on its way. 0 is for tests only
 #   --confirm-seconds N   how long to wait until every replica shows the new generation (default 60)
-#   --check               run the checks, raise nothing
+#   --check               raise nothing: print what every replica holds (replica, generation, usable from), then run
+#                         the checks. The table comes first, so it also shows while Connect runs. Use it after a
+#                         crash, a power failure or a restore
 #   -h, --help
 #
 # It refuses to raise unless Connect and the DLQ replay are stopped, every replica answers and none runs an
-# INSERT by sanzu_ingest. On success the only line on stdout is the new generation; messages go to stderr.
+# INSERT by sanzu_ingest. The new generation is the highest of: the unix time, the table's highest + 1, the highest in the
+# raw flows + 1 (if raw cannot be read within 60 s it warns and raises without it). On success the only line on stdout is the new generation; messages go to stderr.
+# --check prints nothing on stdout.
 #
 # Exit status:
-#   0  raised, and every replica of every shard shows it (--check: all checks passed)
+#   0  raised, and every replica of every shard shows it (--check: all checks passed, all replicas agree)
 #   2  usage, or a needed tool is missing
 #   3  Connect or a DLQ replay is not at 0: nothing raised
 #   4  an INSERT by sanzu_ingest is running: nothing raised
-#   5  a check could not be made (a replica down or read-only, no migration 0217, no access): nothing raised
+#   5  a check could not be made (a replica down or read-only, no migration 0217, no access): nothing raised.
+#      --check only, and before 3: replicas show different generations, or raw flows hold units of a higher
+#      generation than the table (a raise was lost). A raise is the repair and is not refused for these
 #   6  the INSERT was sent, but not every replica is known to show it: do NOT start Connect; repair the replica
 #      and run this again (one more raise does no harm)
 set -eu
@@ -104,14 +110,51 @@ else
         done
     }
 fi
+
+# ------------------------------------------------------------------ --check: what every replica holds
+# skip_unavailable_shards = 0: a replica that does not answer fails the query, it is never left out.
+ALL="SETTINGS skip_unavailable_shards = 0"
+replicas_wanted() {
+    want=$(ch "SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster') FORMAT TSV") || die 5 "cannot query ClickHouse on $server. Nothing raised."
+    is_number "$want" && [ "$want" -ge 1 ] || die 5 "system.clusters on $server lists no replica (got '$want'). Nothing raised."
+}
+# read_raw: $raw = the highest generation in the raw flows of any replica. The projection prov_units has sanzu_unit
+# as a key: no scan of raw
+read_raw() {
+    raw=$(ch "SELECT max(r) FROM clusterAllReplicas('{cluster}', view(
+                SELECT max(bitShiftRight(u, 32)) AS r FROM (SELECT sanzu_unit AS u FROM sanzu.flows_local GROUP BY u)))
+              SETTINGS skip_unavailable_shards = 0, max_execution_time = 60 FORMAT TSV") || return 1
+    case $raw in ''|*[!0-9]*) return 1 ;; esac   # is_number is for options: five digits at most
+}
+show_generations() {
+    # here a replica that does not answer is left out, to show the others; the count says that one is missing
+    held=$(ch "SELECT h, g, if(g = 0, '0', toString(u)) FROM clusterAllReplicas('{cluster}', view(
+                 SELECT hostName() AS h, max(gen) AS g, argMax(usable_from, (gen, usable_from)) AS u FROM sanzu.sink_generation))
+               ORDER BY h SETTINGS skip_unavailable_shards = 1 FORMAT TSV") || die 5 "cannot read sanzu.sink_generation. Has migration 0217 run? Nothing raised."
+    n=$(printf '%s\n' "$held" | grep -c . || true)
+    say "$n of $want replica(s) answer (replica, generation, usable from):"
+    [ -z "$held" ] || printf '%s\n' "$held" >&2
+    if [ "$n" != "$want" ]; then
+        hosts=$(ch "SELECT host_name FROM system.clusters WHERE cluster = getMacro('cluster') ORDER BY host_name FORMAT TSV") || hosts="?"
+        die 5 "$((want - n)) replica(s) do not answer or lack the table. The cluster has: $(echo $hosts). Nothing raised."
+    fi
+    top=$(printf '%s\n' "$held" | awk -F'\t' '$2 > m {m = $2} END {printf "%.0f", m}')
+    behind=$(printf '%s\n' "$held" | awk -F'\t' -v m="$top" '$2 < m {print $1}')
+    [ -z "$behind" ] || die 5 "the replicas show different generations. The highest is $top; behind: $(echo $behind)." \
+        "Look at system.replicas and system.replication_queue for sanzu.sink_generation there; if it does not catch up, stop Connect and raise again. Nothing raised."
+    read_raw || die 5 "cannot read the highest generation in raw (sanzu.flows_local) on every replica. Nothing raised."
+    [ "$raw" -le "$top" ] || die 5 "raw flows hold units of generation $raw, but the table only shows $top: a raise was lost." \
+        "Stop Connect and raise again. Nothing raised."
+    say "all replicas show generation $top; the highest in raw is $raw. If every replica lost the last raise and nothing was inserted under it, this looks the same: compare $top with the generation the last raise printed."
+}
+if [ "$check" = 1 ]; then
+    replicas_wanted
+    show_generations
+fi
 connect_at_zero
 
 # ------------------------------------------------------------------ checks in ClickHouse, on every replica
-# skip_unavailable_shards = 0: a replica that does not answer fails the query, it is never left out.
-ALL="SETTINGS skip_unavailable_shards = 0"
-want=$(ch "SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster') FORMAT TSV") || die 5 "cannot query ClickHouse on $server. Nothing raised."
-is_number "$want" && [ "$want" -ge 1 ] || die 5 "system.clusters on $server lists no replica (got '$want'). Nothing raised."
-
+replicas_wanted
 state=$(ch "SELECT count(), uniqExact(zookeeper_path), countIf(is_readonly)
             FROM clusterAllReplicas('{cluster}', system.replicas)
             WHERE database = 'sanzu' AND table = 'sink_generation' $ALL FORMAT TSV" | tr '\t' ' ') || state=""
@@ -127,7 +170,13 @@ running=$(ch "SELECT hostName(), query_id, round(elapsed) FROM clusterAllReplica
 $running
 Wait for them to end, then run this again. Nothing raised."
 
-gen=$(ch "SELECT greatest(toUInt64(toUnixTimestamp(now())), toUInt64(max(gen)) + 1)
+# Above raw too: a raise that was lost may have been made under a clock that ran ahead. The repair does not depend on
+# raw: if it cannot be read, warn and raise (--check has read it already, and stopped if it could not).
+if [ "$check" = 0 ] && ! read_raw; then
+    raw=0
+    say "WARN: cannot read the highest generation in raw (sanzu.flows_local) on every replica; the new generation was not compared with it. Run --check once raw can be read."
+fi
+gen=$(ch "SELECT greatest(toUInt64(toUnixTimestamp(now())), toUInt64(max(gen)) + 1, toUInt64($raw) + 1)
           FROM clusterAllReplicas('{cluster}', sanzu.sink_generation) $ALL FORMAT TSV") ||
     die 5 "cannot read sanzu.sink_generation on every replica. Nothing raised."
 case $gen in ''|*[!0-9]*) die 5 "unexpected new generation '$gen'. Nothing raised." ;; esac

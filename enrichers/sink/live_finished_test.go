@@ -88,7 +88,7 @@ func TestLiveFinishedUnitsAcrossShards(t *testing.T) {
 	t.Logf("sent to %s for shard %d of %d: %s", sender, target+1, topo.Shards, token)
 
 	ask := func(shard int) FinishedQuery {
-		return FinishedQuery{Topic: topic, Shard: shard, Shards: topo.Shards, Replicas: topo.Replicas[shard], Since: now.Add(-time.Minute), Until: now.Add(5 * time.Minute)}
+		return FinishedQuery{Topic: topic, Shard: shard, Shards: topo.Shards, Replicas: slices.Concat(topo.Replicas...), Since: now.Add(-time.Minute), Until: now.Add(5 * time.Minute)}
 	}
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
@@ -114,9 +114,9 @@ func TestLiveFinishedUnitsAcrossShards(t *testing.T) {
 		t.Errorf("logged by %v, want %s, where it was sent, and one replica of shard %d", hosts, sender, target+1)
 	}
 	for shard := range topo.Replicas {
-		us, known, err := b.FinishedUnits(ctx, ask(shard))
-		if err != nil || !known {
-			t.Fatalf("shard %d: known %v, %v", shard+1, known, err)
+		us, silent, err := b.FinishedUnits(ctx, ask(shard))
+		if err != nil || len(silent) > 0 {
+			t.Fatalf("shard %d: silent %v, %v", shard+1, silent, err)
 		}
 		var want []FinishedUnit
 		if shard == target {
