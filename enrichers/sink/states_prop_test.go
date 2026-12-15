@@ -841,6 +841,12 @@ func (s *statesSim) run() []string {
 	s.reach.add("old_generation_shown", s.fake.logs.oldGenShown)
 	s.reach.add("old_generation_commit", s.fake.logs.oldGenCommits)
 	s.reach.add("index_reused", len(s.fake.truth.reused))
+	for r, n := range s.fake.truth.rules {
+		s.reach.add("reuse_excused_by_"+r, n)
+		if os.Getenv("SANZU_REUSE_REPORT") != "" {
+			fmt.Fprintf(os.Stderr, "REUSEREPORT seed=%d rule=%s token=%s\n", s.st.seed, r, s.fake.truth.example[r])
+		}
+	}
 	s.reach.add("records_expired", s.fake.states.evicted)
 	s.reach.add("query_lost_replica", s.fake.states.partial)
 	s.reach.add("virtual_hours", int(time.Since(begin)/time.Hour))

@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -564,7 +565,7 @@ var SimMVExplained atomic.Int64
 var SimHealed, SimHealCounted atomic.Int64
 
 func (h *harness) check() []string {
-	var v []string
+	v := slices.Clone(h.fake.truth.unnamed)
 	// Raw: every row once. The rollups: every row once, or a documented deviation that the fake's ledger proves
 	// for that very row (sim_truth.go).
 	giveUps := map[int]int{}

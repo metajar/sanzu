@@ -1,6 +1,7 @@
 package sink
 
 import (
+	"fmt"
 	"time"
 )
 
@@ -62,14 +63,50 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 	}
 	now := f.clock.Now()
 	evidence := false
+	cause := map[string]bool{}
+	cell := func(l queryRow) bool {
+		return l.ct.shard == k.shard+1 && l.ct.partition == partition && l.ct.day == k.day && l.ct.gen == gen && l.ct.n+1 >= int(unit)
+	}
 	for _, l := range f.logs.queries {
+		if !cell(l) {
+			continue
+		}
 		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > 10*time.Minute // the history is read again after it is back
-		if l.finished && up && now.Sub(l.flushed) > 10*time.Minute && l.ct.shard == k.shard+1 && l.ct.partition == partition && l.ct.day == k.day && l.ct.gen == gen && l.ct.n+1 >= int(unit) {
+		switch {
+		case !l.finished:
+			cause["failed_inserts_only"] = true // R4: a failed INSERT may have used no index
+		case !up:
+			cause["replica_silent_or_just_back"] = true // R4: a silent replica does not hold; read again later
+		case now.Sub(l.flushed) <= 10*time.Minute:
+			cause["log_row_not_flushed_yet"] = true // the log is flushed every 7.5 s; a row under 10 minutes old may be missed
+		default:
 			evidence = true
 		}
 	}
+	for _, l := range f.logs.gone {
+		if l.finished && cell(l.queryRow) {
+			cause["query_log_"+l.why] = true // spec table: query_log rows lost -> rollup short only; a crashed replica lost its unflushed rows
+		}
+	}
 	f.truth.reused[k] = f.truth.reused[k] || evidence
-	f.note("REUSE %s: its rows are gone; the INSERT log shows it: %v", k.token, evidence)
+	rule := ""
+	if !evidence {
+		for _, r := range []string{"query_log_lost", "query_log_crash", "replica_silent_or_just_back", "log_row_not_flushed_yet", "failed_inserts_only"} {
+			if cause[r] {
+				rule = r
+				break
+			}
+		}
+		if rule == "" {
+			rule = "UNNAMED"
+			f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: its rows are gone, the INSERT log did not show it, and no rule of the spec excuses that", k.token))
+		}
+		f.truth.rules[rule]++
+		if f.truth.example[rule] == "" {
+			f.truth.example[rule] = k.token
+		}
+	}
+	f.note("REUSE %s: its rows are gone; the INSERT log shows it: %v; excused by: %q", k.token, evidence, rule)
 }
 
 // committed records a used unit.
