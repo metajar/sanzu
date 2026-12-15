@@ -64,7 +64,7 @@ func outputSpec() *service.ConfigSpec {
 		Field(service.NewStringField("local_table").Default("flows_local")).
 		Field(service.NewStringField("cluster").Description("Cluster name or macro.").Default("{cluster}")).
 		Field(service.NewStringField("topic").Description("The one input topic.").Default("flows-raw")).
-		Field(service.NewStringEnumField("mode", "claims", "rows").Description("claims: sequenced claims. rows: DLQ replay, no sequencing, token per row from token_meta.").Default("claims")).
+		Field(service.NewStringEnumField("mode", "claims", "rows").Description("claims: sequenced claims. rows: DLQ replay, no sequencing, token per row from token_meta. Rows mode needs ONE record per batch, because a batch goes out under the first row's token; connect/dlq/replay.yaml sets it.").Default("claims")).
 		Field(service.NewStringField("token_meta").Description("rows mode: metadata key holding the per-row token.").Default("")).
 		Field(service.NewIntField("max_rows").Default(50000)).
 		Field(service.NewStringListField("rollup_tables").Description("Local rollup tables the materialized views of local_table push to. A stored part whose creating INSERT has a NewPart in each of them (system.part_log, same query id) was pushed completely: the heal leaves it alone (sanzu_sink_rollup_heals_total{result=\"mv_ok\"}). Empty: every stored young part is re-sent or counted.").Default([]any{"flows_1m_local", "flows_5m_local", "flows_1h_local"})).

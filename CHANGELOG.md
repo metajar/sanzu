@@ -9,10 +9,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 - Fixed, exactly-once mode (unreleased): a partition hand-over could store rows twice. An old owner still writing, whose Kafka stream had a hole,
   claimed at another first offset than the new owner, so their tokens differed and ClickHouse kept both (1,005 rows in one fault run).
-  - Tokens are now `<topic>:<partition>:d<YYYYMMDD>:u<n>:s<shards>`, `n` the unit index of the cell (partition, day, shard): the smallest one
-    no committed unit uses. A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
+  - Tokens are now `<topic>:<partition>:d<YYYYMMDD>:g<gen>:u<n>:s<shard>of<S>` (drafted for the generation design), `n` the unit index of the cell
+    (partition, day, shard) in generation `gen`: the committed units of the generation must be exactly 1..N and the claim is sent at N; the sink never
+    reuses an index and never takes the smallest unused one (a hole holds). A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
     The sink holds (blocked `visibility`, WARN) when an insert outcome is unknown, evidence is missing, or its own rows are counted but not
-    confirmable; after its own OK, or while a committed part is on no answering replica, this hold has no timeout (see Known limitations).
+    confirmable; after its own OK, while a committed part is on no answering replica, or while its lookup is incomplete (a replica or the whole shard silent) and
+    Keeper has not vouched for it, this hold has no timeout (see Known limitations): a claim is sent only once every replica of its shard has answered or Keeper vouches.
   - Schema: column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units` in place of `prov_bm`; migration `0215` for clusters that
     ran the pre-release `0203`. It does not materialize the projection: run
     `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units` by hand.
@@ -49,22 +51,36 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
       sketch still holds the rows' addresses from their first push (a `DELETE` on raw does not touch the views' tables); the sketch is low only
       when the operator also removed the sketch's rows, e.g. a day cleared everywhere and replayed.
     - 0216 sets both windows explicitly and equal on all six tables (count 250000, time 3600 s). The sink now reads the views' targets from
-      `system.tables` and refuses to start unless they all hold equal values on every replica. The window-edge guard (`window_edge` hold) and the
-      count-window span guard read the records of all six tables, so no send under a used token goes out while the tables could disagree about it.
-  - New hold `window_edge` (WARN, its own gauge reason `window_edge`) and counter `sanzu_sink_window_reads_total{kind}`: after rows are deleted inside the
-    window the sink waits until a token is clearly inside or outside every table's deduplication window.
+      `system.tables` and refuses to start unless they all hold equal values on every replica. The count-window span guard reads the
+      records of all six tables. With the generation design the index is never reused, so no send depends on a record at a window's edge.
+  - Generations (drafted; nothing here is verified): new replicated table `sanzu.sink_generation(gen UInt32, usable_from DateTime, at, reason)`, one
+    Keeper path for all shards, append-only; `gen` is the unix time of the raise, no row means 0. `sanzu_unit` is now `UInt64` = `gen<<32 | n+1` (0203
+    and 0215 change the column type; the sink refuses to start on `UInt32`, so a dev stack that ran the earlier 0215 must change it). Every lookup reads the
+    generation, nothing is sent before `usable_from`, and rows of older generations count as stored. An operator raises the generation after any manual change
+    to raw or a rollup (delete and replay, restore, lost replica): The raise script is `clickhouse/raise_generation.sh` (`--docker` or `--helm`, `--reason`, `--wait-minutes`; refuses unless Connect and the DLQ replay are at 0), and `clickhouse/verify_rollups.sh` checks raw against all five view targets per replica, hour and exporter, read-only. If the raise is forgotten the sink holds with
+    gauge reason `unit_missing` (`SanzuSinkPartitionBlocked`) instead of storing anything. 0.1.1 rows have unit 0 and are ignored. See the
+    [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
+  - Hold reasons (drafted, from the sink build): `generation` (before `usable_from`, or a generation seen but not yet visible), `unit_missing` (shown after
+    30 s and only once Keeper vouches; `visibility` before that), `unit_history`, `identity` and `visibility`. New heal result `old_generation` and counter
+    `sanzu_sink_window_reads_total{kind}` (`units`, `units_partial`, `stats`, `edges`). Rows mode without provenance also carries `:g<gen>`, read once at
+    start-up. A hole in units 1..N holds with `unit_missing` too.
+  - Exactly-once sink: a row older than raw's DELETE TTL minus 2 days (never less than 60 hours) goes to the DLQ with the reason `expired`, counted by
+    `sanzu_sink_expired_rows_total` (also `sanzu_sink_raw_ttl_seconds`, `sanzu_sink_row_age_limit_seconds`). Keep raw for at least 108 hours (4.5 days): with a
+    shorter TTL ingest can stall, and the sink warns at start-up. Drafted.
   - `sanzu_ingest` needs `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user
     needs them; Connect names the missing grant); in exactly-once mode Connect refuses to start without it, or without the column and
     projection.
-  - New counter `sanzu_sink_ghost_bumps_total` and alert `SanzuSinkGhostClimb`. New condition: do not remove raw rows written in the last hour
-    without the [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
+  - New condition: raise the generation before replaying rows you deleted from raw or a rollup, as the
+    [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill) says.
   - Redpanda Connect 4.121.0's `kafka_franz` rebuilt the tracker of a revoked partition and committed for a partition it had lost. The Sanzu
     build patches it (pinned by version and sha256; upstream issue drafted, not filed). A revoke between the poll returning and the generation
     read is still missed. Bento 1.23.0's `kafka_franz` has the same bug (source reading) and is not patched.
   - **Upgrading a cluster that ran the pre-release exactly-once sink:** scale Connect to 0 first (a rolling update would mix old and new tokens
     and can duplicate), upgrade (applies `0215` and `0216`), materialize `prov_units` at a quiet time, then start Connect
     ([steps](docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)). A fresh install needs none of this; an upgrade
-    from 0.1.1 needs no manual materialize but still scales Connect to 0 first.
+    from 0.1.1 needs no manual materialize but still scales Connect to 0 first. Finish (or stop and complete) any DLQ replay before upgrading:
+    plain DLQ-replay rows (rows mode without provenance) now carry the generation in their token (`<token>:g<gen>`, read once at start-up; Connect holds
+    until `usable_from`), so a replay whose INSERT by the old version had an unknown outcome gets a new token after the upgrade and could be stored twice (drafted).
 
 - Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
   `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
@@ -112,11 +128,11 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   migration 0203; about 0.007 bytes per row) and inserts only the rest, one claim (rows of one day) per INSERT with a
   deterministic `insert_deduplication_token`; an unknown outcome is retried identically, which also heals rollups
   after a failed materialized-view push. Raw holds each record once across Connect kills, lost replies, replica
-  crashes, rebalances and replays while the row is in raw; rollups are exact except after an in-ClickHouse
+  process crashes, rebalances and replays while the row is in raw (not across a power loss or host crash of a ClickHouse server: see Known limitations); rollups are exact except after an in-ClickHouse
   materialized-view write failure (then short), or that combined with a same-unit-index race (then short or over):
   counted when the sink can see it, reported by the reconciliation, and fixed by a rebuild from raw after the
   provenance audit shows raw is clean. Conditions and what is not
-  covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode; throughput
+  covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode (drafted, 2026-12-15: the cited runs show the rebalance join and stall, not a leave with unfinished work; `midnight-alt` and `zombie-late` with a fast second writer are not shown, `replay-late` and some `rebalance-stall` runs are weak; Kubernetes shows exact counts, not a Keeper loss in the middle of an INSERT; the note in insert-faults.md lists them, results pending); throughput
   and CPU against at-least-once in docs/benchmarks/exactly-once.md: at 8,000 flows/s both modes keep up, exactly-once uses about 40 %
   less Connect CPU and about twice the ClickHouse CPU per row (about +5 % in total); at a 50,000 flows/s target both stop at
   about 18,000 rows/s (at-least-once limited by Connect CPU, exactly-once most likely by ClickHouse: its INSERT replica was
@@ -556,10 +572,6 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   same after deleting rows).
   ClickHouse expires deduplication records relative to each table's newest insert, not the clock: with ingest stopped nothing expires, and a
   replayed row could be dropped silently (measured on 26.8.55.16 for synchronous inserts).
-- **Exactly-once: a claim no longer goes on with an empty lookup while its whole shard is silent** (lands with the next sink fix, not in the code
-  this entry was written against): a unit claim holds, with no timeout and `SanzuSinkPartitionBlocked` firing, while its lookup is incomplete and
-  Keeper has not vouched for it.
-  <!-- TODO(lead): whether d70c9eb had the same whole-shard-silent hole (U2 will say), and the final wording of this entry -->
 - **Security: one malformed record on `flows-raw` crash-looped Connect** (SIGSEGV in the `hyperpb` protobuf
   decoder that Connect uses on amd64 and arm64, found by fuzzing; `hyperpb` also read past the end of some
   records). Anyone able to write to `flows-raw` could stop ingestion: the record is never committed, so Connect
@@ -612,6 +624,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
 
 ### Known limitations
 
+- **Power loss or a host crash of a ClickHouse server can lose rows that ClickHouse had stored and the sink had confirmed** (drafted, 2026-12-15). What fails: an acknowledged INSERT is in the operating system's memory of one ClickHouse server, not yet certainly on its disk (`fsync_after_insert`, `fsync_part_directory` and `min_compressed_bytes_to_fsync_after_fetch` are all 0 by default on 26.8.55.16, and Sanzu does not set them). The row is lost if that server loses power, or its host crashes, before the other replica has fetched the part and before the OS has written it out. A ClickHouse crash alone (the process killed) loses nothing: tested 30 times (SIGKILL, on 26.8.55.16; the power loss itself was simulated by damaging the part on disk after the kill, not a real power cut). The window until the second replica has a copy, from `system.part_log` of a one shard x two replica test stack under load and fault tests (1,717 parts per table): raw median 0.23 s, 95 % 0.74 s, 99 % within about 1.1 s; rollups and sketches median 0.33-0.41 s, 99 % 1.2-1.6 s. While the other replica is down it stays open, until the OS writes the part out. The window until the OS writes it out is about 30-35 s with the usual Linux defaults (`vm.dirty_expire_centisecs` 3000, `vm.dirty_writeback_centisecs` 500; read on the test host, not measured). The fetched copy is not synced either: if both replicas lose power at once, that 30-35 s window applies even after the fetch. A single-replica setup has it always. If the part's Kafka offsets were already committed, those rows are lost from raw. The rows at risk are not only those already acknowledged to Kafka: a block can be split over shards, and the sink confirms the rows of one shard, then writes the other shard's, and acknowledges the block at the end. If a power loss takes the only copy of confirmed rows in between, the block is still acknowledged and those rows are lost (from traced simulator runs). If the sink delivers them again, it may hold with `unit_missing` until an operator raises the generation (when `system.query_log` still shows the unit). TODO(lead): what happens to rows delivered again after a power loss that destroyed the only copy of a unit and its log rows depends on a fix in progress: tests show rows can be stored twice in raw, or counted twice in a rollup; the final text follows the fix. How it shows: a partition blocked with `unit_missing` if the INSERT's log entry survives, if the same Connect process is still running, or if later units of the same partition and day are stored; `SanzuRollupMismatch` for `flows_1m`, `flows_5m` and `flows_1h` if the rollups kept the rows (compare with `clickhouse/verify_rollups.sh` after a raise and rebuild those hours, the last step of the operator procedure in [docs/delivery.md](docs/delivery.md#deleting-raw-rows-and-replaying-them)); otherwise nothing shows it except comparing raw with Kafka. A raise ends the hold; it does not bring the rows back, a replay from Kafka within its 48 h retention can bring them back, usually after a generation raise (the claim may hold with `unit_missing` until then; [runbook](docs/operations-runbook.md#unit_missing-holds)). TODO(lead): tests still show a possible duplicate after such a loss; this part waits for the fix.
 - **Exactly-once can stall a partition with no timeout.** A claim that needs a committed part held only by a replica that is down or does not
   answer (or that cannot confirm its own INSERT) waits, rather than risk a duplicate. Before, it proceeded after `visibility_timeout` (60 min).
   **Kafka retention (48 h) is now the operator's deadline**: bring the replica back or drop it within that time, or records are lost.
