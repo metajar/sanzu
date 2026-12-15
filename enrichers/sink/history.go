@@ -39,6 +39,10 @@ const (
 	// by one twice as long: far below the query timeout (10 s) also when the INSERT rate jumps between two.
 	historySlow = 2 * time.Second
 	historyFast = historySlow / 4
+	// historyLong: a read that lasts longer, all its slices together, shows as a hold (historyProgress). A first
+	// read of 48 h took 12.5 s for one shard, 15-16 s for two at once and 22-32 s for four, at 117 INSERTs per
+	// second in all (40.4 million log rows, made up, one 26.8.55.16 server on a busy host with 16 cores).
+	historyLong = 5 * time.Minute
 )
 
 // clockSkew bounds the clock difference between this process, the servers' query_log and Keeper's ctime.
@@ -63,6 +67,9 @@ type shardHistory struct {
 	missed map[string]time.Time
 	back   map[string]bool
 	redoAt time.Time
+	// spent: how long the slices of the read that is going on took so far; warned: it was logged as long
+	spent  time.Duration
+	warned bool
 }
 
 func (s *Sink) history(shard int) *shardHistory {
@@ -122,12 +129,13 @@ func (s *Sink) historyNext(ctx context.Context, ci claimInfo, gen uint32, usable
 				need.UTC().Format(time.RFC3339), h.from.UTC().Format(time.RFC3339), err), nil
 		}
 		h.from = since
-		// A slice read is progress: the gauge restarts, so that the first read after a start (about 35 s for a
-		// whole day at the highest INSERT rate, more when older days are replayed) never looks like a partition
-		// that is stuck. One that fails does: its claim holds and the gauge counts on.
-		s.clearBlocked(ci.partition)
+		if need.Before(h.from) {
+			s.historyProgress(ci, h, h.from.Sub(need), false)
+		} else {
+			s.historyDone(ci, h, false)
+		}
 	}
-	if err := s.historyForward(ctx, fb, ci.shard, h, now); err != nil {
+	if err := s.historyForward(ctx, fb, ci, h, now); err != nil {
 		return 0, "", err
 	}
 	// The reads of new entries show which servers answer again: nothing is read again while they are silent.
@@ -140,17 +148,52 @@ func (s *Sink) historyNext(ctx context.Context, ci claimInfo, gen uint32, usable
 		}
 		clear(h.back)
 		h.redoAt = now
-		if err := s.historyForward(ctx, fb, ci.shard, h, now); err != nil {
+		if err := s.historyForward(ctx, fb, ci, h, now); err != nil {
 			return 0, "", err
 		}
 	}
 	return h.next[historyKey{ci.day, ci.partition, gen}], "", nil
 }
 
+// historyProgress: a slice was read and left is still to read. That is progress: the gauge restarts, so that a
+// first read never looks like a partition that is stuck. (A slice that fails does: its claim holds and the gauge
+// counts on.) But a server that answers every slice slowly can make the read last for hours: after historyLong the
+// gauge counts on, and SanzuSinkPartitionBlocked fires. held: the gauge shows another hold of the claim, which this
+// read is no progress of, and is left alone. The caller holds h.busy.
+func (s *Sink) historyProgress(ci claimInfo, h *shardHistory, left time.Duration, held bool) {
+	if h.spent < historyLong {
+		if !held {
+			s.clearBlocked(ci.partition)
+		}
+		return
+	}
+	if !h.warned {
+		h.warned = true
+		s.cfg.Log.Warn("sink: reading the INSERT history (system.query_log) takes long; the claims of the shard wait for it",
+			"shard", ci.shard, "partition", ci.partition, "reading_for", h.spent.Round(time.Second), "still_to_read", left.Round(time.Second), "slice", h.slice)
+	}
+}
+
+// historyDone: the claim no longer waits for the read.
+func (s *Sink) historyDone(ci claimInfo, h *shardHistory, held bool) {
+	h.spent, h.warned = 0, false
+	if !held {
+		s.clearBlocked(ci.partition)
+	}
+}
+
 // historyForward reads the entries between the newest read and now, if that is historyTTL old. The caller holds
 // h.busy. An error is ctx's: a read that fails is tried again by the next claim.
-func (s *Sink) historyForward(ctx context.Context, fb FinishedBackend, shard int, h *shardHistory, now time.Time) error {
+func (s *Sink) historyForward(ctx context.Context, fb FinishedBackend, ci claimInfo, h *shardHistory, now time.Time) error {
+	if now.Sub(h.to) < historyTTL {
+		return nil
+	}
+	shard := ci.shard
+	held := s.isBlocked(ci.partition)
 	for now.Sub(h.to) >= historyTTL {
+		if !held {
+			s.setBlocked(ci.partition, ReasonUnitHistory)
+		}
 		until := h.to.Add(h.slice)
 		if until.After(now) {
 			until = now
@@ -165,7 +208,11 @@ func (s *Sink) historyForward(ctx context.Context, fb FinishedBackend, shard int
 			break
 		}
 		h.to = until
+		if left := now.Sub(h.to); left >= historyTTL {
+			s.historyProgress(ci, h, left, held)
+		}
 	}
+	s.historyDone(ci, h, held)
 	return nil
 }
 
@@ -176,11 +223,13 @@ func (s *Sink) readHistory(ctx context.Context, fb FinishedBackend, shard int, h
 	start := s.cfg.Now()
 	servers := slices.Concat(topo.Replicas...)
 	units, silent, err := fb.FinishedUnits(ctx, FinishedQuery{Topic: s.cfg.Topic, Shard: shard, Shards: topo.Shards, Replicas: servers, Since: since, Until: until})
+	took := s.cfg.Now().Sub(start)
+	h.spent += took
 	if err != nil {
 		h.slice = max(h.slice/4, historySliceMin)
 		return err
 	}
-	switch took := s.cfg.Now().Sub(start); {
+	switch {
 	case took > historySlow:
 		h.slice = max(h.slice/2, historySliceMin)
 	case took < historyFast:
