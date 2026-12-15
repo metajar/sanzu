@@ -512,7 +512,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				}
 				advice := ": it waits for the replicas and parts named here rather than risk a duplicate; bring them back, or drop a lost replica (SYSTEM DROP REPLICA on a surviving one)"
 				if strings.HasPrefix(why, "window_edge") {
-					advice = ": it waits until the deduplication record of its index is gone from raw and every rollup (or held by all), rather than store its rows in one table and not another; it clears as the windows move on with new INSERTs on the shard (an idle shard's windows do not move), or when the replicas named in the reason answer again"
+					advice = ": it waits until the deduplication record of its index is gone from raw and every rollup (or held by all), rather than store its rows in one table and not another; it clears as the windows move on with new INSERTs on the shard, on a shard without them once raw and every rollup have held the same records for a cleanup period (5 min), or when the replicas named in the reason answer again"
 				}
 				s.cfg.Log.Error(msgHoldPast+advice,
 					"partition", ci.partition, "day", ci.day, "shard", ci.shard, "first", rem[0].row.Offset, "rows", len(rem),

@@ -32,6 +32,17 @@ const windowSkew = time.Minute
 // up to about 107 INSERTs/s per shard (15.5 min) and inside the time window (1 h).
 const windowUsesTTL = 3 * time.Minute
 
+// windowCleanupMax: the longest a table's cleanup thread waits between runs (ClickHouse backs off from
+// 30 s to 300 s): a record set unchanged over this long has been through every table's cleanup.
+const windowCleanupMax = 300 * time.Second
+
+// agreeState: the first time the tables of a shard were seen to hold the same record set (count, oldest,
+// newest), and that set.
+type agreeState struct {
+	since time.Time
+	sig   string
+}
+
 type unitsUsed struct {
 	readAt   time.Time // the last read (complete or not)
 	complete bool      // a read answered by every replica of the shard has been merged
@@ -167,9 +178,21 @@ func (s *Sink) windowGate(ctx context.Context, ci claimInfo, idx int, token stri
 	}
 	switch {
 	case !use.First.Before(heldFrom.Add(margin)):
+		s.agreeReset(ci.shard)
 		return "", nil // well inside every window: every table deduplicates it
 	case goneBefore.IsZero() || use.Last.Add(margin).Before(goneBefore):
+		s.agreeReset(ci.shard)
 		return "", nil // well outside every window: no table holds it
+	}
+	// Near an edge. If every table holds the same record set and has kept it through a whole cleanup period
+	// with no new record, the sets are frozen: a table evicts relative to its own newest record (time) and
+	// its record count, and neither moves without a new record. The token's record is then in every table
+	// or in none, and the INSERT's deduplication checks (raw's, then each rollup's, all before raw's new
+	// record can trigger an eviction) agree. This is how a shard with no other INSERTs (the edges never move)
+	// gets out of the hold.
+	if s.agreeHolds(ci.shard, edges, now) {
+		count("agree")
+		return "", nil
 	}
 	var detail string
 	for i, e := range edges {
@@ -180,7 +203,7 @@ func (s *Sink) windowGate(ctx context.Context, ci claimInfo, idx int, token stri
 		detail += fmt.Sprintf(" %s: %d records, oldest %s, newest %s, edge %s;", e.Table, e.Count, e.Oldest.UTC().Format(time.RFC3339),
 			e.Newest.UTC().Format(time.RFC3339), edgeOf[i].UTC().Format(time.RFC3339))
 	}
-	return fmt.Sprintf("window_edge: token %s was used from %s to %s, near the edge of a deduplication window (held by every table from %s, gone from every table before %s, margin %s):%s it waits until no table holds it (the windows move with new INSERTs on the shard)",
+	return fmt.Sprintf("window_edge: token %s was used from %s to %s, near the edge of a deduplication window (held by every table from %s, gone from every table before %s, margin %s):%s it waits until no table holds it (the windows move with new INSERTs on the shard; without them, until every table has held the same records for 5 min)",
 		token, use.First.UTC().Format(time.RFC3339), use.Last.UTC().Format(time.RFC3339), heldFrom.UTC().Format(time.RFC3339),
 		goneBefore.UTC().Format(time.RFC3339), margin, detail), nil
 }
@@ -206,3 +229,33 @@ func (s *Sink) windowSpan() time.Duration {
 
 // windowMargin: an identical retry's span plus the clock skew between query_log and Keeper.
 func (s *Sink) windowMargin() time.Duration { return s.cfg.IdenticalRetryTimeout + windowSkew }
+
+// agreeHolds: every table holds the same record set (equal count, oldest and newest creation time), and has
+// since at least windowCleanupMax ago with no change.
+func (s *Sink) agreeHolds(shard int, edges []DedupEdge, now time.Time) bool {
+	e0 := edges[0]
+	for _, e := range edges[1:] {
+		if e.Count != e0.Count || !e.Oldest.Equal(e0.Oldest) || !e.Newest.Equal(e0.Newest) {
+			s.agreeReset(shard)
+			return false
+		}
+	}
+	sig := fmt.Sprintf("%d/%d/%d", e0.Count, e0.Oldest.UnixNano(), e0.Newest.UnixNano())
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if s.agree == nil {
+		s.agree = map[int]agreeState{}
+	}
+	a, ok := s.agree[shard]
+	if !ok || a.sig != sig {
+		s.agree[shard] = agreeState{since: now, sig: sig}
+		return false
+	}
+	return now.Sub(a.since) >= windowCleanupMax
+}
+
+func (s *Sink) agreeReset(shard int) {
+	s.wmu.Lock()
+	delete(s.agree, shard)
+	s.wmu.Unlock()
+}
