@@ -708,6 +708,10 @@ KILL_ATTEMPTS = int(os.environ.get("KILL_ATTEMPTS", "3"))
 # margin) a later fault's heal may meet young parts it cannot prove and count them (rollups_unverified)
 CH_CRASHED_AT = 0.0
 CH_CRASH_SHADOW_S = 720
+# when clear_dedup_records last cut the deduplication records: the heal vouches for a part older than its part_log
+# window only through the oldest record in Keeper being at least as old (provablyOld), so for the same 720 s a
+# heal may count parts it cannot prove (reason=no_log), conservatively, with the rollups equal to raw
+DEDUP_CLEARED_AT = 0.0
 
 
 def fault_ch_kill(ds, info):
@@ -1959,7 +1963,9 @@ def clear_dedup_records():
     held = dedup_records()
     if not any(held.values()):  # the fault just inserted under tokens: none found means a wrong path, not a clean Keeper
         raise Fail("clear_dedup_records: no deduplication record under %s; is the Keeper path right?" % sorted(held))
+    global DEDUP_CLEARED_AT
     t0, since = time.time(), ch("SELECT toString(now())").strip()
+    DEDUP_CLEARED_AT = t0
     set_window(1)
     try:
         wait("Keeper still holds deduplication records older than %s" % since,
@@ -2079,11 +2085,17 @@ def judge_exactly_once(fault, ds, part, note, info):
         bad.append("%s: sanzu_sink_unverified_blocks_total = %d" % (fault, sk["unverified_blocks"]))
     if sk.get("rollups_unverified") and "rollups_unverified" not in allow:
         since = note.get("since_ch_crash_s")
+        since_clear = note.get("since_dedup_clear_s")
         short = [d for d in note.get("reconcile", {}).get("divergence", ()) if max(d["raw_minus_rollup"]) > 0]
         if since is not None and since < CH_CRASH_SHADOW_S and not short and not STRICT_EO:
             # counted, never silent: heals of parts from the crash's minutes cannot be proved (lost part_log
             # rows, re-fetched parts); the rollups agree with raw, so this is the conservative count
             note["rollups_unverified_after_ch_crash"] = {"count": sk["rollups_unverified"], "crash_s_before_fault": since}
+        elif since_clear is not None and since_clear < CH_CRASH_SHADOW_S and not short and not STRICT_EO:
+            # the harness's own clear_dedup_records left only young records in Keeper, so the heal could not
+            # vouch for an old part through them (reason=no_log); counted, and the rollups agree with raw
+            note["rollups_unverified_after_dedup_clear"] = {"count": sk["rollups_unverified"],
+                                                            "clear_s_before_fault": since_clear}
         else:
             bad.append("%s: sanzu_sink_rollups_unverified_total = %d" % (fault, sk["rollups_unverified"]))
     need = []  # (condition, message): the fault must have produced this evidence
@@ -2150,6 +2162,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     missed = None
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
+    since_dedup_clear = round(t0 - DEDUP_CLEARED_AT) if DEDUP_CLEARED_AT else None
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
@@ -2285,6 +2298,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note["drain_seconds"] = info["drain_seconds"]
     if since_ch_crash is not None:
         note["since_ch_crash_s"] = since_ch_crash
+    if since_dedup_clear is not None:
+        note["since_dedup_clear_s"] = since_dedup_clear
     note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
     note["claim_waiting_warnings"] = info.get("claim_waiting", {}).get("count")
     if info.get("claim_waiting", {}).get("sample"):
@@ -2387,6 +2402,11 @@ def localize_shortfall(table, hour):
             "AND toStartOfMinute(p.event_time) >= toDateTime(%d) - 600 AND toStartOfMinute(p.event_time) <= "
             "toDateTime(%d) + 3600 ORDER BY p.event_time LIMIT 40" % (m, m, m))
     out["raw_parts_near"] = parts[:40]
+    # the short minutes' raw rows by Kafka partition and part, to tie a shortfall to the parts a heal counted
+    out["short_minutes_by_partition_part"] = [
+        rows("SELECT %d, kafka_partition, _part, count() FROM sanzu.flows_local WHERE toStartOfMinute(time_received) "
+             "= toDateTime(%d) GROUP BY kafka_partition, _part ORDER BY kafka_partition, _part LIMIT 60"
+             % (int(m), int(m))) for m, _, _ in mins[:5]]
     tokens = sorted({r[6] for r in parts if len(r) > 6 and r[6]})[:10]
     out["inserts_by_token"] = {}
     for tok in tokens:
@@ -2423,6 +2443,12 @@ def heal_rollups(fault="", meter=None, hours=6):
     except Exception as e:
         log("heal: Connect did not stop: %s" % e)
     time.sleep(3)
+    # every replica holds every part before raw and the rollups are compared: a replica that has just come back
+    # fetches each table's parts separately, and a raw part fetched before its rollup parts reads as a shortfall
+    try:
+        sync_replicas()
+    except Exception as e:
+        log("heal: SYNC REPLICA: %s" % e)
     for table in ("flows_1m", "flows_5m", "flows_1h"):
         diff = rows(
             "SELECT toUnixTimestamp(h), a.c, b.c FROM (SELECT toStartOfHour(time_received) h, count() c FROM "
