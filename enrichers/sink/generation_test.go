@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -277,7 +278,33 @@ func TestR1UsableFromWaitsForOldInserts(t *testing.T) {
 			a := g.start(old, 1, span{0, 9})
 			<-p.reached
 			g.raise(15 * time.Minute)
-			w, _ := g.sink(Variant{NoUsableWait: broken})
+			// The old INSERT arrives 5 minutes into the wait. The waiting claim's own Sleep lets it in: the claim moves
+			// the virtual clock, and would be past usable_from before another goroutine has looked.
+			raised := g.clock.Now()
+			var looked atomic.Bool
+			var waiting atomic.Pointer[Sink]
+			w, _ := g.sink(Variant{NoUsableWait: broken}, func(c *Config) {
+				c.Sleep = func(ctx context.Context, d time.Duration) error {
+					if !broken && g.clock.Now().Sub(raised) >= 5*time.Minute && looked.CompareAndSwap(false, true) {
+						w := waiting.Load()
+						w.bmu.Lock()
+						reason := w.blocked[0].reason
+						w.bmu.Unlock()
+						if n := g.insertCalls(); n != 0 || reason != ReasonGeneration {
+							t.Errorf("after 5 minutes: %d INSERTs, blocked for %q, want none and %q", n, reason, ReasonGeneration)
+						}
+						p.resume()
+						select {
+						case err := <-a.done:
+							a.done <- err // for a.ends
+						case <-time.After(handoffStuck):
+							t.Error("the old INSERT does not end")
+						}
+					}
+					return g.clock.Sleep(ctx, d)
+				}
+			})
+			waiting.Store(w)
 			if broken {
 				g.write(w, 1, span{0, 9})
 				p.resume()
@@ -288,12 +315,10 @@ func TestR1UsableFromWaitsForOldInserts(t *testing.T) {
 				return
 			}
 			b := g.start(w, 1, span{0, 9})
-			b.holds(5*time.Minute, ReasonGeneration)
-			if n := g.insertCalls(); n != 0 {
-				t.Fatalf("%d INSERTs before usable_from", n)
-			}
-			p.resume()
 			b.ends()
+			if !looked.Load() {
+				t.Fatal("the claim never waited 5 minutes")
+			}
 			a.ends()
 			g.checkExactlyOnce(t, []span{{0, 9}})
 			g.rollupIs(0, 9, 1)
