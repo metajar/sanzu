@@ -23,7 +23,8 @@
 #   --wait-minutes N      the new generation is usable N minutes from now (default 15, 0 to 1440). 15 covers an
 #                         INSERT of the old generation that is still on its way. 0 is for tests only
 #   --confirm-seconds N   how long to wait until every replica shows the new generation (default 60)
-#   --check               raise nothing: print what every replica holds (replica, generation, usable from), then run
+#   --check               raise nothing: print what every replica holds (replica, generation, usable from), compare
+#                         that with raw and the servers' clocks with each other, then run
 #                         the checks. The table comes first, so it also shows while Connect runs. Use it after a
 #                         crash, a power failure or a restore
 #   -h, --help
@@ -39,6 +40,7 @@
 #   3  Connect or a DLQ replay is not at 0: nothing raised
 #   4  an INSERT by sanzu_ingest is running: nothing raised
 #   5  a check could not be made (a replica down or read-only, no migration 0217, no access): nothing raised.
+#      also: the servers' clocks differ by more than 60 s (over 5 s is a warning). --check says so before 3
 #      --check only, and before 3: replicas show different generations, or raw flows hold units of a higher
 #      generation than the table (a raise was lost). A raise is the repair and is not refused for these
 #   6  the INSERT was sent, but not every replica is known to show it: do NOT start Connect; repair the replica
@@ -147,9 +149,29 @@ show_generations() {
         "Stop Connect and raise again. Nothing raised."
     say "all replicas show generation $top; the highest in raw is $raw. If every replica lost the last raise and nothing was inserted under it, this looks the same: compare $top with the generation the last raise printed."
 }
+# The generation is a server's unix time, and each server compares usable_from with its own clock; the sink assumes at
+# most one minute between them. Every replica reads its clock in one query, which also times itself: a late answer
+# looks like a clock ahead, but by no more than the query took, so that time is taken off. Slow query: measure again.
+check_clocks() {
+    for _try in 1 2 3; do
+        clocks=$(ch "SELECT greatest(0, spread - took), took, times FROM (
+                       SELECT max(ms) - min(ms) AS spread, toUnixTimestamp64Milli(nowInBlock64(3)) - toUnixTimestamp64Milli(now64(3)) AS took,
+                              arrayStringConcat(arraySort(groupArray(h || ' ' || toString(t))), ', ') AS times
+                       FROM (SELECT h, t, toUnixTimestamp64Milli(t) AS ms FROM clusterAllReplicas('{cluster}', view(
+                               SELECT hostName() AS h, nowInBlock64(3) AS t)))) $ALL FORMAT TSV") ||
+            die 5 "cannot read the clock of every replica. Nothing raised."
+        times=$(echo "$clocks" | cut -f 3); took=$(echo "$clocks" | cut -f 2); apart=$(echo "$clocks" | cut -f 1)
+        case "$apart$took" in ''|*[!0-9]*) die 5 "unexpected answer about the clocks: '$clocks'. Nothing raised." ;; esac
+        [ "$took" -gt 1000 ] || break
+    done
+    [ "$took" -le 1000 ] || say "WARN: reading the clocks took $took ms: they may differ by up to $((apart + 2 * took)) ms."
+    [ "$apart" -le 60000 ] || die 5 "the servers' clocks differ by at least $apart ms, over 60 s: $times. Fix the clocks first. Nothing raised."
+    [ "$apart" -le 5000 ] || say "WARN: the servers' clocks differ by at least $apart ms, over 5 s: $times. Fix the clocks."
+}
 if [ "$check" = 1 ]; then
     replicas_wanted
     show_generations
+    check_clocks
 fi
 connect_at_zero
 
@@ -161,6 +183,8 @@ state=$(ch "SELECT count(), uniqExact(zookeeper_path), countIf(is_readonly)
 [ -n "$state" ] || die 5 "cannot read system.replicas on all $want replicas (one down?). Nothing raised."
 [ "$state" = "$want 1 0" ] || die 5 "sanzu.sink_generation must be on all $want replicas, under one Keeper path, none read-only;" \
     "found (replicas, paths, read-only): $state. Has migration 0217 run? Nothing raised."
+
+[ "$check" = 1 ] || check_clocks   # --check has done it above
 
 # A forwarded INSERT may run under another user on the receiving replica: initial_user is who sent it.
 running=$(ch "SELECT hostName(), query_id, round(elapsed) FROM clusterAllReplicas('{cluster}', system.processes)
