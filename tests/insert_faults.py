@@ -129,6 +129,9 @@ REPLICAS = ("clickhouse-01", "clickhouse-02") + (("clickhouse-03", "clickhouse-0
 LEADERS = REPLICAS[::2]  # one replica per shard: together they hold every row once
 RAW = "sanzu.flows_local" if SHARDS == 1 else "sanzu.flows"  # what a harness query reads on clickhouse-01
 ROLLUPS = ("flows_1m", "flows_5m", "flows_1h")
+# every table a materialized view of flows_local writes (0211's sketches too): each keeps its own deduplication
+# records, and the window settings and the symmetric clear must cover all of them (0216 sets all six)
+DEDUP_TABLES = ("flows",) + ROLLUPS + ("flows_distinct_5m", "flows_distinct_1h")
 AUDIT = os.path.join(ROOT, "clickhouse", "audit", "provenance.py")
 FAULT_AT = 0.15  # fault once this share of the run is stored
 FAULT_ATTEMPTS = int(os.environ.get("FAULT_ATTEMPTS", "3"))  # attempts of a fault that misses (see Miss)
@@ -1777,11 +1780,11 @@ def fault_retry_block_restart(ds, info):
 def table_definitions():
     return rows("SELECT hostName(), name, engine_full FROM clusterAllReplicas(sanzu, system.tables) "
                 "WHERE database = 'sanzu' AND name IN (%s) ORDER BY 1, 2"
-                % ",".join("'%s_local'" % t for t in ("flows",) + ROLLUPS))
+                % ",".join("'%s_local'" % t for t in DEDUP_TABLES))
 
 
 def alter_window(clause):
-    for t in ("flows",) + ROLLUPS:
+    for t in DEDUP_TABLES:
         ch("ALTER TABLE sanzu.%s_local ON CLUSTER sanzu %s" % (t, clause))
 
 
@@ -1932,10 +1935,10 @@ DEDUP_NODES = ("deduplication_hashes", "blocks", "async_blocks")  # 26.8 keeps t
 
 
 def dedup_records(older_than=None):
-    """Deduplication records Keeper holds for flows_local and the rollup locals, every shard:
+    """Deduplication records Keeper holds for flows_local and every view target (DEDUP_TABLES), every shard:
     {zookeeper_path: number of records under it}, counting only records created before older_than
     (a ClickHouse DateTime string) when it is given."""
-    tables = ("flows",) + ROLLUPS
+    tables = DEDUP_TABLES
     paths = sorted({zp for (zp,) in rows("SELECT DISTINCT zookeeper_path FROM clusterAllReplicas(sanzu, system.replicas) "
                                          "WHERE database = 'sanzu' AND table IN (%s)"
                                          % ", ".join("'%s_local'" % t for t in tables))})
