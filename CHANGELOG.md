@@ -9,8 +9,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 - Fixed, exactly-once mode (unreleased): a partition hand-over could store rows twice. An old owner still writing, whose Kafka stream had a hole,
   claimed at another first offset than the new owner, so their tokens differed and ClickHouse kept both (1,005 rows in one fault run).
-  - Tokens are now `<topic>:<partition>:d<YYYYMMDD>:u<n>:s<shards>`, `n` the unit index of the cell (partition, day, shard): the smallest one
-    no committed unit uses. A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
+  - Tokens are now `<topic>:<partition>:d<YYYYMMDD>:g<gen>:u<n>:s<shard>of<S>` (drafted for the generation design), `n` the unit index of the cell
+    (partition, day, shard) in generation `gen`: the committed units of the generation must be exactly 1..N and the claim is sent at N; the sink never
+    reuses an index and never takes the smallest unused one (no ghosts, no climbing: a hole holds). A stale writer lands on a used index and Keeper drops its INSERT ([docs/delivery.md](docs/delivery.md#how-it-works)).
     The sink holds (blocked `visibility`, WARN) when an insert outcome is unknown, evidence is missing, or its own rows are counted but not
     confirmable; after its own OK, or while a committed part is on no answering replica, this hold has no timeout (see Known limitations).
   - Schema: column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units` in place of `prov_bm`; migration `0215` for clusters that
@@ -49,15 +50,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
       sketch still holds the rows' addresses from their first push (a `DELETE` on raw does not touch the views' tables); the sketch is low only
       when the operator also removed the sketch's rows, e.g. a day cleared everywhere and replayed.
     - 0216 sets both windows explicitly and equal on all six tables (count 250000, time 3600 s). The sink now reads the views' targets from
-      `system.tables` and refuses to start unless they all hold equal values on every replica. The window-edge guard (`window_edge` hold) and the
-      count-window span guard read the records of all six tables, so no send under a used token goes out while the tables could disagree about it.
-  - New hold `window_edge` (WARN, its own gauge reason `window_edge`) and counter `sanzu_sink_window_reads_total{kind}`: after rows are deleted inside the
-    window the sink waits until a token is clearly inside or outside every table's deduplication window.
+      `system.tables` and refuses to start unless they all hold equal values on every replica. The count-window span guard reads the
+      records of all six tables. With the generation design the index is never reused, so no send depends on a record at a window's edge.
+  - Generations (drafted; nothing here is verified): new replicated table `sanzu.sink_generation(gen UInt32, usable_from DateTime, at, reason)`, one
+    Keeper path for all shards, append-only; `gen` is the unix time of the raise, no row means 0. `sanzu_unit` is now `UInt64` = `gen<<32 | n+1` (0203
+    and 0215 change the column type; the sink refuses to start on `UInt32`, so a dev stack that ran the earlier 0215 must change it). Every lookup reads the
+    generation, nothing is sent before `usable_from`, and rows of older generations count as stored. An operator raises the generation after any manual change
+    to raw or a rollup (delete and replay, restore, lost replica): TODO(lead): the raise script's command. If the raise is forgotten the sink holds with
+    gauge reason `unit_missing` (`SanzuSinkPartitionBlocked`) instead of storing anything. 0.1.1 rows have unit 0 and are ignored. See the
+    [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
+  - Rows older than raw's TTL minus 2 days (13 days with the shipped 15-day TTL; 1970, for example) go to the DLQ rather than raw: parts of such a day expire
+    one by one and the holes would hold the cell for ever. TODO(lead): the DLQ reason and the counter name (U2).
   - `sanzu_ingest` needs `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user
     needs them; Connect names the missing grant); in exactly-once mode Connect refuses to start without it, or without the column and
     projection.
-  - New counter `sanzu_sink_ghost_bumps_total` and alert `SanzuSinkGhostClimb`. New condition: do not remove raw rows written in the last hour
-    without the [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
+  - New condition: raise the generation before replaying rows you deleted from raw or a rollup, as the
+    [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill) says.
   - Redpanda Connect 4.121.0's `kafka_franz` rebuilt the tracker of a revoked partition and committed for a partition it had lost. The Sanzu
     build patches it (pinned by version and sha256; upstream issue drafted, not filed). A revoke between the poll returning and the generation
     read is still missed. Bento 1.23.0's `kafka_franz` has the same bug (source reading) and is not patched.
@@ -556,9 +564,9 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   same after deleting rows).
   ClickHouse expires deduplication records relative to each table's newest insert, not the clock: with ingest stopped nothing expires, and a
   replayed row could be dropped silently (measured on 26.8.55.16 for synchronous inserts).
-- **Exactly-once: a claim no longer goes on with an empty lookup while its whole shard is silent** (lands with the next sink fix, not in the code
-  this entry was written against): a unit claim holds, with no timeout and `SanzuSinkPartitionBlocked` firing, while its lookup is incomplete and
-  Keeper has not vouched for it.
+- **Exactly-once: a claim no longer goes on with an empty lookup while its whole shard is silent** (drafted for the generation design): a unit claim
+  is sent only if every replica of its shard answered or Keeper vouches for the lookup, and the committed units of the generation form exactly 1..N; otherwise
+  it holds, with no timeout and `SanzuSinkPartitionBlocked` firing.
   <!-- TODO(lead): whether d70c9eb had the same whole-shard-silent hole (U2 will say), and the final wording of this entry -->
 - **Security: one malformed record on `flows-raw` crash-looped Connect** (SIGSEGV in the `hyperpb` protobuf
   decoder that Connect uses on amd64 and arm64, found by fuzzing; `hyperpb` also read past the end of some

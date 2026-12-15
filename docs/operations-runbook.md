@@ -378,7 +378,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 | `transient` | ClickHouse keeps failing the INSERT or a lookup (down, overloaded, too many parts, timeouts). The sink retries without limit |
 | `config` | a configuration error: see `SanzuSinkConfigError` |
 
-**Landing with the next sink fix:** when every replica of a claim's shard is silent and Keeper has not vouched for the lookup, an empty lookup is not read as "nothing stored": the claim waits with no timeout and `SanzuSinkPartitionBlocked` fires (see the WARN's `reason`). The cause is the whole shard being down or unreachable.
+**Drafted for the generation design:** when every replica of a claim's shard is silent and Keeper has not vouched for the lookup, an empty lookup is not read as "nothing stored": the claim waits with no timeout and `SanzuSinkPartitionBlocked` fires (see the WARN's `reason`). The cause is the whole shard being down or unreachable.
 
 **Impact on accuracy.** None while it holds: nothing is stored twice and nothing is dropped. The partition's lag grows, and records Kafka deletes before they are read (48 h) are lost, so it is delayed now and lost at retention. This is the price of the guarantee: the sink waits rather than guess.
 
