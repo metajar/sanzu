@@ -169,6 +169,7 @@ Besides the conditions above, exactly-once rests on these, and can fail when the
   drift present when an hour closes fires about 36-37 minutes after the hour ends for `flows_1m`, `flows_5m` and `flows_1h`, and about 31-32 minutes
   for the sketches; later drift in one of the last 3 closed hours within about 36 minutes; hours older than that are first looked at up to 15 hours
   later, and nothing is checked after 48-49 hours. A sketch cannot show a double.
+- **A recreated topic**: an old row whose `time_received` lies inside the claim's own time range comes back from the lookup's detail query with another time, and the claim inserts its own row at once, without the settle, the `sanzu_sink_foreign_offsets_total` count or the WARN. Nothing is stored twice and nothing is lost; the foreign row is only not reported (drafted).
 
 ### Out of scope
 
