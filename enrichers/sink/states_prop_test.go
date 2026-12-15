@@ -195,6 +195,9 @@ func randStates(seed int64) statesScenario {
 			sc.faults.pMVFail, sc.faults.pMVLong = sc.faults.pMVFail/3, sc.faults.pMVLong/3 // the old draw: r*0.1, r*0.01 (same draws)
 		}
 	}
+	if !statesMixOld && r.Intn(3) == 0 {
+		sc.faults.pDetailMiss = r.Float64() * 0.1
+	}
 	return sc
 }
 
@@ -211,6 +214,7 @@ type statesSim struct {
 	reach    *reach
 	ops      chan struct{} // one operator action at a time (a channel: waiting for a mutex would stop the bubble's time)
 	raisedAt time.Time     // the last raise (h.mu)
+	raiseN   int           // raises so far (h.mu)
 	wrong    []string      // violations met on the way (h.mu)
 }
 
