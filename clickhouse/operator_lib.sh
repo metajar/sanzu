@@ -2,8 +2,8 @@
 # Sourced by raise_generation.sh and verify_rollups.sh (POSIX sh): how the operator scripts reach ClickHouse in
 # the Docker stack or a Helm release. Not a command.
 #
-# The caller sets: mode (docker|helm), project, ns, release, chi, secret, ROOT, ENV_FILE, and defines
-# die STATUS MESSAGE... . open_clickhouse then sets: server (container or pod); for Helm also sel, dep (the
+# The caller sets: mode (docker|helm), project, ns, release, chi, secret, lost, nothing, ROOT, ENV_FILE, and
+# defines say and die STATUS MESSAGE... . open_clickhouse then sets: server (container or pod); for Helm also sel, dep (the
 # Connect Deployment) and fullname; and defines ch SQL [client args...], which runs SQL as the admin user.
 # Exit statuses used here: 2 usage or a missing tool, 5 no access.
 
@@ -26,11 +26,16 @@ k() { kubectl -n "$ns" "$@"; }
 
 open_clickhouse() {
     if [ "$mode" = docker ]; then
-        server=$(docker ps -q --filter "label=com.docker.compose.project=$project" \
-            --filter "label=com.docker.compose.service=clickhouse-01") || die 5 "docker ps failed"
-        server=$(echo "$server" | head -n 1)
+        # With a server lost for good: the first one that is another
+        for _s in clickhouse-01 ${lost:+clickhouse-02 clickhouse-03 clickhouse-04}; do
+            [ "$_s" != "$lost" ] || continue
+            server=$(docker ps -q --filter "label=com.docker.compose.project=$project" \
+                --filter "label=com.docker.compose.service=$_s") || die 5 "docker ps failed"
+            server=$(echo "$server" | head -n 1)
+            [ -z "$server" ] || break
+        done
         # Also the proof that the project name is right: with a wrong one no Connect would be found either.
-        [ -n "$server" ] || die 5 "no running clickhouse-01 in Compose project '$project' (--project)"
+        [ -n "$server" ] || die 5 "no running clickhouse-01 in Compose project '$project' (--project). $LOST_HINT"
         # SQL on stdin, as the Docker stack's passwordless admin
         ch() { _sql=$1; shift; printf '%s\n' "$_sql" | docker exec -i "$server" clickhouse-client --user default "$@"; }
         return
@@ -41,7 +46,8 @@ open_clickhouse() {
     fullname=${dep##*/}; fullname=${fullname%-connect}
     server=$(k get pods -l "clickhouse.altinity.com/chi=${chi:-$fullname}" --field-selector status.phase=Running \
         -o 'jsonpath={.items[*].metadata.name}') || die 5 "kubectl get pods failed"
-    server=${server%% *}
+    # a pod on a lost node stays Running for minutes: not the pod of $lost (its Service name plus -0)
+    server=$(printf '%s\n' $server | grep -vx -e "$lost-[0-9]*" | head -n 1)
     [ -n "$server" ] || die 5 "no running pod of ClickHouseInstallation '${chi:-$fullname}' in namespace '$ns' (--chi)"
     secret=${secret:-$fullname-clickhouse-users}
     pw=$(k get secret "$secret" -o 'jsonpath={.data.admin-password}') || die 5 "cannot read Secret $secret (--secret)"
@@ -53,4 +59,70 @@ open_clickhouse() {
         printf '%s\n%s\n' "$pw" "$_sql" | k exec -i "$server" -c clickhouse -- sh -c \
             'IFS= read -r CLICKHOUSE_PASSWORD; export CLICKHOUSE_PASSWORD; exec clickhouse-client --user sanzu_admin "$@"' sh "$@"
     }
+}
+
+# ------------------------------------------------------------------ the servers that must answer
+# replicas_wanted: $want = how many servers must answer every query; $ALL = the SETTINGS of such a query. A server
+# that does not answer fails the query. With --dropped-replica ($lost) servers that do not answer are left out, so:
+#   the caller compares the number of answers with $want in EVERY query, and
+#   $NOT_LOST belongs in the WHERE over a view with getMacro('replica') AS rep: the query fails if $lost answers.
+# The caller sets $nothing, the end of a refusal ("Nothing raised.").
+LOST_HINT="Is a server lost for good? --dropped-replica HOST, see \"A ClickHouse server is lost for good\" in docs/operations-runbook.md."
+check_lost_name() { case $lost in *[!A-Za-z0-9._-]*) die 2 "--dropped-replica must be a host name as system.clusters lists it" ;; esac; }
+replicas_wanted() {
+    ALL="SETTINGS skip_unavailable_shards = 0"
+    listed=$(ch "SELECT host_name FROM system.clusters WHERE cluster = getMacro('cluster') ORDER BY shard_num, replica_num FORMAT TSV") || die 5 "cannot query ClickHouse on $server. $nothing"
+    want=$(printf '%s\n' "$listed" | grep -c . || true)
+    [ "$want" -ge 1 ] || die 5 "system.clusters on $server lists no replica. $nothing"
+    NOT_LOST="throwIf(rep = '$lost', 'the dropped replica answers') = 0"
+    [ -z "$lost" ] || lost_is_gone
+}
+# lost_is_gone: refuses (5) unless $lost is listed, does not answer, every other server does, and Keeper lists it no
+# more for any of the seven replicated tables. Then $want is one less. Names: {replica} is the Keeper name in six
+# tables, '{shard}-{replica}' in sink_generation. That {replica} is also system.clusters.host_name is not assumed:
+# every server that answers must say so, and a name in Keeper that belongs to no such server is a refusal.
+lost_is_gone() {
+    # one quick try to connect: the default waits 3 s for the lost server in every query, and the clock check would
+    # always be a slow one. A server that is there and misses it counts as silent: a refusal
+    ALL="SETTINGS skip_unavailable_shards = 1, connections_with_failover_max_tries = 1, connect_timeout_with_failover_ms = 500, connect_timeout_with_failover_secure_ms = 500"
+    printf '%s\n' "$listed" | grep -Fqx -e "$lost" || die 5 "$lost is not in system.clusters, which lists: $(echo $listed). If it was removed, --dropped-replica is not needed. $nothing"
+    _seven="'flows_local', 'flows_1m_local', 'flows_5m_local', 'flows_1h_local', 'flows_distinct_5m_local', 'flows_distinct_1h_local', 'sink_generation'"
+    # per server that answers: {replica}, its own entry in system.clusters, {shard}, how many of the seven tables, is it in the shard of $lost
+    _up=$(ch "SELECT rep, me, shard, n, near FROM clusterAllReplicas('{cluster}', view(
+                SELECT getMacro('replica') AS rep, getMacro('shard') AS shard,
+                       (SELECT arrayStringConcat(groupArray(host_name), ',') FROM system.clusters WHERE cluster = getMacro('cluster') AND is_local) AS me,
+                       (SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster') AND host_name = '$lost'
+                           AND shard_num IN (SELECT shard_num FROM system.clusters WHERE cluster = getMacro('cluster') AND is_local)) AS near,
+                       (SELECT uniqExact(table) FROM system.replicas WHERE database = 'sanzu' AND table IN ($_seven)) AS n))
+              ORDER BY rep $ALL FORMAT TSV") || _up=""
+    [ -n "$_up" ] || die 5 "cannot ask the servers who they are. $nothing"
+    _bad=$(echo "$_up" | awk -F'\t' '$1 != $2 {print $1 " is " ($2 == "" ? "nobody" : $2) " in system.clusters;"}')
+    [ -z "$_bad" ] || die 5 "the {replica} macro and system.clusters name servers differently: $_bad the name of $lost in Keeper is not certain. $nothing"
+    ! echo "$_up" | cut -f1 | grep -Fqx -e "$lost" || die 5 "$lost answers: it is not lost. Run without --dropped-replica. $nothing"
+    for _h in $listed; do
+        [ "$_h" = "$lost" ] || echo "$_up" | cut -f1 | grep -Fqx -e "$_h" || die 5 "$_h does not answer either. Only $lost may be missing. $nothing"
+    done
+    _bad=$(echo "$_up" | awk -F'\t' '$4 != 7 {print $1 " has " $4 ";"}')
+    [ -z "$_bad" ] || die 5 "every server must have the seven replicated tables: $_bad $nothing"
+    _shard=$(echo "$_up" | awk -F'\t' '$5 == 1 {print $3; exit}')
+    [ -n "$_shard" ] || die 5 "no other server of the shard of $lost is left: its tables in Keeper cannot be found this way. $nothing"
+    # per table and Keeper path: a server that has it, and the names Keeper lists that are no server that answered
+    _left=$(ch "SELECT t.table, t.h, length(z.names), arrayStringConcat(arraySort(arrayFilter(x -> NOT has(t.known, x), z.names)), ',')
+                FROM (SELECT table, zookeeper_path AS p, min(rep) AS h, groupArray(replica_name) AS known
+                      FROM clusterAllReplicas('{cluster}', view(SELECT getMacro('replica') AS rep, table, zookeeper_path, replica_name
+                           FROM system.replicas WHERE database = 'sanzu' AND table IN ($_seven))) GROUP BY table, p) AS t
+                LEFT JOIN (SELECT path, groupArray(name) AS names FROM system.zookeeper WHERE path IN (
+                           SELECT DISTINCT zookeeper_path || '/replicas' FROM clusterAllReplicas('{cluster}', system.replicas)
+                           WHERE database = 'sanzu' AND table IN ($_seven)) GROUP BY path) AS z ON z.path = t.p || '/replicas'
+                ORDER BY table, p $ALL FORMAT TSV" | tr '\t' ' ') || _left=""
+    _n=$(echo "$_up" | cut -f3 | sort -u | grep -c .)
+    [ "$(printf '%s\n' "$_left" | awk '$3 > 0' | grep -c .)" = $((6 * _n + 1)) ] || die 5 "cannot read from Keeper which replicas the seven tables have. $nothing"
+    _cmds=$(echo "$_left" | awk -v l="$lost" -v s="$_shard" '$4 != "" {k = split($4, a, ","); for (i = 1; i <= k; i++) {
+        if (a[i] == ($1 == "sink_generation" ? s "-" l : l)) printf "  on %s: SYSTEM DROP REPLICA '\''%s'\'' FROM TABLE sanzu.%s\n", $2, a[i], $1
+        else printf "  unknown replica %s of sanzu.%s (seen from %s)\n", a[i], $1, $2}}')
+    [ -z "$_cmds" ] || die 5 "Keeper still lists replicas that do not answer:
+$_cmds
+Run each command on the server named or another one of its shard: elsewhere, or with a wrong name, it reports success and does nothing. $nothing"
+    want=$((want - 1))
+    say "WARN: going on without $lost: it does not answer, and Keeper no longer lists it. The other $want server(s) must answer everything."
 }

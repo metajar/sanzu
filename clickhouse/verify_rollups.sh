@@ -11,6 +11,8 @@
 #                         hours that have ended, not older than 6 days (flows_1m keeps 7)
 #   --recheck-seconds N   compare a differing hour again after N seconds (default 15): an INSERT or a part on
 #                         its way to a replica is gone by then
+#   --dropped-replica HOST   compare without the server HOST, which is lost for good; same conditions as for
+#                         raise_generation.sh (it does not answer, all others do, Keeper no longer lists it)
 #   --project, --chi, --secret   as for raise_generation.sh
 #   -h, --help
 #
@@ -38,7 +40,7 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ENV_FILE="${ENV_FILE:-$ROOT/.env}"
-mode="" project="" ns="" release="" chi="" secret="" from="" to="" recheck=15
+mode="" project="" ns="" release="" chi="" secret="" from="" to="" recheck=15 lost="" nothing="Nothing compared."
 
 say() { echo "verify_rollups: $*" >&2; }
 die() { _c=$1; shift; echo "verify_rollups: ERROR: $*" >&2; exit "$_c"; }
@@ -50,7 +52,7 @@ while [ $# -gt 0 ]; do
         --docker) mode=${mode:+both}; mode=${mode:-docker} ;;
         --helm) mode=${mode:+both}; mode=${mode:-helm} ;;
         -h|--help) usage; exit 0 ;;
-        --project|--namespace|--release|--chi|--secret|--from|--to|--recheck-seconds)
+        --project|--namespace|--release|--chi|--secret|--from|--to|--recheck-seconds|--dropped-replica)
             [ $# -ge 2 ] || die 2 "$1 needs a value"
             case $1 in
                 --project) project=$2 ;;
@@ -61,6 +63,9 @@ while [ $# -gt 0 ]; do
                 --from) from=$2 ;;
                 --to) to=$2 ;;
                 --recheck-seconds) recheck=$2 ;;
+                --dropped-replica)
+                    [ -z "$lost" ] && [ -n "$2" ] || die 2 "--dropped-replica needs one host name, and can be given once"
+                    lost=$2 ;;
             esac
             shift ;;
         *) die 2 "unknown argument '$1' (--help)" ;;
@@ -74,11 +79,11 @@ for t in "$from" "$to"; do
     esac
 done
 is_number "$recheck" || die 2 "--recheck-seconds must be a number"
+check_lost_name
 check_target
 open_clickhouse
 
-want=$(ch "SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster') FORMAT TSV") || die 5 "cannot query ClickHouse on $server"
-is_number "$want" && [ "$want" -ge 1 ] || die 5 "system.clusters on $server lists no replica (got '$want')"
+replicas_wanted
 span=$(ch "SELECT toUnixTimestamp(toDateTime('$from:00')), toUnixTimestamp(toDateTime('$to:00')),
                   toUnixTimestamp(toStartOfHour(now())), toUnixTimestamp(now() - INTERVAL 6 DAY), timezone() FORMAT TSV" | tr '\t' ' ') || span=""
 # shellcheck disable=SC2086
@@ -104,7 +109,7 @@ compare() {
         _n="$_n + (SELECT count() FROM sanzu.${_t}_local WHERE $_in)"
     done
     ch "SELECT * FROM clusterAllReplicas('{cluster}', view(
-          SELECT '#' AS hour, hostName() AS replica, toString(count()) AS tab, toString(0 $_n) AS exporter,
+          SELECT if(getMacro('replica') = '$lost', '#lost', '#') AS hour, hostName() AS replica, toString(count()) AS tab, toString(0 $_n) AS exporter,
                  toInt64(0) AS d1, toInt64(0) AS d2, toInt64(0) AS d3 FROM sanzu.flows_local WHERE $_in
           UNION ALL
           SELECT toString(toDateTime($1)), hostName(), t, toString(e),
@@ -117,10 +122,11 @@ compare() {
             $_add)
           GROUP BY t, e HAVING x1 != 0 OR x2 != 0 OR x3 != 0))
         ORDER BY hour, replica, tab, exporter
-        SETTINGS skip_unavailable_shards = 0, max_threads = 2 FORMAT TSV"
+        $ALL, max_threads = 2 FORMAT TSV"
 }
 checked() { # checked HOUR: compare into $out, and every replica must have answered
-    out=$(compare "$1") || die 5 "the comparison failed; does every replica answer?"
+    out=$(compare "$1") || die 5 "the comparison failed; does every replica answer?$([ -n "$lost" ] || echo " $LOST_HINT")"
+    ! printf '%s\n' "$out" | grep -q '^#lost' || die 5 "$lost answers: it is not lost"
     _a=$(printf '%s\n' "$out" | grep -c '^#' || true)
     [ "$_a" = "$want" ] || die 5 "$_a of $want replicas answered"
 }
@@ -150,14 +156,15 @@ while [ "$h" -lt "$end" ]; do
     hours=$((hours + 1)); h=$((h + 3600))
 done
 
+without="${lost:+ Left out: $lost.}"
 NOTE="A sketch (flows_distinct_*) can only show a shortfall, never a double; a double shows only in flows_1m, flows_5m and flows_1h, and one in raw and all of these alike only in the provenance audit."
 [ "$changing" = 0 ] || die 5 "$changing hour(s) differ and are still changing (an INSERT, a replica catching up): wait, then run this again"
 [ "$rows" != 0 ] || [ "$stored" != 0 ] || die 5 "no rows at all from $from to $to ($tz): nothing was compared. Are the hours right?"
 if [ "$bad" != 0 ]; then
-    say "DIFFERENT: $diffs difference(s) in $bad of $hours hour(s), $want replica(s) ($tz). Positive: the table is short; negative: it holds more than raw."
+    say "DIFFERENT: $diffs difference(s) in $bad of $hours hour(s), $want replica(s) ($tz).$without Positive: the table is short; negative: it holds more than raw."
     [ "$doubles" = 1 ] || say "Only the sketches differ. Expected for hours from before they existed (upgrade from 0.1.1)."
     say "$NOTE"
     exit 1
 fi
-say "OK: raw = flows_1m, flows_5m, flows_1h, flows_distinct_5m, flows_distinct_1h in $hours hour(s), $rows raw rows over $want replica(s), $from to $to ($tz)."
+say "OK: raw = flows_1m, flows_5m, flows_1h, flows_distinct_5m, flows_distinct_1h in $hours hour(s), $rows raw rows over $want replica(s), $from to $to ($tz).$without"
 say "$NOTE"

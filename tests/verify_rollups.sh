@@ -37,10 +37,15 @@ case "$*" in
     echo "SQL $sql" >>"$LOG"
     [ -z "${DOWN:-}" ] || case $sql in *"$DOWN"*) exit 210 ;; esac
     case $sql in
+      # per table and Keeper path: a server, how many names Keeper lists, the names of no server that answered
+      *"SELECT t.table"*) for _t in flows_1h flows_1m flows_5m flows_distinct_1h flows_distinct_5m flows; do
+                              printf '%s_local\tch-1\t1\t\n%s_local\tch-20\t1\t\n' $_t $_t; done >"$LOG.k"
+                          printf 'sink_generation\tch-1\t2\t\n' >>"$LOG.k"; sed "${KEEPER:-}" "$LOG.k" ;;
+      *"SELECT rep, me"*) printf '%b' "${UP-ch-1\tch-1\t01\t7\t1\nch-20\tch-20\t02\t7\t0\n}" ;;
       *view*)
         n=$(cat "$COUNT"); echo $((n + 1)) >"$COUNT"
         if [ "$n" = 0 ]; then printf '%b' "$ANSWER1"; else printf '%b' "$ANSWER2"; fi ;;
-      *system.clusters*) echo 2 ;;
+      *"SELECT host_name"*) printf "${HOSTS:-ch-1\nch-2\n}" ;;
       # the hours given are 1800000000 .. +2 h; now is 5 h, the 6-day limit NOTBEFORE
       *timezone*) printf '%s\t%s\t1800018000\t%s\tUTC\n' "${FIRST:-1800000000}" "${END:-1800007200}" "${NOTBEFORE:-1799500000}" ;;
       *) echo "unexpected SQL: $sql" >&2; exit 1 ;;
@@ -53,7 +58,7 @@ case "$*" in
 esac
 SH2
     chmod +x "$tmp/bin/docker"; cp "$tmp/bin/docker" "$tmp/bin/kubectl"
-    unset COMPOSE_PROJECT_NAME DOWN FIRST END NOTBEFORE 2>/dev/null || true
+    unset COMPOSE_PROJECT_NAME DOWN FIRST END NOTBEFORE HOSTS UP KEEPER 2>/dev/null || true
     PATH="$tmp/bin:$PATH" LOG="$tmp/log" COUNT="$tmp/count"; export PATH LOG COUNT
     OK='#\tch-1\t10\t7\t0\t0\t0\n#\tch-2\t10\t7\t0\t0\t0\n'
     NONE='#\tch-1\t0\t0\t0\t0\t0\n#\tch-2\t0\t0\t0\t0\t0\n'
@@ -82,6 +87,21 @@ SH2
         for x in flows_1m flows_5m flows_1h flows_distinct_5m flows_distinct_1h; do
             grep -q "FROM sanzu.${x}_local" "$LOG" || fail "$x is not compared ($m)"
         done
+        t 5 "a replica down, no flag ($m)" '#\tch-1\t10\t7\t0\t0\t0\n' "" $m --from "$F" --to "$T"
+        DOWN=view; export DOWN; t 5 "the comparison fails, no flag ($m)" "$OK" "$OK" $m --from "$F" --to "$T"; unset DOWN
+        has "dropped-replica HOST.*lost for good" "the comparison fails, no flag ($m)"
+        # --dropped-replica: the conditions are those of raise_generation.sh (operator_lib.sh), tested there one by one
+        HOSTS="ch-1\nch-2\nch-20\n"; export HOSTS
+        L="$m --dropped-replica ch-2"
+        t 0 "a server lost for good ($m)" "$OK" "$OK" $L --from "$F" --to "$T"; has "OK: .*over 2 replica.*Left out: ch-2" "lost ($m)"
+        grep -q "skip_unavailable_shards = 1.*max_threads = 2" "$LOG" || fail "lost ($m): the comparison needs the lost server"
+        t 1 "lost, a rollup differs ($m)" "$ADD$OK" "$ADD$OK" $L --from "$F" --to "$T"; has "Left out: ch-2" "lost, a rollup differs ($m)"
+        t 5 "lost, a second one silent ($m)" '#\tch-1\t10\t7\t0\t0\t0\n' "" $L --from "$F" --to "$T"; has "1 of 2 replicas answered" "lost, silent ($m)"
+        t 5 "lost, it answers after all ($m)" "#lost\tch-2\t0\t0\t0\t0\t0\n#\tch-1\t10\t7\t0\t0\t0\n" "" $L --from "$F" --to "$T"; has "ch-2 answers" "lost, answers ($m)"
+        KEEPER='1s/$/ch-2/'; export KEEPER; t 5 "lost, still in Keeper ($m)" "$OK" "$OK" $L --from "$F" --to "$T"; unset KEEPER
+        has "SYSTEM DROP REPLICA 'ch-2'" "lost, still in Keeper ($m)"
+        t 2 "the flag twice ($m)" "$OK" "$OK" $L --dropped-replica ch-1 --from "$F" --to "$T"
+        unset HOSTS
         t 1 "a rollup differs ($m)" "$ADD$OK" "$ADD$OK" $m --from "$F" --to "$T"
         echo "$out" | grep -q 'flows_5m.*-3.*-30.*-3' || fail "the difference is not printed: $out"
         has "DIFFERENT: 2 difference(s) in 2 of 2" "a rollup differs ($m)"; has "never a double" "a rollup differs ($m)"
