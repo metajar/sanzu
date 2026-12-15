@@ -110,6 +110,12 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 			continue
 		}
 		k := bkey{p.shard, p.day, p.token}
+		if r.Intn(3) == 0 {
+			// the table's cleanup ran just before the crash and its count window pushed the record out (a busy shard)
+			for j := range lost {
+				f.forgetRecord(j, k)
+			}
+		}
 		// a copy survives on a replica that holds the part and did not lose it
 		holderUp := func(j int) (time.Time, bool) {
 			var first time.Time
@@ -180,7 +186,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 	// the crashed replicas' query_log rows of the last seconds
 	for _, rep := range reps {
 		f.logs.queries = filterQueries(f.logs.queries, func(q queryRow) bool {
-			if q.replica == rep && now.Sub(q.at) <= diskLossWindow && r.Intn(2) == 0 {
+			if q.replica == rep && now.Sub(q.at) <= diskLossWindow && r.Intn(10) < 8 {
 				f.logs.gone = append(f.logs.gone, goneRow{q, "crash"})
 				f.logs.lost++
 				return true
