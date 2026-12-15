@@ -49,7 +49,8 @@ clickhouse:
     requests: {cpu: "1", memory: 3Gi}
     limits: {memory: 3Gi}
   # Keeper holds the quorum, not the data: 3 nodes for Raft, small storage and footprint
-  # (the chart's defaults are 10 Gi, 250m / 512 Mi, limit 1 Gi).
+  # (the chart's defaults are 10 Gi, 250m / 512 Mi, limit 3 Gi). In exactly-once mode Keeper also holds the
+  # deduplication records: this 512Mi limit (soft limit 0.9 x) fits the 2-shard baseline records (104 MB) if the log caches stay small (not measured); see deploy/helm/README.md, Memory (table).
   keeper:
     replicas: 3
     storage:
