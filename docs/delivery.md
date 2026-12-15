@@ -253,7 +253,7 @@ partitions for the session timeout. The stop time at the final defaults has not 
 ClickHouse sees one lookup per claim (about 6-7 ms of CPU each) and an INSERT per claim, at most
 active partitions / `blocks.period` INSERTs per second. The extra storage for the lookup projection is about 0.007 bytes per row (that figure and
 the 6-7 ms were measured with its predecessor `prov_bm`, which had no `sanzu_unit` key).
-Rows per INSERT before and after unit tokens: <!-- TODO(lead): bench rows per INSERT before and after -->
+Rows per INSERT before and after unit tokens (`make bench-loadtest LOADTEST_RATE=8000 LOADTEST_DURATION=180`, Docker, one shard): about 1,630 before (7,786 rows/s at 4.78 INSERTs/s, quiet host) and about 2,110 after (7,855 rows/s at 3.72 INSERTs/s, PASS), with no duplicate, unverified block or error in either run. Fewer, larger INSERTs: a claim waits for its lookup, so more rows gather behind it.
 A lookup at the top of a synthetic end-of-day cell (17,000 units) reads 0.69 MB in 104-181 ms, using the `prov_units` projection for
 both of its halves (an earlier build of the query read 22.1 MB in 163-277 ms), and costs the sink 2.9 MB and 49,000 allocations (earlier: 17 MB,
 109,000). Reading Keeper's list of parts adds about 35-70 ms with both replicas up and 110-130 ms with one down; it happens on settle, ghost
