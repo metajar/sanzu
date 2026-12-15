@@ -2,6 +2,7 @@ package sink
 
 import (
 	"math/rand"
+	"os"
 	"time"
 )
 
@@ -15,6 +16,14 @@ import (
 //     stands in for about 30 s after the restart: that table's deduplication record is alive and a same-token INSERT
 //     is deduplicated with no row. Then the table's record is cleared. Tables that kept their part keep their record.
 //   - the replica's query_log rows of the last seconds can go with it.
+//
+// noDiskLoss (SANZU_NO_DISK_LOSS=1): the crash stays, diskLoss takes no part and no log row.
+var noDiskLoss = os.Getenv("SANZU_NO_DISK_LOSS") != ""
+
+// rawSafe (SANZU_DISK_LOSS=rollups): a crash never takes a raw part (raw is fsynced); rollup parts and the last
+// query_log rows are still lost. The same draws as without it.
+var rawSafe = os.Getenv("SANZU_DISK_LOSS") == "rollups"
+
 const diskLossWindow = 30 * time.Second
 const emptyPartLife = 30 * time.Second
 
@@ -96,7 +105,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 				continue
 			}
 			for j := range lost {
-				if r.Intn(2) == 0 {
+				if r.Intn(2) == 0 && !(j == 0 && rawSafe) {
 					if lost[j] == nil {
 						lost[j] = map[string]bool{}
 					}
@@ -110,6 +119,17 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 			continue
 		}
 		k := bkey{p.shard, p.day, p.token}
+		evicted := r.Intn(3) == 0
+		if noDiskLoss { // the same draws as with loss, no effect
+			kept = append(kept, p)
+			continue
+		}
+		if evicted {
+			// the table's cleanup ran just before the crash and its count window pushed the record out (a busy shard)
+			for j := range lost {
+				f.forgetRecord(j, k)
+			}
+		}
 		// a copy survives on a replica that holds the part and did not lose it
 		holderUp := func(j int) (time.Time, bool) {
 			var first time.Time
@@ -160,7 +180,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 				for _, row := range p.rows {
 					id := identity{row.p, row.o, row.t}
 					gone[id] = true
-					f.truth.diskRaw(id)
+					f.truth.diskRaw(id, now)
 				}
 				p = nil
 				break
@@ -180,7 +200,7 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 	// the crashed replicas' query_log rows of the last seconds
 	for _, rep := range reps {
 		f.logs.queries = filterQueries(f.logs.queries, func(q queryRow) bool {
-			if q.replica == rep && now.Sub(q.at) <= diskLossWindow && r.Intn(2) == 0 {
+			if q.replica == rep && now.Sub(q.at) <= diskLossWindow && r.Intn(10) < 8 && !noDiskLoss {
 				f.logs.gone = append(f.logs.gone, goneRow{q, "crash"})
 				f.logs.lost++
 				return true
@@ -215,7 +235,7 @@ func (f *fakeCH) diskOnlyCopyLog(p *fpart) {
 
 // diskStats are the reach counters of the state.
 type diskStats struct {
-	onlyCopy, rollupLost, refetched, expired, logKept, logLost int
+	onlyCopy, rollupLost, refetched, expired, logKept, logLost, rebuilds int
 }
 
 func laterOf(a, b time.Time) time.Time {
@@ -223,4 +243,72 @@ func laterOf(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// delivered notes that Kafka gave these rows to a process now.
+func (f *fakeCH) delivered(rows []Row) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.clock.Now()
+	for _, r := range rows {
+		f.truth.delivered[identity{r.Partition, r.Offset, r.Time}] = now
+	}
+}
+
+// ack: process proc acknowledged the block of these rows now.
+func (f *fakeCH) ack(proc int, rows []Row) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.clock.Now()
+	for _, r := range rows {
+		id := identity{r.Partition, r.Offset, r.Time}
+		if f.truth.acked[id] == nil {
+			f.truth.acked[id] = map[int]time.Time{}
+		}
+		f.truth.acked[id][proc] = now
+	}
+}
+
+// diskLossConfirmed (disk_loss_confirmed): raw's only copy of the row was lost, and a process had confirmed the
+// row as stored BEFORE that crash and acknowledged its block AFTER it, with no new read of the row from Kafka
+// after the crash. A row that no process had confirmed stays a LOSS: its claim had to look it up again.
+func (f *fakeCH) diskLossConfirmed(id identity) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	at, lost := f.truth.diskRaws[id]
+	if !lost || f.truth.delivered[id].After(at) {
+		return false
+	}
+	for proc, c := range f.truth.confirmed[id] {
+		if c.Before(at) && f.truth.acked[id][proc].After(at) {
+			return true
+		}
+	}
+	return false
+}
+
+// rebuildRollups is runbook step 5 ("compare, then rebuild those hours from raw"): every rollup's rows are
+// deleted and recomputed from the committed raw parts. Connect is stopped. The deduplication records of the
+// rollups stay, so an identical re-send of an old token is still deduplicated there.
+func (f *fakeCH) rebuildRollups() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for j := range f.rollup {
+		f.rollup[j] = map[identity]int{}
+		f.truth.pushes[j] = map[identity][]push{}
+	}
+	for _, p := range f.parts {
+		if !p.inKeeper {
+			continue
+		}
+		for _, row := range p.rows {
+			id := identity{row.p, row.o, row.t}
+			for j := range f.rollup {
+				f.rollup[j][id]++
+				f.truth.pushes[j][id] = append(f.truth.pushes[j][id], push{token: p.token})
+			}
+		}
+	}
+	f.disk.rebuilds++
+	f.note("REBUILD rollups from raw")
 }

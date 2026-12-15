@@ -24,6 +24,14 @@ func seedCount(short, long int) int {
 // revokes and same-process re-assignment, random faults; every identity ends up
 // in raw exactly once on every replica, rollups are exact or counted short.
 func TestPropertyExactlyOnce(t *testing.T) {
+	if v, err := strconv.ParseInt(os.Getenv("SANZU_ONE_SEED"), 10, 64); err == nil { // one seed, SINK_SEEDS times (default 20)
+		for i := range seedCount(20, 20) {
+			if f := runSeed(v, Variant{}); len(f) > 0 {
+				t.Errorf("seed %d run %d: %v", v, i, f)
+			}
+		}
+		return
+	}
 	n := seedCount(2000, 6000)
 	// at most 4 min of seeding (SINK_BUDGET), so the package stays inside go test's 10 min default on
 	// any host; the full run: make test-sink-property

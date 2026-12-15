@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """fsync settings of a load-test run and what INSERTs cost under them (python3 stdlib, runs on the host).
 
-  LOADTEST_FSYNC=0|1|2|3 loadtest/fsync.py apply     (loadtest/run.sh does this, before the loader starts)
+  LOADTEST_FSYNC=0|1|2|3|4 loadtest/fsync.py apply     (loadtest/run.sh does this, before the loader starts)
 
 0: nothing is changed (and no table may have them on). 1: fsync_after_insert=1 and fsync_part_directory=1 on
 flows_local and its five view targets. 2: 1 plus min_compressed_bytes_to_fsync_after_fetch=1 (the fetched copy).
 3: fsync_after_insert=1 and fsync_part_directory=1 on flows_local ONLY; no view target may have them on.
+4: 3 plus min_compressed_bytes_to_fsync_after_fetch=1, on flows_local only.
 ALTER ... MODIFY SETTING is not replicated, so it runs on every replica; the values are then read back from every
 replica and the run stops (exit 1) if any table differs from what was asked. report.py imports this module: it
 reads the settings again before and after the run and reports the sink's INSERTs of the steady window."""
@@ -21,14 +22,15 @@ TABLES = ("flows_local", "flows_1m_local", "flows_5m_local", "flows_1h_local",
           "flows_distinct_5m_local", "flows_distinct_1h_local")
 SETTINGS = ("fsync_after_insert", "fsync_part_directory", "min_compressed_bytes_to_fsync_after_fetch")
 OFF = (0, 0, 0)
-MODES = {"0": (OFF, OFF), "1": ((1, 1, 0),) * 2, "2": ((1, 1, 1),) * 2, "3": ((1, 1, 0), OFF)}   # flows_local, each view target
+MODES = {"0": (OFF, OFF), "1": ((1, 1, 0),) * 2, "2": ((1, 1, 1),) * 2, "3": ((1, 1, 0), OFF),
+         "4": ((1, 1, 1), OFF)}   # flows_local, each view target
 EVENTS = ("FileSync", "FileSyncElapsedMicroseconds", "DirectorySync", "DirectorySyncElapsedMicroseconds")
 
 
 def mode():
     m = os.environ.get("LOADTEST_FSYNC") or "0"
     if m not in MODES:
-        raise RuntimeError("LOADTEST_FSYNC must be 0, 1, 2 or 3 (got %r)" % m)
+        raise RuntimeError("LOADTEST_FSYNC must be 0, 1, 2, 3 or 4 (got %r)" % m)
     return m
 
 

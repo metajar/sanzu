@@ -24,6 +24,7 @@ type queryRow struct {
 	at       time.Time // event_time
 	flushed  time.Time // readable from then on
 	finished bool      // type = QueryFinish
+	qid      string    // the INSERT attempt it belongs to (its QueryID)
 }
 
 // goneRow: a query_log row that was removed: "lost" (loseLogs) or "crash" (never flushed).
@@ -105,7 +106,7 @@ func (f *fakeCH) logQuery(req InsertRequest, rep, initiator string, finished boo
 		if f.isDown(r) {
 			continue // it went down while it worked on the INSERT
 		}
-		f.logs.queries = append(f.logs.queries, queryRow{ct: ct, replica: r, at: now, flushed: now.Add(f.flushLag()), finished: finished})
+		f.logs.queries = append(f.logs.queries, queryRow{ct: ct, replica: r, at: now, flushed: now.Add(f.flushLag()), finished: finished, qid: req.QueryID})
 	}
 }
 
@@ -285,9 +286,22 @@ func (f *fakeCH) raise(wait, lag time.Duration) uint32 {
 	for _, r := range f.logs.gens {
 		g = max(g, r.gen+1)
 	}
-	for _, r := range f.allReplicas() {
+	reps := f.allReplicas()
+	first := -1 // the replica that took the INSERT (a live one: the operator's connection works) shows it at once
+	if lag > 0 {
+		var live []int
+		for i, r := range reps {
+			if !f.isDown(r) && !f.dropped[r] {
+				live = append(live, i)
+			}
+		}
+		if len(live) > 0 {
+			first = live[f.lagRNG().Intn(len(live))]
+		}
+	}
+	for i, r := range reps {
 		at := now
-		if lag > 0 {
+		if lag > 0 && i != first {
 			at = at.Add(time.Duration(f.lagRNG().Int63n(int64(lag))))
 		}
 		if u := f.down[r]; u.After(at) {
