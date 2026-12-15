@@ -45,9 +45,14 @@ func TestFakeServerLogs(t *testing.T) {
 	if n, known := high(0); n != 2 || !known {
 		t.Errorf("high %d known %v, want 2 true", n, known)
 	}
-	if n, _ := high(1); n != -1 {
-		t.Errorf("shard 2: %d, want none: its replicas logged nothing", n)
+	if n, known := high(1); n != 9 || !known {
+		t.Errorf("shard 2: high %d known %v, want 9 true: the server of shard 1 it was sent through logged it", n, known)
 	}
+	f.down["ch-1-1"] = at.Add(30 * time.Second)
+	if n, known := high(1); n != -1 || !known {
+		t.Errorf("that server down: high %d known %v, want none and true", n, known)
+	}
+	delete(f.down, "ch-1-1")
 	f.logs.countFailed = true
 	if n, _ := high(0); n != 4 {
 		t.Errorf("with the failed INSERTs: %d, want 4", n)

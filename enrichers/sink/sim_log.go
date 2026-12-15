@@ -178,9 +178,9 @@ func (f *fakeCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Finished
 	}
 	known := true
 	asked := map[string]bool{}
-	for _, r := range q.Replicas {
+	for _, r := range f.allReplicas() { // every server's log counts; only the shard's replicas decide known
 		asked[r] = !f.isDown(r)
-		known = known && asked[r]
+		known = known && (asked[r] || !slices.Contains(q.Replicas, r))
 	}
 	if !known {
 		f.logs.partialReads++

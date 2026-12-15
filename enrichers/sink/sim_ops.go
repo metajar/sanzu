@@ -86,6 +86,9 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 		}
 	}
 	for _, l := range f.logs.gone {
+		if !l.finished && cell(l.queryRow) {
+			cause["failed_inserts_only"] = true // its row is lost too, but would not have counted
+		}
 		if l.finished && cell(l.queryRow) {
 			cause["query_log_"+map[string]string{"lost": "lost_everywhere", "crash": "crash"}[l.why]] = true // spec table: query_log rows lost -> rollup short only; a crashed replica lost its unflushed rows
 		}
