@@ -59,6 +59,47 @@ type HTTPBackend struct {
 	window   atomic.Int64  // replicated_deduplication_window of LocalTable as Check or the last refresh read it (0: unknown)
 	tmu      sync.Mutex
 	targets  []string // tables the materialized views on LocalTable write to (nil: not read yet; dedupTables)
+	smu      sync.Mutex
+	unlogged map[string]time.Time // recent INSERT attempts, by query id: from when on their log entries are flushed
+}
+
+// logFlushed: how long after an INSERT ended its system.part_log and system.query_log entries are certain to be
+// readable. The servers flush every 7.5 s (flush_interval_milliseconds, set in clickhouse/config and the Helm
+// chart; no system table shows it).
+const logFlushed = 30 * time.Second
+
+// attemptEnded notes when an INSERT attempt's log entries will have been flushed. This process's monotonic clock
+// measures it, so no clock is compared with a server's. An attempt whose outcome is unknown may still be running
+// on the server, until max_execution_time at the latest.
+func (b *HTTPBackend) attemptEnded(queryID string, err error) {
+	if queryID == "" {
+		return
+	}
+	now := time.Now()
+	at := now.Add(logFlushed)
+	if err != nil {
+		at = at.Add(b.cfg.InsertTimeout)
+	}
+	b.smu.Lock()
+	defer b.smu.Unlock()
+	if b.unlogged == nil {
+		b.unlogged = map[string]time.Time{}
+	}
+	for q, t := range b.unlogged {
+		if !now.Before(t) {
+			delete(b.unlogged, q)
+		}
+	}
+	b.unlogged[queryID] = at
+}
+
+// mayBeUnlogged: the attempt ended too recently for its absence from the logs to say anything. An attempt that is
+// not in the map ended long ago.
+func (b *HTTPBackend) mayBeUnlogged(queryID string, now time.Time) bool {
+	b.smu.Lock()
+	defer b.smu.Unlock()
+	t, ok := b.unlogged[queryID]
+	return ok && now.Before(t)
 }
 
 // NewHTTPBackend builds the backend; nothing is contacted until Check.
@@ -634,6 +675,7 @@ func (b *HTTPBackend) Insert(ctx context.Context, req InsertRequest) error {
 		v.Set(k, val)
 	}
 	_, err := b.do(ctx, v, buf.Bytes(), b.cfg.InsertTimeout+5*time.Second)
+	b.attemptEnded(req.QueryID, err)
 	return err
 }
 
@@ -989,7 +1031,8 @@ func (b *HTTPBackend) PartStates(ctx context.Context, day int, shard int, names 
 // (the sink's profile): an asynchronous flush logs under a query id of its own.
 //
 // "Not created" is known only when no attempt can have created a part unseen: every attempt is logged, or
-// every replica of the shard answered (and at least one attempt is logged). Every attempt counts, also one
+// every replica of the shard answered (and at least one attempt is logged) and the attempts without an entry
+// ended so long ago that it would have been flushed. Every attempt counts, also one
 // that returned an error: it may have committed.
 func (b *HTTPBackend) InsertCreated(ctx context.Context, day int, shard int, queryIDs []string) (bool, bool, error) {
 	cluster, err := b.clusterName(ctx)
@@ -1013,6 +1056,7 @@ func (b *HTTPBackend) InsertCreated(ctx context.Context, day int, shard int, que
 		`UNION ALL SELECT toUInt16(0) AS e, hostName() AS h, query_id AS q, initial_query_id AS i, 'query' AS k FROM system.query_log WHERE event_date >= today() - 1 AND initial_query_id IN (%s) `+
 		`UNION ALL SELECT toUInt16(0) AS e, hostName() AS h, '' AS q, '' AS i, 'answer' AS k))`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable), sqlStr(strconv.Itoa(day)), list, list, list)
+	asked := time.Now()
 	rows, _, err := b.selectJSON(ctx, sql, b.lookupParams(""), b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
 		return false, false, err
@@ -1049,7 +1093,15 @@ func (b *HTTPBackend) InsertCreated(ctx context.Context, day int, shard int, que
 	if len(logged) == 0 {
 		return false, false, nil
 	}
-	return false, len(logged) == len(attempts) || b.shardAnswered(shard, answered), nil
+	if len(logged) == len(attempts) {
+		return false, true, nil
+	}
+	for q := range attempts {
+		if !logged[q] && b.mayBeUnlogged(q, asked) {
+			return false, false, nil
+		}
+	}
+	return false, b.shardAnswered(shard, answered), nil
 }
 
 // shardAnswered: every replica of the shard (0-based) is in answered; false while the topology is not read.
