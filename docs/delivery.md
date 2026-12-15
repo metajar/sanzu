@@ -167,7 +167,7 @@ Besides the conditions above, exactly-once rests on these, and can fail when the
 - **A visible hold is not absolute for undocumented deletes.** What the sink can see is the units its lookup and `system.query_log` show. A delete
   it cannot see leaves a short or doubled rollup that only `SanzuRollupMismatch` reports: rows deleted from raw but not from the five view targets (any amount,
   whole units included), then a raise and a replay, are counted twice in the rollups (the documented procedure deletes from raw and all five view targets);
-  `query_log` rows lost, or logged only on a silent replica, after `DROP PARTITION`, leave a rollup short. (Drafted.) **When that alert fires** (computed from the check schedule, not observed):
+  the sink reads the INSERT history of every server of the cluster (an INSERT is logged where it was sent and where it was stored), so a unit is lost from the history only if no answering server logged it. Then a reused index can leave rollups short or, if raw still holds the unit's dedup record while the rollups do not, over; `SanzuRollupMismatch` flags both for `flows_1m`, `flows_5m` and `flows_1h`, the distinct sketches only a shortfall. (Drafted.) **When that alert fires** (computed from the check schedule, not observed):
   drift present when an hour closes fires about 36-37 minutes after the hour ends for `flows_1m`, `flows_5m` and `flows_1h`, and about 31-32 minutes
   for the sketches; later drift in one of the last 3 closed hours within about 36 minutes; hours older than that are first looked at up to 15 hours
   later, and nothing is checked after 48-49 hours. A sketch cannot show a double.

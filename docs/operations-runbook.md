@@ -519,7 +519,7 @@ Deleting from a day that is neither written nor replayed needs no raise. A GDPR-
 | Case | Result | How it shows |
 |---|---|---|
 | Raise forgotten; whole units deleted by any command, at any age | The sink holds before any send | `unit_missing`, `SanzuSinkPartitionBlocked` |
-| Same, but the `query_log` rows are lost or only on a silent replica, after `DROP PARTITION` | A rollup is short | `SanzuRollupMismatch` only |
+| Same, but no answering server logged the unit's INSERT (the sink reads the INSERT history of every server of the cluster; an INSERT is logged where it was sent and where it was stored), after `DROP PARTITION` or `DROP REPLICA` without a raise | A reused index can leave rollups short, or over if raw still holds the unit's dedup record while the rollups do not (drafted) | `SanzuRollupMismatch` flags both for 1m/5m/1h, the distinct sketches only a shortfall |
 | Rows deleted from raw but not from the five view targets (any amount, whole units included), then a raise and a replay | Those rows are counted twice in the rollups (the documented procedure deletes from raw and all five view targets) | `SanzuRollupMismatch` only |
 | `DROP REPLICA` loses a committed unit | Holds until a raise | `unit_missing` |
 | A process frozen for more than 15 minutes between its age check and its send | Raw duplicate | `SanzuProvenanceDuplicates` |
