@@ -167,8 +167,9 @@ spec:
         - GRANT SELECT ON system.zookeeper
         # the heal of rollups after an unknown INSERT: the creating INSERT's token (query_log Settings)
         # and the original part's rows (part_log); whether an INSERT of a claim that stays invisible
-        # created a part or was deduplicated (part_log error; the sink refuses to start without it);
-        # when INSERTs used a unit token (query_log event_time: the window-edge guard, likewise required);
+        # created a part or was deduplicated (part_log error and query_id, query_log initial_query_id; the
+        # sink refuses to start without it); the highest unit that finished INSERTs used per partition and day,
+        # so that none is used again (query_log type, event_time and Settings, likewise required);
         # columns only, no query text
         - GRANT SHOW COLUMNS ON system.part_log
         - GRANT SHOW COLUMNS ON system.query_log

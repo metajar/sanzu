@@ -412,7 +412,7 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 		}
 		return false
 	}
-	if err := b.checkUnitSchema(ctx, denied); err != nil {
+	if err := b.checkUnitSchema(ctx, &topo, denied); err != nil {
 		return topo, err
 	}
 	// the lookup as the configured user (grants: READ ON REMOTE, SELECT on the tables)
@@ -618,7 +618,7 @@ func (b *HTTPBackend) checkWindowsEqual(ctx context.Context, denied func(string,
 // prov_units on the local table (migrations 0203 / 0215). Without them every INSERT would fail (Unknown
 // field) or every lookup would read the whole day. A UInt32 column cannot hold the generation: ClickHouse
 // would store the value cut to its low half, so units of different generations would look the same.
-func (b *HTTPBackend) checkUnitSchema(ctx context.Context, denied func(string, error) bool) error {
+func (b *HTTPBackend) checkUnitSchema(ctx context.Context, topo *Topology, denied func(string, error) bool) error {
 	rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT table, type FROM system.columns WHERE database = %s AND table IN (%s, %s) AND name = 'sanzu_unit'`,
 		sqlStr(b.cfg.Database), sqlStr(b.cfg.Table), sqlStr(b.cfg.LocalTable)), url.Values{}, b.cfg.LookupTimeout)
 	if err != nil && !denied("column sanzu_unit", err) {
@@ -649,6 +649,11 @@ func (b *HTTPBackend) checkUnitSchema(ctx context.Context, denied func(string, e
 	if !strings.Contains(jstr(ddl[0], "q"), "PROJECTION "+UnitProjection+" ") {
 		return fmt.Errorf("sink: %s has no projection %s: run migration 0215 (clickhouse/migrations/0215_sanzu_unit.sql) before starting the exactly-once output", b.tbl(b.cfg.LocalTable), UnitProjection)
 	}
+	ttl, ok := parseDeleteTTL(jstr(ddl[0], "q"))
+	if !ok {
+		topo.Warnings = append(topo.Warnings, fmt.Sprintf("the TTL of %s has a rule the sink cannot read: rows older than it may be sent, and their claims can hold", b.tbl(b.cfg.LocalTable)))
+	}
+	topo.RawTTL = ttl
 	return nil
 }
 

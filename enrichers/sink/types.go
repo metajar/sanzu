@@ -190,7 +190,6 @@ type Metrics interface {
 	Rows(result string, n int) // inserted | already_stored | dlq
 	PartitionBlocked(partition int32, reason string, seconds float64)
 	ClaimsLost(n int)
-	UnverifiedBlocks(n int)
 	RollupsUnverified(n int)
 	Errors(class string, n int)
 	ReplicaSkipped(replica string, n int)
@@ -209,13 +208,19 @@ type Metrics interface {
 	RollupHeals(result string, n int)
 }
 
+// ExpiredMetrics is optional on Metrics: rows refused for their age (expired.go), and at start-up raw's DELETE
+// TTL and the age limit derived from it, in seconds (0: none).
+type ExpiredMetrics interface {
+	ExpiredRows(n int)
+	RowAgeLimit(rawTTL, limit float64)
+}
+
 // NopMetrics discards everything.
 type NopMetrics struct{}
 
 func (NopMetrics) Rows(string, int)                        {}
 func (NopMetrics) PartitionBlocked(int32, string, float64) {}
 func (NopMetrics) ClaimsLost(int)                          {}
-func (NopMetrics) UnverifiedBlocks(int)                    {}
 func (NopMetrics) RollupsUnverified(int)                   {}
 func (NopMetrics) Errors(string, int)                      {}
 func (NopMetrics) ReplicaSkipped(string, int)              {}
@@ -250,11 +255,12 @@ const (
 // Topology is what the start-up checks learned from the cluster.
 type Topology struct {
 	Shards             int
-	Weights            []int      // per shard: system.clusters shard_weight (nil: all 1)
-	Replicas           [][]string // per shard (0-based): the replica names Lookup reports in Answered
-	Timezone           string     // server time zone (toYYYYMMDD uses it)
-	DedupWindowSeconds int        // replicated_deduplication_window_seconds of the local table (-1: unknown)
-	Warnings           []string   // start-up checks that could not run (missing optional grants)
+	Weights            []int         // per shard: system.clusters shard_weight (nil: all 1)
+	Replicas           [][]string    // per shard (0-based): the replica names Lookup reports in Answered
+	Timezone           string        // server time zone (toYYYYMMDD uses it)
+	DedupWindowSeconds int           // replicated_deduplication_window_seconds of the local table (-1: unknown)
+	RawTTL             time.Duration // the age at which the local table deletes rows (0: never, or unknown)
+	Warnings           []string      // start-up checks that could not run (missing optional grants)
 }
 
 // InsertRequest is one INSERT: the claim's rows, identical on every retry.

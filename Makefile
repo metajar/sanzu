@@ -47,6 +47,7 @@ test: ## Unit-level checks that need no running stack
 	python3 tests/provenance.py --static
 	tests/migrations_mv_alter.sh
 	tests/sink_generation.sh static
+	tests/verify_rollups.sh static
 	python3 tests/retention_static.py
 	python3 tests/query_lanes_static.py
 	python3 tests/enrich_metric_labels.py
@@ -133,6 +134,10 @@ test-exactly-once-schema: up ## Start the stack, then check the exactly-once sch
 .PHONY: test-sink-generation
 test-sink-generation: up ## Start the stack, then check sanzu.sink_generation and clickhouse/raise_generation.sh: refusals, raise, a replica that does not follow (stops and restarts Connect; leaves the stack running)
 	tests/sink_generation.sh live
+
+.PHONY: test-verify-rollups
+test-verify-rollups: up ## Start the stack, then check clickhouse/verify_rollups.sh: equal rows, one planted difference per kind of table, a replica down (leaves the stack running)
+	tests/verify_rollups.sh live
 
 audit-provenance: ## Provenance audit of the running Docker stack: duplicate rows and missing flows-raw offsets, e.g. ARGS="--from 2026-12-07T00:00:00Z --to 2026-12-08T00:00:00Z" (docs/schema.md#audit)
 	python3 clickhouse/audit/provenance.py --docker $(ARGS)
