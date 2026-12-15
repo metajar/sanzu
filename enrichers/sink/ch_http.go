@@ -691,7 +691,10 @@ func (b *HTTPBackend) Insert(ctx context.Context, req InsertRequest) error {
 // were both stored when one of them was over 10 MiB (measured: 1,000 rows stored twice in
 // rebalance-leave-graceful). Identical re-sends were not affected (same content, same chunks). A claim
 // holds at most max_rows (50,000) rows, far below max_insert_block_size; the bytes limit is off.
+// async_insert (on by default in 26.8) would put concurrent INSERTs into one block, and part_log would no longer
+// name our query (InsertCreated). The shipped profile of sanzu_ingest turns it off; a stack without it must not differ.
 var insertBlockSettings = map[string]string{
+	"async_insert":                  "0",
 	"input_format_parallel_parsing": "0",
 	"max_insert_block_size":         "1048576",
 	"max_insert_block_size_bytes":   "0",
