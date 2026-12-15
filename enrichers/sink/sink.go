@@ -123,6 +123,7 @@ func (s *Sink) Start(ctx context.Context) error {
 		}
 		s.loc.Store(loc)
 	}
+	s.startExpired(topo)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if old := s.topo.Load(); old != nil && old.Shards != topo.Shards {
@@ -361,6 +362,14 @@ func (s *Sink) processGroup(ctx context.Context, group []*pending) ([]Result, er
 				s.cfg.Metrics.Rows("dlq", 1)
 				continue
 			}
+			if err := s.expired(r); err != nil {
+				results[bi].Failures = append(results[bi].Failures, RowFailure{Index: i, Err: err})
+				s.cfg.Metrics.Rows("dlq", 1)
+				if em, ok := s.cfg.Metrics.(ExpiredMetrics); ok {
+					em.ExpiredRows(1)
+				}
+				continue
+			}
 			if r.HasProvenance() {
 				id := identity{r.Partition, r.Offset, r.Time}
 				if seen[id] {
@@ -493,7 +502,7 @@ func (s *Sink) reporter() {
 
 // TopologyBackend is optional on Backend: the topology alone, without the start-up checks. The periodic
 // refresh reads it every TopologyRefresh, so it must stay cheap. DedupWindowSeconds is 0 when it was not read;
-// Timezone and Warnings are the start-up check's. A Backend without it is refreshed through Check.
+// Timezone, RawTTL and Warnings are the start-up check's. A Backend without it is refreshed through Check.
 type TopologyBackend interface {
 	Topology(ctx context.Context) (Topology, error)
 }
@@ -511,7 +520,7 @@ func (s *Sink) readTopology(ctx context.Context) (Topology, error) {
 		return t, err
 	}
 	if old := s.topo.Load(); old != nil {
-		t.Timezone, t.Warnings = old.Timezone, old.Warnings
+		t.Timezone, t.Warnings, t.RawTTL = old.Timezone, old.Warnings, old.RawTTL
 		if t.DedupWindowSeconds <= 0 {
 			t.DedupWindowSeconds = old.DedupWindowSeconds
 		}

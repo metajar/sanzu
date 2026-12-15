@@ -101,6 +101,7 @@ func (s *Sink) historyNext(ctx context.Context, ci claimInfo, gen uint32) (next 
 		need = g
 	}
 	for need.Before(h.from) {
+		s.setBlocked(ci.partition, ReasonUnitHistory)
 		since := h.from.Add(-h.slice)
 		if since.Before(need) {
 			since = need
@@ -113,9 +114,10 @@ func (s *Sink) historyNext(ctx context.Context, ci claimInfo, gen uint32) (next 
 				need.UTC().Format(time.RFC3339), h.from.UTC().Format(time.RFC3339), err), nil
 		}
 		h.from = since
-		if need.Before(h.from) {
-			s.setBlocked(ci.partition, ReasonUnitHistory) // more than one slice: show why the claim waits
-		}
+		// A slice read is progress: the gauge restarts, so that the first read after a start (about 35 s for a
+		// whole day at the highest INSERT rate, more when older days are replayed) never looks like a partition
+		// that is stuck. One that fails does: its claim holds and the gauge counts on.
+		s.clearBlocked(ci.partition)
 	}
 	if !h.missedFrom.IsZero() && !s.shardSilent(ci.shard) && now.Sub(h.redoAt) >= historyRedo {
 		if h.missedFrom.Before(h.to) {

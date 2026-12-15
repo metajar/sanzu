@@ -95,3 +95,50 @@ func TestInsertCreatedNeedsEveryAttemptOrReplica(t *testing.T) {
 		})
 	}
 }
+
+// An attempt that returned OK a moment ago and is not logged yet (the logs flush every few seconds), next to one
+// logged as deduplicated, every replica answering: unknown. It may have created a part. Once its log entry would
+// have been flushed, its absence says that it created nothing.
+func TestInsertCreatedWaitsForTheLogFlush(t *testing.T) {
+	b := chReply(t, func(q string) string {
+		switch {
+		case strings.Contains(q, "is_local"):
+			return `{"h":"a","shard_num":1,"host_name":"a","port":9000}` + "\n" + `{"h":"a","shard_num":0,"host_name":"","port":0}` + "\n"
+		case strings.Contains(q, "system.clusters"):
+			return `{"shard_num":1,"shard_weight":1,"replica_num":1,"host_name":"a","port":9000}` + "\n"
+		case strings.Contains(q, "timezone()"):
+			return `{"tz":"UTC"}` + "\n"
+		case strings.Contains(q, "system.part_log"):
+			return `{"k":"answer","h":"a","q":"","i":"","e":0}` + "\n" + `{"k":"part","h":"a","q":"q1","i":"","e":389}` + "\n"
+		}
+		return ""
+	})
+	b.cfg.SkipChecks = true
+	if _, err := b.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	row := &Row{Body: []byte(`{"a":1}`)}
+	for _, q := range []string{"q1", "q2"} {
+		if err := b.Insert(context.Background(), InsertRequest{Rows: []*Row{row}, Token: "x", QueryID: q}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func() bool {
+		created, known, err := b.InsertCreated(context.Background(), 20261210, 0, []string{"q1", "q2"})
+		if err != nil || created {
+			t.Fatalf("created %v, err %v", created, err)
+		}
+		return known
+	}
+	if ask() {
+		t.Fatal("an attempt that is not logged yet was taken as deduplicated")
+	}
+	b.smu.Lock()
+	for q, at := range b.unlogged {
+		b.unlogged[q] = at.Add(-logFlushed)
+	}
+	b.smu.Unlock()
+	if !ask() {
+		t.Fatal("still unknown after the logs were flushed")
+	}
+}
