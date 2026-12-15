@@ -1490,7 +1490,7 @@ def fault_rebalance_stall(ds, info, meter):
 def late_inserts(proxy_ip, clone_ip, since, joined, delay_s):
     """The delayed Connect's INSERTs that reached clickhouse-01 after the second one had joined (and were sent before
     it, so as the old owner), and how many of them after an INSERT of the second one for the same partition had ended
-    (the true zombies; each is printed). Only INSERTs that succeeded count, on both sides; one that ClickHouse
+    (the true zombies; each is printed), and how many of those after one of the same cell (partition, day, shard). Only INSERTs that succeeded count, on both sides; one that ClickHouse
     deduplicated has succeeded. The printed rows are read_rows: the block once per rollup view too, so equal blocks
     show equal numbers (written_rows does not: the rollups aggregate)."""
     system_on("clickhouse-01", "SYSTEM FLUSH LOGS")
@@ -1503,18 +1503,29 @@ def late_inserts(proxy_ip, clone_ip, since, joined, delay_s):
     def clock(us):
         return time.strftime("%H:%M:%S", time.gmtime(int(us) / 1e6)) + ".%03d" % (int(us) // 1000 % 1000)
 
-    written, late, zombies = {}, 0, 0  # partition -> the second Connect's first INSERT
+    def cell(token):  # topic:partition:d<day>:g<generation>:u<unit>:s<shard>of<shards>
+        t = token.split(":")
+        return tuple(t[1:3] + t[5:])
+
+    written, late, zombies, same_cell = {}, 0, 0, 0  # partition, and cell -> the second Connect's first INSERT there
     for p, is_late, at, done, token, n, dup in got:
         if is_late == "0":
-            written.setdefault(p, (int(done), at, token, n))
+            for key in (p, cell(token)):
+                written.setdefault(key, (int(done), token, n))
         elif joined * 1e6 < int(at) < (joined + delay_s) * 1e6:
             late += 1
             if p in written and written[p][0] < int(at):
                 zombies += 1
-                b = written[p]
-                log("late INSERT, partition %s: new owner %s, %s rows read, %s to %s; old owner %s, %s rows read, arrived %s, "
-                    "%s blocks deduplicated" % (p, b[2], b[3], clock(b[1]), clock(b[0]), token, n, clock(at), dup))
-    return {"delayed_inserts_after_the_join": late, "of_them_for_a_partition_the_second_had_written": zombies}
+                b = written.get(cell(token))
+                same = b is not None and b[0] < int(at)
+                same_cell += same
+                b = b if same else written[p]
+                log("late INSERT, partition %s, %s cell: new owner %s, %s rows read, ended %s; old owner %s, %s rows read, "
+                    "sent %s, arrived %s, %s (%s blocks)" % (
+                        p, "same" if same else "ANOTHER", b[1], b[2], clock(b[0]), token, n, clock(int(at) - delay_s * 1e6),
+                        clock(at), "deduplicated" if int(dup) else "not deduplicated", dup))
+    return {"delayed_inserts_after_the_join": late, "of_them_for_a_partition_the_second_had_written": zombies,
+            "of_those_in_the_same_cell": same_cell}
 
 
 def fault_zombie_late(ds, info, meter):
@@ -2731,8 +2742,9 @@ def hit_line(fault, ds, info, note):
     if fault == "zombie-late":
         n = get("of_them_for_a_partition_the_second_had_written")
         return n > 0, "%d delayed INSERTs landed after the join, %d of them for a partition the second Connect had " \
-            "written, %s before the delay" % (get("delayed_inserts_after_the_join"), n,
-                                              left(w.get("stored_before_the_delay")))
+            "written (%d in the same cell), %s before the delay" % (
+                get("delayed_inserts_after_the_join"), n, get("of_those_in_the_same_cell"),
+                left(w.get("stored_before_the_delay")))
     if fault in REBALANCE_FAULTS:
         when = "before_the_leave" if "stored_before_the_leave" in w else "at_the_join"
         return "stored_" + when in w, "%s %s, second Connect fetched %d" % (
