@@ -28,8 +28,9 @@ const windowSkew = time.Minute
 
 // windowUsesTTL: an INSERT by another process after the cache was read is unknown to it until the next
 // read. Such a token is at most windowUsesTTL + windowSkew old when this process sends under it, which
-// with the margin (an identical retry's span plus skew, about 11 min) stays inside the count window at
-// up to about 107 INSERTs/s per shard (15.5 min) and inside the time window (1 h).
+// with the margin (an identical retry's span plus skew, about 11 min) stays inside the count window
+// (250000 records: about 15.5 min up to 270 INSERTs/s per shard; the span guard watches it, span.go) and
+// inside the time window (1 h).
 const windowUsesTTL = 3 * time.Minute
 
 // windowCleanupMax: the longest a table's cleanup thread waits between runs (ClickHouse backs off from
@@ -86,6 +87,8 @@ func (s *Sink) windowGate(ctx context.Context, ci claimInfo, idx int, token stri
 		// only INSERTs another process made since, logged only on the silent replica, stay unknown until it
 		// answers (a residual: a deletion and a replay inside that outage, near a window's edge). Before any
 		// complete read the claim holds (nothing is known about the cell's past INSERTs).
+		s.refreshSpans(ctx, ci.shard) // the span guard's counters (span.go), on the same period
+		s.refreshSpans(ctx, ci.shard) // the span guard's counters (span.go), on the same period
 		count("units")
 		mx, known, err := wb.UnitsUsed(ctx, s.cfg.Topic, ci.day, replicas, since)
 		if err != nil && ctx.Err() != nil {

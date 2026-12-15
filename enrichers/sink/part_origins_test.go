@@ -44,6 +44,7 @@ type partLogCH struct {
 	youngAge     map[string]int64 // when set: young = the records younger (seconds) than the period the query asks for
 	eventAge     map[string]int64 // part name -> age of its part_log events (s); older than the query's window: not returned
 	blocksOldest int64            // age of the oldest legacy /blocks record; the query must not let it vouch for coverage
+	edgeAge      int64            // age (s) of the count window's oldest kept record (0: fewer records than the window: -1)
 }
 
 func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
@@ -89,7 +90,11 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 			if !strings.Contains(q, "maxIf(dateDiff('second', ctime, now()), path = '"+f.zkPath+"/deduplication_hashes')") && f.blocksOldest > oldest {
 				oldest = f.blocksOldest
 			}
-			write(map[string]any{"n": f.n, "oldest": oldest, "young": y})
+			edge := int64(-1)
+			if f.edgeAge > 0 {
+				edge = f.edgeAge
+			}
+			write(map[string]any{"n": f.n, "oldest": oldest, "edge": edge, "young": y})
 		case strings.Contains(q, "system.query_log") && strings.Contains(q, "initial_query_id"):
 			for _, e := range f.events {
 				if id, _ := e["query_id"].(string); id != "" && e["event_type"] == "NewPart" {
@@ -225,6 +230,21 @@ func TestProvablyOldPartsAreSkipped(t *testing.T) {
 	edge := &partLogCH{zkPath: "/z", n: 3, oldest: 720, young: []string{"20261210_22_22_0"}, hosts: shard1}
 	if _, complete := edge.run(t, []string{"20261210_21_21_0"}); !complete {
 		t.Error("records reaching back exactly the period, a part adjacent to the recent INSERT: counted")
+	}
+}
+
+// Count eviction: when the count window's oldest kept record (its window-th newest) is inside the period,
+// records the period needs may have been evicted by count: an old-looking part is not provably old.
+func TestProvablyOldCountEdge(t *testing.T) {
+	for _, tc := range []struct {
+		edge     int64
+		complete bool
+	}{{0, true}, {3000, true}, {300, false}} {
+		f := keeper(nil)
+		f.edgeAge = tc.edge
+		if _, complete := f.run(t, []string{"20261210_1_1_0"}); complete != tc.complete {
+			t.Errorf("count edge %d s old: complete %v, want %v", tc.edge, complete, tc.complete)
+		}
 	}
 }
 

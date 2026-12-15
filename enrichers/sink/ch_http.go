@@ -34,7 +34,7 @@ type HTTPConfig struct {
 	LookupTimeout time.Duration // 10 s
 	InsertTimeout time.Duration // 30 s
 	// MinDedupWindow is the replicated_deduplication_window the start-up check demands on LocalTable.
-	MinDedupWindow int // 100000
+	MinDedupWindow int // 250000 (migration 0216)
 	// MinDedupSeconds is the replicated_deduplication_window_seconds demanded on LocalTable: the heal
 	// of a stored part re-sends its INSERT within IdenticalRetryTimeout, so the block must outlive it
 	// (the adapter sets twice that). 0: not checked.
@@ -74,7 +74,7 @@ func NewHTTPBackend(cfg HTTPConfig) (*HTTPBackend, error) {
 		cfg.InsertTimeout = 30 * time.Second
 	}
 	if cfg.MinDedupWindow <= 0 {
-		cfg.MinDedupWindow = 100000
+		cfg.MinDedupWindow = 250000
 	}
 	tr := &http.Transport{
 		DialContext:         newDialer(30 * time.Second).DialContext,
@@ -388,7 +388,7 @@ func (b *HTTPBackend) Check(ctx context.Context) (Topology, error) {
 			b.window.Store(window)
 		}
 		if window >= 0 && window < int64(b.cfg.MinDedupWindow) {
-			return topo, fmt.Errorf("sink: replicated_deduplication_window of %s is %d, need >= %d (migration 0203)", b.tbl(b.cfg.LocalTable), window, b.cfg.MinDedupWindow)
+			return topo, fmt.Errorf("sink: replicated_deduplication_window of %s is %d, need >= %d (migration 0216)", b.tbl(b.cfg.LocalTable), window, b.cfg.MinDedupWindow)
 		}
 	}
 	// the dedup window in seconds (the heal re-sends an INSERT up to IdenticalRetryTimeout after it)
@@ -1109,13 +1109,12 @@ type recentCommits struct {
 // window, so its old records must not vouch for coverage; /blocks is still read for the young records, which
 // can only make a part count, never be skipped.
 //
-// Bound (INSERT rate): deduplication_hashes is evicted by age (replicated_deduplication_window_seconds, at
-// least twice identical_retry_timeout) and by count (replicated_deduplication_window = 100000, migration
-// 0203). The oldest-record test proves coverage only while count eviction has not reached into the period:
-// at about 139 INSERTs/s per shard (100000 / 720 s) the 100000 newest records span only the last 12 minutes,
-// and a heal reading between two batches of a cleanup can see records that look old (the oldest one is) but
-// miss a young one that was evicted: the part is then skipped as old. Below that rate the records reach back
-// further than the period. A table created with a smaller window narrows the bound in proportion.
+// Count eviction: deduplication_hashes is evicted by age (replicated_deduplication_window_seconds, at least
+// twice identical_retry_timeout) and by count (replicated_deduplication_window, migration 0216). The
+// oldest-record test proves coverage only while count eviction has not reached into the period (a heal
+// reading between two batches of a cleanup could see records that look old but miss a young one that was
+// evicted). A record evicted by count leaves at least the window's number of newer records: when the
+// window-th newest is inside the period, nothing is provably old (counted).
 func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, name, hostFilter string, healAge time.Duration, params url.Values, rc *recentCommits) (bool, error) {
 	lo, hi, ok := partBlocks(name)
 	if !ok || hostFilter == "" { // without the shard's hosts another shard's Keeper path could be read
@@ -1135,15 +1134,20 @@ func (b *HTTPBackend) provablyOld(ctx context.Context, cluster string, day int, 
 		path := jstr(zp[0], "p")
 		period := int((healAge + oldRefMargin) / time.Second)
 		hashes := sqlStr(path + "/deduplication_hashes")
+		win := b.countWindow()
 		rows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT countIf(path = %s) AS n, maxIf(dateDiff('second', ctime, now()), path = %s) AS oldest, `+
+			`if(n >= %d, dateDiff('second', arrayElement(arrayReverseSort(groupArrayIf(ctime, path = %s)), %d), now()), -1) AS edge, `+
 			`groupArrayIf(value, ctime > now() - %d AND startsWith(name, %s)) AS young FROM system.zookeeper WHERE path IN (%s, %s)`,
-			hashes, hashes, period, sqlStr(strconv.Itoa(day)+"_"), hashes, sqlStr(path+"/blocks")),
+			hashes, hashes, win, hashes, win, period, sqlStr(strconv.Itoa(day)+"_"), hashes, sqlStr(path+"/blocks")),
 			params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return false, err
 		}
 		if len(rows) != 1 || jint(rows[0], "n") == 0 || jint(rows[0], "oldest") < int64(period) {
 			return false, nil
+		}
+		if e := jint(rows[0], "edge"); e >= 0 && e < int64(period) {
+			return false, nil // the count edge (the window-th newest record) is inside the period: count eviction may have reached into it
 		}
 		var young []string
 		if err := json.Unmarshal(rows[0]["young"], &young); err != nil {

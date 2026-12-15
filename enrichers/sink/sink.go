@@ -40,6 +40,7 @@ type Sink struct {
 	wmu   sync.Mutex
 	used  map[[2]int]*unitsUsed // window-edge guard: the highest unit each partition used, per day and shard
 	agree map[int]agreeState    // window-edge guard: per shard, since when its tables hold the same record set
+	spans map[int]*spanState    // span guard: per shard, the last read of its record counters
 
 	qidPrefix string
 	qidSeq    atomic.Uint64

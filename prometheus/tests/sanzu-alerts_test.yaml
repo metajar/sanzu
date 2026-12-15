@@ -694,6 +694,55 @@ tests:
         alertname: SanzuSinkGhostClimb
         exp_alerts: []
 
+  # SanzuSinkDedupWindowShort: the minimum over pods per (shard, table). flows_local of shard 1 drops to
+  # 25 min on one pod (the other still reports the 1 h cap) for 20 minutes: warning after 5 minutes, not
+  # critical. flows_1m_local of shard 2 drops to 10 min: both levels. A fresh table (the cap) stays silent.
+  - name: sink dedup window short
+    interval: 1m
+    input_series:
+      - series: 'sanzu_sink_dedup_window_span_seconds{job="connect", instance="connect:4195", shard="1", table="flows_local"}'
+        values: '3600x9 1500x20 3600x30'
+      - series: 'sanzu_sink_dedup_window_span_seconds{job="connect", instance="connect-b:4195", shard="1", table="flows_local"}'
+        values: '3600x61'
+      - series: 'sanzu_sink_dedup_window_span_seconds{job="connect", instance="connect:4195", shard="2", table="flows_1m_local"}'
+        values: '3600x34 600x15 3600x10'
+      - series: 'sanzu_sink_dedup_window_span_seconds{job="connect", instance="connect:4195", shard="1", table="flows_distinct_1h_local"}'
+        values: '3600x61'
+    alert_rule_test:
+      - eval_time: 13m
+        alertname: SanzuSinkDedupWindowShort
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SanzuSinkDedupWindowShort
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              shard: "1"
+              table: flows_local
+            exp_annotations:
+              summary: 'The deduplication count window of flows_local on shard 1 spans about 25m 0s, under 32 minutes'
+              description: 'The newest replicated_deduplication_window records of flows_local on shard 1 span only about 25m 0s at the INSERT rate the sink measured (Keeper''s record counters, read every 3 min while Connect writes the shard). An identical retry or a rollup heal re-sends an INSERT up to identical_retry_timeout (10 min) after it and relies on every table still holding its record; below 16 min (identical_retry_timeout + 1 min clock skew + 5 min for the rate''s measurement) the sink no longer re-sends: it counts instead (sanzu_sink_rollups_unverified_total, heal result window_short), so nothing is stored twice, but rollups may be left short. Fix it before it gets there: raise the count window on raw and every table a view on flows_local writes to (flows_local, flows_1m_local, flows_5m_local, flows_1h_local, flows_distinct_5m_local, flows_distinct_1h_local), all to the same value: ALTER TABLE sanzu.<table> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = <n>, as migration 0216 does (Keeper holds up to that many records per table and shard: size its memory for it); or lower the INSERT rate (fewer, larger blocks: connect.blocks.count/period; other writers). Runbook: docs/operations-runbook.md#sanzusinkdedupwindowshort.'
+      - eval_time: 41m
+        alertname: SanzuSinkDedupWindowShort
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              shard: "2"
+              table: flows_1m_local
+            exp_annotations:
+              summary: 'The deduplication count window of flows_1m_local on shard 2 spans about 10m 0s, under 32 minutes'
+              description: 'The newest replicated_deduplication_window records of flows_1m_local on shard 2 span only about 10m 0s at the INSERT rate the sink measured (Keeper''s record counters, read every 3 min while Connect writes the shard). An identical retry or a rollup heal re-sends an INSERT up to identical_retry_timeout (10 min) after it and relies on every table still holding its record; below 16 min (identical_retry_timeout + 1 min clock skew + 5 min for the rate''s measurement) the sink no longer re-sends: it counts instead (sanzu_sink_rollups_unverified_total, heal result window_short), so nothing is stored twice, but rollups may be left short. Fix it before it gets there: raise the count window on raw and every table a view on flows_local writes to (flows_local, flows_1m_local, flows_5m_local, flows_1h_local, flows_distinct_5m_local, flows_distinct_1h_local), all to the same value: ALTER TABLE sanzu.<table> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = <n>, as migration 0216 does (Keeper holds up to that many records per table and shard: size its memory for it); or lower the INSERT rate (fewer, larger blocks: connect.blocks.count/period; other writers). Runbook: docs/operations-runbook.md#sanzusinkdedupwindowshort.'
+          - exp_labels:
+              severity: critical
+              shard: "2"
+              table: flows_1m_local
+            exp_annotations:
+              summary: 'The deduplication count window of flows_1m_local on shard 2 spans about 10m 0s, under the 16 minutes an identical re-send needs'
+              description: 'The newest replicated_deduplication_window records of flows_1m_local on shard 2 span only about 10m 0s at the INSERT rate the sink measured (Keeper''s record counters, read every 3 min while Connect writes the shard). An identical retry or a rollup heal re-sends an INSERT up to identical_retry_timeout (10 min) after it and relies on every table still holding its record; below 16 min (identical_retry_timeout + 1 min clock skew + 5 min for the rate''s measurement) the sink no longer re-sends: it counts instead (sanzu_sink_rollups_unverified_total, heal result window_short), so nothing is stored twice, but rollups may be left short. Fix it before it gets there: raise the count window on raw and every table a view on flows_local writes to (flows_local, flows_1m_local, flows_5m_local, flows_1h_local, flows_distinct_5m_local, flows_distinct_1h_local), all to the same value: ALTER TABLE sanzu.<table> ON CLUSTER sanzu MODIFY SETTING replicated_deduplication_window = <n>, as migration 0216 does (Keeper holds up to that many records per table and shard: size its memory for it); or lower the INSERT rate (fewer, larger blocks: connect.blocks.count/period; other writers). Runbook: docs/operations-runbook.md#sanzusinkdedupwindowshort.'
+      - eval_time: 58m
+        alertname: SanzuSinkDedupWindowShort
+        exp_alerts: []
+
   # SanzuSinkUnverified: any rise of either counter in 30 minutes, then it clears.
   - name: sink unverified blocks and rollups
     interval: 1m

@@ -269,6 +269,13 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		if ct.units {
 			req.Unit = uint32(ct.n + 1) // the original unit: the re-send is identical
 		}
+		if why := s.spanShort(ctx, ci.shard); why != "" { // the re-send relies on raw still holding the record
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			s.healCount(ci, HealWindowShort, why, o)
+			continue
+		}
 		s.cfg.Log.Info("healing rollups: re-sending the identical INSERT of a stored part", "partition", ci.partition, "day", ci.day, "part", o.Part,
 			"rows", len(cand), "first", lo, "token", o.Token)
 		out, err := s.sendIdentical(ctx, ci, req, s.cfg.Now(), nil)

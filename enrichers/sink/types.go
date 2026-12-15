@@ -322,14 +322,15 @@ type PartHit struct {
 
 // Heal results (RollupHeals).
 const (
-	HealOK         = "healed"
-	HealMVOK       = "mv_ok"           // the INSERT's rollup parts exist: nothing was short, nothing to heal
-	HealNoLog      = "no_log"          // part_log / query_log has no entry (disabled, TTL, not flushed)
-	HealForeign    = "foreign_token"   // the INSERT's token is not one of this sink's claim tokens
-	HealNotInClaim = "not_in_claim"    // the original part's rows are not all rows of this resolve
-	HealMerged     = "merged"          // the original part is merged away: its rows are no longer identifiable
-	HealRowSet     = "rowset_mismatch" // the original part's rows are not what the token and row count say
-	HealFailed     = "insert_failed"   // the identical re-send failed (data error, or gave up)
+	HealOK          = "healed"
+	HealMVOK        = "mv_ok"           // the INSERT's rollup parts exist: nothing was short, nothing to heal
+	HealNoLog       = "no_log"          // part_log / query_log has no entry (disabled, TTL, not flushed)
+	HealForeign     = "foreign_token"   // the INSERT's token is not one of this sink's claim tokens
+	HealNotInClaim  = "not_in_claim"    // the original part's rows are not all rows of this resolve
+	HealMerged      = "merged"          // the original part is merged away: its rows are no longer identifiable
+	HealRowSet      = "rowset_mismatch" // the original part's rows are not what the token and row count say
+	HealFailed      = "insert_failed"   // the identical re-send failed (data error, or gave up)
+	HealWindowShort = "window_short"    // the count window may evict the INSERT's record before the re-send (span guard)
 )
 
 // PartOrigin is how a stored part was created, read from system.part_log (rows, time) and
@@ -446,6 +447,31 @@ type WindowBackend interface {
 	TokenUse(ctx context.Context, token string, day int, replicas []string) (use TokenUse, used, known bool, err error)
 	// DedupEdges: raw's and every rollup's deduplication records on the shard (Keeper).
 	DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error)
+}
+
+// DedupStat: one table's deduplication record set on a shard, from the stat of the Keeper node that holds
+// it (<zookeeper_path>/deduplication_hashes; no listing). Created counts the records ever created under it:
+// Keeper's cversion counts creations and removals of children, so Created = (cversion + Records) / 2.
+type DedupStat struct {
+	Table   string
+	Records int
+	Created int64
+	Window  int // the table's replicated_deduplication_window (count)
+}
+
+// SpanBackend is optional on Backend: the span guard (design 3.5 "The count window"). Records are evicted
+// by count too: at a high INSERT rate a table's newest replicated_deduplication_window records may span
+// less than an identical retry needs. A Backend without it is not guarded.
+type SpanBackend interface {
+	// DedupStats: raw's and every rollup's record counters on the shard. One read of a few Keeper nodes.
+	DedupStats(ctx context.Context, shard int) ([]DedupStat, error)
+}
+
+// SpanMetrics is optional on Metrics: DedupWindowSpan is the span guard's estimate, per shard (1-based)
+// and table, of how long the count window keeps a record at the INSERT rate measured last (capped at
+// replicated_deduplication_window_seconds: a record lives at most that long).
+type SpanMetrics interface {
+	DedupWindowSpan(shard int, table string, seconds float64)
 }
 
 // WindowMetrics is optional on Metrics: WindowReads counts the window-edge guard's reads by kind
