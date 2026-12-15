@@ -219,7 +219,7 @@ measurements are attributable to the cardinality, not to a 20k-record pool.
 | `LOADTEST_POOL` | 20000 | Pre-encoded records the loader picks from (more = more variety, slower start-up) |
 | `CONNECT_THREADS`, `CONNECT_BATCH_COUNT`, `CONNECT_MAX_IN_FLIGHT`, `CONNECT_CHECKPOINT_LIMIT`, `CONNECT_INPUT_BATCH_COUNT`, `CONNECT_INPUT_BATCH_PERIOD` | empty (pipeline default) | Passed through to Connect (`connect/pipeline.yaml`) |
 | `LOADTEST_ENRICHERS` | 0 | 1 turns on netbox_device, netbox_interface and customer, with the bench fleet in a NetBox test double (`enrichers.override.yaml`; [results](../docs/benchmarks/enrichers.md)) |
-| `LOADTEST_FSYNC` | 0 | Durability of INSERTs on `flows_local` and its five view targets, set on every replica after the start and read back (`fsync.py`): 1 = `fsync_after_insert` + `fsync_part_directory`; 2 = also `min_compressed_bytes_to_fsync_after_fetch=1`. The report has the values, the sink's INSERT latency and the syncs per INSERT and per part |
+| `LOADTEST_FSYNC` | 0 | Durability of INSERTs on `flows_local` and its five view targets, set on every replica after the start and read back (`fsync.py`): 1 = `fsync_after_insert` + `fsync_part_directory`; 2 = also `min_compressed_bytes_to_fsync_after_fetch=1`; 3 = the two of 1 on `flows_local` only. The report has the values, the sink's INSERT latency and the syncs per INSERT and per part |
 | `LOADTEST_KEEP` | 0 | 1 leaves the stack running after the report |
 | `LOADTEST_SAMPLE_S`, `LOADTEST_DRAIN_MAX_S` | 10, 300 | Sample period; max wait for lag 0 after the loader stops |
 

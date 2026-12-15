@@ -310,6 +310,7 @@ def main():
     if bad:  # no report: these numbers would carry the wrong label
         sys.exit("report: LOADTEST_FSYNC=%s is not in effect: %s" % (fsync_mode, "; ".join(bad)))
     disk = fsync.disk()
+    pvp = fsync.view_setting()  # recorded only
     outdir = os.path.join(ROOT, "loadtest", "results", stamp)
     os.makedirs(outdir, exist_ok=True)
 
@@ -539,6 +540,8 @@ def main():
         "sustained_rows_per_s": r2(sustained, 0),
         "steady_window_s": [r2(steady[0]["t"], 1), r2(steady[-1]["t"], 1)] if len(steady) >= 2 else None,
         "lag_max": max(lags) if lags else None, "lag_avg": r2(statistics.mean(lags), 0) if lags else None,
+        "lag_start": next((s["lag"] for s in steady if s["lag"] is not None), None),
+        "lag_end": next((s["lag"] for s in reversed(steady) if s["lag"] is not None), None),
         "lag_growth_rows_per_s": r2(lag_growth(steady), 0),
         "sink_trouble": sink_trouble(samples),
         "time_to_queryable_s": {"p50": pct(ttqs, 50), "p99": pct(ttqs, 99), "max": max(ttqs) if ttqs else None},
@@ -548,6 +551,7 @@ def main():
                          "steady_avg": r2(statistics.mean(loads)) if loads else None,
                          "steady_max": max(loads) if loads else None},
         "fsync": {"mode": int(fsync_mode), "ok": not fsync_bad, "settings": fsync_start, "settings_end": fsync_end},
+        "parallel_view_processing": pvp,
         "disk": disk,
         "connect_containers": connect_containers,
         "mem_peak_bytes": mem_peak,
@@ -597,8 +601,10 @@ def main():
              "n/a (not drained)" if rep["duplicates"] is None else rep["duplicates"]))
     L.append("sustained         %s rows/s into ClickHouse (steady window %s s)" % (
         rep["sustained_rows_per_s"], rep["steady_window_s"]))
-    L.append("consumer lag      max %s, avg %s, growing %s rows/s in the steady window (Prometheus kafka_consumergroup_lag, "
-             "15 s scrape; over time: the timeline below)" % (rep["lag_max"], rep["lag_avg"], rep["lag_growth_rows_per_s"]))
+    L.append("consumer lag      max %s, avg %s; steady window: start %s, end %s, growing %s rows/s (Prometheus "
+             "kafka_consumergroup_lag, 15 s scrape; over time: the timeline below). The sink has no gauge for waiting claims: "
+             "lag and the longest hold stand in for it" % (
+                 rep["lag_max"], rep["lag_avg"], rep["lag_start"], rep["lag_end"], rep["lag_growth_rows_per_s"]))
     tr = rep["sink_trouble"]
     L.append("sink trouble      errors %s; longest hold %s s %s (sampled every %g s, shorter ones are missed); heals %s" % (
         tr["errors_by_class"] or 0, tr["blocked_max_s"], tr["blocked_max_s_by_reason"] or "", SAMPLE_S,
@@ -617,9 +623,8 @@ def main():
     L.append("disk              %s %s (%s, write cache: %s), %s on %s, %s, %s GB free at start" % (
         disk["device"], disk["model"], disk["source"], disk["write_cache"], disk["fstype"], disk["docker_root"],
         disk["storage_driver"], disk["free_gb"]))
-    L.append("fsync             LOADTEST_FSYNC=%s: %s on %d tables x %d replicas, read back before and after: %s" % (
-        fsync_mode, " ".join("%s=%d" % kv for kv in fsync_start[fsync.REPLICAS[0]][fsync.TABLES[0]].items()),
-        len(fsync.TABLES), len(fsync.REPLICAS), "ok" if not fsync_bad else "DIFFERENT"))
+    L.append("fsync             LOADTEST_FSYNC=%s: %s; %d replicas, read back before and after: %s" % (
+        fsync_mode, fsync.text(fsync_start), len(fsync.REPLICAS), "ok" if not fsync_bad else "DIFFERENT"))
     ins = (exact or {}).get("inserts")
     if ins:
         lt, pi = ins["latency_ms"], ins["per_insert"]
@@ -628,6 +633,13 @@ def main():
             ins["n"], ins["failed"], ins["sent_again"], ins["secondary"], ins["running"]["avg"], ins["running"]["max"], ins["rows_per_insert"], lt["p50"], lt["p95"], lt["p99"], lt["max"]))
         L.append("syncs per INSERT  files %s (%s us), directories %s (%s us) (query_log; the times add up over threads)" % (
             pi["FileSync"], pi["FileSyncElapsedMicroseconds"], pi["DirectorySync"], pi["DirectorySyncElapsedMicroseconds"]))
+        v = ins["views"]
+        L.append("views             parallel_view_processing as sanzu_ingest %s, sent with INSERTs: %s (recorded, not changed); the six "
+                 "part writes of an INSERT, medians of %d (%d others left out): %s at once at most, %s %% of the write time overlaps, "
+                 "longest %s ms, sum %s ms, first start to last end %s ms" % (
+                     "/".join(pvp.values()), ", ".join(ins["parallel_view_processing_sent"]) or "never", v["inserts"], v["other_inserts"],
+                     v["writes_at_once_max"], v["overlap_pct"], v["longest_write_ms"], v["sum_of_writes_ms"],
+                     v["first_start_to_last_end_ms"]))
         for k, what in (("written_parts", "written"), ("fetched_parts", "fetched")):
             p = ins[k]
             L.append("syncs per part    %s: %d parts, files %s, directories %s (part_log, six tables; undercounts files, 0 = no sync)" % (
