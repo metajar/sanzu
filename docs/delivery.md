@@ -65,6 +65,8 @@ guarantee above is limited to what that matrix covers. The runs described in thi
 store rows twice ([the finding and its fix](benchmarks/insert-faults.md#exactly-once-mode)). Results with unit tokens:
 <!-- TODO(lead): test-eo-faults results with unit tokens -->
 
+> **Rebalance faults ran late (found 2026-12-15, drafted).** In the earlier fault runs recorded here, the rebalance faults (`rebalance-join`, `rebalance-leave-kill`, `rebalance-leave-graceful`, `rebalance-stall`) and `zombie-late` had 125,000-150,000 of their 150,000 records already stored when the second Connect joined or left, so their "0 duplicates" says little about a rebalance during inserts. The harness now requires records left to insert; results pending. Do not read those rows as evidence of exactly-once across a rebalance under load.
+
 Topology: the full matrix ran on one shard x two replicas, on the image with
 the single-block INSERT. On two shards x two replicas (`make test-eo-2shard`), `retry-block`, `connect-kill`, `rebalance-stall` and `group-reset`
 passed on that image (0 missing, 0 duplicates, rollups = raw; run on 68fe3db, rerun by the verifier on 1bb7366);

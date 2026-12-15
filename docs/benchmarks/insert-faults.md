@@ -176,6 +176,8 @@ both. The hole came from Redpanda Connect's `kafka_franz` rebuilding the tracker
 ([delivery.md](../delivery.md#redpanda-connect-patch)). Results with the fix:
 <!-- TODO(lead): test-eo-faults results with unit tokens -->
 
+> **Rebalance faults ran late (found 2026-12-15, drafted).** In the earlier fault runs recorded here, the rebalance faults (`rebalance-join`, `rebalance-leave-kill`, `rebalance-leave-graceful`, `rebalance-stall`) and `zombie-late` had 125,000-150,000 of their 150,000 records already stored when the second Connect joined or left, so their "0 duplicates" says little about a rebalance during inserts. The harness now requires records left to insert; results pending. This applies to every rebalance and `zombie-late` row below, including the sequence runs and the two-shard `rebalance-stall`, unless the run is stated to have records left to insert.
+
 **The harness clears all deduplication records between faults, symmetrically (exactly-once).** (Drafted for the generation design: the harness then raises the generation once per fault, with `usable_from` = now and Connect stopped, instead of clearing records; the paragraph describes the current harness until that lands.) This is test hygiene, not an operator procedure
 ([runbook](../operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)). Between faults, with Connect stopped, the harness sets `replicated_deduplication_window` to 0 on
 `flows_local`, the three rollup locals and the two sketch locals, waits until all six tables hold no record, restores the window, and starts Connect (at window 0 the cleanup thread removes every record within one cleanup period, 46 s measured, and an INSERT at window 0 writes none; if no record is held, nothing is cleared). Empty
