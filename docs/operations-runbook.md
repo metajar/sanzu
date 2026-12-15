@@ -527,6 +527,17 @@ Deleting from a day that is neither written nor replayed needs no raise. A GDPR-
 
 So a visible hold is not absolute for undocumented deletes: only `SanzuRollupMismatch` sees some of them.
 
+## After a crash, a power failure, a restore or a replica rebuild
+
+Drafted from `clickhouse/raise_generation.sh --help` and the lead's notes; not tested end to end.
+
+1. **Check the generation.** Run `clickhouse/raise_generation.sh --check` (`--docker [--project NAME]`, or `--helm --namespace NS --release NAME`); it raises nothing. Connect may stay up. After the **rebuild of a replica from an empty disk**, run it **before** you start Connect. It prints the generation that every replica holds.
+   - **Exit 5**: the replicas differ, one does not answer, or raw holds flows of a higher generation than the table shows, which means a raise was lost: **stop Connect and raise again** ([the procedure above](#deleting-raw-rows-and-replaying-them-backfill)).
+   - With Connect running and nothing wrong it prints the table and ends with **exit 3**: that is expected, because the script reports that Connect is not at 0.
+2. **If all replicas agree, still compare the number with the one the last raise printed.** So write that number down at every raise.
+
+**Limit (reasoned, not tested).** A replica rebuilt from an empty disk shows the old generation until it has fetched the row. If every other replica is silent at that moment, a freshly started Connect could insert under the old generation, and a row of an INSERT in flight could be stored twice. That is why the check comes before Connect starts.
+
 ## SanzuConnectRestartLoop
 
 **Meaning.** The Connect process on one instance started more than twice in 15 minutes (`changes(process_start_time_seconds{job="connect"}[15m]) > 2`). It works with Docker and with Kubernetes and needs no kube-state-metrics. A rolling update does not count (the new pod is a new `instance`); one restart does not either.
