@@ -375,6 +375,9 @@ func (f *fakeCH) register(table int, k bkey) {
 	t := f.keeper[table]
 	t.has[k] = true
 	t.at[k] = f.clock.Now()
+	if f.states != nil {
+		t.at[k] = f.states.ctime(t, t.at[k], table)
+	}
 	t.order = append(t.order, k)
 	t.created[k.shard]++
 	if f.states != nil {
@@ -508,6 +511,12 @@ func (f *fakeCH) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error)
 			if len(ats) >= f.cfg.window {
 				e.NthNewest = ats[len(ats)-f.cfg.window]
 			}
+			if f.states != nil { // system.zookeeper's ctime, read in whole seconds
+				e.Oldest, e.Newest = e.Oldest.Truncate(time.Second), e.Newest.Truncate(time.Second)
+				if !e.NthNewest.IsZero() {
+					e.NthNewest = e.NthNewest.Truncate(time.Second)
+				}
+			}
 		}
 		out = append(out, e)
 	}
@@ -551,6 +560,9 @@ func (f *fakeCH) otherWritersLocked(shard, n int) {
 	f.otherSeq++
 	for i := 0; i < n; i++ {
 		k := bkey{shard, 0, fmt.Sprintf("other:%d:%d", f.otherSeq, i)}
+		if f.states != nil {
+			k.day = f.states.otherDay()
+		}
 		for j := range f.keeper {
 			f.register(j, k)
 		}

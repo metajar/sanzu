@@ -13,6 +13,8 @@ import (
 //   - Records expire per table and shard, only when that table's cleanup thread runs (every 30-300 s, each
 //     table on its own), by age relative to the table's own newest record and by count.
 //   - Records are lost from some tables or from all (loseRecords).
+//   - DROP / DETACH / TRUNCATE PARTITION on raw (dropRawPartition): raw's parts and records of that day are
+//     gone, its records of other days and all records of the rollups stay.
 //   - Any set of replicas is down, a whole shard included (setDown). Parts only they hold are fetched by
 //     the others once they are back. With no replica of a shard up, what HTTPBackend reads through that
 //     shard's replicas has no answer (DedupEdges, DedupStats: an error; KeeperParts: no evidence); with no
@@ -30,6 +32,7 @@ type simStates struct {
 	next     map[[2]int]time.Time // (table, shard) -> the next run of its cleanup thread
 	pushed   map[pushKey]bool     // rollup pushes done for the INSERT that created the token's raw part (part_log)
 	pPartial float64              // a lookup or detail query loses a replica part way
+	days     []int                // the days other INSERTs on the shard belong to (nil: day 0)
 	// reach counters: a sweep that never enters a state proves nothing about it
 	evicted, partial int
 }
@@ -43,6 +46,29 @@ func (f *fakeCH) useStates(seed int64, window int, age time.Duration, pPartial f
 			f.states.next[[2]int{j, s}] = f.clock.Now().Add(f.states.cleanupDelay())
 		}
 	}
+}
+
+// otherDay: the day (partition) another writer's INSERT falls into.
+func (st *simStates) otherDay() int {
+	if len(st.days) == 0 {
+		return 0
+	}
+	return st.days[st.rng.Intn(len(st.days))]
+}
+
+// ctime: raw and each rollup commit the records of one INSERT one after the other, in separate Keeper
+// requests. Never before the table's newest record.
+func (st *simStates) ctime(t *keeperTable, now time.Time, table int) time.Time {
+	at := now
+	if table > 0 {
+		at = now.Add(time.Duration(table) * time.Duration(5+st.rng.Intn(100)) * time.Millisecond)
+	}
+	if n := len(t.order); n > 0 {
+		if last := t.at[t.order[n-1]]; last.After(at) {
+			at = last
+		}
+	}
+	return at
 }
 
 // cleanupDelay: cleanup_delay_period (30 s) up to max_cleanup_delay_period (300 s).
@@ -111,6 +137,56 @@ func (f *fakeCH) loseRecords(tables []int, shard int, from, to time.Time, newPat
 			t.created[shard] = 0
 		}
 		f.note("LOSE table%d shard%d: %d records in [%s, %s)", j, shard, n, from.Format("15:04:05"), to.Format("15:04:05"))
+	}
+}
+
+// dropRawPartition: ALTER TABLE raw DROP (DETACH, TRUNCATE) PARTITION day on a shard. ClickHouse 26.8 removes
+// the table's deduplication records of that partition with it (getClearBlocksInPartitionOps). The rollups
+// keep theirs: their rows are deleted with a mutation (deleteRollups), which leaves records alone.
+func (f *fakeCH) dropRawPartition(shard, day int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.evict()
+	kept := f.parts[:0:0]
+	for _, p := range f.parts {
+		if p.shard != shard || p.day != day {
+			kept = append(kept, p)
+		}
+	}
+	gone := len(f.parts) - len(kept)
+	f.parts = kept
+	t := f.keeper[0]
+	order, n, left := t.order[:0:0], 0, 0
+	for _, k := range t.order {
+		if k.shard == shard && k.day == day {
+			delete(t.has, k)
+			delete(t.at, k)
+			n++
+			continue
+		}
+		if k.shard == shard {
+			left++
+		}
+		order = append(order, k)
+	}
+	t.order = order
+	f.note("DROP PARTITION %d on raw, shard%d: %d parts, %d records (%d of other days stay)", day, shard, gone, n, left)
+}
+
+// deleteRollups removes the rows match selects from every rollup (ALTER DELETE: records stay) and forgets
+// deviations noted for them.
+func (f *fakeCH) deleteRollups(match func(id identity) bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range f.rollup {
+		for id := range m {
+			if match(id) {
+				delete(m, id)
+				k := [2]int64{int64(id.p), id.o}
+				delete(f.mvTouched, k)
+				delete(f.staleDropped, k)
+			}
+		}
 	}
 }
 

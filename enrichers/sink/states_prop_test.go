@@ -13,17 +13,20 @@ package sink
 //       same records from all (a Keeper snapshot restored);
 //   (d) rows deleted from raw and the rollups and replayed from Kafka (runbook "Deleting raw rows and
 //       replaying them"), or a group rewound without a delete;
+//   (g) a day's partition dropped (detached, truncated) on raw alone, the rollups' rows deleted, and the day
+//       replayed: raw's records of that day go with it, the rollups keep theirs;
 //   (e) partitions handed to another process, also while the old owner's claim is between its lookup and
 //       its INSERT;
 //   (f) a lookup that loses a replica part way.
 //
-// Operator actions (c) and (d) happen with Connect stopped, as the runbook says: losing the records of an
+// Operator actions (c), (d) and (g) happen with Connect stopped, as the runbook says: losing the records of an
 // INSERT whose outcome is still unknown duplicates by design. Everything else is concurrent.
 //
 // Each scenario runs in a synctest bubble: time moves only when every goroutine waits, so an hour of one
 // writer's hold is an hour for all of them, and no writer freezes between a lookup and its INSERT.
 //
-//	SANZU_PROP_ITER=20000   seeds (default 60 s worth, at most statesSeeds)
+//	SANZU_PROP_ITER=20000   seeds, without a time budget (default: as many as fit in statesBudget)
+//	SANZU_PROP_ALL=1        print every failing seed's violations, not only the first five
 //	SANZU_PROP_SEED=17      one seed, run SANZU_PROP_ITER times (default 20); SINK_DUMP=<dir> writes its log
 
 import (
@@ -48,7 +51,7 @@ const (
 	statesBudget = 45 * time.Second
 	// statesDrain: after the last event every replica is up and all shards take INSERTs, so every hold ends
 	// once the windows have moved (about 1 h 11 min each); a partition not done by then is stuck.
-	statesDrain = 48 * time.Hour
+	statesDrain = 24 * time.Hour
 )
 
 // reach counts how often the sweep entered each state.
@@ -100,9 +103,9 @@ type statesScenario struct {
 func randStates(seed int64) statesScenario {
 	r := rand.New(rand.NewSource(seed * 6700417))
 	sc := statesScenario{seed: seed, procs: 2 + r.Intn(2), partitions: 1 + r.Intn(3), rows: 40 + r.Intn(120),
-		shards: 1 + r.Intn(2), reps: 1 + r.Intn(2), maxBlock: 2 + r.Intn(20), depth: 1 + r.Intn(3), maxRows: []int{50000, 25}[r.Intn(2)],
+		shards: min(2, 1+r.Intn(4)), reps: 1 + r.Intn(2), maxBlock: 2 + r.Intn(20), depth: 1 + r.Intn(3), maxRows: []int{50000, 25}[r.Intn(2)],
 		span: 2*time.Hour + time.Duration(r.Int63n(int64(4*time.Hour))), window: 100000,
-		pMid: r.Float64() * 0.15, handoffEvery: 10*time.Minute + time.Duration(r.Int63n(int64(80*time.Minute))), events: 1 + r.Intn(4)}
+		pMid: r.Float64() * 0.15, handoffEvery: 10*time.Minute + time.Duration(r.Int63n(int64(80*time.Minute))), events: 2 + r.Intn(4)}
 	shortest := time.Hour
 	for s := 0; s < sc.shards; s++ {
 		d := []time.Duration{0, 8 * time.Second, 20 * time.Second, time.Minute, 4 * time.Minute}[r.Intn(5)]
@@ -164,6 +167,8 @@ func newStatesSim(sc statesScenario, rc *reach) *statesSim {
 		rng: rand.New(rand.NewSource(sc.seed * 7919)), failed: map[identity]bool{}, badSet: map[identity]bool{}, decSet: map[identity]bool{}, dead: map[int]bool{}}
 	h.fake = newFakeR(clock, sc.seed*31+1, sc.shards, sc.reps, sc.faults)
 	h.fake.useStates(sc.seed*131+7, sc.window, time.Hour, sc.pPartial)
+	// other INSERTs: the two days of the log, and late data of an older day
+	h.fake.states.days = []int{20260101, 20260102, 20260102, 20251231}
 	s := &statesSim{harness: h, st: sc, slots: make([]*proc, sc.procs), live: make([]bool, sc.procs), avail: make([]int64, sc.partitions),
 		ended: make(chan struct{}), reach: rc}
 	midnight := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).Unix()
@@ -512,7 +517,10 @@ func (s *statesSim) operate() {
 		s.kparts[p].owner = -1
 		s.mu.Unlock()
 	}
-	del, lose, rewind := s.chance(0.6), s.chance(0.5), s.chance(0.6)
+	if s.chance(0.2) {
+		s.dropDay()
+	}
+	del, lose, rewind := s.chance(0.5), s.chance(0.5), s.chance(0.8)
 	for p := range s.kparts {
 		s.mu.Lock()
 		have, committed := s.avail[p], s.kparts[p].committed
@@ -562,7 +570,7 @@ func (s *statesSim) operate() {
 	if s.chance(0.5) {
 		time.Sleep(s.dur(time.Second, 25*time.Minute)) // Connect stays stopped, other INSERTs go on
 	}
-	if s.chance(0.35) {
+	if s.chance(0.5) {
 		// the shard fails during the replay
 		s.loops.Add(1)
 		go func() {
@@ -577,6 +585,39 @@ func (s *statesSim) operate() {
 	}
 	for p := range s.kparts {
 		s.handoff(int32(p), -1)
+	}
+}
+
+// dropDay: a day's partition is dropped on raw, on every shard or on one, the rollups' rows of it are deleted
+// and the group goes back to the first of the rows that are gone.
+func (s *statesSim) dropDay() {
+	day, only := 0, -1
+	s.draw(func(r *rand.Rand) {
+		rows := s.kparts[r.Intn(len(s.kparts))].rows
+		day = Day(rows[r.Intn(len(rows))].Time, time.UTC)
+		if r.Intn(3) == 0 {
+			only = r.Intn(s.st.shards)
+		}
+	})
+	s.reach.add("drop_partition_raw", 1)
+	dropped := func(p int32, o, t int64) bool {
+		return Day(t, time.UTC) == day && (only < 0 || ShardOf(p, o, UniformWeights(s.st.shards)) == only)
+	}
+	for shard := 0; shard < s.st.shards; shard++ {
+		if only < 0 || shard == only {
+			s.fake.dropRawPartition(shard, day)
+		}
+	}
+	s.fake.deleteRollups(func(id identity) bool { return dropped(id.p, id.o, id.t) })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, kp := range s.kparts {
+		for _, r := range kp.rows[:kp.committed] {
+			if dropped(r.Partition, r.Offset, r.Time) {
+				kp.committed = r.Offset
+				break
+			}
+		}
 	}
 }
 
