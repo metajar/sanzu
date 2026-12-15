@@ -130,18 +130,16 @@ The realistic case: bad data reached a recent day, you delete that day's raw row
 ClickHouse keeps the deduplication record of an INSERT after its rows are deleted, for
 `replicated_deduplication_window_seconds` (3,600 s: the ClickHouse 26.8 default, which migration 0216 sets explicitly with the 250,000-block window). The sink's tokens
 repeat per cell, so rows written in the last hour leave records without rows behind ("ghosts"). An INSERT that lands on a ghost is
-deduplicated: it returns OK and stores nothing. The sink waits one settle (about 10 s), takes the next index and tries again, so a replay
-climbs the ghosts at about 10 s each, per partition-day-shard cell and per Connect process. An index is taken as a ghost only when Keeper lists no
-committed part of the day that the lookup did not read, and passing a ghost already recorded also needs every replica of the shard that Keeper knows to answer, so a
-climb waits while such a replica is down. Nothing is lost or stored twice; the partitions lag
-(`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](operations-runbook.md#sanzusinkghostclimb)).
+deduplicated: it returns OK and stores nothing. Within one claim the sink waits one settle (about 10 s), takes the next index and tries again.
+An index is taken as a ghost only when Keeper lists no committed part of the day that the lookup did not read. A ghost is **not carried to the
+next claim**: every claim starts from what its own lookup shows, so two writers with exact views choose the same index. Within a claim the sink
+holds when a ghost it skipped may expire before the claim's last possible identical re-send. So a replay that starts while ghosts are alive
+**stalls until their records expire, up to about 1 hour plus 11 minutes** (the deduplication window, plus `identical_retry_timeout` and
+a minute of clock skew), per cell, all partitions in parallel. Nothing is lost or stored twice; the partitions lag, `SanzuSinkPartitionBlocked`
+fires, and the wait shows as `reason=window_edge` or as a ghost hold in Connect's log
+(`sanzu_sink_ghost_bumps_total`, [SanzuSinkGhostClimb](operations-runbook.md#sanzusinkghostclimb)); no record is lost within Kafka's retention.
 
-How long that takes, reasoned from the index rule and not measured as a backfill: typically about nothing, because the records still alive sit at the top of the
-index range (the last hour's INSERTs), and a replay that restarts at index 0 rarely climbs that high before they expire. The worst case is about an hour per cell, all partitions in
-parallel, after which the records have expired. Measured on smaller cases: 20 ghosts cost 168 s of stall summed over 6
-claims (57 s at most for one claim), and a simulated 66 ghosts cost 11 minutes.
-
-To avoid the stall, stop Connect, wait 1 hour (plus a few minutes for ClickHouse's cleanup thread), then delete and replay. Do nothing to Keeper's
+**Recommended: stop Connect, wait out the deduplication window (1 hour plus 11 minutes), then delete and replay.** Do nothing to Keeper's
 records instead: the tables deduplicate each against their own records, so records cleared on some and not others can leave the rollups double-counted or
 short. Why the rollups of the range have to be deleted too is in the
 [runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
@@ -175,7 +173,7 @@ Besides the conditions above, exactly-once rests on these, and can fail when the
   Keeper lists no committed part of the day that no answering replica holds, is taken to have no rows. This rests on Keeper listing every
   committed part: a part's node and its deduplication record are written in one multi-request (from a reading of the ClickHouse 26.8.55.16
   source).
-- **The ghost cache is per process**: a restarted Connect climbs the ghosts that are still live again.
+- **Ghosts are not remembered between claims**: a replay that starts while the records of deleted rows are alive waits for them to expire (above).
 
 ### Out of scope
 
