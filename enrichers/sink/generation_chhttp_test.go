@@ -75,17 +75,16 @@ func TestSanzuUnitRoundTrip(t *testing.T) {
 	}
 }
 
-// Only INSERTs that finished count, only of this shard, per generation; a replica without an answer is seen.
+// Only INSERTs that finished count, only of this shard, per generation; a server without an answer is named.
 func TestFinishedUnits(t *testing.T) {
 	for _, tc := range []struct {
 		name, reply string
-		known       bool
+		silent      string
 		n           int
 	}{
-		{"both answered", `{"h":"a","us":["20260301:0:0:5","20260228:3:17:2"]}` + "\n" + `{"h":"b","us":[]}` + "\n", true, 2},
-		{"one did not answer", `{"h":"a","us":["20260301:0:0:5"]}` + "\n", false, 1},
-		{"only another shard's server logged a unit", `{"h":"a","us":[]}` + "\n" + `{"h":"b","us":[]}` + "\n" + `{"h":"c","us":["20260301:0:0:5"]}` + "\n", true, 1},
-		{"one did not answer, another shard's did", `{"h":"a","us":["20260301:0:0:5"]}` + "\n" + `{"h":"c","us":[]}` + "\n", false, 1},
+		{"all answered", `{"h":"a","us":["20260301:0:0:5","20260228:3:17:2"]}` + "\n" + `{"h":"b","us":[]}` + "\n" + `{"h":"c","us":[]}` + "\n", "", 2},
+		{"one did not answer", `{"h":"a","us":["20260301:0:0:5"]}` + "\n" + `{"h":"c","us":[]}` + "\n", "b", 1},
+		{"two did not answer", `{"h":"c","us":["20260301:0:0:5"]}` + "\n", "a b", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := chReply(t, func(q string) string {
@@ -99,10 +98,10 @@ func TestFinishedUnits(t *testing.T) {
 				}
 				return tc.reply
 			})
-			got, known, err := b.FinishedUnits(context.Background(), FinishedQuery{Topic: "flows-raw", Shard: 1, Shards: 3, Replicas: []string{"a", "b"},
+			got, silent, err := b.FinishedUnits(context.Background(), FinishedQuery{Topic: "flows-raw", Shard: 1, Shards: 3, Replicas: []string{"a", "b", "c"},
 				Since: time.Unix(100, 0), Until: time.Unix(200, 0)})
-			if err != nil || known != tc.known || len(got) != tc.n {
-				t.Fatalf("got %+v %v %v", got, known, err)
+			if err != nil || strings.Join(silent, " ") != tc.silent || len(got) != tc.n {
+				t.Fatalf("got %+v, silent %v, %v", got, silent, err)
 			}
 			if got[0] != (FinishedUnit{Day: 20260301, Partition: 0, Gen: 0, Index: 5}) || tc.n > 1 && got[1] != (FinishedUnit{Day: 20260228, Partition: 3, Gen: 17, Index: 2}) {
 				t.Fatalf("got %+v", got)

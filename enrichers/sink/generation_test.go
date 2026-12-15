@@ -114,7 +114,7 @@ func (g *genCH) Insert(ctx context.Context, req InsertRequest) error {
 	return err
 }
 
-func (g *genCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, bool, error) {
+func (g *genCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, []string, error) {
 	if g.cost != nil {
 		g.clock.Add(g.cost(q))
 	}
@@ -122,14 +122,16 @@ func (g *genCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedU
 	defer g.gmu.Unlock()
 	g.reads = append(g.reads, q)
 	if g.logErr != nil {
-		return nil, false, g.logErr
+		return nil, nil, g.logErr
 	}
-	known := true
+	var silent []string
 	down := map[string]bool{}
 	g.mu.Lock()
 	for _, r := range g.allReplicas() {
 		down[r] = g.isDown(r)
-		known = known && !(down[r] && slices.Contains(q.Replicas, r))
+		if down[r] && slices.Contains(q.Replicas, r) {
+			silent = append(silent, r)
+		}
 	}
 	g.mu.Unlock()
 	var out []FinishedUnit
@@ -138,7 +140,7 @@ func (g *genCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedU
 			out = append(out, FinishedUnit{Day: l.ct.day, Partition: l.ct.partition, Gen: l.ct.gen, Index: l.ct.n})
 		}
 	}
-	return out, known, nil
+	return out, silent, nil
 }
 
 type genEnv struct {

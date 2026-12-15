@@ -389,7 +389,7 @@ type RawRow struct {
 type FinishedQuery struct {
 	Topic         string
 	Shard, Shards int      // Shard 0-based
-	Replicas      []string // the shard's: the answer is complete if they all answered; any server's log counts
+	Replicas      []string // every server of the cluster: any of them can have logged an INSERT of the shard
 	Since, Until  time.Time
 }
 
@@ -406,8 +406,8 @@ type FinishedUnit struct {
 type FinishedBackend interface {
 	// FinishedUnits: per (day, partition, generation), the highest index among the INSERTs under unit tokens
 	// of the topic and the shard that finished without an error in [Since, Until). An INSERT that failed may
-	// have used no index, so it never counts. known is false when a replica did not answer.
-	FinishedUnits(ctx context.Context, q FinishedQuery) (units []FinishedUnit, known bool, err error)
+	// have used no index, so it never counts. silent: those of q.Replicas that did not answer.
+	FinishedUnits(ctx context.Context, q FinishedQuery) (units []FinishedUnit, silent []string, err error)
 }
 
 // Backend is the ClickHouse side. The HTTP implementation is NewHTTPBackend;
