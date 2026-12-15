@@ -2,7 +2,6 @@ package sink
 
 import (
 	"fmt"
-	"time"
 )
 
 // What an operator (or an accident) does to the stored rows, and what the fake knows about it.
@@ -71,27 +70,31 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32) {
 		if !cell(l) {
 			continue
 		}
-		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > 10*time.Minute // the history is read again after it is back
+		// A replica that was silent is read again historyRedo after it answers, and the read waits for the next
+		// incremental read (historyTTL): until then the sink may not have seen its rows (history.go).
+		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > historyRedo+historyTTL
 		switch {
 		case !l.finished:
 			cause["failed_inserts_only"] = true // R4: a failed INSERT may have used no index
 		case !up:
 			cause["replica_silent_or_just_back"] = true // R4: a silent replica does not hold; read again later
-		case now.Sub(l.flushed) <= 10*time.Minute:
-			cause["log_row_not_flushed_yet"] = true // the log is flushed every 7.5 s; a row under 10 minutes old may be missed
+		case now.Sub(l.flushed) <= historyTTL:
+			// the sink reads new entries when its newest read is historyTTL old; the overlap (historyOverlap) covers the flush
+			cause["log_row_not_read_yet"] = true
 		default:
 			evidence = true
 		}
 	}
 	for _, l := range f.logs.gone {
 		if l.finished && cell(l.queryRow) {
-			cause["query_log_"+l.why] = true // spec table: query_log rows lost -> rollup short only; a crashed replica lost its unflushed rows
+			cause["query_log_"+map[string]string{"lost": "lost_everywhere", "crash": "crash"}[l.why]] = true // spec table: query_log rows lost -> rollup short only; a crashed replica lost its unflushed rows
 		}
 	}
 	f.truth.reused[k] = f.truth.reused[k] || evidence
 	rule := ""
 	if !evidence {
-		for _, r := range []string{"query_log_lost", "query_log_crash", "replica_silent_or_just_back", "log_row_not_flushed_yet", "failed_inserts_only"} {
+		// a live server that still has the row, silent or not read yet, comes before the rows that are gone
+		for _, r := range []string{"replica_silent_or_just_back", "log_row_not_read_yet", "query_log_lost_everywhere", "query_log_crash", "failed_inserts_only"} {
 			if cause[r] {
 				rule = r
 				break
