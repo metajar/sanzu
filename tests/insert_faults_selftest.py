@@ -162,6 +162,20 @@ for after, want_fail in (("45s", False), ("5s", True)):
     check(len(made) == 1 and (e is not None) == want_fail, "require_shipped_connect, %s after: %r, %d recreated" % (after, e, len(made)))
 f.run, f.container, f.recreate_connect = real_run, real_container, real_recreate
 
+# mv-fail-handover: what the new owner did with each INSERT whose rollup push had failed
+got = f.what_became_of(["a:u1", "a:u2", "a:u3", "a:u4", "a:7:d20261215:g1:u5:s1of1"], "\n".join((
+    'level=info msg="healing rollups: re-sending the identical INSERT of a stored part" part=x token=a:u1',
+    'level=info msg="healing rollups: re-sending the identical INSERT of a stored part" part=y token="a:u2"',
+    'level=warn msg="rows found stored; their rollups may be short and could not be healed" reason=failed token="a:u2"',
+    'level=warn msg="rows found stored; their rollups may be short and could not be healed reason=no_log detail=x '
+    'partition=7 day=20261215 part=z rows=0 token=" @service=benthos')),
+    {"a:u1", "a:u3"})
+check(got == {"unpushed_counted": 2, "unpushed_healed": 1, "unpushed_resent": 1, "unpushed_nothing": 1}, "what_became_of: %r" % got)
+for n, want in ((0, False), (2, True)):
+    got = f.hit_line("mv-fail-handover", ds1, {"window": {"raw_parts_without_rollup_at_the_handover": n}, "stored_at_fault": 600},
+                     {"unpushed_healed": n})
+    check(got[0] is want, "hit_line mv-fail-handover: %r" % (got,))
+
 # duplicates anywhere in raw: none, lasting ones, and ones that go away
 f.ch = lambda *a, **k: "3\t10\n"
 check(f.duplicate_positions() == 3 and f.DUPLICATE_COUNTS[-1]["rows"] == 10, "the whole-table count and its record")

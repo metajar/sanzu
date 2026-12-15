@@ -44,6 +44,9 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
   delete-and-replay
                 the documented operator procedure on a whole hour, with the default --wait-minutes: nothing may be
                 sent before usable_from, then the hour is replayed exactly
+  mv-fail-handover
+                a second Connect stores rows in raw while its push to flows_5m fails (Code 252) and is killed before a
+                retry succeeds; the first one takes its partitions over and must heal those rollups or count them
   shard-down    (SANZU_SHARDS=2 only, else skipped) both replicas of shard 2 stopped for SHARD_DOWN_S while records
                 for both shards are produced: shard 2's records hold with no timeout, shard 1 goes on
 
@@ -128,7 +131,7 @@ EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data"
              "zombie-late", "replica-down-wait", "replica-down-timeout", "group-reset", "replay-late",
              "data-error-bisect", "dlq-replay-twice",
              # new ones at the end: a fault's position is in its exporters' addresses
-             "raise-forgotten", "delete-and-replay", "shard-down"]
+             "raise-forgotten", "delete-and-replay", "shard-down", "mv-fail-handover"]
 ALL_FAULTS = T2_FAULTS + EO_FAULTS
 # at-least-once is the control: accuracy-guard's faults only
 FAULTS = os.environ.get("FAULTS", " ".join(T2_FAULTS if MODE == "at-least-once" else ALL_FAULTS)).split()
@@ -1398,6 +1401,84 @@ def fault_mv_fail(ds, info, kind):
                                 + exceptions_seen(code, since, "clickhouse-02")}
 
 
+def unpushed_tokens(address, since):
+    """{token: raw part} of the INSERTs from `address` that failed with Code 252 since `since`, left a raw part and
+    neither logged a flows_5m part nor succeeded in a retry: raw holds their rows, flows_5m does not."""
+    for r in REPLICAS:
+        system_on(r, "SYSTEM FLUSH LOGS")
+    new_part = ("SELECT query_id%s FROM clusterAllReplicas('sanzu', system.part_log) WHERE event_type = 'NewPart' AND error = 0 "
+                "AND database = 'sanzu' AND table = '%s' AND event_time >= toDateTime(%d)")
+    ins = ("SELECT Settings['insert_deduplication_token'] AS token%s FROM clusterAllReplicas('sanzu', system.query_log) WHERE "
+           "user = 'sanzu_ingest' AND query_kind = 'Insert' AND event_time >= toDateTime(%d) AND %s")
+    return dict(rows(
+        "SELECT token, any(part_name) FROM (%s) AS q INNER JOIN (%s) AS p USING (query_id) WHERE query_id NOT IN (%s) "
+        "AND token != '' AND token NOT IN (%s) GROUP BY token" % (
+            ins % (", query_id", since, "exception_code = 252 AND endsWith(toString(address), ':%s')" % address),
+            new_part % (", part_name", "flows_local", since), new_part % ("", "flows_5m_local", since),
+            ins % ("", since, "type = 'QueryFinish'"))))
+
+
+def what_became_of(tokens, log_text, resent):
+    """How the new owner dealt with each token of unpushed_tokens: counted (its log says the rollups could not be healed),
+    healed (it re-sent that INSERT to heal, and did not count it after), resent (an INSERT of its own with the same
+    token succeeded), or nothing. A count for a merged part names no token: it stands for its partition and day."""
+    healing, counted, cells = set(), set(), set()
+    for l in log_text.splitlines():
+        m = re.search(r'token="?([^\s"]+)', l)
+        if m and "healing rollups" in l:
+            healing.add(m.group(1))
+        elif "could not be healed" in l:
+            c = re.search(r"partition=(\d+) day=(\d+)", l)
+            if m:
+                counted.add(m.group(1))
+            elif c:
+                cells.add(":%s:d%s:" % c.groups())
+    out = {"counted": 0, "healed": 0, "resent": 0, "nothing": 0}
+    for t in tokens:
+        out["counted" if t in counted else "healed" if t in healing else "resent" if t in resent
+            else "counted" if any(c in t for c in cells) else "nothing"] += 1
+    return {"unpushed_" + k: v for k, v in out.items()}
+
+
+def fault_mv_fail_handover(ds, info, meter):
+    """A rollup push fails while the partition moves: the second Connect stores rows in raw, its push to flows_5m fails
+    (Code 252, parts_to_throw_insert = 1), and it is killed before a retry can succeed. The first Connect, alive all
+    the time, takes its partitions over, finds rows stored that it did not send, and must heal their rollups or count
+    them."""
+    start_backlog(ds)
+    info["stored_at_fault"] = wait_part_stored(ds)
+    name, url = start_clone(meter, "leaver")
+    wait_clone_consuming(url)
+    still_inserting(ds, info, "before_the_failure")
+    address, since = container_ip(name), server_time() - 2
+    try:
+        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu MODIFY SETTING parts_to_throw_insert = 1")
+        try:
+            wait("no INSERT of the second Connect left raw rows without their rollup",
+                 lambda: unpushed_tokens(address, since), 60, every=1)
+        except Fail as e:
+            raise Miss(str(e))
+        run(["docker", "kill", "--signal", "KILL", name])
+        killed = server_time()
+        time.sleep(3)  # its INSERTs on the server end, while the push still fails
+        left_behind = unpushed_tokens(address, since)
+    finally:
+        ch("ALTER TABLE sanzu.flows_5m_local ON CLUSTER sanzu RESET SETTING parts_to_throw_insert")
+    info["window"]["raw_parts_without_rollup_at_the_handover"] = len(left_behind)
+    log_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(killed))
+
+    def evidence():
+        for r in REPLICAS:
+            system_on(r, "SYSTEM FLUSH LOGS")
+        resent = {r[0] for r in rows(
+            "SELECT DISTINCT Settings['insert_deduplication_token'] FROM clusterAllReplicas('sanzu', system.query_log) WHERE "
+            "user = 'sanzu_ingest' AND query_kind = 'Insert' AND type = 'QueryFinish' AND event_time >= toDateTime(%d)" % killed)}
+        p = subprocess.run(["docker", "logs", "--since", log_since, container("connect")], capture_output=True, text=True,
+                           timeout=60)
+        return what_became_of(left_behind, p.stdout + p.stderr, resent)
+    info["evidence"] = evidence
+
+
 def fault_midnight(ds, info, meter):
     """Records straddle a day boundary inside one block; Connect is killed mid-run and the next one
     cuts its blocks differently (other CONNECT_INPUT_BATCH_COUNT), so the replay's blocks and claims
@@ -2645,6 +2726,7 @@ WINDOW_FAULTS = ("keeper-stall-nodedup", "replay-late")  # lower the dedup windo
 ALLOW = {
     "ch-kill": {"rollups_unverified"},  # a crash between the raw and the MV commit (#104661)
     "mv-fail-data": {"rollups_unverified", "rollup_short:all"},
+    "mv-fail-handover": {"rollups_unverified", "rollup_short:all"},  # short only when counted, as below
     # a hard stop during an unknown INSERT may leave the rollups short: allowed only when counted
     # (judge_exactly_once requires rollups_unverified > 0 for any short rollup)
     "sigterm-during-unknown-insert": {"rollups_unverified", "rollup_short:all"},
@@ -2729,6 +2811,11 @@ def hit_line(fault, ds, info, note):
     if fault == "catch-up":
         return "stored_at_the_start" in w, "%s of %d records after Connect's first fetch" % (
             left(w.get("stored_at_the_start")), ds.n)
+    if fault == "mv-fail-handover":
+        n = get("raw_parts_without_rollup_at_the_handover")
+        return n > 0, "%d raw parts of the killed Connect had no flows_5m part at the handover: %s; %s before it" % (
+            n, ", ".join("%d %s" % (note.get("unpushed_" + k, 0), k) for k in ("healed", "counted", "resent", "nothing")),
+            left(w.get("stored_before_the_failure")))
     if fault.startswith("mv-fail-"):
         n = sum(v for k, v in note.items() if k.startswith("inserts_failed_with_code_"))
         return n > 0, "%d INSERTs failed on flows_5m, %s before it" % (n, at)
@@ -2881,6 +2968,11 @@ def judge_exactly_once(fault, ds, part, note, info):
         need.append((not short or sk.get("rollups_unverified", 0) > 0,
                      "a rollup is short (%s) and sanzu_sink_rollups_unverified_total is 0: the shortfall was neither "
                      "healed nor counted" % ", ".join("%s on %s" % (d["table"], d["replica"]) for d in short)))
+    if fault == "mv-fail-handover":
+        short = [d for d in note.get("reconcile", {}).get("divergence", ()) if max(d["raw_minus_rollup"]) > 0]
+        need.append((not (short or note.get("rollup_findings")) or not note.get("unpushed_nothing"),
+                     "a rollup is short and the new owner neither healed, counted nor re-sent %s of the killed Connect's "
+                     "INSERTs" % note.get("unpushed_nothing")))
     if fault == "mv-fail-transient":
         need.append((sk.get("rollups_unverified", 0) == 0, "transient MV failure left rollups_unverified > 0"))
     if fault == "replica-down-wait":
@@ -2950,7 +3042,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
          # replay-late: the unit-token sink drains 600k before the second Connect has joined and the group is
          # stable (3 of 3 misses, 2026-12-15), so the victim's partitions are all committed by the freeze
          else 1500000 if "RECORDS" not in os.environ and (
-             fault == "replay-late" or fault in REBALANCE_FAULTS + ("ch-kill",) and MODE == "exactly-once")
+             fault == "replay-late" or fault in REBALANCE_FAULTS + ("ch-kill", "mv-fail-handover") and MODE == "exactly-once")
          else 600000 if "RECORDS" not in os.environ and (
              (fault in ("stall", "keeper-stall", "keeper-stall-nodedup", "mv-fail-transient", "mv-fail-data", "replica-down-wait", "replica-down-timeout") and MODE == "exactly-once")
              # connect-kill freezes Connect while it is still inserting: at-least-once stores 150k before that too
@@ -2988,6 +3080,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
                  "keeper-unknown": lambda: fault_keeper_unknown(ds, info),
                  "sigterm-during-unknown-insert": lambda: fault_sigterm_unknown(ds, info, meter),
                  "catch-up": lambda: fault_catch_up(ds, info, meter),
+                 "mv-fail-handover": lambda: fault_mv_fail_handover(ds, info, meter),
                  "mv-fail-transient": lambda: fault_mv_fail(ds, info, "transient"),
                  "mv-fail-data": lambda: fault_mv_fail(ds, info, "data"),
                  "midnight": lambda: fault_midnight(ds, info, meter),
