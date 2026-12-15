@@ -704,11 +704,11 @@ def connect_metric(name, label):
 
 
 def insert_errors():
-    """Failed batch INSERT attempts counted by Connect (exactly-once: by the sink, sanzu_sink_errors_total)."""
+    """Failed batch INSERT attempts of Connect. Exactly-once: the sink's log lines with op=insert, since its counter
+    (sanzu_sink_errors_total) also counts failed lookups: a ch-kill that had only hit a lookup passed as a hit."""
     if MODE == "exactly-once":
-        with urllib.request.urlopen(CONNECT_URL + "/metrics", timeout=5) as r:
-            text = r.read().decode()
-        return int(sum(float(l.split()[-1]) for l in text.splitlines() if l.startswith("sanzu_sink_errors_total")))
+        p = subprocess.run(["docker", "logs", container("connect")], capture_output=True, text=True, timeout=60)
+        return sum("clickhouse error" in l and "op=insert" in l for l in (p.stdout + p.stderr).splitlines())
     return connect_metric("output_error", "clickhouse")
 
 
@@ -752,6 +752,35 @@ def wait_part_stored(ds):
     return n
 
 
+def wait_insert_running(timeout=30):
+    """Wait (a miss is not an error here) until an INSERT of Connect runs on clickhouse-01."""
+    deadline = time.time() + timeout
+    while time.time() < deadline and not int(rows(
+            "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
+            "'INSERT INTO sanzu.flows%' AND elapsed > 0.05")[0][0]):
+        time.sleep(0.05)
+
+
+def inserts_across(t0, t1):
+    """INSERTs of the sink that had started by t0 and ended (or failed) after t1 (epoch seconds), on any replica:
+    the ones in flight during a pause from t0 to t1."""
+    n = 0
+    for r in REPLICAS:
+        system_on(r, "SYSTEM FLUSH LOGS")
+        n += int(rows("SELECT count() FROM remote('%s', system.query_log) WHERE user = 'sanzu_ingest' AND query_kind = "
+                      "'Insert' AND type != 'QueryStart' AND event_time >= toDateTime(%d) AND "
+                      "toUnixTimestamp64Micro(query_start_time_microseconds) <= %d AND "
+                      "toUnixTimestamp64Micro(event_time_microseconds) >= %d"
+                      % (r, int(t1) - 5, t0 * 1e6, t1 * 1e6))[0][0])
+    return n
+
+
+def stored_uncommitted(ds):
+    """Stored records at or above their partition's committed offset, with Connect dead: the next one replays them."""
+    committed = wait("cannot read committed offsets", committed_offsets, 60)
+    return sum(ds.offset[i][1] >= committed.get(ds.offset[i][0], 0) for i in ds.stored_ids())
+
+
 KILL_ATTEMPTS = int(os.environ.get("KILL_ATTEMPTS", "3"))
 
 
@@ -774,11 +803,7 @@ def fault_ch_kill(ds, info):
     for attempt in range(1, KILL_ATTEMPTS + 1):
         # kill while an INSERT of Connect is on the server, so the kill hits one (INSERTs are short: killing at an
         # arbitrary moment often lands between two of them)
-        deadline = time.time() + 20
-        while time.time() < deadline and not int(rows(
-                "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
-                "'INSERT INTO sanzu.flows%' AND elapsed > 0.05")[0][0]):
-            time.sleep(0.05)
+        wait_insert_running(20)
         run(["docker", "kill", cid])
         killed = time.time()
         global CH_CRASHED_AT
@@ -830,11 +855,7 @@ def pause_mid_stream(ds, info, service, after_start=None):
         if service == "clickhouse-01":
             # pause while an INSERT of Connect is on this server (the sink also writes to clickhouse-02, so a
             # pause at an arbitrary moment often finds nothing in flight here)
-            deadline = time.time() + 30
-            while time.time() < deadline and not int(rows(
-                    "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
-                    "'INSERT INTO sanzu.flows%' AND elapsed > 0.05")[0][0]):
-                time.sleep(0.05)
+            wait_insert_running()
         run(["docker", "pause", cid])
         time.sleep(STALL_S)
         run(["docker", "unpause", cid])
@@ -930,10 +951,14 @@ def fault_connect_kill_ch_down(ds, info):
     info["stored_at_fault"] = len(stored)
     if (window["inserts_acked_at_kill"] or not window["insert_connections_at_kill"]
             or window["fetched_at_kill"] <= len(stored)):
-        raise Fail("connect-kill-ch-down missed its window: it needs records fetched and not "
-                   "stored, an INSERT connection and no INSERT answered (%s)" % window)
+        missed = window
+    else:
+        missed = None
     run(["docker", "start", connect])
     wait_healthy("connect")
+    if missed:  # after the restart, so that this attempt drains and is judged
+        raise Miss("connect-kill-ch-down missed its window: it needs records fetched and not "
+                   "stored, a connection to ClickHouse and no INSERT answered (%s)" % missed)
 
 
 NO_PROGRESS_S = int(os.environ.get("NO_PROGRESS_S", "120"))
@@ -1248,16 +1273,16 @@ def fault_keeper_unknown(ds, info):
     finally:
         for f in fps:
             eo_lib.failpoint(system_on, "clickhouse-01", f, on=False)
-    # the fault proves something only if the part of a 319 INSERT really committed (NewPart in
-    # part_log under the same query id, on the replica that answered 319)
+    # reported, not judged: did the part of the 319 / 159 INSERT really commit (NewPart in
+    # part_log under the same query id, on the replica that answered)
     system_on("clickhouse-01", "SYSTEM FLUSH LOGS")
     committed = int(rows(
-        "SELECT count() FROM remote('clickhouse-01', system.query_log) q WHERE q.exception_code = 319 "
+        "SELECT count() FROM remote('clickhouse-01', system.query_log) q WHERE q.exception_code IN (319, 159) "
         "AND q.event_time >= toDateTime(%d) AND q.query_kind = 'Insert' AND q.query_id IN "
         "(SELECT query_id FROM remote('clickhouse-01', system.part_log) WHERE event_type = 'NewPart' "
         "AND event_time >= toDateTime(%d))" % (since, since))[0][0])
     info["window"] = {"unknown_status_inserts": got, "code_319": exceptions_seen(319, since),
-                      "code_159": exceptions_seen(159, since), "code_319_with_committed_part": committed}
+                      "code_159": exceptions_seen(159, since), "unknown_inserts_with_committed_part": committed}
     info["committed_part_required"] = True
     info["evidence"] = lambda: {"inserts_with_code_319": exceptions_seen(319, since),
                                 "inserts_with_code_159": exceptions_seen(159, since)}
@@ -1270,6 +1295,7 @@ def fault_catch_up(ds, info, meter):
     the drain time (Connect's start to the committed end)."""
     cid = container("connect")
     start_backlog(ds)
+    still_inserting(ds, info, "at_the_start")
     started = time.time()
     t_start = json.loads(run(["docker", "inspect", cid]))[0]["State"]["StartedAt"]
 
@@ -1281,11 +1307,11 @@ def fault_catch_up(ds, info, meter):
     drained = time.time() - started
     st = json.loads(run(["docker", "inspect", cid]))[0]
     info["stored_at_fault"] = ds.n
-    info["window"] = {
+    info["window"].update({
         "records": ds.n, "drain_seconds_from_first_fetch": round(drained), "oom_killed": st["State"]["OOMKilled"],
         "restart_count": st["RestartCount"], "started_at": t_start, "memory_limit_bytes": st["HostConfig"]["Memory"],
         "peak_rss_mib": connect_peak_mib(),
-        "rows_per_second": round(ds.n / drained) if drained else None}
+        "rows_per_second": round(ds.n / drained) if drained else None})
     if st["State"]["OOMKilled"] or st["RestartCount"]:
         raise Fail("catch-up: Connect was OOM-killed or restarted (%s)" % info["window"])
 
@@ -1306,6 +1332,10 @@ def fault_sigterm_unknown(ds, info, meter):
             "SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE 'INSERT INTO sanzu.flows%' "
             "AND elapsed > 3")[0][0]) > 0, 120, every=0.5)
         info["stored_at_fault"] = wait_part_stored(ds)
+        hung = int(rows("SELECT count() FROM remote('clickhouse-01', system.processes) WHERE query LIKE "
+                        "'INSERT INTO sanzu.flows%' AND elapsed > 3")[0][0])
+        if not hung:  # it may have ended while the 15 % were waited for
+            raise Miss("sigterm-during-unknown-insert: the hung INSERT had ended before Connect was stopped")
         t0 = time.time()
         if hard:
             run(["docker", "kill", "--signal", "KILL", container("connect")])
@@ -1321,9 +1351,7 @@ def fault_sigterm_unknown(ds, info, meter):
     )[0][0]) == 0, 120, every=1)
     run(["docker", "start", container("connect")])
     wait_healthy("connect")
-    # evidence: an INSERT really hung on the failpoint when Connect stopped (waited for above); with SIGKILL the server
-    # logs no 159/319 for it, so the sink's heal/unverified counters after the restart are in the report instead
-    hung = 1
+    # with SIGKILL the server logs no 159/319 for the hung INSERT, so the evidence is the count just before the stop
     info["evidence"] = lambda: {"insert_hung_at_stop": hung,
                                 "inserts_with_code_159": exceptions_seen(159, since),
                                 "inserts_with_code_319": exceptions_seen(319, since)}
@@ -1369,10 +1397,12 @@ def fault_midnight(ds, info, meter):
     run(["docker", "kill", "--signal", "KILL", cid])
     time.sleep(2)
     stored = ds.stored()
-    info["window"] = {"stored_at_kill": stored}
+    info["window"] = {"stored_at_kill": stored, "stored_but_uncommitted": stored_uncommitted(ds)}
     recreate_connect({"CONNECT_INPUT_BATCH_COUNT": "3331", "CONNECT_INPUT_BATCH_PERIOD": "2s"})
     if not 0 < stored < ds.n and not ds.alternate:  # the 200-row case is a correctness check: no kill window needed
         raise Miss("midnight missed its window: %d of %d records stored at the kill" % (stored, ds.n))
+    if not info["window"]["stored_but_uncommitted"]:
+        raise Miss("%s: no stored record was uncommitted at the kill: nothing is replayed in other blocks" % info["fault"])
     days = int(ch("SELECT uniqExact(toYYYYMMDD(time_received)) FROM %s WHERE %s" % (RAW, ds.where)))
     info["window"]["day_partitions_in_raw"] = days
     if days != 2 and not os.environ.get("SABOTAGE"):
@@ -1418,8 +1448,10 @@ def fault_rebalance_stall(ds, info, meter):
     info["stored_at_fault"] = wait_part_stored(ds)
     still_inserting(ds, info, "before_the_pause")
     cids = [container(r) for r in REPLICAS]
+    wait_insert_running()
     for c in cids:
         run(["docker", "pause", c])
+    paused = time.time()
     try:
         name, url = start_clone(meter, "join")
         try:
@@ -1429,10 +1461,32 @@ def fault_rebalance_stall(ds, info, meter):
                        % e)
         time.sleep(REBALANCE_STALL_S)
     finally:
+        unpaused = time.time()
         for c in cids:
             run(["docker", "unpause", c])
     wait_healthy(*REPLICAS)
+    time.sleep(3)  # the INSERTs that were in flight end
+    info["window"]["inserts_in_flight_during_the_pause"] = inserts_across(paused, unpaused)
     info["window"]["second_connect_fetched"] = clone_metric(url, "input_received", "flows_raw")
+
+
+def late_inserts(proxy_ip, clone_ip, since, joined):
+    """The delayed Connect's INSERTs that reached clickhouse-01 after the second one had joined, and how many of them
+    for a partition the second one had written to before (the true zombies)."""
+    system_on("clickhouse-01", "SYSTEM FLUSH LOGS")
+    got = rows("SELECT splitByChar(':', Settings['insert_deduplication_token'])[2] AS p, endsWith(toString(address), '%s') "
+               "AS late, toUnixTimestamp64Micro(query_start_time_microseconds) AS t FROM remote('clickhouse-01', "
+               "system.query_log) WHERE user = 'sanzu_ingest' AND query_kind = 'Insert' AND type != 'QueryStart' AND "
+               "event_time >= toDateTime(%d) AND (late OR endsWith(toString(address), '%s')) ORDER BY t"
+               % (proxy_ip, since, clone_ip))
+    first, late, zombies = {}, 0, 0  # partition -> the second Connect's first INSERT
+    for p, is_late, at in got:
+        if is_late == "0":
+            first.setdefault(p, int(at))
+        elif int(at) > joined * 1e6:
+            late += 1
+            zombies += p in first
+    return {"delayed_inserts_after_the_join": late, "of_them_for_a_partition_the_second_had_written": zombies}
 
 
 def fault_zombie_late(ds, info, meter):
@@ -1444,10 +1498,14 @@ def fault_zombie_late(ds, info, meter):
     info["stored_at_fault"] = wait_part_stored(ds)
     still_inserting(ds, info, "before_the_delay")
     t.toxic("latency", "upstream", latency=ZOMBIE_DELAY_MS)
+    since = time.time()
     time.sleep(2)
-    name, url = start_clone(meter, "late")
+    # straight to ClickHouse: through the proxy its own INSERTs would be as late as the zombie's
+    name, url = start_clone(meter, "late", env={"CLICKHOUSE_URLS": "http://clickhouse-01:8123"})
     wait_clone_consuming(url)
+    joined = time.time()
     time.sleep(ZOMBIE_DELAY_MS / 1000.0 + 5)
+    info["window"].update(late_inserts(container_ip(t.name), container_ip(name), since, joined))
     t.clear()
     info["window"]["second_connect_fetched"] = clone_metric(url, "input_received", "flows_raw")
 
@@ -2590,6 +2648,91 @@ DUPLICATE_COUNTS = []  # every whole-table count: {"fault", "seconds", "rows"}, 
 DUPLICATE_COUNT_SLOW_S = 10
 
 
+def hit_line(fault, ds, info, note):
+    """(did the fault hit live work, what shows it): the fault's evidence line. False is a Miss. Pure: from what the
+    fault measured, so a green fault says what its green is worth."""
+    w = dict(info.get("window") or {})
+    left = lambda n: "?% unstored" if n is None else "%d%% unstored" % round(100 * (1 - n / ds.n))  # noqa: E731
+    at = left(info.get("stored_at_fault"))
+    dedup = sum((note.get("deduplicated_parts") or {}).values())
+    get = lambda k: w.get(k) or 0  # noqa: E731
+    failed = lambda: note.get("server_inserts_failed", 0) + note.get("server_inserts_finished_after_30s", 0)  # noqa: E731
+    if fault in ("retry-block", "retry-block-restart"):
+        return dedup > 0, "%d INSERTs of the same 4 blocks, %d parts deduplicated" % (info["inserts_sent"], dedup)
+    if fault == "ch-kill":
+        parts, errors = note.get("unfinished_insert_parts", 0), note.get("connect_failed_batches", 0)
+        return parts + errors > 0, "%d unfinished INSERT parts on the killed server, %d INSERTs failed in Connect, %s at " \
+            "15%% mark, %d kill(s)" % (parts, errors, at, len(w.get("kill_attempts", ())))
+    if fault == "connect-kill":
+        return get("stored_but_uncommitted") > 0, "%d records stored but not committed at the kill, %s" % (
+            get("stored_but_uncommitted"), at)
+    if fault == "connect-kill-ch-down":
+        return get("fetched_at_kill") > 0 and not get("inserts_acked_at_kill"), "%d records fetched and none answered at " \
+            "the kill, %s" % (get("fetched_at_kill"), at)
+    if fault in ("stall", "keeper-stall", "keeper-stall-nodedup"):
+        n = failed() + note.get("connect_failed_batches", 0)
+        return n > 0, "%d INSERTs failed or took over 30 s in the pause, %s before it" % (n, at)
+    if fault == "lost-reply":
+        return note.get("deduplicated_resends", 0) > 0, "%d parts of re-sent INSERTs deduplicated after lost replies, %s" % (
+            note.get("deduplicated_resends", 0), at)
+    if fault == "keeper-unknown":
+        return get("unknown_status_inserts") > 0, "%d INSERT(s) ended with an unknown outcome (319: %d, 159: %d), part " \
+            "committed in %d, %d parts deduplicated" % (get("unknown_status_inserts"), get("code_319"), get("code_159"),
+                                                       get("unknown_inserts_with_committed_part"), dedup)
+    if fault == "sigterm-during-unknown-insert":
+        return note.get("insert_hung_at_stop", 0) > 0, "%d INSERT(s) hung when Connect stopped, %s" % (
+            note.get("insert_hung_at_stop", 0), at)
+    if fault == "catch-up":
+        return "stored_at_the_start" in w, "%s of %d records after Connect's first fetch" % (
+            left(w.get("stored_at_the_start")), ds.n)
+    if fault.startswith("mv-fail-"):
+        n = sum(v for k, v in note.items() if k.startswith("inserts_failed_with_code_"))
+        return n > 0, "%d INSERTs failed on flows_5m, %s before it" % (n, at)
+    if fault in ("midnight", "midnight-alt"):
+        return get("stored_but_uncommitted") > 0, "%d records stored but not committed at the kill, %s" % (
+            get("stored_but_uncommitted"), left(w.get("stored_at_kill")))
+    if fault == "rebalance-stall":
+        n = get("inserts_in_flight_during_the_pause")
+        return n > 0, "%d INSERTs in flight during the pause, %s before it, second Connect fetched %d" % (
+            n, left(w.get("stored_before_the_pause")), get("second_connect_fetched"))
+    if fault == "zombie-late":
+        n = get("delayed_inserts_after_the_join")
+        return n > 0, "%d delayed INSERTs landed after the join, %d of them for a partition the second Connect had " \
+            "written, %s before the delay" % (n, get("of_them_for_a_partition_the_second_had_written"),
+                                              left(w.get("stored_before_the_delay")))
+    if fault in REBALANCE_FAULTS:
+        when = "before_the_leave" if "stored_before_the_leave" in w else "at_the_join"
+        return "stored_" + when in w, "%s %s, second Connect fetched %d" % (
+            left(w.get("stored_" + when)), when.replace("_", " "), get("second_connect_fetched"))
+    if fault in ("replica-down-wait", "replica-down-timeout"):
+        n = get("uncommitted_parts_only_on_clickhouse_01")
+        return n > 0, "%d uncommitted (part, partition) pairs only on the stopped replica, %s at the kill%s" % (
+            n, left(w.get("stored_at_kill")), ", held %d s" % info["timeout_check"]["blocked_visibility_s"]
+            if "timeout_check" in info else ", alert fired" if "firing" in info.get("alert_states", ()) else "")
+    if fault == "group-reset":
+        n = get("connect_own_rows_total") and w["connect_own_rows_total"].get("already_stored", 0)
+        return n >= ds.n, "%d rows replayed and found stored, of %d records" % (n, ds.n)
+    if fault == "replay-late":
+        n = get("stored_but_uncommitted_on_them")
+        return n > 0, "%d records of the killed Connect stored but not committed, deduplication window 0, %s" % (n, at)
+    if fault == "data-error-bisect":
+        return note.get("data_errors_seen", 0) > 0, "%d INSERTs failed with the data error" % note.get("data_errors_seen", 0)
+    if fault == "dlq-replay-twice":
+        n = [sum(int(x) for l in w.get(k, ()) for x in re.findall(r"\breplayed=(\d+)", l)) for k in ("replay_1", "replay_2")]
+        return min(n) > 0, "DLQ rows sent by replay 1 / 2: %d / %d" % tuple(n)
+    if fault == "raise-forgotten":
+        return bool(w.get("deleted_units")), "deleted unit(s) %s replayed without a raise, held %d s" % (
+            json.dumps(w.get("deleted_units")), get("held_s"))
+    if fault == "delete-and-replay":
+        return bool(w.get("replayed_from")), "the hour's %d records deleted and replayed from %d partitions, held: %s" % (
+            ds.n, len(w.get("replayed_from") or ()), json.dumps(w.get("blocked_max_s_by_reason")))
+    if fault == "shard-down":
+        return get("partitions_with_shard_2_records") > 0, "%d partitions had records for the stopped shard, %s at the " \
+            "stop, down %d s, held: %s" % (get("partitions_with_shard_2_records"), at, get("down_for_s"),
+                                          json.dumps(w.get("blocked_max_s_by_reason")))
+    return False, "no evidence defined for this fault"
+
+
 def duplicate_positions():
     """Rows of the whole raw table, live traffic included, beyond the first of their Kafka position (one replica per
     shard; rows without a position do not count)."""
@@ -2749,15 +2892,17 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
          else 24000 if fault in ("raise-forgotten", "shard-down")
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
-         # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
+         # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT; ch-kill's
+         # three kills did not fit into 600k (the first or second one missed in 3 of 7 attempts up to 2026-12-15)
+         # keeper-stall, mv-fail: 150k were all stored at the fault, which then hit live traffic only, or nothing
          # stall: enough backlog left for another pause when the first one falls between two INSERTs
          # replica-down: stored rows must still be uncommitted at the kill; 150k drain before it on a warm stack
          # replay-late: the unit-token sink drains 600k before the second Connect has joined and the group is
          # stable (3 of 3 misses, 2026-12-15), so the victim's partitions are all committed by the freeze
          else 1500000 if "RECORDS" not in os.environ and (
-             fault == "replay-late" or fault in REBALANCE_FAULTS and MODE == "exactly-once")
+             fault == "replay-late" or fault in REBALANCE_FAULTS + ("ch-kill",) and MODE == "exactly-once")
          else 600000 if "RECORDS" not in os.environ and (
-             (fault in ("ch-kill", "stall", "replica-down-wait", "replica-down-timeout") and MODE == "exactly-once")
+             (fault in ("stall", "keeper-stall", "keeper-stall-nodedup", "mv-fail-transient", "mv-fail-data", "replica-down-wait", "replica-down-timeout") and MODE == "exactly-once")
              # connect-kill freezes Connect while it is still inserting: at-least-once stores 150k before that too
              # replay-late too, after a second Connect has joined: 150k are all committed by then
              or fault in ("connect-kill", "replay-late"))
@@ -2917,6 +3062,13 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
             # instead of finishing it late, so there is no lost reply here (lost-reply covers it); the evidence is
             # the sink's counted failed INSERTs
             missed, miss_load = "the sink counted no failed INSERT (sanzu_sink_errors_total): the stall hit nothing", host_load()
+    if not missed:
+        hit, note["hit"] = hit_line(fault, ds, info, note)
+        if not hit:
+            missed, miss_load = "the fault hit no live work: " + note["hit"], host_load()
+    if missed:
+        note["hit"] = "NOT HIT: " + missed
+    if MODE == "exactly-once":
         if missed:
             note["missed"] = missed  # the judge skips the fault's own evidence, not the violations
         bad += judge_exactly_once(fault, ds, part, note, info)
@@ -2929,6 +3081,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
             problems.append("%s: %s (attempt %d of %d; %s)" % (fault, missed, attempt, FAULT_ATTEMPTS, miss_load))
     label = fault if attempt == 1 else "%s#%d" % (fault, attempt)
     log("%s: %s" % (label, json.dumps(note, default=str)))
+    log("%s: %s%s" % (label, "" if missed else "hit: ", note["hit"]))
     report["faults"][label] = {"note": note, "rows": part}
     result += [dict(r, fault=label) for r in part]
     problems += bad
@@ -3442,7 +3595,10 @@ def run_mv_race(fid, nonce, meter, reconciled, result, problems, report):
             c["differs"] for r in REPLICAS for c in after2[r].values()):
         bad.append("mv-race: after the rebuild flows_5m still differs from raw: %s / %s" % (fixed, after2))
     note["seconds"] = round(time.time() - t0)
+    note["hit"] = "writer A's INSERT failed on flows_5m: %s; rollups over raw by %s (direct INSERTs, not the sink)" % (
+        "469" in (steps["A_error"] or ""), json.dumps(over))
     log("mv-race: %s" % json.dumps(note, default=str))
+    log("mv-race: hit: %s" % note["hit"])
     report["faults"]["mv-race"] = {"note": note, "rows": part}
     result += part
     problems += ["mv-race: " + b if not b.startswith("mv-race") else b for b in bad]
@@ -3869,6 +4025,8 @@ def main(definitions):
     report.update(load_end=os.getloadavg(), seconds=round(time.time() - t_start), problems=problems)
     print(table(result))
     print(sink_table(report))
+    log("what each fault hit:" + "".join("\n  %-30s %s" % (label, v["note"].get("hit", "?"))
+                                        for label, v in report["faults"].items()))
     log("attempts of re-armed faults: %s" % (", ".join("%s %d" % kv for kv in report["attempts"].items()) or "none"))
     # counted heals the judge noted instead of failing (rollups exact before any rebuild): every one, with its branch
     report["noted_rollups_unverified"] = [

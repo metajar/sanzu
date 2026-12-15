@@ -120,6 +120,22 @@ with tempfile.TemporaryDirectory() as tmp:
         check(got == [] if want is None else len(got) == 1 and want in got[0], "verify %r: %r" % (script, got))
 f.ch = real["ch"]
 
+# the evidence line: a fault that hit nothing is not a hit, and every fault has a rule
+ds1 = type("D", (), {"n": 1000})()
+for fault, window, note, want in (
+        ("ch-kill", {}, {"unfinished_insert_parts": 2}, True), ("ch-kill", {}, {"connect_failed_batches": 0}, False),
+        ("midnight-alt", {"stored_but_uncommitted": 0, "stored_at_kill": 1000}, {}, False),
+        ("rebalance-stall", {"inserts_in_flight_during_the_pause": 0}, {}, False),
+        ("zombie-late", {"delayed_inserts_after_the_join": 3}, {}, True),
+        ("dlq-replay-twice", {"replay_1": ["total=2 replayed=1"], "replay_2": ["total=2 replayed=0"]}, {}, False),
+        ("dlq-replay-twice", {"replay_1": ["total=2 replayed=1"], "replay_2": ["total=2 replayed=1"]}, {}, True),
+        ("group-reset", {"connect_own_rows_total": {"already_stored": 999}}, {}, False)):
+    got = f.hit_line(fault, ds1, {"window": window, "stored_at_fault": 600}, note)
+    check(got[0] is want, "hit_line %s: %r" % (fault, got))
+for fault in f.ALL_FAULTS:
+    got = f.hit_line(fault, ds1, {"inserts_sent": 0}, {})
+    check(fault == "mv-race" or "no evidence defined" not in got[1] and not got[0], "hit_line without evidence, %s: %r" % (fault, got))
+
 # duplicates anywhere in raw: none, lasting ones, and ones that go away
 f.ch = lambda *a, **k: "3\t10\n"
 check(f.duplicate_positions() == 3 and f.DUPLICATE_COUNTS[-1]["rows"] == 10, "the whole-table count and its record")
