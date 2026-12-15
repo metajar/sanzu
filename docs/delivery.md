@@ -39,7 +39,7 @@ If the process is killed anyway (SIGKILL, or the grace ends) the raw part may ha
 then finds the rows stored that it did not send. If the part is younger than `identical_retry_timeout` (10 min) it first checks whether the creating INSERT's rollup parts are in `system.part_log` (same query id in each of `flows_1m_local`, `flows_5m_local`, `flows_1h_local`, option `rollup_tables`): then the pushes happened, nothing was short and nothing happens (`result="mv_ok"`, not counted; a log that has not flushed is asked again after 8 s and a missing entry is never taken as OK). Otherwise it reads the creating INSERT back
 from ClickHouse (token from `system.query_log`, row count from `system.part_log`, following merges), reads the rows of that INSERT (the rows with the original part's `_block_number`, which survives merges since migration 0205), requires them to be
 the INSERT's row count and rows it holds, and re-sends the identical INSERT: raw drops it, healthy rollups drop it, the starved rollup receives it
-(`sanzu_sink_rollup_heals_total{result="healed"}`). Following merges and mutations, a part with no creating event in the logs is skipped only when Keeper proves it older than
+(`sanzu_sink_rollup_heals_total{result="healed"}`). A part of an older generation is never re-sent: it is counted only if a rollup push is missing (result `old_generation`, drafted). Following merges and mutations, a part with no creating event in the logs is skipped only when Keeper proves it older than
 `identical_retry_timeout`: every deduplicated INSERT commits a deduplication record (the part's name, the commit time) in the same Keeper
 transaction as its part, which a ClickHouse crash cannot lose; the part is old when those records reach back 12 minutes and none from the
 last 12 minutes names a part sharing one of its block numbers. A part of unknown age is counted (`no_log`), never taken as old. When it cannot recover the INSERT exactly (no log entry, a token that is not the sink's,
@@ -86,9 +86,8 @@ crash (verifier, 3b0a7da).
    returned OK, or while Keeper lists a committed part of that day that no answering replica holds, or while the lookup is incomplete and Keeper has not vouched for it: the sink waits rather than risk a duplicate,
    and the partition stalls until the replica is back or dropped (dropping it loses the rows only it held, if Kafka had committed them). (Drafted for the generation design:) the same wait, with the blocked gauge set so that `SanzuSinkPartitionBlocked` fires, applies to a claim whose lookup is incomplete while Keeper has not vouched for it: the typical case is every replica of the claim's shard silent (a whole shard down), where an empty lookup does not mean nothing is stored. **Kafka retention (48 h) is now your deadline:** records Kafka deletes before
    they are read are lost. Act on [SanzuSinkPartitionBlocked](operations-runbook.md#sanzusinkpartitionblocked);
-   `SanzuKafkaRetentionHeadroomLow` and `SanzuKafkaRetentionHeadroomCritical` are the second signal. After `visibility_timeout` (60 minutes) a
-   claim still goes on, and may store a block twice (counted, `sanzu_sink_unverified_blocks_total`, critical), only if it has had no OK for an
-   INSERT of its own and Keeper shows that no committed part is unread, or if it is a DLQ replay row that keeps its own token.
+   `SanzuKafkaRetentionHeadroomLow` and `SanzuKafkaRetentionHeadroomCritical` are the second signal. With the generation design (drafted) no claim
+   goes on after a timeout any more: `sanzu_sink_unverified_blocks_total` is removed (TODO(lead): what a DLQ replay row does after a long wait).
 4. A partition that keeps failing transiently holds, with an alert, until the cause is fixed.
 5. The heal and the holds need ClickHouse `system.part_log` and `system.query_log` enabled (the defaults), and `sanzu_ingest` must have its column-level grants on them
    (`users.xml`, or `chi.yaml` in the chart), including `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user needs them). In
@@ -211,7 +210,7 @@ records, which are re-produced with new offsets and so stored again.
    whether the INSERT created a part (deduplicated: go on; created or unknown: hold), never "treated as stored". Because an index is never reused, the fence
    does not depend on how long ClickHouse remembers a token: Keeper's records matter only for races and identical retries, where they are fresh. It replaces
    the pre-release first-offset tokens.
-   DLQ replay is different: a row that brings its own token keeps it, with `:g<G>` added, and a lost claim holds instead of taking `:v<n>`.
+   DLQ replay is different: a row that brings its own token keeps it, with `:g<G>` added, and a lost claim holds instead of taking `:v<n>`. Rows mode without provenance also carries `:g<gen>`, read once at start-up.
 7. **Hits are confirmed.** Whenever a lookup finds hits, a Detail query checks that each is in a committed part and that `time_received`
    matches. A hit held by another identity (a recreated topic, a manual INSERT with the same offset) is counted
    (`sanzu_sink_foreign_offsets_total`) and the row is inserted ([runbook](operations-runbook.md#sanzusinkforeignoffsets)). A unit is counted
@@ -223,19 +222,22 @@ records, which are re-produced with new offsets and so stored again.
 The sink waits, rather than guess, when it cannot tell what is stored. A held claim shows as
 `sanzu_sink_partition_blocked_seconds{reason="visibility"}` and logs a WARN.
 
-- **A visibility or evidence gap**: a replica does not answer, parts are still being fetched, a unit's part cannot be judged, Keeper lists a
+Drafted for the generation design: the hold reasons on the gauge are `generation`, `unit_missing`, `unit_history`, `identity` and `visibility`.
+
+- **`visibility`**, an evidence gap: a replica does not answer, parts are still being fetched, a unit's part cannot be judged, Keeper lists a
   committed part that no answering replica holds, or a lookup hit or counted unit cannot yet be confirmed.
-- **A missing unit** (gauge reason `unit_missing`): a unit the sink wrote is not visible in raw (deleted, or a replica lost it). No timeout; raise the
-  generation as the [runbook](operations-runbook.md#unit_missing-holds) says. The sink also waits, sending nothing, until the generation's `usable_from`.
+- **`generation`**: the claim waits, sending nothing, until the generation's `usable_from`, or while a generation it has seen is not yet visible on the replicas
+  it reads.
+- **`unit_missing`**: a unit the sink wrote is not visible in raw (deleted, or a replica lost it). Shown after 30 s and only once Keeper vouches
+  for the lookup; `visibility` before that. No timeout; raise the generation as the [runbook](operations-runbook.md#unit_missing-holds) says.
+- **`unit_history`**: TODO(lead): what it waits for. **`identity`**: TODO(lead): what it waits for. A hole in units 1..N (and the stall from a raw TTL below the minimum) holds with a
+  reason TODO(lead).
 - **An unknown insert outcome**: an INSERT returned OK, its rows do not show up, and `system.part_log` cannot say whether it created a part or
   was deduplicated. No timeout.
 
-For a visibility or evidence gap, `visibility_timeout` decides only this. A claim that has had no OK for an INSERT of its own goes on once
-Keeper shows that every committed part of the day is on a replica that answered, counted (`sanzu_sink_unverified_blocks_total`); so does a DLQ
-replay row that keeps its own token. Every other claim keeps waiting, with no timeout.
+Every hold has no timeout; `visibility_timeout` only decides when the ERROR below is logged (drafted; TODO(lead): confirm the chart key stays).
 
-A waiting claim logs the WARN `claim is waiting` from about 30 s, then every 5 minutes. At `visibility_timeout`, a claim that waits with no
-timeout for a replica or a part also logs one ERROR (`claim holding past the visibility timeout`). Both name the silent replicas and the parts
+A waiting claim logs the WARN `claim is waiting` from about 30 s, then every 5 minutes. At `visibility_timeout`, a claim that waits for a replica or a part also logs one ERROR (`claim holding past the visibility timeout`). Both name the silent replicas and the parts
 it waits for, when known. A replica removed with `SYSTEM DROP REPLICA` stops counting once every replica Keeper still knows has answered.
 The [runbook](operations-runbook.md#sanzusinkpartitionblocked) says what
 to do.
@@ -280,8 +282,9 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | Metric | Meaning |
 |---|---|
 | `sanzu_sink_rows_total{result}` | rows `inserted`, `already_stored` (duplicates prevented) or sent to the `dlq` |
-| `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `unit_missing`, `transient`, `config` |
-| `sanzu_sink_unverified_blocks_total`, `sanzu_sink_rollups_unverified_total` | the guarantee may have been broken for a block / a rollup could not be verified (critical) |
+| `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `generation`, `unit_missing`, `unit_history`, `identity`, `transient`, `config` |
+| `sanzu_sink_rollups_unverified_total` | a rollup could not be verified (critical). `sanzu_sink_unverified_blocks_total` is removed with the generation design (drafted) |
+| `sanzu_sink_window_reads_total{kind}` | the sink's reads of the INSERT log and Keeper's counters: `units`, `units_partial` (a replica's INSERT log could not be read), `stats`, `edges` (drafted: kinds from the sink build) |
 | `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
 | `sanzu_sink_claims_lost_total`, `sanzu_sink_foreign_offsets_total` | races lost to another writer, offsets held by another identity |
 | `sanzu_sink_dedup_window_span_seconds{shard,table}` | how long the count window keeps a record at the INSERT rate measured from Keeper's counters (a fresh or quiet table reports the 1 h cap); `SanzuSinkDedupWindowShort` fires under 32 min (critical under 16; thresholds assume `identical_retry_timeout` 10m) |

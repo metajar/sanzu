@@ -60,6 +60,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     to raw or a rollup (delete and replay, restore, lost replica): The raise script is `clickhouse/raise_generation.sh` (`--docker` or `--helm`, `--reason`, `--wait-minutes`; refuses unless Connect and the DLQ replay are at 0), and `clickhouse/verify_rollups.sh` checks raw against all five view targets per replica, hour and exporter, read-only. If the raise is forgotten the sink holds with
     gauge reason `unit_missing` (`SanzuSinkPartitionBlocked`) instead of storing anything. 0.1.1 rows have unit 0 and are ignored. See the
     [backfill procedure](docs/operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill).
+  - Hold reasons (drafted, from the sink build): `generation` (before `usable_from`, or a generation seen but not yet visible), `unit_missing` (shown after
+    30 s and only once Keeper vouches; `visibility` before that), `unit_history`, `identity` and `visibility`; the `window_edge` reason is gone. Removed:
+    the alert `SanzuSinkGhostClimb`, the counters `sanzu_sink_ghost_bumps_total` and `sanzu_sink_unverified_blocks_total` (and the `blocks` part of
+    `SanzuSinkUnverified`). New heal result `old_generation`; `sanzu_sink_window_reads_total` kinds `units`, `units_partial`, `stats`, `edges`. Rows mode
+    without provenance also carries `:g<gen>`, read once at start-up. TODO(lead): what `unit_history` and `identity` wait for, and the reason of a hole in
+    units 1..N.
   - Rows older than raw's TTL minus 2 days (13 days with the shipped 15-day TTL; 1970, for example) go to the DLQ rather than raw: parts of such a day expire
     one by one and the holes would hold the cell for ever. TODO(lead): the DLQ reason and the counter name (U2).
   - `sanzu_ingest` needs `error` on `system.part_log` and `event_time` on `system.query_log` (the chart and compose grant both; a custom user

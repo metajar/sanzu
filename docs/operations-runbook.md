@@ -374,7 +374,10 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 |---|---|
 | `predecessor` | an earlier block of the same partition is not resolved yet (it is being retried or is held for one of the reasons below) |
 | `visibility` | something the sink must see before it goes on: typically a replica that is down or far behind in replication and holds a committed part, or an INSERT of its own that it cannot confirm (also when the server logs cannot say whether it created a part: "the server logs cannot say whether its INSERT created a part"). **The hold has no timeout** ([what to do](#reasonvisibility-what-to-do)), except for the two cases that proceed and count ([SanzuSinkUnverified](#sanzusinkunverified)) |
-| `unit_missing` | a unit the sink itself wrote (an INSERT it got OK for, or one `system.query_log` shows as finished) is not visible in raw: it was deleted, or a replica lost it. The sink never takes an index below it ([what to do](#unit_missing-holds)) |
+| `generation` | the claim sends nothing until the generation's `usable_from` (15 minutes after a raise), or while a generation it has seen is not visible yet on the replicas it reads (drafted) |
+| `unit_history` | TODO(lead): what the sink waits for |
+| `identity` | TODO(lead): what the sink waits for |
+| `unit_missing` | a unit the sink itself wrote (an INSERT it got OK for, or one `system.query_log` shows as finished) is not visible in raw: it was deleted, or a replica lost it. Shown after 30 s and only once Keeper vouches for the lookup (`visibility` before that). The sink never takes an index below it ([what to do](#unit_missing-holds)) |
 | `transient` | ClickHouse keeps failing the INSERT or a lookup (down, overloaded, too many parts, timeouts). The sink retries without limit |
 | `config` | a configuration error: see `SanzuSinkConfigError` |
 
@@ -396,7 +399,7 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
    `visibility:`), `partition`, `day`, `shard`, `token`, `waiting`, and, when known, `silent_replicas` (the hosts that did not answer) and
    `blocking_parts` (`<part> (listed by <replica>)`, Keeper's replica names). This is all you see in the first hour, including when the
    warning and critical alerts first fire.
-2. **At `sink.visibilityTimeout`** (60 min) a claim that keeps waiting also logs one ERROR, `claim holding past the visibility timeout: ...`,
+2. **At `sink.visibilityTimeout`** (60 min; drafted, TODO(lead): confirm) a claim that keeps waiting also logs one ERROR, `claim holding past the visibility timeout: ...`,
    with the same names and `held`. The WARN goes on. A claim that waits only because the server logs cannot say whether its INSERT created a
    part has no such ERROR: it logs `claim holds: the server logs cannot say ...`.
 3. **Bring the replica back** (start it, fix its disk or network). The sink resumes by itself. This loses nothing.
@@ -434,20 +437,17 @@ A silent replica does not make a hole by itself: the sink logs a WARN, counts it
 
 ## SanzuSinkUnverified
 
-**Unreleased: exactly-once delivery mode only.** Critical. Two kinds, label `kind`.
+**Unreleased: exactly-once delivery mode only.** Critical. Drafted for the generation design: `sanzu_sink_unverified_blocks_total` and the `kind="blocks"` part of this alert are removed, because no claim goes on after a timeout any more (TODO(lead): whether the `kind` label remains).
 
-**Meaning, `kind="blocks"`.** In the last 30 minutes the sink inserted at least one block it could not prove was not stored already (`sanzu_sink_unverified_blocks_total`): it waited `visibilityTimeout` for a block it could not see and then proceeded. A unit claim does that only before any OK of its own and when Keeper shows no committed part unread (otherwise it [holds without timeout](#reasonvisibility-what-to-do)); a DLQ replay row with its own token always does. **Raw may now hold those rows twice.** The same counter rises when the server logs say an INSERT created a part but its rows never appear in their cell (ERROR `claim not visible after repeated OK inserts`): the sink stops re-inserting and treats them as stored. Check that the rows carry their own `kafka_partition`, `kafka_offset` and `time_received`.
+**Meaning.** An INSERT stored rows in raw but the sink could not repeat it identically until ClickHouse acknowledged it within `sink.identicalRetryTimeout` (10 min by default), so a rollup (`flows_1m`, `flows_5m`, `flows_1h`) may be short of rows that raw holds (`sanzu_sink_rollups_unverified_total`).
 
-**Meaning, `kind="rollups"`.** An INSERT stored rows in raw but the sink could not repeat it identically until ClickHouse acknowledged it within `sink.identicalRetryTimeout` (10 min by default), so a rollup (`flows_1m`, `flows_5m`, `flows_1h`) may be short of rows that raw holds (`sanzu_sink_rollups_unverified_total`).
+**Impact on accuracy.** Raw is right and a rollup may understate. It is not silent: this alert is the sink saying so.
 
-**Impact on accuracy.** `blocks`: raw, and the rollups with it, may overstate the affected hours. `rollups`: raw is right and a rollup may understate. Neither is silent: this alert is the sink saying so.
-
-**Check.** `blocks`: run the provenance audit for the hours in question (`clickhouse/audit/provenance.py --docker --from ... --to ...`, [schema.md](schema.md#audit)); `SanzuProvenanceDuplicates` fires within about 15-20 minutes of the next check if raw holds duplicates. `rollups`: `SanzuRollupMismatch` reports it within about 30 minutes; see its entry below.
+**Check.** `SanzuRollupMismatch` reports it within about 30 minutes; see its entry below.
 
 **Panels.** *Exactly-once delivery* row; *Rollup reconciliation*.
 
-**Act.** `blocks`: if the audit lists duplicate pairs, note the hours; there is no tested procedure for removing duplicate raw rows ([schema.md](schema.md#audit), Repair). `rollups`: rebuild the rollups of those hours from raw ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)); raw is right.
-
+**Act.** Rebuild the rollups of those hours from raw ([rollups.md](rollups.md#rebuild-a-rollup-from-raw)); raw is right.
 
 ## Rollup heals and unverified rollups (`sanzu_sink_rollup_heals_total`, `sanzu_sink_rollups_unverified_total`)
 
@@ -459,6 +459,7 @@ A silent replica does not make a hole by itself: the sink logs a WARN, counts it
 |---|---|---|
 | `mv_ok` | the creating INSERT's rollup parts are all in `system.part_log` (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`, option `rollup_tables`): the pushes happened, nothing was short | exact; nothing counted |
 | `healed` | the identical INSERT was re-sent; the starved rollup received it | exact |
+| `old_generation` | the part belongs to an older generation (before a raise): it is never re-sent, and counted only if a rollup push is missing (drafted) | TODO(lead): count |
 | `no_log` | `system.query_log` / `system.part_log` has no entry, is disabled, or `sanzu_ingest` cannot read it (a read that fails is retried, and counted as `no_log` after 3 failures). Also a part (or a merge or mutation source) that no replica logged creating and that Keeper's deduplication records do not prove older than 10 minutes (one of its blocks belongs to an INSERT committed in the last 12 minutes, or the records do not reach back 12 minutes, as for a new table): its INSERT may be young but unlogged (the inserting replica crashed before its log flush, or is down) | may be short, counted |
 | `merged` | the part was merged before migration 0205 (a merged part heals exactly through `_block_number` since then), or its rows were deleted | may be short, counted |
 | `not_in_claim` | the original INSERT held rows the new owner does not hold (rows already acknowledged); counted, never sent | may be short, counted |

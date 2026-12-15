@@ -204,7 +204,7 @@ restore it.
 **`replica-down-timeout` expects a hold, not a counted duplicate.** The sink no longer proceeds after `visibility_timeout` when the part it
 needs is only on the stopped replica. The fault requires the partition still to be blocked with reason `visibility`, with nothing counted
 unverified, after three timeouts, and then a drain with no duplicate. The alert is checked in `replica-down-wait`, whose Connect Prometheus
-scrapes. The `replica-down-timeout` results on this page are from the old behaviour. Results with the new one:
+scrapes. (Drafted for the generation design: `sanzu_sink_unverified_blocks_total` is removed, so "nothing counted unverified" here becomes "the hold continues"; TODO(lead): what the harness checks instead.) The `replica-down-timeout` results on this page are from the old behaviour. Results with the new one:
 <!-- TODO(lead): replica-down-timeout results -->
 
 **How `mv-race` arms its constraint.** `ADD`/`DROP CONSTRAINT` on a Replicated table runs on one replica per shard
