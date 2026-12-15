@@ -71,6 +71,18 @@ M = [
     ("INSERT/s (sink metric)", "exact.sink_per_s.inserts"),
     ("rows already_stored/s", "exact.sink_per_s.rows_already_stored"),
     ("detail_lookups/s", "exact.sink_per_s.detail_lookups"),
+    ("drain s", "drain_s"),
+    ("rows per INSERT", "exact.inserts.rows_per_insert"),
+    ("INSERT p50 ms", "exact.inserts.latency_ms.p50"),
+    ("INSERT p95 ms", "exact.inserts.latency_ms.p95"),
+    ("INSERT p99 ms", "exact.inserts.latency_ms.p99"),
+    ("INSERT max ms", "exact.inserts.latency_ms.max"),
+    ("failed INSERTs", "exact.inserts.failed"),
+    ("file syncs per INSERT", "exact.inserts.per_insert.FileSync"),
+    ("dir syncs per INSERT", "exact.inserts.per_insert.DirectorySync"),
+    ("part_log syncs/new part", "exact.inserts.written_parts.FileSync_per_part"),
+    ("part_log syncs/fetch", "exact.inserts.fetched_parts.FileSync_per_part"),
+    ("host load steady avg", "host_load_1m.steady_avg"),
 ]
 runs = {ta: {}, tb: {}}
 for f in sorted(glob.glob(os.path.join(d, "*-%s-*-rep*.json" % series))):
@@ -78,12 +90,20 @@ for f in sorted(glob.glob(os.path.join(d, "*-%s-*-rep*.json" % series))):
     if m and m.group(1) in runs:
         runs[m.group(1)][int(m.group(2))] = (os.path.basename(f), json.load(open(f)))
 reps = sorted(set(runs[ta]) & set(runs[tb]))
+rejected = sorted(glob.glob(os.path.join(d, "*-%s-*-INVALID-*.json" % series)))
 print("## per run")
 for t in (ta, tb):
     for i, (fn, r) in sorted(runs[t].items()):
         hl = g(r, "host_load_1m") or {}
         print("%s rep%d %s load %s -> %s  %s" % (t, i, fn[:16], hl.get("start"), hl.get("end"),
               "  ".join("%s=%s" % (n, g(r, p)) for n, p in M[:7])))
+if rejected:
+    print("\n## rejected runs (not in the numbers below)")
+for f in rejected:
+    r = json.load(open(f))
+    hl = g(r, "host_load_1m") or {}
+    print("%s load %s -> %s  %s=%s  %s" % (os.path.basename(f), hl.get("start"), hl.get("end"), "sustained rows/s",
+                                           r.get("sustained_rows_per_s"), "; ".join(r.get("failures") or []) or r.get("result")))
 extra = [("sanzu_ingest INSERT CPU-s (steady window)", lambda r: ql(r, ("sanzu_ingest", "Insert"))),
          ("sanzu_ingest SELECT CPU-s (steady window)", lambda r: ql(r, ("sanzu_ingest", "Select")))]
 print("\n## per arm: median [min..max]; paired difference B - A over reps %s" % reps)

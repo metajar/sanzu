@@ -11,6 +11,8 @@
 # host 1-minute load is <= AB_MAX_LOAD, at most AB_LOAD_WAIT_S (default 600) per attempt; a wait that times out counts as
 # a rejected attempt (same redo cap) and the run is then skipped if the cap is used up. AB_DEADLINE_S (default none) stops
 # starting new runs after that many seconds since the start. AB_SHARED_IMAGE=1 and AB_ENV_<tag> run two modes of ONE build.
+# AB_MIN_FREE_GB (default 0: off): stop before a run when the filesystem of Docker's root folder has less free.
+# A run that ends before its report is written counts as an attempt and saves nothing.
 # (Both arms may name the same dir.) Summaries: loadtest/ab_summary.py.
 set -u
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,6 +42,10 @@ if os.environ.get("AB_ALLOW_BELOW_RATE") == "1":   # max-sustained test: a rate 
     ok = r["drain_s"] is not None and r["loss_pct"] <= 0.1 and r["duplicates"] is not None
 else:
     ok = r["result"] == "PASS" and r["drain_s"] is not None and r["duplicates"] is not None
+fs = os.environ.get("LOADTEST_FSYNC") or "0"   # the arm's: the report must have run with it, and measured INSERTs
+got = r.get("fsync") or {"mode": 0, "ok": True}   # (a checkout from before LOADTEST_FSYNC: mode 0)
+if str(got["mode"]) != fs or not got["ok"] or (fs != "0" and not ((r.get("exact") or {}).get("inserts") or {}).get("n")):
+    ok = False
 want = os.environ.get("SANZU_VERSION", "")
 for c in (r.get("connect_containers") or []):
     if c["image_ref"].startswith("sanzu-connect:") and c["image_ref"] != "sanzu-connect:" + want:
@@ -68,14 +74,24 @@ while [ "$i" -le "$reps" ]; do
         if [ -z "${ab_built:-}" ]; then docker rmi -f "sanzu-connect:$SANZU_VERSION" >/dev/null 2>&1; unset LOADTEST_BUILD_FLAG; ab_built=1
         else export LOADTEST_BUILD_FLAG=""; fi
       else export SANZU_VERSION="u4-$tag-$(git -C "$dir" rev-parse --short HEAD)"; fi
-      # per-arm environment: AB_ENV_<tag>="NAME=value NAME2=value2" (set for every arm, so nothing leaks between arms)
+      if [ "${AB_MIN_FREE_GB:-0}" -gt 0 ]; then
+        free=$(df -P -B1000000000 "$(docker info -f '{{.DockerRootDir}}')" | awk 'NR==2 {print $4}')
+        [ "${free:-0}" -ge "$AB_MIN_FREE_GB" ] || { echo "ab: ${free:-?} GB free, under AB_MIN_FREE_GB=$AB_MIN_FREE_GB: stopping"; exit 3; }
+      fi
+      # per-arm environment: AB_ENV_<tag>="NAME=value NAME2=value2", exported only in the subshells of this run, so
+      # a name set for one arm is never seen by the other
       armenv=$(eval "echo \"\${AB_ENV_$tag:-}\"")
-      for kv in $armenv; do export "$kv"; done
+      before=$(ls -1d "$dir"/loadtest/results/*/ 2>/dev/null | sort | tail -1)
       echo "ab: rep $i arm $tag ($dir) attempt $k host load $(load) image tag sanzu-connect:$SANZU_VERSION"
-      (cd "$dir" && sh loadtest/run.sh) || echo "ab: run exited non-zero (report still written)"
+      (for kv in $armenv; do export "$kv"; done; cd "$dir" && sh loadtest/run.sh) || echo "ab: run exited non-zero"
       latest=$(ls -1d "$dir"/loadtest/results/*/ 2>/dev/null | sort | tail -1)
+      if [ "$latest" = "$before" ] || [ ! -f "$latest/report.json" ]; then
+        # never take the report of the run before this one
+        echo "ab: rep $i arm $tag attempt $k wrote no report (rejected)"
+        k=$((k+1)); [ "$k" -gt "$max_redo" ] && { echo "ab: giving up rep $i arm $tag"; break; }; continue
+      fi
       stamp=$(basename "$latest")
-      if valid "$latest/report.json"; then name="$stamp-$series-$tag-rep$i"; ok=1; else name="$stamp-$series-$tag-rep$i-INVALID-$k"; ok=0; fi
+      if (for kv in $armenv; do export "$kv"; done; valid "$latest/report.json"); then name="$stamp-$series-$tag-rep$i"; ok=1; else name="$stamp-$series-$tag-rep$i-INVALID-$k"; ok=0; fi
       cp "$latest/report.txt" "$out/$name.txt"; cp "$latest/report.json" "$out/$name.json"
       echo "ab: saved $out/$name.{txt,json} valid=$ok"
       [ "$ok" = 1 ] && break

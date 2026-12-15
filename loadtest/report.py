@@ -24,6 +24,7 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cardinality_check  # noqa: E402  (zipf runs: distinct counts vs E[distinct])
+import fsync  # noqa: E402  (fsync settings, the sink's INSERTs, the disk)
 
 
 def load_env():
@@ -265,6 +266,12 @@ def r2(x, n=2):
 def main():
     fleet = json.load(open(os.path.join(ROOT, "loadtest", "data", "fleet.json")))
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    fsync_mode = fsync.mode()
+    fsync_start = fsync.read()
+    bad = fsync.wrong(fsync_start, fsync_mode)
+    if bad:  # no report: these numbers would carry the wrong label
+        sys.exit("report: LOADTEST_FSYNC=%s is not in effect: %s" % (fsync_mode, "; ".join(bad)))
+    disk = fsync.disk()
     outdir = os.path.join(ROOT, "loadtest", "results", stamp)
     os.makedirs(outdir, exist_ok=True)
 
@@ -319,7 +326,7 @@ def main():
         cm = connect_metrics() if phase == "produce" else {}
         running, code = loader_running()
         s = {"t": round(t0 - t_start, 1), "phase": phase, "rows": rows, "lag": lag, "cg": cg, "cm": cm,
-             "wall": time.time(),
+             "wall": time.time(), "load": host_load(),
              "produced_prom": None if prod is None else prod - produced_prom0,
              "ttq_s": r2(ttq, 1), "cpu": {k: round(v, 2) for k, v in cores.items()}}
         samples.append(s)
@@ -436,7 +443,17 @@ def main():
                 for r, x in exact["query_log"].items()}
         except Exception as e:  # the report must survive a failing query_log read
             exact["query_log_error"] = str(e)
+        try:
+            exact["inserts"] = fsync.summarise(fsync.collect(int(a["wall"]), int(b["wall"]) + 1))
+        except Exception as e:
+            exact["inserts_error"] = str(e)
     load_end = host_load()
+    loads = [s["load"] for s in steady if s["load"] is not None]
+    try:
+        fsync_end = fsync.read()
+        fsync_bad = fsync.wrong(fsync_end, fsync_mode)
+    except RuntimeError as e:
+        fsync_end, fsync_bad = None, [str(e)]
     mem_peak = cgroup_mem_peak()
     counts = list(part.values())
     mean = statistics.mean(counts) if counts else 0
@@ -487,7 +504,11 @@ def main():
         "time_to_queryable_s": {"p50": pct(ttqs, 50), "p99": pct(ttqs, 99), "max": max(ttqs) if ttqs else None},
         "drain_s": r2(drain_s, 1),
         "cpu_cores": cpu,
-        "host_load_1m": {"start": load_start, "end": load_end},
+        "host_load_1m": {"start": load_start, "end": load_end,
+                         "steady_avg": r2(statistics.mean(loads)) if loads else None,
+                         "steady_max": max(loads) if loads else None},
+        "fsync": {"mode": int(fsync_mode), "ok": not fsync_bad, "settings": fsync_start, "settings_end": fsync_end},
+        "disk": disk,
         "connect_containers": connect_containers,
         "mem_peak_bytes": mem_peak,
         "connect_mem_peak_bytes_max": max([v for k, v in mem_peak.items() if k.startswith("connect")] or [0]),
@@ -508,6 +529,8 @@ def main():
         fails.append("sustained %s rows/s < 0.98 x %d" % (r2(sustained, 0), RATE))
     if loss > 0.001:
         fails.append("loss %.4f%% > 0.1%%" % (100 * loss))
+    if fsync_bad:
+        fails.append("fsync settings at the end are not LOADTEST_FSYNC=%s: %s" % (fsync_mode, "; ".join(fsync_bad)))
     if card is not None and not card["pass"]:
         for k, v in card["fields"].items():
             if not v["ok"]:
@@ -545,8 +568,27 @@ def main():
     L.append("connect image    " + "; ".join("%s %s" % (c["image_ref"], c["image_id"][:19]) for c in connect_containers))
     L.append("memory.peak     " + "  ".join("%s %.0f MiB" % (k, v / 1048576.0) for k, v in sorted(mem_peak.items())
                                               if k.split("-")[0] in ("connect", "clickhouse", "kafka")))
-    L.append("host load 1m    start %s, end %s; containers up at start: %s" % (
-        load_start, load_end, ", ".join("%s x%d" % kv for kv in sorted(others.items()))))
+    L.append("host load 1m    start %s, end %s, steady window avg %s max %s; containers up at start: %s" % (
+        load_start, load_end, rep["host_load_1m"]["steady_avg"], rep["host_load_1m"]["steady_max"], ", ".join("%s x%d" % kv for kv in sorted(others.items()))))
+    L.append("disk              %s %s (%s, write cache: %s), %s on %s, %s, %s GB free at start" % (
+        disk["device"], disk["model"], disk["source"], disk["write_cache"], disk["fstype"], disk["docker_root"],
+        disk["storage_driver"], disk["free_gb"]))
+    L.append("fsync             LOADTEST_FSYNC=%s: %s on %d tables x %d replicas, read back before and after: %s" % (
+        fsync_mode, " ".join("%s=%d" % kv for kv in fsync_start[fsync.REPLICAS[0]][fsync.TABLES[0]].items()),
+        len(fsync.TABLES), len(fsync.REPLICAS), "ok" if not fsync_bad else "DIFFERENT"))
+    ins = (exact or {}).get("inserts")
+    if ins:
+        lt, pi = ins["latency_ms"], ins["per_insert"]
+        L.append("sink INSERTs      %d (failed %d, secondary %d), %s rows each; ms p50 %s p95 %s p99 %s max %s" % (
+            ins["n"], ins["failed"], ins["secondary"], ins["rows_per_insert"], lt["p50"], lt["p95"], lt["p99"], lt["max"]))
+        L.append("syncs per INSERT  files %s (%s us), directories %s (%s us) (query_log; the times add up over threads)" % (
+            pi["FileSync"], pi["FileSyncElapsedMicroseconds"], pi["DirectorySync"], pi["DirectorySyncElapsedMicroseconds"]))
+        for k, what in (("written_parts", "written"), ("fetched_parts", "fetched")):
+            p = ins[k]
+            L.append("syncs per part    %s: %d parts, files %s, directories %s (part_log, six tables; undercounts files, 0 = no sync)" % (
+                what, p["parts"], p["FileSync_per_part"], p["DirectorySync_per_part"]))
+    elif exact:
+        L.append("sink INSERTs      n/a: %s" % exact.get("inserts_error"))
     if exact:
         L.append("exact cpu        steady window %s s, %d rows: connect %s CPU-s/1M rows, clickhouse %s, keeper %s" % (
             exact["window_wall_s"], exact["rows"], exact["connect_cpu_s_per_1M_rows"],
