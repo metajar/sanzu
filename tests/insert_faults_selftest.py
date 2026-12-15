@@ -120,6 +120,13 @@ with tempfile.TemporaryDirectory() as tmp:
         check(got == [] if want is None else len(got) == 1 and want in got[0], "verify %r: %r" % (script, got))
 f.ch = real["ch"]
 
+# duplicates anywhere in raw: none, lasting ones, and ones that go away
+real_sleep, f.time.sleep, f.sync_replicas = f.time.sleep, lambda s: None, lambda: None
+for answers, want in (([4], 0), ([7, 7], 3), ([7, 4], 0)):
+    f.duplicate_positions = lambda a=answers: a.pop(0)
+    check(f.new_duplicates(4) == want, "new_duplicates: want %d" % want)
+f.time.sleep, f.sync_replicas = real_sleep, real["sync_replicas"]
+
 # reconcile_check: exporters that cancel out in the sums (0219) are a problem, and the only one
 f.REPLICAS, f.ROLLUPS = ("r",), ("flows_1m",)
 

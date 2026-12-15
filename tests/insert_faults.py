@@ -2570,6 +2570,23 @@ def sink_table(report):
     return "\n".join(out)
 
 
+def duplicate_positions():
+    """Rows of the whole raw table, live traffic included, beyond the first of their Kafka position (one replica per
+    shard; rows without a position do not count)."""
+    return int(ch("SELECT count() - uniqExact(kafka_partition, kafka_offset) FROM sanzu.flows "
+                  "WHERE kafka_partition != 65535", timeout=300))
+
+
+def new_duplicates(before):
+    """duplicate_positions above `before`, if they are still there 30 s later (a part an unknown INSERT left on one
+    replica only is dropped by then)."""
+    if duplicate_positions() <= before:
+        return 0
+    time.sleep(30)
+    sync_replicas()
+    return max(0, duplicate_positions() - before)
+
+
 def judge_exactly_once(fault, ds, part, note, info):
     """Assertions that hold in exactly-once mode only. Returns problems."""
     bad = []
@@ -2586,6 +2603,12 @@ def judge_exactly_once(fault, ds, part, note, info):
             if "dups" not in allow:
                 bad.append("%s: exactly-once: %s on %s counts more than was produced (%+d flows)"
                            % (fault, r["table"], r["replica"], r["extra_flows"]))
+    # everything the sink wrote meanwhile, not only this fault's records: what the sink is not sure of it must hold,
+    # it has no counter for a block stored on a guess
+    note["new_duplicates_whole_table"] = new_duplicates(info["duplicates_before"])
+    if note["new_duplicates_whole_table"] and "dups" not in allow:
+        bad.append("%s: exactly-once: %d more duplicate (partition, offset) rows in raw than before the fault, live "
+                   "traffic included" % (fault, note["new_duplicates_whole_table"]))
     if sk.get("rollups_unverified") and "rollups_unverified" not in allow:
         since = note.get("since_ch_crash_s")
         short = [d for d in note.get("reconcile", {}).get("divergence", ()) if max(d["raw_minus_rollup"]) > 0]
@@ -2720,6 +2743,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     ds = Dataset(nonce, fid, n, midnight=fault in ("midnight", "midnight-alt"), alternate=fault == "midnight-alt",
                  bad=(5000,) if fault in BAD_FAULTS else (), hour=hour)
     info = {"fault": fault}
+    if MODE == "exactly-once":
+        info["duplicates_before"] = duplicate_positions()
     sink_before = meter.snapshot()[0]
     dlq_before = sum(end_offsets("flows-dlq").values())
     log_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())

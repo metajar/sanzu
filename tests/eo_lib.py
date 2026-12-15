@@ -289,6 +289,7 @@ def summarize(total, gauge_max):
         "already_stored": int(metric_sum(total, "sanzu_sink_rows_total", result="already_stored")),
         "dlq": int(metric_sum(total, "sanzu_sink_rows_total", result="dlq")),
         "claims_lost": int(metric_sum(total, "sanzu_sink_claims_lost_total")),
+        "foreign_offsets": int(metric_sum(total, "sanzu_sink_foreign_offsets_total")),
         "rollups_unverified": int(metric_sum(total, "sanzu_sink_rollups_unverified_total")),
         "detail_lookups": int(metric_sum(total, "sanzu_sink_detail_lookups_total")),
         "inserts": int(metric_sum(total, "sanzu_sink_inserts_total")),
