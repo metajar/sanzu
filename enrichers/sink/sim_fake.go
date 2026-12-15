@@ -140,7 +140,10 @@ type fakeCH struct {
 	ops        int
 
 	insertCalls, lookupCalls int
-	silentLookups            int // lookups answered while every replica of some shard was silent
+	committedQ               map[string]bool       // QueryIDs of the attempts that committed their rows to raw
+	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
+	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
+	silentLookups            int                   // lookups answered while every replica of some shard was silent
 	insertSizes              []int
 	dataErrCalls             int
 	trace                    map[identity][]string
@@ -672,7 +675,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			f.note("VERDICT %s: %d of %d tables hold its record %v", req.Token, len(held), len(f.keeper), held)
 		}
 		if req.Token != "" {
-			f.noteUse(k, req.Partition, req.Gen, req.Unit)
+			f.noteUse(k, req.Partition, req.Gen, req.Unit, req.QueryID)
 		}
 		if req.Token == "" || !f.keeper[0].has[k] {
 			if f.shardSeq == nil {
@@ -732,6 +735,12 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			}
 		}
 		if req.Token != "" && f.keeper[0].has[k] {
+			if req.QueryID != "" { // this attempt stored its rows in raw, or the record existed and it was deduplicated: its index counted
+				if f.committedQ == nil {
+					f.committedQ = map[string]bool{}
+				}
+				f.committedQ[req.QueryID] = true
+			}
 			f.logPart(req.QueryID, rep, false) // deduplicated (part_log error 389), unless an earlier day created
 		}
 		if unk && !committed319 {

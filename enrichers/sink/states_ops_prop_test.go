@@ -3,6 +3,8 @@ package sink
 import (
 	"fmt"
 	"math/rand"
+	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -10,6 +12,10 @@ import (
 
 // raiseGen raises the generation and waits until every replica that is up shows it.
 func (s *statesSim) raiseGen(wait, lag time.Duration) {
+	// raise_generation.sh refuses unless every replica of every shard answers: the operator waits
+	for s.fake.someReplicaDown() {
+		time.Sleep(time.Second)
+	}
 	s.fake.raise(wait, lag)
 	s.mu.Lock()
 	s.raisedAt = time.Now()
@@ -237,5 +243,275 @@ func (s *statesSim) onCall() {
 		s.reach.add("hold_unit_missing_then_raise", 1)
 		s.raiseGen(15*time.Minute, 30*time.Second)
 		<-s.ops
+	}
+}
+
+// disk_loss_confirmed excuses a lost row only if a process confirmed it before the crash and acknowledged its block
+// after it, with no new read of the row from Kafka. Anything else is a LOSS.
+func TestDiskLossConfirmedBothSides(t *testing.T) {
+	id := identity{1, 7, 100}
+	for _, tc := range []struct {
+		name                       string
+		confirm, loss, ack, reread int // seconds; 0: never
+		sameProc                   bool
+		want                       bool
+	}{
+		{"confirmed, crash, acknowledged", 10, 20, 30, 0, true, true},
+		{"never confirmed", 0, 20, 30, 0, true, false},
+		{"confirmed after the crash", 25, 20, 30, 0, true, false},
+		{"never acknowledged", 10, 20, 0, 0, true, false},
+		{"acknowledged before the crash", 10, 20, 15, 0, true, false},
+		{"read again after the crash", 10, 20, 30, 25, true, false},
+		{"confirmed by one process, acknowledged by another", 10, 20, 30, 0, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+			base := f.clock.Now()
+			at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
+			f.truth.diskRaws[id] = at(tc.loss)
+			if tc.confirm > 0 {
+				f.truth.confirmed[id] = map[int]time.Time{1: at(tc.confirm)}
+			}
+			if tc.ack > 0 {
+				proc := 1
+				if !tc.sameProc {
+					proc = 2
+				}
+				f.truth.acked[id] = map[int]time.Time{proc: at(tc.ack)}
+			}
+			if tc.reread > 0 {
+				f.truth.delivered[id] = at(tc.reread)
+			}
+			if got := f.diskLossConfirmed(id); got != tc.want {
+				t.Errorf("excused %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// someReplicaDown: some replica of any shard is down now.
+func (f *fakeCH) someReplicaDown() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.clock.Now()
+	for _, r := range f.allReplicas() {
+		// a lost replica (down for a year, then rebuilt) is not waited for: the operator removes it first
+		if f.isDown(r) && f.down[r].Sub(now) < 24*time.Hour {
+			return true
+		}
+	}
+	return false
+}
+
+// raise_generation.sh refuses unless every replica of every shard answers, so the operator waits; the replica
+// that takes the INSERT shows the new generation at once, the others after the replication lag.
+func TestRaiseWaitsForEveryReplica(t *testing.T) {
+	synctest.Test(t, func(*testing.T) {
+		clock := &vclock{wall: true}
+		f := newFakeR(clock, 1, 1, 3, faultCfg{rollups: 1})
+		f.useStates(1, 1000, time.Hour, 0)
+		s := &statesSim{harness: &harness{fake: f}}
+		start := clock.Now()
+		f.setDown([]string{"ch-1-2"}, start.Add(5*time.Minute))
+		done := make(chan struct{})
+		go func() { s.raiseGen(15*time.Minute, 10*time.Second); close(done) }()
+		time.Sleep(4 * time.Minute)
+		f.mu.Lock()
+		n := len(f.logs.gens)
+		f.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("raised while a replica was down: %d rows", n)
+		}
+		<-done
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		atOnce := 0
+		for _, r := range f.logs.gens {
+			if r.at.Before(start.Add(5 * time.Minute)) {
+				t.Errorf("%s shows the generation at +%s, before every replica was up", r.replica, r.at.Sub(start))
+			}
+			if !r.at.After(r.usable.Add(-15 * time.Minute).Add(time.Second)) {
+				atOnce++
+			}
+		}
+		if atOnce != 1 {
+			t.Errorf("no replica shows it at once: %v", f.logs.gens)
+		}
+	})
+}
+
+// The index is chosen at the claim's last lookup before the send that lands. An identical retry that lands after the
+// log row became readable is excused by the cause of the first reuse; a send after a NEW lookup that could have
+// seen the row is a failure.
+func TestReuseEvidenceIsJudgedAtTheLastLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		lookupAgo    time.Duration // the claim's last lookup, before the commit
+		wantEvidence bool
+	}{
+		{"identical retry: the lookup came before the row was readable", 2 * time.Minute, false},
+		{"a new lookup after the row was readable", 10 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			k := bkey{0, 20260101, "tok"}
+			f.truth.commit(k, 0, 5, 1) // unit 1 used, its rows are gone
+			clock.Add(time.Hour)
+			now := clock.Now()
+			flushed := now.Add(-4 * time.Minute) // readable (older than historyTTL) since 1 min ago
+			f.logs.queries = append(f.logs.queries, queryRow{ct: claimToken{units: true, day: 20260101, gen: 5, shard: 1, n: 0}, replica: "ch-1-1", at: flushed, flushed: flushed, finished: true})
+			f.lookedAt, f.claimLook = map[lookKey]time.Time{{1, 0, 7}: now.Add(-tc.lookupAgo)}, map[string]time.Time{}
+			f.sending(1, InsertRequest{Partition: 0, QueryID: "q", Rows: []*Row{{Partition: 0, Offset: 7}}})
+			f.noteUse(k, 0, 5, 1, "q")
+			if got := len(f.truth.shown) > 0; got != tc.wantEvidence {
+				t.Errorf("shown=%v, want %v (rules %v)", got, tc.wantEvidence, f.truth.rules)
+			}
+		})
+	}
+}
+
+// reuse_failed_row_present is an approved residual only if: (1) rows of that very cell were deleted, or its
+// partition dropped, with no raise after; (2) the only log evidence is a failed INSERT; (3) raw is exact at the end.
+// Each condition that is missing fails the check.
+func TestFailedRowReuseIsExcusedOnlyStrictly(t *testing.T) {
+	cell := cellGen{0, 20260101, 0, 5}
+	for _, tc := range []struct {
+		name      string
+		del       bool // the operator deleted rows of the cell
+		raise     bool // a raise after the delete
+		finished  bool // a finished log row of the unit, readable at the lookup
+		wantFail  bool
+		notStored bool // the error row belongs to an attempt that stored nothing
+		late      bool // the error row was written after the claim's last lookup
+		wantRule  string
+	}{
+		{"deleted, no raise, only a failed row: excused", true, false, false, false, false, false, failedRowPresent},
+		{"no delete of the cell: fails (condition 1)", false, false, false, true, false, false, ""},
+		{"deleted, then a raise: fails (condition 1)", true, true, false, true, false, false, ""},
+		{"a finished row was readable: fails (condition 2)", true, false, true, true, false, false, ""},
+		{"an error row of an attempt that stored nothing selects no rule: fails", true, false, false, true, true, false, ""},
+		{"an error row written after the last lookup does not select it: not read yet", true, false, false, false, false, true, "log_row_not_read_yet"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			k := bkey{0, cell.day, "tok"}
+			f.truth.commit(k, 0, cell.gen, 1)
+			clock.Add(time.Hour)
+			if tc.del {
+				f.truth.opDeleted[cell] = clock.Now()
+				clock.Add(time.Minute)
+			}
+			if tc.raise {
+				f.raise(0, 0)
+				clock.Add(time.Minute)
+			}
+			old := clock.Now().Add(-10 * time.Minute)
+			ct := claimToken{units: true, day: cell.day, gen: cell.gen, shard: 1, n: 0}
+			f.committedQ = map[string]bool{"q1": !tc.notStored}
+			flushed := old
+			f.lookedAt, f.claimLook = map[lookKey]time.Time{{1, 0, 7}: clock.Now().Add(-time.Minute)}, map[string]time.Time{}
+			if tc.late {
+				flushed = clock.Now() // after the claim's last lookup
+			}
+			f.logs.queries = append(f.logs.queries, queryRow{ct: ct, replica: "ch-1-1", at: old, flushed: flushed, finished: tc.finished, qid: "q1"})
+			f.sending(1, InsertRequest{Partition: 0, QueryID: "q2", Rows: []*Row{{Partition: 0, Offset: 7}}})
+			f.noteUse(k, 0, cell.gen, 1, "q2")
+			failed := len(f.truth.unnamed)+len(f.truth.shown) > 0
+			if failed != tc.wantFail {
+				t.Errorf("failed=%v, want %v (unnamed %v, shown %v)", failed, tc.wantFail, f.truth.unnamed, f.truth.shown)
+			}
+			if tc.wantRule != "" && f.truth.rules[tc.wantRule] != 1 {
+				t.Errorf("want the rule %s, got %v", tc.wantRule, f.truth.rules)
+			}
+		})
+	}
+	t.Run("raw not exact afterwards: fails (condition 3)", func(t *testing.T) {
+		tr := &truth{failedRow: []failedRowCell{{0, "tok"}}}
+		if got := tr.failedRowRawNotExact([]string{"DUP ch-1-1: row (0,7) stored 2 times"}); len(got) != 1 {
+			t.Errorf("a duplicate in the partition must fail it: %v", got)
+		}
+		if got := tr.failedRowRawNotExact([]string{"LOSS ch-1-1: row (0,3) missing"}); len(got) != 1 {
+			t.Errorf("a lost row in the partition must fail it: %v", got)
+		}
+		if got := tr.failedRowRawNotExact([]string{"DUP ch-1-1: row (1,7) stored 2 times", "ROLLUP0 row (0,7) SHORT"}); len(got) != 0 {
+			t.Errorf("another partition's row and a rollup violation are not condition 3: %v", got)
+		}
+	})
+}
+
+// The replica that takes the raise (shows it at once) is a live one, never a dropped or a down replica.
+func TestRaiseIsTakenByALiveReplica(t *testing.T) {
+	clock := newVClock()
+	f := newFakeR(clock, 1, 1, 3, faultCfg{rollups: 1})
+	f.useStates(1, 1000, time.Hour, 0)
+	f.dropped = map[string]bool{"ch-1-1": true}
+	f.setDown([]string{"ch-1-1"}, clock.Now().Add(365*24*time.Hour))
+	for range 60 {
+		clock.Add(time.Minute)
+		f.raise(time.Minute, 20*time.Second)
+	}
+	now := time.Time{}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	atOnce := map[uint32]string{}
+	for _, r := range f.logs.gens {
+		if now = r.usable.Add(-time.Minute); !r.at.After(now.Add(time.Second)) {
+			atOnce[r.gen] = r.replica
+		}
+	}
+	for g, rep := range atOnce {
+		if rep == "ch-1-1" {
+			t.Errorf("generation %d: the dropped replica took the raise", g)
+		}
+	}
+	if len(atOnce) == 0 {
+		t.Error("no replica showed a raise at once")
+	}
+}
+
+// reuse_failed_row_replica_lost: SYSTEM DROP REPLICA lost committed rows of that very cell with no raise after; only
+// an error row of an attempt that stored (or was deduplicated); raw exact at the end. Each missing condition fails.
+func TestFailedRowReuseAfterAReplicaWasLost(t *testing.T) {
+	cell := cellGen{0, 20260101, 0, 5}
+	for _, tc := range []struct {
+		name        string
+		lost, raise bool
+		wantFail    bool
+	}{
+		{"a replica lost the cell's rows, no raise: excused by its own name", true, false, false},
+		{"no replica was dropped: fails (condition 1)", false, false, true},
+		{"a raise came after the drop: fails (condition 1)", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			k := bkey{0, cell.day, "tok"}
+			f.truth.commit(k, 0, cell.gen, 1)
+			clock.Add(time.Hour)
+			if tc.lost {
+				f.dropped = map[string]bool{"ch-1-2": true}
+				f.truth.replicaLost[cell] = clock.Now()
+				clock.Add(time.Minute)
+			}
+			if tc.raise {
+				f.raise(0, 0)
+				clock.Add(time.Minute)
+			}
+			old := clock.Now().Add(-10 * time.Minute)
+			f.committedQ = map[string]bool{"q1": true}
+			f.logs.queries = append(f.logs.queries, queryRow{ct: claimToken{units: true, day: cell.day, gen: cell.gen, shard: 1, n: 0}, replica: "ch-1-1", at: old, flushed: old, qid: "q1"})
+			f.noteUse(k, 0, cell.gen, 1, "")
+			if failed := len(f.truth.unnamed) > 0; failed != tc.wantFail {
+				t.Errorf("failed=%v, want %v (%v)", failed, tc.wantFail, f.truth.unnamed)
+			}
+			if !tc.wantFail && f.truth.rules["reuse_failed_row_replica_lost"] != 1 {
+				t.Errorf("rules %v", f.truth.rules)
+			}
+		})
 	}
 }
