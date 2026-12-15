@@ -46,7 +46,7 @@ mode="" project="" ns="" release="" chi="" secret="" reason="" wait_min=15 confi
 say() { echo "raise_generation: $*" >&2; }
 die() { _c=$1; shift; echo "raise_generation: ERROR: $*" >&2; exit "$_c"; }
 usage() { sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; }
-is_number() { case $1 in ''|*[!0-9]*|??????*) return 1 ;; esac; }
+. "$ROOT/clickhouse/operator_lib.sh"
 
 while [ $# -gt 0 ]; do
     case $1 in
@@ -71,31 +71,18 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-case $mode in docker|helm) ;; *) die 2 "give --docker or --helm (--help)" ;; esac
 [ "$check" = 1 ] || [ -n "$reason" ] || die 2 "--reason is required"
 # Passed as a query parameter, which ClickHouse reads with escapes.
 case $reason in *\\*) die 2 "--reason must not contain a backslash" ;; esac
 [ "$(printf %s "$reason" | tr -d '[:cntrl:]')" = "$reason" ] || die 2 "--reason must be one line without control characters"
 is_number "$wait_min" && [ "$wait_min" -le 1440 ] || die 2 "--wait-minutes must be a number from 0 to 1440"
 is_number "$confirm" && [ "$confirm" -ge 1 ] || die 2 "--confirm-seconds must be a number above 0"
-if [ "$mode" = helm ]; then
-    [ -n "$ns" ] && [ -n "$release" ] || die 2 "--helm needs --namespace and --release"
-    command -v kubectl >/dev/null || die 2 "kubectl not found"
-else
-    command -v docker >/dev/null || die 2 "docker not found"
-    [ -n "$project" ] || project=${COMPOSE_PROJECT_NAME:-}
-    [ -n "$project" ] || [ ! -f "$ENV_FILE" ] || project=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$ENV_FILE" | tail -n 1)
-    project=${project:-docker}
-fi
+check_target
 
 # ------------------------------------------------------------------ where ClickHouse is, and Connect at 0
+open_clickhouse
 # connect_at_zero: exit 3 if anything that writes as sanzu_ingest is up. Called again right before the raise.
 if [ "$mode" = docker ]; then
-    server=$(docker ps -q --filter "label=com.docker.compose.project=$project" \
-        --filter "label=com.docker.compose.service=clickhouse-01") || die 5 "docker ps failed"
-    server=$(echo "$server" | head -n 1)
-    # Also the proof that the project name is right: with a wrong one no Connect would be found either.
-    [ -n "$server" ] || die 5 "no running clickhouse-01 in Compose project '$project' (--project)"
     connect_at_zero() {
         # running, paused and restarting containers: docker ps without -a lists all three
         _up=$(docker ps --format '{{.Names}}' --filter "label=com.docker.compose.project=$project" \
@@ -106,14 +93,7 @@ if [ "$mode" = docker ]; then
         _up=$(echo "$_up" | sed -n 's/ [^ ]*sanzu-connect[^ ]*$//p')
         [ -z "$_up" ] || die 3 "a container with the Connect image runs on the stack's network (a DLQ replay?): $(echo $_up). Nothing raised."
     }
-    # ch SQL [client args...]: SQL on stdin, as the Docker stack's passwordless admin
-    ch() { _sql=$1; shift; printf '%s\n' "$_sql" | docker exec -i "$server" clickhouse-client --user default "$@"; }
 else
-    k() { kubectl -n "$ns" "$@"; }
-    sel="app.kubernetes.io/instance=$release,app.kubernetes.io/component"
-    dep=$(k get deployment -l "$sel=connect" -o name) || die 5 "kubectl get deployment failed"
-    [ "$(echo "$dep" | grep -c .)" = 1 ] || die 5 "expected one Connect Deployment of release '$release' in namespace '$ns', found: '$(echo $dep)'"
-    fullname=${dep##*/}; fullname=${fullname%-connect}
     connect_at_zero() {
         _n=$(k get "$dep" -o 'jsonpath={.spec.replicas}') || die 5 "kubectl get $dep failed"
         [ "$_n" = 0 ] || die 3 "$dep has replicas: $_n. Run kubectl -n $ns scale $dep --replicas=0. Nothing raised."
@@ -122,20 +102,6 @@ else
             _up=$(k get pods -l "$sel=$_c" --field-selector 'status.phase!=Succeeded,status.phase!=Failed' -o name) || die 5 "kubectl get pods failed"
             [ -z "$_up" ] || die 3 "$_c pods still exist: $(echo $_up). Wait until they are gone. Nothing raised."
         done
-    }
-    server=$(k get pods -l "clickhouse.altinity.com/chi=${chi:-$fullname}" --field-selector status.phase=Running \
-        -o 'jsonpath={.items[*].metadata.name}') || die 5 "kubectl get pods failed"
-    server=${server%% *}
-    [ -n "$server" ] || die 5 "no running pod of ClickHouseInstallation '${chi:-$fullname}' in namespace '$ns' (--chi)"
-    secret=${secret:-$fullname-clickhouse-users}
-    pw=$(k get secret "$secret" -o 'jsonpath={.data.admin-password}') || die 5 "cannot read Secret $secret (--secret)"
-    pw=$(printf %s "$pw" | base64 -d) || die 5 "Secret $secret: admin-password is not base64"
-    [ -n "$pw" ] || die 5 "Secret $secret has no admin-password (--secret)"
-    # The password goes in on stdin, before the SQL: on a command line every process list would show it.
-    ch() {
-        _sql=$1; shift
-        printf '%s\n%s\n' "$pw" "$_sql" | k exec -i "$server" -c clickhouse -- sh -c \
-            'IFS= read -r CLICKHOUSE_PASSWORD; export CLICKHOUSE_PASSWORD; exec clickhouse-client --user sanzu_admin "$@"' sh "$@"
     }
 fi
 connect_at_zero
