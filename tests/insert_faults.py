@@ -708,10 +708,6 @@ KILL_ATTEMPTS = int(os.environ.get("KILL_ATTEMPTS", "3"))
 # margin) a later fault's heal may meet young parts it cannot prove and count them (rollups_unverified)
 CH_CRASHED_AT = 0.0
 CH_CRASH_SHADOW_S = 720
-# when clear_dedup_records last cut the deduplication records: the heal vouches for a part older than its part_log
-# window only through the oldest record in Keeper being at least as old (provablyOld), so for the same 720 s a
-# heal may count parts it cannot prove (reason=no_log), conservatively, with the rollups equal to raw
-DEDUP_CLEARED_AT = 0.0
 
 
 def fault_ch_kill(ds, info):
@@ -1041,8 +1037,24 @@ def wait_clone_consuming(url, what="the second Connect never fetched a record"):
     wait(what, lambda: clone_metric(url, "input_received", "flows_raw") > 0, 180, every=1)
 
 
+CLONE_STOP_OFFSETS = {}  # flows-raw end offsets when clones were stopped: heal_rollups waits for their commit
+
+
 def stop_clones(meter):
+    """Stop the extra Connects like the main one (SIGTERM, so an INSERT in flight finishes with its MV push,
+    instead of a SIGKILL that can cut it between the raw commit and the MVs), then remove them; and note the
+    topic's end offsets, which the main Connect must have committed (healed or counted what the clones left)
+    before heal_rollups compares. A kill that is the fault itself happens inside the fault, not here."""
+    if CLONES:
+        for p, o in end_offsets("flows-raw").items():
+            CLONE_STOP_OFFSETS[p] = max(o, CLONE_STOP_OFFSETS.get(p, 0))
     for full in list(CLONES):
+        try:
+            if state(full)[0] == "paused":
+                run(["docker", "unpause", full])
+            run(["docker", "stop", "-t", "60", full], timeout=120)
+        except Exception as e:
+            log("stop_clones: %s did not stop gracefully: %s" % (full, e))
         CONNECT_WATCH.remove(full)
         meter.drop_source(full)
         CLONES.pop(full)
@@ -1293,10 +1305,15 @@ def fault_midnight(ds, info, meter):
     cuts its blocks differently (other CONNECT_INPUT_BATCH_COUNT), so the replay's blocks and claims
     differ from the first run's."""
     recreate_connect({"CONNECT_INPUT_BATCH_COUNT": "7777"})
-    start_backlog(ds)
+    # start_backlog's waits (/ready, the group, the first fetch; every 2 s) let Connect store all 150,000 before
+    # the first poll (3 of 3 misses, both runs of 2026-12-15): produce with Connect stopped, then poll from its start
+    wait_lag_low()
+    cid = container("connect")
+    run(["docker", "stop", "-t", "60", cid])
+    ds.produce()
+    run(["docker", "start", cid])
     info["stored_at_fault"] = wait_part_stored(ds)
-    time.sleep(3)
-    run(["docker", "kill", "--signal", "KILL", container("connect")])
+    run(["docker", "kill", "--signal", "KILL", cid])
     time.sleep(2)
     stored = ds.stored()
     info["window"] = {"stored_at_kill": stored}
@@ -1930,55 +1947,6 @@ def dedup_records(older_than=None):
                        % (", ".join("'%s/%s'" % (zp, n) for n in DEDUP_NODES), age))) for zp in paths}
 
 
-def clear_dedup_records():
-    """Remove the deduplication records of flows_local and the rollup locals, so that rows deleted inside
-    the deduplication window leave no record that a later INSERT under the same token is deduplicated against.
-
-    Why: the exactly-once sink's tokens repeat per (Kafka partition, day, shard), <topic>:<p>:d<day>:u<n>:s<S>,
-    and the rollups' tokens derive from them. Once a day's rows are deleted, their records are "ghosts": a
-    replay of that day steps past each one at one settle (about 10 s) per claim cell and Connect process
-    (sanzu_sink_ghost_bumps_total, alert SanzuSinkGhostClimb). Clearing them first avoids that.
-
-    Measured on ClickHouse 26.8: the records are the children of <zookeeper_path>/deduplication_hashes (not
-    /blocks); a window of 0 disables deduplication but never removes them; a window of 1 lets the replicas'
-    cleanup thread remove all but the newest within its period (cleanup_delay_period 30 s, backing off to
-    max_cleanup_delay_period 300 s): 90-140 s seen.
-
-    Runbook (the same steps by hand, for an operator who deleted rows and will replay them):
-      Preconditions: the deleting mutations are done on every replica (system.mutations, is_done = 1);
-      Connect is stopped (or, in this harness, drained with no INSERT in flight). While the window is 1
-      nothing written to these tables is deduplicated: an INSERT retried meanwhile is stored twice.
-      Tables: sanzu.flows_local, sanzu.flows_1m_local, sanzu.flows_5m_local, sanzu.flows_1h_local.
-      1. Note T = SELECT now(). For each table: ALTER TABLE sanzu.<table> ON CLUSTER sanzu
-         MODIFY SETTING replicated_deduplication_window = 1.
-      2. Wait (up to about 10 min) until, for each zookeeper_path of these tables in system.replicas (one per
-         table and shard), SELECT count() FROM system.zookeeper WHERE path = '<zookeeper_path>/deduplication_hashes'
-         AND ctime < T returns at most 1 (the newest record is always kept).
-      3. Restore the window, for each table: MODIFY SETTING replicated_deduplication_window = <value before>
-         (RESET SETTING replicated_deduplication_window if it was not set).
-      4. Verify on every replica that each table's definition (system.tables, engine_full) holds the value
-         before (the sink refuses to start below 100000); only then start Connect.
-    """
-    before = windows()
-    held = dedup_records()
-    if not any(held.values()):  # the fault just inserted under tokens: none found means a wrong path, not a clean Keeper
-        raise Fail("clear_dedup_records: no deduplication record under %s; is the Keeper path right?" % sorted(held))
-    global DEDUP_CLEARED_AT
-    t0, since = time.time(), ch("SELECT toString(now())").strip()
-    DEDUP_CLEARED_AT = t0
-    set_window(1)
-    try:
-        wait("Keeper still holds deduplication records older than %s" % since,
-             lambda: all(n <= 1 for n in dedup_records(since).values()), 600, every=10)
-    finally:
-        set_window(ORIGINAL_WINDOW)
-    if windows() != before:
-        raise Fail("clear_dedup_records: replicated_deduplication_window not restored on every replica: before %s, "
-                   "now %s" % (before, windows()))
-    log("cleanup: deduplication records of flows_local and the rollups cleared (%d before: %s) in %.0f s; window "
-        "restored to %s on every replica" % (sum(held.values()), held, time.time() - t0, ORIGINAL_WINDOW))
-
-
 def delete_datasets():
     for ds in DATASETS:
         if hasattr(ds, "next_offset"):  # an aborted fault may still have records in flight
@@ -1990,9 +1958,10 @@ def delete_datasets():
     for t in ("flows",) + ROLLUPS:
         delete_where("%s_local" % t, where)
     sync_replicas()
-    if MODE == "exactly-once":
-        # the deleted rows' deduplication records would be ghosts for the next fault (same partition-day cells)
-        clear_dedup_records()
+    # no clear of the deduplication records: the deleted rows' records are ghosts the sink climbs (one settle per
+    # cell and process). Each table deduplicates only against its own records (a deduplicated raw block still
+    # pushes its MVs), so clearing them leaves raw and the rollups holding different records, and a later block
+    # under a reused token is then stored in one and dropped in another (measured on 26.8 by the U2 coder)
     left = {t: int(ch("SELECT count() FROM clusterAllReplicas(sanzu, sanzu.%s_local) WHERE %s"
                       % (t, where))) for t in ("flows",) + ROLLUPS}
     after = reconcile()
@@ -2085,19 +2054,24 @@ def judge_exactly_once(fault, ds, part, note, info):
         bad.append("%s: sanzu_sink_unverified_blocks_total = %d" % (fault, sk["unverified_blocks"]))
     if sk.get("rollups_unverified") and "rollups_unverified" not in allow:
         since = note.get("since_ch_crash_s")
-        since_clear = note.get("since_dedup_clear_s")
         short = [d for d in note.get("reconcile", {}).get("divergence", ()) if max(d["raw_minus_rollup"]) > 0]
+        short = short or note.get("rollup_findings")  # the reconcile runs after the heal's rebuild
         if since is not None and since < CH_CRASH_SHADOW_S and not short and not STRICT_EO:
             # counted, never silent: heals of parts from the crash's minutes cannot be proved (lost part_log
             # rows, re-fetched parts); the rollups agree with raw, so this is the conservative count
             note["rollups_unverified_after_ch_crash"] = {"count": sk["rollups_unverified"], "crash_s_before_fault": since}
-        elif since_clear is not None and since_clear < CH_CRASH_SHADOW_S and not short and not STRICT_EO:
-            # the harness's own clear_dedup_records left only young records in Keeper, so the heal could not
-            # vouch for an old part through them (reason=no_log); counted, and the rollups agree with raw
-            note["rollups_unverified_after_dedup_clear"] = {"count": sk["rollups_unverified"],
-                                                            "clear_s_before_fault": since_clear}
         else:
             bad.append("%s: sanzu_sink_rollups_unverified_total = %d" % (fault, sk["rollups_unverified"]))
+    # rollups against raw as heal_rollups found them, before its rebuild (all hours, live traffic included):
+    # more than raw is never right; short only where the fault may leave a counted shortfall and the sink counted
+    for f in note.get("rollup_findings", ()):
+        d = f["raw_flows"] - f["rollup_flows"]
+        if d < 0:
+            bad.append("%s: %s hour %d holds %d flows more than raw (before the heal's rebuild)"
+                       % (fault, f["table"], f["hour"], -d))
+        elif STRICT_EO or "rollups_unverified" not in allow or not sk.get("rollups_unverified"):
+            bad.append("%s: %s hour %d is %d flows short of raw (before the heal's rebuild), not a counted case"
+                       % (fault, f["table"], f["hour"], d))
     need = []  # (condition, message): the fault must have produced this evidence
     if fault == "mv-fail-data":
         need.append((sk.get("rollups_unverified", 0) > 0, "no sanzu_sink_rollups_unverified_total: the data-class MV failure was not counted"))
@@ -2162,7 +2136,6 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     missed = None
     t0 = time.time()
     since_ch_crash = round(t0 - CH_CRASHED_AT) if CH_CRASHED_AT else None
-    since_dedup_clear = round(t0 - DEDUP_CLEARED_AT) if DEDUP_CLEARED_AT else None
     n = (int(os.environ.get("CATCHUP_RECORDS", "900000")) if fault == "catch-up"
          else 20000 if fault in RB else 10000 if fault in BAD_FAULTS else 200 if fault == "midnight-alt"
          # exactly-once drains ~10k rows/s: a kill at 15 % stored needs a backlog long enough to hit an INSERT
@@ -2179,6 +2152,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
     sink_before = meter.snapshot()[0]
     dlq_before = sum(end_offsets("flows-dlq").values())
     log_since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    del FAULT_FINDINGS[:]
     stop = False
     try:
         try:
@@ -2225,6 +2199,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         if not stop:
             settle()
         info["claim_waiting"] = claim_waiting_warnings(log_since)
+        info["heal_reasons"] = heal_reasons(log_since)
         info["connect_peak_mib"] = connect_peak_mib()
     finally:
         after_fault(fault, meter)
@@ -2298,8 +2273,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note["drain_seconds"] = info["drain_seconds"]
     if since_ch_crash is not None:
         note["since_ch_crash_s"] = since_ch_crash
-    if since_dedup_clear is not None:
-        note["since_dedup_clear_s"] = since_dedup_clear
+    note["rollup_findings"] = list(FAULT_FINDINGS)
+    note["heal_reasons"] = info.get("heal_reasons")
     note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
     note["claim_waiting_warnings"] = info.get("claim_waiting", {}).get("count")
     if info.get("claim_waiting", {}).get("sample"):
@@ -2353,12 +2328,41 @@ def claim_waiting_warnings(since):
     return {"count": count, "sample": sample[:3]}
 
 
+def restore_window_symmetric():
+    """After a fault that held the window at 0: wait until the cleanup thread has removed every deduplication
+    record of flows_local AND each rollup (at window 0 it removes them all within one cleanup period, 46 s seen,
+    and an INSERT writes none), then restore the window. Restored earlier, one table could keep records another
+    has lost, and a block under a reused token would be stored in one and dropped in the other."""
+    try:
+        wait("deduplication records left at window 0: %s" % dedup_records(), lambda: not any(dedup_records().values()),
+             600, every=10)
+    finally:
+        set_window(ORIGINAL_WINDOW)
+
+
+def heal_reasons(since):
+    """Counts by reason of the sink's WARN 'their rollups may be short and could not be healed' in every
+    Connect's log since `since` (None if a log could not be read)."""
+    out = {}
+    for n in [container("connect")] + [c for c in CLONES]:
+        try:
+            p = subprocess.run(["docker", "logs", "--since", since, n], capture_output=True, text=True, timeout=60)
+        except Exception:
+            return None
+        for l in (p.stdout + p.stderr).splitlines():
+            if "could not be healed" in l:
+                m = re.search(r"reason=(\S+)", l)
+                k = m.group(1) if m else "?"
+                out[k] = out.get(k, 0) + 1
+    return out
+
+
 def after_fault(fault, meter):
     """Put the stack back, whatever the fault did: undo hooks, the window, extra Connects, Connect
     itself. Never raises."""
     save_fault_logs()  # before the steps below recreate the container and remove the clones
     steps = [
-        ("window", lambda: set_window(ORIGINAL_WINDOW) if fault in WINDOW_FAULTS else None),
+        ("window", lambda: restore_window_symmetric() if fault in WINDOW_FAULTS else None),
         ("constraint", lambda: set_constraint("flows_local", "eo_bad_port") if fault in BAD_FAULTS else None),
         ("clones", lambda: stop_clones(meter)),
         # the toxics go first, verified, and the proxy only after Connect is back on its own URLs:
@@ -2418,6 +2422,20 @@ def localize_shortfall(table, hour):
 
 
 ROLLUP_FINDINGS = []
+FAULT_FINDINGS = []  # this fault's findings (heal_rollups runs in after_fault, before the judge): judged
+
+
+def rollup_diff(table, hours):
+    """(hour, raw flows, rollup flows) for every whole hour of the last `hours` in which `table` disagrees
+    with raw on clickhouse-01. Both sides are cut at the same whole hour (a cut at now() - N h would split the
+    oldest hour differently for raw rows and for rollup buckets), and a full join also finds rollup flows
+    with no raw row at all."""
+    lo = "toStartOfHour(now() - INTERVAL %d HOUR) + INTERVAL 1 HOUR" % hours
+    return [(int(h), int(a or 0), int(b or 0)) for h, a, b in rows(
+        "SELECT toUnixTimestamp(h), a.c, b.c FROM (SELECT toStartOfHour(time_received) h, count() c FROM "
+        "sanzu.flows_local WHERE time_received >= %s GROUP BY h) a FULL OUTER JOIN (SELECT "
+        "toStartOfHour(time_received) h, sum(flow_count) c FROM sanzu.%s_local WHERE time_received >= %s "
+        "GROUP BY h) b USING h WHERE a.c != b.c" % (lo, table, lo))]
 
 
 def heal_rollups(fault="", meter=None, hours=6):
@@ -2426,6 +2444,25 @@ def heal_rollups(fault="", meter=None, hours=6):
     in the final output), and only then healed with the documented rebuild-from-raw of docs/rollups.md, so
     the next fault starts from agreeing tables."""
     found = []
+    # what stopped clones left uncommitted must be processed by the main Connect first: a commit follows the
+    # claim's resolve, which heals or counts the rollups of rows found stored, so committed >= the end offsets
+    # at the stop means every such row has been healed or counted
+    if CLONE_STOP_OFFSETS:
+        try:
+            cid = container("connect")
+            st = state(cid)[0]
+            if st == "paused":
+                run(["docker", "unpause", cid])
+            elif st != "running":
+                run(["docker", "start", cid])
+            want = dict(CLONE_STOP_OFFSETS)
+            wait("the main Connect has not committed what the stopped clones left (%s)" % want,
+                 lambda: (lambda c: all(c.get(p, 0) >= o for p, o in want.items()))(committed_offsets()),
+                 600, every=5)
+        except Fail as e:
+            log("heal: %s" % e)
+        finally:
+            CLONE_STOP_OFFSETS.clear()
     # Connect must not be stopped under an INSERT of the live traffic that is still running or unknown (the
     # failpoint of keeper-unknown can land on it): a SIGTERM cancels the retry and the next owner's lookup
     # settles the block from raw alone, leaving the rollups short (measured, reported to the lead)
@@ -2449,19 +2486,29 @@ def heal_rollups(fault="", meter=None, hours=6):
         sync_replicas()
     except Exception as e:
         log("heal: SYNC REPLICA: %s" % e)
-    for table in ("flows_1m", "flows_5m", "flows_1h"):
-        diff = rows(
-            "SELECT toUnixTimestamp(h), a.c, b.c FROM (SELECT toStartOfHour(time_received) h, count() c FROM "
-            "sanzu.flows_local WHERE time_received > now() - INTERVAL %d HOUR GROUP BY h) a LEFT JOIN (SELECT "
-            "toStartOfHour(time_received) h, sum(flow_count) c FROM sanzu.%s_local WHERE time_received > now() - "
-            "INTERVAL %d HOUR GROUP BY h) b USING h WHERE a.c != b.c" % (hours, table, hours))
-        for h, raw, roll in diff:
+    first = {(t, h): (raw, roll) for t in ("flows_1m", "flows_5m", "flows_1h") for h, raw, roll in rollup_diff(t, hours)}
+    if first:
+        # a mismatch counts only if it is still there after every replica has synced again: a part fetched
+        # late, or a merge, must not read as a shortfall
+        time.sleep(30)
+        try:
+            sync_replicas()
+        except Exception as e:
+            log("heal: SYNC REPLICA: %s" % e)
+    again = {(t, h): (raw, roll) for t in sorted({t for t, _ in first}) for h, raw, roll in rollup_diff(t, hours)}
+    for (table, h), (raw, roll) in sorted(first.items()):
+        if (table, h) not in again:
+            log("heal: %s hour %d differed from raw once (raw %d, rollup %d) and agreed 30 s later: not a finding"
+                % (table, h, raw, roll))
+    for (table, h), (raw, roll) in sorted(again.items()):
+        if (table, h) in first:
             f = {"fault": fault, "table": table, "hour": int(h), "raw_flows": int(raw), "rollup_flows": int(roll or 0)}
             try:
                 f["evidence"] = localize_shortfall(table, h)
             except Exception as e:
                 f["evidence_error"] = str(e)[:200]
             found.append(f)
+    FAULT_FINDINGS.extend({k: f[k] for k in ("table", "hour", "raw_flows", "rollup_flows")} for f in found)
     if found:
         if meter is not None:
             try:
@@ -2472,8 +2519,9 @@ def heal_rollups(fault="", meter=None, hours=6):
                 pass
         ROLLUP_FINDINGS.extend(found)
         for f in found:
-            log("FINDING: after %s, %s hour %d is %d flows short of raw (raw %d, rollup %d)"
-                % (fault, f["table"], f["hour"], f["raw_flows"] - f["rollup_flows"], f["raw_flows"], f["rollup_flows"]))
+            d = f["raw_flows"] - f["rollup_flows"]
+            log("FINDING: after %s, %s hour %d is %d flows %s raw (raw %d, rollup %d)"
+                % (fault, f["table"], f["hour"], abs(d), "short of" if d > 0 else "OVER", f["raw_flows"], f["rollup_flows"]))
         os.makedirs(LOG_DIR, exist_ok=True)
         with open(os.path.join(LOG_DIR, "rollup-findings.jsonl"), "a") as fh:
             for f in found:
