@@ -7,8 +7,8 @@
   system.clusters + system.macros (shard count: getMacro needs SELECT on system.macros), system.replication_queue (is a part still being fetched)
   and system.zookeeper (is a part registered in Keeper), plus columns of system.part_log and system.query_log
   (the heal of rollups after an unknown INSERT: which INSERT made a stored part; and the outcome of an
-  INSERT whose claim stays invisible: created or deduplicated, part_log error). Same user name, profile and
-  grants as the Helm chart (deploy/helm/sanzu/templates/clickhouse/chi.yaml). Profile sanzu_ingest
+  INSERT whose claim stays invisible: created or deduplicated, part_log error; and the units that finished
+  INSERTs used). Same user name, profile and grants as the Helm chart (deploy/helm/sanzu/templates/clickhouse/chi.yaml). Profile sanzu_ingest
   pins the insert semantics, identically in both, so that a server upgrade cannot change them
   (26.2 changed three of these defaults). Measured in docs/benchmarks/insert-faults.md.
     distributed_foreground_insert=1: an INSERT into the Distributed table sanzu.flows returns only
@@ -169,9 +169,10 @@
                 <!-- the heal of rollups left short by an unknown INSERT (docs/delivery.md): the creating INSERT's
                      token (query_log Settings) and the original part's rows (part_log); and whether an INSERT
                      of a claim that stays invisible created a part or was deduplicated (part_log error, by
-                     query_id / initial_query_id; the sink refuses to start without it); and when INSERTs used a
-                     unit token (query_log event_time: the window-edge guard, likewise required). Columns only: no
-                     query text, which holds IP literals of flow searches. -->
+                     query_id / initial_query_id; the sink refuses to start without it); and the highest unit that
+                     finished INSERTs used per partition and day, so that none is used again (query_log type,
+                     event_time and Settings, likewise required). Columns only: no query text, which holds IP
+                     literals of flow searches. -->
                 <query>GRANT SHOW COLUMNS ON system.part_log</query>
                 <query>GRANT SHOW COLUMNS ON system.query_log</query>
                 <query>GRANT SELECT(database, table, partition_id, part_name, event_type, error, rows, query_id, event_date, event_time, merged_from) ON system.part_log</query>

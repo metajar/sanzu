@@ -556,6 +556,7 @@ tests:
               summary: "2 hour(s) of flows_1h on clickhouse-01 disagree with the raw flows"
               description: "On ClickHouse replica clickhouse-01, flows, bytes or packets in flows_1h_local differ from flows_local for 2 closed hour(s), so dashboards that read this rollup are wrong for them. Find the hours in sanzu.rollup_reconcile on that replica. clickhouse/verify_rollups.sh compares given hours now and names the exporters. Then check raw first: SanzuProvenanceDuplicates, or the provenance audit for each hour. If raw has no duplicate (partition, offset) pairs, raw is authoritative: rebuild all three rollups from raw, deleting the hour first (docs/rollups.md); in exactly-once mode one failed rollup push can leave all three over by the same amount, agreeing with each other while raw is right. If raw holds duplicates (at-least-once delivery, or a bug), the rollups may be the correct side: leave the hour and record it. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
           - exp_labels:
+              kind: distinct
               severity: warning
               rollup: distinct_5m
               replica: clickhouse-02
@@ -661,11 +662,17 @@ tests:
               summary: "Partition 9 has not been inserted into ClickHouse for 17m 0s (visibility)"
               description: 'Connect connect:4195 has held partition 9 of flows-raw back for more than 15 minutes (reason visibility). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The visibility hold has NO timeout: the sink waits rather than risk a duplicate, until the replica holding the part is back or dropped (SYSTEM DROP REPLICA on a surviving replica); from about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, silent_replicas and blocking_parts: the replicas and parts it waits for; at visibility_timeout (60 min) one ERROR per claim, "claim holding past the visibility timeout", names them again. Flows are lost only when Kafka retention (48 h) deletes them unread: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
 
-  # reason=window_edge: the hold has no timeout and clears by itself as the windows move; both levels say so.
-  - name: sink partition blocked on window_edge
+  # The holds of the unit generations: each reason has its own text, at both levels, and the same last part.
+  - name: sink partition blocked on generation, unit_missing, unit_history, identity
     interval: 1m
     input_series:
-      - series: 'sanzu_sink_partition_blocked_seconds{job="connect", instance="connect:4195", partition="4", reason="window_edge"}'
+      - series: 'sanzu_sink_partition_blocked_seconds{job="connect", instance="connect:4195", partition="4", reason="generation"}'
+        values: '0 0 60+60x30'
+      - series: 'sanzu_sink_partition_blocked_seconds{job="connect", instance="connect:4195", partition="5", reason="unit_missing"}'
+        values: '0 0 60+60x30'
+      - series: 'sanzu_sink_partition_blocked_seconds{job="connect", instance="connect:4195", partition="6", reason="unit_history"}'
+        values: '0 0 60+60x30'
+      - series: 'sanzu_sink_partition_blocked_seconds{job="connect", instance="connect:4195", partition="8", reason="identity"}'
         values: '0 0 60+60x30'
     alert_rule_test:
       - eval_time: 18m
@@ -675,46 +682,66 @@ tests:
               severity: warning
               instance: connect:4195
               partition: "4"
-              reason: window_edge
+              reason: generation
             exp_annotations:
-              summary: "Partition 4 has not been inserted into ClickHouse for 17m 0s (window_edge)"
-              description: 'Connect connect:4195 holds partition 4 of flows-raw back: reason window_edge. predecessor: an earlier block of the partition is not resolved; visibility: the sink waits for a ClickHouse replica or a committed part it must see first (a replica down or not answering, parts still being fetched); transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical. The window_edge hold has NO timeout: rows of the partition were deleted and are being replayed, and the deduplication record of the index the claim would send under is held by some of raw and the rollups but not all (each table evicts its records on its own); inserting now would count the flows twice in a rollup or leave it short. It clears by itself once every table has dropped the record (or all hold it): normally within about 30 min (twice the margin of identical_retry_timeout plus 1 min, plus the Keeper cleanup period of up to 5 min) while the shard takes INSERTs; on a shard that takes no other INSERTs, 5 min after raw and every rollup are seen to hold the same records. From about 30 s the Connect log has WARN "claim is waiting" lines with reason window_edge: the token, when INSERTs used it, and each table''s record count, oldest, newest and edge. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
+              summary: "Partition 4 has not been inserted into ClickHouse for 17m 0s (generation)"
+              description: 'Connect connect:4195 holds partition 4 of flows-raw back: reason generation. predecessor: an earlier block of the partition is not resolved; visibility: the sink waits for a ClickHouse replica or a committed part it must see first (a replica down or not answering, parts still being fetched); transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical. The generation hold: an operator raised the generation (clickhouse/raise_generation.sh) and it may not be used yet, normally until 15 minutes after the raise, when the hold ends by itself; or the replicas that answer do not show the generation this Connect already used: bring the missing replica back. From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
           - exp_labels:
               severity: critical
               instance: connect:4195
               partition: "4"
-              reason: window_edge
+              reason: generation
             exp_annotations:
-              summary: "Partition 4 has not been inserted into ClickHouse for 17m 0s (window_edge)"
-              description: 'Connect connect:4195 has held partition 4 of flows-raw back for more than 15 minutes (reason window_edge). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The window_edge hold has NO timeout: rows of the partition were deleted and are being replayed, and the deduplication record of the index the claim would send under is held by some of raw and the rollups but not all (each table evicts its records on its own); inserting now would count the flows twice in a rollup or leave it short. It clears by itself once every table has dropped the record (or all hold it): normally within about 30 min (twice the margin of identical_retry_timeout plus 1 min, plus the Keeper cleanup period of up to 5 min) while the shard takes INSERTs; on a shard that takes no other INSERTs, 5 min after raw and every rollup are seen to hold the same records. From about 30 s the Connect log has WARN "claim is waiting" lines with reason window_edge: the token, when INSERTs used it, and each table''s record count, oldest, newest and edge. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
-
-  # SanzuSinkGhostClimb: bumps every minute from 5m to 20m fire after 10 minutes of it and clear after;
-  # a 3-minute burst (connect-b) and a flat counter (connect-c) stay silent.
-  - name: sink ghost climb
-    interval: 1m
-    input_series:
-      - series: 'sanzu_sink_ghost_bumps_total{job="connect", instance="connect:4195"}'
-        values: '0x4 1+1x15 16x40'
-      - series: 'sanzu_sink_ghost_bumps_total{job="connect", instance="connect-b:4195"}'
-        values: '0x4 1 2 3 3x50'
-      - series: 'sanzu_sink_ghost_bumps_total{job="connect", instance="connect-c:4195"}'
-        values: '7x60'
-    alert_rule_test:
-      - eval_time: 12m
-        alertname: SanzuSinkGhostClimb
-        exp_alerts: []
-      - eval_time: 18m
-        alertname: SanzuSinkGhostClimb
-        exp_alerts:
+              summary: "Partition 4 has not been inserted into ClickHouse for 17m 0s (generation)"
+              description: 'Connect connect:4195 has held partition 4 of flows-raw back for more than 15 minutes (reason generation). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The generation hold: an operator raised the generation (clickhouse/raise_generation.sh) and it may not be used yet, normally until 15 minutes after the raise, when the hold ends by itself; or the replicas that answer do not show the generation this Connect already used: bring the missing replica back. From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
           - exp_labels:
               severity: warning
               instance: connect:4195
+              partition: "5"
+              reason: unit_missing
             exp_annotations:
-              summary: "Connect connect:4195 has been stepping past deduplication records without rows for over 10 minutes"
-              description: "The exactly-once sink of Connect connect:4195 keeps finding unit tokens whose deduplication record outlived its rows: rows were deleted or a partition dropped or detached inside the deduplication window (an hour) for days it still writes, for example a day deleted and replayed from Kafka. Each such record costs a claim one settle (about 10 s); nothing is lost or stored twice, but the partitions lag. The Connect log names the partition and day (claim climbed deduplication records without rows). Do not delete rows of the current or previous day while Connect writes them; it clears by itself once the sink is past the records."
-      - eval_time: 30m
-        alertname: SanzuSinkGhostClimb
-        exp_alerts: []
+              summary: "Partition 5 has not been inserted into ClickHouse for 17m 0s (unit_missing)"
+              description: 'Connect connect:4195 holds partition 5 of flows-raw back: reason unit_missing. predecessor: an earlier block of the partition is not resolved; visibility: the sink waits for a ClickHouse replica or a committed part it must see first (a replica down or not answering, parts still being fetched); transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical. The unit_missing hold has NO timeout and does not end by itself: raw no longer holds a block that an INSERT of this partition and day stored, so rows were deleted, a partition was dropped, or the only replica holding them was lost. Nothing is stored twice while it holds. Find out what was removed, then stop Connect, finish the delete-and-replay procedure and raise the generation with clickhouse/raise_generation.sh; if a replica that still holds the rows can come back, bring it back instead. From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
+          - exp_labels:
+              severity: critical
+              instance: connect:4195
+              partition: "5"
+              reason: unit_missing
+            exp_annotations:
+              summary: "Partition 5 has not been inserted into ClickHouse for 17m 0s (unit_missing)"
+              description: 'Connect connect:4195 has held partition 5 of flows-raw back for more than 15 minutes (reason unit_missing). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The unit_missing hold has NO timeout and does not end by itself: raw no longer holds a block that an INSERT of this partition and day stored, so rows were deleted, a partition was dropped, or the only replica holding them was lost. Nothing is stored twice while it holds. Find out what was removed, then stop Connect, finish the delete-and-replay procedure and raise the generation with clickhouse/raise_generation.sh; if a replica that still holds the rows can come back, bring it back instead. From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
+          - exp_labels:
+              severity: warning
+              instance: connect:4195
+              partition: "6"
+              reason: unit_history
+            exp_annotations:
+              summary: "Partition 6 has not been inserted into ClickHouse for 17m 0s (unit_history)"
+              description: 'Connect connect:4195 holds partition 6 of flows-raw back: reason unit_history. predecessor: an earlier block of the partition is not resolved; visibility: the sink waits for a ClickHouse replica or a committed part it must see first (a replica down or not answering, parts still being fetched); transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical. The unit_history hold: the sink must first read from system.query_log which units earlier INSERTs used. After a start this takes moments, longer on a day with very many INSERTs; if it lasts, the read keeps failing: the log line names the error (system.query_log off, not readable by sanzu_ingest, or ClickHouse overloaded). From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
+          - exp_labels:
+              severity: critical
+              instance: connect:4195
+              partition: "6"
+              reason: unit_history
+            exp_annotations:
+              summary: "Partition 6 has not been inserted into ClickHouse for 17m 0s (unit_history)"
+              description: 'Connect connect:4195 has held partition 6 of flows-raw back for more than 15 minutes (reason unit_history). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The unit_history hold: the sink must first read from system.query_log which units earlier INSERTs used. After a start this takes moments, longer on a day with very many INSERTs; if it lasts, the read keeps failing: the log line names the error (system.query_log off, not readable by sanzu_ingest, or ClickHouse overloaded). From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
+          - exp_labels:
+              severity: warning
+              instance: connect:4195
+              partition: "8"
+              reason: identity
+            exp_annotations:
+              summary: "Partition 8 has not been inserted into ClickHouse for 17m 0s (identity)"
+              description: 'Connect connect:4195 holds partition 8 of flows-raw back: reason identity. predecessor: an earlier block of the partition is not resolved; visibility: the sink waits for a ClickHouse replica or a committed part it must see first (a replica down or not answering, parts still being fetched); transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical. The identity hold has NO timeout: ClickHouse stored a part for this block, but its rows cannot be found under their kafka_partition, kafka_offset and time_received, so the sink stopped inserting it: every further INSERT would add a copy, and those already sent may have. Check that the records carry these three fields unchanged into sanzu.flows (a changed mapping or view). From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
+          - exp_labels:
+              severity: critical
+              instance: connect:4195
+              partition: "8"
+              reason: identity
+            exp_annotations:
+              summary: "Partition 8 has not been inserted into ClickHouse for 17m 0s (identity)"
+              description: 'Connect connect:4195 has held partition 8 of flows-raw back for more than 15 minutes (reason identity). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The identity hold has NO timeout: ClickHouse stored a part for this block, but its rows cannot be found under their kafka_partition, kafka_offset and time_received, so the sink stopped inserting it: every further INSERT would add a copy, and those already sent may have. Check that the records carry these three fields unchanged into sanzu.flows (a changed mapping or view). From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
 
   # SanzuSinkDedupWindowShort: the minimum over pods per (shard, table). flows_local of shard 1 drops to
   # 25 min on one pod (the other still reports the 1 h cap) for 20 minutes: warning after 5 minutes, not
@@ -765,42 +792,18 @@ tests:
         alertname: SanzuSinkDedupWindowShort
         exp_alerts: []
 
-  # SanzuSinkUnverified: any rise of either counter in 30 minutes, then it clears.
-  - name: sink unverified blocks and rollups
+  # SanzuSinkUnverified: any rise of the counter in 30 minutes, then it clears.
+  - name: sink unverified rollups
     interval: 1m
     input_series:
-      - series: 'sanzu_sink_unverified_blocks_total{job="connect", instance="connect:4195"}'
-        values: '0x9 2 2 2 2x60'
       - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="connect:4195"}'
         values: '0x29 1 1x40'
-      - series: 'sanzu_sink_unverified_blocks_total{job="connect", instance="connect-b:4195"}'
-        values: '5x80'
       - series: 'sanzu_sink_rollups_unverified_total{job="connect", instance="connect-b:4195"}'
         values: '0x80'
     alert_rule_test:
-      - eval_time: 9m
-        alertname: SanzuSinkUnverified
-        exp_alerts: []
-      - eval_time: 11m
-        alertname: SanzuSinkUnverified
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              kind: blocks
-              instance: connect:4195
-            exp_annotations:
-              summary: "Connect connect:4195 inserted 2 block(s) it could not verify were not stored already"
-              description: "After waiting visibility_timeout for a replica to show a block, the sink inserted it again: raw may now hold those rows twice. Run the provenance audit for the hours concerned (docs/schema.md, Audit); SanzuProvenanceDuplicates fires when it finds duplicates."
       - eval_time: 25m
         alertname: SanzuSinkUnverified
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              kind: blocks
-              instance: connect:4195
-            exp_annotations:
-              summary: "Connect connect:4195 inserted 2 block(s) it could not verify were not stored already"
-              description: "After waiting visibility_timeout for a replica to show a block, the sink inserted it again: raw may now hold those rows twice. Run the provenance audit for the hours concerned (docs/schema.md, Audit); SanzuProvenanceDuplicates fires when it finds duplicates."
+        exp_alerts: []
       - eval_time: 45m
         alertname: SanzuSinkUnverified
         exp_alerts:
@@ -903,7 +906,7 @@ tests:
               replica: clickhouse-01
             exp_annotations:
               summary: "7 flow row(s) on clickhouse-01 are stored more than once"
-              description: "flows_local on clickhouse-01 holds 7 row(s) beyond the first of the same flows-raw record (kafka_partition, kafka_offset) in the closed hours of the last 3 days, so exactly-once delivery was broken and flows, bytes and packets for those hours are overstated (the rollups too, unless SanzuRollupMismatch says otherwise). Find the hours in sanzu.provenance_check on that replica and list the pairs with the provenance audit (docs/schema.md, Audit). Likely causes: Connect ran in at-least-once mode or an older version during a rolling update, a manual INSERT, a replay of the DLQ, or SanzuSinkUnverified fired. The alert clears 3 days after the last bad hour, or when it is no longer found."
+              description: "flows_local on clickhouse-01 holds 7 row(s) beyond the first of the same flows-raw record (kafka_partition, kafka_offset) in the closed hours of the last 3 days, so exactly-once delivery was broken and flows, bytes and packets for those hours are overstated (the rollups too, unless SanzuRollupMismatch says otherwise). Find the hours in sanzu.provenance_check on that replica and list the pairs with the provenance audit (docs/schema.md, Audit). Likely causes: Connect ran in at-least-once mode or an older version during a rolling update, a manual INSERT, or a replay of the DLQ. The alert clears 3 days after the last bad hour, or when it is no longer found."
 
   # SanzuProvenanceCheckStale: newest check older than an hour (clickhouse-01 every 15 minutes: silent).
   - name: provenance check stale

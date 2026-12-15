@@ -297,7 +297,7 @@ def main():
             errs.append(f"raw - sketch in the test hour, nothing lost: {got}, want 0 everywhere")
         # the 5m sketches under another exporter: the sums over the exporters agree, two exporters differ
         ch(f"INSERT INTO sanzu.flows_distinct_5m_local SELECT * REPLACE (toIPv6('{other}') AS exporter_address) "
-           f"FROM sanzu.flows_distinct_5m_local WHERE exporter_address = toIPv6('{exporter}')")
+           f"FROM (SELECT * FROM sanzu.flows_distinct_5m_local WHERE exporter_address = toIPv6('{exporter}'))")
         ch(f"ALTER TABLE sanzu.flows_distinct_5m_local DELETE WHERE exporter_address = toIPv6('{exporter}') "
            f"SETTINGS mutations_sync = 2")
         got = sketch_check(h0)
