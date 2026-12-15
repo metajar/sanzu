@@ -12,14 +12,18 @@
 -- * projection prov_bm is dropped: no query reads it any more (the lookup needs sanzu_unit), and it
 --   costs a projection part on every INSERT. A fresh install never builds it (current 0203).
 --
+-- sanzu_unit is UInt64 (generation << 32 | index + 1, see 0203 and 0217). ADD COLUMN IF NOT EXISTS does not
+-- change the type of an existing column: a development stack that ran an earlier, UInt32 form of 0203 or 0215
+-- is rebuilt (no release had it), and the sink refuses to start on it.
+--
 -- Stop Connect (0 replicas) before this migration: a running pre-upgrade sink would keep writing
 -- first-offset tokens next to the unit tokens of the upgraded one.
 
 ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}'
-    ADD COLUMN IF NOT EXISTS sanzu_unit UInt32 DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS sanzu_unit UInt64 DEFAULT 0;
 
 ALTER TABLE sanzu.flows ON CLUSTER '{cluster}'
-    ADD COLUMN IF NOT EXISTS sanzu_unit UInt32 DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS sanzu_unit UInt64 DEFAULT 0;
 
 ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}'
     ADD PROJECTION IF NOT EXISTS prov_units
