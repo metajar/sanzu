@@ -563,3 +563,73 @@ func TestNotReadYetNeedsNoReadAfterTheFlush(t *testing.T) {
 		})
 	}
 }
+
+// rollup_over_disk_lost_record: the rollup's record of exactly that token was cleared by a disk loss, the later push
+// has the same token and other rows than its raw part, and raw holds the row once. Anything else stays a failure.
+func TestRollupOverDiskLostRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		cleared      bool // the rollup's record of token B was cleared by diskLoss
+		bHoldsTheRow bool // B's raw part holds the row (then it is not "other rows")
+		wantClass    string
+		wantBad      bool
+	}{
+		{"cleared record, other rows: its own excuse", true, false, "rollup_over_disk_lost_record", false},
+		{"the record was not cleared: a DOUBLE", false, false, "", true},
+		{"the push is of rows B's raw part holds: a DOUBLE", true, true, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			id := identity{0, 5, 100}
+			a := &fpart{id: 1, shard: 0, day: 20260102, token: "A", inKeeper: true}
+			f.truth.pushes[0][id] = []push{{token: "A"}, {token: "B"}}
+			f.truth.raw[bkey{0, 20260102, "A"}] = []identity{id}
+			if tc.bHoldsTheRow {
+				f.truth.raw[bkey{0, 20260102, "B"}] = []identity{id}
+			} else {
+				f.truth.raw[bkey{0, 20260102, "B"}] = []identity{{0, 3, 99}}
+			}
+			if tc.cleared {
+				f.truth.recordCleared[pushKey{1, bkey{0, 20260102, "B"}}] = true
+			}
+			class, bad := f.rollupVerdict(1, id, a, map[int]int{})
+			if class != tc.wantClass || (bad != "") != tc.wantBad {
+				t.Errorf("class %q bad %q, want class %q bad %v", class, bad, tc.wantClass, tc.wantBad)
+			}
+		})
+	}
+}
+
+// A count of RollupsUnverified from the data-error path (loop.go, sendDataErr: the row was found stored under another
+// process's unit) excuses a short rollup only for a process whose own INSERT with that row was rejected and that met
+// the part, and at most as often as it counted.
+func TestWasCountedAcceptsTheDataErrorPath(t *testing.T) {
+	clock := newVClock()
+	f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+	f.useStates(1, 1000, time.Hour, 0)
+	id := identity{0, 5, 100}
+	p := &fpart{id: 9, shard: 0, day: 20260102, token: "T"}
+	own := bkey{0, 20260102, "T"}
+	giveUps := map[int]int{2: 1}
+	if f.wasCounted(id, p, own, giveUps) {
+		t.Error("a process that met the part and counted nothing must still fail")
+	}
+	f.truth.dataErr = map[int]map[identity]bool{2: {id: true}}
+	if f.wasCounted(id, p, own, giveUps) {
+		t.Error("a process that did not meet the part must not excuse it")
+	}
+	f.truth.seen[seenKey{9, 2}] = clock.Now()
+	if !f.wasCounted(id, p, own, giveUps) {
+		t.Error("the process whose own INSERT was rejected and that met the part counted it")
+	}
+	if f.wasCounted(id, p, own, giveUps) {
+		t.Error("at most as many as it counted: one count excuses one row")
+	}
+	f.truth.dataErr[3] = map[identity]bool{{0, 6, 100}: true} // another row
+	f.truth.seen[seenKey{9, 3}] = clock.Now()
+	if f.wasCounted(id, p, own, map[int]int{3: 1}) {
+		t.Error("a data error of another row must not excuse this one")
+	}
+}

@@ -40,6 +40,9 @@ func (f *fakeCH) forgetRecord(j int, k bkey) {
 	if !t.has[k] {
 		return
 	}
+	if j > 0 {
+		f.truth.recordCleared[pushKey{j, k}] = true // a later push under the token is not deduplicated here
+	}
 	delete(t.has, k)
 	delete(t.at, k)
 	for i, x := range t.order {
