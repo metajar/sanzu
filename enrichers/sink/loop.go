@@ -358,10 +358,10 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	open := map[int64][]string{} // rows found in parts without evidence
 	found := map[int64]bool{}
 	for _, ph := range parts {
-		found[ph.Offset] = true
 		if ph.Time != wantTime[ph.Offset] {
-			continue
+			continue // another row: it says nothing about the claim's, whose part this answer may miss
 		}
+		found[ph.Offset] = true
 		if len(replicas[ph.Part]) >= 2 || ph.Age >= s.cfg.ConfirmAge || ph.InKeeper {
 			out[ph.Offset] = true
 			ours := sent[sentRow{ph.Offset, ph.Gen, ph.Unit}]

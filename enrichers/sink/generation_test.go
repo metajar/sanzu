@@ -34,6 +34,7 @@ type genCH struct {
 	afterDetail  func()
 	hideStates   atomic.Bool // PartStates finds no part, with every replica answering
 	hideDetail   int         // so many detail queries find nothing, with every replica answering
+	hideUnit     uint32      // one detail query misses the part of this unit (Unit: the index + 1), and no other
 }
 
 type logRow struct {
@@ -81,6 +82,10 @@ func (g *genCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string,
 	if g.hideDetail > 0 {
 		g.hideDetail--
 		parts = nil
+	}
+	if u := g.hideUnit; u > 0 {
+		g.hideUnit = 0
+		parts = slices.DeleteFunc(parts, func(ph PartHit) bool { return ph.Unit == u })
 	}
 	if g.afterDetail != nil {
 		g.afterDetail()
@@ -884,6 +889,29 @@ func TestVanishedRowCommittedUnderTheSameUnit(t *testing.T) {
 	g.rollupIs(0, 9, 1)
 	if n := g.insertCalls(); n != 2 {
 		t.Errorf("%d INSERTs, want the two of the other writer only", n)
+	}
+}
+
+// A foreign row under a row's identity, received within the claim's time range, shows in the detail answer, and that
+// answer misses the part with the claim's own row. The foreign row is no evidence about it: the row settles like any
+// hit that is not found.
+func TestVanishedRowBesideAForeignOneThatShows(t *testing.T) {
+	g := newGenEnv(t)
+	g.mustStore(0, 2, 2, t0+100) // another row with the identity (partition 0, offset 2)
+	g.mustStore(1, 2, 2, t0+300) // the claim's row
+	g.ch.hideUnit = 2
+	w, _ := g.sink(Variant{})
+	blk := testBlock(0, 1, 1, 3, t0)
+	blk.Rows[1].Time, blk.Rows[2].Time = t0+300, t0+600
+	if _, err := w.Write(context.Background(), blk); err != nil {
+		t.Fatal(err)
+	}
+	g.f.mu.Lock()
+	defer g.f.mu.Unlock()
+	for o, at := range map[int64]int64{1: t0, 2: t0 + 300, 3: t0 + 600} {
+		if n := g.f.rollup[0][identity{0, o, at}]; n != 1 {
+			t.Errorf("the rollup counts row %d %d times, want 1", o, n)
+		}
 	}
 }
 
