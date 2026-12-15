@@ -171,7 +171,7 @@ Besides the conditions above, exactly-once rests on these, and can fail when the
   drift present when an hour closes fires about 36-37 minutes after the hour ends for `flows_1m`, `flows_5m` and `flows_1h`, and about 31-32 minutes
   for the sketches; later drift in one of the last 3 closed hours within about 36 minutes; hours older than that are first looked at up to 15 hours
   later, and nothing is checked after 48-49 hours. A sketch cannot show a double.
-- **A collector clock ahead of the true time**: the sink reads the INSERT history back to 24 h before the start of each day, so units of a day sent up to 24 h before that day began are found. A collector clock more than 24 h ahead is unsupported: after a raw partition drop without a raise, rows sent that early could be stored again with their rollups short (`SanzuRollupMismatch` only) (drafted).
+- **A collector clock ahead of the true time**: the sink reads the INSERT history back to 24 h before the start of each day, so units of a day sent up to 24 h before that day began are found. A collector clock more than 24 h ahead is unsupported: after a raw partition drop without a raise, rows sent that early could be stored again with their rollups short (`SanzuRollupMismatch` only). The sink counts rows whose `time_received` is more than 24 h ahead of its own clock in `sanzu_sink_future_rows_total` and logs a rate-limited WARN with the partition, offset, `time_received` and how far ahead (drafted).
 - **A recreated topic**: an old row whose `time_received` lies inside the claim's own time range comes back from the lookup's detail query with another time, and the claim inserts its own row at once, without the settle, the `sanzu_sink_foreign_offsets_total` count or the WARN. Nothing is stored twice and nothing is lost; the foreign row is only not reported (drafted).
 
 ### Out of scope
@@ -290,6 +290,7 @@ modes on that bench, and ClickHouse's per-part cost dominates sizing ([benchmark
 | `sanzu_sink_rows_total{result}` | rows `inserted`, `already_stored` (duplicates prevented) or sent to the `dlq` |
 | `sanzu_sink_partition_blocked_seconds{partition,reason}` | a partition is waiting: `predecessor`, `visibility`, `generation`, `unit_missing`, `unit_history`, `identity`, `transient`, `config` |
 | `sanzu_sink_rollups_unverified_total` | a rollup could not be verified (critical) |
+| `sanzu_sink_future_rows_total` | rows whose `time_received` is more than 24 h ahead of the sink's clock (a collector clock ahead; unsupported beyond 24 h; drafted) |
 | `sanzu_sink_expired_rows_total`, `sanzu_sink_raw_ttl_seconds`, `sanzu_sink_row_age_limit_seconds` | rows sent to the DLQ as `expired`; the raw DELETE TTL the sink read; the row-age limit it applies (drafted) |
 | `sanzu_sink_window_reads_total{kind}` | the sink's reads of the INSERT log and Keeper's counters: `units`, `units_partial` (a replica's INSERT log could not be read), `stats`, `edges` (drafted: kinds from the sink build) |
 | `sanzu_sink_rollup_heals_total{result}` | stored parts whose rollup parts were all logged (`mv_ok`, nothing short), or whose rollups were re-sent (`healed`) or could not be recovered exactly (`no_log`, `foreign_token`, `not_in_claim`, `merged`, `rowset_mismatch`, `insert_failed`: also counted in `rollups_unverified`) |
