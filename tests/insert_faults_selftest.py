@@ -103,11 +103,37 @@ except AssertionError as e:
     check(False, str(e))
 f.time.sleep = sleep
 
-# the shipped verify command: not set, missing, a difference, agreement
-check(f.verify_rollups(0)[1] if f.VERIFY_COMMAND is None else True, "an unset verify command is a problem")
-for cmd, ok in ((["/nonexistent/verify"], False), (["sh", "-c", "echo differs; exit 1"], False), (["true"], True)):
-    f.VERIFY_COMMAND = lambda hour, cmd=cmd: cmd
-    check((not f.verify_rollups(0)[1]) == ok, "verify command %r" % cmd)
+# the shipped verify command: its arguments, agreement, a difference, "could not check" once and twice, missing
+f.ch = lambda sql, *a, **k: "2026-12-15 %s:00\n" % ("07" if "(0)" in sql else "08")
+check(f.verify_command(0)[1:] == ["--docker", "--project", f.prefix(), "--from", "2026-12-15 07:00", "--to",
+                                  "2026-12-15 08:00"], "verify arguments: %r" % f.verify_command(0))
+f.VERIFY_RETRY_S = 0
+with tempfile.TemporaryDirectory() as tmp:
+    for script, want in (("exit 0", None), ("echo row; exit 1", "differ"), ("exit 2", "ERROR"), ("exit 5", "twice"),
+                         ("[ -e %s/seen ] || { touch %s/seen; exit 5; }" % (tmp, tmp), None), (None, "did not run")):
+        f.VERIFY = os.path.join(tmp, "verify.sh" if script else "missing.sh")
+        if script:
+            with open(f.VERIFY, "w") as fh:
+                fh.write("#!/bin/sh\n%s\n" % script)
+            os.chmod(f.VERIFY, 0o755)
+        got = f.verify_rollups(0)[1]
+        check(got == [] if want is None else len(got) == 1 and want in got[0], "verify %r: %r" % (script, got))
+f.ch = real["ch"]
+
+# reconcile_check: exporters that cancel out in the sums (0219) are a problem, and the only one
+f.REPLICAS, f.ROLLUPS = ("r",), ("flows_1m",)
+
+
+def reconciled(raw, rollup, differs, exporters):
+    return {"r": {"1m": {"raw": [raw] * 3, "rollup": [rollup] * 3, "differs": differs, "exporters": exporters}}}
+
+
+part = [dict(replica="r", table=t, rows=5, extra_flows=0, extra_bytes=0, extra_packets=0, equals_raw=True)
+        for t in ("flows", "flows_1m")]
+for exporters, want in ((0, 0), (2, 1)):
+    f.reconcile = lambda n=exporters: reconciled(5, 5, int(n > 0), n)
+    got = f.reconcile_check("x", reconciled(0, 0, 0, 0), part)[2]
+    check(len(got) == want and all("exporters differ, sums agree (2" in g for g in got), "exporters %d: %r" % (exporters, got))
 
 # 5. the longest wait per partition, and its reason
 text = ('sanzu_sink_partition_blocked_seconds{label="",partition="7",reason="unit_missing"} 41\n'

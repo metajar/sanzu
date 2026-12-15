@@ -1970,25 +1970,35 @@ def hour_state(hour):
             for r in REPLICAS}
 
 
-# TODO(lead): U7's read-only verify command (am/sink-generation-ops: clickhouse/verify_rollups.sh, or a --verify mode of
-# raise_generation.sh) did not exist when this was written. Set it to a function of the hour (its start, unix time)
-# that returns the argument list, e.g. lambda hour: [os.path.join(ROOT, "clickhouse", "..."), "--docker",
-# "--project", prefix(), ...]. None fails delete-and-replay: a check that did not run is not a pass.
-VERIFY_COMMAND = None
+VERIFY = os.path.join(ROOT, "clickhouse", "verify_rollups.sh")  # read-only; the operator's last step
+VERIFY_RETRY_S = 30
+
+
+def verify_command(hour):
+    """VERIFY for the one hour that starts at `hour` (unix time). It wants whole hours in the server's time zone."""
+    return [VERIFY, "--docker", "--project", prefix()] + [x for opt, t in (("--from", hour), ("--to", hour + 3600))
+            for x in (opt, ch("SELECT formatDateTime(toDateTime(%d), '%%Y-%%m-%%d %%H:00')" % t).strip())]
 
 
 def verify_rollups(hour):
-    """Step 5 of the operator procedure with the shipped command: exit 0 for the hour. Returns (what it printed,
-    problems)."""
-    if VERIFY_COMMAND is None:
-        return None, ["delete-and-replay: the shipped verify command was not run: VERIFY_COMMAND is not set (TODO(lead))"]
-    try:
-        p = subprocess.run(VERIFY_COMMAND(hour), capture_output=True, text=True, timeout=600)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return None, ["delete-and-replay: the shipped verify command did not run: %s" % e]
-    out = (p.stdout + p.stderr).strip()[-900:]
-    return out, ["delete-and-replay: the shipped verify command exit %d for the hour: %s" % (p.returncode, out)
-                 ] if p.returncode else []
+    """Step 5 of the operator procedure with the shipped command: exit 0 for the hour. Exit 5 (could not check: a
+    replica down, no rows, the hour still changing) is tried once more and is then an error, never a pass. Returns
+    (what it printed, problems)."""
+    cmd = verify_command(hour)
+    for attempt in (1, 2):
+        try:
+            p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return None, ["delete-and-replay: ERROR: verify_rollups.sh did not run: %s" % e]
+        out = (p.stdout + p.stderr).strip()[-900:]
+        if p.returncode != 5 or attempt == 2:
+            break
+        log("delete-and-replay: verify_rollups.sh could not check the hour, once more in %d s: %s" % (VERIFY_RETRY_S, out))
+        time.sleep(VERIFY_RETRY_S)
+    if p.returncode == 0:
+        return out, []
+    what = {1: "the rollups differ from raw", 5: "ERROR: it could not check the hour, twice"}.get(p.returncode, "ERROR")
+    return out, ["delete-and-replay: verify_rollups.sh exit %d (%s): %s" % (p.returncode, what, out)]
 
 
 def fault_delete_and_replay(ds, info):
@@ -2269,13 +2279,14 @@ def delete_where(table, where):
 
 def reconcile():
     """Refresh sanzu.rollup_reconcile_mv on each replica; return its newest check of HOUR:
-    {replica: {rollup: {"raw": (flows, bytes, packets), "rollup": (...), "differs": 0|1}}};
+    {replica: {rollup: {"raw": (flows, bytes, packets), "rollup": (...), "differs": 0|1, "exporters": how many
+    differ (0219)}}};
     {} when HOUR is not among the hours it checks (hour_checked)."""
     if not hour_checked():
         return {}
     out = {}
     columns = ("raw_flows", "raw_bytes", "raw_packets", "rollup_flows", "rollup_bytes",
-               "rollup_packets", "differs")
+               "rollup_packets", "differs", "differing_exporters")
     for r in REPLICAS:
         since = ch("SELECT toUnixTimestamp64Milli(now64(3))").strip()
         system_on(r, "SYSTEM REFRESH VIEW sanzu.rollup_reconcile_mv",
@@ -2292,7 +2303,7 @@ def reconcile():
         out[r] = {}
         for k, *v in got:
             v = [int(x) for x in v]
-            out[r][k] = {"raw": v[0:3], "rollup": v[3:6], "differs": v[6]}
+            out[r][k] = {"raw": v[0:3], "rollup": v[3:6], "differs": v[6], "exporters": v[7]}
     return out
 
 
@@ -2328,7 +2339,10 @@ def reconcile_check(fault, before, part):
                 problems.append("%s: rollup_reconcile rollup_flows (%s) on %s grew by %d, %s holds %d"
                                 % (fault, name, replica, grew, table, row["rows"]))
             recorded = [a - b for a, b in zip(gap(check), gap(before[replica][name]))]
-            reported = recorded == measured and check["differs"] == int(any(gap(check)))
+            if check["exporters"] and not any(gap(check)):  # one short, another over by the same (0219)
+                problems.append("%s: rollup_reconcile on %s: %s: exporters differ, sums agree (%d differing exporters)"
+                                % (fault, replica, table, check["exporters"]))
+            reported = recorded == measured and check["differs"] == int(any(gap(check)) or check["exporters"] > 0)
             if not reported:
                 problems.append("%s: rollup_reconcile on %s records raw - %s = %s (differs=%d), the "
                                 "tables show %s (flows, bytes, packets)"
