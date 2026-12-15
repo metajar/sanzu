@@ -115,8 +115,8 @@ func TestCheckFailsWithoutUnitSchema(t *testing.T) {
 	}
 }
 
-// Without SELECT(error) ON system.part_log the sink cannot tell a ghost from its own INSERT stored under
-// another identity; such a claim would hold for ever: start-up fails rather than warns.
+// Without SELECT(error) ON system.part_log the sink cannot tell an INSERT that lost its index to another writer
+// from one stored under another identity; such a claim would hold for ever: start-up fails rather than warns.
 func TestCheckFailsWithoutInsertOutcomes(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -148,7 +148,7 @@ func TestCheckFailsWithoutInsertOutcomes(t *testing.T) {
 	}
 }
 
-// Keeper's parts list is required too: without it claims would hold silently at the first ghost.
+// Keeper's parts list is required too: without it claims would hold while a replica is down.
 func TestCheckFailsWithoutKeeperParts(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -270,14 +270,11 @@ func TestCheckFailsWhenDedupWindowsDiffer(t *testing.T) {
 	}
 }
 
-// The window-edge guard's reads are exercised at start: a missing grant on any of them (query_log
-// event_time; its unit and token reads; system.replicas/system.zookeeper for the records) fails at deploy,
-// naming the grant, rather than holding every unit claim at the first delete.
-func TestCheckFailsWithoutQueryLogEventTime(t *testing.T) {
+// The reads of the INSERT history and of the deduplication records are exercised at start: a missing grant on
+// either fails at deploy, naming the grant, rather than holding every claim.
+func TestCheckFailsWithoutTheHistoryGrants(t *testing.T) {
 	for _, tc := range []struct{ name, deny, want string }{
-		{"event_time probe", "event_time > now()", "system.query_log event_time"},
-		{"unit read", "maxMap(", "read of unit tokens"},
-		{"token read", "Settings['insert_deduplication_token'] = 'sanzu-sink-check:", "read of a token's INSERTs"},
+		{"INSERT history", "type = 'QueryFinish'", "reading the units that INSERTs used"},
 		{"record read", "table AS t, zookeeper_path AS p", "read of the deduplication records"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

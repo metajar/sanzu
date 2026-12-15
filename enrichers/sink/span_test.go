@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// noSpan hides the fake's SpanBackend: the sink without the span guard (the window-edge guard stays).
+// noSpan hides the fake's SpanBackend: the sink without the span guard.
 type noSpan struct {
 	Backend
 	WindowBackend

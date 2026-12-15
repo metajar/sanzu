@@ -37,9 +37,10 @@ type Sink struct {
 	cmu   sync.Mutex
 	cells map[cellKey]*cellState // what this process proved about each cell's units
 
+	genSeen atomic.Uint32 // the highest generation a lookup returned
+
 	wmu   sync.Mutex
-	used  map[[2]int]*unitsUsed // window-edge guard: the highest unit each partition used, per day and shard
-	agree map[int]agreeState    // window-edge guard: per shard, since when its tables hold the same record set
+	hist  map[int]*shardHistory // per shard: the units INSERTs used (history.go)
 	spans map[int]*spanState    // span guard: per shard, the last read of its record counters
 
 	qidPrefix string

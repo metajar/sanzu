@@ -244,11 +244,11 @@ func TestConfirmDoesNotMixSameNamedPartsOfOtherShards(t *testing.T) {
 	}
 	defer s.Close()
 	rem := []*item{{row: &Row{Partition: 0, Offset: 5, Time: t0}}}
-	confirmed, _, _, _, err := s.confirm(context.Background(), claimInfo{partition: 0, day: 20261209, shard: 0}, rem, map[int64]bool{5: true}, nil, nil)
+	cf, err := s.confirm(context.Background(), claimInfo{partition: 0, day: 20261209, shard: 0}, rem, lookupOut{hits: map[int64]bool{5: true}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if confirmed[5] {
+	if cf.hits[5] {
 		t.Error("row 5 confirmed by a part that is on one replica of its shard (young, not in Keeper) plus a same-named part of another shard")
 	}
 }
