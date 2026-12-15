@@ -15,18 +15,38 @@ import (
 
 // vclock is a shared virtual clock: Sleep advances it instead of waiting, so
 // timeouts of minutes elapse in microseconds and tests stay fast.
-type vclock struct{ ns atomic.Int64 }
+//
+// wall: use package time instead (the states sweep runs in a testing/synctest bubble, whose time only
+// moves when every goroutine waits: concurrent sleeps overlap, as on a real cluster, instead of adding up).
+type vclock struct {
+	ns   atomic.Int64
+	wall bool
+}
 
 func newVClock() *vclock {
 	c := &vclock{}
 	c.ns.Store(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).UnixNano())
 	return c
 }
-func (c *vclock) Now() time.Time      { return time.Unix(0, c.ns.Load()).UTC() }
-func (c *vclock) Add(d time.Duration) { c.ns.Add(int64(d)) }
+func (c *vclock) Now() time.Time {
+	if c.wall {
+		return time.Now().Round(0).UTC()
+	}
+	return time.Unix(0, c.ns.Load()).UTC()
+}
+func (c *vclock) Add(d time.Duration) {
+	if c.wall {
+		time.Sleep(d)
+		return
+	}
+	c.ns.Add(int64(d))
+}
 func (c *vclock) Sleep(ctx context.Context, d time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if c.wall {
+		return realSleep(ctx, d)
 	}
 	c.ns.Add(int64(d))
 	runtime.Gosched()
@@ -149,6 +169,9 @@ type fakeCH struct {
 	// without INSERTs keeps its records), not to now
 	evictByNewest bool
 	otherSeq      int // otherWriters calls
+	// states (sim_states.go; nil: off): each table evicts on its own cleanup schedule, whole shards go
+	// down, a query loses a replica part way
+	states *simStates
 }
 
 // scripted is a forced INSERT outcome (fakeCH.script).
@@ -352,8 +375,14 @@ func (f *fakeCH) register(table int, k bkey) {
 	t := f.keeper[table]
 	t.has[k] = true
 	t.at[k] = f.clock.Now()
+	if f.states != nil {
+		t.at[k] = f.states.ctime(t, t.at[k], table)
+	}
 	t.order = append(t.order, k)
 	t.created[k.shard]++
+	if f.states != nil {
+		return // the count window is applied by the cleanup too
+	}
 	for len(t.order) > f.cfg.window {
 		delete(t.has, t.order[0])
 		delete(t.at, t.order[0])
@@ -363,6 +392,10 @@ func (f *fakeCH) register(table int, k bkey) {
 
 // evict applies the time window (winSec), each table with its own lag. Caller holds f.mu.
 func (f *fakeCH) evict() {
+	if f.states != nil {
+		f.cleanups()
+		return
+	}
 	if f.winSec == 0 {
 		return
 	}
@@ -415,6 +448,9 @@ func (f *fakeCH) UnitsUsed(ctx context.Context, topic string, day int, replicas 
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return nil, false, errConn
+	}
 	if f.logDark || f.anyDown(replicas) {
 		return nil, false, nil
 	}
@@ -440,6 +476,9 @@ func (f *fakeCH) TokenUse(ctx context.Context, token string, day int, replicas [
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return TokenUse{}, false, false, errConn
+	}
 	if f.logDark || f.anyDown(replicas) {
 		return TokenUse{}, false, false, nil
 	}
@@ -454,6 +493,9 @@ func (f *fakeCH) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error)
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(shard) {
+		return nil, errConn // no replica of the shard names the tables' Keeper paths
+	}
 	f.evict()
 	var out []DedupEdge
 	for j, t := range f.keeper {
@@ -469,6 +511,12 @@ func (f *fakeCH) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error)
 			if len(ats) >= f.cfg.window {
 				e.NthNewest = ats[len(ats)-f.cfg.window]
 			}
+			if f.states != nil { // system.zookeeper's ctime, read in whole seconds
+				e.Oldest, e.Newest = e.Oldest.Truncate(time.Second), e.Newest.Truncate(time.Second)
+				if !e.NthNewest.IsZero() {
+					e.NthNewest = e.NthNewest.Truncate(time.Second)
+				}
+			}
 		}
 		out = append(out, e)
 	}
@@ -479,6 +527,9 @@ func (f *fakeCH) DedupStats(ctx context.Context, shard int) ([]DedupStat, error)
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(shard) {
+		return nil, errConn // no replica of the shard names the tables' Keeper paths
+	}
 	f.evict()
 	var out []DedupStat
 	for j, t := range f.keeper {
@@ -503,9 +554,15 @@ func (f *fakeCH) otherWriters(shard, n int) {
 
 // otherWritersLocked: otherWriters with f.mu held (from a hook).
 func (f *fakeCH) otherWritersLocked(shard, n int) {
+	if f.states != nil {
+		f.evict() // the cleanups due before these records
+	}
 	f.otherSeq++
 	for i := 0; i < n; i++ {
 		k := bkey{shard, 0, fmt.Sprintf("other:%d:%d", f.otherSeq, i)}
+		if f.states != nil {
+			k.day = f.states.otherDay()
+		}
 		for j := range f.keeper {
 			f.register(j, k)
 		}
@@ -622,6 +679,12 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 		return dataErr()
 	}
 	f.sweep()
+	if f.states != nil {
+		if f.isDown(rep) {
+			return errConn // the replica went down while it worked on the INSERT
+		}
+		f.evict()
+	}
 	if f.logOn {
 		defer func() {
 			lo, hi := int64(1<<62), int64(-1)
@@ -655,6 +718,18 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 	for _, d := range days {
 		k := bkey{req.Shard, d, req.Token}
 		rows := byDay[d]
+		if f.states != nil && req.Token != "" {
+			if !f.keeper[0].has[k] {
+				f.newLife(k)
+			}
+			var held []int // the tables that deduplicate it: all or none, or a rollup goes wrong
+			for j := range f.keeper {
+				if f.keeper[j].has[k] {
+					held = append(held, j)
+				}
+			}
+			f.note("VERDICT %s: %d of %d tables hold its record %v", req.Token, len(held), len(f.keeper), held)
+		}
 		if req.Token != "" {
 			sg := fmt.Sprint(len(rows), rows[0].Offset, rows[len(rows)-1].Offset)
 			if old, ok := f.sig[k]; ok && old != sg {
@@ -692,6 +767,9 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 					p.visibleAt[rr] = now.Add(act)
 				} else {
 					p.visibleAt[rr] = now.Add(act + lag)
+					if u, ok := f.down[rr]; ok && f.states != nil && u.After(now) {
+						p.visibleAt[rr] = u.Add(act + lag) // fetched once the replica is back
+					}
 				}
 			}
 			if unk && !committed319 {
@@ -772,6 +850,9 @@ func (f *fakeCH) Insert(ctx context.Context, req InsertRequest) error {
 				}
 			}
 			f.register(j, k)
+			if f.states != nil {
+				f.states.pushed[pushKey{j, k}] = true
+			}
 		}
 	}
 	if unk {
@@ -788,6 +869,10 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.lookupCalls++
+	if f.unreachable(-1) {
+		return LookupResult{}, errConn
+	}
+	lost, lostParts := f.loseReplica()
 	if f.rng.Float64() < f.cfg.pLookupErr {
 		return LookupResult{}, errConn
 	}
@@ -805,10 +890,16 @@ func (f *fakeCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error
 			if f.isDown(r) || f.lookupSkip[r] {
 				continue
 			}
-			answered = append(answered, r)
+			if r != lost {
+				answered = append(answered, r)
+			}
+			read := 0
 			for _, p := range f.parts {
 				if p.day != q.Day || !p.visibleOn(r, now) {
 					continue
+				}
+				if read++; r == lost && read > lostParts {
+					break // the replica went away part way: what it sent so far is in the answer
 				}
 				inCell := false
 				for _, row := range p.rows {
@@ -847,6 +938,9 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return nil, nil, errConn
+	}
 	f.sweep()
 	now := f.clock.Now()
 	want := map[int64]bool{}
@@ -855,15 +949,22 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 	}
 	var out []PartHit
 	var answered []string
+	lost, lostParts := f.loseReplica()
 	for _, reps := range f.reps {
 		for _, r := range reps {
 			if f.isDown(r) {
 				continue
 			}
-			answered = append(answered, r)
+			if r != lost {
+				answered = append(answered, r)
+			}
+			read := 0
 			for _, p := range f.parts {
 				if p.day != q.Day || !p.visibleOn(r, now) {
 					continue
+				}
+				if read++; r == lost && read > lostParts {
+					break
 				}
 				for _, row := range p.rows {
 					if row.p == q.Partition && want[row.o] {
@@ -890,6 +991,9 @@ func (f *fakeCH) FetchesPending(ctx context.Context, day, shard int) (bool, erro
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return false, errConn
+	}
 	f.sweep()
 	now := f.clock.Now()
 	if f.logOn {
@@ -944,6 +1048,9 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return nil, "", errConn
+	}
 	f.originsSince = append(f.originsSince, sinceSeen)
 	defer func() {
 		if f.mvLogLag > 0 {
@@ -991,6 +1098,12 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 func (f *fakeCH) mvPushed(p *fpart) bool {
 	k := bkey{p.shard, p.day, p.token}
 	for j := 1; j <= f.cfg.rollups; j++ {
+		if f.states != nil {
+			if !f.states.pushed[pushKey{j, k}] { // part_log knows, whatever happened to the record since
+				return false
+			}
+			continue
+		}
 		if !f.keeper[j].has[k] {
 			return false
 		}
@@ -1004,6 +1117,9 @@ func (f *fakeCH) PartRows(ctx context.Context, day int, partition int32, block i
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return nil, nil, errConn
+	}
 	f.sweep()
 	var answered []string
 	for _, reps := range f.reps {
@@ -1063,6 +1179,9 @@ func (f *fakeCH) PartStates(ctx context.Context, day int, shard int, names []str
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return nil, nil, errConn
+	}
 	f.sweep()
 	now := f.clock.Now()
 	want := map[string]bool{}
@@ -1092,6 +1211,12 @@ func (f *fakeCH) KeeperParts(ctx context.Context, day int, shard int) (KeeperVie
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return KeeperView{}, false, errConn
+	}
+	if f.unreachable(shard) {
+		return KeeperView{}, false, nil // no replica of the shard names the table's Keeper path: no evidence
+	}
 	f.sweep()
 	now := f.clock.Now()
 	var out KeeperView
@@ -1151,6 +1276,9 @@ func (f *fakeCH) InsertCreated(ctx context.Context, day int, shard int, qids []s
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.unreachable(-1) {
+		return false, false, errConn
+	}
 	if f.noQueryLog {
 		return false, false, nil
 	}
