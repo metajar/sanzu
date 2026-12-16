@@ -950,6 +950,37 @@ tests:
               summary: "7 flow row(s) on clickhouse-01 are stored more than once"
               description: "flows_local on clickhouse-01 holds 7 row(s) beyond the first of the same flows-raw record (kafka_partition, kafka_offset) in the closed hours of the last 3 days, so exactly-once delivery was broken and flows, bytes and packets for those hours are overstated (the rollups too, unless SanzuRollupMismatch says otherwise). Find the hours in sanzu.provenance_check on that replica and list the pairs with the provenance audit (docs/schema.md, Audit). Likely causes: Connect ran in at-least-once mode or an older version during a rolling update, a manual INSERT, or a replay of the DLQ. The alert clears 3 days after the last bad hour, or when it is no longer found."
 
+  # The copies between shards (kind cross_shard): one alert although both replicas of shard 1 report them,
+  # held 5 minutes; the replicas' own checks say 0 and stay silent; one scrape with a count is silent.
+  - name: provenance duplicates across shards
+    interval: 1m
+    input_series:
+      - series: 'sanzu_provenance_duplicate_rows{job="clickhouse-provenance", instance="clickhouse-01:8123", replica="clickhouse-01"}'
+        values: '0x40'
+      - series: 'sanzu_provenance_cross_shard_copies{job="clickhouse-provenance", instance="clickhouse-01:8123", replica="clickhouse-01"}'
+        values: '0x2 5 0x6 5x10 0x20'
+      - series: 'sanzu_provenance_cross_shard_copies{job="clickhouse-provenance", instance="clickhouse-02:8123", replica="clickhouse-02"}'
+        values: '0x10 5x9 0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuProvenanceDuplicates
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: SanzuProvenanceDuplicates
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SanzuProvenanceDuplicates
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              kind: cross_shard
+            exp_annotations:
+              summary: "5 flow row(s) are stored on more than one shard"
+              description: "5 copies of flows-raw records (kafka_partition, kafka_offset) are on more than one ClickHouse shard, in the closed hours of the last 3 days. Each shard alone looks right, but sanzu.flows reads all shards, so exactly-once delivery was broken and flows, bytes and packets for those hours are overstated, in raw and in the rollups; SanzuRollupMismatch does not fire for it, because the rollups of each shard agree with the raw rows of that shard. Likely cause: the shard count or the shard weights changed while Connect was running, or before it had committed what it stored; it then read records again and sent them to another shard. Stop the cause first: if such a change is in progress, scale Connect to 0 and do not start it on the new layout until every ClickHouse replica has the new cluster definition, then start all Connect pods together. Find the hours: SELECT hour, argMax(cross_shard_copies, check_time) FROM sanzu.provenance_cross_shard GROUP BY hour, on a replica of shard 1. List the records with clickhouse/audit/provenance.py for those hours (it reads all shards). There is no tested procedure that removes the copies: leave them and record the hours. The alert clears 3 days after the last bad hour, or when the copies are no longer found. Runbook: docs/operations-runbook.md#sanzuprovenanceduplicates."
+      - eval_time: 25m
+        alertname: SanzuProvenanceDuplicates
+        exp_alerts: []
+
   # SanzuProvenanceCheckStale: newest check older than an hour (clickhouse-01 every 15 minutes: silent).
   - name: provenance check stale
     interval: 1m
@@ -970,7 +1001,7 @@ tests:
               replica: clickhouse-02
             exp_annotations:
               summary: "No provenance duplicate check on clickhouse-02 for 1h 30m 0s"
-              description: "sanzu.provenance_check_mv should write a check every 15 minutes, and has not for over an hour on clickhouse-02, so a duplicate stored there would go unnoticed. On that replica look at status and exception in system.view_refreshes (view provenance_check_mv); SYSTEM REFRESH VIEW sanzu.provenance_check_mv runs a check now. A very large age means no check has ever been recorded."
+              description: "sanzu.provenance_check_mv and sanzu.provenance_cross_shard_mv should each write a check every 15 minutes, and at least one has not for over an hour on clickhouse-02, so a duplicate stored there, or a record stored on two shards, would go unnoticed. On that replica look at status and exception in system.view_refreshes (both views); SYSTEM REFRESH VIEW sanzu.<view> runs a check now. provenance_cross_shard_mv fails on purpose when a shard does not answer or all its replicas are more than 5 minutes behind: bring that shard back first. A very large age means no check has ever been recorded."
 
   # SanzuUnknownExporter (warning, 15 m) and SanzuExporterClusterAddress (critical, 5 m):
   # sanzu_exporter_unknown_flows{cluster_address="0|1"} from the clickhouse-exporters scrape.

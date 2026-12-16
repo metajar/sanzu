@@ -14,6 +14,9 @@
 #      Prometheus shows the series and SanzuProvenanceDuplicates pending/firing; after the rows
 #      are deleted the next check reads 0 again. The rows carry an exporter address of their own
 #      and are removed from raw and the rollups at the end (also when the test fails).
+#  (c) migration 0220, on both replicas: provenance_cross_shard and its view exist; with the one shard of this
+#      stack a refresh compares nothing, records shards = 1 and reads no raw rows, and the scrape reports 0 copies
+#      although (b) planted duplicates. Two shards: tests/provenance_cross_shard.sh.
 # Env overrides: ENV_FILE (./.env), SYNC_TIMEOUT seconds (60), PROM_TIMEOUT seconds (240).
 set -eu
 
@@ -153,6 +156,21 @@ expect_scrape() { # expect_scrape N: the scrape query as sanzu_metrics, on each 
 refresh
 expect_check "23 20"
 expect_scrape 3
+
+# ---------------------------------------------------------------- (c) migration 0220, while the duplicates are there
+for r in $REPLICAS; do
+    n=$(chx "$r" -q "SELECT count() FROM system.tables WHERE database = 'sanzu' AND name IN ('provenance_cross_shard', 'provenance_cross_shard_mv')")
+    [ "$n" = 2 ] || fail "$r: sanzu.provenance_cross_shard / provenance_cross_shard_mv missing (migration 0220)"
+    chx "$r" -q "SYSTEM REFRESH VIEW sanzu.provenance_cross_shard_mv"
+    chx "$r" -q "SYSTEM WAIT VIEW sanzu.provenance_cross_shard_mv" || fail "$r: the refresh of provenance_cross_shard_mv failed"
+    got=$(chx "$r" -q "SELECT argMax(shards, check_time), countIf(hour > toDateTime(0)) FROM sanzu.provenance_cross_shard FORMAT TSV" | tr '\t' ' ')
+    [ "$got" = "1 0" ] || fail "$r provenance_cross_shard (shards, compared hours): '$got', want '1 0'"
+    # system.clusters and the one row of the run, never raw
+    got=$(chx "$r" -q "SELECT read_rows FROM system.view_refreshes WHERE database = 'sanzu' AND view = 'provenance_cross_shard_mv'")
+    [ "$got" -lt 100 ] || fail "$r: with one shard the check over all shards read $got rows, want none of raw"
+    got=$(chx "$r" --user sanzu_metrics --password sanzu_metrics -q "$SCRAPE_SQL" | sed -n "s/^sanzu_provenance_cross_shard_copies{.*} //p")
+    [ "$got" = 0 ] || fail "$r: sanzu_provenance_cross_shard_copies is '$got', want 0 with one shard"
+done
 
 PROM="http://localhost:$(envget PROMETHEUS_PORT 9090)/api/v1/query"
 prom() { curl -sS "$PROM" --data-urlencode "query=$1" | python3 -c '
