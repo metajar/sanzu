@@ -297,7 +297,8 @@ func (v createdVerdict) String() string {
 }
 
 // insertCreated asks the server logs whether one of the INSERT attempts created a raw part: once, and
-// again after HealLogWait if the logs have no entry yet.
+// again after HealLogWait if the logs have no entry yet. One case is left in which "not created" is wrong: the attempt
+// that created the part left no part_log row (a time limit after the commit) and another one is logged with 389.
 func (s *Sink) insertCreated(ctx context.Context, ci claimInfo, qids []string) (createdVerdict, error) {
 	if len(qids) == 0 {
 		return createdUnknown, nil

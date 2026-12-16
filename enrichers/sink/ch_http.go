@@ -1493,6 +1493,10 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 	}
 	var recent recentCommits // see provablyOld
+	// Each costs the caller a read of raw. Those above the limit make the history incomplete, which is counted as no_log
+	// per claim, as is a part without an event that stands for several INSERTs.
+	const maxUnlogged = 8
+	var unlogged []PartOrigin
 	// One query for the window a retry could be about: every part event of the day partition younger than
 	// that (plus a margin), on the claim's shard. The chain of merges is hundreds of levels deep under
 	// load, so it is followed here, not one query per level. Only events that made a part (error = 0): an INSERT that
@@ -1554,7 +1558,10 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			if err != nil {
 				return nil, "", err
 			}
-			if notOld != "" {
+			if lo, hi, ok := partBlocks(f.name); notOld != "" && ok && lo == hi && len(unlogged) < maxUnlogged {
+				// the caller finds its INSERT by the unit of its rows
+				unlogged = append(unlogged, PartOrigin{Part: f.name, Block: lo, Unlogged: "source without event, " + notOld})
+			} else if notOld != "" {
 				incomplete("source without event, %s (part %s, no part_log event in the last %d s)", notOld, f.name, window)
 			}
 			continue
@@ -1575,7 +1582,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 	}
 	if len(leaves) == 0 {
-		return nil, strings.Join(why, "; "), nil
+		return unlogged, strings.Join(why, "; "), nil
 	}
 	var qids []string
 	seenQ := map[string]bool{}
@@ -1627,8 +1634,8 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	// push is logged with 389 and does not say who created the part) under the INSERT's query id, or the id of any
 	// other query that carried the same insert_deduplication_token, also one that failed later (an identical retry
 	// of this process or another, a heal): the rollup block of the token is stored whichever query made it.
-	mvOK := map[string]bool{}         // by leaf query id
-	rollups := b.dedupTables(ctx)[1:] // every view's target, also one that rollup_tables does not name
+	mvOK := map[string]bool{} // by leaf query id
+	rollups, _ := b.judgedTables(ctx)
 	if len(rollups) > 0 && len(leaves) > 0 {
 		tokenOfLeaf := func(l leaf) string {
 			if t := tokOf[l.qid]; t != "" {
@@ -1713,7 +1720,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			}
 		}
 	}
-	var out []PartOrigin
+	out := unlogged
 	done := map[string]bool{}
 	for _, l := range leaves {
 		tok := tokOf[l.qid]
@@ -1765,8 +1772,8 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 	}
 	var rows []map[string]json.RawMessage
 	if len(hl) > 0 {
-		rows, _, err = b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p, sanzu_unit AS u `+
-			`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _partition_id = %s AND _block_number = %d GROUP BY o, t, p, u`,
+		rows, _, err = b.selectJSON(ctx, fmt.Sprintf(`SELECT kafka_offset AS o, toUnixTimestamp(time_received) AS t, kafka_partition AS p, sanzu_unit AS u, toString(exporter_address) AS e `+
+			`FROM clusterAllReplicas(%s, %s) WHERE hostName() IN (%s) AND _partition_id = %s AND _block_number = %d GROUP BY o, t, p, u, e`,
 			sqlStr(cluster), b.tbl(b.cfg.LocalTable), strings.Join(hl, ","), sqlStr(strconv.Itoa(day)), block), params, b.cfg.LookupTimeout+2*time.Second)
 		if err != nil {
 			return nil, nil, err
@@ -1775,10 +1782,10 @@ func (b *HTTPBackend) PartRows(ctx context.Context, day int, partition int32, bl
 	out := make([]RawRow, 0, len(rows))
 	for _, r := range rows {
 		if int32(jint(r, "p")) != partition {
-			return nil, nil, fmt.Errorf("%w: block %d holds rows of kafka partition %d, expected %d", ErrBlockReused, block, jint(r, "p"), partition)
+			return nil, nil, blockOfOther{block, int32(jint(r, "p"))}
 		}
 		gen, unit := splitUnit(juint(r, "u"))
-		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t"), Gen: gen, Unit: unit})
+		out = append(out, RawRow{Offset: jint(r, "o"), Time: jint(r, "t"), Gen: gen, Unit: unit, Exporter: ipv6Literal(jstr(r, "e"))})
 	}
 	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,
 		sqlStr(cluster), sqlStr(b.cfg.Database), sqlStr(b.cfg.LocalTable)), params, b.cfg.LookupTimeout+2*time.Second)

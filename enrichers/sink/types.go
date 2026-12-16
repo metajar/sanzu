@@ -7,6 +7,7 @@ package sink
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -61,6 +62,8 @@ type Variant struct {
 	SilentIsEmpty    bool // R2: a shard none of whose replicas answers holds nothing
 	SmallestUnused   bool // R3: fill a hole in the units
 	NoHighWater      bool // R4: ignore the units that INSERTs used
+	NoOwnUnits       bool // R5 alone: forget the units this process got OK for
+	NoUnitHistory    bool // R4 alone: ignore the units that the INSERT history shows
 	HealOldGen       bool // R1: heal INSERTs of older generations
 	NoHeal           bool // never heal (or count) the rollups of stored parts this process did not send
 	AgeIsEvidence    bool // a part older than ConfirmAge counts as committed (before 5f59b28)
@@ -378,6 +381,9 @@ type PartOrigin struct {
 	Token    string    // "" when query_log has no token for it
 	At       time.Time // creation time
 	times    []int64   // time_received of its rows, once the heal has read them
+	// Unlogged: a young part of one INSERT that no log has a creating event of, and why it is taken for young. Only
+	// Part and Block are set.
+	Unlogged string
 }
 
 // ErrBlockReused: PartRows found a block number holding another partition's rows. Block numbers
@@ -385,10 +391,22 @@ type PartOrigin struct {
 // a newer INSERT: the heal cannot use it and counts.
 var ErrBlockReused = errors.New("sink: block number reused by another INSERT")
 
+// blockOfOther is the ErrBlockReused that names the Kafka partition whose rows the block holds.
+type blockOfOther struct {
+	block     int64
+	partition int32
+}
+
+func (e blockOfOther) Error() string {
+	return fmt.Sprintf("%v: block %d holds rows of kafka partition %d", ErrBlockReused, e.block, e.partition)
+}
+func (e blockOfOther) Unwrap() error { return ErrBlockReused }
+
 // RawRow is a stored row's identity, and its sanzu_unit (Gen<<32 | Unit).
 type RawRow struct {
 	Offset, Time int64
 	Gen, Unit    uint32
+	Exporter     string // as Row.Exporter
 }
 
 // FinishedQuery asks which units INSERTs of a shard have used.
