@@ -1093,6 +1093,10 @@ func (s *statesSim) run() []string {
 	s.reach.add("old_generation_shown", s.fake.logs.oldGenShown)
 	s.reach.add("old_generation_commit", s.fake.logs.oldGenCommits)
 	s.reach.add("index_reused", len(s.fake.truth.reused))
+	for k, n := range map[string]int{"origins_unlogged_part": s.fake.originsUnlogged, "origins_no_event": s.fake.originsNoEvent, "origins_no_token": s.fake.originsNoToken} {
+		s.reach.add(k, n)
+		s.reach.add("seeds_of_"+k, min(n, 1))
+	}
 	s.reach.add("reuse_log_showed", len(s.fake.truth.shown))
 	for r, n := range s.fake.truth.rules {
 		s.reach.add("reuse_excused_by_"+r, n)
