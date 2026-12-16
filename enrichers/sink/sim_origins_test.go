@@ -18,7 +18,7 @@ func (f *fakeCH) asServer(day int, hosts []string, merged bool) *partLogCH {
 	s := &partLogCH{zkPath: "/z", hosts: hosts, rollups: []string{"rollup1"}, youngAge: map[string]int64{}, eventAge: map[string]int64{}, noToken: map[string]bool{},
 		tokenOf: map[string]string{}, tokenQ: map[string][]tokenQ{}}
 	for _, l := range f.logs.parts {
-		if !l.created || !readable(l.replica, l.flushed) || !slices.Contains(hosts, l.replica) {
+		if !l.created || !readable(l.replica, l.flushed) { // of every shard: the query has to filter the hosts
 			continue
 		}
 		e := ev(l.replica, name(l.part.seq), "NewPart", l.qid, l.rows)
@@ -44,6 +44,9 @@ func (f *fakeCH) asServer(day int, hosts []string, merged bool) *partLogCH {
 		}
 	}
 	for _, k := range f.keeper[0].order {
+		if k.shard != f.shardOf(hosts) {
+			continue // another Keeper path
+		}
 		age := int64(now.Sub(f.keeper[0].at[k]) / time.Second)
 		s.n++
 		s.oldest = max(s.oldest, age)
@@ -78,6 +81,7 @@ func TestFakeOriginsAreTheRealOnes(t *testing.T) {
 		setup           func(f *fakeCH, now time.Time)
 		seen            time.Duration // since the sink first saw the parts
 		merged          bool
+		twoShards       bool // a second shard has parts of the same names, of other INSERTs
 		out, unlogged   int
 		why, unloggedBy string
 	}{
@@ -121,21 +125,30 @@ func TestFakeOriginsAreTheRealOnes(t *testing.T) {
 				}
 			}
 		}, out: 2, why: "leaf without token: INSERT " + qid(4)},
+		{name: "part event lost, the other shard logged a part of the same name", twoShards: true, setup: func(f *fakeCH, _ time.Time) { dropEvent(f, 2) },
+			out: 2, unlogged: 1, unloggedBy: "young-overlap"},
 		{name: "a merged part, one source without event", merged: true, setup: func(f *fakeCH, _ time.Time) { dropEvent(f, 2) }, out: 2, unlogged: 1, unloggedBy: "young-overlap"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			clock := newVClock()
-			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			shards := 1
+			if c.twoShards {
+				shards = 2
+			}
+			f := newFakeR(clock, 1, shards, 2, faultCfg{rollups: 1})
 			f.useStates(1, 1000, time.Hour, 0)
 			for n := 1; n <= 4; n++ {
-				f.script = func(InsertRequest) *scripted { return &scripted{replica: a} }
-				blk := testBlock(0, 1, int64(10*n), int64(10*n+4), t0)
-				r := InsertRequest{Partition: 0, Unit: uint32(n), Day: Day(t0, time.UTC), Token: ceToken(n - 1), QueryID: qid(n)}
-				for i := range blk.Rows {
-					r.Rows = append(r.Rows, &blk.Rows[i])
-				}
-				if err := f.Insert(context.Background(), r); err != nil {
-					t.Fatal(err)
+				for shard := range shards {
+					f.script = func(InsertRequest) *scripted { return &scripted{replica: fmt.Sprintf("ch-%d-1", shard+1)} }
+					from := int64(10*n + 100*shard)
+					blk := testBlock(0, 1, from, from+4, t0)
+					r := InsertRequest{Partition: 0, Shard: shard, Unit: uint32(n), Day: Day(t0, time.UTC), Token: UnitToken("flows-raw", 0, Day(t0, time.UTC), 0, n-1, shard, shards), QueryID: qid(n + 10*shard)}
+					for i := range blk.Rows {
+						r.Rows = append(r.Rows, &blk.Rows[i])
+					}
+					if err := f.Insert(context.Background(), r); err != nil {
+						t.Fatal(err)
+					}
 				}
 				clock.Add(map[bool]time.Duration{true: 24 * time.Minute, false: 20 * time.Second}[n == 1])
 			}
