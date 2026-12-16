@@ -154,8 +154,10 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     the logs is skipped only when Keeper's deduplication records prove it older than `identical_retry_timeout`, else counted (`no_log`); for about
     12 minutes after a ClickHouse replica crash this can count with nothing short (lost log rows): the rollup reconciliation confirms. Needs `system.part_log` and `system.query_log` enabled and column grants for
     `sanzu_ingest` (users.xml, chi.yaml); without them the heal counts (`no_log`) and never blocks ingestion (`error` on `part_log` is required: see above). Connect refuses to
-    start if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice
-    `identical_retry_timeout`.
+    start if the deduplication window in seconds is below twice
+    `identical_retry_timeout`. The sink sends the settings that exactly-once depends on with every INSERT; it refuses to start
+    when the profile forbids one, or when a server has no `system.query_log` or `system.part_log`
+    ([delivery.md](docs/delivery.md#conditions)).
   - Every sink INSERT is parsed as one block (`input_format_parallel_parsing=0`, `max_insert_block_size=1048576`,
     `max_insert_block_size_bytes=0`, set per query): on ClickHouse 26.8 an HTTP INSERT body over 10 MiB is parsed in chunks
     with a per-chunk deduplication id, which would let two writers' same-token INSERTs with different rows both be stored.

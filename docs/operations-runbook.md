@@ -319,7 +319,19 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 - **One replica lost its metadata, Keeper still has the table and the other replica:** it needs `SYSTEM RESTORE REPLICA <table>`. The deduplication records are in Keeper. **It can still lose rows without a message** (from ClickHouse's source, not tested live): all parts of the table on that server go to `detached/`, and because it is not the first server of the table it attaches none of them and copies everything from the other one. Rows that only it had are then missing from the table. So:
   1. Stop Connect (scale to 0), and any DLQ replay.
   2. Before the restore, compare this server with the others of its shard, raw and the rollups (the queries of step 2 under **Keeper lost its data** below).
-  3. **Both hold the same, or the other holds more:** restore it. When the query of step 3 below returns nothing and this server has fetched the rows (compare again), start Connect. No raise.
+  3. **Both hold the same, or the other holds more:** restore it. When the query of step 3 below returns nothing and this server has fetched the rows (compare again), start Connect. No raise. Equal counts in every hour, or fewer here, do not prove it when the servers had been out of touch. This query decides it for raw, over the hours around the failure (query not run; rows without provenance are not compared):
+
+     ```sql
+     SELECT kafka_partition, kafka_offset
+     FROM (SELECT hostName() AS server, kafka_partition, kafka_offset
+           FROM clusterAllReplicas('{cluster}', sanzu.flows_local)
+           WHERE time_received >= 'YYYY-MM-DD HH:00' AND time_received < 'YYYY-MM-DD HH:00' AND kafka_partition != 65535)
+     GROUP BY kafka_partition, kafka_offset
+     HAVING uniqExact(server) = 1 AND any(server) = 'THIS-SERVER'  -- its hostName()
+     LIMIT 20;
+     ```
+
+     It returns nothing when this case applies; any line means case 4. In doubt take 4: it costs only time, because rows still in raw are recognised and not stored again.
   4. **This server holds rows the others lack:** those rows are lost with the restore, as if the server had been lost. Restore it, then follow steps 4 to 7 below (raise, set the consumer group back, start, audit and verify); no `--dropped-replica`, the server answers.
 
   Do not run `ATTACH PARTITION ALL` and do not attach its detached parts wholesale: they hold rows the other server already has. Keep `detached/` until the audit ends with 0.
@@ -550,7 +562,7 @@ for those hours. No difference: nothing was short, nothing to do. A difference: 
 catches up after downtime, is added, or re-fetches a broken part does not count when the parts it fetches were committed more than 12
 minutes ago (Keeper's deduplication records show it); unit-tested; under faults, `connect-kill` right after a ClickHouse SIGKILL counted 0 and 1 where the earlier rule counted 27 and 33 (benchmarks/insert-faults.md).
 
-**Act.** `mv_ok`: nothing; it is normal, and a high `mv_ok` count after a hard kill is expected. `healed`: nothing. `not_in_claim`: check the reconciliation (`SanzuRollupMismatch`); if it reports a difference for the hour, run the provenance audit and rebuild the hour from raw. Anything else: wait for `SanzuRollupMismatch`, run the provenance audit ([schema.md](schema.md#audit)); if raw is clean, [rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours. For `no_log`, fix the logs or grants first, or every hard stop leaves a counted gap. A stop must be graceful where possible: Connect's `shutdown_timeout` is 45 s and the stop grace period 60 s (compose `stop_grace_period`, Helm `terminationGracePeriodSeconds`); do not shorten them. Connect refuses to start (config error) if `deduplicate_blocks_in_dependent_materialized_views` is not 1 or the deduplication window in seconds is below twice `identicalRetryTimeout`.
+**Act.** `mv_ok`: nothing; it is normal, and a high `mv_ok` count after a hard kill is expected. `healed`: nothing. `not_in_claim`: check the reconciliation (`SanzuRollupMismatch`); if it reports a difference for the hour, run the provenance audit and rebuild the hour from raw. Anything else: wait for `SanzuRollupMismatch`, run the provenance audit ([schema.md](schema.md#audit)); if raw is clean, [rebuild](rollups.md#rebuild-a-rollup-from-raw) the hours. For `no_log`, fix the logs or grants first, or every hard stop leaves a counted gap. A stop must be graceful where possible: Connect's `shutdown_timeout` is 45 s and the stop grace period 60 s (compose `stop_grace_period`, Helm `terminationGracePeriodSeconds`); do not shorten them. Connect refuses to start (config error) if the deduplication window in seconds is below twice `identicalRetryTimeout`.
 
 ## SanzuSinkRollupsUnchecked
 
@@ -589,7 +601,7 @@ sum by (instance) (
 
 **Impact on accuracy.** None while it holds, as for a blocked partition: delayed now, lost at retention (48 h).
 
-**Check.** The Connect log line with `class=config` has ClickHouse's message. Compare `sanzu_ingest`'s grants with `clickhouse/config/server/users.d/sanzu-users.xml`: the sink needs `REMOTE` (shown as `READ ON REMOTE`) and `SELECT` on a few system tables, beyond `INSERT, SELECT ON sanzu.*` ([schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)). A missing migration after an upgrade also stops the sink: without the column `sanzu_unit` or the projection `prov_units` it refuses to start and names migration 0215; a missing 0204 looks like a missing table or function. It also refuses to start without `SELECT(error)` on `system.part_log` or `SELECT(event_time)` on `system.query_log`: the sink needs `error` on `system.part_log` and `event_time` on `system.query_log`; the chart and compose grant both, a custom user needs them.
+**Check.** The Connect log line with `class=config` has ClickHouse's message. Compare `sanzu_ingest`'s grants with `clickhouse/config/server/users.d/sanzu-users.xml`: the sink needs `REMOTE` (shown as `READ ON REMOTE`) and `SELECT` on a few system tables, beyond `INSERT, SELECT ON sanzu.*` ([schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)). A missing migration after an upgrade also stops the sink: without the column `sanzu_unit` or the projection `prov_units` it refuses to start and names migration 0215; a missing 0204 looks like a missing table or function. It also refuses to start without `SELECT(error)` on `system.part_log` or `SELECT(event_time)` on `system.query_log`: the sink needs `error` on `system.part_log` and `event_time` on `system.query_log`; the chart and compose grant both, a custom user needs them. It also does not start when the profile forbids a setting that every INSERT carries (the error names it), or when a server has no `system.query_log` or `system.part_log` ([the settings and the logs](delivery.md#conditions); code not merged).
 
 **Panels.** *Exactly-once delivery* row.
 
