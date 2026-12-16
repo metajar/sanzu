@@ -20,11 +20,21 @@ docs/rollups.md "Rebuild a rollup from raw" (no invented procedure):
   4. close the gap: buckets newer than the backup are missing from the restored rollups, so rebuild whole hours
      (the hour of the backup up to the hour of now) from raw with the rebuild block of docs/rollups.md, for flows_5m
      and flows_1h, on one replica per shard after SYSTEM SYNC REPLICA;
-  5. scale Connect back to its replica count (always, also on failure), wait for the backlog, then check: restored
+  4b. RAISE THE GENERATION of the exactly-once sink: clickhouse/raise_generation.sh --helm --namespace NS --release R
+     --reason "rollup restore drill", with the default wait (15 minutes: Connect, once started, holds until the new
+     generation is usable). The script is the sink's (clickhouse/raise_generation.sh, --scripts-dir); if it is not in the
+     tree the real drill REFUSES TO START, and the dry run says so and goes on. It prints the new generation (stored in the
+     result) and --check must pass. If the raise fails Connect is NOT started: it stays at 0 and the script prints the
+     commands to repair and go on (exit 2);
+  5. scale Connect back to its replica count (always, also on failure, EXCEPT after a failed raise), wait for the backlog
+     (the 15-minute hold included), then check: restored
      buckets equal what they were before, rollups = raw for every complete bucket on every replica, provenance 0/0,
      no "claim is waiting", ingestion advancing.
 flows_1m (7-day TTL) is not in the backup and is not touched. Raw is not touched and is not in the backup.
-Exit status: 0 every check passed, 1 a check failed, 2 the drill itself failed (the state is printed).
+"claim is waiting" lines from the start of Connect until 5 minutes after the hold are expected (the sink holds until the
+raised generation is usable) and are counted apart; later ones fail the check.
+Exit status: 0 every check passed, 1 a check failed, 2 the drill itself failed (the state is printed) or another run holds
+the lock ConfigMap sanzu-test-lock (shared with chaos.py and replay_drill.py).
 Results: docs/benchmarks/results/k8s-restore-drill-<UTC time>-{dry-run,drill}.{txt,json}
 """
 import calendar
@@ -37,12 +47,18 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)  # python3 -I does not add the script directory
+import keeper_hit  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(HERE))
 _spec = importlib.util.spec_from_file_location("chaos", os.path.join(HERE, "chaos.py"))
 chaos = importlib.util.module_from_spec(_spec)
 sys.modules["chaos"] = chaos
 _spec.loader.exec_module(chaos)
 log, now, ts, RunError = chaos.log, chaos.now, chaos.ts, chaos.RunError
+
+RAISE_WAIT_MIN = 15   # raise_generation.sh --wait-minutes default: Connect holds this long after the raise
+RAISE_SCRIPT = "raise_generation.sh"
 
 TABLES = {  # rollup -> (period seconds, server function of its bucket)
     "flows_5m": (300, "toStartOfFiveMinute"),
@@ -161,6 +177,36 @@ class Drill:
         raw = int(self.ch(pod, "SELECT count() FROM sanzu.flows")[0][0])
         return k, raw
 
+    # -- the generation raise (step 4b) -----------------------------------------------------------
+    def raise_script(self):
+        return os.path.join(self.a.scripts_dir, RAISE_SCRIPT)
+
+    def raise_args(self, check=False):
+        args = [self.raise_script(), "--helm", "--namespace", self.cl.ns, "--release", self.a.release]
+        if self.a.chi:
+            args += ["--chi", self.a.chi]
+        if self.a.secret:
+            args += ["--secret", self.a.secret]
+        return args + (["--check"] if check else ["--reason", "rollup restore drill"])
+
+    def raise_generation(self, run=subprocess.run):
+        """Step 4b. Connect is at 0 and the rollups are rebuilt. On any failure Connect must not start:
+        self.hold_connect is set before the script runs and cleared only when the raise and --check succeeded."""
+        self.hold_connect = True
+        self.step = "4b raise the generation"
+        t = now()
+        p = run(self.raise_args(), capture_output=True, text=True, timeout=3600)
+        if p.returncode != 0 or not p.stdout.strip().isdigit():
+            raise RunError(f"raise_generation.sh exit {p.returncode}: {p.stderr.strip()[-400:]}")
+        self.info["raised_generation"] = int(p.stdout.strip())
+        self.info["raise_time"] = t
+        c = run(self.raise_args(check=True), capture_output=True, text=True, timeout=1800)
+        if c.returncode != 0:
+            raise RunError(f"raise_generation.sh --check exit {c.returncode}: {c.stderr.strip()[-400:]}")
+        self.hold_connect = False
+        self.add("generation raised and shown on every replica", True,
+                 f"generation {self.info['raised_generation']}, default wait {RAISE_WAIT_MIN} min; --check passed")
+
     # -- audits ------------------------------------------------------------------------------------
     def audit(self, label, pre=None, cutoff_before=None, cutoff_now=None):
         log(f"AUDIT ({label})")
@@ -195,15 +241,23 @@ class Drill:
                  f"(lag now {sum(max(0, v) for v in k1['pending'].values())}); needs the traffic generators running")
 
     def claims(self, logs):
-        waits = []
+        """After a raise the sink holds until the generation is usable: lines up to 5 min after that are expected."""
+        waits, late = [], []
+        until = (self.info["raise_time"] + RAISE_WAIT_MIN * 60 + 300) if "raise_time" in self.info else None
         for f in logs:
             with open(f, errors="replace") as fh:
-                waits += [l.strip() for l in fh if "claim is waiting" in l]
+                for l in fh:
+                    if "claim is waiting" in l:
+                        waits.append(l.strip())
+                        t = chaos.log_line_time(l)
+                        if until is None or t is None or t > until:
+                            late.append(l.strip())
         blocked = self.cl.prom("max(sanzu_sink_partition_blocked_seconds)")
         bv = float(blocked[0]["value"][1]) if blocked else 0.0
-        self.add("no waiting claims", not waits and bv == 0,
-                 f"{len(waits)} 'claim is waiting' lines in the Connect logs of the drill; "
-                 f"sanzu_sink_partition_blocked_seconds max {bv}" + (f": {waits[:2]}" if waits else ""))
+        self.add("no waiting claims after the hold", not late and bv == 0,
+                 f"{len(waits)} 'claim is waiting' lines in the Connect logs of the drill, {len(late)} after the hold "
+                 f"(raise + {RAISE_WAIT_MIN} min + 5 min); sanzu_sink_partition_blocked_seconds max {bv}"
+                 + (f": {late[:2]}" if late else ""))
 
     # -- preflight (read only) ---------------------------------------------------------------------
     def preflight(self):
@@ -214,6 +268,10 @@ class Drill:
         self.cluster = self.a.ch_cluster or env.get("CLUSTER")
         if not self.cluster:
             raise RunError("ClickHouse cluster name unknown: pass --ch-cluster")
+        self.have_raise = os.access(self.raise_script(), os.X_OK)
+        self.add(f"{RAISE_SCRIPT} is in the tree", self.have_raise or self.a.dry_run,
+                 f"{self.raise_script()}" + ("" if self.have_raise else
+                                              ": NOT FOUND. The real drill refuses to start; this dry run goes on"))
         self.info["backup_cronjob"] = self.a.backup_cronjob
         self.info["clickhouse_cluster"] = self.cluster
         hpa = self.cl.jget("-n", self.cl.ns, "get", "hpa")["items"]
@@ -244,6 +302,8 @@ class Drill:
             "RESTORE TABLE ... FROM S3(sanzu_backup, '<backup id>/')",
             "4. rebuild whole hours (hour of the backup .. hour of now) of flows_5m and flows_1h from raw: docs/rollups.md rebuild block, "
             "on one replica per shard after SYSTEM SYNC REPLICA sanzu.flows_local",
+            f"4b. {RAISE_SCRIPT} --helm --namespace {self.cl.ns} --release {self.a.release} --reason 'rollup restore drill' "
+            f"(default wait {RAISE_WAIT_MIN} min), then --check; if it fails Connect stays at 0",
             f"5. kubectl scale deploy/{self.a.connect_deploy} --replicas=<original>, wait for the backlog, audit (rollups = raw, restored buckets unchanged, provenance, claims, ingestion)",
         ]
         for s in steps:
@@ -282,6 +342,10 @@ class Drill:
         self.scaled_down = True
         self.wait_no_connect()
         self.wait_queues()
+        # From here on the rollups are incomplete: Connect starts only after a completed raise (step 4b). hold_connect is
+        # cleared by raise_generation() alone.
+        self.hold_connect = True
+        self.step = "3 TRUNCATE + RESTORE"
         sql = (f"TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER '{self.cluster}' SYNC;\n"
                f"TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER '{self.cluster}' SYNC;\n"
                f"RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '{self.cluster}' "
@@ -297,6 +361,7 @@ class Drill:
         # 4. rebuild the gap from raw
         hour = lambda t: t - t % 3600
         t_from, t_to = hour(t_bk), hour(int(now())) + 3600
+        self.step = "4 rebuild from raw"
         log(f"4. rebuild {chaos.stamp(t_from)} .. {chaos.stamp(t_to)} (whole hours) of flows_5m and flows_1h from raw")
         params = {"from": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t_from)),
                   "to": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t_to))}
@@ -308,6 +373,9 @@ class Drill:
                 self.admin(pod, b["sql"], params=params)
                 log(f"   rebuilt sanzu.{t}_local on {pod}")
         self.wait_queues()
+        # 4b. raise the generation: Connect starts only after this succeeded
+        log("4b. raise the generation (raise_generation.sh --helm, default wait)")
+        self.raise_generation()
         # 5. resume
         log(f"5. scale {a.connect_deploy} back to {self.connect_replicas}")
         self.resume_connect()
@@ -336,6 +404,14 @@ class Drill:
         raise RunError("replication queues did not empty in 900s")
 
     def resume_connect(self):
+        if getattr(self, "hold_connect", False):
+            if getattr(self, "scaled_down", False):
+                log(f"CONNECT STAYS AT 0: the drill failed in step {getattr(self, 'step', '?')} and the rollups "
+                    f"flows_5m / flows_1h are INCOMPLETE (truncated, restored or rebuilt only in part); no generation was "
+                    f"raised for it. Repair, run "
+                    f"{' '.join(self.raise_args(check=True))} until it passes (or raise again), then "
+                    f"kubectl -n {self.cl.ns} scale deploy/{self.a.connect_deploy} --replicas={self.connect_replicas}")
+            return
         if getattr(self, "scaled_down", False):
             self.cl.k("-n", self.cl.ns, "scale", f"deploy/{self.a.connect_deploy}", f"--replicas={self.connect_replicas}")
             self.scaled_down = False
@@ -344,14 +420,33 @@ class Drill:
     def wait_backlog(self):
         t = now()
         self.cl.k("-n", self.cl.ns, "rollout", "status", f"deploy/{self.a.connect_deploy}", "--timeout=600s", timeout=630)
-        while now() - t < self.a.settle_timeout:
+        # Connect holds until the raised generation is usable (RAISE_WAIT_MIN), then catches up
+        while now() - t < self.a.settle_timeout + RAISE_WAIT_MIN * 60 + 300:
             k = self.lab.kafka.read()
             lag = sum(max(0, v) for v in k["pending"].values())
             log(f"   backlog: lag {lag} records")
             if lag <= self.a.lag_ok:
                 return
             time.sleep(10)
-        raise RunError(f"Connect did not catch up in {self.a.settle_timeout}s")
+        raise RunError(f"Connect did not catch up in {self.a.settle_timeout + RAISE_WAIT_MIN * 60 + 300}s")
+
+
+def install_sigterm():
+    """SIGTERM ends the drill like Ctrl-C, so that the finally blocks run (Connect, lock, results). chaos.py does the same."""
+    import signal
+
+    def handler(*_):
+        raise KeyboardInterrupt()
+    signal.signal(signal.SIGTERM, handler)
+    return handler
+
+
+def refusal(a, script):
+    """The real drill raises the generation: without the sink's script it does not start (nothing is contacted)."""
+    if not a.dry_run and not os.access(script, os.X_OK):
+        return (f"the real drill raises the generation and {script} is not in the tree (--scripts-dir): "
+                "not in the tree. Nothing was changed.")
+    return None
 
 
 def main():
@@ -363,6 +458,10 @@ def main():
     ap.add_argument("--backup-timeout", type=int, default=900)
     ap.add_argument("--ch-cluster", default="", help="ClickHouse cluster name (default: from the backup CronJob)")
     ap.add_argument("--ch-pod-format", default="", help="e.g. chi-x-y-{shard}-{replica}-0 if the CHI is not 'sanzu'")
+    ap.add_argument("--release", default="sanzu", help="Helm release name (for raise_generation.sh)")
+    ap.add_argument("--chi", default="", help="ClickHouseInstallation name for raise_generation.sh, if not the release's")
+    ap.add_argument("--secret", default="", help="Secret with admin-password for raise_generation.sh, if not the default")
+    ap.add_argument("--scripts-dir", default=os.path.join(ROOT, "clickhouse"), help="where raise_generation.sh is")
     ap.add_argument("--margin", type=int, default=300, help="seconds before a bucket's end that count as late rows")
     ap.add_argument("--advance-wait", type=int, default=60, help="seconds to watch that ingestion advances")
     ap.add_argument("--lag-ok", type=int, default=3000, help="records of lag that count as caught up")
@@ -375,6 +474,19 @@ def main():
     prefix = os.path.join(a.results, f"k8s-restore-drill-{chaos.stamp()}-{mode}")
     d = Drill(a)
     d.scaled_down = False
+    d.hold_connect = False
+    d.step = "-"
+    install_sigterm()
+    refused = refusal(a, d.raise_script())
+    if refused:
+        print(f"REFUSED: {refused}", file=sys.stderr)
+        return 2
+    lock = keeper_hit.TestLock(d.cl.k, a.namespace, f"restore_drill.py {mode} pid {os.getpid()}")
+    try:
+        lock.acquire()
+    except (keeper_hit.LockBusy, RunError) as e:
+        print(f"REFUSED: {e}", file=sys.stderr)
+        return 2
     streamer = None
     rc = 0
     try:
@@ -402,6 +514,7 @@ def main():
             rc = 2
         if streamer:
             streamer.stop()
+        lock.release()
     log("")
     log("RESULTS " + mode)
     for n, ok, detail in d.checks:

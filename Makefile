@@ -39,6 +39,7 @@ test: ## Unit-level checks that need no running stack
 	python3 generator/flowgen.py --selftest
 	python3 tests/eo_lib.py --selftest
 	python3 tests/connect_watch_selftest.py
+	python3 -I tests/k8s/selftest.py
 	tests/loadtest_static.sh
 	cd enrichers/build/connect && go test -count=1 ./golden/ ./flow/
 	cd enrichers/build/bento && go test -count=1 -run TestBentoForms ./flow/
