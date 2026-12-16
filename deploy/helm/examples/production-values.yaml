@@ -92,9 +92,8 @@ connect:
 # a single RF-1 broker at 20,000-32,000 flows/s, used 0.35 cores on average, 1.8 at most (LB-B,
 # resources table); RF 3 on Strimzi writes about three times as much (LB-B says "expect"; not
 # measured on Kubernetes), so the default 1 CPU is kept rather than reduced.
-# Retention: flows-raw 48 h (chart default). The chart refuses retentionHours + 24 h above the 15 days
-# (360 h) of the raw table's TTL: with exactly-once a record still in Kafka after its raw row
-# expired would be stored again. 48 h is the time you have to fix Connect or ClickHouse before the
+# Retention: flows-raw 48 h (chart default). With exactly-once the chart refuses more than 287 h:
+# rows older than 312 h (the raw table's 15-day TTL less 48 h) go to flows-dlq instead of being stored. 48 h is the time you have to fix Connect or ClickHouse before the
 # lag alerts' retention headroom reaches zero (SanzuKafkaRetentionHeadroomLow / Critical: docs/operations-runbook.md).
 #
 # Storage per broker = flows/s x bytes per record x retention seconds (RF 3 on 3 brokers puts one

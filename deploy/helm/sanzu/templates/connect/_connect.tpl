@@ -63,6 +63,22 @@ default of the delivery mode (1Gi exactly-once: rows are held serialized and the
 {{- end -}}
 
 {{/*
+sanzu.connect.rawTTLHours: after how many hours raw flows are deleted, read from the migrations (the last one that sets the TTL
+of sanzu.flows_local wins). A TTL changed by hand in ClickHouse is not seen here: Connect reads the real one and warns.
+*/}}
+{{- define "sanzu.connect.rawTTLHours" -}}
+{{- $days := "" -}}
+{{- range $path, $content := .Files.Glob "files/clickhouse/migrations/*.sql" -}}
+{{- $sql := regexReplaceAll "(?m)--.*$" (toString $content) "" -}}
+{{- range regexFindAll "ALTER TABLE sanzu\\.flows_local\\s[^;]*MODIFY TTL[^;]*" $sql -1 -}}
+{{- with regexFind "INTERVAL [0-9]+ DAY DELETE" . -}}{{- $days = regexFind "[0-9]+" . -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $days -}}{{- fail "no migration in files/clickhouse/migrations sets a DELETE TTL in days on sanzu.flows_local" -}}{{- end -}}
+{{- mul (int $days) 24 -}}
+{{- end -}}
+
+{{/*
 sanzu.connect.validate: refuses combinations that would run wrong. Included by the Connect Deployment.
 */}}
 {{- define "sanzu.connect.validate" -}}
@@ -87,13 +103,15 @@ sanzu.connect.validate: refuses combinations that would run wrong. Included by t
 {{- if gt $held 1024 -}}
 {{- fail (printf "kafka partitions x (ceil(connect.pipeline.checkpointLimit / connect.blocks.count) + 1) = %d x (%d + 1) = %d exceeds the 1024 blocks the exactly-once output holds at once. Lower connect.pipeline.checkpointLimit or raise connect.blocks.count." $parts (div (add $cp (sub $count 1)) $count) $held) -}}
 {{- end -}}
-{{- /* Raw flows are kept 15 days (TTL in clickhouse/migrations/0001_flows.sql). A flows-raw record that is still
-       in Kafka when its raw row has expired would be stored again (and counted again in flows_1h, kept 365
-       days). Kafka retention plus the longest consumer lag (a day) must stay below it. */ -}}
-{{- $ttl := 360 -}}
+{{- /* The exactly-once output sends a row older than max(raw TTL - 48 h, 60 h) to flows-dlq (enrichers/sink/expired.go):
+       raw's parts of that day may already be expiring. So Kafka must not keep records that long: a late replay of them
+       would be dead-lettered instead of stored. 24 h of margin, because Kafka deletes whole segments and so keeps records longer
+       than the retention. */ -}}
+{{- $ttl := int (include "sanzu.connect.rawTTLHours" .) -}}
+{{- $cutoff := max (sub $ttl 48) 60 -}}
 {{- $ret := int .Values.kafka.topics.flowsRaw.retentionHours -}}
-{{- if ge (add $ret 24) $ttl -}}
-{{- fail (printf "kafka.topics.flowsRaw.retentionHours (%d) + 24 h must be below the raw flow retention of %d h (15 days, the TTL of sanzu.flows): with exactly-once delivery a record still in Kafka after its raw row expired would be stored again" $ret $ttl) -}}
+{{- if ge (add $ret 24) $cutoff -}}
+{{- fail (printf "kafka.topics.flowsRaw.retentionHours (%d) is too long for exactly-once delivery: lower it to at most %d. Raw flows are deleted after %d h, so Connect sends rows older than %d h to the dead-letter topic, and Kafka retention + 24 h must stay below that" $ret (sub $cutoff 25) $ttl $cutoff) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

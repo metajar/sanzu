@@ -1,9 +1,9 @@
-# Kafka keeps flows-raw longer than raw flows live (15 days): a replayed record would be stored again.
-# expect: must be below the raw flow retention of 360 h
+# Kafka keeps flows-raw longer than the exactly-once sink accepts rows (raw TTL 360 h - 48 h): a late replay would be dead-lettered.
+# expect: lower it to at most 287
 connect:
   sampleData: true
   delivery: exactly-once
 kafka:
   topics:
     flowsRaw:
-      retentionHours: 340
+      retentionHours: 288

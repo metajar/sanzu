@@ -26,7 +26,8 @@ separately; an existing release needs its goflow2 Service deleted first,
     ones in the background after the migration. They cannot be rebuilt.
 - [ ] A window in which Connect can be stopped. Kafka keeps the flows meanwhile (`flows-raw` retention, 48 h by default);
       that is also the deadline for fixing a failed upgrade. Rows appear in ClickHouse late, not never.
-- [ ] Kafka retention of `flows-raw` plus 24 h is below 360 h (the chart refuses otherwise in exactly-once mode).
+- [ ] Kafka retention of `flows-raw` (`kafka.topics.flowsRaw.retentionHours`, default 48) is at most 287 hours. The chart refuses more in
+      exactly-once mode, because Connect sends rows older than 312 hours to the dead-letter topic.
 - [ ] Free disk on every ClickHouse node: the old system log tables are kept until you drop them (the last step).
 - [ ] No Pipeline or ClickHouse alert that you do not understand is firing now.
 - [ ] If you changed the pipeline or added your own Bloblang processor: in 0.2.0 it goes into `flow_bloblang` in

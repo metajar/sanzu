@@ -76,7 +76,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     `connect.sink.{maxRows,identicalRetryTimeout,visibilityTimeout,settle,maxInFlightRows,claimConcurrency}`;
     `connect.pipeline.inputBatchCount` and `inputBatchPeriod` are removed and fail the render. Render checks (exactly-once):
     `checkpointLimit` at least `blocks.count`; partitions x (ceil(`checkpointLimit` / `blocks.count`) + 1) at most 1024;
-    `retentionHours` + 24 h below the 15-day raw TTL.
+    `retentionHours` + 24 h below the age from which rows are refused (raw TTL - 48 h: at most 287 h as shipped).
   - Migration 0203 raises `replicated_deduplication_window` to 100,000 on `flows_local` and the rollup tables and
     re-creates `sanzu.flows` with sharding key `kafka_partition + kafka_offset`; migration 0204 adds
     `sanzu.provenance_check` (duplicate pairs per hour, refreshable view every 15 minutes, kept 30 days); migration 0205

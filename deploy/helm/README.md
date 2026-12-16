@@ -139,7 +139,7 @@ The render fails when:
 
 - `connect.pipeline.checkpointLimit` is below `connect.blocks.count` (a block could never be completed);
 - `kafka partitions x (ceil(checkpointLimit / blocks.count) + 1)` exceeds 1024, the number of blocks the output holds at once (24 partitions with the defaults: 24 x (20 + 1) = 504);
-- `kafka.topics.flowsRaw.retentionHours` + 24 h is not below the 15-day raw TTL (360 h): a record still in Kafka after its raw row has expired would be stored again.
+- `kafka.topics.flowsRaw.retentionHours` + 24 h is not below the age from which the exactly-once output refuses rows: raw TTL - 48 h, at least 60 h. With the shipped 15-day TTL that age is 312 h, so `retentionHours` can be at most 287. Kafka would otherwise hold records that a late replay sends to `flows-dlq` instead of storing them. The chart reads the TTL from its migrations; it does not see a TTL you changed in ClickHouse yourself.
 
 **Before any upgrade that changes the Connect image, the pipeline or the schema, and before a change of delivery mode in either direction: scale Connect to 0 first, then `helm upgrade`, then scale up** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; NOTES.txt prints it). **Do not switch the mode with a rolling update:** old and new pods would write the same partitions and can store rows twice. The rollback is `connect.delivery=at-least-once` with the same scale-to-0 first. Migrations 0203, 0204 and 0205 run in the pre-upgrade hook before the rollout, as the others do; the chart's ClickHouse settings and the `sanzu_ingest` grants the sink needs are in the same release.
 
@@ -364,7 +364,7 @@ Walk this before go-live. The file does not install as is: the lines marked `REP
 
 **Retention**
 
-- [ ] `kafka.topics.flowsRaw.retentionHours` (48) is the time you have to repair Connect or ClickHouse before unread records are deleted. The chart refuses a value that, plus 24 h, reaches the 15-day raw TTL (exactly-once would store a late record again). Raising it means more Kafka disk.
+- [ ] `kafka.topics.flowsRaw.retentionHours` (48) is the time you have to repair Connect or ClickHouse before unread records are deleted. With exactly-once the chart refuses more than 287 (the output sends rows older than 312 h to `flows-dlq`). Raising it means more Kafka disk.
 - [ ] Raw 15 d, 1m 7 d, 5m 90 d, 1h 365 d, query logs `clickhouse.queryLogTTLDays` (15): agree with your data-retention policy before sending real addresses. The query logs hold the addresses people searched for.
 
 **High availability**
