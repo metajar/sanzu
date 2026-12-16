@@ -95,7 +95,11 @@
             "priority": {"type": "integer", "minimum": 2}
           }
         },
-        "queryLogTTLDays": {"type": "integer", "minimum": 1},
+        "queryLogTTLDays": {
+          "description": "At least 4: after a start the exactly-once sink reads from system.query_log which units earlier INSERTs used. For a row that Kafka still holds (48 h) that goes back to the start of the row's day minus 24 h, up to 3 days before today, and the log is deleted by whole days",
+          "type": "integer",
+          "minimum": 4
+        },
         "systemLogTTLDays": {"type": "integer", "minimum": 1},
         "logger": {
           "type": "object",

@@ -1,0 +1,8 @@
+# After a start the exactly-once sink reads from system.query_log which units earlier INSERTs used. For a row
+# that Kafka still holds (48 h) that goes back to the start of the row's day minus 24 h: up to 3 days before today.
+# The log is deleted by whole days, so 3 is one too few.
+# expect: clickhouse/queryLogTTLDays
+connect:
+  sampleData: true
+clickhouse:
+  queryLogTTLDays: 3

@@ -62,6 +62,11 @@ type shardHistory struct {
 	from, to time.Time
 	slice    time.Duration
 	next     map[historyKey]int // 1 + the highest index used
+	low      map[historyKey]int // the lowest index logged
+	// shortSince: per cell, since when its low is above 0 (history_short.go); shortAt: the last time the starts of
+	// the logs were read for it
+	shortSince map[historyKey]time.Time
+	shortAt    time.Time
 	// missed: per server that did not answer a read, the start of the earliest slice it missed; back: those of
 	// them that answered the newest read. redoAt: the last time such slices were read again.
 	missed map[string]time.Time
@@ -80,7 +85,8 @@ func (s *Sink) history(shard int) *shardHistory {
 	}
 	h := s.hist[shard]
 	if h == nil {
-		h = &shardHistory{busy: make(chan struct{}, 1), slice: historySlice, next: map[historyKey]int{}, missed: map[string]time.Time{}, back: map[string]bool{}}
+		h = &shardHistory{busy: make(chan struct{}, 1), slice: historySlice, next: map[historyKey]int{},
+			low: map[historyKey]int{}, shortSince: map[historyKey]time.Time{}, missed: map[string]time.Time{}, back: map[string]bool{}}
 		s.hist[shard] = h
 	}
 	return h
@@ -152,7 +158,9 @@ func (s *Sink) historyNext(ctx context.Context, ci claimInfo, gen uint32, usable
 			return 0, "", err
 		}
 	}
-	return h.next[historyKey{ci.day, ci.partition, gen}], "", nil
+	k := historyKey{ci.day, ci.partition, gen}
+	s.historyShort(ctx, h, ci.shard, k, need)
+	return h.next[k], "", nil
 }
 
 // historyProgress: a slice was read and left is still to read. That is progress: the gauge restarts, so that a
@@ -238,6 +246,9 @@ func (s *Sink) readHistory(ctx context.Context, fb FinishedBackend, shard int, h
 	for _, u := range units {
 		k := historyKey{u.Day, u.Partition, u.Gen}
 		h.next[k] = max(h.next[k], u.Index+1)
+		if n, ok := h.low[k]; !ok || u.Lowest < n {
+			h.low[k] = u.Lowest
+		}
 	}
 	for r := range h.missed {
 		switch {

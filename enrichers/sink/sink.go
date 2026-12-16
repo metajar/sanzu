@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -28,7 +29,8 @@ type Sink struct {
 	drain    context.CancelFunc
 	sem      chan struct{}
 
-	topo atomic.Pointer[Topology]
+	topo   atomic.Pointer[Topology] // its shard layout never changes in a process (layout.go)
+	layout layoutState
 	// silent: shards whose last lookup had a replica that did not answer (their lookups read Keeper)
 	silent sync.Map // int -> bool
 	loc    atomic.Pointer[time.Location]
@@ -140,8 +142,8 @@ func (s *Sink) Start(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old := s.topo.Load(); old != nil && old.Shards != topo.Shards {
-		return fmt.Errorf("sink: shard count changed from %d to %d: restart required", old.Shards, topo.Shards)
+	if old := s.topo.Load(); old != nil && !slices.Equal(layoutOf(*old), layoutOf(topo)) {
+		return fmt.Errorf("sink: the shard layout changed while Connect runs, from %s to %s. %s", layoutText(layoutOf(*old)), layoutText(layoutOf(topo)), layoutSteps)
 	}
 	s.topo.Store(&topo)
 	if !s.started && s.cfg.ReportInterval > 0 {
@@ -178,6 +180,9 @@ func (s *Sink) Close() {
 func (s *Sink) Healthy() error {
 	if p := s.unhealthy.Load(); p != nil {
 		return errors.New(*p)
+	}
+	if why := s.layoutHold(); why != "" {
+		return errors.New("sink: nothing new is sent: " + why)
 	}
 	if t := s.lastConfigErr.Load(); t != 0 && s.cfg.Now().UnixNano()-t < int64(3*s.cfg.BackoffMax) {
 		return errors.New("sink: configuration error talking to ClickHouse (see log class=config)")
@@ -515,7 +520,7 @@ func (s *Sink) reporter() {
 			return
 		}
 		s.report()
-		if s.cfg.TopologyRefresh > 0 && s.cfg.Now().Sub(lastTopo) >= s.cfg.TopologyRefresh {
+		if s.cfg.TopologyRefresh > 0 && s.cfg.Now().Sub(lastTopo) >= s.topologyEvery() {
 			lastTopo = s.cfg.Now()
 			s.refreshTopology()
 		}
@@ -565,7 +570,7 @@ func (s *Sink) refreshTopology() {
 		msg := ie.Error()
 		s.cfg.Log.Error("clickhouse error", "class", "config", "op", "topology", "err", err)
 		s.cfg.Metrics.Errors(ClassConfig.String(), 1)
-		// never over another reason (shard count, predecessor): those need a restart
+		// never over another reason (predecessor): that needs a restart
 		if p := s.unhealthy.Load(); p == nil || strings.HasPrefix(*p, identityErrorPrefix) {
 			s.unhealthy.CompareAndSwap(p, &msg)
 		}
@@ -575,9 +580,7 @@ func (s *Sink) refreshTopology() {
 	if p := s.unhealthy.Load(); p != nil && strings.HasPrefix(*p, identityErrorPrefix) {
 		s.unhealthy.CompareAndSwap(p, nil)
 	}
-	if old := s.topo.Load(); old != nil && t.Shards != old.Shards {
-		msg := fmt.Sprintf("sink: shard count changed from %d to %d: restart required", old.Shards, t.Shards)
-		s.unhealthy.Store(&msg)
+	if old := s.topo.Load(); old != nil && !s.noteLayout(ctx, *old, t) {
 		return
 	}
 	s.topo.Store(&t) // replicas added to or removed from the cluster definition count from now on

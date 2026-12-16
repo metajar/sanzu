@@ -398,12 +398,15 @@ type FinishedQuery struct {
 	Since, Until  time.Time
 }
 
-// FinishedUnit: the highest index an INSERT that finished used in a cell of the shard and a generation.
+// FinishedUnit: the indices that INSERTs used in a cell of the shard and a generation. Index is the highest one of
+// an INSERT that finished (-1: none did). Lowest is the lowest one of any INSERT that ended, failed ones too: an
+// index above 0 says that the logs do not have the cell's first INSERTs (history_short.go).
 type FinishedUnit struct {
 	Day       int
 	Partition int32
 	Gen       uint32
 	Index     int
+	Lowest    int
 }
 
 // FinishedBackend reads the INSERT log (system.query_log, rule R4). A Backend without it (a test's fake) has no
@@ -411,7 +414,7 @@ type FinishedUnit struct {
 type FinishedBackend interface {
 	// FinishedUnits: per (day, partition, generation), the highest index among the INSERTs under unit tokens
 	// of the topic and the shard that finished without an error in [Since, Until). An INSERT that failed may
-	// have used no index, so it never counts. silent: those of q.Replicas that did not answer.
+	// have used no index, so it never counts there, only for FinishedUnit.Lowest. silent: those of q.Replicas that did not answer.
 	FinishedUnits(ctx context.Context, q FinishedQuery) (units []FinishedUnit, silent []string, err error)
 }
 
