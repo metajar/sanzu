@@ -572,7 +572,7 @@ minutes ago (Keeper's deduplication records show it); unit-tested; under faults,
 
 ## SanzuSinkRollupsUnchecked
 
-**Unreleased: exactly-once delivery mode only.** Warning, no `for`. [Code not merged]
+**Unreleased: exactly-once delivery mode only.** Warning, no `for`.
 
 The expression (from `prometheus/rules/sanzu-alerts.yaml`):
 
@@ -597,7 +597,7 @@ sum by (instance) (
 
 **Act.** Take the hours from the WARN's attribute `compare` (`--from '...' --to '...'`; `--to` must have ended) and run `clickhouse/verify_rollups.sh`. [Rebuild](rollups.md#rebuild-a-rollup-from-raw) what differs from raw; the two distinct-address tables have [their own rebuild](rollups.md#rebuild-a-distinct-address-sketch-from-raw). One WARN names no hours, "too many wait for the server logs": take the time from that line.
 
-**If it keeps rising:** a ClickHouse replica does not answer, or `system.query_log` and `system.part_log` are off, kept too short, or not readable by `sanzu_ingest`.
+**If it keeps rising:** a ClickHouse replica does not answer, or `system.query_log` and `system.part_log` are off, kept too short, or not readable by `sanzu_ingest`. After a ClickHouse restart, counts can go on for about 1 h 20 min.
 
 ## SanzuSinkConfigError
 
