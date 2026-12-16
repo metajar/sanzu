@@ -218,6 +218,9 @@ func randStates(seed int64) statesScenario {
 	if or := rand.New(rand.NewSource(sc.seed * 86028121)); !statesMixOld && !noOutage && or.Intn(3) == 0 {
 		sc.faults.pOutage = 0.01 + or.Float64()*0.03 // Keeper away at an INSERT's commit (own source: no other draw moves)
 	}
+	if lr := rand.New(rand.NewSource(sc.seed * 6151)); !statesMixOld && !noLogLost && lr.Intn(3) == 0 {
+		sc.faults.pLogLost = 0.005 + lr.Float64()*0.02 // a rollup push commits, its part_log row is lost (own source)
+	}
 	if overtake {
 		sc.faults.pOvertake = 1
 	}
@@ -984,6 +987,7 @@ func (s *statesSim) run() []string {
 		s.reach.add(c, n)
 	}
 	s.reach.add("lookup_whole_shard_silent", s.fake.silentLookups)
+	s.reach.add("rollup_part_log_row_lost", s.fake.logLostPushes)
 	s.reach.add("shards_unequal_units", s.fake.unequalShards())
 	s.reach.add("disk_only_copy_log_kept", s.fake.disk.logKept)
 	s.reach.add("disk_only_copy_log_lost", s.fake.disk.logLost)
@@ -1115,6 +1119,7 @@ func TestPropertyStates(t *testing.T) {
 	t.Logf("old unlisted parts shown to a claim (Keeper outage): %d", SimOldUnlistedSeen.Load())
 	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
 	t.Logf("holds of more than 2 min that were marked blocked all the way: %d", SimMarkedLong.Load())
+	t.Logf("rollup pushes whose part_log row was lost: %d", SimPartLogLost.Load())
 	if ran.Load() < int64(min(n, 40)) {
 		t.Errorf("only %d seeds ran within the budget", ran.Load())
 	}

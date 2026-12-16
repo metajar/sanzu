@@ -2,6 +2,7 @@ package sink
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -1258,5 +1259,61 @@ func TestOnlyAnAcknowledgedReadTakesBackTheLossExcuse(t *testing.T) {
 				t.Errorf("excused %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// A rollup push commits but its part_log row is lost (the INSERT's time limit struck in between): the INSERT ends with
+// 159, the rollups hold the rows, the log has no created row for them, and the identical retry gets 389 only.
+func TestRollupPartLogRowLost(t *testing.T) {
+	clock := newVClock()
+	f := newFake(clock, 1, 1, faultCfg{rollups: 2, pLogLost: 1})
+	blk := testBlock(0, 1, 0, 3, t0)
+	mk := func(qid string) InsertRequest {
+		r := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0), QueryID: qid}
+		for i := range blk.Rows {
+			r.Rows = append(r.Rows, &blk.Rows[i])
+		}
+		return r
+	}
+	err := f.Insert(context.Background(), mk("q1"))
+	var ce *CHError
+	if !errors.As(err, &ce) || ce.Code != 159 {
+		t.Fatalf("first INSERT: %v, want code 159", err)
+	}
+	k := bkey{0, Day(t0, time.UTC), ceToken(0)}
+	f.mu.Lock()
+	for j := 1; j <= 2; j++ {
+		if !f.keeper[j].has[k] {
+			t.Errorf("rollup %d holds no record: the push must have committed", j)
+		}
+	}
+	created := 0
+	for _, m := range f.logs.mvParts {
+		if m.created {
+			created++
+		}
+	}
+	f.mu.Unlock()
+	if created != 0 {
+		t.Errorf("%d created rows in the part_log, want none for the lost ones", created)
+	}
+	f.logRNG = nil // the retry is not struck
+	if err := f.Insert(context.Background(), mk("q2")); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	clock.Add(time.Minute)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dedup := 0
+	for _, m := range f.logs.mvParts {
+		if m.qid == "q2" && m.dedup {
+			dedup++
+		}
+	}
+	if dedup != 2 {
+		t.Errorf("retry: %d 389 rows, want 2", dedup)
+	}
+	if f.mvFromLogSQL("q2", ceToken(0)) {
+		t.Error("the log shows no created part under the token, yet mvFromLogSQL says the pushes are shown")
 	}
 }

@@ -761,6 +761,10 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	if or := rand.New(rand.NewSource(seed * 86028121)); or.Intn(3) == 0 && !noOutage {
 		sc.faults.pOutage = 0.01 + or.Float64()*0.03
 	}
+	// a rollup push whose part_log row is lost (the INSERT's time limit), in a third of the seeds (own source)
+	if lr := rand.New(rand.NewSource(seed * 6151)); lr.Intn(3) == 0 && !noLogLost {
+		sc.faults.pLogLost = 0.005 + lr.Float64()*0.02
+	}
 	if overtake {
 		sc.faults.pOvertake = 1 // other INSERTs run between the raw commit and every push (own source)
 	}
@@ -973,3 +977,6 @@ func (b *SimBackend) Total() int {
 
 // noCountLineCheck (SANZU_NO_COUNT_LINES=1): an older sink without the WARN line of every count.
 var noCountLineCheck = os.Getenv("SANZU_NO_COUNT_LINES") != ""
+
+// noLogLost (SANZU_NO_LOGLOST=1) switches off the rollup push whose part_log row is lost.
+var noLogLost = os.Getenv("SANZU_NO_LOGLOST") != ""

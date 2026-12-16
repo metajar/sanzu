@@ -69,6 +69,7 @@ type faultCfg struct {
 	p319        float64 // Keeper outcome unknown: local part, error 319
 	pLookupErr  float64
 	pDetailMiss float64 // a detail query finds nothing although every replica answers (a merge replaced the part between the lookup and the detail query); the next lookup sees it
+	pLogLost    float64 // per rollup push: it commits, its part_log row is lost and the INSERT ends with 159 (own source logRNG)
 	pOutage     float64 // per INSERT: Keeper goes away at its commit for 1 to 40 minutes (drawn from outRNG only, so seeds without it stay)
 	pOvertake   float64 // per rollup push: other INSERTs run between the raw commit and the push (drawn from ovRNG only)
 	pDown       float64 // per op: a replica goes down
@@ -169,7 +170,9 @@ type fakeCH struct {
 	// Keeper outage (faultCfg.pOutage): INSERTs fail with 242 and everything that reads system.zookeeper fails, row
 	// lookups work, uncommitted local parts are not dropped and deduplication records do not expire. After it the
 	// table restarts 0 to 10 s later, and the part check detaches an unlisted part some minutes after that.
-	outRNG *rand.Rand
+	outRNG        *rand.Rand
+	logRNG        *rand.Rand // the draws of pLogLost
+	logLostPushes int        // rollup pushes whose part_log row was lost
 	// Overtaking (SANZU_OVERTAKE=1): the raw commit and the pushes of the views are not one step. Before each push
 	// other INSERTs run for a drawn time; one with the same token and other rows can push first, and the rollup then
 	// drops this push (its record exists). pushRows: the rows that registered the token's record on a rollup.
@@ -249,6 +252,9 @@ func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 	if cfg.pOvertake > 0 {
 		f.ovRNG = rand.New(rand.NewSource(seed*104723 + 9)) // its own source
 		f.pushRows = map[pushKey]string{}
+	}
+	if cfg.pLogLost > 0 {
+		f.logRNG = rand.New(rand.NewSource(seed*6151 + 11))
 	}
 	if cfg.pOutage > 0 {
 		f.outRNG = rand.New(rand.NewSource(seed*7919 + 3)) // its own source: seeds without the fault keep their draws
@@ -393,6 +399,9 @@ var SimOldUnlistedSeen atomic.Int64
 // SimOutageCutPushes counts the INSERTs whose rollup pushes a Keeper outage cut off after the raw commit (must be above 0
 // in a sweep: they are what the heal and the count of 5f59b28 repair).
 var SimOutageCutPushes atomic.Int64
+
+// SimPartLogLost counts the rollup pushes that committed without a part_log row (the INSERT's time limit struck in between).
+var SimPartLogLost atomic.Int64
 
 // SimOvertakes counts the pushes of the sweeps that an INSERT with the same token and other rows overtook.
 var SimOvertakes atomic.Int64
@@ -895,6 +904,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 		}
 		// materialized views push to the rollups, each deduplicated by the same token
 		sig := fmt.Sprintf("%d-%d-%d", rows[0].Offset, rows[len(rows)-1].Offset, len(rows))
+		logLost := false
 		for j := 1; j <= f.cfg.rollups; j++ {
 			if f.keeperOut() && j > outPushOK {
 				// every rollup commit needs Keeper: the push (or its dedup check) fails, nothing is logged, the
@@ -957,13 +967,24 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			}
 			f.truth.pushed(j, k, rows)
 			f.register(j, k)
-			f.logMV(req.QueryID, rep, j, true, false)
+			if f.logRNG != nil && f.logRNG.Float64() < f.cfg.pLogLost {
+				// the INSERT's time limit (159) struck between the commit and the log row: the part exists, system.part_log
+				// has no row for it on any server, and the INSERT ends with an error. Later INSERTs under the token get 389.
+				logLost = true
+				f.logLostPushes++
+				SimPartLogLost.Add(1)
+			} else {
+				f.logMV(req.QueryID, rep, j, true, false)
+			}
 			if f.pushRows != nil {
 				f.pushRows[pushKey{j, k}] = sig
 			}
 			if f.states != nil {
 				f.states.pushed[pushKey{j, k}] = true
 			}
+		}
+		if logLost {
+			return NewCHError(500, 159, "Code: 159. DB::Exception: Timeout exceeded: elapsed seconds (TIMEOUT_EXCEEDED)")
 		}
 	}
 	if unk {
