@@ -913,7 +913,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 ## Changing the shard layout
 
-**Unreleased: exactly-once delivery mode only.** The layout is the number of shards and their weights (`clickhouse.shardsCount`; the chart has no setting for weights, so weights concern a cluster definition edited by hand). Adding or removing replicas needs none of this.
+**Unreleased: exactly-once delivery mode only. This is only for MORE shards. Never lower the number: the rows of a removed shard are gone from all queries, and nothing here moves them.** Existing rows stay where they are; only new rows are spread, so a full first shard does not get emptier except by its TTL. The layout is the number of shards and their weights (`clickhouse.shardsCount`; the chart has no setting for weights, so weights concern a cluster definition edited by hand). Adding or removing replicas needs none of this.
 
 - **Lag is no condition.** With Connect at 0, goflow2 goes on producing, so the stopped group always has lag. Rows that were stored and not committed are found on whatever shard they are, and are not stored again (not shown yet: [SIMULATOR-RESULT-PENDING: layout-lag]).
 - **Without the raise Connect does not start** (or holds, reason `layout`): rows go to a shard by partition, offset and weights, and the tokens carry the number of shards, so writers with different layouts do not fence each other and rows can be stored twice.
@@ -922,7 +922,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 **Helm.** Set `NS`, `REL` (release), `CHI` (the ClickHouseInstallation name, by default the release name) and `CLUSTER` (`clickhouse.cluster`, default `sanzu`). `values.yaml` is your values file. The commands use the names the chart creates; the whole procedure is from the code, not run on a cluster yet (the kind run is the first test). **If `connect.autoscaling.enabled` is true, the chart writes no replica number and ignores `connect.replicas`, so `connect.replicas: 0` does nothing: set `connect.autoscaling.enabled: false` together with `connect.replicas: 0` in steps 1 to 4, and both back in step 5.**
 
-1. **Finish any DLQ replay** (delete its Job: `kubectl -n $NS delete job/$REL-dlq-replay configmap/$REL-dlq-replay`), then **stop Connect through the values** and check that no INSERT by `sanzu_ingest` runs. Note the time.
+1. **Finish any DLQ replay** (delete its Job: `kubectl -n $NS delete job/$REL-dlq-replay configmap/$REL-dlq-replay`), then **stop Connect through the values** (run these upgrades with the chart version that is running now: with a newer checkout the first `helm upgrade` would be the version upgrade as well, with its migrations while Connect still writes) and check that no INSERT by `sanzu_ingest` runs. Note the time.
 
    ```sh
    date -u +%Y-%m-%dT%H:%M:%SZ     # write it down: the hour before it is the start of step 6
@@ -946,7 +946,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
    $CH -q "SELECT hostName(), count() FROM clusterAllReplicas('$CLUSTER', system.tables) WHERE database = 'sanzu' GROUP BY 1 ORDER BY 1"
    ```
 
-   The last query must print exactly N lines, all with the same count. **A server without any table has no line there, so count the lines.** If a new server has no tables after that: stop, do not raise. [PLACEHOLDER: see clickhouse/rebuild_tables.sh for a new shard; final sentence follows]
+   The last query must print exactly N lines, all with the same count. Right after `Completed` the operator may still be creating tables (not known; the kind run shows it): repeat the query for up to 5 minutes before you conclude that a server has none. **A server without any table has no line there, so count the lines.** If a new server has no tables after that: stop, do not raise. [PLACEHOLDER: see clickhouse/rebuild_tables.sh for a new shard; final sentence follows]
 
 3. **The same `helm upgrade` again, Connect still at 0.** The migration Job runs before a new shard exists, so only this second run gives the new shard its records and checks the schema.
 
@@ -968,7 +968,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
    kubectl -n $NS rollout status deployment/$REL-connect --timeout=10m
    ```
 
-6. **When the hours around the stop have ended, check the rollups,** from the hour before the time you noted in step 1 to the hour after Connect started (whole hours, `--to` exclusive; only hours that have ended and are not older than 6 days). If a rollup is short, [rebuild it from raw](rollups.md#when-connect-may-keep-running-exactly-once-mode) (case A or B of that rule).
+6. **When the hours around the stop have ended, and Connect is past them, check the rollups.** First run `clickhouse/replay_offsets.sh --helm --namespace $NS --release $REL --caught-up --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'` until it says `PAST` (otherwise the check runs over hours that are not read yet). Then check from the hour before the time you noted in step 1 to the hour after Connect started (whole hours, `--to` exclusive; only hours that have ended and are not older than 6 days). If a rollup is short, [rebuild it from raw](rollups.md#when-connect-may-keep-running-exactly-once-mode) (case A or B of that rule).
 
    ```sh
    clickhouse/verify_rollups.sh --helm --namespace $NS --release $REL --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'
