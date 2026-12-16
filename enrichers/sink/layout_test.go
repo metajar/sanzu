@@ -311,9 +311,20 @@ func TestStartUpDoesNotRefuseWrongly(t *testing.T) {
 			e.ch.sent = []SentLayout{{Gen: 0, Shards: 1, Weights: []int{1}, At: at(e, time.Hour)}}
 			e.raise(0)
 		}, false},
+		{"a raise that may not be used yet", func(e *layoutEnv) { // claims wait for usable_from (R1)
+			e.ch.sent = []SentLayout{{Shards: 1, Weights: []int{1}, At: at(e, time.Minute)}}
+			e.raise(15 * time.Minute)
+			e.clock.Add(time.Minute)
+		}, false},
 		{"the log cannot be read", func(e *layoutEnv) {
 			e.ch.sent = []SentLayout{{Shards: 1, At: at(e, time.Hour)}}
 			e.ch.logErr = errors.New("no")
+		}, true},
+		{"the only replica that shows the raise does not answer", func(e *layoutEnv) {
+			e.ch.sent = []SentLayout{{Shards: 1, Weights: []int{1}, At: at(e, time.Hour)}}
+			r := e.f.allReplicas()[0]
+			e.raise(0, r)
+			setDown(e.handoffEnv, r, time.Hour)
 		}, true},
 		{"no replica shows the generation", func(e *layoutEnv) {
 			e.ch.sent = []SentLayout{{Shards: 1, At: at(e, time.Hour)}}
@@ -444,6 +455,24 @@ func TestLayoutHoldEndsWithTheOldLayout(t *testing.T) {
 			t.Errorf("still held: %q", s.layoutHold())
 		}
 	})
+}
+
+// A read that failed is not repeated by every claim that refreshes the topology.
+func TestLayoutHoldReadsTheLogOncePerRecheck(t *testing.T) {
+	e := newLayoutEnv(t, 1, 1)
+	s := e.start()
+	e.refresh(s, 1)
+	e.refresh(s, 1)
+	e.ch.logErr = errors.New("no")
+	e.refresh(s, 1, 1)
+	e.refresh(s, 1, 1)
+	n := len(e.ch.asked)
+	for range 5 {
+		s.refreshTopology()
+	}
+	if got := len(e.ch.asked) - n; got != 0 {
+		t.Errorf("%d more reads within one moment", got)
+	}
 }
 
 // LastLayouts reads the sink's query ids, which a forwarded INSERT has as its initial_query_id.

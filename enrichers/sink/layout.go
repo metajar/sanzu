@@ -78,7 +78,7 @@ func (s *Sink) noteLayout(ctx context.Context, old, t Topology) bool {
 	if slices.Equal(own, now) {
 		l.seen = nil
 		if l.hold.Load() != nil {
-			s.ownLayoutBack(ctx, own, at)
+			s.ownLayoutBack(ctx, t, at)
 		}
 		return true
 	}
@@ -108,7 +108,8 @@ func (s *Sink) noteLayout(ctx context.Context, old, t Topology) bool {
 // ownLayoutBack ends a hold once the own layout is back in two answers in a row and no INSERT of the current generation
 // was sent under another one: what a restart would find. Here an unreadable log keeps the hold. The caller holds
 // layout.mu.
-func (s *Sink) ownLayoutBack(ctx context.Context, own []int, at time.Time) {
+func (s *Sink) ownLayoutBack(ctx context.Context, t Topology, at time.Time) {
+	own := layoutOf(t)
 	l := &s.layout
 	if l.backAt.IsZero() {
 		l.backAt = at
@@ -117,7 +118,7 @@ func (s *Sink) ownLayoutBack(ctx context.Context, own []int, at time.Time) {
 	if at.Sub(l.backAt) < layoutRecheck {
 		return
 	}
-	sent, err := s.sentByAnother(ctx, own)
+	sent, err := s.sentByAnother(ctx, t)
 	why := ""
 	switch {
 	case err != nil:
@@ -130,6 +131,7 @@ func (s *Sink) ownLayoutBack(ctx context.Context, own []int, at time.Time) {
 		s.cfg.Log.Warn("sink: the cluster has this process's shard layout again: the sink goes on", "layout", layoutText(own))
 		return
 	}
+	l.backAt = s.cfg.Now() // not again for every claim that refreshes the topology
 	l.hold.Store(&why)
 	if l.logged.IsZero() || at.Sub(l.logged) >= layoutLog {
 		l.logged = at
