@@ -214,7 +214,7 @@ class Drill:
             if replica != min(r for (sh, r) in self.lab.ch_ready_pods() if sh == shard):
                 continue
             r = self.ch(pod, "SELECT count(), toUnixTimestamp(min(time_received)) FROM sanzu.flows_local WHERE _part IN "
-                             "(SELECT name FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' AND active "
+                             "(SELECT name FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' AND active AND level = 0 "
                              f"AND modification_time >= toDateTime({int(since)}))")[0]
             if int(r[0]) > 0:
                 best = int(r[1]) if best is None else min(best, int(r[1]))
