@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""host-slot: run a command only while holding a share of this machine, so parallel sessions do not starve each other.
+
+  host-slot [--wait MIN] KIND -- COMMAND...     host-slot --show
+
+KIND  live    a live stack under test (one at a time)
+      heavy   sweeps, go test -race, whole packages, image builds (one at a time, at nice 19; may run beside `live`)
+      timing  a measurement: waits for both and keeps both, so nothing else of ours runs
+
+The slot is free again when COMMAND ends, however it ends. Exit code: that of COMMAND, 75 if the slot stayed taken for --wait
+minutes (default 120). Locks are advisory: they only bind who uses this tool.
+"""
+import argparse, fcntl, os, signal, subprocess, sys, time
+
+KINDS = {"live": ["live"], "heavy": ["heavy"], "timing": ["heavy", "live"]}  # always taken in this order: no deadlock
+
+
+def lockdir():
+    common = subprocess.check_output(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True).strip()
+    d = os.path.join(common, "sanzu-host-slots")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--wait", type=float, default=120, metavar="MIN")
+    ap.add_argument("--show", action="store_true")
+    ap.add_argument("kind", nargs="?", choices=sorted(KINDS))
+    ap.add_argument("cmd", nargs=argparse.REMAINDER)
+    a = ap.parse_args()
+    d = lockdir()
+    if a.show:
+        for k in ("live", "heavy"):
+            with open(os.path.join(d, k), "a+") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    print(f"{k}: free")
+                except BlockingIOError:
+                    f.seek(0)
+                    print(f"{k}: {f.read().strip()}")
+        return 0
+    cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+    if not a.kind or not cmd:
+        ap.error("KIND and COMMAND are required")
+    end, held = time.monotonic() + a.wait * 60, []
+    for k in KINDS[a.kind]:
+        f = open(os.path.join(d, k), "a+")
+        told = False
+        while True:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not told:
+                    f.seek(0)
+                    print(f"host-slot: waiting for {k}, held by {f.read().strip()}", file=sys.stderr, flush=True)
+                    told = True
+                if time.monotonic() >= end:
+                    print(f"host-slot: {k} still taken, command not started", file=sys.stderr)
+                    return 75
+                time.sleep(2)
+        f.truncate(0)
+        f.write(f"{a.kind} since {time.strftime('%H:%M', time.gmtime())} UTC, pid {os.getpid()}, {os.getcwd()}: {' '.join(cmd)[:120]}\n")
+        f.flush()
+        held.append(f)
+    # Python closes the lock files in the child (no inheritance), so a daemon it leaves behind cannot keep the slot.
+    p = subprocess.Popen(cmd, preexec_fn=(lambda: os.nice(19)) if a.kind == "heavy" else None)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(s, lambda n, _f: p.send_signal(n))
+    rc = p.wait()
+    return rc if rc >= 0 else 128 - rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
