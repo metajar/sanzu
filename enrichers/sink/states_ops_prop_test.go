@@ -1412,3 +1412,23 @@ func TestWatchResolvedRowsAreProgress(t *testing.T) {
 		}
 	}
 }
+
+// What a process confirmed is what the server answered (answeredAt), not the moment the process got the answer: a lookup
+// answered before the disk was lost and processed after it still confirmed a row that was stored then (seed 994).
+func TestConfirmCountsFromTheAnswerNotFromTheProcessing(t *testing.T) {
+	f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+	base := f.clock.Now()
+	id := identity{1, 7, 100}
+	f.truth.diskRaws[id] = base.Add(20 * time.Second)                                                  // the only copy is lost at 20 s
+	f.clock.Add(25 * time.Second)                                                                      // the process handles the answer at 25 s
+	f.met(1, 20260102, 1, []PartHit{{Offset: 7, Time: 100, InKeeper: true}}, base.Add(10*time.Second)) // answered at 10 s
+	f.truth.acked[id] = map[int]time.Time{1: base.Add(30 * time.Second)}
+	if !f.diskLossConfirmed(id) {
+		t.Error("a lookup answered before the loss and handled after it must still count as a confirmation before it")
+	}
+	f.truth.confirmed = map[identity]map[int]time.Time{}
+	f.met(1, 20260102, 1, []PartHit{{Offset: 7, Time: 100, InKeeper: true}}, base.Add(22*time.Second)) // answered after the loss
+	if f.diskLossConfirmed(id) {
+		t.Error("a lookup answered after the loss confirms nothing before it")
+	}
+}

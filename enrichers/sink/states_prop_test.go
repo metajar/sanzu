@@ -538,8 +538,13 @@ func (p *proc) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) 
 }
 
 func (p *proc) Detail(ctx context.Context, q LookupQuery) (hits []PartHit, answered []string, err error) {
-	hits, err = call(p, ctx, func() (h []PartHit, e error) { h, answered, e = p.fakeCH.Detail(ctx, q); return h, e })
-	p.fakeCH.met(p.w.id, q.Day, q.Partition, hits)
+	var at time.Time // when the server answered: the latency after it is the network's
+	hits, err = call(p, ctx, func() (h []PartHit, e error) {
+		h, answered, e = p.fakeCH.Detail(ctx, q)
+		at = p.fakeCH.clock.Now()
+		return h, e
+	})
+	p.fakeCH.met(p.w.id, q.Day, q.Partition, hits, at)
 	return hits, answered, err
 }
 

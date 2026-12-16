@@ -408,7 +408,7 @@ func (b *stopBackend) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Fin
 
 func (b *stopBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string, error) {
 	hits, answered, err := b.Backend.Detail(ctx, q)
-	b.h.fake.met(b.id, q.Day, q.Partition, hits)
+	b.h.fake.met(b.id, q.Day, q.Partition, hits, b.h.clock.Now())
 	return hits, answered, err
 }
 

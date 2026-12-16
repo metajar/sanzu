@@ -226,8 +226,9 @@ func (f *fakeCH) countsWithoutLine(proc int, metric int64) string {
 	return ""
 }
 
-// met: a detail query showed process proc rows of these parts.
-func (f *fakeCH) met(proc int, day int, partition int32, hits []PartHit) {
+// met: a detail query showed process proc rows of these parts. answeredAt: when the server ANSWERED it (the process
+// receives the answer a moment later; what it confirmed was true when the server answered, whatever happened in between).
+func (f *fakeCH) met(proc int, day int, partition int32, hits []PartHit, answeredAt time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock.Now()
@@ -240,7 +241,7 @@ func (f *fakeCH) met(proc int, day int, partition int32, hits []PartHit) {
 		if f.truth.confirmed[id] == nil {
 			f.truth.confirmed[id] = map[int]time.Time{}
 		}
-		f.truth.confirmed[id][proc] = now
+		f.truth.confirmed[id][proc] = answeredAt
 	}
 	for _, h := range hits {
 		if h.Age >= 10*time.Minute-healMargin {
