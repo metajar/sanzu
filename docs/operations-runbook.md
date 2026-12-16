@@ -316,7 +316,13 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Act.** Restore Keeper (quorum on Kubernetes); if it lost its data, stop Connect before that. Then tell two cases apart:
 
-- **One replica lost its metadata, Keeper still has the table and the other replica:** it needs `SYSTEM RESTORE REPLICA <table>`. The deduplication records are in Keeper.
+- **One replica lost its metadata, Keeper still has the table and the other replica:** it needs `SYSTEM RESTORE REPLICA <table>`. The deduplication records are in Keeper. **It can still lose rows without a message** (from ClickHouse's source, not tested live): all parts of the table on that server go to `detached/`, and because it is not the first server of the table it attaches none of them and copies everything from the other one. Rows that only it had are then missing from the table. So:
+  1. Stop Connect (scale to 0), and any DLQ replay.
+  2. Before the restore, compare this server with the others of its shard, raw and the rollups (the queries of step 2 under **Keeper lost its data** below).
+  3. **Both hold the same, or the other holds more:** restore it. When the query of step 3 below returns nothing and this server has fetched the rows (compare again), start Connect. No raise.
+  4. **This server holds rows the others lack:** those rows are lost with the restore, as if the server had been lost. Restore it, then follow steps 4 to 7 below (raise, set the consumer group back, start, audit and verify); no `--dropped-replica`, the server answers.
+
+  Do not run `ATTACH PARTITION ALL` and do not attach its detached parts wholesale: they hold rows the other server already has. Keep `detached/` until the audit ends with 0.
 - **Keeper itself lost its data** (empty, or restored from an old snapshot): see **Keeper lost its data** below, and stop Connect before anything else.
 
 **After a Keeper outage of more than 10 minutes**, run `clickhouse/verify_rollups.sh` for the hours from the start of the outage until Connect has caught up (whole ended hours, not older than 6 days). `SanzuRollupMismatch` is the automatic signal. Why: parts of INSERTs that lost Keeper in their commit can be detached once Keeper is back, and the sink waits for such parts (reason `visibility`) rather than count them as stored ([delivery.md](delivery.md#how-it-works), item 7); a rollup cut off by the outage is healed or counted by the sink, and the check shows what it could not.
