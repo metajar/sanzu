@@ -176,11 +176,11 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			s.cfg.Metrics.RollupHeals(HealMVOK, 1) // one of this partition's INSERTs inside a merge result: its pushes are logged
 			continue
 		}
-		if o.ViaMerge && (!ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards) {
-			continue // one of the many INSERTs inside a merge result, not this claim's
+		if o.ViaMerge && (!ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || o.MVOK) {
+			continue // one of the many INSERTs inside a merge result, not this claim's, or pushed under another shard count
 		}
 		if !ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || ct.shards != topo.Shards || ct.units && ct.day != ci.day {
-			s.healCount(ci, HealForeign, "token is not this sink's claim token", o)
+			s.healCount(ci, HealForeign, "token is not this sink's claim token, or of another shard count", o)
 			continue
 		}
 		if ct.gen != gen && !s.cfg.Variant.HealOldGen {
