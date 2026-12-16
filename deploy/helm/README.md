@@ -614,10 +614,17 @@ If the damaged hours are all younger than 15 days, raw still has them: [rebuild 
    ```
    Exit 0 means that every replica shows the new generation. On any other exit leave Connect at 0, repair what the script names and run it again.
 8. **Start Connect** with the replica count from step 3 (`kubectl -n <ns> scale deploy/<release>-connect --replicas=<count>`; with autoscaling, `minReplicas`). It inserts nothing until 15 minutes after the raise; then the lag goes down.
+9. **Check the hours around the stop** (exactly-once only). An INSERT that the stop in step 3 cut off can have reached raw but not every rollup, and after the raise Connect no longer repairs it. Step 5 has repaired `flows_5m` and `flows_1h`; this also covers `flows_1m` and the two distinct-address sketches.
+   - Wait until Connect has read everything of these hours. This ends with 0 at the earliest 30 minutes after the hour of the stop:
+     ```sh
+     clickhouse/replay_offsets.sh --helm --namespace <ns> --release <release> --caught-up \
+       --from '<the hour before the stop, YYYY-MM-DD HH:00>' --to '<the hour after the stop, YYYY-MM-DD HH:00>'
+     ```
+   - Then run `clickhouse/verify_rollups.sh --helm --namespace <ns> --release <release>` with the same `--from` and `--to`. If Connect was behind when you stopped it, begin both at the oldest hour it was still writing. Exit 0: done. Exit 1: [rebuild from raw](../../docs/rollups.md#rebuild-a-rollup-from-raw) the hours and tables it names, not before the time that the first command printed, and run it again.
 
 `flows_1m` (7 days), the distinct-address sketches and raw are not in the backup, and this does not touch them.
 
-`tests/k8s/restore-drill.sh` runs the same order as a drill. It passed on the k3s lab on 2026-12-12 with a backup a few minutes old and one hour to rebuild ([results](../../docs/benchmarks/k8s-restore-drill.md)). Not run: an older backup with days to rebuild, and steps 6 and 7 as a part of it.
+`tests/k8s/restore-drill.sh` runs the same order as a drill. It passed on the k3s lab on 2026-12-12 with a backup a few minutes old and one hour to rebuild ([results](../../docs/benchmarks/k8s-restore-drill.md)). Not run: an older backup with days to rebuild, and steps 6, 7 and 9 as a part of it.
 
 ## Monitoring hooks
 

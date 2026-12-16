@@ -230,11 +230,12 @@
 <ol class="steps">
   <li><span class="step-title">Pick a backup</span><p>Each run is under <code>&lt;s3Endpoint&gt;&lt;yyyymmddThhmmssZ&gt;/</code>.</p></li>
   <li><span class="step-title">Match the cluster</span><p>The schema must exist (an install or upgrade runs the migrations Job), with the same number of shards as when the backup was taken.</p></li>
-  <li><span class="step-title">Stop Connect</span><p>Finish any DLQ replay, then scale Connect to 0. Kafka keeps the flows meanwhile, 48 hours by default. Run no <code>helm upgrade</code> until the last step: it would start Connect again.</p></li>
+  <li><span class="step-title">Stop Connect</span><p>Finish any DLQ replay, then scale Connect to 0. Kafka keeps the flows meanwhile, 48 hours by default. Run no <code>helm upgrade</code> before Connect is started again below: it would start Connect too early.</p></li>
   <li><span class="step-title">Empty the two tables and restore</span><p><code>RESTORE</code> needs empty targets, so this deletes their current rows. The command is below.</p></li>
   <li><span class="step-title">Rebuild the hours since the backup from raw</span><p>The backup does not hold them. Without this step they stay missing, and hours older than about two days never alert.</p></li>
   <li><span class="step-title">Check</span><p><code>clickhouse/verify_rollups.sh</code> compares raw with the rollups on every replica.</p></li>
   <li><span class="step-title">Raise the generation, then start Connect</span><p>Exactly-once only: run <code>clickhouse/raise_generation.sh</code> with Connect still at 0, and start Connect only if it succeeds. Connect inserts nothing for the first 15 minutes after the raise.</p></li>
+  <li><span class="step-title">Check the hours around the stop</span><p>Exactly-once only, once Connect has caught up and the hour of the stop has ended: run <code>clickhouse/verify_rollups.sh</code> for those hours. A batch that the stop cut off can be in raw but missing from a rollup; rebuild what it names from raw.</p></li>
 </ol>
 <pre><code>kubectl -n &lt;ns&gt; exec -it chi-&lt;chi&gt;-&lt;cluster&gt;-0-0-0 -c clickhouse -- clickhouse-client \
   --user sanzu_admin --ask-password --multiquery --query "
