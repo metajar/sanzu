@@ -499,7 +499,7 @@ var (
 	windowKinds = []string{"units", "units_partial", "stats", "edges"}
 	errClasses  = []string{core.ClassTransient.String(), core.ClassData.String(), core.ClassConfig.String()}
 	healResults = []string{core.HealOK, core.HealMVOK, core.HealNoLog, core.HealForeign, core.HealNotInClaim, core.HealMerged,
-		core.HealRowSet, core.HealFailed, core.HealOldGeneration, core.HealWindowShort}
+		core.HealRowSet, core.HealFailed, core.HealOldGeneration, core.HealWindowShort, core.HealOtherInsert}
 )
 
 func newMetrics(m *service.Metrics) *metrics {

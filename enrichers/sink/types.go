@@ -361,6 +361,7 @@ const (
 	HealRowSet        = "rowset_mismatch" // the original part's rows are not what the token and row count say
 	HealFailed        = "insert_failed"   // the identical re-send failed (data error, or gave up)
 	HealOldGeneration = "old_generation"  // the INSERT is of an older generation than sanzu.sink_generation's: never sent again
+	HealOtherInsert   = "other_insert"    // a rollup's part is from an INSERT with the same token and other rows than raw's
 	HealWindowShort   = "window_short"    // the INSERT's deduplication record may be gone before the re-send ends, by count or by age
 )
 
@@ -431,6 +432,9 @@ type Backend interface {
 	// token in query_log, the leaf cap.
 	// sinceSeen is the time elapsed since the sink first saw the parts: ages are judged as of then.
 	PartOrigins(ctx context.Context, day int, parts []string, hosts []string, sinceSeen time.Duration) (origins []PartOrigin, incomplete string, err error)
+	// TokenLogs returns which INSERTs carried each token and which of them created its parts, in raw and in every
+	// rollup table, from the logs of the servers that answer. since: how far back.
+	TokenLogs(ctx context.Context, tokens []string, since time.Duration) (TokenLogs, error)
 	// PartRows returns the rows of the INSERT that created the level-0 part with this block number
 	// (rows with _block_number = block in the day partition, over the given replicas: the claim's
 	// shard). _block_number is persisted per row from migration 0205 on, so it survives merges; a part

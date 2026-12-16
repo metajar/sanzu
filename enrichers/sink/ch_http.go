@@ -1582,8 +1582,9 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 	// push is logged with 389 and does not say who created the part) under the INSERT's query id, or the id of any
 	// other query that carried the same insert_deduplication_token, also one that failed later (an identical retry
 	// of this process or another, a heal): the rollup block of the token is stored whichever query made it.
-	mvOK := map[string]bool{} // by leaf query id
-	if len(b.cfg.RollupTables) > 0 && len(leaves) > 0 {
+	mvOK := map[string]bool{}         // by leaf query id
+	rollups := b.dedupTables(ctx)[1:] // every view's target, also one that rollup_tables does not name
+	if len(rollups) > 0 && len(leaves) > 0 {
 		tokenOfLeaf := func(l leaf) string {
 			if t := tokOf[l.qid]; t != "" {
 				return t
@@ -1628,7 +1629,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 		}
 		sort.Strings(q)
 		var tl []string
-		for _, t := range b.cfg.RollupTables {
+		for _, t := range rollups {
 			tl = append(tl, sqlStr(t))
 		}
 		mrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT query_id, table FROM clusterAllReplicas(%s, view(`+
@@ -1657,7 +1658,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 				}
 			}
 			ok := true
-			for _, t := range b.cfg.RollupTables {
+			for _, t := range rollups {
 				if !tabs[t] {
 					ok = false
 				}
