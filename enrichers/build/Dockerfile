@@ -9,7 +9,7 @@
 # The Go version is the one Connect 4.121.0's go.mod requires.
 
 # The connect image's licences label; the build fails unless it is what the licence index gives.
-ARG IMAGE_LICENSES="Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND LicenseRef-Creative-Commons AND LicenseRef-Redpanda-Community-License AND MIT AND MPL-2.0"
+ARG IMAGE_LICENSES="Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND LicenseRef-Creative-Commons AND MIT AND MPL-2.0"
 # The runtime base image, and the Sanzu release tag (= VERSION): /licenses/README.txt names both.
 ARG BASE_IMAGE=busybox:1.38.0-glibc@sha256:99813cb178ace2cd9c6c53ee3bddef5d2f5708aa438335111d7a9e3c5e1aaebe
 ARG SANZU_RELEASE=v0.2.0

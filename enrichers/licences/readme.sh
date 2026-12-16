@@ -25,6 +25,11 @@ EOF
     [ -n "$changed" ] || fail "no changed file found in $patches/*.patch"
     printf 'MODIFIED by the Sanzu project (%s). Changed files of the upstream source:\n\n' "$repo"
     echo "$changed" | sed 's/^/  /'
+    # A directory beside the patches holds files of ours that stand in for upstream ones (apply.sh).
+    for d in "$patches"/*/; do
+      [ -d "$d" ] || continue
+      printf '\nReplaced, not changed: the upstream files of internal/%s are removed, and a file\nwritten by the Sanzu project is in their place.\n' "$(basename "$d")"
+    done
   else
     printf 'No file of the upstream source is changed.\n'
   fi
