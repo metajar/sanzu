@@ -27,21 +27,26 @@ groups:
 
       # M2, C7: goflow2 dropped received packets before decoding (its internal queue was full).
       # goflow2 creates a labelled series on its first drop, so a burst that ends within one
-      # scrape gives a series born at its final value, which increase() does not see: a series
-      # that did not exist 5 minutes ago counts with its whole value instead, but only if this
-      # target was already scraped 5 minutes ago (after a Prometheus restart every series looks
-      # new, and old drops must not fire again).
+      # scrape gives a series born at its final value, which increase() does not see. The second
+      # and third parts count that value: a series that did not exist 5 minutes ago although the
+      # target was scraped then, and a process younger than 5 minutes (the comment of group
+      # sanzu-sink has the reasons). Old drops do not fire again after a scrape gap or a
+      # Prometheus restart.
       - alert: SanzuCollectorReceiveDrops
         expr: |-
           sum by (instance) (
+            increase(goflow2_flow_dropped_packets_total[5m]) > 0
+            or
             (
               (
                 (goflow2_flow_dropped_packets_total unless goflow2_flow_dropped_packets_total offset 5m)
-                and on (instance) (up offset 5m)
+                and on (instance) (up{job="goflow2"} offset 5m == 1)
               ) + 0
             )
             or
-            increase(goflow2_flow_dropped_packets_total[5m])
+            (
+              (goflow2_flow_dropped_packets_total and on (instance) (time() - process_start_time_seconds{job="goflow2"} < 300)) + 0
+            )
           ) > 0
         for: 1m
         labels:
@@ -52,14 +57,22 @@ groups:
 
       # goflow2's Kafka producer gave up on flows after exhausting its retries (the Sanzu build,
       # goflow2/build/): each one is lost. The counter has no labels, so it exists from the
-      # start at 0 and increase() sees the first drop. After a broker restart the retries cover
+      # start at 0 and increase() sees the first drop; drops before a new process's first scrape are
+      # the second part (its whole value, while it is younger than 5 minutes). After a broker restart the retries cover
       # (goflow2.producer.*: about 3 minutes against a refusing broker, measured; goflow2/README.md,
       # "How long it rides out an outage") this stays at 0; it moves only when Kafka was unreachable
       # for longer, or for a partition that lost its leader for good. Flows given up at shutdown
       # (goflow2.producer.closeTimeout) are counted too, but the process exits before a scrape is
       # likely: their record is goflow2's "kafka producer closed" log line (flows_not_delivered).
       - alert: SanzuCollectorKafkaDrops
-        expr: sum by (instance) (increase(goflow2_kafka_dropped_flows_total[5m])) > 0
+        expr: |-
+          sum by (instance) (
+            increase(goflow2_kafka_dropped_flows_total[5m]) > 0
+            or
+            (
+              (goflow2_kafka_dropped_flows_total and on (instance) (time() - process_start_time_seconds{job="goflow2"} < 300)) + 0
+            )
+          ) > 0
         labels:
           severity: critical
         annotations:
@@ -90,8 +103,17 @@ groups:
           summary: "goflow2 {{ $labels.instance }} fails to decode {{ $labels.name }} packets"
           description: "goflow2_flow_decoder_error_total has been rising for 10 minutes ({{ printf \"%.2f\" $value }}/s). Check goflow2_flow_process_nf_errors_total for the cause (e.g. template_not_found)."
 
+      # Connect creates output_sent at 0 when it starts. A fresh process that dead-letters its first
+      # records before its first scrape is the second part: its whole value, as a 5 minute rate.
       - alert: SanzuDLQRateNonZero
-        expr: sum by (instance) (rate(output_sent{job="connect", label=~"dlq|insert_dlq"}[5m])) > 0
+        expr: |-
+          sum by (instance) (
+            rate(output_sent{job="connect", label=~"dlq|insert_dlq"}[5m]) > 0
+            or
+            (
+              (output_sent{job="connect", label=~"dlq|insert_dlq"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 300)) / 300
+            )
+          ) > 0
         for: 1m
         labels:
           severity: warning
@@ -262,10 +284,17 @@ groups:
 
   # Exactly-once delivery (delivery mode exactly-once: the sanzu_clickhouse output and the
   # sanzu_block processor of the Sanzu Connect build; docs/delivery.md). The sanzu_sink_* series
-  # exist only in that mode. A counter with a label (class) is born at its first error: a series that
-  # did not exist 5 minutes ago counts with its whole value, but only if the target was already
-  # scraped 5 minutes ago (the pattern of SanzuCollectorReceiveDrops), so an error burst that ends
-  # within one scrape is still seen.
+  # exist only in that mode.
+  #
+  # Counters that count before Prometheus has seen them. The sink creates its counters at 0 when it
+  # starts, but a fresh process can count before its first scrape, and increase() of a series whose
+  # first sample is its final value is 0. So such a rule adds up, per series, the first of these that applies:
+  #   increase over the window;
+  #   the whole value of a series that did not exist one window ago, if the target was scraped then
+  #     (up == 1: after a scrape gap or a Prometheus restart an old count only looks new);
+  #   the whole value of a process younger than the window (a new pod has no `up` one window ago; a
+  #     process restarted in place may have counted up to the value the old one had, which is no reset).
+  # Tested by prometheus/tests/sanzu-counter-birth_test.yaml.
   - name: sanzu-sink
     rules:
       # A partition waits instead of inserting. sanzu_sink_partition_blocked_seconds{partition, reason}
@@ -275,28 +304,46 @@ groups:
       # generation (the raised generation may not be used yet), unit_missing (a block that was stored is gone
       # from raw), unit_history (system.query_log not read yet) or identity (a stored block's rows cannot be
       # found). Kafka keeps flows-raw for 48 h and the consumer's lag grows meanwhile.
+      # The alert follows the partition, not the reason: a hold whose reason changes keeps its start time,
+      # and with the reason as a label every change would be a new alert and start `for` again. The text
+      # asks for the reason the partition has at that moment (the longest wait).
       - alert: SanzuSinkPartitionBlocked
-        expr: max by (instance, partition, reason) (sanzu_sink_partition_blocked_seconds{job="connect"}) > 120
+        expr: max by (instance, partition) (sanzu_sink_partition_blocked_seconds{job="connect"}) > 120
         for: 1m
         labels:
           severity: warning
         annotations:
-          summary: "Partition {{ $labels.partition }} has not been inserted into ClickHouse for {{ $value | humanizeDuration }} ({{ $labels.reason }})"
-          description: "Connect {{ $labels.instance }} holds partition {{ $labels.partition }} of flows-raw back: reason {{ $labels.reason }}. predecessor: an earlier block of the partition is not resolved; visibility: the sink waits for a ClickHouse replica or a committed part it must see first (a replica down or not answering, parts still being fetched); transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical.{{ if eq $labels.reason \"visibility\" }} The visibility hold has NO timeout: the sink waits rather than risk a duplicate, until the replica holding the part is back or dropped (SYSTEM DROP REPLICA on a surviving replica); from about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, silent_replicas and blocking_parts: the replicas and parts it waits for; at visibility_timeout (60 min) one ERROR per claim, \"claim holding past the visibility timeout\", names them again. Flows are lost only when Kafka retention (48 h) deletes them unread: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}{{ if eq $labels.reason \"generation\" }} The generation hold: an operator raised the generation (clickhouse/raise_generation.sh) and it may not be used yet, normally until 15 minutes after the raise, when the hold ends by itself; or the replicas that answer do not show the generation this Connect already used: bring the missing replica back.{{ end }}{{ if eq $labels.reason \"unit_missing\" }} The unit_missing hold has NO timeout and does not end by itself: raw no longer holds a block that an INSERT of this partition and day stored, so rows were deleted, a partition was dropped, or the only replica holding them was lost. Nothing is stored twice while it holds. Find out what was removed, then stop Connect, finish the delete-and-replay procedure and raise the generation with clickhouse/raise_generation.sh; if a replica that still holds the rows can come back, bring it back instead.{{ end }}{{ if eq $labels.reason \"unit_history\" }} The unit_history hold: the sink must first read from system.query_log which units earlier INSERTs used. After a start this takes moments, longer on a day with very many INSERTs; if it lasts, the read keeps failing: the log line names the error (system.query_log off, not readable by sanzu_ingest, or ClickHouse overloaded), or it succeeds but has taken over 5 minutes: the WARN that it takes long says how much is left (still_to_read).{{ end }}{{ if eq $labels.reason \"identity\" }} The identity hold has NO timeout: ClickHouse stored a part for this block, but its rows cannot be found under their kafka_partition, kafka_offset and time_received, so the sink stopped inserting it: every further INSERT would add a copy, and those already sent may have. Check that the records carry these three fields unchanged into sanzu.flows (a changed mapping or view).{{ end }}{{ if eq $labels.reason \"generation\" \"unit_missing\" \"unit_history\" \"identity\" }} From about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}"
+          summary: "{{ $reason := \"unknown\" }}{{ range query (printf `topk(1, sanzu_sink_partition_blocked_seconds{job=\"connect\", instance=%q, partition=%q})` $labels.instance $labels.partition) }}{{ $reason = .Labels.reason }}{{ end }}Partition {{ $labels.partition }} has not been inserted into ClickHouse for {{ $value | humanizeDuration }} ({{ $reason }})"
+          description: "{{ $reason := \"unknown\" }}{{ range query (printf `topk(1, sanzu_sink_partition_blocked_seconds{job=\"connect\", instance=%q, partition=%q})` $labels.instance $labels.partition) }}{{ $reason = .Labels.reason }}{{ end }}Connect {{ $labels.instance }} holds partition {{ $labels.partition }} of flows-raw back: reason {{ $reason }}. predecessor: an earlier block of the partition is not resolved; visibility: the sink waits for a ClickHouse replica or a committed part it must see first (a replica down or not answering, parts still being fetched); transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical.{{ if eq $reason \"visibility\" }} The visibility hold has NO timeout: the sink waits rather than risk a duplicate, until the replica holding the part is back or dropped (SYSTEM DROP REPLICA on a surviving replica); from about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, silent_replicas and blocking_parts: the replicas and parts it waits for; at visibility_timeout (60 min) one ERROR per claim, \"claim holding past the visibility timeout\", names them again. Flows are lost only when Kafka retention (48 h) deletes them unread: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}{{ if eq $reason \"generation\" }} The generation hold: an operator raised the generation (clickhouse/raise_generation.sh) and it may not be used yet, normally until 15 minutes after the raise, when the hold ends by itself; or the replicas that answer do not show the generation this Connect already used: bring the missing replica back.{{ end }}{{ if eq $reason \"unit_missing\" }} The unit_missing hold has NO timeout and does not end by itself: raw no longer holds a block that an INSERT of this partition and day stored, so rows were deleted, a partition was dropped, or the only replica holding them was lost. Nothing is stored twice while it holds. Find out what was removed, then stop Connect, finish the delete-and-replay procedure and raise the generation with clickhouse/raise_generation.sh; if a replica that still holds the rows can come back, bring it back instead.{{ end }}{{ if eq $reason \"unit_history\" }} The unit_history hold: the sink must first read from system.query_log which units earlier INSERTs used. After a start this takes moments, longer on a day with very many INSERTs; if it lasts, the read keeps failing: the log line names the error (system.query_log off, not readable by sanzu_ingest, or ClickHouse overloaded), or it succeeds but has taken over 5 minutes: the WARN that it takes long says how much is left (still_to_read).{{ end }}{{ if eq $reason \"identity\" }} The identity hold has NO timeout: ClickHouse stored a part for this block, but its rows cannot be found under their kafka_partition, kafka_offset and time_received, so the sink stopped inserting it: every further INSERT would add a copy, and those already sent may have. Check that the records carry these three fields unchanged into sanzu.flows (a changed mapping or view).{{ end }}{{ if eq $reason \"generation\" \"unit_missing\" \"unit_history\" \"identity\" }} From about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}"
 
       - alert: SanzuSinkPartitionBlocked
-        expr: max by (instance, partition, reason) (sanzu_sink_partition_blocked_seconds{job="connect"}) > 900
+        expr: max by (instance, partition) (sanzu_sink_partition_blocked_seconds{job="connect"}) > 900
         for: 1m
         labels:
           severity: critical
         annotations:
-          summary: "Partition {{ $labels.partition }} has not been inserted into ClickHouse for {{ $value | humanizeDuration }} ({{ $labels.reason }})"
-          description: "Connect {{ $labels.instance }} has held partition {{ $labels.partition }} of flows-raw back for more than 15 minutes (reason {{ $labels.reason }}). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md).{{ if eq $labels.reason \"visibility\" }} The visibility hold has NO timeout: the sink waits rather than risk a duplicate, until the replica holding the part is back or dropped (SYSTEM DROP REPLICA on a surviving replica); from about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, silent_replicas and blocking_parts: the replicas and parts it waits for; at visibility_timeout (60 min) one ERROR per claim, \"claim holding past the visibility timeout\", names them again. Flows are lost only when Kafka retention (48 h) deletes them unread: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}{{ if eq $labels.reason \"generation\" }} The generation hold: an operator raised the generation (clickhouse/raise_generation.sh) and it may not be used yet, normally until 15 minutes after the raise, when the hold ends by itself; or the replicas that answer do not show the generation this Connect already used: bring the missing replica back.{{ end }}{{ if eq $labels.reason \"unit_missing\" }} The unit_missing hold has NO timeout and does not end by itself: raw no longer holds a block that an INSERT of this partition and day stored, so rows were deleted, a partition was dropped, or the only replica holding them was lost. Nothing is stored twice while it holds. Find out what was removed, then stop Connect, finish the delete-and-replay procedure and raise the generation with clickhouse/raise_generation.sh; if a replica that still holds the rows can come back, bring it back instead.{{ end }}{{ if eq $labels.reason \"unit_history\" }} The unit_history hold: the sink must first read from system.query_log which units earlier INSERTs used. After a start this takes moments, longer on a day with very many INSERTs; if it lasts, the read keeps failing: the log line names the error (system.query_log off, not readable by sanzu_ingest, or ClickHouse overloaded), or it succeeds but has taken over 5 minutes: the WARN that it takes long says how much is left (still_to_read).{{ end }}{{ if eq $labels.reason \"identity\" }} The identity hold has NO timeout: ClickHouse stored a part for this block, but its rows cannot be found under their kafka_partition, kafka_offset and time_received, so the sink stopped inserting it: every further INSERT would add a copy, and those already sent may have. Check that the records carry these three fields unchanged into sanzu.flows (a changed mapping or view).{{ end }}{{ if eq $labels.reason \"generation\" \"unit_missing\" \"unit_history\" \"identity\" }} From about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}"
+          summary: "{{ $reason := \"unknown\" }}{{ range query (printf `topk(1, sanzu_sink_partition_blocked_seconds{job=\"connect\", instance=%q, partition=%q})` $labels.instance $labels.partition) }}{{ $reason = .Labels.reason }}{{ end }}Partition {{ $labels.partition }} has not been inserted into ClickHouse for {{ $value | humanizeDuration }} ({{ $reason }})"
+          description: "{{ $reason := \"unknown\" }}{{ range query (printf `topk(1, sanzu_sink_partition_blocked_seconds{job=\"connect\", instance=%q, partition=%q})` $labels.instance $labels.partition) }}{{ $reason = .Labels.reason }}{{ end }}Connect {{ $labels.instance }} has held partition {{ $labels.partition }} of flows-raw back for more than 15 minutes (reason {{ $reason }}). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md).{{ if eq $reason \"visibility\" }} The visibility hold has NO timeout: the sink waits rather than risk a duplicate, until the replica holding the part is back or dropped (SYSTEM DROP REPLICA on a surviving replica); from about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, silent_replicas and blocking_parts: the replicas and parts it waits for; at visibility_timeout (60 min) one ERROR per claim, \"claim holding past the visibility timeout\", names them again. Flows are lost only when Kafka retention (48 h) deletes them unread: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}{{ if eq $reason \"generation\" }} The generation hold: an operator raised the generation (clickhouse/raise_generation.sh) and it may not be used yet, normally until 15 minutes after the raise, when the hold ends by itself; or the replicas that answer do not show the generation this Connect already used: bring the missing replica back.{{ end }}{{ if eq $reason \"unit_missing\" }} The unit_missing hold has NO timeout and does not end by itself: raw no longer holds a block that an INSERT of this partition and day stored, so rows were deleted, a partition was dropped, or the only replica holding them was lost. Nothing is stored twice while it holds. Find out what was removed, then stop Connect, finish the delete-and-replay procedure and raise the generation with clickhouse/raise_generation.sh; if a replica that still holds the rows can come back, bring it back instead.{{ end }}{{ if eq $reason \"unit_history\" }} The unit_history hold: the sink must first read from system.query_log which units earlier INSERTs used. After a start this takes moments, longer on a day with very many INSERTs; if it lasts, the read keeps failing: the log line names the error (system.query_log off, not readable by sanzu_ingest, or ClickHouse overloaded), or it succeeds but has taken over 5 minutes: the WARN that it takes long says how much is left (still_to_read).{{ end }}{{ if eq $reason \"identity\" }} The identity hold has NO timeout: ClickHouse stored a part for this block, but its rows cannot be found under their kafka_partition, kafka_offset and time_received, so the sink stopped inserting it: every further INSERT would add a copy, and those already sent may have. Check that the records carry these three fields unchanged into sanzu.flows (a changed mapping or view).{{ end }}{{ if eq $reason \"generation\" \"unit_missing\" \"unit_history\" \"identity\" }} From about 30 s the Connect log has WARN \"claim is waiting\" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.{{ end }}"
 
       # The sink could not repeat an INSERT identically until it was acknowledged: a rollup may miss rows that
       # raw holds. (The sink never inserts a block it cannot prove missing: it holds, SanzuSinkPartitionBlocked.)
+      # The first count of a process counts too (the comment of this group): this alert is the only prompt sign.
       - alert: SanzuSinkUnverified
-        expr: sum by (instance) (increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m])) > 0
+        expr: |-
+          sum by (instance) (
+            increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m]) > 0
+            or
+            (
+              (
+                (sanzu_sink_rollups_unverified_total{job="connect"} unless sanzu_sink_rollups_unverified_total{job="connect"} offset 30m)
+                and on (instance) (up{job="connect"} offset 30m == 1)
+              ) + 0
+            )
+            or
+            (
+              (sanzu_sink_rollups_unverified_total{job="connect"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 1800)) + 0
+            )
+          ) > 0
         labels:
           severity: critical
           kind: rollups
@@ -329,20 +376,22 @@ groups:
 
       # Another row already holds a flows-raw (partition, offset) in raw: the lookup finds the identity but the
       # claim's own row is not there (a topic recreated the same day, or manual inserts reusing provenance).
-      # The sink treats the block as not stored and inserts it; that is correct but worth a look. The counter
-      # has labels, so it is born at its first event: a series that did not exist 15 minutes ago counts with
-      # its whole value (if the target was scraped then), as in SanzuSinkConfigError.
+      # The sink treats the block as not stored and inserts it; that is correct but worth a look.
       - alert: SanzuSinkForeignOffsets
         expr: |-
           sum by (instance) (
+            increase(sanzu_sink_foreign_offsets_total{job="connect"}[15m]) > 0
+            or
             (
               (
                 (sanzu_sink_foreign_offsets_total{job="connect"} unless sanzu_sink_foreign_offsets_total{job="connect"} offset 15m)
-                and on (instance) (up{job="connect"} offset 15m)
+                and on (instance) (up{job="connect"} offset 15m == 1)
               ) + 0
             )
             or
-            increase(sanzu_sink_foreign_offsets_total{job="connect"}[15m])
+            (
+              (sanzu_sink_foreign_offsets_total{job="connect"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 900)) + 0
+            )
           ) > 0
         labels:
           severity: warning
@@ -355,14 +404,18 @@ groups:
       - alert: SanzuSinkConfigError
         expr: |-
           sum by (instance) (
+            increase(sanzu_sink_errors_total{job="connect", class="config"}[5m]) > 0
+            or
             (
               (
                 (sanzu_sink_errors_total{job="connect", class="config"} unless sanzu_sink_errors_total{job="connect", class="config"} offset 5m)
-                and on (instance) (up{job="connect"} offset 5m)
+                and on (instance) (up{job="connect"} offset 5m == 1)
               ) + 0
             )
             or
-            increase(sanzu_sink_errors_total{job="connect", class="config"}[5m])
+            (
+              (sanzu_sink_errors_total{job="connect", class="config"} and on (instance) (time() - process_start_time_seconds{job="connect"} < 300)) + 0
+            )
           ) > 0
         labels:
           severity: critical
