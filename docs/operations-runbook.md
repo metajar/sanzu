@@ -847,7 +847,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 **Meaning.** The sink's estimate of how long the deduplication count window keeps a record is below 32 min (critical: 16 min, the span an identical retry or heal needs). It comes from Keeper's record counters per table and shard, read every few minutes while Connect writes the shard, and is the gauge `sanzu_sink_dedup_window_span_seconds{shard,table}` (a fresh or quiet table reports the 1 h cap; the thresholds assume `identical_retry_timeout` 10m).
 
-**Impact on accuracy.** None while it is a warning. Below 16 min the sink counts instead of re-sending (`sanzu_sink_rollups_unverified_total`, heal result `window_short`; an identical retry gives up and its rollups are counted unverified): nothing is stored twice, but rollups may be short ([SanzuSinkUnverified](#sanzusinkunverified)).
+**Impact on accuracy.** None while it is a warning. Below 16 min the sink counts instead of re-sending (`sanzu_sink_rollups_unverified_total`, heal result `window_short`; an identical retry gives up and its rollups are counted unverified): rollups may be short ([SanzuSinkUnverified](#sanzusinkunverified)). A repair can store rows twice only if, while a single attempt is running, a burst of other INSERTs on the same shard pushes the INSERT's record out of the count window (`replicated_deduplication_window`) (from the code, not tested).
 
 **Check.** Which `table` and `shard` the alert names, and the INSERT rate of that shard (`connect.blocks.count` / `connect.blocks.period`, other writers into `flows_local`). The current setting is in `SHOW CREATE TABLE sanzu.<table>`; migration 0216 sets 250000.
 
