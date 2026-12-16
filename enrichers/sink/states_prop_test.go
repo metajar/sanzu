@@ -236,6 +236,7 @@ type statesSim struct {
 	slots    []*proc // the live process of each slot
 	live     []bool
 	avail    []int64 // per partition: the log's end so far (h.mu)
+	rewinds  int     // committed offsets set back (a rewind, a replay): h.mu
 	server   inflight
 	loops    sync.WaitGroup
 	draining atomic.Bool // the last event is over: every shard takes INSERTs
@@ -702,6 +703,7 @@ func (s *statesSim) operate(lost string) {
 		for _, kp := range s.kparts {
 			if kp.committed > 0 && s.rng.Intn(2) == 0 {
 				kp.committed = s.rng.Int63n(kp.committed)
+				s.rewinds++
 				s.reach.add("rewind", 1)
 			}
 		}

@@ -56,6 +56,7 @@ func (s *statesSim) replay(gone map[identity]bool, replay bool) {
 		}
 		if replay {
 			kp.committed = id.o
+			s.rewinds++
 		}
 	}
 	if replay {
@@ -960,15 +961,24 @@ var noRebuild = os.Getenv("SANZU_NO_REBUILD") != ""
 func (s *statesSim) rebuildLoop() {
 	defer s.loops.Done()
 	r := rand.New(rand.NewSource(s.st.seed*73 + 7))
+	// The documented rule: 60 minutes after the moment every partition was SEEN past the hour's last record, with no
+	// break since (a rewind or a replay resets it). pastSince[h] is that moment as this loop first saw it (never earlier
+	// than the truth, so the wait can only be longer); any rewind since the last look clears all of them.
+	pastSince := map[int64]time.Time{}
+	seenRewinds := 0
 	for s.nap(time.Duration(1 + r.Int63n(int64(10*time.Minute)))) {
 		select {
 		case s.ops <- struct{}{}:
 		default:
 			continue // an operator action runs
 		}
-		now := time.Now().Unix()
+		now := time.Now()
 		var hours []int64
 		s.mu.Lock()
+		if s.rewinds != seenRewinds {
+			seenRewinds = s.rewinds
+			pastSince = map[int64]time.Time{}
+		}
 		seen := map[int64]bool{}
 		for _, kp := range s.kparts {
 			for _, row := range kp.rows {
@@ -981,12 +991,8 @@ func (s *statesSim) rebuildLoop() {
 		slices.Sort(hours)
 		var ok []int64
 		for _, h := range hours {
-			quiet := int64(3600)
-			if s.st.earlyRebuild {
-				quiet = 0
-			}
-			if now < (h+1)*3600+quiet {
-				continue
+			if now.Unix() < (h+1)*3600 {
+				continue // the hour has not ended
 			}
 			past := true
 			for _, kp := range s.kparts {
@@ -996,7 +1002,18 @@ func (s *statesSim) rebuildLoop() {
 					}
 				}
 			}
-			if past && !s.fake.rebuiltHour(h) {
+			if !past {
+				delete(pastSince, h)
+				continue
+			}
+			if _, has := pastSince[h]; !has {
+				pastSince[h] = now
+			}
+			quiet := time.Hour
+			if s.st.earlyRebuild {
+				quiet = 0
+			}
+			if now.Sub(pastSince[h]) >= quiet && !s.fake.rebuiltHour(h) {
 				ok = append(ok, h)
 			}
 		}
