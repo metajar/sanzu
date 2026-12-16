@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -899,10 +900,14 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 	}
 	// PREWHERE on the offset range: read that column first, then the others only for matching rows.
 	// time_received and exporter_address are the primary key's first two columns.
-	sql := fmt.Sprintf(`SELECT hostName() AS h, _part AS part, kafka_offset AS o, toUnixTimestamp(time_received) AS t, `+
+	// Plus one row without a part per replica: it answered THIS query. Asked apart, a replica that is skipped here
+	// and back a moment later would count as "answered, has no such row".
+	sql := fmt.Sprintf(`SELECT h, part, o, t, g, u FROM clusterAllReplicas(%s, view(`+
+		`SELECT hostName() AS h, toString(_part) AS part, kafka_offset AS o, toUnixTimestamp(time_received) AS t, `+
 		`toUInt32(bitShiftRight(sanzu_unit, 32)) AS g, toUInt32(bitAnd(sanzu_unit, 4294967295)) AS u `+
-		`FROM clusterAllReplicas(%s, %s) PREWHERE kafka_offset BETWEEN %d AND %d `+
-		`WHERE toYYYYMMDD(time_received) = %d%s%s AND kafka_partition = %d`,
+		`FROM %s PREWHERE kafka_offset BETWEEN %d AND %d `+
+		`WHERE toYYYYMMDD(time_received) = %d%s%s AND kafka_partition = %d `+
+		`UNION ALL SELECT hostName() AS h, '' AS part, toUInt64(0) AS o, toUInt32(0) AS t, toUInt32(0) AS g, toUInt32(0) AS u))`,
 		sqlStr(cluster), b.tbl(b.cfg.LocalTable), lo, hi, q.Day, timeFilter, expFilter, q.Partition)
 	rows, _, err := b.selectJSON(ctx, sql, params, b.cfg.LookupTimeout+2*time.Second)
 	if err != nil {
@@ -910,13 +915,19 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 	}
 	var hits []PartHit
 	parts := map[string]bool{}
+	answered := map[string]bool{}
 	for _, r := range rows {
-		if !want[jint(r, "o")] {
+		marker := jstr(r, "part") == ""
+		if !marker && !want[jint(r, "o")] {
 			continue
 		}
 		rep, err := b.replica(ctx, jstr(r, "h"))
 		if err != nil {
 			return nil, nil, err
+		}
+		if marker {
+			answered[rep.host] = true
+			continue
 		}
 		h := PartHit{Offset: jint(r, "o"), Time: jint(r, "t"), Part: jstr(r, "part"), Replica: rep.host, Gen: uint32(jint(r, "g")), Unit: uint32(jint(r, "u"))}
 		hits = append(hits, h)
@@ -926,12 +937,14 @@ func (b *HTTPBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 	for p := range parts {
 		pl = append(pl, p)
 	}
-	facts, ans, err := b.partFacts(ctx, cluster, params, q.Day, pl, len(hits) > 0)
-	if err != nil {
-		return nil, nil, err
-	}
+	ans := slices.Sorted(maps.Keys(answered))
 	if len(hits) == 0 {
 		return nil, ans, nil
+	}
+	// a replica that is silent now leaves its parts without facts: no evidence that they are committed
+	facts, _, err := b.partFacts(ctx, cluster, params, q.Day, pl)
+	if err != nil {
+		return nil, nil, err
 	}
 	for i := range hits {
 		f := facts[partKey{hits[i].Replica, hits[i].Part}]
@@ -945,8 +958,8 @@ type partKey struct{ h, p string }
 
 // partFacts returns, per replica and part of the day partition (names), the part's age and whether its
 // replica's Keeper node lists it, and the replicas that answered (system.replicas). A part a replica does
-// not have is missing from facts. withParts false: only the replicas.
-func (b *HTTPBackend) partFacts(ctx context.Context, cluster string, params url.Values, day int, names []string, withParts bool) (map[partKey]PartState, []string, error) {
+// not have is missing from facts.
+func (b *HTTPBackend) partFacts(ctx context.Context, cluster string, params url.Values, day int, names []string) (map[partKey]PartState, []string, error) {
 	// Which replicas answered: system.replicas has one row per replica for the table (and gives
 	// each replica_path for the Keeper check below); no grant on system.one is needed.
 	rrows, _, err := b.selectJSON(ctx, fmt.Sprintf(`SELECT hostName() AS h, replica_path FROM clusterAllReplicas(%s, system.replicas) WHERE database = %s AND table = %s`,
@@ -970,7 +983,7 @@ func (b *HTTPBackend) partFacts(ctx context.Context, cluster string, params url.
 	}
 	sort.Strings(ans)
 	facts := map[partKey]PartState{}
-	if !withParts || len(names) == 0 {
+	if len(names) == 0 {
 		return facts, ans, nil
 	}
 	var pl []string
@@ -1017,7 +1030,7 @@ func (b *HTTPBackend) PartStates(ctx context.Context, day int, shard int, names 
 	if err != nil {
 		return nil, nil, err
 	}
-	facts, ans, err := b.partFacts(ctx, cluster, b.lookupParams(""), day, names, true)
+	facts, ans, err := b.partFacts(ctx, cluster, b.lookupParams(""), day, names)
 	if err != nil {
 		return nil, nil, err
 	}
