@@ -84,6 +84,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
     ([steps](docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)). A fresh install needs none of this; an upgrade
     from 0.1.1 needs no manual materialize. Alert routing or silences on the `reason` label of `SanzuSinkPartitionBlocked` must be changed: the label is gone from the alert.
 
+  - **Right after an upgrade from a version before 0.2.0** `sanzu_sink_rollups_unchecked_total` can rise once for INSERTs of the old version that are less than 10 minutes old: their query ids do not say which rows they carried, so the sink re-sends them where needed but cannot prove that the rollups are right; compare the hours that the WARN names.
 - Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
   `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
   record that has a non-minimal tag or length anywhere Connect's decoder reads, whatever `drop_large_unknown_fields` says
