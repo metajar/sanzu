@@ -321,18 +321,41 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **After a Keeper outage of more than 10 minutes**, run `clickhouse/verify_rollups.sh` for the hours from the start of the outage until Connect has caught up (whole ended hours, not older than 6 days). `SanzuRollupMismatch` is the automatic signal. Why: parts of INSERTs that lost Keeper in their commit can be detached once Keeper is back, and the sink waits for such parts (reason `visibility`) rather than count them as stored ([delivery.md](delivery.md#how-it-works), item 7); a rollup cut off by the outage is healed or counted by the sink, and the check shows what it could not.
 
-**Keeper lost its data** (exactly-once mode, unreleased; restoring an old snapshot is outside supported operation; the order below is from the code, not tested live). Its deduplication records are gone, and until the generation is raised a heal of the sink can send an identical INSERT again, up to about 50 minutes after the first one. No table remembers it then, so raw and the rollups take the rows a second time (shown in the simulator, not on real servers). So:
+**Keeper lost its data: it is empty** (exactly-once mode, unreleased; the steps below are from ClickHouse's source and the scripts, **not tested live**). Its deduplication records are gone, and until the generation is raised a heal of the sink can send an identical INSERT again, up to about 50 minutes after the first one. No table remembers it then, so raw and the rollups take the rows a second time (shown in the simulator, not on real servers).
+
+**`SYSTEM RESTORE REPLICA` can lose rows without a message.** It moves every part of the table on that server to `detached/`. Only the first server restored for a table attaches its own parts again; every later one starts empty and copies from the first. Rows that only a later server had are then missing from the table. So compare first, and restore in that order:
 
 1. **Stop Connect first** (scale to 0), and any DLQ replay.
-2. Restore the replicas. Take the list from the servers, not from memory:
+2. **Compare the servers of each shard, per table, before you restore anything.** Which server is in which shard: `system.clusters`. For raw:
+
+   ```sql
+   SELECT hostName() AS server, toStartOfHour(time_received) AS hour, count() AS rows
+   FROM clusterAllReplicas('{cluster}', sanzu.flows_local) GROUP BY server, hour ORDER BY hour, server;
+   ```
+
+   Do the same for the five rollup tables (for `flows_1m_local`, `flows_5m_local` and `flows_1h_local` compare `sum(flow_count)`, not `count()`), for `sanzu.sink_generation` (`max(gen)`) and for `sanzu.schema_migrations` (rows). Note for each table and shard which server holds more; if in doubt, raw decides. `sanzu.sink_generation` is one table for the whole cluster: choose one server of all for it. Rollup hours older than raw keeps (15 days) cannot be rebuilt later.
+3. **Restore.** Take the list of read-only tables from the servers, not from memory:
 
    ```sql
    SELECT hostName(), database, table FROM clusterAllReplicas('{cluster}', system.replicas) WHERE is_readonly;
    ```
 
-   Run `SYSTEM RESTORE REPLICA <database>.<table>` on each server it names, for each table it names. There are eight replicated tables: `flows_local`, the five rollup tables (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`, `flows_distinct_5m_local`, `flows_distinct_1h_local`), `sink_generation` and `schema_migrations` (if it stays read-only, the next migration run cannot record its versions). Done when the query returns nothing.
-3. Raise the generation: `clickhouse/raise_generation.sh --docker --reason 'Keeper data lost'` (or `--helm --namespace NS --release NAME`). It refuses unless Connect and the DLQ replay are stopped, every replica answers, no replica has `sanzu.sink_generation` read-only, and no INSERT by `sanzu_ingest` runs ([what it checks](#what-raise_generationsh-checks)). Do not count on it to check the other tables: the query of step 2 must return nothing first.
-4. Start Connect. It holds until the new generation is usable (15 minutes by default).
+   For each table and shard run `SYSTEM RESTORE REPLICA <database>.<table>` **first on the server you chose**, wait until it has finished, then on the others. There are eight replicated tables: `flows_local`, the five rollup tables (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`, `flows_distinct_5m_local`, `flows_distinct_1h_local`), `sink_generation` and `schema_migrations` (if it stays read-only, the next migration run cannot record its versions). Done when the query returns nothing.
+
+   **Do not run `ATTACH PARTITION ALL`, and do not attach the detached parts of a later server wholesale:** they hold rows the first server already has, and these would be stored twice. Keep `detached/` until the audit ends with 0.
+4. **Raise the generation:** `clickhouse/raise_generation.sh --docker --reason 'Keeper data lost'` (or `--helm --namespace NS --release NAME`). It refuses unless Connect and the DLQ replay are stopped, every replica answers, no replica has `sanzu.sink_generation` read-only, and no INSERT by `sanzu_ingest` runs ([what it checks](#what-raise_generationsh-checks)). Do not count on it to check the other tables: the query of step 3 must return nothing first.
+5. **Set the consumer group back, so that rows only a later server had are read from Kafka again,** not from `detached/`. `--from` is the hour before the failure, or before the oldest hour in which the servers differed. Kafka keeps 48 h.
+
+   ```sh
+   clickhouse/replay_offsets.sh --docker --from 'YYYY-MM-DD HH:00'            # the plan
+   clickhouse/replay_offsets.sh --docker --from 'YYYY-MM-DD HH:00' --apply    # go on only with 0
+   ```
+
+   Rows still in raw are recognised and not stored again. [All refusals](#when-replay_offsetssh-refuses).
+6. **Start Connect.** It holds until the new generation is usable (15 minutes by default).
+7. **Check, then repair:** wait until `clickhouse/replay_offsets.sh --docker --caught-up --from ... --to ...` says `PAST`, run the provenance audit ([schema.md](schema.md#audit)), then `clickhouse/verify_rollups.sh` for those hours, and [rebuild](rollups.md#rebuild-a-rollup-from-raw) what differs.
+
+**Keeper restored from an old snapshot** is outside supported operation, and the steps above are not for it: `SYSTEM RESTORE REPLICA` works only on a table that is read-only and whose replica path is gone from Keeper, and here the path is still there, so it refuses ("nothing to restore"). The deduplication records are old all the same: **stop Connect, then raise the generation** before you start it again.
 
 **If rows were stored twice this way:** no counter of the sink shows it. [SanzuProvenanceDuplicates](#sanzuprovenanceduplicates) does, for the closed hour. `SanzuRollupMismatch` does not, because the rollups hold the rows twice too and agree with raw.
 
@@ -749,7 +772,7 @@ Not tested end to end.
 Live test passed once (2026-12-15, Docker stack, 2 shards x 2 replicas, `tests/sink_generation.sh` live with `DESTROY_REPLICA=1`, about 5.5 minutes): one server was removed with its volumes; the raise was refused without the flag, and with the flag until the seven printed DROP commands had run; then the raise and `verify_rollups.sh` went ahead without it; the server was rebuilt under its old name with an empty disk (with the loop that is now `clickhouse/rebuild_tables.sh`; the script itself has only run against doubles so far): 25 tables, the same rows as its peer, `--check` passed, flows arrived again. **Not shown live:** either script with `--helm` on a real cluster; a server that crashes hard (here it was stopped cleanly and Keeper released it at once; after a crash the DROP is refused for longer); the loss of the only copy of rows, the case the flag was made for (the peer had everything). For a server whose disk is gone or that cannot come back, and that may have held the only copy of a unit. Kafka keeps `flows-raw` for 48 h, **less the lag the partition already had**: these steps must be done inside that time, step 4 above all. Replacing the server, or removing it from the cluster configuration, can wait until after step 5.
 
 1. **Stop Connect** (`docker compose ... stop connect`, or `kubectl -n NS scale deploy/RELEASE-connect --replicas=0`), and check that no DLQ replay runs.
-2. **`SYSTEM DROP REPLICA` on a surviving replica of the same shard, for all seven replicated tables** (raw, the five view targets and `sanzu.sink_generation`). The name of the lost replica is its Keeper name `<r>` (the `{replica}` macro) for six of them, and **`<shard>-<r>`** (the `{shard}` macro, a hyphen, then `{replica}`) for `sanzu.sink_generation` (migration 0217):
+2. **`SYSTEM DROP REPLICA` on a surviving replica of the same shard, for all seven replicated tables** (raw, the five view targets and `sanzu.sink_generation`). The name of the lost replica is its Keeper name `<r>` (the `{replica}` macro) for six of them, and **`<shard>-<r>`** (the `{shard}` macro, a hyphen, then `{replica}`) for `sanzu.sink_generation` (migration 0217). The eighth replicated table, `sanzu.schema_migrations`, is not in this list: `clickhouse/rebuild_tables.sh` removes its old entry when the server is replaced (step 6). If you never replace it, the entry stays; the sink does not read that table (from the code).
 
    ```sql
    SYSTEM DROP REPLICA '<r>' FROM TABLE sanzu.flows_local;
