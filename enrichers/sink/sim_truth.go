@@ -23,6 +23,8 @@ import (
 //   - index reused: units were deleted without a raise and the INSERT log no longer shows that they were used;
 //   - over, rows left: an operator deleted rows from raw and not from the rollups, and they were replayed.
 type truth struct {
+	sends  map[bkey][]*sendRec
+	meets  map[int][]meeting           // per part id
 	pushes []map[identity][]push       // per rollup: what it counts for the row
 	raw    map[bkey][]identity         // what the INSERT that created the token's raw part held
 	failed map[pushKey]bool            // the push to that rollup failed after raw committed
@@ -165,6 +167,7 @@ func (f *fakeCH) outcome(proc int, req InsertRequest, err error) {
 		f.truth.sent[k] = map[int]bool{}
 	}
 	f.truth.sent[k][proc] = err != nil
+	f.sendReturns(proc, k, err)
 	if err == nil {
 		defer f.watchProc(proc)
 	}
@@ -245,6 +248,16 @@ func (f *fakeCH) met(proc int, day int, partition int32, hits []PartHit, answere
 			f.truth.confirmed[id] = map[int]time.Time{}
 		}
 		f.truth.confirmed[id][proc] = answeredAt
+	}
+	for _, h := range hits {
+		for _, p := range f.parts {
+			if p.day == day && f.partName(p) == h.Part && contains(f.reps[p.shard], h.Replica) {
+				if f.truth.meets == nil {
+					f.truth.meets = map[int][]meeting{}
+				}
+				f.truth.meets[p.id] = append(f.truth.meets[p.id], meeting{proc, answeredAt})
+			}
+		}
 	}
 	for _, h := range hits {
 		if h.Age >= 10*time.Minute-healMargin {
@@ -347,7 +360,7 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	// token (a replay after a delete and a raise) is judged as if there had been no rebuild.
 	if tok, ok := f.truth.rebuiltTok[id]; bad == "" && ok && p.token == tok && f.truth.rebuilt[id.t/3600] {
 		switch class {
-		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused",
+		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused", "rollup_short_repair_cut_by_keeper_outage",
 			"rollup_over_race", "rollup_over_index_reused", "rollup_over_disk_lost_record":
 			return "", fmt.Sprintf("REBUILD: the hour of row (%d,%d) was rebuilt from raw, and rollup %d still differs from raw afterwards (%s)", id.p, id.o, j, class)
 		}
@@ -431,6 +444,9 @@ func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]in
 	}
 	if f.wasCounted(id, p, own, giveUps) {
 		return "rollup_short_counted", ""
+	}
+	if f.repairCutByOutage(id, p, own) {
+		return "rollup_short_repair_cut_by_keeper_outage", "" // documented limit
 	}
 	// The push of the token failed and nobody counted it. The part is met by claims of other processes while young
 	// (t.seen: only meetings younger than identical_retry_timeout are kept: those can heal). A claim that FINISHED

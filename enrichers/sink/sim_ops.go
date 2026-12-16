@@ -542,6 +542,7 @@ var SimLongHeld, SimLongHeldGone atomic.Int64
 // longHeld: caller holds f.mu. It also notes, per hour of the rows, the last time an INSERT was sent AGAIN under a token
 // (an identical retry or a heal): retriedWithin.
 func (f *fakeCH) longHeld(proc int, req InsertRequest) {
+	f.sendStarts(proc, req)
 	tk := fmt.Sprintf("%d %s", req.Day, req.Token)
 	if f.sentTok[tk] {
 		if f.resentHour == nil {

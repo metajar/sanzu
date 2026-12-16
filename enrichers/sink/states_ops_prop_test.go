@@ -1519,3 +1519,53 @@ func TestDropReplicaKeepsRowsACommittedPartHolds(t *testing.T) {
 		t.Errorf("parts after the drop: %d", len(f.parts))
 	}
 }
+
+// rollup_short_repair_cut_by_keeper_outage: with every condition it holds; with any one missing the verdict stays SHORT.
+func TestRepairCutByKeeperOutageIsStrict(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mod  func(f *fakeCH, p *fpart, at func(int) time.Time)
+		want bool
+	}{
+		{"all conditions", func(*fakeCH, *fpart, func(int) time.Time) {}, true},
+		{"the row is stored twice", func(f *fakeCH, p *fpart, _ func(int) time.Time) {
+			f.parts = append(f.parts, &fpart{id: 2, day: p.day, token: "B", inKeeper: true, rows: p.rows})
+		}, false},
+		{"the healing process did not end", func(f *fakeCH, _ *fpart, _ func(int) time.Time) { delete(f.truth.ended, 1) }, false},
+		{"the re-send returned before the process ended", func(f *fakeCH, _ *fpart, at func(int) time.Time) {
+			f.truth.sends[bkey{0, 20260102, "A"}][0].back = at(1)
+		}, false},
+		{"the token was re-sent afterwards", func(f *fakeCH, _ *fpart, at func(int) time.Time) {
+			k := bkey{0, 20260102, "A"}
+			f.truth.sends[k] = append(f.truth.sends[k], &sendRec{proc: 2, start: at(30), heal: true})
+		}, false},
+		{"a successor saw the part while it was young", func(f *fakeCH, p *fpart, at func(int) time.Time) {
+			f.truth.meets[p.id] = append(f.truth.meets[p.id], meeting{2, at(5)})
+		}, false},
+		{"no later process looked at all", func(f *fakeCH, p *fpart, _ func(int) time.Time) { f.truth.meets = nil }, false},
+		{"no Keeper outage", func(f *fakeCH, _ *fpart, _ func(int) time.Time) { f.outIv = nil }, false},
+		{"the outage is shorter than identical_retry_timeout", func(f *fakeCH, _ *fpart, at func(int) time.Time) {
+			f.outIv = []interval{{at(5), at(12 + 6)}}
+		}, false},
+		{"the outage ends before the part passes the limit", func(f *fakeCH, p *fpart, at func(int) time.Time) {
+			p.created = at(19)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+			base := f.clock.Now()
+			at := func(min int) time.Time { return base.Add(time.Duration(min) * time.Minute) }
+			p := &fpart{id: 1, day: 20260102, token: "A", inKeeper: true, created: base, rows: []frow{{0, 5, 100, ""}}}
+			f.parts = []*fpart{p}
+			// process 1 sends its heal at minute 2 and ends at minute 4; Keeper is out from minute 3 to 20; process 2 looks at 25
+			f.truth.sends = map[bkey][]*sendRec{{0, 20260102, "A"}: {{proc: 1, start: at(2), heal: true}}}
+			f.truth.ended[1] = at(4)
+			f.outIv = []interval{{at(3), at(20 + 6)}}
+			f.truth.meets = map[int][]meeting{1: {{1, at(1)}, {2, at(25)}}}
+			tc.mod(f, p, at)
+			if got := f.repairCutByOutage(identity{0, 5, 100}, p, bkey{0, 20260102, "A"}); got != tc.want {
+				t.Errorf("excused %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
