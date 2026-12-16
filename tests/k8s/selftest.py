@@ -337,6 +337,276 @@ def lock_is_released_by_the_with_block(env):
 
 
 # ----------------------------------------------------------------------------------------------------------
+# replay_drill.py (test D) on a fake cluster
+# ----------------------------------------------------------------------------------------------------------
+import calendar
+import contextlib
+import io
+import tempfile
+
+NOW = calendar.timegm((2026, 12, 16, 12, 30, 0))
+
+
+class FakeBackend:
+    """Everything Drill does to the cluster, recorded in .calls. Knobs are plain attributes."""
+
+    def __init__(self):
+        self.calls = []
+        self.connect = 2
+        self.exporters_ = ["::ffff:192.168.1.219"]
+        self.no_offset = 0
+        self.minoff = {0: 1000, 1: 2000}
+        self.oldest = {0: 10, 1: 20}
+        self.committed = {0: 9000, 1: 9500}
+        self.retention = 48.0
+        self.verify_rc = 0
+        self.state = {"hpa": [], "replicas": 2, "ready": 2, "queues_empty": True, "disks": {"n1": 60.0, "n2": 70.0}}
+        self.bad_backup = False
+        self.raise_rc = 0
+        self.check_rc = 0
+        self.reset_rc = 0
+        self.replayed = False
+        self.sig_before = {"0-0": (100, 100, 555), "0-1": (100, 100, 555)}
+        self.sig_after = None
+        self.lag = 0
+
+    def rec(self, *c):
+        self.calls.append(c)
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+    def exporters(self, frm, to): return self.exporters_
+    def rows_without_offset(self, frm, to): return self.no_offset
+    def min_offsets(self, frm, to): return dict(self.minoff)
+    def kafka(self): return {"oldest": dict(self.oldest), "committed": dict(self.committed), "lag": self.lag}
+    def retention_hours(self): return self.retention
+    def cluster_state(self): return dict(self.state)
+    def shards(self): return [0]
+
+    def verify_rollups(self, frm, to):
+        self.rec("verify", self.verify_rc)
+        return self.verify_rc
+
+    def backup_shard(self, shard, stamp, frm, to):
+        self.rec("backup")
+        good = (10, 99)
+        return {(0, "flows_local"): {"src": good, "copy": good, "restored": (10, 98) if self.bad_backup else good}}, \
+            f"sanzu_backup/drill_{stamp}/shard0/"
+
+    def drop_drill_databases(self, stamp): self.rec("drop_dbs")
+    def scale_connect(self, n): self.rec("scale", n); self.connect = n
+    def wait_connect_gone(self, timeout=300): return True
+    def ingest_running(self): return 0
+
+    def delete_hours(self, frm, to):
+        self.rec("delete")
+        self.deleted = True
+
+    def rows_left(self, frm, to): return {"0-0": {"flows_local": 0}}
+
+    def raise_generation(self, reason, check=False):
+        self.rec("raise_check" if check else "raise", self.connect)
+        if self.connect > 0:
+            return 3, "", "Connect is not at 0"
+        if check:
+            return self.check_rc, "", "check failed" if self.check_rc else ""
+        if self.raise_rc:
+            return self.raise_rc, "", "a replica does not show it"
+        return 0, "1797380000", ""
+
+    def sink_generation(self): return 1797380000, NOW + 900
+
+    def reset_group(self, script, targets):
+        self.rec("reset", dict(targets))
+        self.replayed = True
+        for p, o in targets.items():
+            self.committed[p] = o
+        return self.reset_rc, "reset"
+
+    def signature(self, frm, to):
+        return dict(self.sig_after or self.sig_before) if self.replayed else dict(self.sig_before)
+
+    def generations(self, frm, to):
+        return {k: ([1797380000] if self.replayed else [1]) for k in self.sig_before}
+
+    def outside_rows(self, frm, to, cutoff): return {k: 5000 for k in self.sig_before}
+    def ingest_finished_between(self, t0, t1): return 0
+    def provenance(self, frm, to): return True, "0 missing, 0 duplicates"
+
+
+def drill_args(rd, *extra):
+    chaos = rd.load_chaos()
+    a = rd.build_parser(chaos).parse_args(["--from", "2026-12-16 08:00", "--to", "2026-12-16 10:00", *extra])
+    a.own_exporters = [x for x in a.own_exporters.split(",") if x]
+    return a
+
+
+def make_drill(env, fake=None, real=True):
+    rd = env.mod("replay_drill")
+    fake = fake or FakeBackend()
+    reset = tempfile.NamedTemporaryFile(delete=False)
+    os.chmod(reset.name, 0o755)
+    a = drill_args(rd, *(["--yes-delete-raw", "--reset-script", reset.name] if real else []))
+    lines = []
+    d = rd.Drill(a, fake, lines.append, now=lambda: NOW, sleep=lambda s: None)
+    d.log_lines = lines
+    return rd, d, fake, a
+
+
+@test
+def d_happy_path_order(env):
+    rd, d, f, a = make_drill(env)
+    eq(d.execute(), 0, "\n".join(x for x in [str(f.calls)]))
+    n, c = f.names(), f.calls
+    real_raise = c.index(("raise", 0))
+    ok(n.index("backup") < c.index(("scale", 0)) < n.index("delete") < real_raise < n.index("reset"), n)
+    ok(n.index("reset") < c.index(("scale", 2)), "Connect started after the reset")
+    eq(f.connect, 2, "Connect back at its count")
+    ok("drop_dbs" in n, "drill databases dropped after a full pass")
+    eq(c[n.index("raise")], ("raise", 2), "gate 5: the first raise call ran with Connect running")
+    ok(("raise", 0) in f.calls, "the real raise ran with Connect at 0")
+
+
+@test
+def d_dry_run_changes_nothing(env):
+    rd, d, f, a = make_drill(env, real=False)
+    eq(d.execute(), 0)
+    n = f.names()
+    ok("delete" not in n and "reset" not in n and "scale" not in n, n)
+    ok(("raise", 0) not in f.calls, "no raise with Connect at 0")
+    eq(f.connect, 2)
+
+
+@test
+def d_foreign_exporter_stops_with_4(env):
+    rd, d, f, a = make_drill(env)
+    f.exporters_ = ["::ffff:192.168.1.219", "::ffff:10.9.8.7"]
+    eq(d.execute(), 4)
+    ok(any("10.9.8.7" in str(l) for l in d.log_lines), "the foreign address is named")
+    n = f.names()
+    ok("backup" not in n and "delete" not in n and "scale" not in n, n)
+    ok(rd.foreign_exporters(f.exporters_, ["192.168.1.219"]) == ["10.9.8.7"], "named")
+
+
+@test
+def d_missing_kafka_offset_stops(env):
+    rd, d, f, a = make_drill(env)
+    f.oldest = {0: 10, 1: 2500}   # Kafka's oldest offset of partition 1 is above the first offset of the hours (2000)
+    eq(d.execute(), 5)
+    ok("delete" not in f.names() and "scale" not in f.names())
+
+
+@test
+def d_too_little_retention_stops(env):
+    rd, d, f, a = make_drill(env)
+    f.retention = 10.0   # the first hour is 4.5 h old: 5.5 h left
+    eq(d.execute(), 5)
+    ok("delete" not in f.names())
+
+
+@test
+def d_backup_checksum_differs_stops_before_delete(env):
+    rd, d, f, a = make_drill(env)
+    f.bad_backup = True
+    eq(d.execute(), 6)
+    n = f.names()
+    ok("delete" not in n and "scale" not in n and "raise" in n and ("raise", 0) not in f.calls, n)
+    ok("drop_dbs" not in n, "the databases stay for a look")
+
+
+@test
+def d_without_reset_script_refuses(env):
+    rd = env.mod("replay_drill")
+    a = drill_args(rd, "--yes-delete-raw")
+    errs = rd.check_args(a, [], NOW)
+    ok(any("no reset of its own" in e for e in errs), errs)
+    a2 = drill_args(rd)   # a dry run needs no reset script
+    eq(rd.check_args(a2, ["raise_generation.sh"], NOW), [])
+    ok(rd.check_args(drill_args(rd, "--yes-delete-raw", "--reset-script", "/bin/true"), ["raise_generation.sh"], NOW),
+       "the real run refuses when the sink's scripts are not in the tree")
+    with tempfile.TemporaryDirectory() as d:  # main() end to end: exit 2, nothing contacted
+        with contextlib.redirect_stderr(io.StringIO()):
+          rc = rd.main(["--from", "2026-12-16 08:00", "--to", "2026-12-16 10:00", "--yes-delete-raw", "--results", d],
+                     make_backend=lambda a: (_ for _ in ()).throw(AssertionError("contacted the cluster")),
+                     kube=FakeKube(), now=lambda: NOW)
+    eq(rc, 2)
+
+
+@test
+def d_range_rules(env):
+    rd = env.mod("replay_drill")
+    eq(rd.check_range("2026-12-16 08:00", "2026-12-16 10:00", NOW), None)
+    ok(rd.check_range("2026-12-16 08:00", "2026-12-16 11:00", NOW), "three hours")
+    ok(rd.check_range("2026-12-16 11:00", "2026-12-16 13:00", NOW), "the hour of 12:30 has not ended")
+    ok(rd.check_range("2026-12-16 08:30", "2026-12-16 10:00", NOW), "whole hours")
+
+
+@test
+def d_failure_after_delete_leaves_connect_at_0(env):
+    rd, d, f, a = make_drill(env)
+    f.raise_rc = 6
+    eq(d.execute(), 7)
+    eq(f.connect, 0, "Connect stays at 0")
+    n = f.names()
+    ok("delete" in n and "reset" not in n, n)
+    eq([c for c in f.calls if c[0] == "scale"], [("scale", 0)], "never scaled up again")
+    ok(any("Connect STAYS AT 0" in l for l in d.log_lines), "the state is printed")
+
+
+@test
+def d_reset_failure_after_delete_leaves_connect_at_0(env):
+    rd, d, f, a = make_drill(env)
+    f.reset_rc = 1
+    eq(d.execute(), 7)
+    eq(f.connect, 0)
+
+
+@test
+def d_failure_before_delete_puts_connect_back(env):
+    rd, d, f, a = make_drill(env)
+    f.wait_connect_gone = lambda timeout=300: False
+    eq(d.execute(), 5)
+    eq(f.connect, 2)
+    ok("delete" not in f.names())
+
+
+@test
+def d_reset_is_never_forward(env):
+    rd = env.mod("replay_drill")
+    eq(rd.reset_targets({0: 500, 1: 9500}, {0: 1000, 1: 2000}), {0: 500, 1: 2000},
+       "a partition that lags (committed 500) is not moved forward to 1000")
+
+
+@test
+def d_compare_catches_a_changed_offset_set(env):
+    rd, d, f, a = make_drill(env)
+    f.sig_after = {"0-0": (100, 100, 555), "0-1": (100, 100, 556)}
+    eq(d.execute(), 1)
+    ok("drop_dbs" not in f.names())
+
+
+@test
+def d_lock_refuses_second_run(env):
+    rd = env.mod("replay_drill")
+    kube = FakeKube()
+    kube.cms["sanzu-test-lock"] = {"owner": "chaos.py keeper-insert", "since": "1"}
+    with tempfile.TemporaryDirectory() as d:
+        reset = os.path.join(d, "reset")
+        open(reset, "w").close()
+        os.chmod(reset, 0o755)
+        with contextlib.redirect_stderr(io.StringIO()):
+          rc = rd.main(["--from", "2026-12-16 08:00", "--to", "2026-12-16 10:00", "--results", d],
+                     make_backend=lambda a: (_ for _ in ()).throw(AssertionError("contacted the cluster")),
+                     kube=kube, now=lambda: NOW)
+    eq(rc, 2)
+    ok("sanzu-test-lock" in kube.cms, "the other run's lock is left alone")
+
+
+# ----------------------------------------------------------------------------------------------------------
+# rule removed -> test fails
+
+# ----------------------------------------------------------------------------------------------------------
 # Mutants: remove one rule, the named tests must fail
 # ----------------------------------------------------------------------------------------------------------
 mutant("no clock widening", "keeper_hit",
@@ -369,6 +639,30 @@ mutant("waiting claims allowed after the window", "keeper_hit",
 mutant("a counted short rollup passes", "keeper_hit",
        [('return "short_counted", False,', 'return "short_counted", True,')],
        ["rollup_short_is_a_finding_even_when_counted"])
+
+
+mutant("a foreign exporter does not stop D", "replay_drill",
+       [("not foreign and not nooff,", "True,")], ["d_foreign_exporter_stops_with_4"])
+mutant("a missing Kafka offset does not stop D", "replay_drill",
+       [("elif oldest[p] > m:", "elif False:")], ["d_missing_kafka_offset_stops"])
+mutant("retention is not checked", "replay_drill",
+       [("if left < min_left_h:", "if False:")], ["d_too_little_retention_stops"])
+mutant("the backup is not compared", "replay_drill",
+       [('if not (r["src"] == r["copy"] == r["restored"]):', "if False:")], ["d_backup_checksum_differs_stops_before_delete"])
+mutant("D starts without --reset-script", "replay_drill",
+       [("if not a.reset_script:", "if False:")], ["d_without_reset_script_refuses"])
+mutant("Connect is scaled back after a failure after the delete", "replay_drill",
+       [("if not self.deleted:  # nothing was deleted", "if True:  # nothing was deleted")],
+       ["d_failure_after_delete_leaves_connect_at_0", "d_reset_failure_after_delete_leaves_connect_at_0"])
+mutant("a failed raise does not stop Connect from starting", "replay_drill",
+       [("if rc != 0 or not out.isdigit():", "if False:"), ("self.new_gen = int(out)", "self.new_gen = int(out or 0)")],
+       ["d_failure_after_delete_leaves_connect_at_0"])
+mutant("the reset may move a partition forward", "replay_drill",
+       [("return {p: min(committed.get(p, m), m) for p, m in minoff.items()}", "return dict(minoff)")],
+       ["d_reset_is_never_forward"])
+mutant("the replay drill ignores the lock", "replay_drill",
+       [("        lock.acquire()\n    except (keeper_hit.LockBusy, chaos.RunError) as e:", "        pass\n    except (keeper_hit.LockBusy, chaos.RunError) as e:")],
+       ["d_lock_refuses_second_run"])
 
 
 # ----------------------------------------------------------------------------------------------------------
