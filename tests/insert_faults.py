@@ -105,6 +105,7 @@ import collections
 import json
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -2523,6 +2524,26 @@ def fault_raise_forgotten(ds, info):
             run(["docker", "start"] + stopped)
 
 
+def operator_call(cmd, timeout):
+    """Runs an operator script and keeps the call, its exit status, stdout and stderr, whole, in
+    LOG_DIR/operator-scripts.log, also when it does not end in time."""
+    def text(x):
+        return x.decode(errors="replace") if isinstance(x, bytes) else x or ""
+    t0, status, out, err = time.time(), "not started", "", ""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        status, out, err = p.returncode, p.stdout, p.stderr
+        return p
+    except subprocess.TimeoutExpired as e:
+        status, out, err = "none: stopped after %d s" % timeout, text(e.stdout), text(e.stderr)
+        raise
+    finally:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(os.path.join(LOG_DIR, "operator-scripts.log"), "a") as fh:
+            fh.write("##### %s %s\n$ %s\nexit %s after %.1f s\n--- stdout\n%s\n--- stderr\n%s\n" % (
+                utc_now(), LOG_LABEL, shlex.join(cmd), status, time.time() - t0, out, err))
+
+
 VERIFY = os.path.join(ROOT, "clickhouse", "verify_rollups.sh")  # read-only; the operator's last step
 VERIFY_RETRY_S = 30
 
@@ -2545,7 +2566,7 @@ def verify_rollups(hour, start=None):
     cmd = verify_command(hour, start)
     for attempt in (1, 2):
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            p = operator_call(cmd, 600)
         except (OSError, subprocess.TimeoutExpired) as e:
             return None, ["delete-and-replay: ERROR: verify_rollups.sh did not run: %s" % e]
         out = (p.stdout + p.stderr).strip()[-900:]
@@ -2569,7 +2590,7 @@ def replay_offsets(hour, *options, ok=(0,)):
     if not os.path.exists(REPLAY):
         raise Fail("%s is missing: this tree has no script for the replay" % REPLAY)
     cmd = [REPLAY, "--docker", "--project", prefix(), "--from", server_hour(hour)] + list(options)
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    p = operator_call(cmd, 600)
     if p.returncode not in ok:
         raise Fail("replay_offsets.sh %s: exit %d: %s" % (" ".join(options), p.returncode, p.stderr.strip()[-900:]))
     return p.returncode, replay_table(p.stdout), p.stderr.strip()
@@ -3203,7 +3224,7 @@ def raise_generation(reason, wait_minutes=0):
         raise Fail("%s is missing: this tree has no migration 0217 (sanzu.sink_generation)" % RAISE)
     cmd = [RAISE, "--docker", "--project", prefix(), "--reason", reason] + (
         [] if wait_minutes is None else ["--wait-minutes", str(wait_minutes)])
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    p = operator_call(cmd, 300)
     out = p.stdout.strip()
     if p.returncode or not out.isdigit():
         raise Fail("raise_generation.sh exit %d (%s): %s" % (
