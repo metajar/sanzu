@@ -32,7 +32,7 @@ The MVs see new inserts only. Rows already in `flows` when the migrations ran ar
 
 ### Views of your own on flows_local
 
-**Unreleased: exactly-once delivery mode only.** The sink checks that every INSERT left a part in the tables of `rollup_tables` and in the two shipped sketches (`flows_distinct_5m_local`, `flows_distinct_1h_local`). The target of a view of your own is compared only where it has a part; a missing part means nothing there, because the view may filter rows. The sink says so once per table in its log (WARN). If your view has no filter, so that every INSERT gives it a row, name its target in `rollup_tables` and it is checked and repaired like the shipped ones. (Code on am/sink-fake-generation, not merged.)
+**Unreleased: exactly-once delivery mode only.** The sink checks that every INSERT left a part in the tables of `rollup_tables` and in the two shipped sketches (`flows_distinct_5m_local`, `flows_distinct_1h_local`). The target of a view of your own is compared only where it has a part; a missing part means nothing there, because the view may filter rows. The sink says so once per table in its log (WARN). If your view has no filter, so that every INSERT gives it a row, name its target in `rollup_tables` and it is checked and repaired like the shipped ones.
 
 ## Columns
 
