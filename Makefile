@@ -139,6 +139,10 @@ test-provenance: up ## Start the stack, then check every stored flow names its f
 test-exactly-once-schema: up ## Start the stack, then check the exactly-once schema: prov_bm projection, dedup window, sharding key, scheduled provenance duplicate check and its alert (leaves it running)
 	tests/exactly_once_schema.sh
 
+.PHONY: test-migrate-2shard
+test-migrate-2shard: ## Needs Docker, NOT run by make test/check: migrate.sh on 2 shards x 2 replicas in its own Compose project (the old runner shows the defect, the new one fixes it); tests/migrate_2shard.sh --help
+	tests/migrate_2shard.sh
+
 .PHONY: test-sink-generation
 test-sink-generation: up ## Start the stack, then check sanzu.sink_generation and clickhouse/raise_generation.sh: refusals, raise, a replica that does not follow (stops and restarts Connect; leaves the stack running)
 	tests/sink_generation.sh live
