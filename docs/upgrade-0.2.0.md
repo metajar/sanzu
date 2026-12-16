@@ -225,21 +225,6 @@ If `helm upgrade` fails, leave Connect stopped, read the migration Job
 Migrations already applied stay applied. A Job that says a replica has no storage policy `sanzu_tiered` means step 6 did
 not finish.
 
-**With a lot of raw data the first run can fail with `TIMEOUT_EXCEEDED`**, or the Job reaches its 20 minutes
-(`DeadlineExceeded`, and its log can be gone): ClickHouse is still building the new index and projection on the stored
-rows, and a later migration waits only 180 s for that. Nothing is lost. Leave Connect stopped, wait for the end with the
-commands below, then run the same `helm upgrade` again. Kafka keeps the flows meanwhile, for its retention time.
-
-```sh
-for p in $(chi_pods); do
-  until n=$(chq $p "SELECT count() FROM system.mutations WHERE database = 'sanzu' AND NOT is_done") && [ "$n" = 0 ]; do
-    echo "$p: ${n:-no answer}, still working"; sleep 30
-  done
-done
-```
-
-If the number does not go down for a long time, `latest_fail_reason` in `system.mutations` says why.
-
 The upgrade also replaces the collector: goflow2 is now the Sanzu build, with `goflow2.producer.closeTimeout` `60s` and
 `goflow2.terminationGracePeriodSeconds` `90` (the pod's `terminationGracePeriodSeconds`; the chart refuses a
 closeTimeout that is not below it). A goflow2 pod can therefore take longer to stop than before.
@@ -316,17 +301,6 @@ This gives every replica the storage policy `sanzu_tiered` and the cold volume, 
 only once they have completed. It also replaces goflow2 with the Sanzu build (`-transport.kafka.closetimeout=60s`,
 `stop_grace_period: 90s`), so UDP sent while it restarts is lost. If it fails, `dc logs clickhouse-migrate` says why;
 fix that and run `make up` again.
-
-`TIMEOUT_EXCEEDED` there means that ClickHouse is still building the new index and projection on the stored rows
-([Helm step 8](#8-upgrade-connect-starts-again)). Nothing is lost. Leave Connect stopped, wait, then run `make up` again:
-
-```sh
-for h in clickhouse-01 clickhouse-02; do
-  until n=$(dc exec -T $h clickhouse-client -q "SELECT count() FROM system.mutations WHERE database = 'sanzu' AND NOT is_done") && [ "$n" = 0 ]; do
-    echo "$h: ${n:-no answer}, still working"; sleep 30
-  done
-done
-```
 
 ### 4. Restart ClickHouse, then Connect
 
