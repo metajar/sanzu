@@ -867,6 +867,8 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 **Check.** Which hours: `SELECT hour, raw_rows, distinct_offsets, duplicate_rows FROM sanzu.provenance_check WHERE duplicate_rows > 0 ORDER BY check_time DESC LIMIT 20` on the replica. Which pairs: the provenance audit ([schema.md](schema.md#audit)). Likely causes: Connect ran in at-least-once mode, or an older version beside a newer one, during a rolling update; a manual INSERT or a DLQ replay of decode records (those get new offsets and are stored again, so they are not duplicates by this check; a replay with `--include-legacy` or `--include-batched` can be); a consumer group reset while the deduplication window had expired and raw rows had expired too.
 
+**`kind="cross_shard"`:** records are stored on more than one shard (`sanzu.provenance_cross_shard`, migration 0220). Each shard alone is right, but every query on `sanzu.flows` and the rollups counts those flows more than once, and `SanzuRollupMismatch` does not fire. Likely cause: the shard count or weights changed while Connect was running. Hours: `SELECT hour, argMax(cross_shard_copies, check_time) AS copies FROM sanzu.provenance_cross_shard GROUP BY hour HAVING copies > 0` on a replica of shard 1; records: `clickhouse/audit/provenance.py`, which reads all shards.
+
 **Panels.** *Pipeline health*, row *Provenance* (collapsed).
 
 **Act.** Find the cause first; stop it if it continues (scale Connect to 0, fix the mode or version, scale up). There is no tested procedure for removing duplicate raw rows. Leave them, record the hours, and rebuild the rollups of those hours only once raw is right. The alert clears 3 days after the last bad hour.
@@ -877,7 +879,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 **Meaning.** No provenance check was recorded on a replica for more than an hour (it runs every 15 minutes), so a duplicate stored there would go unnoticed. A very large age means no check was ever recorded.
 
-**Impact on accuracy.** None directly: the guarantee is not being watched on that replica.
+**Impact on accuracy.** None directly: the guarantee is not being watched on that replica. It covers both views, `provenance_check_mv` and `provenance_cross_shard_mv`. The second one fails on purpose while a shard does not answer or all its replicas are more than 5 minutes behind: bring the shard back first.
 
 **Check.** On that replica, `SELECT status, exception, last_success_time FROM system.view_refreshes WHERE view = 'provenance_check_mv'`.
 
