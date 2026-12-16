@@ -580,7 +580,7 @@ func (m *metrics) RowAgeLimit(rawTTL, limit float64) {
 	m.ageLimit.SetFloat64(limit)
 }
 
-// WindowReads: reads of the INSERT history (units, units_partial) and of the deduplication records
+// WindowReads: reads of the INSERT history (units, units_partial, units_short, layout_unread) and of the deduplication records
 // (stats, edges); sink.WindowMetrics.
 func (m *metrics) WindowReads(kind string, n int) { m.window.Incr(int64(n), kind) }
 
