@@ -181,6 +181,10 @@ func (f *fakeCH) diskLoss(reps []string, r *rand.Rand) map[identity]bool {
 			if j == 0 {
 				f.disk.onlyCopy++
 				f.diskOnlyCopyLog(p)
+				if f.truth.diskLostTok == nil {
+					f.truth.diskLostTok = map[bkey]bool{}
+				}
+				f.truth.diskLostTok[k] = true // this token's raw part lost its only copy
 				for _, row := range p.rows {
 					id := identity{row.p, row.o, row.t}
 					gone[id] = true

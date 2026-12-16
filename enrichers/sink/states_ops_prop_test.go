@@ -1446,8 +1446,12 @@ func TestPowerLossUnitReusedDuplicateIsStrict(t *testing.T) {
 		unit2 int
 	}{
 		{"all conditions", func(f *fakeCH) {}, true, 3},
-		{"one process sent both numbers", func(f *fakeCH) { f.truth.sent[bkey{0, day, tok(3)}][6] = false }, false, 3},
-		{"no row of the reused unit lost with the disk", func(f *fakeCH) { delete(f.truth.diskRaws, identity{0, 30, 100}) }, false, 3},
+		{"the same processes sent both numbers", func(f *fakeCH) {
+			f.truth.sent[bkey{0, day, tok(3)}][6] = false
+			f.truth.sent[bkey{0, day, tok(2)}][5] = false
+		}, false, 3},
+		{"the older process sent both, a new one sent the reused number", func(f *fakeCH) { f.truth.sent[bkey{0, day, tok(2)}][5] = false }, true, 3},
+		{"no row of the reused unit lost with the disk", func(f *fakeCH) { delete(f.truth.diskLostTok, bkey{0, day, tok(2)}) }, false, 3},
 		{"the reuse was excused by evidence, not by a lost log", func(f *fakeCH) { f.truth.reuseRule[bkey{0, day, tok(2)}] = "" }, false, 3},
 		{"the same unit number twice", func(f *fakeCH) {}, false, 2},
 	} {
@@ -1461,9 +1465,7 @@ func TestPowerLossUnitReusedDuplicateIsStrict(t *testing.T) {
 			if tc.unit2 == 2 {
 				f.parts[1].id = 2
 			}
-			lost := identity{0, 30, 100}
-			f.truth.raw[bkey{0, day, tok(2)}] = []identity{lost, {0, 40, 101}}
-			f.truth.diskRaws[lost] = f.clock.Now()
+			f.truth.diskLostTok = map[bkey]bool{{0, day, tok(2)}: true}
 			f.truth.reuseRule = map[bkey]string{{0, day, tok(2)}: "replica_silent_or_just_back"}
 			f.truth.sent[bkey{0, day, tok(2)}] = map[int]bool{6: false}
 			f.truth.sent[bkey{0, day, tok(tc.unit2)}] = map[int]bool{5: false}

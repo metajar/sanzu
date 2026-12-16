@@ -487,12 +487,7 @@ func (f *fakeCH) dupPowerLossUnitReuse(id identity) bool {
 	}
 	lostReused := false
 	for _, k := range ks {
-		lost := false
-		for _, x := range f.truth.raw[k] {
-			if _, ok := f.truth.diskRaws[x]; ok {
-				lost = true
-			}
-		}
+		lost := f.truth.diskLostTok[k]
 		switch f.truth.reuseRule[k] {
 		case "replica_silent_or_just_back", "query_log_lost_everywhere", "query_log_crash", failedRowGone:
 			lostReused = lostReused || lost
@@ -501,10 +496,22 @@ func (f *fakeCH) dupPowerLossUnitReuse(id identity) bool {
 	if !lostReused {
 		return false
 	}
-	for p0 := range f.truth.sent[ks[0]] {
-		if _, same := f.truth.sent[ks[1]][p0]; same {
-			return false // one process sent both numbers
+	// different senders: the reused number was sent by a process that never sent the other number (the process that sent
+	// the number's first life may have sent the other one too: it is the new process that makes the duplicate)
+	for _, a := range ks {
+		b := ks[0]
+		if a == ks[0] {
+			b = ks[1]
+		}
+		for p0 := range f.truth.sent[a] {
+			if _, also := f.truth.sent[b][p0]; !also {
+				if f.truth.dupUnitRows == nil {
+					f.truth.dupUnitRows = map[identity]bool{}
+				}
+				f.truth.dupUnitRows[id] = true // the rollups follow raw for this very row (rollupVerdict)
+				return true
+			}
 		}
 	}
-	return true
+	return false
 }
