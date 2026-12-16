@@ -2818,7 +2818,11 @@ def dedup_window_seconds():
 def fault_shard_down(ds, info):
     """Both replicas of shard 2 stopped for longer than the deduplication records live (and than visibility_timeout,
     60 min), while records for both shards keep coming. A sink that gave up waiting, or that took an old record for
-    an expired one, would commit past shard 2's records or store them twice afterwards."""
+    an expired one, would commit past shard 2's records or store them twice afterwards.
+    Shard 1 may stand still meanwhile, and that is no violation: "not stored" needs a complete view of EVERY shard, because
+    after a change of the layout a row can lie on another shard than its own. So with shard 2 silent the sink cannot say of
+    shard 1's records either that they are missing, and stores none. What is asked of shard 1 is that it answers during the
+    whole outage (the hold comes from shard 2, not from a dead stack) and that it, like shard 2, grows afterwards."""
     bad = info.setdefault("violations", [])
     window = dedup_window_seconds()
     down_s = int(os.environ.get("SHARD_DOWN_S") or window + 300)
@@ -2839,6 +2843,8 @@ def fault_shard_down(ds, info):
                              "shard_1_rows": shard_1}
     reasons, longest, passed = {}, {}, {}
     cids = [container(r) for r in REPLICAS[2:]]
+    silent = []  # seconds into the outage at which shard 1 did not answer, asked twice
+    watch = info["hold_watch"] = HoldWatch()
     try:
         run(["docker", "stop", "-t", "60"] + cids, timeout=180)
         t0, step = time.time(), 1
@@ -2849,8 +2855,16 @@ def fault_shard_down(ds, info):
                     if (p + o) % 2:  # the sharding key is kafka_partition + kafka_offset, both weights 1
                         waiting[p] = min(o, waiting.get(p, o))
                 step += 1
-            n = int(ch(on_shard_1))
-            if n != shard_1[-1][1]:
+            n = None
+            for _ in range(2):
+                try:
+                    n = int(ch(on_shard_1))
+                    break
+                except (Fail, OSError, ValueError, subprocess.SubprocessError):
+                    time.sleep(2)
+            if n is None:
+                silent.append(round(time.time() - t0))
+            elif n != shard_1[-1][1]:
                 shard_1.append([round(time.time() - t0), n])
             blocked = blocked_now()
             if blocked is not None:  # None: no answer, the last one stands
@@ -2867,7 +2881,10 @@ def fault_shard_down(ds, info):
                     passed.setdefault(p, "offset %d committed, past %d, after %d s" % (committed[p], o, time.time() - t0))
             time.sleep(15)
         note["down_for_s"] = round(time.time() - t0)
+        at_return = {1: int(ch(on_shard_1))}
+        samples = watch.stop()
     finally:
+        watch.stop()
         run(["docker", "start"] + cids, timeout=120)
         wait_healthy(*REPLICAS[2:])
     wait("a replica of shard 2 is still read-only", lambda: not any(int(rows(
@@ -2884,8 +2901,30 @@ def fault_shard_down(ds, info):
     if max(longest.values() or [0]) < down_s - min(240, 0.4 * down_s):
         bad.append("shard-down: the longest hold at the end of the outage was %d s, the outage %d s: a hold ended, or Connect "
                    "restarted" % (max(longest.values() or [0]), note["down_for_s"]))
-    if shard_1[-1][1] <= shard_1[0][1]:
-        bad.append("shard-down: shard 1 stored nothing while shard 2 was down")
+    if silent:
+        bad.append("shard-down: shard 1 did not answer its count query %s s into the outage: the hold may not come from shard 2"
+                   % silent)
+    held, fired, problems = judge_alerts(samples)
+    note.update(held_over_120_s=held, alert_fired=fired)
+    bad += ["shard-down: " + x for x in problems]
+    if REASON_SHARD_SILENT not in fired:
+        bad.append("shard-down: %s never fired for reason %s while shard 2 was silent" % (ALERT, REASON_SHARD_SILENT))
+    # what each shard held when shard 2 went down and came back, and what belongs there
+    on_shard_2 = "SELECT count() FROM remote('%s', sanzu.flows_local) WHERE %s" % (REPLICAS[2], ds.where)
+    at_return[2] = int(rows(on_shard_2)[0][0])
+    belongs = {1: sum((p + o) % 2 == 0 for p, o in ds.offset.values()), 2: sum((p + o) % 2 for p, o in ds.offset.values())}
+
+    def both_grew():
+        after = {1: int(ch(on_shard_1)), 2: int(rows(on_shard_2)[0][0])}
+        note["rows_per_shard"] = {"at_return": at_return, "after_the_drain": after, "belong": belongs}
+        return not_grown(at_return, after, belongs)
+    info["after_drain"] = both_grew
+
+
+def not_grown(before, after, belongs):
+    """Problems: a shard that stored nothing after shard 2 was back, unless it held all its records already."""
+    return ["shard-down: shard %d stored nothing after shard 2 was back (%d of %d records)" % (s, after[s], belongs[s])
+            for s in sorted(belongs) if after[s] <= before[s] and before[s] < belongs[s]]
 
 
 MV_MIGRATION = os.environ.get(

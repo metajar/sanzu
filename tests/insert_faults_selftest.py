@@ -223,6 +223,10 @@ for short, starved, want in (([], {c3}, 0), ([("t", 1, 500, 400)], {c3}, 0), ([(
 check([f.way(dict(code=c, unknown_status_logged=u))[:3] for c, u in ((319, True), (159, False), (None, False), (210, False))]
       == ["319", "159", "the", "ano"], "way")
 
+for before, after, want in (({1: 5, 2: 5}, {1: 10, 2: 10}, 0), ({1: 5, 2: 5}, {1: 5, 2: 10}, 1), ({1: 10, 2: 5}, {1: 10, 2: 10}, 0),
+                            ({1: 5, 2: 5}, {1: 5, 2: 5}, 2)):
+    check(len(f.not_grown(before, after, {1: 10, 2: 10})) == want, "not_grown %r %r" % (before, after))
+
 # the alert during a hold: demanded only after a stretch under one reason that is long enough
 def holds(reasons, firing, start=130):
     return [(5 * k, {3: (r, start + 5 * k)} if r else {}, firing(5 * k)) for k, r in enumerate(reasons)]
