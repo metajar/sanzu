@@ -14,6 +14,7 @@ What is classified (see the table in docs and the specification, release-0.2.0-r
   unclear         started inside the gap last_ok..first_bad widened by the clock difference                  no hit
 Anything else with an exception ("other": before the outage, or long after it) is listed, not counted as a hit.
 """
+import calendar
 import json
 import re
 import time
@@ -389,6 +390,240 @@ def context_refusal(wanted, current):
                 f"(raise_generation.sh, verify_rollups.sh, replay_offsets.sh) use the current one: run `kubectl config use-context {wanted}` "
                 f"or drop --context")
     return None
+
+
+# ----------------------------------------------------------------------------------------------------------
+# The last step of restore_drill.py and replay_drill.py: the hours around the stop of Connect
+# (deploy/helm/README.md "Real restore" step 9; plan release-0.2.0-rc2-harness-stophours.md)
+# An INSERT that the stop of Connect cut off can be in raw but not in every rollup; after a raise the sink no longer
+# repairs it. So: wait until Connect is past those hours, verify_rollups.sh, name what is short. Nothing is rebuilt here.
+# ----------------------------------------------------------------------------------------------------------
+STOP_HOURS_EXIT = 3          # the exit status of both drills for "everything else passed, a rebuild is needed"
+STOP_WAIT = 1800             # the hour of the stop has ended plus 30 minutes (replay_offsets.sh --caught-up's margin)
+CAUGHT_UP_LIMIT = 1200       # then --caught-up is asked for 20 more minutes
+BEHIND_WINDOW = 600          # rows that arrived in the last 10 minutes before the stop
+MAX_BACK = 6 * 86400         # verify_rollups.sh refuses older hours (flows_1m keeps 7 days)
+
+
+def hour_start(ts):
+    return int(ts) - int(ts) % 3600
+
+
+def hour_text(ts):
+    return time.strftime("%Y-%m-%d %H:00", time.gmtime(ts))
+
+
+def stop_range(stop_ts, oldest_ts, now_ts, gone_ts=None):
+    """The hours to verify: from the hour before the stop to the end of the hour of the stop (--to exclusive, so it is
+    the start of the hour after it). Earlier if Connect was behind at the stop: from the hour of the oldest raw row that
+    arrived in the last 10 minutes before it (`oldest_ts`, epoch of its time_received, or None). Never before 6 days ago.
+    `stop_ts` is when Connect was told to stop (the start of the range), `gone_ts` when its pods were gone (the end).
+    -> (from_ts, to_ts, note)"""
+    frm = hour_start(stop_ts) - 3600
+    note = ""
+    if oldest_ts is not None and hour_start(oldest_ts) < frm:
+        frm = hour_start(oldest_ts)
+        note = f"Connect was behind at the stop: from the hour of the oldest row that arrived in its last 10 minutes ({hour_text(frm)})"
+    floor = hour_start(now_ts - MAX_BACK) + 3600
+    if frm < floor:
+        frm = floor
+        note = f"cut to {hour_text(frm)}: verify_rollups.sh does not look back more than 6 days"
+    return frm, hour_start(gone_ts or stop_ts) + 3600, note
+
+
+def stop_due(stop_ts):
+    """The earliest time --caught-up can be 0 for the hours around the stop."""
+    return hour_start(stop_ts) + 3600 + STOP_WAIT
+
+
+def stop_hours_announcement(start_ts, delay_s):
+    """Lines for the start of a drill, which stops Connect about `delay_s` seconds after it starts."""
+    stop = start_ts + delay_s
+    end = stop_due(stop)
+    minute = (int(stop) % 3600) // 60
+    best = start_ts + ((40 - minute) % 60) * 60       # the start that puts the stop at about minute 40
+    lines = [f"last step (hours around the stop): Connect stops at about {hour_text(stop)[:-2]}{minute:02d} UTC; the step ends at "
+             f"{time.strftime('%H:%M', time.gmtime(end))} UTC at the earliest ({int((end - start_ts) / 60)} min from the start) "
+             "and then needs up to 20 more minutes. --no-stop-hours skips it."]
+    if not 30 <= minute <= 50:
+        lines.append(f"  the stop falls at minute {minute}: a start at {time.strftime('%H:%M', time.gmtime(best))} UTC puts it at "
+                     "about minute 40, which keeps the wait short")
+    return lines
+
+
+def parse_verify(out):
+    # output of clickhouse/verify_rollups.sh as at 6325894 (branch am/lead-sink-handoff-race)
+    """stdout of verify_rollups.sh: a header, then hour, replica, table, exporter, three numbers (raw minus table; positive:
+    the table is short). -> list of (hour, replica, table, exporter, (n1, n2, n3)). ValueError on a bad line."""
+    rows = []
+    for line in out.splitlines():
+        if not line.strip() or line.startswith("hour\t"):
+            continue
+        f = line.split("\t")
+        if len(f) != 7:
+            raise ValueError(f"not a line of verify_rollups.sh: {line!r}")
+        try:
+            vals = tuple(int(float(x)) for x in f[4:])
+        except ValueError:
+            raise ValueError(f"not numbers: {line!r}") from None
+        rows.append((f[0], f[1], f[2], f[3], vals))
+    return rows
+
+
+def judge_verify(rc, out):
+    """verify_rollups.sh -> {"status": pass | rebuild | fail, "short": [...], "high": [...], "why": text}.
+    0 pass. 1: raw ABOVE a rollup (positive) is "rebuild needed", by itself no failure; a rollup ABOVE raw (negative: rows
+    counted twice, or rows deleted from raw alone) is a failure. 2, 4, 5 or anything else: not checked, a failure."""
+    if rc == 0:
+        return {"status": "pass", "short": [], "high": [], "why": ""}
+    if rc != 1:
+        return {"status": "fail", "short": [], "high": [],
+                "why": f"verify_rollups.sh exit {rc}: not checked (4: an hour has no row anywhere; 5: could not check)"}
+    try:
+        rows = parse_verify(out)
+    except ValueError as e:
+        return {"status": "fail", "short": [], "high": [], "why": f"verify_rollups.sh exit 1, output not understood: {e}"}
+    if not rows:
+        return {"status": "fail", "short": [], "high": [], "why": "verify_rollups.sh exit 1 without a difference on stdout"}
+    high = [r for r in rows if any(v < 0 for v in r[4])]
+    short = [r for r in rows if r not in high]
+    if high:
+        return {"status": "fail", "short": short, "high": high,
+                "why": f"{len(high)} difference(s) with a rollup ABOVE raw (rows counted twice, or deleted from raw alone)"}
+    return {"status": "rebuild", "short": short, "high": [],
+            "why": f"{len(short)} difference(s), every rollup below raw: rebuild needed"}
+
+
+def allowed_from(stderr):
+    """The time replay_offsets.sh --caught-up (at 6325894) names at exit 0: "... is allowed from <time> (<tz>), 60 minutes
+    from now ...". "" if the text is not there."""
+    m = re.search(r"allowed from (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) \(([^)]*)\)", stderr)
+    return f"{m.group(1)} {m.group(2)}" if m else ""
+
+
+REBUILD_BUCKET = {"flows_1m": "toStartOfMinute", "flows_5m": "toStartOfFiveMinute", "flows_1h": "toStartOfHour"}
+
+
+# the two sketch tables: the document's block is written for the 5m table (am/sink-race-docs, 7995cc5); its text says to
+# run it again for the 1h table with toStartOfHour
+SKETCH_BUCKET = {"flows_distinct_5m": "toStartOfFiveMinutes", "flows_distinct_1h": "toStartOfHour"}
+
+
+def rebuild_sql(doc, table):
+    """The documented rebuild block of docs/rollups.md for one table, with the table name and the bucket function changed
+    as the document says: `rebuild-sql` for the three rollups, `sketch-rebuild-sql` for the two sketch tables. None if the
+    document has no block for it."""
+    if table in REBUILD_BUCKET:
+        marker, base, fn, buckets = "rebuild-sql", "flows_1m_local", "toStartOfMinute(", REBUILD_BUCKET
+    elif table in SKETCH_BUCKET:
+        marker, base, fn, buckets = "sketch-rebuild-sql", "flows_distinct_5m_local", "toStartOfFiveMinutes(", SKETCH_BUCKET
+    else:
+        return None
+    m = re.search(r"<!-- " + marker + r"[^>]*-->\s*```sql\n(.*?)```", doc, re.S)
+    if not m:
+        return None
+    return m.group(1).replace(base, f"{table}_local").replace(fn, f"{buckets[table]}(").rstrip()
+
+
+def rebuild_text(judge, frm, to, ns, release, not_before="", doc=""):
+    """What to run for the hours and tables that are short. Nothing is run here."""
+    per = {}
+    for hour, _replica, table, _exp, _vals in judge["short"]:
+        per.setdefault(table, set()).add(hour)
+    lines = ["REBUILD NEEDED (not run by this script): rebuild from raw, docs/rollups.md#rebuild-a-rollup-from-raw, "
+             "deploy/helm/README.md \"Real restore\" step 9" + (f", not before {not_before}" if not_before else "") + ":"]
+    for t in sorted(per):
+        lines.append(f"  table {t}: hours {', '.join(sorted(per[t]))}")
+        sql = rebuild_sql(doc, t)
+        if sql is None:
+            lines.append(f"    docs/rollups.md has no rebuild block for {t}: not printed")
+            continue
+        lines.append("    per shard, on one replica, after SYSTEM SYNC REPLICA sanzu.flows_local:")
+        for hour in sorted(per[t]):
+            start = calendar.timegm(time.strptime(hour[:13], "%Y-%m-%d %H"))
+            a, b = (time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(x)) for x in (start, start + 3600))
+            lines.append(f"    clickhouse-client --param_from='{a}' --param_to='{b}' --multiquery <<'SQL'")
+            lines.extend(sql.splitlines())
+            lines.append("SQL")
+        if t in SKETCH_BUCKET:
+            lines.append("    then, on every replica: SYSTEM REFRESH VIEW sanzu.distinct_reconcile_mv, and check that the newest "
+                         "rows no longer differ")
+    lines.append(f"  then: clickhouse/verify_rollups.sh --helm --namespace {ns} --release {release} --from '{frm}' --to '{to}'")
+    return lines
+
+
+def skipped_text(ns, release, stop_ts, oldest_ts, now_ts, gone_ts=None):
+    """The summary line of --no-stop-hours, with the commands to run later."""
+    f, t, _ = stop_range(stop_ts, oldest_ts, now_ts, gone_ts)
+    frm, to = hour_text(f), hour_text(t)
+    return (f"SKIPPED (--no-stop-hours): the hours around the stop of Connect, {frm} .. {to}, were NOT checked. Run later, "
+            f"not before {time.strftime('%Y-%m-%d %H:%M', time.gmtime(stop_due(gone_ts or stop_ts)))} UTC: "
+            f"clickhouse/replay_offsets.sh --helm --namespace {ns} --release {release} --caught-up --from '{frm}' --to '{to}' "
+            f"until it gives 0, then clickhouse/verify_rollups.sh --helm --namespace {ns} --release {release} "
+            f"--from '{frm}' --to '{to}'")
+
+
+# ----------------------------------------------------------------------------------------------------------
+# Gates of both drills before Connect is stopped
+# ----------------------------------------------------------------------------------------------------------
+LAG_OK = 3000      # --lag-ok: records of lag that count as caught up
+LAG_WAIT = 60      # with traffic running the lag is never 0: wait this long for one reading at or below the limit
+
+
+def lag_gate(read_lag, limit, now, sleep):
+    """read_lag() -> the group's lag (sum of pending). -> (ok, last reading). The drills start only when Connect has caught
+    up: the query for "behind" cannot see rows that a merge has already rewritten."""
+    start = now()
+    while True:
+        lag = read_lag()
+        if lag <= limit:
+            return True, lag
+        if now() - start >= LAG_WAIT:
+            return False, lag
+        sleep(5)
+
+
+def lag_text(lag, limit):
+    return f"Connect is behind (lag {lag}, limit {limit}): wait until it has caught up, then start again"
+
+
+def stop_hours_step(stop_ts, oldest_ts, now, sleep, script, add, log, ns, release, gone_ts=None, doc=""):
+    """The step itself. script(name, args) -> (rc, stdout, stderr) runs a script of the sink; add(name, ok, detail) records
+    a check. -> "pass" | "rebuild" | "fail"."""
+    f, t, note = stop_range(stop_ts, oldest_ts, now(), gone_ts)
+    frm, to = hour_text(f), hour_text(t)
+    log(f"HOURS AROUND THE STOP: {frm} .. {to} (stop at {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime(stop_ts))} UTC)"
+        + (f"; {note}" if note else ""))
+    due = stop_due(gone_ts or stop_ts)
+    while now() < due:
+        log(f"   waiting for the end of the hour of the stop + 30 minutes: {int(due - now())} s")
+        sleep(min(60, max(1, due - now())))
+    deadline = now() + CAUGHT_UP_LIMIT
+    while True:
+        rc, out, err = script("replay_offsets.sh", ["--caught-up", "--from", frm, "--to", to])
+        if rc == 0:
+            break
+        if rc != 1 or now() >= deadline:
+            add("hours around the stop: replay_offsets.sh --caught-up gives 0", False,
+                f"exit {rc} after {'the limit of 20 minutes' if rc == 1 else 'an error'}: {(err or out).strip()[-300:]}")
+            return "fail"
+        log(f"   --caught-up: not yet ({err.strip()[-120:]})")
+        sleep(60)
+    add("hours around the stop: replay_offsets.sh --caught-up gives 0", True, f"{frm} .. {to}")
+    not_before = allowed_from(err) or "the time replay_offsets.sh --caught-up printed"
+    rc, out, err = script("verify_rollups.sh", ["--from", frm, "--to", to])
+    j = judge_verify(rc, out)
+    for r in j["short"] + j["high"]:
+        log(f"   {r[0]}  {r[1]}  {r[2]}  exporter {r[3]}  raw minus table {r[4]}" + ("   <-- ABOVE raw" if r in j["high"] else ""))
+    if j["status"] == "pass":
+        add("hours around the stop: verify_rollups.sh gives 0", True, f"{frm} .. {to}")
+    elif j["status"] == "rebuild":
+        log("  " + j["why"])
+        for l in rebuild_text(j, frm, to, ns, release, not_before, doc):
+            log("  " + l)
+    else:
+        add("hours around the stop: verify_rollups.sh gives 0 (or only shortfalls)", False, j["why"] + f" {err.strip()[-200:]}")
+    return j["status"]
 
 
 # ----------------------------------------------------------------------------------------------------------

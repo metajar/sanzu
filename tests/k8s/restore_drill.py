@@ -15,6 +15,8 @@ The real drill (--yes-destroy-rollups), in this order, following deploy/helm/REA
 docs/rollups.md "Rebuild a rollup from raw" (no invented procedure):
   1. run the backup CronJob on demand (kubectl create job --from=cronjob/...) and wait for it;
   2. record flow counts per 5-minute and per hour bucket for flows_5m, flows_1h and raw, on every replica;
+  Before that, in the preflight and again directly before step 3: the group's lag at or below --lag-ok (within 60 s)
+  (the dry run only says the lag).
   3. scale Connect to 0 (Kafka keeps the traffic; docs/rollups.md: "nothing is writing into the range"), then
      TRUNCATE TABLE sanzu.flows_5m_local / flows_1h_local ON CLUSTER ... SYNC and RESTORE them FROM S3(sanzu_backup, ...);
   4. close the gap: buckets newer than the backup are missing from the restored rollups, so rebuild whole hours
@@ -30,10 +32,17 @@ docs/rollups.md "Rebuild a rollup from raw" (no invented procedure):
      (the 15-minute hold included), then check: restored
      buckets equal what they were before, rollups = raw for every complete bucket on every replica, provenance 0/0,
      no "claim is waiting", ingestion advancing.
+  6. last step (unless --no-stop-hours): the hours around the stop of Connect (the hour before it up to the end of its
+     hour; earlier if Connect was behind; never before 6 days ago): wait until the hour of the stop has ended + 30 minutes,
+     replay_offsets.sh --caught-up until 0 (20 more minutes at most), then verify_rollups.sh for them. A rollup below raw
+     is "rebuild needed": named, commands printed, nothing rebuilt here, exit 3. A rollup above raw fails the drill.
+     The real drill needs replay_offsets.sh and verify_rollups.sh in --scripts-dir (else it refuses to start) unless
+     --no-stop-hours; the expected end is printed at the start: start so that the stop falls at about minute 40.
 flows_1m (7-day TTL) is not in the backup and is not touched. Raw is not touched and is not in the backup.
 "claim is waiting" lines from the start of Connect until 5 minutes after the hold are expected (the sink holds until the
 raised generation is usable) and are counted apart; later ones fail the check.
-Exit status: 0 every check passed, 1 a check failed, 2 the drill itself failed (the state is printed) or another run holds
+Exit status: 0 every check passed, 1 a check failed, 3 every check passed but a rebuild is needed (hours around the stop),
+2 the drill itself failed (the state is printed) or another run holds
 the lock ConfigMap sanzu-test-lock (shared with chaos.py and replay_drill.py).
 Results: docs/benchmarks/results/k8s-restore-drill-<UTC time>-{dry-run,drill}.{txt,json}
 """
@@ -189,6 +198,46 @@ class Drill:
             args += ["--secret", self.a.secret]
         return args + (["--check"] if check else ["--reason", "rollup restore drill"])
 
+    def run_script(self, name, args, run=subprocess.run):
+        """A script of the sink in --scripts-dir with the usual arguments. -> (rc, stdout, stderr)."""
+        cmd = [os.path.join(self.a.scripts_dir, name), "--helm", "--namespace", self.cl.ns, "--release", self.a.release]
+        if self.a.chi:
+            cmd += ["--chi", self.a.chi]
+        if self.a.secret:
+            cmd += ["--secret", self.a.secret]
+        p = run(cmd + args, capture_output=True, text=True, timeout=7200)
+        return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+    def oldest_recent_raw(self, since):
+        """Epoch of time_received of the oldest raw row in a part written since `since` (Connect behind), over the shards;
+        None if there is none. Only inserted parts count (level = 0), not merged ones: a row that a merge has already
+        rewritten is not seen, so this can under-read. Read before the stop."""
+        best = None
+        for (shard, replica), pod in sorted(self.lab.ch_ready_pods().items()):
+            if replica != min(r for (sh, r) in self.lab.ch_ready_pods() if sh == shard):
+                continue
+            r = self.ch(pod, "SELECT count(), toUnixTimestamp(min(time_received)) FROM sanzu.flows_local WHERE _part IN "
+                             "(SELECT name FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' AND active AND level = 0 "
+                             f"AND modification_time >= toDateTime({int(since)}))")[0]
+            if int(r[0]) > 0:
+                best = int(r[1]) if best is None else min(best, int(r[1]))
+        return best
+
+    def stop_hours(self):
+        """The last step (shared code in keeper_hit.py): the hours around the stop of Connect."""
+        a = self.a
+        self.rebuild_needed = False
+        if a.no_stop_hours:
+            self.skipped = keeper_hit.skipped_text(self.cl.ns, a.release, self.stop_ts, self.stop_oldest, now(), getattr(self, "gone_ts", None))
+            log(self.skipped)
+            self.info["stop_hours"] = "skipped (--no-stop-hours)"
+            return
+        status = keeper_hit.stop_hours_step(self.stop_ts, self.stop_oldest, now, time.sleep, self.run_script, self.add,
+                                            log, self.cl.ns, a.release,
+                                            gone_ts=getattr(self, "gone_ts", None), doc=self.rollups_doc())
+        self.rebuild_needed = status == "rebuild"
+        self.info["stop_hours"] = status
+
     def raise_generation(self, run=subprocess.run):
         """Step 4b. Connect is at 0 and the rollups are rebuilt. On any failure Connect must not start:
         self.hold_connect is set before the script runs and cleared only when the raise and --check succeeded."""
@@ -294,9 +343,30 @@ class Drill:
                      f"{len(got)} columns from the block, {len(want)} in the table" +
                      ("" if want == got else f"; differ: {set(want) ^ set(got)}"))
         self.blocks = blocks
+        self.ready_to_stop()
+
+    def rollups_doc(self):
+        with open(os.path.join(ROOT, "docs", "rollups.md")) as f:
+            return f.read()
+
+    def lag_state(self):
+        return keeper_hit.lag_gate(
+            lambda: sum(max(0, v) for v in self.lab.kafka.read()["pending"].values()), self.a.lag_ok, now, time.sleep)
+
+    def ready_to_stop(self):
+        """In the preflight: Connect has caught up. The dry run only says the lag."""
+        ok, lag = self.lag_state()
+        if self.a.dry_run:
+            log(f"  note  Connect's lag {lag} (limit {self.a.lag_ok}){'' if ok else ': the real drill would refuse to start'}")
+            return
+        if not ok:
+            raise RunError(keeper_hit.lag_text(lag, self.a.lag_ok))
 
     def plan(self):
         log("PLAN" + (" (dry run: only the read-only checks below run)" if self.a.dry_run else ""))
+        if not self.a.no_stop_hours:
+            log("   last step: the hours around the stop of Connect (wait to the end of its hour + 30 minutes, replay_offsets.sh "
+                "--caught-up, verify_rollups.sh; a short rollup: exit 3, commands printed)")
         steps = [
             f"1. kubectl create job --from=cronjob/{self.a.backup_cronjob}, wait up to {self.a.backup_timeout}s, take the backup id from its log",
             "2. record flows_5m / flows_1h / raw counts per bucket on every replica",
@@ -339,10 +409,15 @@ class Drill:
         if bad:
             raise RunError("the rollups already differ from raw before the drill: stop here (docs/rollups.md reconciliation)")
         # 3. stop writers, truncate, restore
+        ok, lag = self.lag_state()   # again, after the backup: directly before the stop
+        if not ok:
+            raise RunError(keeper_hit.lag_text(lag, a.lag_ok))
+        self.stop_oldest = None if a.no_stop_hours else self.oldest_recent_raw(now() - keeper_hit.BEHIND_WINDOW)
+        self.stop_ts = now()
         log(f"3. scale {a.connect_deploy} to 0, TRUNCATE + RESTORE")
         cl.k("-n", cl.ns, "scale", f"deploy/{a.connect_deploy}", "--replicas=0")
         self.scaled_down = True
-        self.wait_no_connect()
+        self.wait_stopped()
         self.wait_queues()
         # From here on the rollups are incomplete: Connect starts only after a completed raise (step 4b). hold_connect is
         # cleared by raise_generation() alone.
@@ -384,6 +459,8 @@ class Drill:
         self.wait_backlog()
         cutoff_now = int(now()) - a.margin
         post = self.audit("after the drill", pre=pre, cutoff_before=cutoff_bk, cutoff_now=cutoff_now)
+        log("6. the hours around the stop of Connect")
+        self.stop_hours()
         self.info.update({"before": {"cells": sum(len(d[t]) for d in pre["replicas"].values() for t in TABLES)},
                           "rebuild_range": params})
         return post
@@ -395,6 +472,18 @@ class Drill:
                 return
             time.sleep(3)
         raise RunError("Connect pods still present 300s after scale to 0")
+
+    def wait_stopped(self):
+        """Until the last Connect pod is gone and no sanzu_ingest INSERT runs on any replica. Sets gone_ts: the stop is an
+        interval, and an INSERT that was cut off can belong to the hour in which it ends."""
+        self.wait_no_connect()
+        t = now()
+        while any(int(self.ch(pod, "SELECT count() FROM system.processes WHERE user = 'sanzu_ingest'")[0][0])
+                  for pod in self.lab.ch_ready_pods().values()):
+            if now() - t >= 120:
+                raise RunError("a sanzu_ingest INSERT is still running on a replica 120s after Connect was gone")
+            time.sleep(5)
+        self.gone_ts = now()
 
     def wait_queues(self):
         t = now()
@@ -448,15 +537,36 @@ def hold_reason_generation(line):
     return re.search(r"""\breason["']?[=:]\s*["']?generation\b""", line) is not None
 
 
+def finish(rc, checks, d):
+    """The exit status and the last lines: a failed run or check wins; then "rebuild needed"; the skip is said always.
+    -> (rc, [line])"""
+    lines = []
+    if rc == 0 and not all(ok for _, ok, _ in checks):
+        rc = 1
+    if getattr(d, "rebuild_needed", False):
+        if rc == 0:
+            rc = keeper_hit.STOP_HOURS_EXIT
+        lines.append(f"REBUILD NEEDED (hours around the stop, commands above): exit {rc}")
+    if getattr(d, "skipped", ""):
+        lines.append("NOTE: " + d.skipped)
+    return rc, lines
+
+
 def refusal(a, script):
-    """The real drill raises the generation: without the sink's script it does not start (nothing is contacted)."""
+    """The real drill raises the generation, and checks the hours around the stop with replay_offsets.sh and
+    verify_rollups.sh: without the sink's scripts it does not start (nothing is contacted)."""
     if not a.dry_run and not os.access(script, os.X_OK):
         return (f"the real drill raises the generation and {script} is not in the tree (--scripts-dir): "
                 "not in the tree. Nothing was changed.")
+    if not a.dry_run and not getattr(a, "no_stop_hours", False):
+        gone = [n for n in ("replay_offsets.sh", "verify_rollups.sh") if not os.access(os.path.join(os.path.dirname(script), n), os.X_OK)]
+        if gone:
+            return (f"the last step (hours around the stop) needs {', '.join(gone)} in --scripts-dir: not in the tree "
+                    "(or give --no-stop-hours). Nothing was changed.")
     return None
 
 
-def main():
+def main(argv=None, make_drill=None, make_streamer=None):
     ap = chaos.build_parser(positional=False)
     ap.add_argument("--dry-run", action="store_true", help="default: the plan and the read-only checks only")
     ap.add_argument("--yes-destroy-rollups", action="store_true",
@@ -469,17 +579,20 @@ def main():
     ap.add_argument("--chi", default="", help="ClickHouseInstallation name for raise_generation.sh, if not the release's")
     ap.add_argument("--secret", default="", help="Secret with admin-password for raise_generation.sh, if not the default")
     ap.add_argument("--scripts-dir", default=os.path.join(ROOT, "clickhouse"), help="where raise_generation.sh is")
+    ap.add_argument("--no-stop-hours", action="store_true",
+                    help="skip the last step (hours around the stop of Connect); the summary says so, with the commands to run later")
     ap.add_argument("--margin", type=int, default=300, help="seconds before a bucket's end that count as late rows")
     ap.add_argument("--advance-wait", type=int, default=60, help="seconds to watch that ingestion advances")
-    ap.add_argument("--lag-ok", type=int, default=3000, help="records of lag that count as caught up")
-    a = ap.parse_args()
+    ap.add_argument("--lag-ok", type=int, default=keeper_hit.LAG_OK,
+                    help="records of lag that count as caught up (also: the real drill does not stop Connect above it)")
+    a = ap.parse_args(argv)
     a.gen = ""
     a.dry_run = not a.yes_destroy_rollups
     a.tmpdir = os.environ.get("TMPDIR", "/tmp")
     os.makedirs(a.results, exist_ok=True)
     mode = "dry-run" if a.dry_run else "drill"
     prefix = os.path.join(a.results, f"k8s-restore-drill-{chaos.stamp()}-{mode}")
-    d = Drill(a)
+    d = (make_drill or Drill)(a)
     d.scaled_down = False
     d.hold_connect = False
     d.step = "-"
@@ -500,10 +613,13 @@ def main():
     rc = 0
     try:
         log(f"===== restore drill ({mode}) =====")
-        streamer = chaos.LogStreamer(d.cl, prefix + "-connect", a.connect_selector)
+        streamer = (make_streamer or chaos.LogStreamer)(d.cl, prefix + "-connect", a.connect_selector)
         streamer.start()
         d.preflight()
         d.plan()
+        if not a.dry_run and not a.no_stop_hours:
+            for l in keeper_hit.stop_hours_announcement(now(), 900):   # a guess: the backup job and the counts come first
+                log(l)
         if a.dry_run:
             cutoff = int(now()) - a.margin
             d.audit("dry run: the live system, read only", cutoff_now=cutoff)
@@ -528,8 +644,9 @@ def main():
     log("RESULTS " + mode)
     for n, ok, detail in d.checks:
         log(f"  {'PASS' if ok else 'FAIL'}  {n}")
-    if rc == 0 and not all(ok for _, ok, _ in d.checks):
-        rc = 1
+    rc, last = finish(rc, d.checks, d)
+    for line in last:
+        log(line)
     with open(prefix + ".txt", "w") as f:
         f.write("\n".join(chaos.REPORT.lines) + "\n")
     with open(prefix + ".json", "w") as f:
