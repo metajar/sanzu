@@ -915,8 +915,8 @@ func TestVanishedRowBesideAForeignOneThatShows(t *testing.T) {
 	}
 }
 
-// After the settle of a foreign row the claim may still have to wait: for the commit evidence of a unit, or for two
-// answers with the same units. Both show in the gauge, and the claim goes on when they end.
+// A foreign row makes the claim wait: for its settle, then perhaps for the commit evidence of a unit, or for two
+// answers with the same units. All show in the gauge, and the claim goes on when they end.
 func TestVanishedRowWaitsVisibly(t *testing.T) {
 	ends := func(t *testing.T, w *Sink, run *claimRun) {
 		t.Helper()
@@ -925,6 +925,24 @@ func TestVanishedRowWaitsVisibly(t *testing.T) {
 			t.Error("still blocked after the claim ended")
 		}
 	}
+	t.Run("the settle itself", func(t *testing.T) {
+		// one takes 10 s; repeated ones (a send that went stale, the halves of a rejected INSERT) add up
+		g := newGenEnv(t)
+		g.mustStore(0, 2, 2, t0+600)
+		w, _ := g.sink(Variant{})
+		shown := 0
+		g.ch.afterDetail = func() {
+			if w.isBlocked(0) {
+				shown++
+			}
+		}
+		run := g.start(w, 1, span{0, 9})
+		ends(t, w, run)
+		if shown == 0 {
+			t.Error("the gauge did not show the settle")
+		}
+		g.rollupIs(0, 9, 1)
+	})
 	t.Run("a unit without commit evidence", func(t *testing.T) {
 		g := newGenEnv(t)
 		g.mustStore(0, 2, 2, t0+600)

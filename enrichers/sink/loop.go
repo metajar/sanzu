@@ -691,11 +691,12 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					}
 					if wait <= 0 && !same {
 						// Not a whole settle: other claims may store in the cell all the time. Nor a growing pause: the
-						// longer it is, the less likely are two answers with the same units. It may last: show it.
-						s.setBlocked(ci.partition, ReasonVisibility)
+						// longer it is, the less likely are two answers with the same units.
 						wait = s.cfg.BackoffInitial
 					}
 					if wait > 0 {
+						// One settle is short, but repeated ones add up, and the units may change for long: show it.
+						s.setBlocked(ci.partition, ReasonVisibility)
 						if err := s.sleep(ctx, wait); err != nil {
 							return nil, err
 						}
