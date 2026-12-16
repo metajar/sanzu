@@ -120,7 +120,7 @@ func TestLiveFinishedUnitsAcrossShards(t *testing.T) {
 		}
 		var want []FinishedUnit
 		if shard == target {
-			want = []FinishedUnit{{Day: day, Partition: partition, Index: unit}}
+			want = []FinishedUnit{{Day: day, Partition: partition, Index: unit, Lowest: unit}}
 		}
 		if us = slices.Compact(us); !slices.Equal(us, want) { // one per server that logged it
 			t.Errorf("shard %d: %+v, want %+v", shard+1, us, want)

@@ -150,8 +150,12 @@ func (g *genCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedU
 	g.mu.Unlock()
 	var out []FinishedUnit
 	for _, l := range g.log {
-		if (l.ok || g.failed) && !down[l.replica] && l.ct.shard == q.Shard+1 && l.ct.shards == q.Shards && !l.at.Before(q.Since) && l.at.Before(q.Until) {
-			out = append(out, FinishedUnit{Day: l.ct.day, Partition: l.ct.partition, Gen: l.ct.gen, Index: l.ct.n})
+		if !down[l.replica] && l.ct.shard == q.Shard+1 && l.ct.shards == q.Shards && !l.at.Before(q.Since) && l.at.Before(q.Until) {
+			u := FinishedUnit{Day: l.ct.day, Partition: l.ct.partition, Gen: l.ct.gen, Index: -1, Lowest: l.ct.n}
+			if l.ok || g.failed {
+				u.Index = l.ct.n
+			}
+			out = append(out, u)
 		}
 	}
 	return out, silent, nil
