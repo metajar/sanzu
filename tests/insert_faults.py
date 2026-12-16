@@ -52,7 +52,7 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
   keeper-outage `docker stop` clickhouse-keeper for KEEPER_OUTAGE_S (12 min: longer than the sink's 10-minute timers) while
                 INSERTs wait in their Keeper commit (failpoint rmt_delay_commit_part). Such an INSERT leaves an Active
                 part on one replica that Keeper does not list; ClickHouse detaches it after Keeper is back. Its rows must be
-                stored again, not acknowledged on the strength of that part
+                stored again, not acknowledged on the strength of that part. Only when FAULTS names it
   shard-down    (SANZU_SHARDS=2 only, else skipped) both replicas of shard 2 stopped for SHARD_DOWN_S while records
                 for both shards are produced: shard 2's records hold with no timeout, shard 1 goes on
 
@@ -142,8 +142,9 @@ EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data"
              # new ones at the end: a fault's position is in its exporters' addresses
              "raise-forgotten", "delete-and-replay", "shard-down", "mv-fail-handover", "keeper-outage"]
 ALL_FAULTS = T2_FAULTS + EO_FAULTS
+ON_REQUEST = ("keeper-outage",)  # run only when FAULTS names them: about 25 minutes each
 # at-least-once is the control: accuracy-guard's faults only
-FAULTS = os.environ.get("FAULTS", " ".join(T2_FAULTS if MODE == "at-least-once" else ALL_FAULTS)).split()
+FAULTS = os.environ.get("FAULTS", " ".join(T2_FAULTS if MODE == "at-least-once" else [f for f in ALL_FAULTS if f not in ON_REQUEST])).split()
 DIRECT = ("retry-block", "retry-block-restart")  # INSERTs sent by the test, not through Connect
 RB = DIRECT  # the same block sent again (kept under the old name in the exactly-once code)
 STALL_S = int(os.environ.get("STALL_S", "40"))
@@ -985,6 +986,114 @@ def gone_and_detached(parts):
             {k for k in parts if any(d == k[2] or d.endswith("_" + k[2]) for d in detached[k[:2]])})
 
 
+class PartWatch:
+    """Every second from Keeper's return: which of the parts (replica, table, part) are still Active and not under
+    <replica_path>/parts, and how each one ended: listed in Keeper, or detached (with ClickHouse's reason)."""
+
+    def __init__(self, parts, paths, back):
+        self.left, self.back, self.ended = set(parts), back, {}
+        self.paths = {k: p for k, p in paths.items() if k in {x[:2] for x in parts}}
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def look(self):
+        listed, active = keeper_lists(self.paths), active_parts()
+        for k in sorted(self.left):
+            how = "listed" if k[2] in listed[k[:2]] else None if k[2] in active[k[:2]] else "gone"
+            if how:
+                self.left.discard(k)
+                self.ended[k] = (round(time.time() - self.back, 1), how)
+                log("part %s %s %s: %s %.0f s after Keeper's start" % (k + (
+                    "listed in Keeper" if how == "listed" else "no longer Active", time.time() - self.back)))
+
+    def _loop(self):
+        while self.left and not self.done.wait(1):
+            try:
+                self.look()
+            except (Fail, OSError, subprocess.SubprocessError):  # asked again in a second
+                pass
+
+    def stop(self):
+        self.done.set()
+        self.thread.join(60)
+
+
+def detached_reason(k):
+    """The reason in system.detached_parts for the part (replica, table, part), or None."""
+    got = rows("SELECT name, reason FROM remote('%s', system.detached_parts) WHERE database = 'sanzu' AND table = '%s'" % k[:2])
+    return next((r or "no reason given" for n, r in got if n == k[2] or n.endswith("_" + k[2])), None)
+
+
+UNKNOWN_STATUS = "Unknown status of part"
+
+
+def insert_of(parts, since):
+    """{(replica, table, part): its INSERT as ClickHouse logged it: query id, token, error code, and whether the server
+    wrote UNKNOWN_STATUS for the part}; and all the lines with UNKNOWN_STATUS since `since`: [replica, time, part, query id]."""
+    lines, out, inserts = [], {}, {}
+    for r in REPLICAS:
+        system_on(r, "SYSTEM FLUSH LOGS")
+        lines += [[r] + x for x in rows(
+            "SELECT toString(min(event_time_microseconds)), extract(message, '%s ([0-9_]+)') AS part, query_id FROM "
+            "remote('%s', system.text_log) WHERE event_date >= toDate(toDateTime(%d)) AND event_time >= toDateTime(%d) AND "
+            "message LIKE '%%%s%%' AND query_id != '' AND logger_name != 'TCPHandler' AND NOT message LIKE '%%text_log%%' "
+            "GROUP BY part, query_id ORDER BY 1" % (UNKNOWN_STATUS, r, since, since, UNKNOWN_STATUS))]
+        for qid, init, token, code, ms in rows(
+                "SELECT query_id, initial_query_id, Settings['insert_deduplication_token'], exception_code, query_duration_ms FROM "
+                "remote('%s', system.query_log) WHERE event_time >= toDateTime(%d) AND query_kind = 'Insert' AND type != "
+                "'QueryStart' AND (user = 'sanzu_ingest' OR initial_user = 'sanzu_ingest')" % (r, since)):
+            inserts[qid] = dict(query=init or qid, token=token, code=int(code), ms=int(ms))
+    for k in parts:
+        of = [q for q, in rows("SELECT DISTINCT query_id FROM remote('%s', system.part_log) WHERE event_type = 'NewPart' AND "
+                               "database = 'sanzu' AND table = '%s' AND part_name = '%s' AND event_time >= toDateTime(%d) AND "
+                               "query_id != ''" % (k + (since,)))]
+        said = [q for r, _, part, q in lines if r == k[0] and part == k[2] and (not of or q in of)]
+        q = next(iter(of + said), None)
+        i = dict(inserts.get(q) or {"query": q, "token": None, "code": None, "ms": None})
+        i["token"] = i["token"] or (inserts.get(i["query"]) or {}).get("token")
+        out[k] = dict(i, unknown_status_logged=bool(said))
+    return out, lines
+
+
+def way(i):
+    """Which of the two ways left the part behind: by the server's error for its INSERT."""
+    return ("319: the server gave up with an unknown status" if i["code"] == 319 else
+            "159: the INSERT's time limit ended it" + (", after the server had logged an unknown status" if
+                                                       i["unknown_status_logged"] else "") if i["code"] == 159 else
+            "the INSERT is not in the log" if i["code"] is None else "another: error code %d" % i["code"])
+
+
+def counted_cells(log_text):
+    """{(partition, day): (rows, reasons)} of the INSERTs whose rollups the sink counted as possibly short."""
+    out = {}
+    for l in log_text.splitlines():
+        if "could not be healed" not in l:
+            continue
+        l = re.sub(r'\bdetail=("(?:[^"\\]|\\.)*"|\S+)', "", l)  # its text has rows= and the like too
+        f = {k: (re.search(r"\b%s=\"?([\w.-]+)" % k, l) or [None, ""])[1] for k in ("partition", "day", "rows", "reason")}
+        n, why = out.get((f["partition"], f["day"]), (0, ()))
+        out[f["partition"], f["day"]] = (n + int(f["rows"] or 0), tuple(sorted(set(why) | {f["reason"] or "none"})))
+    return out
+
+
+def uncounted_shortfall(short, starved, counted):
+    """Problems: short = [(table, hour, raw flows, rollup flows)]; starved = {(partition, day)} with a raw part whose INSERTs
+    left a rollup without a part; counted = counted_cells(). Short is allowed only as far as the sink counted it there."""
+    bad = ["%s hour %s holds %d flows more than raw" % (t, h, b - a) for t, h, a, b in short if b > a]
+    worst = max([a - b for _, _, a, b in short if a > b] or [0])
+    if not worst:
+        return bad
+    silent = sorted(c for c in starved if c not in counted or "none" in counted[c][1])
+    if silent or not starved:
+        bad.append("a rollup is short by %d flows and the sink has not counted it for (partition, day) %s" % (
+            worst, silent or "unknown: no INSERT without its rollup parts was found in the logs"))
+    n = sum(counted[c][0] for c in starved if c in counted)
+    if worst > n:
+        bad.append("a rollup is short by %d flows, the sink has counted %d rows for those cells" % (worst, n))
+    return bad
+
+
 def started_at(service):
     return run(["docker", "inspect", "-f", "{{.State.StartedAt}}", container(service)]).decode().strip()
 
@@ -992,6 +1101,7 @@ def started_at(service):
 def fault_keeper_outage(ds, info, meter):
     """See the module docstring. The failpoint holds each INSERT for 5 s between writing its part and the Keeper commit,
     so that stopping Keeper finds INSERTs exactly there; it is off again long before Keeper is back."""
+    since, log_since = server_time() - 2, utc_now()
     start_backlog(ds)
     info["stored_at_fault"] = wait_part_stored(ds)
     still_inserting(ds, info, "before_the_outage")
@@ -1042,13 +1152,10 @@ def fault_keeper_outage(ds, info, meter):
     for k in sorted(unlisted):
         log("part not in Keeper, Active at its start: %s %s %s, %d rows%s" % (
             k + (unlisted[k], ", gone when first looked at" if k in gone else "")))
-    deadline = time.time() + 120  # only to time it: how long after Keeper's return ClickHouse takes the parts out
-    while set(unlisted) - gone and time.time() < deadline:
+    watch = info["part_watch"] = PartWatch(unlisted, paths, back)
+    deadline = time.time() + 120  # the drain starts when they are gone, or then; the watch goes on
+    while watch.left and time.time() < deadline:
         time.sleep(1)
-        now_gone, _ = gone_and_detached(unlisted)
-        for k in sorted(now_gone - gone):
-            log("part %s %s %s: no longer Active %.0f s after Keeper's start" % (k + (time.time() - back,)))
-        gone |= now_gone
     before_drain = time.time() - back
     info["violations"] = []
 
@@ -1067,10 +1174,10 @@ def fault_keeper_outage(ds, info, meter):
             bad.append("keeper-outage: drained %s s after Keeper's start, more than DRAIN_MAX_S (%d)"
                        % (w["keeper_back_to_drained_s"], DRAIN_MAX_S))
         try:  # a part that is still to be detached would be counted in raw or a rollup now and be missing later
-            wait("", lambda: not set(unlisted) - gone_and_detached(unlisted)[0], 400, every=2)
+            wait("", lambda: not watch.left, 400, every=2)
         except Fail:
-            bad.append("keeper-outage: parts that Keeper does not list are still Active: %s"
-                       % sorted(set(unlisted) - gone_and_detached(unlisted)[0]))
+            bad.append("keeper-outage: parts that Keeper does not list are still Active: %s" % sorted(watch.left))
+        watch.stop()
         detached = gone_and_detached(unlisted)[1]
         w["raw_parts_detached"] = len([k for k in raw if k in detached])
         w["rollup_parts_detached"] = len(detached) - w["raw_parts_detached"]
@@ -1081,6 +1188,41 @@ def fault_keeper_outage(ds, info, meter):
         except Fail:
             bad.append("keeper-outage: a partition is still held 120 s after the drain")
         samples = info["hold_watch"].stop()
+        # per part left behind: by which error, how it ended, and what the sink did about its partition
+        inserts, lines = insert_of(unlisted, since)
+        connect_log = waiting_lines(log_since, message="")
+        w["unknown_status_lines"] = len(lines)
+        for r, at, part, q in lines[:20]:
+            log("keeper-outage: %s logged '%s %s' at %s, query %s" % (r, UNKNOWN_STATUS, part, at, q))
+        w["parts"] = []
+        for k in sorted(unlisted):
+            i = inserts[k]
+            p = int(i["token"].split(":")[1]) if i["token"] else None
+            held = {}  # reason -> last second after Keeper's return at which the partition was shown held for it
+            for t, blocked, _ in samples:
+                if t >= back and blocked and p in blocked:
+                    held[blocked[p][0]] = round(t - back)
+            end = watch.ended.get(k, (None, "still Active"))
+            why = detached_reason(k) if end[1] == "gone" else None
+            x = dict(replica=k[0], table=k[1], part=k[2], rows=unlisted[k], way=way(i), insert=i, partition=p,
+                     active_when_keeper_answered=k not in gone, ended_after_s=end[0],
+                     ended=end[1] if why is None else "detached (%s)" % why, partition_held_until_s=held,
+                     named_in_connects_log=sum(k[2] in l for l in connect_log))
+            w["parts"].append(x)
+            log("keeper-outage: part %s %s %s: left by %s; %s %s s after Keeper's return; partition %s held after it until (s) "
+                "%s; %d lines of Connect's log name the part" % (k + (x["way"], x["ended"], end[0], p, held or "not held",
+                                                                     x["named_in_connects_log"])))
+        kind2 = [x for x in w["parts"] if x["table"] == "flows_local" and x["active_when_keeper_answered"]]
+        w["ways"] = dict(collections.Counter(x["way"] for x in kind2))
+        # a rollup may be short only where the sink counted it (docs/delivery.md), and by no more
+        queries, parts, _ = insert_overlaps.collect(rows, system_on, REPLICAS, since, int(time.time()))
+        starved = {tuple(re.match(r"[^:]+:(\d+):d(\d+):", t).groups()) for t in insert_overlaps.starved(queries, parts)}
+        counted = counted_cells("\n".join(connect_log))
+        short = [(t,) + x for t in ROLLUPS for x in rollup_diff(t, 12)]
+        w["rollups_short"], w["starved_cells"], w["counted_cells"] = short, sorted(starved), {"%s d%s" % c: v for c, v in counted.items()}
+        bad += ["keeper-outage: " + x for x in uncounted_shortfall(short, starved, counted)]
+        log("keeper-outage: rollups against raw %s; cells whose INSERT left a rollup without a part %s; counted by the sink %s" % (
+            short or "equal", sorted(starved) or "none", counted or "none"))
         for when, part in (("during_the_outage", [s for s in samples if s[0] < back]),
                            ("after_the_outage", [s for s in samples if s[0] >= back])):
             longest, fired, problems = judge_alerts(part)
@@ -3199,11 +3341,12 @@ def hit_line(fault, ds, info, note):
         return unstored(w.get("stored_at_the_start")), "%s of %d records after Connect's first fetch" % (
             left(w.get("stored_at_the_start")), ds.n)
     if fault == "keeper-outage":
-        n = get("raw_parts_detached")
-        return n > 0, "%d raw parts (%d rows) not in Keeper after %s s without it, %d still Active when it answered, %d detached " \
-            "later; %d rollup parts, %d detached; %s before it" % (
-                get("raw_parts_not_in_keeper"), get("raw_rows_not_in_keeper"), get("keeper_away_s"), get("of_them_still_active"),
-                n, get("rollup_parts_not_in_keeper"), get("rollup_parts_detached"), left(w.get("stored_before_the_outage")))
+        n = get("of_them_still_active")
+        return n > 0, "%d raw parts (%d rows) not in Keeper after %s s without it, %d still Active when it answered (left by: " \
+            "%s), %d detached later; %d rollup parts, %d detached; %s before it" % (
+                get("raw_parts_not_in_keeper"), get("raw_rows_not_in_keeper"), get("keeper_away_s"), n,
+                json.dumps(w.get("ways")), get("raw_parts_detached"), get("rollup_parts_not_in_keeper"),
+                get("rollup_parts_detached"), left(w.get("stored_before_the_outage")))
     if fault == "mv-fail-handover":
         n = get("raw_parts_without_rollup_at_the_handover")
         return n > 0, "%d raw parts of the killed Connect had no flows_5m part at the handover: %s; %s before it" % (
@@ -3532,8 +3675,9 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         info["heal_reasons"] = heal_reasons(log_since)
         info["connect_peak_mib"] = connect_peak_mib()
     finally:
-        if "hold_watch" in info:
-            info["hold_watch"].stop()
+        for watch in ("hold_watch", "part_watch"):
+            if watch in info:
+                info[watch].stop()
         after_fault(fault, meter)
     if stop:
         return None, None

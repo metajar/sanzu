@@ -205,10 +205,23 @@ got = f.gone_and_detached({("ch1", "flows_local", "d_2_2_0"), ("ch1", "flows_loc
 check(got == ({("ch1", "flows_local", "d_2_2_0")},) * 2, "gone_and_detached: %r" % (got,))
 f.rows, f.REPLICAS = real_rows, real_replicas
 for w, want in (({"raw_parts_not_in_keeper": 0, "rollup_parts_not_in_keeper": 3, "rollup_parts_detached": 3}, False),
-                ({"raw_parts_not_in_keeper": 2, "raw_parts_detached": 0}, False),
-                ({"raw_parts_not_in_keeper": 2, "raw_parts_detached": 2}, True)):
+                ({"raw_parts_not_in_keeper": 2, "of_them_still_active": 0, "raw_parts_detached": 2}, False),
+                ({"raw_parts_not_in_keeper": 2, "of_them_still_active": 2}, True)):
     got = f.hit_line("keeper-outage", ds1, {"window": w, "stored_at_fault": 600}, {})
     check(got[0] is want, "hit_line keeper-outage %r: %r" % (w, got))
+
+check("keeper-outage" not in f.FAULTS and "keeper-outage" in f.ALL_FAULTS, "keeper-outage is not in the default matrix")
+line = ('level=warning msg="rows found stored that this process did not send; their rollups may be short and could not be healed" '
+        'reason=window_short detail="x=1 rows=9" partition=%d day=20261216 part=p rows=%d token="flows-raw:3:d20261216:g0:u7:s1of1"')
+cells = f.counted_cells("\n".join([line % (3, 100), line % (3, 50), "other"]))
+check(cells == {("3", "20261216"): (150, ("window_short",))}, "counted_cells: %r" % cells)
+c3, c4 = ("3", "20261216"), ("4", "20261216")
+for short, starved, want in (([], {c3}, 0), ([("t", 1, 500, 400)], {c3}, 0), ([("t", 1, 500, 340)], {c3}, 1),
+                             ([("t", 1, 500, 400)], {c3, c4}, 1), ([("t", 1, 500, 400)], set(), 2), ([("t", 1, 400, 500)], {c3}, 1)):
+    got = f.uncounted_shortfall(short, starved, cells)
+    check(len(got) == want, "uncounted_shortfall %r %r: %r" % (short, starved, got))
+check([f.way(dict(code=c, unknown_status_logged=u))[:3] for c, u in ((319, True), (159, False), (None, False), (210, False))]
+      == ["319", "159", "the", "ano"], "way")
 
 # the alert during a hold: demanded only after a stretch under one reason that is long enough
 def holds(reasons, firing, start=130):

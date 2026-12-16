@@ -112,6 +112,15 @@ def merge(queries, parts):
     return inserts, unknown
 
 
+def starved(queries, parts):
+    """Tokens whose raw part was created while some rollup got no part from any INSERT of the token."""
+    made = {}
+    for i in merge(queries, parts)[0].values():
+        if i["process"]:
+            made.setdefault(i["token"], set()).update(i["made"])
+    return sorted(t for t, tables in made.items() if RAW in tables and tables != set(TABLES))
+
+
 def handovers(sent):
     """Changes of the process that writes a partition, per partition in the order the INSERTs started. The gap runs
     from the end of the previous owner's last INSERT to the start of the new one's; below 0 they ran at the same time."""

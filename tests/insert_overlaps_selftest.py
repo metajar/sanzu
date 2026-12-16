@@ -67,6 +67,8 @@ got, r = nested([q(A, 10, 0, type="QueryStart"), q(B, 20, 16)], p(B, 20.05, 16, 
 check((got, r["not_decidable"]), ((1, 0, 0), 1), "log lost")
 got, r = nested([q(B, 20, 16)], p(A, 10.05, 21) + p(B, 20.05, 16, error=389))
 check(r["raw_parts_of_unlogged_queries"], 1, "a raw part whose query is not logged")
+check(o.starved([q(A, 10, 21)], p(A, 10.05, 21, early)), [TOKEN], "starved")
+check(o.starved([q(A, 10, 21), q(B, 20, 21)], p(A, 10.05, 21, early) + p(B, 20, 21, late)), [], "starved: the other INSERT filled it")
 # raw was created, a rollup by nobody; the same token on another shard is another token
 got, r = nested([q(A, 10, 21), q(B, 20, 16), q(A[:-1] + "2", 10, 5, token=TOKEN.replace("s1of1", "s2of2"))],
                 p(A, 10.05, 21, early) + p(B, 20.05, 16, (o.RAW,), 389))
