@@ -123,6 +123,9 @@ def kafka_gate(oldest, minoff, retention_h, from_ts, now_ts, min_left_h=6):
     """-> (ok, [problem text]). Kafka must still hold the first offset of every partition of the range, with
     retention left for the oldest hour (its records are no older than the hour's start)."""
     bad = []
+    if retention_h is None:
+        bad.append("the topic's retention.ms cannot be read (KafkaTopic spec.config): not guessed")
+        retention_h = 0
     for p, m in sorted(minoff.items()):
         if p not in oldest:
             bad.append(f"partition {p}: no oldest offset from Kafka")
@@ -132,6 +135,14 @@ def kafka_gate(oldest, minoff, retention_h, from_ts, now_ts, min_left_h=6):
     if left < min_left_h:
         bad.append(f"only {left:.1f} h of retention left for the first hour (retention {retention_h} h): needs {min_left_h} h")
     return not bad, bad
+
+
+def reset_shown(committed, before, targets):
+    """After the reset: every partition of the range has a committed offset equal to the target (a missing one starts
+    wherever auto.offset.reset says), and every other partition is unchanged."""
+    if any(committed.get(p) != t for p, t in targets.items()):
+        return False
+    return all(committed.get(p) == o for p, o in before.items() if p not in targets)
 
 
 def disk_pct(summary):
@@ -225,16 +236,21 @@ class Backend:
 
     def kafka(self):
         k = self.lab.kafka.read()
-        return {"oldest": k["oldest"], "committed": k["committed"],
+        return {"oldest": k["oldest"], "committed": k["committed"], "end": k["hw"],
                 "lag": sum(max(0, v) for v in k["pending"].values())}
 
     def retention_hours(self):
-        pod = f"{self.a.broker_prefix}-0"
-        out = self.cl.k("-n", self.cl.ns, "exec", pod, "--", "/opt/kafka/bin/kafka-configs.sh", "--bootstrap-server",
-                        self.a.kafka_bootstrap, "--entity-type", "topics", "--entity-name", self.a.topic,
-                        "--describe", "--all", check=False)
-        m = re.search(r"retention\.ms=(\d+)", out)
-        return int(m.group(1)) / 3600000.0 if m else float(self.a.retention_hours)
+        """retention.ms of the KafkaTopic (spec.config) in hours; inf for -1; None when it cannot be read. No guess."""
+        try:
+            for t in self.cl.jget("-n", self.cl.ns, "get", "kafkatopic")["items"]:
+                if t["spec"].get("topicName", t["metadata"]["name"]) == self.a.topic:
+                    ms = (t["spec"].get("config") or {}).get("retention.ms")
+                    if ms is None:
+                        return None
+                    return float("inf") if float(ms) < 0 else float(ms) / 3600000.0
+        except Exception:  # noqa: BLE001
+            return None
+        return None
 
     def cluster_state(self):
         self.prepare()
@@ -300,6 +316,17 @@ class Backend:
                                "restored": self.checksum(pod, f"{rdb}.{t}", cols[t])}
         return res, f"sanzu_backup/{path}"
 
+    def source_checksums(self, frm, to):
+        """The checksums backup_shard took of the sources, again: {(shard, table): (rows, sum)}."""
+        where = f"WHERE {self.pred(frm, to)}"
+        out = {}
+        for shard in self.shards():
+            pod = self.pods()[(shard, 0)]
+            for t in TARGETS:
+                final = "" if t == "flows_local" else " FINAL"
+                out[(shard, t)] = self.checksum(pod, f"sanzu.{t}{final}", self.columns(pod, t), where)
+        return out
+
     def drop_drill_databases(self, stamp):
         for (shard, rep), pod in sorted(self.pods().items()):
             if rep == 0:
@@ -363,11 +390,13 @@ class Backend:
         return out
 
     def outside_rows(self, frm, to, cutoff):
-        """Rows before the hours, and from their end up to `cutoff` (epoch): all already stored, so not replayed."""
+        """Rows in the 24 hours before the range, and from its end up to `cutoff` (epoch): all already stored, so not
+        replayed. Older rows are left out: the raw TTL may delete them during the run."""
         out = {}
         for (s, r), pod in sorted(self.pods().items()):
             out[f"{s}-{r}"] = int(self.cl.ch(
-                pod, f"SELECT count() FROM sanzu.flows_local WHERE time_received < toDateTime('{frm}:00') OR "
+                pod, f"SELECT count() FROM sanzu.flows_local WHERE (time_received >= toDateTime('{frm}:00') - INTERVAL 24 HOUR "
+                f"AND time_received < toDateTime('{frm}:00')) OR "
                      f"(time_received >= toDateTime('{to}:00') AND time_received < toDateTime({int(cutoff)}))",
                 timeout=900)[0][0])
         return out
@@ -382,7 +411,7 @@ class Backend:
         for pod in self.pods().values():
             n += int(self.cl.ch(
                 pod, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND "
-                     f"user = 'sanzu_ingest' AND event_time >= toDateTime({int(t0)}) AND event_time <= "
+                     f"user = 'sanzu_ingest' AND event_time >= toDateTime({int(t0)}) AND event_time < "
                      f"toDateTime({int(t1)})", timeout=300)[0][0])
         return n
 
@@ -444,7 +473,8 @@ class Drill:
                        EXIT["foreign"])
         minoff = b.min_offsets(a.frm, a.to)
         k = b.kafka()
-        ok, bad = kafka_gate(k["oldest"], minoff, b.retention_hours(), parse_hour(a.frm), self.now())
+        self.retention_h = b.retention_hours()
+        ok, bad = kafka_gate(k["oldest"], minoff, self.retention_h, parse_hour(a.frm), self.now())
         if not self.add("2 Kafka holds every offset of the range, 6 h of retention left", ok and bool(minoff),
                         f"first offsets of the hours {dict(sorted(minoff.items()))}, oldest in Kafka "
                         f"{dict(sorted(k['oldest'].items()))}" + (f"; {bad}" if bad else "")):
@@ -469,8 +499,16 @@ class Drill:
         if "raise_generation.sh" in skipped:
             self.log("  SKIP  5 raise_generation.sh is not in the tree (dry run only): not checked")
             return
-        rc, out, err = b.raise_generation("replay drill gate: Connect is running, expect exit 3")
-        if not self.add("5 raise_generation.sh --helm with Connect running gives exit 3 and raises nothing",
+        if not a.yes_delete_raw:
+            # the dry run and --backup-only write nothing: --check raises nothing whatever Connect does
+            rc, out, err = b.raise_generation("", check=True)
+            how = "--check"
+        else:
+            if b.cluster_state()["replicas"] < 1:
+                raise Stop("Connect is at 0 just before gate 5: a real call would raise", EXIT["gate"])
+            rc, out, err = b.raise_generation("replay drill gate: Connect is running, expect exit 3")
+            how = "without --check"
+        if not self.add(f"5 raise_generation.sh --helm {how} with Connect running gives exit 3 and raises nothing",
                         rc == 3 and not out, f"exit {rc}, stdout {out!r}" + ("" if rc == 3 else f", stderr {err[-300:]}")):
             raise Stop(f"raise_generation.sh gave exit {rc} with Connect running (3 expected)"
                        + (f"; IT PRINTED {out!r}: a generation may have been raised" if out else ""), EXIT["gate"])
@@ -485,6 +523,7 @@ class Drill:
             results.update(r)
             names.append(name)
         self.state["backup"] = names
+        self.backup_src = {k: v["src"] for k, v in results.items()}
         bad = backup_proof(results)
         rows = {t: sum(v["src"][0] for (s, tt), v in results.items() if tt == t) for t in TARGETS}
         if not self.add("the backup can be read: restored rows and checksum equal the source", not bad,
@@ -502,12 +541,35 @@ class Drill:
         if any(r != d for r, d, _ in sigs.values()):
             raise Stop("raw already holds an offset twice in these hours", EXIT["gate"])
 
+    def recheck(self):
+        """Connect is gone and nothing inserts: read everything again. A row stored after the first reading would be
+        deleted without being in the backup, and could lie below minoff. Nothing is deleted yet: any difference stops."""
+        a, b = self.a, self.b
+        addrs = b.exporters(a.frm, a.to)
+        foreign = foreign_exporters(addrs, a.own_exporters)
+        nooff = b.rows_without_offset(a.frm, a.to)
+        if foreign or nooff:
+            raise Stop(f"after Connect stopped: foreign exporters {foreign}, rows without an offset {nooff}", EXIT["gate"])
+        minoff = b.min_offsets(a.frm, a.to)
+        k = b.kafka()
+        ok, bad = kafka_gate(k["oldest"], minoff, self.retention_h, parse_hour(a.frm), self.now())
+        if not ok or not minoff:
+            raise Stop("after Connect stopped Kafka no longer holds the range: " + "; ".join(bad or ["no rows"]), EXIT["gate"])
+        if minoff != self.minoff:
+            self.log(f"first offsets of the hours changed after Connect stopped: {self.minoff} -> {minoff} (the new ones are used)")
+        self.minoff = minoff
+        now_sums = b.source_checksums(a.frm, a.to)
+        diff = {k_: (self.backup_src.get(k_), v) for k_, v in now_sums.items() if self.backup_src.get(k_) != v}
+        if not self.add("the sources still equal the backup after Connect stopped", not diff,
+                        f"{len(now_sums)} (shard, table) checksums compared" + (f"; DIFFER (backup, now): {diff}" if diff else "")):
+            raise Stop("the sources changed between the backup and the stop of Connect: nothing deleted, Connect is "
+                       "started again. Run again.", EXIT["gate"])
+
     def run(self):
         """The real run. Raises Stop; the caller prints the state."""
         a, b = self.a, self.b
         self.state["left"] = ["scale Connect to 0", "delete the hours", "raise the generation", "reset the group",
                               "start Connect", "wait for lag 0", "compare"]
-        self.before_snapshot()
         self.log("Connect to 0")
         b.scale_connect(0)
         try:
@@ -520,6 +582,8 @@ class Drill:
             else:
                 raise Stop("a sanzu_ingest INSERT is still running on a replica after 2 minutes", EXIT["gate"])
             self.done("scale Connect to 0")
+            self.recheck()
+            self.before_snapshot()
             self.log("delete the hours from raw and the five targets (mutations_sync = 2)")
             self.deleted = True
             b.delete_hours(a.frm, a.to)
@@ -551,9 +615,9 @@ class Drill:
             if self.deleted and s.code != EXIT["after_delete"]:
                 s.code = EXIT["after_delete"]
             raise
-        except BaseException:
+        except BaseException as e:
             if self.deleted:
-                raise Stop("the run itself failed after the delete", EXIT["after_delete"])
+                raise Stop(f"{type(e).__name__}: {e}" if str(e) else type(e).__name__, EXIT["after_delete"]) from e
             raise
         finally:
             if not self.deleted:  # nothing was deleted: leave Connect as it was found
@@ -565,29 +629,38 @@ class Drill:
     def reset_group(self):
         """The group reset: one function, one call to --reset-script. Never forward of the committed offset."""
         a, b = self.a, self.b
-        targets = reset_targets(b.kafka()["committed"], self.minoff)
+        before = b.kafka()["committed"]
+        targets = reset_targets(before, self.minoff)
         rc, out = b.reset_group(a.reset_script, targets)
         if rc != 0:
             raise Stop(f"--reset-script exit {rc}: {out[-300:]}. Do NOT start Connect until the group is reset", EXIT["after_delete"])
         for _ in range(12):
             committed = b.kafka()["committed"]
-            if all(committed.get(p, 0) <= self.minoff[p] for p in self.minoff):
+            if reset_shown(committed, before, targets):
                 break
             self.sleep(5)
         else:
-            raise Stop(f"after the reset the group is still ahead of the range: committed {committed}, first offsets "
-                       f"{self.minoff}. Do NOT start Connect", EXIT["after_delete"])
+            raise Stop(f"after the reset the group does not hold the planned offsets: committed {committed}, planned "
+                       f"{targets}, others before {before}. Do NOT start Connect", EXIT["after_delete"])
         self.log(f"group reset to {targets}")
 
     def wait_lag(self):
+        """Until the committed offset of every partition has reached the end offset read when Connect was started: the
+        lag may never be 0 while traffic runs."""
         t = self.now()
+        k0 = self.b.kafka()
+        end = {p: e for p, e in k0["end"].items() if k0["oldest"].get(p, 0) < e}
+        self.log(f"waiting until the group has reached {dict(sorted(end.items()))}")
+        c = {}
         while self.now() - t < self.a.replay_timeout:
-            lag = self.b.kafka()["lag"]
-            self.log(f"   lag {lag}")
-            if lag == 0:
+            c = self.b.kafka()["committed"]
+            behind = {p: e - c.get(p, -1) for p, e in end.items() if c.get(p, -1) < e}
+            self.log(f"   behind the start offsets: {behind or 'none'}")
+            if not behind:
                 return
             self.sleep(15)
-        raise Stop(f"lag did not reach 0 in {self.a.replay_timeout}s", EXIT["after_delete"])
+        raise Stop(f"the group did not reach the end offsets of the start in {self.a.replay_timeout}s "
+                   f"(committed {c}, wanted {end})", EXIT["after_delete"])
 
     # -- compare ------------------------------------------------------------------------------------
     def compare(self):
@@ -620,10 +693,21 @@ class Drill:
         self.log(f"backup (S3, stays): {self.state['backup']}; databases drill_{self.stamp} and drill_{self.stamp}_r stay "
                  f"on replica 0 of each shard")
         if self.deleted:
-            self.log(f"Connect STAYS AT 0. Do not start it before a raise has completed (raise_generation.sh --helm --namespace "
-                     f"{self.a.namespace} --release {self.a.release} --check), then the group reset, then "
-                     f"kubectl -n {self.a.namespace} scale deploy/{self.a.connect_deploy} --replicas={self.state['connect_before']}. "
-                     "The records are still in Kafka; the deleted rows are also in the drill database.")
+            try:
+                n = self.b.connect_replicas()
+            except Exception as e:  # noqa: BLE001
+                n = None
+                self.log(f"(Connect's replica count could not be read: {e})")
+            want = self.state["connect_before"]
+            cmd = (f"kubectl -n {self.a.namespace} scale deploy/{self.a.connect_deploy} --replicas={want}")
+            if n == 0 or (n is None and "start Connect" not in self.state["done"]):
+                self.log("Connect IS AT 0 and stays there. Do not start it before a raise has completed "
+                         f"(raise_generation.sh --helm --namespace {self.a.namespace} --release {self.a.release} --check), "
+                         f"then the group reset, then {cmd}. The records are still in Kafka; the deleted rows are also in "
+                         "the drill database.")
+            else:
+                self.log(f"Connect is RUNNING with {n} replica(s): the raise and the group reset were done and it was started; "
+                         f"the run stopped at: {', '.join(self.state['left']) or 'nothing'}.")
 
     def execute(self):
         """-> exit status."""
@@ -632,8 +716,15 @@ class Drill:
             self.plan()
             self.gates()
             if not a.yes_delete_raw:
-                self.log("dry run: the gates passed; nothing was written (no backup, no scale, no delete). The real run "
-                         "needs --yes-delete-raw and --reset-script, and does the backup proof first.")
+                if a.backup_only:
+                    self.backup()
+                    self.b.drop_drill_databases(self.stamp)
+                    self.log(f"backup only: the backup was read back and equals the sources; databases dropped; the S3 "
+                             f"copy stays: {self.state['backup']}. Nothing was deleted.")
+                    return EXIT["ok"]
+                self.log("dry run: the gates passed; nothing was written (no backup, no scale, no delete; gate 5 used "
+                         "--check). --backup-only adds the backup proof; the real run needs --yes-delete-raw and "
+                         "--reset-script.")
                 return EXIT["ok"]
             self.backup()
             self.run()
@@ -650,6 +741,16 @@ class Drill:
 
 
 # ----------------------------------------------------------------------------------------------------------
+def install_sigterm():
+    """SIGTERM ends the run like Ctrl-C: the finally blocks run (Connect, state, lock). chaos.py does the same."""
+    import signal
+
+    def handler(*_):
+        raise KeyboardInterrupt()
+    signal.signal(signal.SIGTERM, handler)
+    return handler
+
+
 def load_chaos():
     spec = importlib.util.spec_from_file_location("chaos", os.path.join(HERE, "chaos.py"))
     chaos = importlib.util.module_from_spec(spec)
@@ -672,8 +773,8 @@ def build_parser(chaos):
     ap.add_argument("--ch-cluster", default="sanzu", help="ClickHouse cluster name (ON CLUSTER)")
     ap.add_argument("--scripts-dir", default=os.path.join(ROOT, "clickhouse"),
                     help="where raise_generation.sh and verify_rollups.sh are")
-    ap.add_argument("--kafka-bootstrap", default="localhost:9092")
-    ap.add_argument("--retention-hours", type=float, default=48, help="used if the topic has no retention.ms override")
+    ap.add_argument("--backup-only", action="store_true",
+                    help="the gates and the backup proof, without a delete (writes drill_<stamp> and an S3 copy)")
     ap.add_argument("--replay-timeout", type=int, default=7200, help="seconds to wait for lag 0 after Connect is back")
     return ap
 
@@ -684,6 +785,7 @@ def missing_scripts(a):
 
 def main(argv=None, make_backend=None, kube=None, now=time.time, sleep=time.sleep):
     chaos = load_chaos()
+    install_sigterm()
     ap = build_parser(chaos)
     a = ap.parse_args(argv)
     a.gen = ""

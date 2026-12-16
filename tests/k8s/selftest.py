@@ -500,6 +500,12 @@ class FakeBackend:
         self.minoff = {0: 1000, 1: 2000}
         self.oldest = {0: 10, 1: 20}
         self.committed = {0: 9000, 1: 9500}
+        self.end = {0: 9500, 1: 9800}
+        self.src_now = (10, 99)
+        self.minoff_after_stop = None
+        self.stuck = False
+        self.reset_drops = None
+        self._minoff_calls = 0
         self.retention = 48.0
         self.verify_rc = 0
         self.state = {"hpa": [], "replicas": 2, "ready": 2, "queues_empty": True, "disks": {"n1": 60.0, "n2": 70.0}}
@@ -520,8 +526,20 @@ class FakeBackend:
 
     def exporters(self, frm, to): return self.exporters_
     def rows_without_offset(self, frm, to): return self.no_offset
-    def min_offsets(self, frm, to): return dict(self.minoff)
-    def kafka(self): return {"oldest": dict(self.oldest), "committed": dict(self.committed), "lag": self.lag}
+    def min_offsets(self, frm, to):
+        self._minoff_calls += 1
+        if self.minoff_after_stop and self.connect == 0:
+            return dict(self.minoff_after_stop)
+        return dict(self.minoff)
+
+    def kafka(self):
+        return {"oldest": dict(self.oldest), "committed": dict(self.committed), "end": dict(self.end), "lag": self.lag}
+
+    def source_checksums(self, frm, to):
+        self.rec("source_checksums")
+        return {(0, "flows_local"): self.src_now}
+
+    def connect_replicas(self): return self.connect
     def retention_hours(self): return self.retention
     def cluster_state(self): return dict(self.state)
     def shards(self): return [0]
@@ -537,7 +555,11 @@ class FakeBackend:
             f"sanzu_backup/drill_{stamp}/shard0/"
 
     def drop_drill_databases(self, stamp): self.rec("drop_dbs")
-    def scale_connect(self, n): self.rec("scale", n); self.connect = n
+    def scale_connect(self, n):
+        self.rec("scale", n)
+        self.connect = n
+        if n > 0 and self.replayed and not self.stuck:   # Connect catches up with what was in Kafka at its start
+            self.committed = dict(self.end)
     def wait_connect_gone(self, timeout=300): return True
     def ingest_running(self): return 0
 
@@ -564,6 +586,8 @@ class FakeBackend:
         self.replayed = True
         for p, o in targets.items():
             self.committed[p] = o
+        for p in (self.reset_drops or []):
+            self.committed.pop(p, None)
         return self.reset_rc, "reset"
 
     def signature(self, frm, to):
@@ -616,7 +640,8 @@ def d_dry_run_changes_nothing(env):
     eq(d.execute(), 0)
     n = f.names()
     ok("delete" not in n and "reset" not in n and "scale" not in n and "backup" not in n and "drop_dbs" not in n, n)
-    ok(("raise", 0) not in f.calls, "no raise with Connect at 0")
+    ok(("raise", 0) not in f.calls and ("raise", 2) not in f.calls, "no real raise call at all: gate 5 used --check")
+    ok(("raise_check", 2) in f.calls, "gate 5 ran with --check")
     ok(any(l.startswith("PLAN") or "PLAN" in l for l in d.log_lines), "the plan is printed")
     eq(f.connect, 2)
 
@@ -694,7 +719,7 @@ def d_failure_after_delete_leaves_connect_at_0(env):
     n = f.names()
     ok("delete" in n and "reset" not in n, n)
     eq([c for c in f.calls if c[0] == "scale"], [("scale", 0)], "never scaled up again")
-    ok(any("Connect STAYS AT 0" in l for l in d.log_lines), "the state is printed")
+    ok(any("Connect IS AT 0" in l for l in d.log_lines), "the state is printed")
 
 
 @test
@@ -751,6 +776,148 @@ def d_real_backend_runs_the_preflight_and_builds_its_sql(env):
            for q in sqls), sqls)
     ok(not any("{" in q for q in sqls), "no unformatted placeholder in the SQL")
     eq((b.lab.shards, b.lab.replicas), (1, 2), "the grid was read before pods() was used")
+
+
+@test
+def d_real_run_gate_5_is_a_real_refused_call(env):
+    rd, d, f, a = make_drill(env)
+    eq(d.execute(), 0)
+    ok(("raise", 2) in f.calls, f.calls)
+
+
+@test
+def d_backup_only_backs_up_and_deletes_nothing(env):
+    rd, d, f, a = make_drill(env, real=False)
+    a.backup_only = True
+    eq(d.execute(), 0)
+    n = f.names()
+    ok("backup" in n and "drop_dbs" in n, n)
+    ok("delete" not in n and "scale" not in n and ("raise", 0) not in f.calls, n)
+
+
+@test
+def d_sources_changed_after_connect_stopped_stops_before_the_delete(env):
+    rd, d, f, a = make_drill(env)
+    f.src_now = (11, 100)      # a late row was stored after the backup was taken
+    eq(d.execute(), 5)
+    n = f.names()
+    ok("delete" not in n and ("raise", 0) not in f.calls, n)
+    eq(f.connect, 2, "Connect is started again")
+
+
+@test
+def d_offsets_are_read_again_after_connect_stopped(env):
+    rd, d, f, a = make_drill(env)
+    f.minoff_after_stop = {0: 500, 1: 2000}   # a late row with a smaller offset
+    eq(d.execute(), 0)
+    eq([c[1] for c in f.calls if c[0] == "reset"][0], {0: 500, 1: 2000}, "the reset uses the new first offsets")
+
+
+@test
+def d_reset_without_a_committed_offset_stops(env):
+    rd, d, f, a = make_drill(env)
+    f.reset_drops = [1]
+    eq(d.execute(), 7)
+    eq(f.connect, 0)
+    rd2 = env.mod("replay_drill")
+    ok(not rd2.reset_shown({0: 500}, {0: 9000, 1: 9500}, {0: 500, 1: 2000}), "a missing committed offset is not a reset")
+    ok(not rd2.reset_shown({0: 500, 1: 2000, 2: 7}, {0: 9000, 1: 9500, 2: 5}, {0: 500, 1: 2000}), "another partition moved")
+    ok(rd2.reset_shown({0: 500, 1: 2000, 2: 5}, {0: 9000, 1: 9500, 2: 5}, {0: 500, 1: 2000}))
+
+
+@test
+def d_retention_unreadable_stops(env):
+    rd, d, f, a = make_drill(env)
+    f.retention = None
+    eq(d.execute(), 5)
+    ok("backup" not in f.names())
+
+
+@test
+def d_lag_wait_uses_the_end_offsets_of_the_start(env):
+    rd = env.mod("replay_drill")
+    rd2, d, f, a = make_drill(env)
+    f.stuck = True       # Connect starts but never reaches the offsets that were in Kafka when it started
+    a.replay_timeout = 100
+    tick = [NOW]
+
+    def clock():
+        tick[0] += 20
+        return tick[0]
+    d.now = clock
+    eq(d.execute(), 7)
+    ok(any("RUNNING with 2 replica" in l for l in d.log_lines), "Connect was started: the text must not say it stays at 0")
+    ok(not any("IS AT 0" in l for l in d.log_lines), d.log_lines[-4:])
+
+
+@test
+def d_failure_before_connect_start_says_it_is_at_0(env):
+    rd, d, f, a = make_drill(env)
+    f.raise_rc = 6
+    eq(d.execute(), 7)
+    ok(any("Connect IS AT 0" in l for l in d.log_lines))
+
+
+@test
+def d_the_real_error_is_kept(env):
+    rd, d, f, a = make_drill(env)
+    def boom(frm, to):
+        raise ValueError("boom: replica gone")
+    f.delete_hours = boom
+    eq(d.execute(), 7)
+    ok(any("ValueError: boom: replica gone" in l for l in d.log_lines), d.log_lines[-6:])
+    eq(f.connect, 0)
+
+
+@test
+def d_sigterm_is_handled_like_ctrl_c(env):
+    import signal
+    rd, d, f, a = make_drill(env)
+    old = signal.getsignal(signal.SIGTERM)
+    try:
+        handler = rd.install_sigterm()
+        try:
+            handler()
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError("the handler did not raise KeyboardInterrupt")
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    # a Ctrl-C/SIGTERM after the delete: state kept, Connect at 0; before it: Connect put back
+    rd, d, f, a = make_drill(env)
+    f.delete_hours = lambda frm, to: (_ for _ in ()).throw(KeyboardInterrupt())
+    eq(d.execute(), 7)
+    eq(f.connect, 0)
+    rd, d, f, a = make_drill(env)
+    f.ingest_running = lambda: (_ for _ in ()).throw(KeyboardInterrupt())
+    try:
+        d.execute()
+    except KeyboardInterrupt:
+        pass
+    eq(f.connect, 2, "interrupted before the delete: Connect is back")
+
+
+@test
+def d_real_backend_retention_outside_rows_and_usable_from(env):
+    rd = env.mod("replay_drill")
+    chaos = rd.load_chaos()
+    b = rd.Backend(drill_args(rd), chaos)
+    topic = lambda cfg: {"items": [{"metadata": {"name": "flows-raw"}, "spec": {"config": cfg}}]}
+    b.cl.jget = lambda *a, **k: topic({"retention.ms": "172800000"})
+    eq(b.retention_hours(), 48.0)
+    b.cl.jget = lambda *a, **k: topic({})
+    eq(b.retention_hours(), None, "no retention.ms: not guessed")
+    b.cl.jget = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no access"))
+    eq(b.retention_hours(), None)
+    sqls = []
+    b.lab.shards, b.lab.replicas = 1, 1
+    b.lab.ch_ready_pods = lambda: {(0, 0): "p0"}
+    b.cl.ch = lambda pod, sql, timeout=0: sqls.append(sql) or [["0"]]
+    b.outside_rows("2026-12-16 08:00", "2026-12-16 10:00", NOW - 600)
+    b.ingest_finished_between(1000, 2000)
+    ok("INTERVAL 24 HOUR" in sqls[0], sqls[0])
+    ok("event_time < toDateTime(2000)" in sqls[1] and "<=" not in sqls[1], sqls[1])
 
 
 @test
@@ -1037,6 +1204,40 @@ mutant("the first loss uses the delete time", "keeper_hit",
 mutant("unparsable samples pass the check before the delete", "keeper_hit",
        [("    if any(ok for _, ok in tl):\n        return True, \"\"", "    if True:\n        return True, \"\"")],
        ["samples_without_a_usable_time_stop_before_the_delete"])
+
+
+mutant("gate 5 of the dry run makes a real call", "replay_drill",
+       [('rc, out, err = b.raise_generation("", check=True)\n            how = "--check"', 'rc, out, err = b.raise_generation("x")\n            how = "--check"')],
+       ["d_dry_run_changes_nothing"])
+mutant("--backup-only does not back up", "replay_drill",
+       [("                if a.backup_only:\n                    self.backup()", "                if a.backup_only:\n                    pass")],
+       ["d_backup_only_backs_up_and_deletes_nothing"])
+mutant("the sources are not compared after Connect stopped", "replay_drill",
+       [("if not self.add(\"the sources still equal the backup after Connect stopped\", not diff,", "if not self.add(\"the sources still equal the backup after Connect stopped\", True,")],
+       ["d_sources_changed_after_connect_stopped_stops_before_the_delete"])
+mutant("the first offsets are not read again", "replay_drill",
+       [("        self.minoff = minoff\n        now_sums", "        now_sums")], ["d_offsets_are_read_again_after_connect_stopped"])
+mutant("a missing committed offset passes the reset check", "replay_drill",
+       [("if any(committed.get(p) != t for p, t in targets.items()):", "if any(committed.get(p, t) != t for p, t in targets.items()):")],
+       ["d_reset_without_a_committed_offset_stops"])
+mutant("retention falls back to 48 h", "replay_drill",
+       [("        bad.append(\"the topic's retention.ms cannot be read (KafkaTopic spec.config): not guessed\")\n        retention_h = 0",
+         "        retention_h = 48")], ["d_retention_unreadable_stops"])
+mutant("the lag wait ends at once", "replay_drill",
+       [("            if not behind:\n                return", "            if True:\n                return")], ["d_lag_wait_uses_the_end_offsets_of_the_start"])
+mutant("the failure text always says Connect is at 0", "replay_drill",
+       [('if n == 0 or (n is None and "start Connect" not in self.state["done"]):', "if True:")],
+       ["d_lag_wait_uses_the_end_offsets_of_the_start"])
+mutant("the real error is replaced", "replay_drill",
+       [('raise Stop(f"{type(e).__name__}: {e}" if str(e) else type(e).__name__, EXIT["after_delete"]) from e',
+         'raise Stop("the run itself failed after the delete", EXIT["after_delete"]) from e')], ["d_the_real_error_is_kept"])
+mutant("SIGTERM is not handled", "replay_drill",
+       [("        raise KeyboardInterrupt()\n    signal.signal", "        return\n    signal.signal")], ["d_sigterm_is_handled_like_ctrl_c"])
+mutant("outside rows reach back to the raw TTL", "replay_drill",
+       [("time_received >= toDateTime('{frm}:00') - INTERVAL 24 HOUR \"\n                f\"AND time_received", "time_received >= toDateTime('2000-01-01 00:00:00') \"\n                f\"AND time_received")],
+       ["d_real_backend_retention_outside_rows_and_usable_from"])
+mutant("an INSERT ending at usable_from counts", "replay_drill",
+       [("AND event_time < \"", "AND event_time <= \"")], ["d_real_backend_retention_outside_rows_and_usable_from"])
 
 
 # ----------------------------------------------------------------------------------------------------------
