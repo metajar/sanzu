@@ -265,7 +265,7 @@ in title, description and legend, and read `flows_distinct_5m` for ranges that s
 - With sampling, the addresses are those of stored flow records, so the value is a lower bound of the number of hosts.
 - A row with large cardinalities costs about 2 x 12.3 KB at precision 14 (two states). Sketch bytes follow the number of (bucket, exporter, interface pair, boundary pair) keys, not the flow rate. Against the dataset's 260 exporters the key population was 16,341 rows per bucket (see [Disk of the sketch tables](#disk-of-the-sketch-tables)); a real fleet's was not measured.
 - The two views add about 48 ms CPU (+16 %) per 50,000 inserted rows on top of the rollups, with a rep-to-rep spread of +-30 % on a loaded host: read it as tens of milliseconds. Connect rows/s with and without them was not measured in this study.
-- The sketch tables are not counts. They **are reconciled** since migration 0218. Per closed hour and exporter (migration 0219, makes the additive rollups' check per exporter too: `rollup_reconcile` gets `differing_exporters`, because totals over exporters can cancel) the check compares `uniqCombined64Merge(14)` of each sketch's source and destination address states with raw's `uniqCombined64(14)` of `src_addr` and `dst_addr`. On ClickHouse 26.8 a sketch's merged estimate equals raw's `uniqCombined64(14)` for the same rows (per exporter, aligned boundaries; checked by the lead), so a difference is a difference in the rows. The check itself has not run on a server yet. It feeds `SanzuRollupMismatch`, can show a shortfall, but not a double (a block pushed twice changes nothing and the sketch is still right) and not a lost block whose addresses the exporter also had elsewhere in that hour. Hours before the sketches' first data are skipped (upgrades from 0.1.1). Rebuilding or backfilling as described below does not apply to them.
+- The sketch tables are not counts. They **are reconciled** since migration 0218. Per closed hour and exporter (migration 0219, makes the additive rollups' check per exporter too: `rollup_reconcile` gets `differing_exporters`, because totals over exporters can cancel) the check compares `uniqCombined64Merge(14)` of each sketch's source and destination address states with raw's `uniqCombined64(14)` of `src_addr` and `dst_addr`. On ClickHouse 26.8 a sketch's merged estimate equals raw's `uniqCombined64(14)` for the same rows (per exporter, aligned boundaries; checked by the lead), so a difference is a difference in the rows. The check itself has not run on a server yet. It feeds `SanzuRollupMismatch`, can show a shortfall, but not a double (a block pushed twice changes nothing and the sketch is still right) and not a lost block whose addresses the exporter also had elsewhere in that hour. Hours before the sketches' first data are skipped (upgrades from 0.1.1). The rebuild of the three rollups below does not apply to them; their own is [here](#rebuild-a-distinct-address-sketch-from-raw-not-tested).
 
 `make test-distinct-sketch` checks them against `uniqExact` on both replicas. Method, tables of error and bytes: [benchmarks/distinct-sketch.md](benchmarks/distinct-sketch.md).
 
@@ -444,6 +444,32 @@ GROUP BY ALL;
 The `INSERT` has no column list, so the `SELECT` must list **exactly the columns of the rollup, in the order of `system.columns`**: the original dimensions, the three measures, then the columns that migrations added later (the seven enricher keys of 0303 come last, after `flow_count`). `SELECT as_select FROM system.tables WHERE database = 'sanzu' AND name = 'flows_1m_mv'` shows the query of the current view, and a later `sanzu-enrich gen` rollup output adds columns to it and to this block. `tests/rollups.sh` fails if the block's columns differ from those of any `flows_R_local`.
 
 Keep `SET deduplicate_insert = 'disable'`. ClickHouse remembers the hashes of recent inserts into a Replicated table, also after their rows are deleted. On 26.8.55.16 (2026-12-08), an `INSERT ... SELECT` with a fixed row order, repeated after a `DELETE`, was silently skipped with the default settings and left the hour empty; `insert_deduplicate = 0` did not prevent it, because `deduplicate_insert` supersedes it. (The same statement without an explicit order was not skipped in that run; do not rely on that.)
+
+### Rebuild a distinct-address sketch from raw (not tested)
+
+For `flows_distinct_5m` and `flows_distinct_1h`, under the same conditions as the three rollups: the same [rule for when Connect may keep running](#when-connect-may-keep-running-exactly-once-mode), whole hours, raw holds the whole range (15 days; the sketches themselves are kept 90 and 365 days, so a sketch of an older hour cannot be rebuilt), run on one replica of each affected shard against the `_local` tables after `SYSTEM SYNC REPLICA sanzu.flows_local`. **Not tested:** the statements are the `SELECT` of the sketch views (migration 0211) in the delete-first form of the rebuild above; they have not been run. Keep `SET deduplicate_insert = 'disable'`. Do it for `flows_distinct_5m_local` with `toStartOfFiveMinutes`, and again for `flows_distinct_1h_local` with `toStartOfHour`:
+
+<!-- sketch-rebuild-sql (not run by tests/rollups.sh) -->
+```sql
+SET deduplicate_insert = 'disable';
+
+ALTER TABLE sanzu.flows_distinct_5m_local
+    DELETE WHERE time_received >= {from:DateTime} AND time_received < {to:DateTime}
+    SETTINGS mutations_sync = 2;
+
+INSERT INTO sanzu.flows_distinct_5m_local
+SELECT
+    toStartOfFiveMinutes(time_received) AS time_received,
+    exporter_address, in_if_index, out_if_index, in_if_boundary, out_if_boundary,
+    uniqCombined64State(14)(src_addr) AS src_addrs,
+    uniqCombined64State(14)(dst_addr) AS dst_addrs
+FROM (SELECT * FROM sanzu.flows_local
+      WHERE time_received >= {from:DateTime}
+        AND time_received < {to:DateTime})
+GROUP BY ALL;
+```
+
+The delete matters: a sketch only grows, so an address that does not belong to the hour (the **over** case) stays unless the rows are deleted first. Afterwards run `SYSTEM REFRESH VIEW sanzu.distinct_reconcile_mv` on every replica and check that the newest rows no longer differ.
 
 A rebuild only re-adds the raw rows as they are stored. It does **not** re-enrich: names, boundaries, countries and sampling rates were set when each flow was ingested, and a corrected inventory applies to flows ingested after Connect loads it. No procedure here changes them afterwards.
 
