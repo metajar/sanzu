@@ -30,6 +30,16 @@ separately; an existing release needs its goflow2 Service deleted first,
       that is also the deadline for fixing a failed upgrade. Rows appear in ClickHouse late, not never.
 - [ ] Kafka retention of `flows-raw` (`kafka.topics.flowsRaw.retentionHours`, default 48) is at most 281 hours. The chart refuses more in
       exactly-once mode, because Connect sends rows older than 312 hours to the dead-letter topic.
+- [ ] **More than one ClickHouse shard (Helm)?** Check that every server has the same tables; both numbers must be the same on every line:
+
+      ```sql
+      SELECT hostName(), count(), sum(cityHash64(name, engine)) FROM clusterAllReplicas('sanzu', system.tables)
+      WHERE database = 'sanzu' GROUP BY 1 SETTINGS skip_unavailable_shards = 0
+      ```
+
+      If a server lacks tables, create them first from a server that has them; the upgrade stops otherwise. The lists in
+      `sanzu.schema_migrations` may differ between shards: 0.1.1 recorded each migration on one shard only. That needs no
+      repair, the 0.2.0 migration Job completes them. Do not change `clickhouse.shardsCount` in the same step as the upgrade.
 - [ ] Free disk on every ClickHouse node: the old system log tables are kept until you drop them (the last step).
 - [ ] No Pipeline or ClickHouse alert that you do not understand is firing now.
 - [ ] If you changed the pipeline or added your own Bloblang processor: in 0.2.0 it goes into `flow_bloblang` in
@@ -318,7 +328,7 @@ Run the queries on **every** replica. Expected:
 
 | Check | Query | Expected |
 |---|---|---|
-| Migrations | `SELECT uniqExact(version) FROM sanzu.schema_migrations` | the number printed by `ls clickhouse/migrations/*.sql \| wc -l` |
+| Migrations | `SELECT uniqExact(version) FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%'` | the number printed by `ls clickhouse/migrations/*.sql \| wc -l`, on every replica of every shard (a `started:` row marks the beginning of a migration, not its end) |
 | Tiered storage | `SELECT storage_policy FROM system.tables WHERE database = 'sanzu' AND name = 'flows_local'` | `sanzu_tiered` |
 | Mutations | `SELECT table, command FROM system.mutations WHERE database = 'sanzu' AND NOT is_done` | no rows, after `0212` has built its index on old parts |
 | System log TTL | `SYSTEM FLUSH LOGS`, then `SELECT name FROM system.tables WHERE database = 'system' AND endsWith(name, '_log') AND engine LIKE '%MergeTree' AND position(engine_full, ' TTL ') = 0` | no rows |
@@ -334,7 +344,7 @@ Kubernetes, delete one such pod at a time and wait for it to be Ready).
 kubectl -n $NS get pods                      # all Running and Ready (the migration Job: Completed)
 for p in $(chi_pods); do
   echo "== $p"
-  chq $p "SELECT uniqExact(version) FROM sanzu.schema_migrations"
+  chq $p "SELECT uniqExact(version) FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%'"
   chq $p "SELECT storage_policy FROM system.tables WHERE database = 'sanzu' AND name = 'flows_local'"
   chq $p "SELECT table, command FROM system.mutations WHERE database = 'sanzu' AND NOT is_done"
   chq $p "SYSTEM FLUSH LOGS"
@@ -367,7 +377,7 @@ dc ps                                          # all services up and healthy
 for h in clickhouse-01 clickhouse-02; do
   echo "== $h"
   ch() { dc exec -T $h clickhouse-client -q "$1"; }
-  ch "SELECT uniqExact(version) FROM sanzu.schema_migrations"
+  ch "SELECT uniqExact(version) FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%'"
   ch "SELECT storage_policy FROM system.tables WHERE database = 'sanzu' AND name = 'flows_local'"
   ch "SELECT table, command FROM system.mutations WHERE database = 'sanzu' AND NOT is_done"
   ch "SYSTEM FLUSH LOGS"
