@@ -130,6 +130,18 @@ for fault, window, note, want in (
         ("zombie-late", {"delayed_inserts_after_the_join": 3, "of_them_for_a_partition_the_second_had_written": 1}, {}, True),
         ("dlq-replay-twice", {"replay_1": ["total=2 replayed=1"], "replay_2": ["total=2 replayed=0"]}, {}, False),
         ("dlq-replay-twice", {"replay_1": ["total=2 replayed=1"], "replay_2": ["total=2 replayed=1"]}, {}, True),
+        ("catch-up", {"stored_at_the_start": 1000}, {}, False), ("catch-up", {"stored_at_the_start": 950}, {}, False),
+        ("catch-up", {"stored_at_the_start": 100}, {}, True),
+        ("rebalance-join", {"stored_at_the_join": 1000, "second_connect_fetched": 5}, {}, False),
+        ("rebalance-join", {"stored_at_the_join": 500, "second_connect_fetched": 0}, {}, False),
+        ("rebalance-join", {"stored_at_the_join": 500, "second_connect_fetched": 5}, {}, True),
+        ("rebalance-join", {"stored_at_the_join": 500, "second_connect_fetched": 5}, {"overlaps": {"error": "x"}}, True),
+        ("rebalance-join", {"stored_at_the_join": 500, "second_connect_fetched": 5}, {"overlaps": {"handovers": {"n": 0}}}, False),
+        # unstored at the join, all stored before the leave
+        ("rebalance-leave-kill", {"stored_at_the_join": 500, "stored_before_the_leave": 1000, "second_connect_fetched": 5},
+         {"overlaps": {"handovers": {"n": 9}}}, False),
+        ("rebalance-leave-graceful", {"stored_at_the_join": 100, "stored_before_the_leave": 400, "second_connect_fetched": 5},
+         {"overlaps": {"handovers": {"n": 9}}}, True),
         ("group-reset", {"connect_own_rows_total": {"already_stored": 999}}, {}, False)):
     got = f.hit_line(fault, ds1, {"window": window, "stored_at_fault": 600}, note)
     check(got[0] is want, "hit_line %s: %r" % (fault, got))

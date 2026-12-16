@@ -2934,6 +2934,7 @@ def hit_line(fault, ds, info, note):
     fault measured, so a green fault says what its green is worth."""
     w = dict(info.get("window") or {})
     left = lambda n: "?% unstored" if n is None else "%d%% unstored" % round(100 * (1 - n / ds.n))  # noqa: E731
+    unstored = lambda n: n is not None and n <= ds.n * 0.9  # noqa: E731  (the limit of still_inserting)
     at = left(info.get("stored_at_fault"))
     dedup = sum((note.get("deduplicated_parts") or {}).values())
     get = lambda k: w.get(k) or 0  # noqa: E731
@@ -2964,7 +2965,7 @@ def hit_line(fault, ds, info, note):
         return note.get("insert_hung_at_stop", 0) > 0, "%d INSERT(s) hung when Connect stopped, %s" % (
             note.get("insert_hung_at_stop", 0), at)
     if fault == "catch-up":
-        return "stored_at_the_start" in w, "%s of %d records after Connect's first fetch" % (
+        return unstored(w.get("stored_at_the_start")), "%s of %d records after Connect's first fetch" % (
             left(w.get("stored_at_the_start")), ds.n)
     if fault == "keeper-outage":
         n = get("raw_parts_detached")
@@ -2995,8 +2996,12 @@ def hit_line(fault, ds, info, note):
                 left(w.get("stored_before_the_delay")))
     if fault in REBALANCE_FAULTS:
         when = "before_the_leave" if "stored_before_the_leave" in w else "at_the_join"
-        return "stored_" + when in w, "%s %s, second Connect fetched %d" % (
-            left(w.get("stored_" + when)), when.replace("_", " "), get("second_connect_fetched"))
+        # None: the logs could not be read; then what the second Connect fetched has to do
+        met = ((note.get("overlaps") or {}).get("handovers") or {}).get("n")
+        return (unstored(w.get("stored_" + when)) and get("second_connect_fetched") > 0 and met != 0,
+                "%s %s, second Connect fetched %d, %s changes of the Connect that writes a partition" % (
+                    left(w.get("stored_" + when)), when.replace("_", " "), get("second_connect_fetched"),
+                    "an unknown number of" if met is None else met))
     if fault in ("replica-down-wait", "replica-down-timeout"):
         n = get("uncommitted_parts_only_on_clickhouse_01")
         return n > 0, "%d uncommitted (part, partition) pairs only on the stopped replica, %s at the kill%s" % (
