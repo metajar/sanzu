@@ -42,23 +42,6 @@ func (c *changingCH) Insert(ctx context.Context, req InsertRequest) error {
 	return err
 }
 
-// Lookup: genCH finds a part's generation by the part's name alone, but part names repeat across shards. The server
-// reads it from the rows (sanzu_unit), so here it comes from the part on the replica that showed it.
-func (c *changingCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
-	res, err := c.genCH.Lookup(ctx, q)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for i, u := range res.Units {
-		for _, p := range c.parts {
-			if c.partName(p) == u.Part && slices.Contains(c.reps[p.shard], u.Replica) {
-				ct, _ := parseClaimToken(p.token)
-				res.Units[i].Gen = ct.gen
-			}
-		}
-	}
-	return res, err
-}
-
 func (c *changingCH) LastLayouts(_ context.Context, q LayoutQuery) (out []SentLayout, err error) {
 	c.gmu.Lock()
 	defer c.gmu.Unlock()
