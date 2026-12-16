@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"os"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -66,6 +69,8 @@ type faultCfg struct {
 	p319        float64 // Keeper outcome unknown: local part, error 319
 	pLookupErr  float64
 	pDetailMiss float64 // a detail query finds nothing although every replica answers (a merge replaced the part between the lookup and the detail query); the next lookup sees it
+	pOutage     float64 // per INSERT: Keeper goes away at its commit for 1 to 40 minutes (drawn from outRNG only, so seeds without it stay)
+	pOvertake   float64 // per rollup push: other INSERTs run between the raw commit and the push (drawn from ovRNG only)
 	pDown       float64 // per op: a replica goes down
 	downMax     time.Duration
 	lagMax      time.Duration // replication lag to the other replicas
@@ -84,7 +89,8 @@ type fpart struct {
 	token       string
 	gen, unit   uint32 // sanzu_unit of its rows (one INSERT, one unit)
 	rows        []frow
-	mvDropped   bool // the INSERT that created it was cancelled after the raw commit (rollup pushes lost)
+	qid         string // the INSERT that created it
+	mvDropped   bool   // the INSERT that created it was cancelled after the raw commit (rollup pushes lost)
 	local       string
 	created     time.Time
 	visibleAt   map[string]time.Time
@@ -139,12 +145,18 @@ type fakeCH struct {
 	rollup     []map[identity]int
 	mvFail     map[bkey]int
 	down       map[string]time.Time
-	lookupSkip map[string]bool   // replicas the row lookup does not read (they are up for everything else)
-	dropped    map[string]bool   // SYSTEM DROP REPLICA: Keeper forgets the replica and the parts only it listed
-	ghost      map[identity]bool // (p,o,0): another row (other time_received/exporter) holds this identity: lookups hit it, detail never lists it
-	bad        map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
-	onTick     func()
-	ops        int
+	lookupSkip map[string]bool // replicas the row lookup does not read (they are up for everything else)
+	dropped    map[string]bool // SYSTEM DROP REPLICA: Keeper forgets the replica and the parts only it listed
+	// ghost: (p,o,0): another row (other time_received/exporter) holds this identity: lookups hit it. Detail lists it
+	// only for the ghosts in ghostShow, and then only when the real query would return it: the real filter is one
+	// time_received RANGE over the claim (smallest to largest of q.Times), so the foreign row (own time +- 1 s) is
+	// listed if one of the two lies inside that range. It has a part of its own ("foreign-<p>-<o>"), Gen 0, Unit 0,
+	// is old and in Keeper, and shows on every replica that answers.
+	ghost     map[identity]bool
+	ghostShow map[identity]bool // the ghosts that detail may list
+	bad       map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
+	onTick    func()
+	ops       int
 
 	insertCalls, lookupCalls int
 	committedQ               map[string]bool       // QueryIDs of the attempts that committed their rows to raw
@@ -154,23 +166,42 @@ type fakeCH struct {
 	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
 	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
 	missed                   map[missKey]bool
-	detailMisses             int // detail queries that found nothing (pDetailMiss)
-	silentLookups            int // lookups answered while every replica of some shard was silent
-	insertSizes              []int
-	dataErrCalls             int
-	trace                    map[identity][]string
-	evlog                    []string
-	logOn                    bool
-	extraInsert              func(req InsertRequest) error // test hook, may fail an INSERT before any effect
-	afterInsert              func(req InsertRequest)       // test hook, after an INSERT's effect (f.mu held)
-	dropMV                   func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
-	noQueryLog               bool                          // part_log/query_log have no entry (PartOrigins incomplete)
-	originsErr               error                         // PartOrigins fails with this (a missing grant)
-	blockReused              bool                          // PartRows: the block number now holds another partition's rows
-	originsSince             []time.Duration               // sinceSeen of every PartOrigins call
-	mvLogLag                 int                           // PartOrigins reports no rollup parts for this many calls (part_log not flushed yet)
-	preBlock                 bool                          // PartRows answers nothing: parts merged before migration 0205
-	mergedNames              bool                          // Detail reports a hit's part under a merged name ("m<id>")
+	// Keeper outage (faultCfg.pOutage): INSERTs fail with 242 and everything that reads system.zookeeper fails, row
+	// lookups work, uncommitted local parts are not dropped and deduplication records do not expire. After it the
+	// table restarts 0 to 10 s later, and the part check detaches an unlisted part some minutes after that.
+	outRNG *rand.Rand
+	// Overtaking (SANZU_OVERTAKE=1): the raw commit and the pushes of the views are not one step. Before each push
+	// other INSERTs run for a drawn time; one with the same token and other rows can push first, and the rollup then
+	// drops this push (its record exists). pushRows: the rows that registered the token's record on a rollup.
+	ovRNG     *rand.Rand
+	oldSeen   map[int]bool // parts older than 10 min and unlisted that a detail answer showed (counted once each)
+	pushRows  map[pushKey]string
+	inGap     func() // test hook: runs (f.mu not held) in the gap before a push
+	overtakes int    // pushes dropped because an INSERT with the same token and OTHER rows registered the record in between
+
+	outUntil          time.Time // Keeper is back
+	outRestart        time.Time // the table accepts INSERTs again
+	outages           int
+	outageParts       int // INSERTs cut off in their commit that left an unlisted part on one replica
+	detailForeignKept int // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
+	detailPartMisses  int // detail misses that left out one part only
+	detailMisses      int // detail queries that found nothing (pDetailMiss)
+	silentLookups     int // lookups answered while every replica of some shard was silent
+	insertSizes       []int
+	dataErrCalls      int
+	trace             map[identity][]string
+	evlog             []string
+	logOn             bool
+	extraInsert       func(req InsertRequest) error // test hook, may fail an INSERT before any effect
+	afterInsert       func(req InsertRequest)       // test hook, after an INSERT's effect (f.mu held)
+	dropMV            func(req InsertRequest) bool  // test hook: the raw part commits, the rollup pushes die with the query (a cancelled INSERT)
+	noQueryLog        bool                          // part_log/query_log have no entry (PartOrigins incomplete)
+	originsErr        error                         // PartOrigins fails with this (a missing grant)
+	blockReused       bool                          // PartRows: the block number now holds another partition's rows
+	originsSince      []time.Duration               // sinceSeen of every PartOrigins call
+	mvLogLag          int                           // PartOrigins reports no rollup parts for this many calls (part_log not flushed yet)
+	preBlock          bool                          // PartRows answers nothing: parts merged before migration 0205
+	mergedNames       bool                          // Detail reports a hit's part under a merged name ("m<id>")
 	// the time window of the deduplication records (window guard tests; 0: only the count window): table j
 	// drops a record older than now - winSec - evictLag[j] (steady traffic on the shard: its newest record
 	// is about now; evictLag: the table's cleanup runs late, or its window is longer)
@@ -210,6 +241,13 @@ func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 			reps = append(reps, fmt.Sprintf("ch-%d-%d", s+1, r+1))
 		}
 		f.reps = append(f.reps, reps)
+	}
+	if cfg.pOvertake > 0 {
+		f.ovRNG = rand.New(rand.NewSource(seed*104723 + 9)) // its own source
+		f.pushRows = map[pushKey]string{}
+	}
+	if cfg.pOutage > 0 {
+		f.outRNG = rand.New(rand.NewSource(seed*7919 + 3)) // its own source: seeds without the fault keep their draws
 	}
 	f.truth = newTruth(cfg.rollups)
 	for i := 0; i <= cfg.rollups; i++ {
@@ -328,6 +366,46 @@ func (f *fakeCH) tick() {
 	}
 }
 
+// errKeeperGone: what everything that reads system.zookeeper answers during an outage.
+var errKeeperGone = NewCHError(500, 999, "Code: 999. Coordination::Exception: Connection loss (KEEPER_EXCEPTION)")
+
+func (f *fakeCH) keeperOut() bool { return f.clock.Now().Before(f.outUntil) }
+func (f *fakeCH) tableRO() bool   { return f.clock.Now().Before(f.outRestart) }
+
+// noOutage (SANZU_NO_OUTAGE=1) switches the Keeper outage off in both sweeps.
+var noOutage = os.Getenv("SANZU_NO_OUTAGE") != ""
+
+// overtake (SANZU_OVERTAKE=1, default off): the raw commit and the pushes of the views are not one step (panel A, A1).
+var overtake = os.Getenv("SANZU_OVERTAKE") != ""
+
+// SimOldUnlistedSeen counts the parts older than ConfirmAge that Keeper does not list and that a detail answer showed:
+// the claims that waited for such a part (a green sweep with 0 never reached that branch).
+var SimOldUnlistedSeen atomic.Int64
+
+// SimOvertakes counts the pushes of the sweeps that an INSERT with the same token and other rows overtook.
+var SimOvertakes atomic.Int64
+
+var errReadOnly = NewCHError(500, 242, "Code: 242. DB::Exception: Table is in readonly mode (TABLE_IS_READ_ONLY)")
+
+// startOutage: Keeper goes away now for 1 to 40 minutes. Local parts that were to vanish stay until the part check of
+// the restarted table, which comes 0 to 5 minutes after it. The draws are from outRNG only. Caller holds f.mu.
+func (f *fakeCH) startOutage() (detachAt time.Time) {
+	o := f.outRNG
+	now := f.clock.Now()
+	f.outUntil = now.Add(time.Duration(60+o.Int63n(39*60)) * time.Second)
+	f.outRestart = f.outUntil.Add(time.Duration(o.Int63n(10000)) * time.Millisecond)
+	f.outages++
+	for _, p := range f.parts {
+		if !p.discardAt.IsZero() && p.discardAt.After(now) && p.visibleAt != nil {
+			p.discardAt = f.outRestart.Add(time.Duration(o.Int63n(int64(5 * time.Minute))))
+		}
+	}
+	if f.logOn {
+		f.evlog = append(f.evlog, fmt.Sprintf("%s KEEPER OUT until %s", now.Format("15:04:05.000"), f.outUntil.Format("15:04:05.000")))
+	}
+	return f.outRestart.Add(time.Duration(o.Int63n(int64(5 * time.Minute))))
+}
+
 func (f *fakeCH) isDown(r string) bool {
 	t, ok := f.down[r]
 	return ok && t.After(f.clock.Now())
@@ -394,6 +472,9 @@ func (f *fakeCH) register(table int, k bkey) {
 
 // evict applies the time window (winSec), each table with its own lag. Caller holds f.mu.
 func (f *fakeCH) evict() {
+	if f.keeperOut() {
+		return // records do not expire while Keeper is away
+	}
 	if f.states != nil {
 		f.cleanups()
 		return
@@ -451,6 +532,9 @@ func (f *fakeCH) DedupEdges(ctx context.Context, shard int) ([]DedupEdge, error)
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.keeperOut() {
+		return nil, errKeeperGone
+	}
 	if f.unreachable(shard) {
 		return nil, errConn // no replica of the shard names the tables' Keeper paths
 	}
@@ -485,6 +569,9 @@ func (f *fakeCH) DedupStats(ctx context.Context, shard int) ([]DedupStat, error)
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.keeperOut() {
+		return nil, errKeeperGone
+	}
 	if f.unreachable(shard) {
 		return nil, errConn // no replica of the shard names the tables' Keeper paths
 	}
@@ -562,6 +649,10 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 		return err
 	}
 	f.mu.Lock()
+	if f.tableRO() {
+		f.mu.Unlock()
+		return errReadOnly
+	}
 	f.insertCalls++
 	f.evict()
 	f.insertSizes = append(f.insertSizes, len(req.Rows))
@@ -614,6 +705,15 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 		forceSilent = sc.silent
 		lag = sc.lag
 	}
+	var outDetach time.Time // set: this INSERT is in its Keeper commit when Keeper goes away
+	if f.cfg.pOutage > 0 && sc == nil && !errBefore && !bad && f.outRNG.Float64() < f.cfg.pOutage {
+		outDetach = f.startOutage()
+		if f.outRNG.Intn(2) == 0 {
+			lost, unk = true, false // committed, the reply lost
+		} else {
+			unk, committed319 = true, false // not committed: an Active part on one replica
+		}
+	}
 	f.mu.Unlock()
 	if delay > 0 {
 		f.clock.Add(delay)
@@ -621,6 +721,9 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if outDetach.IsZero() && f.tableRO() {
+		return errReadOnly // Keeper went away while it was on its way
+	}
 	if f.afterInsert != nil {
 		defer f.afterInsert(req) // runs before the unlock
 	}
@@ -694,7 +797,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				f.shardSeq = map[int]int{}
 			}
 			f.shardSeq[req.Shard]++
-			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, gen: req.Gen, unit: req.Unit, local: rep, created: now,
+			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, gen: req.Gen, unit: req.Unit, qid: req.QueryID, local: rep, created: now,
 				visibleAt: map[string]time.Time{}}
 			f.nextID++
 			for _, row := range rows {
@@ -732,6 +835,10 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				}
 				if sc != nil {
 					p.discardAt = now.Add(time.Hour)
+				}
+				if !outDetach.IsZero() {
+					p.discardAt = outDetach
+					f.outageParts++
 				}
 				f.parts = append(f.parts, p)
 				f.logPart(req.QueryID, rep, false)
@@ -772,9 +879,30 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			return context.Canceled
 		}
 		// materialized views push to the rollups, each deduplicated by the same token
+		sig := fmt.Sprintf("%d-%d-%d", rows[0].Offset, rows[len(rows)-1].Offset, len(rows))
 		for j := 1; j <= f.cfg.rollups; j++ {
 			if f.keeper[j].has[k] {
+				f.logMV(req.QueryID, rep, j, false, true) // error 389: the rollup dropped the push
 				continue
+			}
+			if f.ovRNG != nil && f.ovRNG.Float64() < f.cfg.pOvertake {
+				// the view's own commit comes later: other INSERTs run in between
+				gap := time.Duration(1+f.ovRNG.Int63n(3000)) * time.Millisecond
+				f.mu.Unlock()
+				if h := f.inGap; h != nil {
+					h()
+				}
+				f.clock.Add(gap)
+				runtime.Gosched()
+				f.mu.Lock()
+				if f.keeper[j].has[k] {
+					if f.pushRows[pushKey{j, k}] != sig {
+						f.overtakes++
+						SimOvertakes.Add(1)
+					}
+					f.logMV(req.QueryID, rep, j, false, true)
+					continue // the record exists: the rollup drops this push
+				}
 			}
 			if mvf && j == mvIdx {
 				if _, ok := f.mvFail[k]; !ok {
@@ -787,6 +915,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			}
 			if n := f.mvFail[k]; n > 0 && j == mvIdx {
 				f.mvFail[k] = n - 1
+				f.logMV(req.QueryID, rep, j, false, false)
 				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
 				return NewCHError(500, 0, "Code: 999. DB::Exception: Keeper hiccup in materialized view")
 			}
@@ -799,6 +928,10 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			}
 			f.truth.pushed(j, k, rows)
 			f.register(j, k)
+			f.logMV(req.QueryID, rep, j, true, false)
+			if f.pushRows != nil {
+				f.pushRows[pushKey{j, k}] = sig
+			}
 			if f.states != nil {
 				f.states.pushed[pushKey{j, k}] = true
 			}
@@ -894,6 +1027,9 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.keeperOut() {
+		return nil, nil, errKeeperGone
+	}
 	if f.unreachable(-1) {
 		return nil, nil, errConn
 	}
@@ -925,10 +1061,39 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				for _, row := range p.rows {
 					if row.p == q.Partition && want[row.o] {
 						name := f.partName(p)
+						if !p.inKeeper && now.Sub(p.created) >= 10*time.Minute && !f.oldSeen[p.id] {
+							if f.oldSeen == nil {
+								f.oldSeen = map[int]bool{}
+							}
+							f.oldSeen[p.id] = true // a part older than ConfirmAge that Keeper does not list is shown to a claim
+							SimOldUnlistedSeen.Add(1)
+						}
 						out = append(out, PartHit{Offset: row.o, Time: row.t, Part: name, Replica: r,
 							Age: now.Sub(p.created), InKeeper: p.inKeeper, Gen: p.gen, Unit: p.unit})
 					}
 				}
+			}
+		}
+	}
+	if len(f.ghostShow) > 0 && len(q.Times) == len(q.Offsets) && len(q.Times) > 0 {
+		tmin, tmax := q.Times[0], q.Times[0]
+		for _, t := range q.Times {
+			tmin, tmax = min(tmin, t), max(tmax, t)
+		}
+		for i, o := range q.Offsets {
+			if !f.ghostShow[identity{q.Partition, o, 0}] {
+				continue
+			}
+			ft := q.Times[i] + 1
+			if ft > tmax {
+				ft = q.Times[i] - 1
+			}
+			if ft < tmin || ft > tmax {
+				continue // the real query would not return it
+			}
+			for _, r := range answered {
+				out = append(out, PartHit{Offset: o, Time: ft, Part: fmt.Sprintf("foreign-%d-%d", q.Partition, o), Replica: r,
+					Age: time.Hour, InKeeper: true})
 			}
 		}
 	}
@@ -940,7 +1105,33 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 		}
 		f.missed[mk] = true
 		f.detailMisses++
-		out = nil
+		SimDetailMisses.Add(1)
+		// half of the misses leave out everything; the other half only the rows of ONE part (a merge replaced it
+		// between the rows and the part list): the hits of the other parts, and of foreign rows, still show.
+		// The extra draw happens only when a miss hits, so seeds without a miss are unchanged.
+		if r := f.lagRNG(); r.Intn(2) == 0 {
+			var names []string
+			for _, h := range out {
+				if !slices.Contains(names, h.Part) {
+					names = append(names, h.Part)
+				}
+			}
+			gone := names[r.Intn(len(names))]
+			if !strings.HasPrefix(gone, "foreign-") {
+				for _, h := range out {
+					if h.Part == gone && slices.ContainsFunc(out, func(x PartHit) bool { return x.Offset == h.Offset && strings.HasPrefix(x.Part, "foreign-") }) {
+						f.detailForeignKept++
+						SimDetailForeignKept.Add(1)
+						break
+					}
+				}
+			}
+			out = slices.DeleteFunc(out, func(h PartHit) bool { return h.Part == gone })
+			f.detailPartMisses++
+			SimDetailPartMisses.Add(1)
+		} else {
+			out = nil
+		}
 	}
 	return out, answered, nil
 }
@@ -1046,10 +1237,19 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 			if len(hosts) > 0 && !contains(hosts, p.local) {
 				continue
 			}
-			out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Block: int64(p.seq), ViaMerge: f.mergedNames, MVOK: f.mvPushed(p) && f.mvLogLag <= 0, Host: p.local, Rows: int64(len(p.rows)), Token: p.token, At: p.created})
+			out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Block: int64(p.seq), ViaMerge: f.mergedNames, MVOK: f.mvOK(p) && f.mvLogLag <= 0, Host: p.local, Rows: int64(len(p.rows)), Token: p.token, At: p.created})
 		}
 	}
 	return out, incomplete, nil
+}
+
+// mvOK: whether the part's rollup pushes are complete. With the overtake on it is what the part_log says (every rollup
+// has a created entry of the INSERT that created the part), as the sink's SQL reads it; otherwise the truth (mvPushed).
+func (f *fakeCH) mvOK(p *fpart) bool {
+	if f.pushRows != nil && p.qid != "" {
+		return f.mvFromLog(p.qid) && p.token != ""
+	}
+	return f.mvPushed(p)
 }
 
 // mvPushed: every rollup holds the part's token (its materialized views pushed completely).
@@ -1129,6 +1329,9 @@ func (f *fakeCH) PartStates(ctx context.Context, day int, shard int, names []str
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.keeperOut() {
+		return nil, nil, errKeeperGone
+	}
 	if f.unreachable(-1) {
 		return nil, nil, errConn
 	}
@@ -1161,6 +1364,9 @@ func (f *fakeCH) KeeperParts(ctx context.Context, day int, shard int) (KeeperVie
 	f.tick()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.keeperOut() {
+		return KeeperView{}, false, errKeeperGone
+	}
 	if f.unreachable(-1) {
 		return KeeperView{}, false, errConn
 	}
