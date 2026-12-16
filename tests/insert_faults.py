@@ -300,7 +300,7 @@ class ConnectWatch:
             return
         action = e["Action"].split(":")[0]
         when = e.get("time") or time.time()
-        ev = {"time": when, "name": name, "id": cid, "event": action, "exit_code": a.get("exitCode")}
+        ev = {"time": when, "exact": int(e.get("timeNano") or 0) / 1e9 or when, "name": name, "id": cid, "event": action, "exit_code": a.get("exitCode")}
         self.events.append(ev)
         if action == "oom":
             log("CONNECT OOM: %s was killed by the kernel for memory (docker event oom)" % name)
@@ -336,6 +336,11 @@ class ConnectWatch:
             return "\n".join("    " + l for l in lines[-15:])
         except Exception as e:  # noqa: BLE001 - diagnostics must not fail the run
             return "    (no log: %s)" % e
+
+    def ends(self):
+        """When the stack's Connect ended, each time."""
+        return [e["exact"] for e in self.events if e["event"] == "die" and e["name"] not in CLONES
+                and "-connect-" in e["name"]]
 
     def report(self):
         if self.proc:
@@ -1104,7 +1109,7 @@ def unverified_lines(log_text):
     unquoted into msg and detail is free text, so partition and day are the last ones named together."""
     out = []
     for l in log_text.splitlines():
-        cell = re.findall(r"\bpartition=(\d+) day=(\d+)", l) if "rollups may be short" in l else None
+        cell = re.findall(r"\bpartition=(\d+) day=(\d+)", l) if alert_watch.counter_of(l) == alert_watch.COUNTER else None
         if not cell:
             continue
         head, _, rest = l.rpartition(" partition=%s day=%s" % cell[-1])
@@ -3907,7 +3912,6 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note["overlaps"] = info["overlaps"]
     note["heal_reasons"] = info.get("heal_reasons")
     note["heal_details"] = HEAL_DETAILS.get(log_since)
-    note["unchecked_reasons"] = UNCHECKED.get(log_since)
     note["attempt"] = attempt
     note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
     note["claim_waiting_warnings"] = info.get("claim_waiting", {}).get("count")
@@ -4007,9 +4011,6 @@ def heal_branches(reason, detail):
     return " | ".join(sorted(out)) or "?"
 
 
-UNCHECKED = {}  # {since: {why: lines}}: tokens the sink could not check, see heal_reasons()
-
-
 def heal_reasons(since):
     """Counts by reason of the sink's WARN lines that rollups may be short (unverified_lines) in every
     Connect's log since `since` (None if a log could not be read)."""
@@ -4019,8 +4020,6 @@ def heal_reasons(since):
             p = subprocess.run(["docker", "logs", "--since", since, n], capture_output=True, text=True, timeout=60)
         except Exception:
             return None
-        for why, n in alert_watch.unchecked_reasons(p.stdout + p.stderr).items():
-            UNCHECKED.setdefault(since, {})[why] = UNCHECKED.get(since, {}).get(why, 0) + n
         for u in unverified_lines(p.stdout + p.stderr):
             k = u["reason"]
             out[k] = out.get(k, 0) + 1
@@ -4795,10 +4794,20 @@ def ensure_mode():
     log("Connect delivery mode: %s" % MODE)
 
 
+def saved_logs():
+    """[(who, text)] of every Connect log that this run has saved; "connect" is the stack's own, the others have the name
+    that start_clone gave them, as in the meter."""
+    out = []
+    for name in sorted({n for names in LOG_FILES.values() for n in names}):
+        with open(os.path.join(LOG_DIR, name), errors="replace") as fh:
+            out.append(("connect" if ".connect." in name else "%s-%s" % (prefix(), name.rsplit(".", 2)[-2]), fh.read()))
+    return out
+
+
 def alerts_of(note, meter, t0, judged=True):
     """Writes into `note` the alerts and the rollup counts since t0; returns the problems of SanzuSinkUnverified."""
     try:
-        note["alerts"], bad = alert_watch.look(PROM_URL, meter, t0, judged)
+        note["alerts"], bad = alert_watch.look(PROM_URL, saved_logs(), meter, CONNECT_WATCH.ends(), t0, judged)
     except Exception as e:  # nothing is proven then, so a judged fault does not pass
         note["alerts"] = {"error": str(e)[:300]}
         return ["the alerts could not be read: %s" % e] if judged else []
@@ -4980,7 +4989,8 @@ def main(definitions):
             len(DUPLICATE_COUNTS), sum(c["seconds"] for c in DUPLICATE_COUNTS), slowest["seconds"], slowest["rows"],
             slowest["fault"]))
     if MODE == "exactly-once":
-        log("alerts: " + alert_watch.seen_live([f["note"].get("alerts") or {} for f in report["faults"].values()]))
+        for line in alert_watch.summary([f["note"].get("alerts") or {} for f in report["faults"].values()]):
+            log("alerts: " + line)
     report["heal_examples"] = HEAL_EXAMPLES
     for k, ex in sorted(HEAL_EXAMPLES.items()):
         log("heal branch %s, e.g.: %s" % (k, ex))

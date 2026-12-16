@@ -270,16 +270,6 @@ def compare():
     return bad, differing() if first else []
 
 
-def unchecked_reasons():
-    """{why: lines} from the logs of every Connect of the run that were saved."""
-    text = ""
-    for name in os.listdir(f.LOG_DIR):
-        if name.startswith("fsync%s." % FSYNC) and name.endswith(".log"):
-            with open(os.path.join(f.LOG_DIR, name), errors="replace") as fh:
-                text += fh.read()
-    return alert_watch.unchecked_reasons(text)
-
-
 def main():
     if f.SHARDS != 1 or f.MODE != "exactly-once":
         raise f.Fail("one shard and SANZU_DELIVERY=exactly-once only")
@@ -348,19 +338,18 @@ def main():
                     h["with_backlog"], h, MIN_HANDOVERS))
         except Exception as e:
             bad.append("the overlaps could not be counted: %s" % e)
-        bad += f.alerts_of(report, meter, t0)
         for name in list(f.CLONES):
             try:
                 leave(meter, name)
             except Exception as e:
                 f.log("%s was not removed: %s" % (name, e))
-        meter.close()
-        report["connect_exits"] = f.CONNECT_WATCH.report()
         try:
             f.save_log(f.container("connect"), "fsync%s.connect.log" % FSYNC)
-            report["unchecked_reasons"] = unchecked_reasons()
         except Exception as e:
             f.log("Connect's log was not saved: %s" % e)
+        bad += f.alerts_of(report, meter, t0)  # reads the saved logs, also those of the second Connects
+        meter.close()
+        report["connect_exits"] = f.CONNECT_WATCH.report()
         report.update(problems=bad, load_end=os.getloadavg())
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         with open("%s-fsync%s%s" % (path, FSYNC, ext), "w") as fh:
@@ -379,8 +368,8 @@ def main():
     f.log("raw against the rollups and sketches: %s" % ("not compared" if "rollups_differ" not in report
                                                        else report["rollups_differ"] or "equal"))
     f.log("the sink counted: %s" % json.dumps(report.get("sink")))
-    f.log("rollups_unchecked by reason, all Connects: %s" % json.dumps(report.get("unchecked_reasons")))
-    f.log("alerts: " + alert_watch.seen_live([report.get("alerts") or {}]))
+    for line in alert_watch.summary([report.get("alerts") or {}]):
+        f.log("alerts: " + line)
     f.log("host load %.1f -> %.1f; report %s-fsync%s%s" % (report["load_start"][0], report["load_end"][0], path, FSYNC, ext))
     if bad:
         raise f.Fail("\n  " + "\n  ".join(bad))
