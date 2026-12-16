@@ -943,15 +943,26 @@ def fault_keeper_outage(ds, info, meter):
         try:
             for r in REPLICAS:
                 eo_lib.failpoint(system_on, r, "rmt_delay_commit_part")
+            seen = {}  # part -> when first seen
+
+            def committing():
+                """A new raw part on clickhouse-01 that has been waiting for half a second: not a fetch or a merge."""
+                now = time.time()
+                names = {n for n, in rows("SELECT name FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' "
+                                          "AND _state = 'PreActive' AND level = 0")}
+                return [n for n in names if now - seen.setdefault(n, now) >= 0.5]
             try:
-                wait("no INSERT was seen in its Keeper commit", lambda: int(ch(
-                    "SELECT count() FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' AND "
-                    "_state = 'PreActive'")), 60, every=0.1)
+                wait("no INSERT was seen waiting in its Keeper commit", committing, 60, every=0.1)
             except Fail as e:
                 raise Miss(str(e))
-            run(["docker", "stop", "-t", "5", keeper])
+            asked = time.time()
+            run(["docker", "stop", "-t", "1", keeper])  # less than the 5 s the INSERTs wait
             stopped = time.time()
+            info["window"]["keeper_stop_took_s"] = round(stopped - asked, 1)
             time.sleep(40)  # the server ends those INSERTs after 30 s (max_execution_time) and keeps their parts
+            if not any(t == "flows_local" for _, t, _ in only_on_one_replica(active_parts())):
+                raise Miss("Keeper stopped in %.1f s, but no raw part is Active on one replica only: no INSERT was cut off in "
+                           "its commit" % (stopped - asked))
         finally:
             for r in REPLICAS:
                 eo_lib.failpoint(system_on, r, "rmt_delay_commit_part", on=False)
