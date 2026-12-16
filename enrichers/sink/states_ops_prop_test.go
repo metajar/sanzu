@@ -684,3 +684,61 @@ func TestShownGhostIsListedOnlyInsideTheTimeRange(t *testing.T) {
 		})
 	}
 }
+
+// The fake's Keeper outage: the INSERT in its commit ends committed with its reply lost, or not committed with an
+// unlisted part on one replica that stays until the table's part check after Keeper is back; while Keeper is away
+// INSERTs fail with 242, everything that reads system.zookeeper fails, and row lookups work.
+func TestFakeKeeperOutage(t *testing.T) {
+	seen := map[string]bool{}
+	for seed := int64(1); seed < 40 && len(seen) < 2; seed++ {
+		clock := newVClock()
+		f := newFake(clock, seed, 1, faultCfg{pOutage: 1})
+		blk := testBlock(0, 1, 0, 4, t0)
+		req := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0)}
+		for i := range blk.Rows {
+			req.Rows = append(req.Rows, &blk.Rows[i])
+		}
+		start := clock.Now()
+		err := f.Insert(context.Background(), req)
+		if err == nil {
+			t.Fatal("the INSERT in the commit that loses Keeper must end with an error")
+		}
+		if !f.keeperOut() || f.outUntil.Sub(start) < time.Minute || f.outUntil.Sub(start) > 40*time.Minute {
+			t.Fatalf("no outage of 1 to 40 minutes: until %v after %v", f.outUntil, start)
+		}
+		f.mu.Lock()
+		kind := "committed"
+		if !f.keeper[0].has[bkey{0, Day(t0, time.UTC), req.Token}] {
+			kind = "unlisted"
+			if d := f.parts[0].discardAt; d.Before(f.outUntil) {
+				t.Errorf("the unlisted part is detached at %v, before Keeper is back at %v", d, f.outUntil)
+			}
+		}
+		f.mu.Unlock()
+		seen[kind] = true
+		if e := f.Insert(context.Background(), req); e == nil || !strings.Contains(e.Error(), "242") {
+			t.Errorf("an INSERT during the outage: %v, want 242", e)
+		}
+		if _, _, e := f.Detail(context.Background(), LookupQuery{Partition: 0, Day: Day(t0, time.UTC), Offsets: []int64{0}}); e == nil {
+			t.Error("Detail must fail while Keeper is away")
+		}
+		if _, e := f.DedupStats(context.Background(), 0); e == nil {
+			t.Error("DedupStats must fail while Keeper is away")
+		}
+		res, e := f.Lookup(context.Background(), LookupQuery{Partition: 0, Day: Day(t0, time.UTC), Offsets: []int64{0}})
+		if e != nil || len(res.Hits) != 1 {
+			t.Errorf("a row lookup works during the outage and sees the row: %v, %v", res.Hits, e)
+		}
+		clock.Add(f.outRestart.Sub(clock.Now()) + time.Second)
+		f.cfg.pOutage = 0
+		if e := f.Insert(context.Background(), req); e != nil && strings.Contains(e.Error(), "242") {
+			t.Errorf("the table accepts INSERTs after the restart: %v", e)
+		}
+		if _, _, e := f.Detail(context.Background(), LookupQuery{Partition: 0, Day: Day(t0, time.UTC), Offsets: []int64{0}}); e != nil {
+			t.Errorf("Detail works once Keeper is back: %v", e)
+		}
+	}
+	if !seen["committed"] || !seen["unlisted"] {
+		t.Errorf("both outcomes expected within 40 seeds, saw %v", seen)
+	}
+}

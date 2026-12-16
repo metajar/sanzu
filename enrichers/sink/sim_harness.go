@@ -746,6 +746,10 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	if amplify {
 		sc.faults.pDetailMiss, sc.faults.p319 = 0.75, 0.35
 	}
+	// Keeper away for 1 to 40 minutes at an INSERT's commit, in a third of the seeds (own source: no other draw moves)
+	if or := rand.New(rand.NewSource(seed * 86028121)); or.Intn(3) == 0 && !noOutage {
+		sc.faults.pOutage = 0.01 + or.Float64()*0.03
+	}
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""
 	h.fake.logOn = dump || os.Getenv("SANZU_EVHASH") != ""
