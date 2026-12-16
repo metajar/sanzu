@@ -1,8 +1,11 @@
 package sink
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -631,5 +634,182 @@ func TestWasCountedAcceptsTheDataErrorPath(t *testing.T) {
 	f.truth.seen[seenKey{9, 3}] = clock.Now()
 	if f.wasCounted(id, p, own, map[int]int{3: 1}) {
 		t.Error("a data error of another row must not excuse this one")
+	}
+}
+
+// A ghost that shows in the detail answer is listed only when the real query would return it: its time_received
+// (own time +- 1 s) must lie inside the claim's range (smallest to largest of q.Times).
+func TestShownGhostIsListedOnlyInsideTheTimeRange(t *testing.T) {
+	newF := func() *fakeCH {
+		f := newFake(newVClock(), 1, 1, faultCfg{})
+		f.ghost = map[identity]bool{{0, 5, 0}: true}
+		f.ghostShow = map[identity]bool{{0, 5, 0}: true}
+		return f
+	}
+	foreign := func(hits []PartHit) int {
+		n := 0
+		for _, h := range hits {
+			if strings.HasPrefix(h.Part, "foreign-") {
+				n++
+			}
+		}
+		return n
+	}
+	day := Day(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).Unix(), time.UTC)
+	for _, tc := range []struct {
+		name  string
+		offs  []int64
+		times []int64
+		want  bool
+	}{
+		{"range wide: own time + 1 s inside", []int64{4, 5, 6}, []int64{1000, 1010, 1020}, true},
+		{"own time is the largest: own time - 1 s inside", []int64{4, 5}, []int64{1000, 1010}, true},
+		{"all rows have the same time: nothing lies inside", []int64{4, 5}, []int64{1010, 1010}, false},
+		{"one row", []int64{5}, []int64{1010}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newF()
+			hits, _, err := f.Detail(context.Background(), LookupQuery{Partition: 0, Day: day, Offsets: tc.offs, Times: tc.times})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := foreign(hits) > 0; got != tc.want {
+				t.Errorf("foreign hit listed %v, want %v (hits %+v)", got, tc.want, hits)
+			}
+			for _, h := range hits {
+				if strings.HasPrefix(h.Part, "foreign-") && (h.Gen != 0 || h.Unit != 0 || !h.InKeeper || h.Time == tc.times[slices.Index(tc.offs, h.Offset)]) {
+					t.Errorf("a foreign hit must have Gen 0, Unit 0, be in Keeper and have another time: %+v", h)
+				}
+			}
+		})
+	}
+}
+
+// The fake's Keeper outage: the INSERT in its commit ends committed with its reply lost, or not committed with an
+// unlisted part on one replica that stays until the table's part check after Keeper is back; while Keeper is away
+// INSERTs fail with 242, everything that reads system.zookeeper fails, and row lookups work.
+func TestFakeKeeperOutage(t *testing.T) {
+	seen := map[string]bool{}
+	for seed := int64(1); seed < 40 && len(seen) < 2; seed++ {
+		clock := newVClock()
+		f := newFake(clock, seed, 1, faultCfg{pOutage: 1})
+		blk := testBlock(0, 1, 0, 4, t0)
+		req := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0)}
+		for i := range blk.Rows {
+			req.Rows = append(req.Rows, &blk.Rows[i])
+		}
+		start := clock.Now()
+		err := f.Insert(context.Background(), req)
+		if err == nil {
+			t.Fatal("the INSERT in the commit that loses Keeper must end with an error")
+		}
+		if !f.keeperOut() || f.outUntil.Sub(start) < time.Minute || f.outUntil.Sub(start) > 40*time.Minute {
+			t.Fatalf("no outage of 1 to 40 minutes: until %v after %v", f.outUntil, start)
+		}
+		f.mu.Lock()
+		kind := "committed"
+		if !f.keeper[0].has[bkey{0, Day(t0, time.UTC), req.Token}] {
+			kind = "unlisted"
+			if d := f.parts[0].discardAt; d.Before(f.outUntil) {
+				t.Errorf("the unlisted part is detached at %v, before Keeper is back at %v", d, f.outUntil)
+			}
+		}
+		f.mu.Unlock()
+		seen[kind] = true
+		if e := f.Insert(context.Background(), req); e == nil || !strings.Contains(e.Error(), "242") {
+			t.Errorf("an INSERT during the outage: %v, want 242", e)
+		}
+		if _, _, e := f.Detail(context.Background(), LookupQuery{Partition: 0, Day: Day(t0, time.UTC), Offsets: []int64{0}}); e == nil {
+			t.Error("Detail must fail while Keeper is away")
+		}
+		if _, e := f.DedupStats(context.Background(), 0); e == nil {
+			t.Error("DedupStats must fail while Keeper is away")
+		}
+		res, e := f.Lookup(context.Background(), LookupQuery{Partition: 0, Day: Day(t0, time.UTC), Offsets: []int64{0}})
+		if e != nil || len(res.Hits) != 1 {
+			t.Errorf("a row lookup works during the outage and sees the row: %v, %v", res.Hits, e)
+		}
+		clock.Add(f.outRestart.Sub(clock.Now()) + time.Second)
+		f.cfg.pOutage = 0
+		if e := f.Insert(context.Background(), req); e != nil && strings.Contains(e.Error(), "242") {
+			t.Errorf("the table accepts INSERTs after the restart: %v", e)
+		}
+		if _, _, e := f.Detail(context.Background(), LookupQuery{Partition: 0, Day: Day(t0, time.UTC), Offsets: []int64{0}}); e != nil {
+			t.Errorf("Detail works once Keeper is back: %v", e)
+		}
+	}
+	if !seen["committed"] || !seen["unlisted"] {
+		t.Errorf("both outcomes expected within 40 seeds, saw %v", seen)
+	}
+}
+
+// Overtaking (panel A, A1): another INSERT with the same token and other rows runs between A's raw commit and A's
+// push, deduplicates on raw and pushes its own rows first. The rollup then drops A's push: raw is exact, the rollup
+// holds B's rows only.
+func TestFakeOvertakeLetsAnotherInsertPushFirst(t *testing.T) {
+	for _, overtaken := range []bool{true, false} {
+		clock := newVClock()
+		f := newFake(clock, 1, 1, faultCfg{rollups: 1, pOvertake: map[bool]float64{true: 1, false: 0}[overtaken]})
+		if overtaken {
+			f.ovRNG = rand.New(rand.NewSource(1))
+		}
+		mk := func(lo, hi int64) InsertRequest {
+			blk := testBlock(0, 1, lo, hi, t0)
+			r := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0), QueryID: map[int64]string{15: "b", 20: "a"}[hi]}
+			for i := range blk.Rows {
+				r.Rows = append(r.Rows, &blk.Rows[i])
+			}
+			return r
+		}
+		f.inGap = func() {
+			f.inGap = nil
+			if err := f.Insert(context.Background(), mk(0, 15)); err != nil {
+				t.Errorf("B: %v", err)
+			}
+		}
+		if !overtaken {
+			if err := f.Insert(context.Background(), mk(0, 15)); err != nil { // B after A's push, as a control
+				t.Fatal(err)
+			}
+			f.inGap = nil
+		}
+		if err := f.Insert(context.Background(), mk(0, 20)); err != nil {
+			t.Fatalf("A: %v", err)
+		}
+		f.mu.Lock()
+		raw := 0
+		for _, p := range f.parts {
+			raw += len(p.rows)
+		}
+		short := 0
+		for o := int64(16); o <= 20; o++ {
+			if f.rollup[0][identity{0, o, t0 + o}] == 0 && f.rollup[0][identity{0, o, testBlock(0, 1, o, o, t0).Rows[0].Time}] == 0 {
+				short++
+			}
+		}
+		n := f.overtakes
+		var created, dedup string
+		for _, m := range f.logs.mvParts {
+			if m.created {
+				created += m.qid
+			}
+			if m.dedup {
+				dedup += m.qid
+			}
+		}
+		okA, okB := f.mvFromLog("a"), f.mvFromLog("b")
+		f.mu.Unlock()
+		if overtaken && (created != "b" || dedup != "a" || okA || !okB) {
+			t.Errorf("part_log of the rollup: created by %q (want b), dropped for %q (want a); complete for a: %v (want false), for b: %v (want true)", created, dedup, okA, okB)
+		}
+		if overtaken && (n != 1 || short != 5) {
+			t.Errorf("overtaken: overtakes %d (want 1), rollup rows 16..20 missing %d (want 5)", n, short)
+		}
+		if !overtaken && n != 0 {
+			t.Errorf("control: overtakes %d, want 0", n)
+		}
+		if raw != 21 && overtaken {
+			t.Errorf("raw holds %d rows, want 21 once each", raw)
+		}
 	}
 }

@@ -41,6 +41,18 @@ type partRow struct {
 	created bool // false: error 389 (deduplicated), or a part that was not committed
 }
 
+// mvRow is a NewPart row of a rollup target's part_log, as the server writes it: for each rollup the query id of the
+// INSERT that CREATED its part; a push that the rollup dropped (its record existed) is an error 389 (dedup); a push
+// that failed is neither.
+type mvRow struct {
+	qid     string
+	replica string
+	table   int // the rollup, 1..
+	flushed time.Time
+	created bool
+	dedup   bool
+}
+
 // genRow: replica shows generation gen from `at` on.
 type genRow struct {
 	replica    string
@@ -51,6 +63,7 @@ type genRow struct {
 type serverLogs struct {
 	queries []queryRow
 	parts   []partRow
+	mvParts []mvRow              // the rollup targets' part_log
 	ended   map[string]time.Time // per attempt: from when on its absence from the logs means something
 	gens    []genRow
 	gone    []goneRow // rows that left queries, and why: the proof of which rule excuses a reused index
@@ -118,6 +131,33 @@ func (f *fakeCH) logPart(qid, rep string, created bool) {
 	f.logs.parts = append(f.logs.parts, partRow{qid, rep, f.clock.Now().Add(f.flushLag()), created})
 }
 
+// logMV logs what an INSERT attempt's push did to rollup j, on the replica that took it. Caller holds f.mu.
+func (f *fakeCH) logMV(qid, rep string, j int, created, dedup bool) {
+	if qid == "" {
+		return
+	}
+	f.logs.mvParts = append(f.logs.mvParts, mvRow{qid, rep, j, f.clock.Now().Add(f.flushLag()), created, dedup})
+}
+
+// mvFromLog: whether the part_log of every rollup says that the INSERT qid created its part there (readable now).
+// Caller holds f.mu.
+func (f *fakeCH) mvFromLog(qid string) bool {
+	now := f.clock.Now()
+	for j := 1; j <= f.cfg.rollups; j++ {
+		ok := false
+		for _, m := range f.logs.mvParts {
+			if m.qid == qid && m.table == j && m.created && !m.flushed.After(now) && !f.isDown(m.replica) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // attemptEnded: HTTPBackend.attemptEnded.
 func (f *fakeCH) attemptEnded(qid string, err error) {
 	if qid == "" || f.states == nil {
@@ -147,6 +187,7 @@ func (f *fakeCH) crash(replica string) {
 		return gone
 	})
 	f.logs.parts = slices.DeleteFunc(f.logs.parts, func(p partRow) bool { return p.replica == replica && p.flushed.After(now) })
+	f.logs.mvParts = slices.DeleteFunc(f.logs.mvParts, func(p mvRow) bool { return p.replica == replica && p.flushed.After(now) })
 	f.logs.unflushed += n - len(f.logs.queries) - len(f.logs.parts)
 }
 

@@ -55,6 +55,9 @@ func (f *fakeCH) forgetRecord(j int, k bkey) {
 
 // clearDue clears the records whose empty part has gone. Caller holds f.mu.
 func (f *fakeCH) clearDue() {
+	if f.keeperOut() {
+		return
+	}
 	if f.states == nil || len(f.states.clears) == 0 {
 		return
 	}

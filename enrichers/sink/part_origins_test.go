@@ -48,6 +48,24 @@ type partLogCH struct {
 	edgeAge      int64            // age (s) of the count window's oldest kept record (0: fewer records than the window: -1)
 	why          string           // the last run's incomplete reason
 	noToken      map[string]bool  // query ids query_log has no row for
+
+	rollups []string            // RollupTables
+	pushes  []viewPush          // part_log of the rollup tables
+	tokenQ  map[string][]tokenQ // per token: the INSERTs that carried it, by query_log
+}
+
+// viewPush: a NewPart row of a rollup table (error 0: the part was created; 389: dropped as a duplicate).
+type viewPush struct {
+	qid, table string
+	error      int
+}
+
+type tokenQ struct{ qid, typ string }
+
+// shows: a part_log row with this error passes the query's filter.
+func shows(q string, err any) bool {
+	n, _ := err.(int)
+	return n == 0 || !strings.Contains(q, "error = 0")
 }
 
 func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
@@ -61,9 +79,26 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 			w.Write(append(b, '\n'))
 		}
 		switch {
+		case strings.Contains(q, "system.part_log") && !strings.Contains(q, "merged_from"):
+			for _, p := range f.pushes {
+				if shows(q, p.error) && strings.Contains(q, "'"+p.qid+"'") {
+					write(map[string]any{"query_id": p.qid, "table": p.table})
+				}
+			}
+		case strings.Contains(q, "system.query_log") && strings.Contains(q, "Settings['insert_deduplication_token'] IN ("):
+			for tok, qs := range f.tokenQ {
+				for _, x := range qs {
+					if strings.Contains(q, "'"+tok+"'") && (x.typ == "QueryFinish" || !strings.Contains(q, "type = 'QueryFinish'")) {
+						write(map[string]any{"query_id": x.qid, "tok": tok})
+					}
+				}
+			}
 		case strings.Contains(q, "system.part_log") && strings.Contains(q, "merged_from"):
 			win := sqlInt(windowRe, q)
 			for _, e := range f.events {
+				if !shows(q, e["error"]) {
+					continue
+				}
 				if age, ok := f.eventAge[e["part_name"].(string)]; ok && win >= 0 && age > win {
 					continue // a part_log event the query's window does not reach
 				}
@@ -107,7 +142,7 @@ func (f *partLogCH) run(t *testing.T, names []string) ([]PartOrigin, bool) {
 		}
 	}))
 	defer srv.Close()
-	b, err := NewHTTPBackend(HTTPConfig{URLs: []string{srv.URL}, User: "u", Database: "d", Table: "t", LocalTable: "t_local", Cluster: "c", MinDedupSeconds: 1200})
+	b, err := NewHTTPBackend(HTTPConfig{URLs: []string{srv.URL}, User: "u", Database: "d", Table: "t", LocalTable: "t_local", Cluster: "c", MinDedupSeconds: 1200, RollupTables: f.rollups})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,5 +440,44 @@ func TestKeeperReachFromDeduplicationHashesOnly(t *testing.T) {
 	// /blocks stays in the read for young records: they can only make a part count
 	if !strings.Contains(rec, "/blocks'") {
 		t.Errorf("young records are no longer read from /blocks:\n%s", rec)
+	}
+}
+
+// A dropped INSERT's part_log row (error 389) carries a part name that a real part gets later (seen on 26.8.55.16:
+// 20251215_2_2_0). It is no origin of that part.
+func TestADroppedInsertIsNoOrigin(t *testing.T) {
+	const name = "20261210_2_2_0"
+	dropped := ev("ch-01", name, "NewPart", "dropped", 16)
+	dropped["error"] = 389
+	for _, want := range []string{name, "20261210_0_3_1"} { // the part itself, and through a merge
+		f := keeper([]map[string]any{dropped, ev("ch-01", name, "NewPart", "stored", 21), ev("ch-01", "20261210_0_3_1", "MergeParts", "", 21, name)})
+		o, complete := f.run(t, []string{want})
+		if !complete || len(o) != 1 || o[0].Rows != 21 || o[0].Token != "flows-raw:3:stored:1:s1" {
+			t.Errorf("%s: complete %v, origins %+v; want the stored INSERT's 21 rows alone", want, complete, o)
+		}
+	}
+}
+
+// Pushed: every rollup's part was created, by whichever INSERT with the token, also by one that failed later. A
+// dropped push alone (389) does not show who created the part, nor that it was created.
+func TestRollupPartsMustHaveBeenCreated(t *testing.T) {
+	const tok = "flows-raw:3:a:1:s1"
+	for name, c := range map[string]struct {
+		pushes []viewPush
+		others []tokenQ
+		want   bool
+	}{
+		"created by the INSERT itself":   {[]viewPush{{"a", "r1", 0}, {"a", "r2", 0}}, nil, true},
+		"one dropped, creator not shown": {[]viewPush{{"a", "r1", 0}, {"a", "r2", 389}}, nil, false},
+		"one failed":                     {[]viewPush{{"a", "r1", 0}, {"a", "r2", 252}}, nil, false},
+		"created by its retry":           {[]viewPush{{"a", "r1", 0}, {"b", "r1", 389}, {"b", "r2", 0}}, []tokenQ{{"b", "QueryFinish"}}, true},
+		"created by a retry that failed": {[]viewPush{{"b", "r1", 0}, {"c", "r1", 389}, {"c", "r2", 0}}, []tokenQ{{"b", "ExceptionWhileProcessing"}, {"c", "QueryFinish"}}, true},
+	} {
+		f := keeper([]map[string]any{ev("ch-01", "20261210_5_5_0", "NewPart", "a", 10)})
+		f.rollups, f.pushes, f.tokenQ = []string{"r1", "r2"}, c.pushes, map[string][]tokenQ{tok: append(c.others, tokenQ{"a", "QueryFinish"})}
+		o, _ := f.run(t, []string{"20261210_5_5_0"})
+		if len(o) != 1 || o[0].MVOK != c.want {
+			t.Errorf("%s: %+v, want MVOK %v", name, o, c.want)
+		}
 	}
 }
