@@ -49,6 +49,7 @@ test: ## Unit-level checks that need no running stack
 	python3 tests/retention_static.py
 	python3 tests/query_lanes_static.py
 	python3 tests/enrich_metric_labels.py
+	python3 tests/kind_wait_test.py
 
 check: ## Every test target that needs no stack or cluster (what CI runs on each push: ci/run.sh check)
 	ci/run.sh check
@@ -138,8 +139,9 @@ test-dlq-replay: up ## Start the stack, then check DLQ replay: dry run, exact ro
 test-flowgen: up ## Start the stack, then check sFlow, NetFlow v9 and IPFIX flows arrive with exporter, sampling rate, interfaces and enrichment
 	python3 tests/flowgen_e2e.py
 
-goflow2-image: ## Build sanzu-goflow2:<VERSION>, goflow2 v2.2.7 + the Kafka producer patch (goflow2/build/)
-	DOCKER_BUILDKIT=1 docker build -t sanzu-goflow2:$(SANZU_VERSION) goflow2/build
+GOFLOW2_IMAGE ?= sanzu-goflow2:$(SANZU_VERSION)
+goflow2-image: ## Build sanzu-goflow2:<VERSION> (or GOFLOW2_IMAGE=...), goflow2 v2.2.7 + the Kafka producer patch (goflow2/build/)
+	DOCKER_BUILDKIT=1 docker build -t $(GOFLOW2_IMAGE) goflow2/build
 
 test-udp-loss: up ## Start the stack, then flood goflow2 and check the kernel UDP drop metric rises (leaves it running)
 	tests/udp_loss.sh

@@ -179,15 +179,6 @@ grafana_checks() {
     done
 }
 
-wait_tiers() {
-    wait_for "Kafka $KAFKA Ready" 900 kafka_ready
-    k wait kafkatopic --all --for=condition=Ready --timeout=5m >/dev/null
-    k wait kafkauser --all --for=condition=Ready --timeout=5m >/dev/null
-    wait_for "CHI $CHI Completed" 900 chi_completed
-    wait_for "goflow2 + Connect Deployments" 600 deploys_ready
-    ADMIN_PW=$(admin_pw)
-    chq "SELECT 1" >/dev/null || die "cannot query ClickHouse as sanzu_admin"
-}
 migrations_recorded() {
     local want got
     want=$(cd clickhouse/migrations && ls [0-9]*.sql | sort)
@@ -277,7 +268,7 @@ upgrade_from() {
     git archive "$SANZU_KIND_FROM" | tar -x -C "$old"
     phase "install $SANZU_KIND_FROM"
     helm install "$REL" "$old/deploy/helm/sanzu" -n "$NS" -f "$old/tests/helm/kind-values.yaml" --timeout 20m \
-        >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; die "helm install of $SANZU_KIND_FROM failed"; }
+        >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; stuck_now; die "helm install of $SANZU_KIND_FROM failed"; }
     wait_tiers
     note "installed $SANZU_KIND_FROM ($(git rev-parse --short "$SANZU_KIND_FROM^{commit}")); migrations: $(chq "SELECT uniqExact(version) FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%'") applied"
 
@@ -316,7 +307,7 @@ upgrade_from() {
         }
         set -Eeuxo pipefail
         eval "$block"
-    ) >"$work/upgrade.log" 2>&1 || { tail -60 "$work/upgrade.log" >&2; die "the upgrade guide's steps failed"; }
+    ) >"$work/upgrade.log" 2>&1 || { tail -60 "$work/upgrade.log" >&2; stuck_now; die "the upgrade guide's steps failed"; }
     grep -v '^+' "$work/upgrade.log" | grep -v 'found symbolic link' >&2 || true
     note "the upgrade guide's steps ran to the end"
 
@@ -351,7 +342,7 @@ fresh_cold() {
     printf 'clickhouse:\n  coldStorage:\n    enabled: true\n    size: 1Gi\n' > "$work/cold.yaml"
     helm install "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml -f "$work/images.yaml" \
         -f "$work/cold.yaml" --timeout 20m >"$work/helm-install.log" 2>&1 ||
-        { cat "$work/helm-install.log" >&2; die "helm install failed"; }
+        { cat "$work/helm-install.log" >&2; stuck_now; die "helm install failed"; }
     wait_tiers
     migrations_recorded
     [ "$(pvc_ids | grep -c '^cold-')" = "$(chi_pods | wc -l)" ] || die "no cold PVC per replica: $(pvc_ids)"

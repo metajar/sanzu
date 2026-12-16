@@ -60,6 +60,13 @@ Versions follow semantic versioning: a schema change that needs a migration, a c
      The chart refuses to render without enrichment data, so `connect.sampleData=true` is the one value that is always
      needed. Every pod becomes Ready and flows reach `sanzu.flows`.
 
+     The kind run does this with `SANZU_KIND_PUBLISHED=1` (it builds and loads no image and sets no `images:`). Start it
+     with no registry login on the host's kind node (the node has none unless you add one):
+
+     ```sh
+     SANZU_KIND_PUBLISHED=1 make helm-kind
+     ```
+
    Any failure: do not push the tag.
 10. Push the tag. Package the chart from the tagged commit: `helm package deploy/helm/sanzu` gives
     `sanzu-X.Y.Z.tgz` (self-contained; `files/` symlinks are resolved). Publish it where the owner

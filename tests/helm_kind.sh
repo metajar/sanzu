@@ -14,10 +14,13 @@
 #      SANZU_KIND_NAME    cluster name (default sanzu-helm-e2e-<random>)
 #      SANZU_KIND_UPGRADE=0  skip the upgrade phase
 #      SANZU_KIND_REPLAY=0   skip the DLQ replay Job phase
+#      SANZU_KIND_PUBLISHED=1 build and load no image: the node pulls the chart's default images (without a login)
 #      SANZU_KIND_FROM=v0.1.1 instead of the phases above: install that ref, upgrade it to this tree by
 #                             the Helm steps of docs/upgrade-0.2.0.md, check data and tiered storage
 #      SANZU_KIND_COLD=1      instead: fresh install with coldStorage.enabled, check tiered storage
 #                             (both: tests/helm/kind/storage_check.sh)
+# NOT covered: more than one shard, autoscaling, a LoadBalancer Service (goflow2 is ClusterIP here), Prometheus
+# scraping (the monitoring objects are only accepted by the API server), more than one node zone, a real S3 or TLS ingress.
 set -Eeuo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -29,15 +32,18 @@ STRIMZI_URL=https://github.com/strimzi/strimzi-kafka-operator/releases/download/
 STRIMZI_SHA=a244949a63447acc2630f00b89d3854f013cf84601654ae27b1c687cf1d70dfe
 ALTINITY_URL=https://github.com/Altinity/clickhouse-operator/releases/download/release-0.27.4/altinity-clickhouse-operator-0.27.4.tgz
 ALTINITY_SHA=b06241f34f07ebc611090edc4be036a4d4d1c680f82f4df1c5496cc808cb7a13
-# The chart's default Connect image is not published: build the Sanzu Connect image from this tree
-# and load it into the node under a tag of its own (the sanzu-connect:<VERSION> tag is shared by
-# every checkout on the host).
+# The chart's default Connect and goflow2 images are Sanzu builds (the chart refuses the stock ones): build both from this
+# tree and load them into the node under tags of their own (the :<VERSION> tags are shared by every checkout on the host).
+# SANZU_KIND_PUBLISHED=1: build and load nothing and set no images:, so that the node pulls the chart's defaults.
 CONNECT_IMAGE_KIND=sanzu-connect:kind-$(git rev-parse --short HEAD)
+GOFLOW2_IMAGE_KIND=sanzu-goflow2:kind-$(git rev-parse --short HEAD)
 # Images in the host Docker cache are loaded into the node to save pulls (others are pulled).
 LOAD_IMAGES="clickhouse/clickhouse-server:26.8.55.16 clickhouse/clickhouse-keeper:26.8.55.16
- netsampler/goflow2:v2.2.7 prom/node-exporter:v1.13.1 redpandadata/connect:4.121.0 $CONNECT_IMAGE_KIND grafana/grafana:13.3.2
+ $GOFLOW2_IMAGE_KIND prom/node-exporter:v1.13.1 $CONNECT_IMAGE_KIND grafana/grafana:13.3.2
  quay.io/strimzi/operator:1.3.1 quay.io/strimzi/kafka:1.3.1-kafka-4.3.2
  altinity/clickhouse-operator:0.27.4 altinity/metrics-exporter:0.27.4"
+# The 0.1.1 chart of the upgrade run uses the stock images.
+[ -z "${SANZU_KIND_FROM:-}" ] || LOAD_IMAGES="$LOAD_IMAGES netsampler/goflow2:v2.2.7 redpandadata/connect:4.121.0"
 
 REL=sanzu NS=sanzu
 KAFKA=sanzu-kafka CHI=sanzu
@@ -133,12 +139,6 @@ chq() {
 }
 kafka_ready() { [ "$(k get kafka "$KAFKA" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" = True ]; }
 chi_completed() { [ "$(k get chi "$CHI" -o jsonpath='{.status.status}')" = Completed ]; }
-deploys_ready() {
-    local d
-    for d in "$REL-goflow2" "$REL-connect"; do
-        k rollout status "deploy/$d" --timeout=10s || return 1
-    done
-}
 # under-replicated partitions of flows-raw / flows-dlq, from the Kafka Exporter.
 urp() {
     k exec "deploy/$KAFKA-kafka-exporter" -- curl -s localhost:9404/metrics |
@@ -153,6 +153,7 @@ ch_replicas_healthy() {
     done
 }
 pods_ready() { k wait --for=condition=Ready pod "$@" --timeout=5s; }
+. tests/helm/kind/wait.sh   # wait_tiers: fails at once on a pod that cannot start
 
 # ------------------------------------------------------------------------------- cluster
 phase "kind cluster"
@@ -160,10 +161,16 @@ log "cluster $name, kubeconfig $KUBECONFIG"
 kind create cluster --name "$name" --image "$KIND_NODE_IMAGE" --config tests/helm/kind/cluster.yaml \
     --kubeconfig "$KUBECONFIG" --wait 120s >/dev/null 2>&1 || die "kind create cluster failed"
 
+if [ "${SANZU_KIND_PUBLISHED:-}" = 1 ]; then
+    phase "published images (nothing built or loaded)"
+    : > "$work/images.yaml"
+else
 phase "load images"
 DOCKER_BUILDKIT=1 docker build -q --target connect -t "$CONNECT_IMAGE_KIND" -f enrichers/build/Dockerfile enrichers >/dev/null ||
     die "building the Sanzu Connect image"
-printf 'images:\n  connect: %s\n' "$CONNECT_IMAGE_KIND" > "$work/images.yaml"
+make -s goflow2-image GOFLOW2_IMAGE="$GOFLOW2_IMAGE_KIND" >/dev/null ||
+    die "building the Sanzu goflow2 image"
+printf 'images:\n  connect: %s\n  goflow2: %s\n' "$CONNECT_IMAGE_KIND" "$GOFLOW2_IMAGE_KIND" > "$work/images.yaml"
 for img in $LOAD_IMAGES; do
     docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null || die "pull $img"
 done
@@ -174,6 +181,7 @@ docker save --platform linux/amd64 $LOAD_IMAGES |
     docker exec -i "$name-control-plane" ctr --namespace=k8s.io images import \
         --platform linux/amd64 --digests --snapshotter=overlayfs - >/dev/null ||
     die "loading images into the kind node failed"
+fi
 
 phase "operators"
 HELM_SCHEMA_CACHE="$cache" tests/helm/schemas.sh
@@ -211,17 +219,10 @@ phase "helm install"
 # No --wait: the goflow2 Service is ClusterIP here, and readiness is checked below per tier.
 # Helm still waits for the post-install migrations hook Job.
 helm install "$REL" deploy/helm/sanzu -n "$NS" -f tests/helm/kind-values.yaml -f "$work/images.yaml" --timeout 20m \
-    >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; die "helm install failed"; }
+    >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; stuck_now; die "helm install failed"; }
 
 phase "wait for tiers"
-wait_for "Kafka $KAFKA Ready" 900 kafka_ready
-k wait kafkatopic --all --for=condition=Ready --timeout=5m >/dev/null
-k wait kafkauser --all --for=condition=Ready --timeout=5m >/dev/null
-wait_for "CHI $CHI Completed" 900 chi_completed
-wait_for "goflow2 + Connect Deployments" 600 deploys_ready
-ADMIN_PW=$(admin_pw)
-[ -n "$ADMIN_PW" ] || die "no admin-password in secret $REL-clickhouse-users"
-chq "SELECT 1" >/dev/null || die "cannot query ClickHouse as sanzu_admin"
+wait_tiers
 # Every replica must have the full schema (the migrations ran ON CLUSTER on all of them).
 schema_report=""
 schema_same=1
