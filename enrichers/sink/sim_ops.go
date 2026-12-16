@@ -79,7 +79,15 @@ func (f *fakeCH) looking(proc int, q LookupQuery) {
 	if f.lookedAt == nil {
 		f.lookedAt, f.claimLook = map[lookKey]time.Time{}, map[string]time.Time{}
 	}
-	f.lookedAt[lookKey{proc, q.Partition, q.Offsets[0]}] = f.clock.Now()
+	if f.lookFirst == nil {
+		f.lookFirst = map[lookKey]int64{}
+	}
+	// under every offset it asks for: an INSERT sends only what is left of its claim (rows stored already, halves after
+	// a data error), so it finds the newest lookup that CONTAINS its first row
+	for _, o := range q.Offsets {
+		f.lookedAt[lookKey{proc, q.Partition, o}] = f.clock.Now()
+		f.lookFirst[lookKey{proc, q.Partition, o}] = q.Offsets[0]
+	}
 }
 
 // sawUnits: what the answer of proc's last lookup of the claim showed RAW to hold: per cell, the highest unit with a
@@ -102,7 +110,9 @@ func (f *fakeCH) sawUnits(proc int, q LookupQuery, res LookupResult) {
 	if f.sawHigh == nil {
 		f.sawHigh, f.claimSaw = map[lookKey]map[cellGen]uint32{}, map[string]map[cellGen]uint32{}
 	}
-	f.sawHigh[lookKey{proc, q.Partition, q.Offsets[0]}] = saw
+	for _, o := range q.Offsets {
+		f.sawHigh[lookKey{proc, q.Partition, o}] = saw
+	}
 }
 
 // sending: process proc sends this INSERT now; the time of the claim's last lookup is kept for this attempt. An
@@ -116,6 +126,9 @@ func (f *fakeCH) sending(proc int, req InsertRequest) {
 	}
 	if t, ok := f.lookedAt[lookKey{proc, req.Partition, req.Rows[0].Offset}]; ok {
 		f.claimLook[req.QueryID] = t
+		if first, ok := f.lookFirst[lookKey{proc, req.Partition, req.Rows[0].Offset}]; ok && first != req.Rows[0].Offset {
+			f.lookNotFirst++ // the lookup's first offset differs: keyed by that alone, it was not found
+		}
 		if f.claimProc == nil {
 			f.claimProc = map[string]int{}
 		}

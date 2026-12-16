@@ -84,7 +84,7 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 						}
 						rc.mu.Lock()
 						for k, n := range rc.n {
-							if strings.HasPrefix(k, "hole_reused_") {
+							if strings.HasPrefix(k, "hole_reused_") || k == "insert_first_row_not_the_lookups_first" {
 								holes.add(k, int(n))
 							}
 						}

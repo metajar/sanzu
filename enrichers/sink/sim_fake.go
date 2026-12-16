@@ -167,6 +167,8 @@ type fakeCH struct {
 	lookedAt                 map[lookKey]time.Time          // the last lookup of each claim by each process (states sim)
 	sawHigh                  map[lookKey]map[cellGen]uint32 // the higher units the last lookup showed (R3)
 	claimSaw                 map[string]map[cellGen]uint32  // QueryID -> sawHigh at its send
+	lookFirst                map[lookKey]int64              // the first offset of the newest lookup that contains the offset
+	lookNotFirst             int                            // INSERTs whose first row was not their lookup's first
 	claimLook                map[string]time.Time           // QueryID -> the last lookup of its claim before that send
 	missed                   map[missKey]bool
 	// Keeper outage (faultCfg.pOutage): INSERTs fail with 242 and everything that reads system.zookeeper fails, row

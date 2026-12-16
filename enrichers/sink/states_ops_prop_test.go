@@ -1628,6 +1628,7 @@ func TestReuseOfAHoleRawShowedIsAViolation(t *testing.T) {
 		want               bool
 	}{
 		{"the hole was visible, the log is lost", false, false, true},
+		{"the claim's first row is stored, the rest is sent under the hole", false, false, true},
 		{"the higher unit committed only after the lookup", true, false, false},
 		{"the higher unit is on a silent server only", false, true, false},
 	} {
@@ -1644,7 +1645,11 @@ func TestReuseOfAHoleRawShowedIsAViolation(t *testing.T) {
 			if tc.silent {
 				f.down["ch-1-1"] = clock.Now().Add(time.Hour)
 			}
-			q := LookupQuery{Day: 20260101, Partition: 0, Offsets: []int64{7}}
+			offs, send := []int64{7}, int64(7)
+			if strings.HasPrefix(tc.name, "the claim's first row is stored") {
+				offs, send = []int64{7, 8, 9}, 8
+			}
+			q := LookupQuery{Day: 20260101, Partition: 0, Offsets: offs}
 			f.looking(1, q)
 			res, err := f.Lookup(context.Background(), q)
 			if err != nil {
@@ -1654,7 +1659,7 @@ func TestReuseOfAHoleRawShowedIsAViolation(t *testing.T) {
 			if tc.lateCommit {
 				f.parts = append(f.parts, higher)
 			}
-			f.sending(1, InsertRequest{Partition: 0, Day: 20260101, Token: "tok", QueryID: "q", Rows: []*Row{{Partition: 0, Offset: 7}}})
+			f.sending(1, InsertRequest{Partition: 0, Day: 20260101, Token: "tok", QueryID: "q", Rows: []*Row{{Partition: 0, Offset: send}}})
 			f.noteUse(k, 0, 5, 1, "q")
 			if got := len(f.truth.shown) > 0; got != tc.want {
 				t.Errorf("violation=%v, want %v (shown %v, rules %v)", got, tc.want, f.truth.shown, f.truth.rules)
