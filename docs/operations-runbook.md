@@ -324,8 +324,14 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 **Keeper lost its data** (exactly-once mode, unreleased; restoring an old snapshot is outside supported operation; the order below is from the code, not tested live). Its deduplication records are gone, and until the generation is raised a heal of the sink can send an identical INSERT again, up to about 50 minutes after the first one. No table remembers it then, so raw and the rollups take the rows a second time (shown in the simulator, not on real servers). So:
 
 1. **Stop Connect first** (scale to 0), and any DLQ replay.
-2. Restore the replicas: `SYSTEM RESTORE REPLICA <table>` where a replicated table is read-only, on every replica.
-3. Raise the generation: `clickhouse/raise_generation.sh --docker --reason 'Keeper data lost'` (or `--helm --namespace NS --release NAME`). It refuses unless Connect and the DLQ replay are stopped, every replica answers, no replica has `sanzu.sink_generation` read-only, and no INSERT by `sanzu_ingest` runs ([what it checks](#what-raise_generationsh-checks)). Do not count on it to check the other tables: restore them all first.
+2. Restore the replicas. Take the list from the servers, not from memory:
+
+   ```sql
+   SELECT hostName(), database, table FROM clusterAllReplicas('{cluster}', system.replicas) WHERE is_readonly;
+   ```
+
+   Run `SYSTEM RESTORE REPLICA <database>.<table>` on each server it names, for each table it names. There are eight replicated tables: `flows_local`, the five rollup tables (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`, `flows_distinct_5m_local`, `flows_distinct_1h_local`), `sink_generation` and `schema_migrations` (if it stays read-only, the next migration run cannot record its versions). Done when the query returns nothing.
+3. Raise the generation: `clickhouse/raise_generation.sh --docker --reason 'Keeper data lost'` (or `--helm --namespace NS --release NAME`). It refuses unless Connect and the DLQ replay are stopped, every replica answers, no replica has `sanzu.sink_generation` read-only, and no INSERT by `sanzu_ingest` runs ([what it checks](#what-raise_generationsh-checks)). Do not count on it to check the other tables: the query of step 2 must return nothing first.
 4. Start Connect. It holds until the new generation is usable (15 minutes by default).
 
 **If rows were stored twice this way:** no counter of the sink shows it. [SanzuProvenanceDuplicates](#sanzuprovenanceduplicates) does, for the closed hour. `SanzuRollupMismatch` does not, because the rollups hold the rows twice too and agree with raw.
