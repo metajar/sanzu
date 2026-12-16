@@ -53,6 +53,7 @@ type truth struct {
 	replicaLost   map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
 	opDeleted     map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
 	dupUnitRows   map[identity]bool              // rows raw holds twice under power_loss_unit_reused_duplicate
+	rebuiltCopies map[identity]int               // raw copies of a row when its hour was rebuilt
 	diskLostTok   map[bkey]bool                  // tokens whose raw part lost its only copy with the disk
 	reuseRule     map[bkey]string                // the rule that excused the reuse of the unit under this token
 	diskLostReuse []diskLostCell                 // reuses excused as reuse_failed_row_disk_lost
@@ -349,10 +350,8 @@ func (c *countLog) WithGroup(string) slog.Handler      { return c }
 // counted as given up. Caller holds f.mu.
 func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int) (class, bad string) {
 	class, bad = f.rollupVerdict0(j, id, p, giveUps)
-	if f.truth.dupUnitRows[id] && bad != "" || f.truth.dupUnitRows[id] && class == "rollup_over_index_reused" {
-		// raw holds this very row twice (the documented power-loss limit), so the rollups hold it as often as the pushes
-		// of the two tokens went through: no further failure for the row, counted as its own class
-		return "rollup_follows_dup_unit_reused", ""
+	if f.truth.dupUnitRows[id] {
+		return f.dupUnitVerdict(j, id, giveUps) // raw holds the row twice: the rollup is judged against raw
 	}
 	// an hour whose rollup rows were rebuilt from raw (the operator's step without a raise, Connect running): the rollup
 	// must equal raw for it afterwards. No excuse that comes from a push, a race, a retry or a count is accepted.
@@ -374,7 +373,6 @@ func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]in
 	if len(ps) == 1 {
 		return "", ""
 	}
-	own := bkey{p.shard, p.day, p.token}
 	blind := func(k bkey) bool { evidence, ok := t.reused[k]; return ok && !evidence }
 	if len(ps) > 1 {
 		left, race, reused, disk, diskRec := 0, 0, 0, 0, 0
@@ -411,7 +409,14 @@ func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]in
 		}
 		return "rollup_over_race", ""
 	}
-	if blind(own) {
+	return f.shortVerdict(j, id, p, giveUps)
+}
+
+// shortVerdict judges a rollup that lacks a row which raw holds in part p. Caller holds f.mu.
+func (f *fakeCH) shortVerdict(j int, id identity, p *fpart, giveUps map[int]int) (class, bad string) {
+	t := f.truth
+	own := bkey{p.shard, p.day, p.token}
+	if evidence, ok := t.reused[own]; ok && !evidence {
 		return "rollup_short_index_reused", ""
 	}
 	if t.rollupLost[pushKey{j, own}] {

@@ -1569,3 +1569,51 @@ func TestRepairCutByKeeperOutageIsStrict(t *testing.T) {
 		})
 	}
 }
+
+// rollup_follows_dup_unit_reused: the rollup of a duplicated row follows raw, nothing more.
+func TestDupUnitRollupFollowsRaw(t *testing.T) {
+	const tm = int64(1767312000)
+	for _, tc := range []struct {
+		name            string
+		have            int // copies in the rollup; raw holds 2
+		failed, rebuilt bool
+		want            bool
+	}{
+		{"2 with raw 2", 2, false, false, true},
+		{"0, not counted", 0, false, false, false},
+		{"0 after a failed push, not counted", 0, true, false, false},
+		{"3 with raw 2", 3, false, false, false},
+		{"1 with raw 2, no push failed", 1, false, false, false},
+		{"1 with raw 2, push failed, a claim finished and did not count", 1, true, false, false},
+		{"rebuilt hour with 1 against raw 2", 1, true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+			id := identity{0, 5, tm}
+			row := []frow{{0, 5, tm, ""}}
+			f.parts = []*fpart{
+				{id: 1, day: 20260102, token: "A", inKeeper: true, rows: row, created: f.clock.Now()},
+				{id: 2, day: 20260102, token: "B", inKeeper: true, rows: row, created: f.clock.Now()},
+			}
+			f.truth.raw[bkey{0, 20260102, "B"}] = []identity{id}
+			f.truth.dupUnitRows = map[identity]bool{id: true}
+			f.rollup[0][id] = tc.have
+			if tc.failed {
+				// the push of B failed; process 1 met the part at once, acknowledged the row and counted nothing
+				f.truth.failed[pushKey{1, bkey{0, 20260102, "B"}}] = true
+				f.truth.seen[seenKey{2, 1}] = f.clock.Now().Add(time.Second)
+				f.truth.acked[id] = map[int]time.Time{1: f.clock.Now().Add(time.Minute)}
+			}
+			if tc.rebuilt {
+				f.truth.rebuiltCopies = map[identity]int{id: 2}
+			}
+			class, bad := f.rollupVerdict(1, id, f.parts[0], map[int]int{})
+			if tc.want && (class != "rollup_follows_dup_unit_reused" || bad != "") {
+				t.Errorf("class %q bad %q, want accepted", class, bad)
+			}
+			if !tc.want && bad == "" {
+				t.Errorf("class %q, want a failure", class)
+			}
+		})
+	}
+}

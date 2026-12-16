@@ -1,6 +1,9 @@
 package sink
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // The documented limit rollup_short_repair_cut_by_keeper_outage (seeds 57 through the adapter and 241): a repair that was
 // cut off and could not be taken up again because Keeper was away until the part was too old.
@@ -100,4 +103,37 @@ func (f *fakeCH) repairCutByOutage(id identity, p *fpart, own bkey) bool {
 		}
 	}
 	return false
+}
+
+// dupUnitVerdict judges rollup j for a row raw holds twice (power_loss_unit_reused_duplicate). The class says the rollup
+// FOLLOWS raw: it holds the row at least once and at most as often as raw. A shortfall needs a failed push of one of the
+// two tokens and goes through the normal rules for SHORT. An hour rebuilt from raw after the duplicate arose must hold
+// it exactly as often as raw. Caller holds f.mu.
+func (f *fakeCH) dupUnitVerdict(j int, id identity, giveUps map[int]int) (class, bad string) {
+	var copies []*fpart
+	for _, p := range f.parts {
+		if !p.inKeeper {
+			continue
+		}
+		for _, r := range p.rows {
+			if r.p == id.p && r.o == id.o && r.t == id.t {
+				copies = append(copies, p)
+			}
+		}
+	}
+	have := int(f.rollup[j-1][id])
+	switch {
+	case have == len(copies):
+		return "rollup_follows_dup_unit_reused", ""
+	case f.truth.rebuiltCopies[id] >= 2:
+		return "", fmt.Sprintf("REBUILD: the hour of row (%d,%d) was rebuilt from raw with %d copies, rollup %d holds %d and raw %d", id.p, id.o, f.truth.rebuiltCopies[id], j, have, len(copies))
+	case have < 1 || have > len(copies):
+		return "", fmt.Sprintf("DUPFOLLOW: rollup %d holds row (%d,%d) %d times, raw %d times", j, id.p, id.o, have, len(copies))
+	}
+	for _, p := range copies {
+		if f.truth.failed[pushKey{j, bkey{p.shard, p.day, p.token}}] {
+			return f.shortVerdict(j, id, p, giveUps)
+		}
+	}
+	return "", fmt.Sprintf("SHORT: rollup %d holds row (%d,%d) %d times, raw %d times, and no push of its tokens failed", j, id.p, id.o, have, len(copies))
 }

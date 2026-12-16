@@ -364,6 +364,14 @@ func (f *fakeCH) rebuildHour(hour int64) {
 			}
 		}
 	}
+	for id, tok := range f.truth.rebuiltTok {
+		if id.t/3600 == hour && tok != "" {
+			if f.truth.rebuiltCopies == nil {
+				f.truth.rebuiltCopies = map[identity]int{}
+			}
+			f.truth.rebuiltCopies[id] = int(f.rollup[0][id])
+		}
+	}
 	if f.truth.rebuilt == nil {
 		f.truth.rebuilt = map[int64]bool{}
 	}
