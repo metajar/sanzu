@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -140,12 +141,18 @@ type fakeCH struct {
 	rollup     []map[identity]int
 	mvFail     map[bkey]int
 	down       map[string]time.Time
-	lookupSkip map[string]bool   // replicas the row lookup does not read (they are up for everything else)
-	dropped    map[string]bool   // SYSTEM DROP REPLICA: Keeper forgets the replica and the parts only it listed
-	ghost      map[identity]bool // (p,o,0): another row (other time_received/exporter) holds this identity: lookups hit it, detail never lists it
-	bad        map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
-	onTick     func()
-	ops        int
+	lookupSkip map[string]bool // replicas the row lookup does not read (they are up for everything else)
+	dropped    map[string]bool // SYSTEM DROP REPLICA: Keeper forgets the replica and the parts only it listed
+	// ghost: (p,o,0): another row (other time_received/exporter) holds this identity: lookups hit it. Detail lists it
+	// only for the ghosts in ghostShow, and then only when the real query would return it: the real filter is one
+	// time_received RANGE over the claim (smallest to largest of q.Times), so the foreign row (own time +- 1 s) is
+	// listed if one of the two lies inside that range. It has a part of its own ("foreign-<p>-<o>"), Gen 0, Unit 0,
+	// is old and in Keeper, and shows on every replica that answers.
+	ghost     map[identity]bool
+	ghostShow map[identity]bool // the ghosts that detail may list
+	bad       map[identity]bool // rows whose INSERT fails with a data error (key: p,o only, t=0)
+	onTick    func()
+	ops       int
 
 	insertCalls, lookupCalls int
 	committedQ               map[string]bool       // QueryIDs of the attempts that committed their rows to raw
@@ -155,6 +162,7 @@ type fakeCH struct {
 	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
 	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
 	missed                   map[missKey]bool
+	detailForeignKept        int // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
 	detailPartMisses         int // detail misses that left out one part only
 	detailMisses             int // detail queries that found nothing (pDetailMiss)
 	silentLookups            int // lookups answered while every replica of some shard was silent
@@ -934,6 +942,28 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 			}
 		}
 	}
+	if len(f.ghostShow) > 0 && len(q.Times) == len(q.Offsets) && len(q.Times) > 0 {
+		tmin, tmax := q.Times[0], q.Times[0]
+		for _, t := range q.Times {
+			tmin, tmax = min(tmin, t), max(tmax, t)
+		}
+		for i, o := range q.Offsets {
+			if !f.ghostShow[identity{q.Partition, o, 0}] {
+				continue
+			}
+			ft := q.Times[i] + 1
+			if ft > tmax {
+				ft = q.Times[i] - 1
+			}
+			if ft < tmin || ft > tmax {
+				continue // the real query would not return it
+			}
+			for _, r := range answered {
+				out = append(out, PartHit{Offset: o, Time: ft, Part: fmt.Sprintf("foreign-%d-%d", q.Partition, o), Replica: r,
+					Age: time.Hour, InKeeper: true})
+			}
+		}
+	}
 	if f.cfg.pDetailMiss > 0 && len(out) > 0 && len(q.Offsets) > 0 && !f.missed[missKey{q.Partition, q.Day, q.Offsets[0]}] && f.lagRNG().Float64() < f.cfg.pDetailMiss {
 		mk := missKey{q.Partition, q.Day, q.Offsets[0]}
 		// once per claim: the next detail answer has the hits
@@ -942,6 +972,7 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 		}
 		f.missed[mk] = true
 		f.detailMisses++
+		SimDetailMisses.Add(1)
 		// half of the misses leave out everything; the other half only the rows of ONE part (a merge replaced it
 		// between the rows and the part list): the hits of the other parts, and of foreign rows, still show.
 		// The extra draw happens only when a miss hits, so seeds without a miss are unchanged.
@@ -953,8 +984,18 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				}
 			}
 			gone := names[r.Intn(len(names))]
+			if !strings.HasPrefix(gone, "foreign-") {
+				for _, h := range out {
+					if h.Part == gone && slices.ContainsFunc(out, func(x PartHit) bool { return x.Offset == h.Offset && strings.HasPrefix(x.Part, "foreign-") }) {
+						f.detailForeignKept++
+						SimDetailForeignKept.Add(1)
+						break
+					}
+				}
+			}
 			out = slices.DeleteFunc(out, func(h PartHit) bool { return h.Part == gone })
 			f.detailPartMisses++
+			SimDetailPartMisses.Add(1)
 		} else {
 			out = nil
 		}

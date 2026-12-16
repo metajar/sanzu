@@ -1,8 +1,11 @@
 package sink
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -631,5 +634,53 @@ func TestWasCountedAcceptsTheDataErrorPath(t *testing.T) {
 	f.truth.seen[seenKey{9, 3}] = clock.Now()
 	if f.wasCounted(id, p, own, map[int]int{3: 1}) {
 		t.Error("a data error of another row must not excuse this one")
+	}
+}
+
+// A ghost that shows in the detail answer is listed only when the real query would return it: its time_received
+// (own time +- 1 s) must lie inside the claim's range (smallest to largest of q.Times).
+func TestShownGhostIsListedOnlyInsideTheTimeRange(t *testing.T) {
+	newF := func() *fakeCH {
+		f := newFake(newVClock(), 1, 1, faultCfg{})
+		f.ghost = map[identity]bool{{0, 5, 0}: true}
+		f.ghostShow = map[identity]bool{{0, 5, 0}: true}
+		return f
+	}
+	foreign := func(hits []PartHit) int {
+		n := 0
+		for _, h := range hits {
+			if strings.HasPrefix(h.Part, "foreign-") {
+				n++
+			}
+		}
+		return n
+	}
+	day := Day(time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).Unix(), time.UTC)
+	for _, tc := range []struct {
+		name  string
+		offs  []int64
+		times []int64
+		want  bool
+	}{
+		{"range wide: own time + 1 s inside", []int64{4, 5, 6}, []int64{1000, 1010, 1020}, true},
+		{"own time is the largest: own time - 1 s inside", []int64{4, 5}, []int64{1000, 1010}, true},
+		{"all rows have the same time: nothing lies inside", []int64{4, 5}, []int64{1010, 1010}, false},
+		{"one row", []int64{5}, []int64{1010}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newF()
+			hits, _, err := f.Detail(context.Background(), LookupQuery{Partition: 0, Day: day, Offsets: tc.offs, Times: tc.times})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := foreign(hits) > 0; got != tc.want {
+				t.Errorf("foreign hit listed %v, want %v (hits %+v)", got, tc.want, hits)
+			}
+			for _, h := range hits {
+				if strings.HasPrefix(h.Part, "foreign-") && (h.Gen != 0 || h.Unit != 0 || !h.InKeeper || h.Time == tc.times[slices.Index(tc.offs, h.Offset)]) {
+					t.Errorf("a foreign hit must have Gen 0, Unit 0, be in Keeper and have another time: %+v", h)
+				}
+			}
+		})
 	}
 }

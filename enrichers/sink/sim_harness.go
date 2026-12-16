@@ -6,6 +6,7 @@ package sink
 // property test through their own output component.
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -274,6 +275,20 @@ func newHarness(sc scenario) *harness {
 		h.fake.ghost = map[identity]bool{}
 		for i, n := 0, 1+fr.Intn(3); i < n; i++ {
 			h.fake.ghost[identity{int32(fr.Intn(sc.partitions)), int64(fr.Intn(sc.rows)), 0}] = true
+		}
+		// a third of them also show in the detail answer (drawn after every existing draw: the ghosts stay as they were)
+		ids := make([]identity, 0, len(h.fake.ghost))
+		for id := range h.fake.ghost {
+			ids = append(ids, id)
+		}
+		slices.SortFunc(ids, func(a, b identity) int { return cmp.Or(cmp.Compare(a.p, b.p), cmp.Compare(a.o, b.o)) })
+		for _, id := range ids { // sorted: the draws must not depend on the map order
+			if fr.Intn(3) == 0 {
+				if h.fake.ghostShow == nil {
+					h.fake.ghostShow = map[identity]bool{}
+				}
+				h.fake.ghostShow[id] = true
+			}
 		}
 	}
 	pick := func() (int32, int64) { return int32(h.rng.Intn(sc.partitions)), int64(h.rng.Intn(sc.rows)) }
@@ -563,6 +578,10 @@ func (h *harness) consumersIdleLocked(kp *kpart) bool { return false }
 
 // SimMVExplained counts rollup deviations (short or doubled positions) explained by an MV failure.
 var SimMVExplained atomic.Int64
+
+// Detail misses of the older sweep: all, those that dropped one part only, and those of them that dropped the part of
+// the claim's own row while a foreign hit of that offset stayed.
+var SimDetailMisses, SimDetailPartMisses, SimDetailForeignKept atomic.Int64
 
 // SimHealed / SimHealCounted: heals done and heal attempts that only counted, over all scenarios.
 var SimHealed, SimHealCounted atomic.Int64
