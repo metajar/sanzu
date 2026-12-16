@@ -41,6 +41,7 @@ func TestPropertyExactlyOnce(t *testing.T) {
 	t.Logf("writes past %s without progress: %d, with their partition marked blocked: %d", unseenAfter, SimWatchedPast.Load(), SimWatchedBlocked.Load())
 	t.Logf("old unlisted parts shown to a claim (Keeper outage): %d", SimOldUnlistedSeen.Load())
 	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
+	t.Logf("holds of more than 2 min that were marked blocked all the way: %d", SimMarkedLong.Load())
 	if overtake {
 		t.Logf("overtakes with other rows: %d", SimOvertakes.Load())
 	}

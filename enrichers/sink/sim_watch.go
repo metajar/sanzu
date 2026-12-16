@@ -28,6 +28,10 @@ const unseenAfter = 2 * time.Minute
 // them that had a partition marked blocked (a green sweep with 0 never reached the check).
 var SimWatchedPast, SimWatchedBlocked atomic.Int64
 
+// SimMarkedLong counts the holds of more than unseenAfter that were marked blocked all the way (they do not enter the
+// sum of the watch): it shows that long holds occurred at all, and that the gauge saw them.
+var SimMarkedLong atomic.Int64
+
 // blockedState_: what the watch asks of a sink (the core's Sink has it; an adapter's wrapper may not).
 type blockedState_ interface{ isBlocked(int32) bool }
 
@@ -39,6 +43,8 @@ type watchWrite struct {
 
 type watchProc struct {
 	slept    time.Duration // sleeping since the last progress
+	marked   time.Duration // sleeping since the last progress while a partition was marked blocked
+	markedC  bool
 	reported bool
 	counted  bool
 }
@@ -99,6 +105,13 @@ func (f *fakeCH) watchSleep(proc int, inner func(context.Context, time.Duration)
 			}
 			if inWrite && !marked { // a sleep while a partition of the process is marked blocked is seen: not added
 				w.proc(proc).slept += d
+			} else if inWrite {
+				p := w.proc(proc)
+				p.marked += d
+				if p.marked > unseenAfter && !p.markedC {
+					p.markedC = true
+					SimMarkedLong.Add(1)
+				}
 			}
 			w.mu.Unlock()
 		}
@@ -113,7 +126,7 @@ func (f *fakeCH) watchProc(proc int) {
 	}
 	f.watch.mu.Lock()
 	p := f.watch.proc(proc)
-	p.slept, p.reported, p.counted = 0, false, false
+	p.slept, p.reported, p.counted, p.marked, p.markedC = 0, false, false, 0, false
 	f.watch.mu.Unlock()
 }
 
@@ -138,7 +151,7 @@ func (f *fakeCH) watchTick() {
 			}
 		}
 		if idle {
-			p.slept, p.reported, p.counted = 0, false, false // nothing is waiting for it
+			p.slept, p.reported, p.counted, p.marked, p.markedC = 0, false, false, 0, false // nothing is waiting for it
 			continue
 		}
 		if p.slept <= unseenAfter {

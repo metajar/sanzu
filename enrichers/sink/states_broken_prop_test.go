@@ -26,6 +26,7 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 		{"R3 smallest unused index", Variant{SmallestUnused: true}, false, false},
 		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, false, false},
 		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, false, false},
+		{"a hold that does not mark its partition blocked (the unseen-hold watch)", Variant{SilentHold: true}, false, false},
 		{"R4 without the QueryFinish filter", Variant{}, true, false},
 		{"hour rebuild without the 60 minutes of quiet", Variant{}, false, true},
 	}
