@@ -1232,3 +1232,31 @@ func TestWedgedCreditsOnlyRealOutageTime(t *testing.T) {
 		t.Errorf("without a foreign identity held nothing is wedged: %q", w)
 	}
 }
+
+// A zombie reads a row after the crash and is killed without acknowledging it: the excuse stays. A block that was read
+// after the loss and ACKNOWLEDGED takes it back (then raw must hold the row: LOSS). The read time counts, not the
+// acknowledgement's: a block read before the crash and acknowledged after it is no re-read.
+func TestOnlyAnAcknowledgedReadTakesBackTheLossExcuse(t *testing.T) {
+	id := identity{1, 7, 100}
+	row := []Row{{Partition: 1, Offset: 7, Time: 100}}
+	for _, tc := range []struct {
+		name   string
+		readAt int // seconds; 0: no acknowledged read
+		want   bool
+	}{{"zombie reads, never acknowledges", 0, true}, {"read before the crash, acknowledged after", 15, true}, {"read after the crash, acknowledged", 25, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+			base := f.clock.Now()
+			at := func(s int) time.Time { return base.Add(time.Duration(s) * time.Second) }
+			f.truth.diskRaws[id] = at(20)
+			f.truth.confirmed[id] = map[int]time.Time{1: at(10)}
+			f.truth.acked[id] = map[int]time.Time{1: at(30)}
+			if tc.readAt > 0 {
+				f.delivered(row, at(tc.readAt))
+			}
+			if got := f.diskLossConfirmed(id); got != tc.want {
+				t.Errorf("excused %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

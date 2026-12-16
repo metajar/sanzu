@@ -452,12 +452,14 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 		n := min(int64(1+r.Intn(s.st.maxBlock)), avail-pos)
 		rows := make([]Row, n)
 		copy(rows, kp.rows[pos:pos+n])
+		// A read alone changes nothing: a zombie may read a row after a crash, wait for depth or a hold and be killed
+		// without ever acknowledging it. Only an ACKNOWLEDGED block that was read takes back the excuses of a row
+		// that is gone from raw (s.gone, truth.delivered), below, next to s.fake.ack.
+		readAt := s.clock.Now()
 		s.mu.Lock()
-		for _, r := range rows {
-			delete(s.gone, identity{r.Partition, r.Offset, r.Time})
-		}
+		owner, committed := kp.owner, kp.committed
 		s.mu.Unlock()
-		s.fake.delivered(rows)
+		s.note("READ p%d [%d..%d] by W%d (assignment %d, owner W%d, committed %d)", part, pos, pos+n-1, p.w.id, gen, owner, committed)
 		start, end := pos, pos+n
 		pos = end
 		select {
@@ -477,7 +479,11 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 				return
 			}
 			s.fake.ack(p.w.id, blk.Rows)
+			s.fake.delivered(blk.Rows, readAt)
 			s.mu.Lock()
+			for _, r := range blk.Rows {
+				delete(s.gone, identity{r.Partition, r.Offset, r.Time})
+			}
 			for _, f := range res.Failures {
 				s.failed[identity{part, blk.Rows[f.Index].Offset, 0}] = true
 			}

@@ -249,13 +249,16 @@ func laterOf(a, b time.Time) time.Time {
 	return a
 }
 
-// delivered notes that Kafka gave these rows to a process now.
-func (f *fakeCH) delivered(rows []Row) {
+// delivered notes that a block of these rows, which a process read at readAt, was ACKNOWLEDGED (not a mere read: a
+// zombie may read a row, never write it and be killed).
+func (f *fakeCH) delivered(rows []Row, readAt time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	now := f.clock.Now()
 	for _, r := range rows {
-		f.truth.delivered[identity{r.Partition, r.Offset, r.Time}] = now
+		id := identity{r.Partition, r.Offset, r.Time}
+		if readAt.After(f.truth.delivered[id]) {
+			f.truth.delivered[id] = readAt
+		}
 	}
 }
 
