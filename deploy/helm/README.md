@@ -420,7 +420,7 @@ Walk this before go-live. The file does not install as is: the lines marked `REP
 **Retention**
 
 - [ ] `kafka.topics.flowsRaw.retentionHours` (48) is the time you have to repair Connect or ClickHouse before unread records are deleted. The chart refuses a value that, plus 24 h, reaches the 15-day raw TTL (exactly-once would store a late record again). Raising it means more Kafka disk.
-- [ ] Raw 15 d, 1m 7 d, 5m 90 d, 1h 365 d, query logs `clickhouse.queryLogTTLDays` (15; the exactly-once sink reads its INSERT history from `system.query_log`: the chart refuses less than 4, and 5 covers the longest look-back, see [Residuals](../../docs/delivery.md#residuals)): agree with your data-retention policy before sending real addresses. The query logs hold the addresses people searched for.
+- [ ] Raw 15 d, 1m 7 d, 5m 90 d, 1h 365 d, query logs `clickhouse.queryLogTTLDays` (15; the exactly-once sink reads its INSERT history from `system.query_log`: the chart refuses less than 5 (the longest look-back is 108 h), see [Residuals](../../docs/delivery.md#residuals)): agree with your data-retention policy before sending real addresses. The query logs hold the addresses people searched for.
 
 **High availability**
 
