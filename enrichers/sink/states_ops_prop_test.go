@@ -872,3 +872,45 @@ func TestOpenClaimRollupLossIsStrict(t *testing.T) {
 		})
 	}
 }
+
+type stubBlocked struct{ blocked bool }
+
+func (s *stubBlocked) isBlocked(int32) bool { return s.blocked }
+
+// A process that slept for more than 2 minutes without progress while none of its partitions is marked blocked has a
+// hold that nobody can see: UNSEEN HOLD. Calls to the server (no sleep) and progress are no hold.
+func TestWatchFindsAHoldNobodySees(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		blocked  bool
+		progress bool
+		sleeps   bool
+		want     bool
+	}{
+		{"sleeping, not blocked", false, false, true, true},
+		{"sleeping, blocked", true, false, true, false},
+		{"sleeping with progress in between", false, true, true, false},
+		{"no sleep: the server works (a slow INSERT)", false, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFake(clock, 1, 1, faultCfg{})
+			end := f.watchBegin(1, 0, &stubBlocked{tc.blocked})
+			defer end()
+			sleep := f.watchSleep(1, func(context.Context, time.Duration) error { return nil })
+			for i := 0; i < 8; i++ {
+				clock.Add(30 * time.Second)
+				if tc.sleeps {
+					_ = sleep(context.Background(), 30*time.Second)
+				}
+				if tc.progress && i == 4 {
+					f.watchProc(1)
+				}
+				f.watchTick()
+			}
+			if got := len(f.watchViolations()) > 0; got != tc.want {
+				t.Errorf("violation %v, want %v: %v", got, tc.want, f.watchViolations())
+			}
+		})
+	}
+}

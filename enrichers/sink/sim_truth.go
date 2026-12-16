@@ -155,6 +155,9 @@ func (f *fakeCH) outcome(proc int, req InsertRequest, err error) {
 		f.truth.sent[k] = map[int]bool{}
 	}
 	f.truth.sent[k][proc] = err != nil
+	if err == nil {
+		defer f.watchProc(proc)
+	}
 	if err != nil {
 		if f.truth.lastFailed == nil {
 			f.truth.lastFailed = map[int]bkey{}

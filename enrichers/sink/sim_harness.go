@@ -330,7 +330,7 @@ func newHarness(sc scenario) *harness {
 		m.onUnver = func(id int) func() { return func() { h.fake.unverified(id) } }(i)
 		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, ClaimConcurrency: 1, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: visibility, MaxInFlight: 4,
-			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.clock.Sleep,
+			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.fake.watchSleep(i, h.clock.Sleep),
 			Metrics: m, Variant: sc.variant, ReportInterval: -1, Settle: 10 * time.Second, NoHeal: sc.variant.NoHeal}
 		var dump slog.Handler
 		if os.Getenv("SINK_DUMP") != "" {
@@ -491,7 +491,9 @@ func (h *harness) consume(w *writer, p int32, gen int, pos int64) {
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
+			endWatch := h.fake.watchBegin(w.id, blk.Partition, w.sink)
 			res, err := w.sink.Write(context.Background(), blk)
+			endWatch()
 			<-depth
 			if err != nil {
 				return
@@ -728,6 +730,7 @@ func (h *harness) check() []string {
 		}
 	}
 	v = append(v, h.fake.truth.failedRowRawNotExact(v)...)
+	v = append(v, h.fake.watchViolations()...)
 	if len(v) > 12 {
 		sort.Strings(v)
 		v = append(v[:12], fmt.Sprintf("... and %d more", len(v)-12))

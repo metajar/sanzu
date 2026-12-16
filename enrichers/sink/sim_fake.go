@@ -174,6 +174,7 @@ type fakeCH struct {
 	// other INSERTs run for a drawn time; one with the same token and other rows can push first, and the rollup then
 	// drops this push (its record exists). pushRows: the rows that registered the token's record on a rollup.
 	ovRNG     *rand.Rand
+	watch     *watch       // unseen holds (sim_watch.go): nil when off
 	oldSeen   map[int]bool // parts older than 10 min and unlisted that a detail answer showed (counted once each)
 	pushRows  map[pushKey]string
 	inGap     func() // test hook: runs (f.mu not held) in the gap before a push
@@ -248,6 +249,9 @@ func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 	}
 	if cfg.pOutage > 0 {
 		f.outRNG = rand.New(rand.NewSource(seed*7919 + 3)) // its own source: seeds without the fault keep their draws
+	}
+	if os.Getenv("SANZU_NO_WATCH") == "" {
+		f.watch = &watch{} // SANZU_NO_WATCH=1 switches the unseen-hold check off
 	}
 	f.truth = newTruth(cfg.rollups)
 	for i := 0; i <= cfg.rollups; i++ {
@@ -361,6 +365,7 @@ func (f *fakeCH) tick() {
 	}
 	hook := f.onTick
 	f.mu.Unlock()
+	f.watchTick()
 	if hook != nil {
 		hook()
 	}

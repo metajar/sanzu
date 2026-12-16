@@ -261,6 +261,7 @@ func (f *fakeCH) delivered(rows []Row) {
 
 // ack: process proc acknowledged the block of these rows now.
 func (f *fakeCH) ack(proc int, rows []Row) {
+	f.watchProc(proc)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock.Now()

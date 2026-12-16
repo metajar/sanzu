@@ -313,7 +313,7 @@ func (s *statesSim) start(slot int) {
 	m := &countMetrics{}
 	m.onUnver = func() { s.fake.unverified(id) }
 	cfg := Config{Topic: "flows-raw", MaxRows: s.st.maxRows, MinInsertInterval: time.Duration(p.rng.Intn(3)) * time.Second, CloseGrace: 15 * time.Second,
-		Now: s.clock.Now, Sleep: s.clock.Sleep, Metrics: m, ReportInterval: -1, Variant: s.st.variant, NoHeal: s.st.variant.NoHeal}
+		Now: s.clock.Now, Sleep: s.fake.watchSleep(id, s.clock.Sleep), Metrics: m, ReportInterval: -1, Variant: s.st.variant, NoHeal: s.st.variant.NoHeal}
 	var dump slog.Handler
 	if s.fake.logOn {
 		dump = &evHandler{f: s.fake, id: id}
@@ -442,7 +442,9 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 		s.loops.Add(1)
 		go func() {
 			defer s.loops.Done()
+			endWatch := s.fake.watchBegin(p.w.id, blk.Partition, p.w.sink)
 			res, err := p.w.sink.Write(context.Background(), blk)
+			endWatch()
 			<-depth
 			if err != nil {
 				return
@@ -1051,6 +1053,7 @@ func TestPropertyStates(t *testing.T) {
 	})
 	t.Logf("%d seeds in %s, %d failed", ran.Load(), time.Since(start).Round(time.Millisecond), failures)
 	t.Logf("states reached: %s", rc.String())
+	t.Logf("writes past %s without progress: %d, with their partition marked blocked: %d", unseenAfter, SimWatchedPast.Load(), SimWatchedBlocked.Load())
 	t.Logf("old unlisted parts shown to a claim (Keeper outage): %d", SimOldUnlistedSeen.Load())
 	if ran.Load() < int64(min(n, 40)) {
 		t.Errorf("only %d seeds ran within the budget", ran.Load())
