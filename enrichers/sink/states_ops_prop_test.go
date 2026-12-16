@@ -614,26 +614,45 @@ func TestWasCountedAcceptsTheDataErrorPath(t *testing.T) {
 	f.useStates(1, 1000, time.Hour, 0)
 	id := identity{0, 5, 100}
 	p := &fpart{id: 9, shard: 0, day: 20260102, token: "T"}
-	own := bkey{0, 20260102, "T"}
-	giveUps := map[int]int{2: 1}
-	if f.wasCounted(id, p, own, giveUps) {
+	q := &fpart{id: 10, shard: 0, day: 20260102, token: "T2"}
+	own, rejected, other := bkey{0, 20260102, "T"}, bkey{0, 20260102, "R"}, bkey{0, 20260102, "X"}
+	if f.wasCounted(id, p, own, nil) {
 		t.Error("a process that met the part and counted nothing must still fail")
 	}
-	f.truth.dataErr = map[int]map[identity]bool{2: {id: true}}
-	if f.wasCounted(id, p, own, giveUps) {
+	f.truth.dataErr = map[int]map[identity]bkey{2: {id: rejected}}
+	if f.wasCounted(id, p, own, nil) {
 		t.Error("a process that did not meet the part must not excuse it")
 	}
 	f.truth.seen[seenKey{9, 2}] = clock.Now()
-	if !f.wasCounted(id, p, own, giveUps) {
-		t.Error("the process whose own INSERT was rejected and that met the part counted it")
+	if f.wasCounted(id, p, own, nil) {
+		t.Error("a process that met the part and counted nothing must still fail")
 	}
-	if f.wasCounted(id, p, own, giveUps) {
-		t.Error("at most as many as it counted: one count excuses one row")
+	f.truth.unverTok = map[int]map[bkey]int{2: {other: 1}}
+	if f.wasCounted(id, p, own, nil) {
+		t.Error("a count of another token must not excuse this unit")
 	}
-	f.truth.dataErr[3] = map[identity]bool{{0, 6, 100}: true} // another row
-	f.truth.seen[seenKey{9, 3}] = clock.Now()
-	if f.wasCounted(id, p, own, map[int]int{3: 1}) {
-		t.Error("a data error of another row must not excuse this one")
+	f.truth.unverTok[2][rejected] = 1
+	if !f.wasCounted(id, p, own, nil) {
+		t.Error("the process whose own INSERT (token R) was rejected, that met the part and counted that token, counted it")
+	}
+	if !f.wasCounted(id, p, own, nil) {
+		t.Error("asking again about the same part gives the same answer")
+	}
+	f.truth.seen[seenKey{10, 2}] = clock.Now()
+	f.truth.dataErr[2][identity{0, 5, 100}] = rejected
+	if f.wasCounted(id, q, bkey{0, 20260102, "T2"}, nil) {
+		t.Error("at most as many parts as it counted: one count excuses one part")
+	}
+	// the identical retries that a process gave up: its count of exactly that token
+	id3, p3, own3 := identity{0, 7, 100}, &fpart{id: 11, shard: 0, day: 20260102, token: "T3"}, bkey{0, 20260102, "T3"}
+	f.truth.sent = map[bkey]map[int]bool{own3: {3: true}}
+	f.truth.unverTok[3] = map[bkey]int{other: 1}
+	if f.wasCounted(id3, p3, own3, map[int]int{3: 1}) {
+		t.Error("a give-up count of another token (the number of counts matches) must not excuse this one")
+	}
+	f.truth.unverTok[3][own3] = 1
+	if !f.wasCounted(id3, p3, own3, nil) {
+		t.Error("the process that gave up its identical retries of the token and counted that token")
 	}
 }
 
@@ -811,5 +830,45 @@ func TestFakeOvertakeLetsAnotherInsertPushFirst(t *testing.T) {
 		if raw != 21 && overtaken {
 			t.Errorf("raw holds %d rows, want 21 once each", raw)
 		}
+	}
+}
+
+// A rollup row lost with the disk while no process had acknowledged it is silent only if a process acknowledged it
+// after the loss; otherwise it fails (and a count excuses it).
+func TestOpenClaimRollupLossIsStrict(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ackAfter  bool
+		ackBefore bool
+		want      string
+		bad       bool
+	}{
+		{"acknowledged before the loss", false, true, "rollup_short_disk_lost_rollup_part_neither", false},
+		{"first acknowledged after the loss", true, false, "rollup_short_disk_lost_rollup_part_neither_open_claim", false},
+		{"never acknowledged", false, false, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			id := identity{0, 5, 100}
+			p := &fpart{id: 9, shard: 0, day: 20260102, token: "T"}
+			own := bkey{0, 20260102, "T"}
+			at := clock.Now()
+			f.truth.rollupLost = map[pushKey]bool{pushKey{1, own}: true}
+			f.truth.rollupLostAt = map[identity]time.Time{}
+			f.truth.rollupLostAt[id] = at
+			f.truth.acked = map[identity]map[int]time.Time{id: {}}
+			if tc.ackBefore {
+				f.truth.acked[id][1] = at.Add(-time.Second)
+			}
+			if tc.ackAfter {
+				f.truth.acked[id][2] = at.Add(time.Second)
+			}
+			class, bad := f.rollupVerdict(1, id, p, map[int]int{})
+			if class != tc.want || (bad != "") != tc.bad {
+				t.Errorf("class %q bad %q, want class %q bad %v", class, bad, tc.want, tc.bad)
+			}
+		})
 	}
 }

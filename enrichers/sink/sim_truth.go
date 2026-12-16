@@ -37,8 +37,10 @@ type truth struct {
 	confirmed     map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row
 	acked         map[identity]map[int]time.Time // per process: the last time it acknowledged the row's block
 	delivered     map[identity]time.Time         // when Kafka last gave the row to a process (states sim)
-	dataErr       map[int]map[identity]bool      // per process: rows of an INSERT that it sent and that was rejected with a data error (117)
-	dataUsed      map[int]int                    // per process: counts accepted as the data-error path's RollupsUnverified
+	dataErr       map[int]map[identity]bkey      // per process: rows of an INSERT that it sent and that was rejected with a data error (117), and its token
+	lastFailed    map[int]bkey                   // per process: the token of its last INSERT that ended in an error
+	unverTok      map[int]map[bkey]int           // per process: its counts of RollupsUnverified that are not heals, by the token of its last failed INSERT
+	dataUsed      map[int]map[bkey]map[int]bool  // per process and token: the parts a count of the data-error path was used for
 	recordCleared map[pushKey]bool               // the deduplication record of the token was cleared on that rollup by a disk loss
 	replicaLost   map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
 	opDeleted     map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
@@ -153,18 +155,39 @@ func (f *fakeCH) outcome(proc int, req InsertRequest, err error) {
 		f.truth.sent[k] = map[int]bool{}
 	}
 	f.truth.sent[k][proc] = err != nil
+	if err != nil {
+		if f.truth.lastFailed == nil {
+			f.truth.lastFailed = map[int]bkey{}
+		}
+		f.truth.lastFailed[proc] = k
+	}
 	var ce *CHError
 	if errors.As(err, &ce) && ce.Code == 117 {
 		if f.truth.dataErr == nil {
-			f.truth.dataErr = map[int]map[identity]bool{}
+			f.truth.dataErr = map[int]map[identity]bkey{}
 		}
 		if f.truth.dataErr[proc] == nil {
-			f.truth.dataErr[proc] = map[identity]bool{}
+			f.truth.dataErr[proc] = map[identity]bkey{}
 		}
 		for _, r := range req.Rows {
-			f.truth.dataErr[proc][identity{r.Partition, r.Offset, r.Time}] = true
+			f.truth.dataErr[proc][identity{r.Partition, r.Offset, r.Time}] = k
 		}
 	}
+}
+
+// unverified: process proc counted RollupsUnverified (not as a heal): the count belongs to the token of its last INSERT
+// that ended in an error (the identical retries it gave up, or the INSERT that was rejected and whose rows it found).
+func (f *fakeCH) unverified(proc int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t := f.truth
+	if t.unverTok == nil {
+		t.unverTok = map[int]map[bkey]int{}
+	}
+	if t.unverTok[proc] == nil {
+		t.unverTok[proc] = map[bkey]int{}
+	}
+	t.unverTok[proc][t.lastFailed[proc]]++
 }
 
 // met: a detail query showed process proc rows of these parts.
@@ -306,7 +329,15 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 				return "rollup_short_disk_lost_rollup_part_neither", ""
 			}
 		}
-		return "rollup_short_disk_lost_rollup_part_neither_open_claim", "" // no process had acknowledged the row yet
+		// no process had acknowledged the row when its rollup part was lost: a claim held it. The same limit as above, but
+		// only if a process acknowledged the row after the loss (the claim ended normally on the raw part); a row that
+		// nobody ever acknowledged must come again with a push of its own, so its absence is a failure.
+		for _, a := range t.acked[id] {
+			if a.After(at) {
+				return "rollup_short_disk_lost_rollup_part_neither_open_claim", ""
+			}
+		}
+		return "", fmt.Sprintf("SHORT: the rollup part of %s was lost with the disk while a claim held the row, nobody acknowledged it afterwards and nobody counted it", p.token)
 	}
 	if !t.failed[pushKey{j, own}] {
 		return "", fmt.Sprintf("SHORT: raw holds it under %s, whose push did not fail", p.token)
@@ -350,9 +381,10 @@ func (f *fakeCH) otherRows(j int, k bkey) bool {
 	return false
 }
 
-// wasCounted: the sink counted the row's raw part as unverified (RollupsUnverified), or a process gave up its
-// identical retries of the token and counted them.
-func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, giveUps map[int]int) bool {
+// wasCounted: the sink counted the row's raw part as unverified (RollupsUnverified), by a heal that gave up (its log
+// line names the token) or by a process that gave up its identical retries of the token or found its rejected INSERT's
+// rows stored (the count belongs to the token of that process's last failed INSERT). A count excuses ITS token only.
+func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, _ map[int]int) bool {
 	t := f.truth
 	t.cmu.Lock()
 	defer t.cmu.Unlock()
@@ -362,7 +394,7 @@ func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, giveUps map[int]int
 		}
 	}
 	for proc, failed := range t.sent[own] {
-		if failed && (t.gaveUp[proc][own] || len(t.gaveUp[proc]) < giveUps[proc]) {
+		if failed && t.unverTok[proc][own] > 0 {
 			if t.gaveUp[proc] == nil {
 				t.gaveUp[proc] = map[bkey]bool{}
 			}
@@ -371,13 +403,28 @@ func (f *fakeCH) wasCounted(id identity, p *fpart, own bkey, giveUps map[int]int
 		}
 	}
 	// a process whose own INSERT with this row was rejected with a data error, and that then found the row stored
-	// (another process's unit: loop.go, case sendDataErr, RollupsUnverified(1)): at most as many counts as it counted
+	// (another process's unit: loop.go, case sendDataErr, RollupsUnverified(1)): its count of THAT INSERT's token, and at
+	// most as many parts as it counted
 	for proc, rows := range t.dataErr {
-		if _, met := t.seen[seenKey{p.id, proc}]; met && rows[id] && t.dataUsed[proc]+len(t.gaveUp[proc]) < giveUps[proc] {
+		tok, ok := rows[id]
+		if _, met := t.seen[seenKey{p.id, proc}]; !ok || !met {
+			continue
+		}
+		used := t.dataUsed[proc][tok]
+		if used[p.id] {
+			return true
+		}
+		if t.unverTok[proc][tok] > len(used) {
 			if t.dataUsed == nil {
-				t.dataUsed = map[int]int{}
+				t.dataUsed = map[int]map[bkey]map[int]bool{}
 			}
-			t.dataUsed[proc]++
+			if t.dataUsed[proc] == nil {
+				t.dataUsed[proc] = map[bkey]map[int]bool{}
+			}
+			if t.dataUsed[proc][tok] == nil {
+				t.dataUsed[proc][tok] = map[int]bool{}
+			}
+			t.dataUsed[proc][tok][p.id] = true
 			return true
 		}
 	}
