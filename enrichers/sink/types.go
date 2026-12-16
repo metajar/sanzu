@@ -65,6 +65,7 @@ type Variant struct {
 	NoHeal           bool // never heal (or count) the rollups of stored parts this process did not send
 	AgeIsEvidence    bool // a part older than ConfirmAge counts as committed (before 5f59b28)
 	OpenIsAbsent     bool // a row that one answer shows only in a part without commit evidence counts as not stored
+	SilentHold       bool // a hold in hold() does not mark its partition blocked (the unseen-hold watch must catch it)
 }
 
 // Config of the sink core (the adapters fill it from the YAML).

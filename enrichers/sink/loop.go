@@ -663,7 +663,9 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			holdSince = now
 		}
 		held := now.Sub(holdSince)
-		s.setBlocked(ci.partition, reason)
+		if !s.cfg.Variant.SilentHold {
+			s.setBlocked(ci.partition, reason)
+		}
 		args := []any{"reason", reason, "why", why, "partition", ci.partition, "day", ci.day, "shard", ci.shard, "first", rem[0].row.Offset,
 			"rows", len(rem), "token", s.tokenFor(ci, rem, gen, idx), "waiting", held.Round(time.Second)}
 		// what blocks it, as the last lookup saw it (parts: when that lookup read Keeper)
