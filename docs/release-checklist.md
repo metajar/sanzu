@@ -42,7 +42,7 @@ Versions follow semantic versioning: a schema change that needs a migration, a c
    for i in sanzu-connect sanzu-goflow2; do docker tag $i:$V ghcr.io/metajar/$i:$V && docker push ghcr.io/metajar/$i:$V; done
    ```
 
-   A new package on ghcr.io is private: make both public in the package settings. Record both digests.
+   Both packages are public (checked on 2026-12-16); check that they still are. Record both digests.
 9. **Check as a stranger, without any login:**
    - Pull every default image of the chart and of the Docker stack. `DOCKER_CONFIG` points to an empty directory, so
      no stored login is used. (The Docker stack builds its own `sanzu-*` images; they have no registry name and are
