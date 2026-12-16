@@ -399,7 +399,7 @@ Conditions of the rebuild itself:
 
 - The range is whole hours, `from` inclusive to `to` exclusive.
 - The raw rows of the whole range still exist and are complete (raw is kept 15 days). Rebuilding an hour whose raw rows have expired deletes the only copy.
-- Nothing may add rows to the range between your delete and your insert: no consumer lag reaching back to it and no DLQ replay. A row that arrives in between is rolled up by the MV and again by your insert. In exactly-once mode [the rule above](#when-connect-may-keep-running-exactly-once-mode) says when Connect may still run; in at-least-once mode stop it.
+- Nothing may WRITE rows into the range between your delete and your insert: Connect is at 0 (case B) or past the range (case A), and no DLQ replay runs. A row that arrives in between is rolled up by the MV and again by your insert. While Connect stands still nothing arrives, and rows that Connect stores after the restart reach the rollup through the view, once. In exactly-once mode [the rule above](#when-connect-may-keep-running-exactly-once-mode) says when Connect may still run; in at-least-once mode Connect is at 0 as well.
 - Run it on one replica of each affected shard, against the `_local` tables, after `SYSTEM SYNC REPLICA sanzu.flows_local`. Replication takes the change to the other replicas. Do not use the Distributed tables: with more than one shard they would put the rebuilt rows on other shards than their raw rows.
 
 Optionally keep a copy of what you are about to delete:
