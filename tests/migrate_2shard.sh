@@ -69,14 +69,15 @@ check() {
 }
 
 dc() {
+    if [ $DRY = 1 ]; then echo "+ docker compose -p $PROJECT --project-directory deploy/docker -f deploy/docker/clickhouse.yaml -f deploy/docker/compose.2shard.yaml -f <override.yaml> $*"; return 0; fi
     docker compose -p "$PROJECT" --project-directory deploy/docker \
         -f deploy/docker/clickhouse.yaml -f deploy/docker/compose.2shard.yaml -f "$TMP/override.yaml" "$@"
 }
 # chx SERVER SQL...: one query on one server, raw output
 chx() {
     _s=$1; shift
-    if [ $DRY = 1 ]; then echo "+ docker compose exec -T $_s clickhouse-client --query '$*'" >&2; return 0; fi
-    dc exec -T "$_s" clickhouse-client --format TSVRaw --query "$*"
+    if [ $DRY = 1 ]; then echo "+ docker compose -p $PROJECT ... exec -T $_s clickhouse-client --format TSVRaw --query '$*'" >&2; return 0; fi
+    dc exec -T "$_s" clickhouse-client --format TSVRaw --query "$*" </dev/null
 }
 
 # migrate RUNNER HOST [MIGRATIONS_DIR] [WAIT_TIMEOUT]: the migrator in a container of its own on the
@@ -99,10 +100,12 @@ migrate() {
     echo "  migrate: exit $RC"
 }
 
+sync_sm() { chx "$1" "SYSTEM SYNC REPLICA sanzu.schema_migrations" >/dev/null 2>&1; }
 versions() { # SERVER: applied versions (not started:), comma separated
+    sync_sm "$1"
     chx "$1" "SELECT arrayStringConcat(groupArray(version), ',') FROM (SELECT version FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%' ORDER BY version)"
 }
-count_started() { chx "$1" "SELECT count() FROM sanzu.schema_migrations WHERE version LIKE 'started:%'"; }
+count_started() { sync_sm "$1"; chx "$1" "SELECT count() FROM sanzu.schema_migrations WHERE version LIKE 'started:%'"; }
 window() { # SERVER TABLE
     chx "$1" "SELECT extract(engine_full, 'replicated_deduplication_window = ([0-9]+)') FROM system.tables WHERE database = 'sanzu' AND name = '$2'"
 }
@@ -217,7 +220,9 @@ if [ $RUNNER = old ] || [ $RUNNER = both ]; then
     x chx clickhouse-03 "ALTER TABLE sanzu.schema_migrations DELETE WHERE version = '0203_exactly_once.sql' SETTINGS mutations_sync = 2"
 fi
 
-if [ $RUNNER = new ]; then
+if [ $RUNNER = old ]; then
+    :
+elif [ $RUNNER = new ]; then
     say "2. new runner from an empty stack"
     up_fresh
     migrate new clickhouse-01
@@ -268,7 +273,10 @@ if [ $RUNNER = new ] || [ $RUNNER = both ]; then
     # The two servers of shard 2 are removed with their volumes. Keeper still holds their replicas:
     # drop them first (runbook step 6), table by table, from the path and name each one had.
     REPL=$TMP/replicas.tsv
-    if [ $DRY = 0 ]; then
+    if [ $DRY = 1 ]; then
+        echo "+ (on clickhouse-03 and -04) SELECT zookeeper_path, replica_name FROM system.replicas WHERE database = 'sanzu'"
+        echo "+ (on clickhouse-01) SHOW CREATE TABLE sanzu.<each table but schema_migrations>, locals first, then Distributed, then views"
+    else
         for s in clickhouse-03 clickhouse-04; do
             chx $s "SELECT zookeeper_path, replica_name FROM system.replicas WHERE database = 'sanzu'" >> "$REPL"
         done
@@ -285,7 +293,9 @@ if [ $RUNNER = new ] || [ $RUNNER = both ]; then
     x dc stop clickhouse-03 clickhouse-04
     x dc rm -f -s -v clickhouse-03 clickhouse-04
     for v in clickhouse-03-data clickhouse-03-cold clickhouse-04-data clickhouse-04-cold; do x docker volume rm "${PROJECT}_$v"; done
-    if [ $DRY = 0 ]; then
+    if [ $DRY = 1 ]; then
+        echo "+ (on clickhouse-01, for each replica read above) SYSTEM DROP REPLICA '<replica_name>' FROM ZKPATH '<zookeeper_path>'"
+    else
         while IFS="$(printf '\t')" read -r zk rn; do
             [ -n "$zk" ] && chx clickhouse-01 "SYSTEM DROP REPLICA '$rn' FROM ZKPATH '$zk'"
         done < "$REPL"
@@ -307,7 +317,7 @@ if [ $RUNNER = new ] || [ $RUNNER = both ]; then
     fi
     # The tables, from a server that has them, on both rebuilt servers (no ON CLUSTER).
     for s in clickhouse-03 clickhouse-04; do
-        if [ $DRY = 1 ]; then echo "+ (each CREATE of sanzu, from clickhouse-01, on $s)"; continue; fi
+        if [ $DRY = 1 ]; then echo "+ (each saved SHOW CREATE statement) | docker compose -p $PROJECT ... exec -T $s clickhouse-client --multiquery"; continue; fi
         while IFS= read -r stmt; do
             [ -n "$stmt" ] && echo "$stmt" | dc exec -T "$s" clickhouse-client --multiquery 2>&1 | grep -v 'already exists' 
         done < "$TABLES_DDL"
@@ -333,7 +343,7 @@ EOF
     check "half way: exit non-zero" [ "$RC" != 0 ]
     for s in $SERVERS; do
         check "half way: $s holds started:0999_live_half.sql and no applied record" \
-            [ "$(chx "$s" "SELECT countIf(version = 'started:0999_live_half.sql') || ',' || countIf(version = '0999_live_half.sql') FROM sanzu.schema_migrations")" = "1,0" ]
+            [ "$(sync_sm "$s"; chx "$s" "SELECT countIf(version = 'started:0999_live_half.sql') || ',' || countIf(version = '0999_live_half.sql') FROM sanzu.schema_migrations")" = "1,0" ]
     done
     for s in clickhouse-03 clickhouse-04; do x chx $s "CREATE TABLE sanzu.live_half (a UInt8) ENGINE = MergeTree ORDER BY a"; done
     migrate new clickhouse-01 "$HALF"

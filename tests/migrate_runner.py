@@ -206,6 +206,7 @@ def handle(st, o, flags, multi):
     text = sys.stdin.read() if multi else sql
     if "--password" in o:
         st.setdefault("password_on_argv", []).append(host)
+    st.setdefault("password_env", []).append(os.environ.get("CLICKHOUSE_PASSWORD"))
     svc = st["service"]
     target = host
     if host == svc["host"]:
@@ -263,11 +264,13 @@ def handle(st, o, flags, multi):
         if ql.startswith("insert"):
             for v, t in re.findall(r"\('([^']*)',\s*(?:now\(\)|toDateTime\('([^']*)'\))\)", q):
                 shard["records"].append([v, t or now(st)])
-        elif ql.startswith("select 'end'"):
+        elif "select 'end'" in ql:
             rows = sorted(shard["records"], key=lambda r: (r[0], r[1]))
             lines = ["end\t%d\t" % len(rows)] + ["row\t%s\t%s" % (esc(v), t) for v, t in rows]
             if mode == "truncate":
                 lines = lines[:-1] if len(lines) > 1 else lines
+            if mode == "endlast":  # ORDER BY after UNION ALL does not put the count row first
+                lines = lines[1:] + lines[:1]
             out = "".join(l + "\n" for l in lines)
         else:  # the unchanged runner: count() WHERE version = 'x'
             v = re.search(r"version = '([^']*)'", q).group(1)
@@ -522,7 +525,7 @@ def case04_read_fails(w):
         installed(w, record_on=[1, 2])
         w.route("s1a")
         w.st["rules"] = []
-        w.rule(server="s2a", match=r"^\s*SELECT 'end'", mode=mode)
+        w.rule(server="s2a", match=r"SELECT 'end'", mode=mode)
         before = snapshot_records(w)
         w.run()
         check(w.rc != 0, "case 4 (%s): non-zero exit" % mode)
@@ -689,19 +692,56 @@ def case13_one_shard_two_replicas(w):
     check("WARN" not in w.all.upper(), "case 13: no warning: %s" % w.all)
 
 
+@case
+def case16_count_row_not_first(w):
+    """The row count of a records read is found wherever the server sorts it (ORDER BY after UNION ALL)."""
+    w.topology()
+    installed(w)
+    w.route("s1a")
+    w.rule(match=r"select 'end'", mode="endlast")
+    w.run()
+    check(w.rc == 0 and w.executed == [], "case 16: a count row that is not first is read: %s" % w.all)
+
+
+@case
+def case17_file_list_checks(w):
+    """An empty or unreadable MIGRATIONS_DIR is an error, not '0 applied'."""
+    w.topology()
+    w.route("s1a")
+    for f in list(w.files):
+        os.remove(os.path.join(w.mig, f))
+    w.run()
+    check(w.rc != 0 and "no migration files" in w.all, "case 17: empty directory is an error: %s" % w.all)
+    check(snapshot_records(w) == json.dumps({"1": [], "2": []}, sort_keys=True), "case 17: nothing recorded")
+    w.run(env={"MIGRATIONS_DIR": os.path.join(w.dir, "missing")})
+    check(w.rc != 0, "case 17: a missing directory is an error")
+
+
+@case
+def case18_three_files_all_applied(w):
+    """Three files to apply: all three run and are recorded, and the totals add up."""
+    w.topology()
+    w.route("s1a")
+    w.run()
+    check(w.rc == 0 and w.executed == all_names(w) and "3 applied, 0 already" in w.out,
+          "case 18: all three applied: %s %s" % (w.executed, w.all))
+    check(w.recs(1) == all_names(w) and w.recs(2) == all_names(w), "case 18: all three recorded on both shards")
+
+
 # discipline -----------------------------------------------------------------------------------------
 @case
 def case14_calls(w):
     """DDL in throw mode; no password on a command line; statements after the read on one fixed server."""
     w.topology()
     w.route("s1a", "s2b", "s1b")
-    w.run()
+    w.run(env={"CLICKHOUSE_PASSWORD": "s3cret-pw"})
     check(w.rc == 0, "case 14: first install: %s" % w.all)
     calls = w.st["calls_run"]
     ddl = [c for c in calls if c["multi"] or re.match(r"create ", c["q"], re.I)]
     check(ddl and all("--distributed_ddl_output_mode=throw" in c["flags"] for c in ddl),
           "case 14: every DDL call passes --distributed_ddl_output_mode=throw")
-    check(not w.st.get("password_on_argv"), "case 14: no --password on a command line (password empty here)")
+    check(not w.st.get("password_on_argv"), "case 14: no --password on a command line")
+    check(set(w.st["password_env"]) == {"s3cret-pw"}, "case 14: the password reaches every call through the environment")
     fixed = {c["target"] for c in calls if c["multi"] or re.match(r"create (database|table)", c["q"], re.I)}
     check(len(fixed) == 1, "case 14: files and ON CLUSTER statements run on one server: %s" % fixed)
     check(all(c["host"] != SVC for c in calls if c["multi"] or re.match(r"(insert|create)", c["q"], re.I)),

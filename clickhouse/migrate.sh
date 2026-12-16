@@ -34,6 +34,7 @@ CLICKHOUSE_HOST="${CLICKHOUSE_HOST:-clickhouse-01}"
 CLICKHOUSE_PORT="${CLICKHOUSE_PORT:-9000}"
 CLICKHOUSE_USER="${CLICKHOUSE_USER:-default}"
 CLICKHOUSE_PASSWORD="${CLICKHOUSE_PASSWORD:-}"
+export CLICKHOUSE_PASSWORD
 MIGRATIONS_DIR="${MIGRATIONS_DIR:-/migrations}"
 CLUSTER="${CLUSTER:-sanzu}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-180}"
@@ -50,13 +51,10 @@ trap 'rm -rf "$T"' EXIT
 # the mode is passed here and does not depend on a server setting.
 ch() {
     _h="$1"; _p="$2"; shift 2
-    if [ -n "$CLICKHOUSE_PASSWORD" ]; then
-        clickhouse-client --host "$_h" --port "$_p" --user "$CLICKHOUSE_USER" \
-            --password "$CLICKHOUSE_PASSWORD" --distributed_ddl_output_mode=throw "$@"
-    else
-        clickhouse-client --host "$_h" --port "$_p" --user "$CLICKHOUSE_USER" \
-            --distributed_ddl_output_mode=throw "$@"
-    fi
+    # The password reaches clickhouse-client through the environment (CLICKHOUSE_PASSWORD, exported
+    # above), never a command line.
+    clickhouse-client --host "$_h" --port "$_p" --user "$CLICKHOUSE_USER" \
+        --distributed_ddl_output_mode=throw "$@"
 }
 # q SQL: through CLICKHOUSE_HOST (a Service may answer from any shard: only for what is the same
 # everywhere).
@@ -98,18 +96,19 @@ check_same_lists() {
 
 # One read of the records of every server, directly. The answer starts with a row 'end' that holds
 # the number of rows, so a cut answer is not taken for fewer records.
-READ_SQL="SELECT 'end', toString(count()), '' FROM sanzu.schema_migrations UNION ALL SELECT 'row', version, toString(applied_at) FROM sanzu.schema_migrations ORDER BY 1, 2"
+# (ORDER BY outside the union: inside it would sort the last SELECT only; the parser does not rely on the order.)
+READ_SQL="SELECT * FROM (SELECT 'end' AS k, toString(count()) AS a, '' AS b FROM sanzu.schema_migrations UNION ALL SELECT 'row', version, toString(applied_at) FROM sanzu.schema_migrations) ORDER BY k, a, b"
 read_records() {
     _i=0
     while read -r _s _h _p; do
         _i=$((_i + 1))
         chq "$_h" "$_p" "$READ_SQL" > "$T/raw.$_i" || die "cannot read sanzu.schema_migrations on $_h:$_p (shard $_s): nothing was applied or recorded"      # rule:read-answer
         awk -F'\t' '
-            NR == 1 { if (NF != 3 || $1 != "end" || $2 !~ /^[0-9]+$/) bad = "first line is not the row count"; want = $2; next }
+            NF == 3 && $1 == "end" && $2 ~ /^[0-9]+$/ { ends++; want = $2; next }
             { if (NF != 3 || $1 != "row" || $2 !~ /^(started:)?[A-Za-z0-9_.-]+$/ ||
                  $3 !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]$/) { bad = "unreadable row " NR; next }
               n++; print $2 "\t" $3 }
-            END { if (NR == 0) bad = "empty answer"; if (!bad && n != want) bad = "got " n " rows, expected " want;
+            END { if (NR == 0) bad = "empty answer"; if (!bad && ends != 1) bad = "no row count (cut answer?)"; if (!bad && n != want) bad = "got " n " rows, expected " want;
                   if (bad) { print bad > "/dev/stderr"; exit 1 } }
         ' "$T/raw.$_i" > "$T/rec.$_i" || die "the records of $_h:$_p (shard $_s) cannot be read (see above): nothing was applied or recorded"
     done < "$T/servers"
@@ -155,17 +154,20 @@ $(awk -v s="$_s" '$1 == s { print $2, $3; exit }' "$T/servers")
 EOF
         _vals=$(awk -F'\t' -v q="'" 'NR == FNR { m[$1] = 1; next } ($1 in m) { printf "%s(%s%s%s, toDateTime(%s%s%s))", sep, q, $1, q, q, $2, q; sep = ", " }' "$T/missing" "$T/applied.tsv")
         log "shard $_s lacks $(wc -l < "$T/missing" | tr -d ' ') of $(wc -l < "$T/applied.names" | tr -d ' ') records, recording them on $_h:$_p: $(tr '\n' ' ' < "$T/missing")"
-        chq "$_h" "$_p" "INSERT INTO sanzu.schema_migrations (version, applied_at) VALUES $_vals" >/dev/null \
+        chq "$_h" "$_p" "INSERT INTO sanzu.schema_migrations (version, applied_at) SETTINGS insert_deduplicate = 0 VALUES $_vals" >/dev/null \
             || die "cannot repair the records of shard $_s on $_h:$_p (nothing is deleted, nothing was run); run again"
     done
 }
 
 # record_all VERSION: on one server of every shard; RECORD_FAILED names the shards that failed.
 record_all() {
-    RECORD_FAILED=""
+    RECORD_FAILED=""; RECORD_OK=0
     while read -r _s _h _p; do
-        chq "$_h" "$_p" "INSERT INTO sanzu.schema_migrations (version, applied_at) VALUES ('$1', now())" >/dev/null 2>"$T/recerr" \
-            || RECORD_FAILED="$RECORD_FAILED shard $_s ($_h:$_p: $(head -c 200 "$T/recerr" | tr '\n' ' '))"
+        if chq "$_h" "$_p" "INSERT INTO sanzu.schema_migrations (version, applied_at) VALUES ('$1', now())" >/dev/null 2>"$T/recerr"; then
+            RECORD_OK=$((RECORD_OK + 1))
+        else
+            RECORD_FAILED="$RECORD_FAILED shard $_s ($_h:$_p: $(head -c 200 "$T/recerr" | tr '\n' ' '))"
+        fi
     done < "$T/recsrv"
     [ -z "$RECORD_FAILED" ]
 }
@@ -306,6 +308,8 @@ report_started
 dedup_spec
 
 ls "$MIGRATIONS_DIR" | grep -E '^[0-9]{4}_.*\.sql$' | sort > "$T/files" || true
+[ -s "$T/files" ] || die "no migration files (NNNN_*.sql) in $MIGRATIONS_DIR"
+nfiles=$(wc -l < "$T/files" | tr -d ' ')
 applied=0
 skipped=0
 # Numeric order: the NNNN prefix is zero-padded, so a plain sort works.
@@ -320,11 +324,17 @@ while read -r f; do
         echo "$out" >&2
         die "migration $f failed (it is recorded as started; the next run reports it and runs it again)"
     fi
-    record_all "$f" || die "$f ran, but could not be recorded on$RECORD_FAILED. It is recorded elsewhere: the next run repairs the records and does not run it again"
+    if ! record_all "$f"; then
+        if [ "$RECORD_OK" -gt 0 ]; then
+            die "$f ran, but could not be recorded on$RECORD_FAILED. It is recorded on $RECORD_OK other shard(s): the next run repairs the records and does not run it again"
+        fi
+        die "$f ran, but could not be recorded on any shard:$RECORD_FAILED. Only started:$f exists, so the next run reports it and runs it again"
+    fi
     echo "$f" >> "$T/applied.names"
     applied=$((applied + 1))
 done < "$T/files"
 
+[ $((applied + skipped)) -eq "$nfiles" ] || die "$applied applied + $skipped already applied is not the $nfiles files of $MIGRATIONS_DIR: the loop stopped early"
 log "done: $applied applied, $skipped already applied"
 if [ "$applied" -gt 0 ]; then
     log "note: a mutation a migration started (for example MATERIALIZE in 0203, 0212) may still be running on the servers; it is not waited for"
