@@ -374,6 +374,7 @@ type PartOrigin struct {
 	Rows     int64     // rows of the original part
 	Token    string    // "" when query_log has no token for it
 	At       time.Time // creation time
+	times    []int64   // time_received of its rows, once the heal has read them
 }
 
 // ErrBlockReused: PartRows found a block number holding another partition's rows. Block numbers

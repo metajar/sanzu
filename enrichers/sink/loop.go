@@ -636,6 +636,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		vanishSince map[int64]time.Time    // per row: its hit has been invisible with a complete view since
 		vanishUnits map[uint32][]unitRange // the cell's units at the last lookup with such a hit
 		vanishCount []unitRange            // those of them that counted
+		gaveUp      []InsertRequest        // the INSERTs that unverified is about, one per token
 		unverified  bool                   // gave up an identical retry: a rollup may be short if rows turn out stored
 		wantKeeper  bool                   // read Keeper's committed parts before each lookup
 		needKeeper  bool                   // send only on Keeper's word (an identical retry was given up)
@@ -876,8 +877,11 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			m.Rows("inserted", ins)
 			m.Rows("already_stored", already)
 			if unverified {
-				m.RollupsUnverified(1)
-				unverified = false
+				for _, r := range gaveUp {
+					s.countUnverified(ci, "rows of an INSERT whose outcome stayed unknown are stored; its rollups may be short",
+						unverifiedGaveUp, "the INSERT was not repeated until it returned OK", r.Token, rowTimes(r.Rows), "rows", len(r.Rows))
+				}
+				unverified, gaveUp = false, nil
 			}
 			rem = without(rem, hits)
 			noProg, tried, askQIDs = 0, nil, nil
@@ -1025,7 +1029,10 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		case sendStale:
 		case sendGaveUp:
 			unverified = !s.cfg.Variant.NoIdenticalRetry // the broken variant does not even notice
-			needKeeper = unverified                      // its record may be gone: only a view that misses nothing may send again
+			if unverified && !slices.ContainsFunc(gaveUp, func(r InsertRequest) bool { return r.Token == req.Token }) {
+				gaveUp = append(gaveUp, req)
+			}
+			needKeeper = unverified // its record may be gone: only a view that misses nothing may send again
 		case sendDataErr:
 			// a data error may come from a materialized view after the raw part committed
 			stored, serr := s.storedAfterError(ctx, ci, rem)
@@ -1033,7 +1040,8 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				return nil, serr
 			}
 			if len(stored) > 0 {
-				m.RollupsUnverified(1)
+				s.countUnverified(ci, "rows are stored although their INSERT failed for its data in a materialized view; their rollups may be short",
+					unverifiedDataError, "a materialized view rejected the data", req.Token, rowTimes(req.Rows), "rows", len(req.Rows), "stored", len(stored))
 				m.Rows("inserted", len(stored))
 				rem = without(rem, stored)
 				continue
