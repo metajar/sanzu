@@ -191,8 +191,14 @@ wait_tiers() {
 migrations_recorded() {
     local want got
     want=$(cd clickhouse/migrations && ls [0-9]*.sql | sort)
-    got=$(chq "SELECT version FROM sanzu.schema_migrations GROUP BY version ORDER BY version")
+    # rows "started:<version>" (a migration that was begun) are not applied versions
+    got=$(chq "SELECT version FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%' GROUP BY version ORDER BY version")
     [ "$want" = "$got" ] || die "sanzu.schema_migrations differs from clickhouse/migrations: $(diff <(echo "$want") <(echo "$got"))"
+    for p in $(chi_pods); do
+        [ "$(chq "$p" "SELECT version FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%' GROUP BY version ORDER BY version")" = "$got" ] ||
+            die "$p: applied migration versions differ from the other replicas"
+    done
+    note "schema_migrations: every replica lists the same applied versions"
     note "schema_migrations: all $(wc -l <<<"$got") files recorded, among them $(grep -E '^021[34]' <<<"$got" | tr '\n' ' ')"
 }
 
@@ -271,7 +277,7 @@ upgrade_from() {
     helm install "$REL" "$old/deploy/helm/sanzu" -n "$NS" -f "$old/tests/helm/kind-values.yaml" --timeout 20m \
         >"$work/helm-install.log" 2>&1 || { cat "$work/helm-install.log" >&2; die "helm install of $SANZU_KIND_FROM failed"; }
     wait_tiers
-    note "installed $SANZU_KIND_FROM ($(git rev-parse --short "$SANZU_KIND_FROM^{commit}")); migrations: $(chq "SELECT count() FROM sanzu.schema_migrations") applied"
+    note "installed $SANZU_KIND_FROM ($(git rev-parse --short "$SANZU_KIND_FROM^{commit}")); migrations: $(chq "SELECT uniqExact(version) FROM sanzu.schema_migrations WHERE version NOT LIKE 'started:%'") applied"
 
     phase "data on $SANZU_KIND_FROM"
     k apply -f tests/helm/kind/generator.yaml >/dev/null
