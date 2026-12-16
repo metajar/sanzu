@@ -139,8 +139,9 @@ test-dlq-replay: up ## Start the stack, then check DLQ replay: dry run, exact ro
 test-flowgen: up ## Start the stack, then check sFlow, NetFlow v9 and IPFIX flows arrive with exporter, sampling rate, interfaces and enrichment
 	python3 tests/flowgen_e2e.py
 
+GOFLOW2_IMAGE ?= sanzu-goflow2:$(SANZU_VERSION)
 goflow2-image: ## Build sanzu-goflow2:<VERSION>, goflow2 v2.2.7 + the Kafka producer patch (goflow2/build/)
-	DOCKER_BUILDKIT=1 docker build --build-context licences=enrichers/licences -t sanzu-goflow2:$(SANZU_VERSION) goflow2/build
+	DOCKER_BUILDKIT=1 docker build --build-context licences=enrichers/licences -t $(GOFLOW2_IMAGE) goflow2/build
 
 test-udp-loss: up ## Start the stack, then flood goflow2 and check the kernel UDP drop metric rises (leaves it running)
 	tests/udp_loss.sh
