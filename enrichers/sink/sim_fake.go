@@ -52,6 +52,12 @@ func (c *vclock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
+type missKey struct {
+	partition int32
+	day       int
+	first     int64
+}
+
 type faultCfg struct {
 	pErrBefore  float64 // INSERT fails before any effect
 	pLostReply  float64 // INSERT applied, reply lost
@@ -59,6 +65,7 @@ type faultCfg struct {
 	pMVLong     float64 // ... and keeps failing for ~100 attempts
 	p319        float64 // Keeper outcome unknown: local part, error 319
 	pLookupErr  float64
+	pDetailMiss float64 // a detail query finds nothing although every replica answers (a merge replaced the part between the lookup and the detail query); the next lookup sees it
 	pDown       float64 // per op: a replica goes down
 	downMax     time.Duration
 	lagMax      time.Duration // replication lag to the other replicas
@@ -141,9 +148,14 @@ type fakeCH struct {
 
 	insertCalls, lookupCalls int
 	committedQ               map[string]bool       // QueryIDs of the attempts that committed their rows to raw
+	raiseAhead               time.Duration         // the next raise takes now+this as its number (a clock that ran ahead)
+	reads                    []historyRead         // every read of the INSERT history (FinishedUnitsBy)
+	claimProc                map[string]int        // QueryID -> the process that sent it
 	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
 	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
-	silentLookups            int                   // lookups answered while every replica of some shard was silent
+	missed                   map[missKey]bool
+	detailMisses             int // detail queries that found nothing (pDetailMiss)
+	silentLookups            int // lookups answered while every replica of some shard was silent
 	insertSizes              []int
 	dataErrCalls             int
 	trace                    map[identity][]string
@@ -715,6 +727,9 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				// Keeper outcome unknown and it did not commit: a local part that vanishes later
 				p.visibleAt = map[string]time.Time{rep: now}
 				p.discardAt = now.Add(time.Duration(1+f.rng.Intn(300)) * time.Second)
+				if amplify {
+					p.discardAt = now.Add(time.Duration(1+f.rng.Intn(8000)) * time.Millisecond) // the draw above stays: only the value changes
+				}
 				if sc != nil {
 					p.discardAt = now.Add(time.Hour)
 				}
@@ -916,6 +931,16 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				}
 			}
 		}
+	}
+	if f.cfg.pDetailMiss > 0 && len(out) > 0 && len(q.Offsets) > 0 && !f.missed[missKey{q.Partition, q.Day, q.Offsets[0]}] && f.lagRNG().Float64() < f.cfg.pDetailMiss {
+		mk := missKey{q.Partition, q.Day, q.Offsets[0]}
+		// once per claim: the next detail answer has the hits
+		if f.missed == nil {
+			f.missed = map[missKey]bool{}
+		}
+		f.missed[mk] = true
+		f.detailMisses++
+		out = nil
 	}
 	return out, answered, nil
 }

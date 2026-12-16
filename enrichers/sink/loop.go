@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -35,8 +37,9 @@ type lookupOut struct {
 	rawUnits []UnitPart
 	counted  bool // units computed from rawUnits
 	// gen: the highest generation a replica showed. genWhy: why nothing may be sent under it yet ("": it may)
-	gen    uint32
-	genWhy string
+	gen     uint32
+	genWhy  string
+	genFrom time.Time // from when on gen could be used: no INSERT under it was sent before (zero or 1970: not known)
 	// anyAnswered: a replica of the claim's shard answered; answered: who did, on any shard
 	anyAnswered bool
 	answered    map[string]bool
@@ -201,17 +204,25 @@ func (s *Sink) lookupK(ctx context.Context, ci claimInfo, rem []*item, keeper bo
 	// from a down one); a lookup every replica answered ends that
 	s.setShardSilent(ci.shard, len(out.silent) > 0 || len(out.dropped) > 0)
 	out.rawUnits = res.Units
-	out.gen, out.genWhy = s.generation(res.Gens)
+	out.gen, out.genFrom, out.genWhy = s.generation(res.Gens)
 	return out, nil
 }
 
-// generation (R1) returns the highest generation the replicas show, and why nothing may be sent under it yet.
-func (s *Sink) generation(gens []ReplicaGen) (g uint32, why string) {
+// generation (R1) returns the highest generation the replicas show, from when on it could be used (the earliest
+// usable_from they show for it; zero or 1970: not known) and why nothing may be sent under it yet.
+func (s *Sink) generation(gens []ReplicaGen) (g uint32, from time.Time, why string) {
 	for _, r := range gens {
 		g = max(g, r.Gen)
 	}
+	first := true
 	for _, r := range gens {
-		if r.Gen == g && r.Now.Before(r.UsableFrom) {
+		if r.Gen != g {
+			continue
+		}
+		if first || r.UsableFrom.Before(from) {
+			first, from = false, r.UsableFrom
+		}
+		if r.Now.Before(r.UsableFrom) {
 			why = fmt.Sprintf("generation %d may be used from %s on (sanzu.sink_generation.usable_from), %s shows %s",
 				g, r.UsableFrom.UTC().Format(time.RFC3339), r.Replica, r.Now.UTC().Format(time.RFC3339))
 		}
@@ -220,10 +231,10 @@ func (s *Sink) generation(gens []ReplicaGen) (g uint32, why string) {
 	for {
 		seen := s.genSeen.Load()
 		if g < seen {
-			return seen, fmt.Sprintf("generation %d was in use, the replicas that answered show only %d (sanzu.sink_generation)", seen, g)
+			return seen, time.Time{}, fmt.Sprintf("generation %d was in use, the replicas that answered show only %d (sanzu.sink_generation)", seen, g)
 		}
 		if g == seen || s.genSeen.CompareAndSwap(seen, g) {
-			return g, why
+			return g, from, why
 		}
 	}
 }
@@ -258,17 +269,22 @@ type sentRow struct {
 // confirmation is what the detail query says about a lookup's hits.
 type confirmation struct {
 	hits     map[int64]bool // the rows that are stored
-	vanished int            // hits the detail query did not find
+	vanished []int64        // hits the detail query did not find
 	complete bool           // every replica of the shard that answered the lookup answered it too
 	ours     map[int64]bool // those of hits that are stored under a unit this claim got an OK for
 	young    []string       // parts of hits that are not ours, young enough to heal
 	// unconfirmed: the parts that hold rows of the claim without evidence that they are committed
 	unconfirmed []string
+	// stale: those of them older than ConfirmAge (see confirm)
+	stale []string
 }
 
 // confirm keeps only the hits that are committed parts with a matching
-// time_received (3.4): present on >= 2 replicas, older than ConfirmAge, or
-// listed in Keeper.
+// time_received (3.4): present on >= 2 replicas or listed in Keeper. Age is no
+// evidence: an INSERT that lost Keeper in its commit leaves an Active part on one
+// replica, which stays while Keeper is away and is detached once it is back. A part
+// older than ConfirmAge without evidence is stale: the claim waits until it is
+// listed or gone, because its token may no longer fence the rows.
 // sent: what INSERTs of this claim returned OK for.
 func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookupOut, sent map[sentRow]bool) (cf confirmation, err error) {
 	hits := lk.hits
@@ -291,6 +307,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	var parts []PartHit
 	var answered []string
 	s.cfg.Metrics.DetailLookups(1)
+	asked := s.cfg.Now()
 	err = s.withRetry(ctx, ci.partition, "confirm", func(ctx context.Context) error {
 		var e error
 		parts, answered, e = s.be.Detail(ctx, LookupQuery{Partition: ci.partition, Day: ci.day, Shard: ci.shard, Offsets: offs, Times: times, Exporters: exporters})
@@ -338,6 +355,9 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	for _, it := range rem {
 		wantTime[it.row.Offset] = it.row.Time
 	}
+	// The answer may have taken long (Keeper was away): a part that was young when it was first asked for is healed or
+	// counted, or its rollups would be short in silence.
+	took := s.cfg.Now().Sub(asked)
 	out := map[int64]bool{}
 	cf.ours = map[int64]bool{}
 	provenSet := map[string]bool{}
@@ -345,13 +365,14 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	defer func() { s.addProven(ci, provenParts) }()
 	youngSet := map[string]bool{}
 	open := map[int64][]string{} // rows found in parts without evidence
+	old := map[string]bool{}     // of those parts, the ones older than ConfirmAge
 	found := map[int64]bool{}
 	for _, ph := range parts {
-		found[ph.Offset] = true
 		if ph.Time != wantTime[ph.Offset] {
-			continue
+			continue // another row: it says nothing about the claim's, whose part this answer may miss
 		}
-		if len(replicas[ph.Part]) >= 2 || ph.Age >= s.cfg.ConfirmAge || ph.InKeeper {
+		found[ph.Offset] = true
+		if len(replicas[ph.Part]) >= 2 || ph.InKeeper {
 			out[ph.Offset] = true
 			ours := sent[sentRow{ph.Offset, ph.Gen, ph.Unit}]
 			if ours {
@@ -361,19 +382,23 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 				provenSet[ph.Part] = true
 				provenParts = append(provenParts, ph.Part)
 			}
-			if !ours && ph.Age < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] &&
+			if !ours && ph.Age-took < s.cfg.IdenticalRetryTimeout && !youngSet[ph.Part] &&
 				(len(shardHosts) == 0 || contains(shardHosts, ph.Replica)) { // part names repeat across shards
 				youngSet[ph.Part] = true
 				cf.young = append(cf.young, ph.Part)
 			}
 		} else {
 			open[ph.Offset] = append(open[ph.Offset], ph.Part)
+			old[ph.Part] = old[ph.Part] || ph.Age >= s.cfg.ConfirmAge
 		}
 	}
 	for o, ps := range open {
 		for _, p := range ps {
 			if !out[o] && !contains(cf.unconfirmed, p) {
 				cf.unconfirmed = append(cf.unconfirmed, p)
+				if old[p] {
+					cf.stale = append(cf.stale, p)
+				}
 			}
 		}
 	}
@@ -381,7 +406,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 	// part), or its only holder went silent in between. Not knowing which, the caller waits.
 	for _, o := range hitOffs {
 		if !found[o] {
-			cf.vanished++
+			cf.vanished = append(cf.vanished, o)
 		}
 	}
 	cf.hits = out
@@ -506,11 +531,13 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		idx         int    // unit index of the next INSERT (from the last lookup)
 		gen         uint32 // the generation the last lookup returned
 		healDone    = map[string]bool{}
-		unitless    = map[string]bool{} // parts without units that held unconfirmed hits (see disagree)
-		vanishSince time.Time           // a hit has been invisible with a complete view since (zero: none)
-		unverified  bool                // gave up an identical retry: a rollup may be short if rows turn out stored
-		wantKeeper  bool                // read Keeper's committed parts before each lookup
-		needKeeper  bool                // send only on Keeper's word (an identical retry was given up)
+		unitless    = map[string]bool{}    // parts without units that held unconfirmed hits (see disagree)
+		vanishSince map[int64]time.Time    // per row: its hit has been invisible with a complete view since
+		vanishUnits map[uint32][]unitRange // the cell's units at the last lookup with such a hit
+		vanishCount []unitRange            // those of them that counted
+		unverified  bool                   // gave up an identical retry: a rollup may be short if rows turn out stored
+		wantKeeper  bool                   // read Keeper's committed parts before each lookup
+		needKeeper  bool                   // send only on Keeper's word (an identical retry was given up)
 
 		// the last INSERT that returned OK, until its effect was judged (ok.n 0: none)
 		ok struct {
@@ -594,7 +621,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			continue
 		}
 		hits := lk.hits
-		var unconfirmed []string
+		var unconfirmed, stale []string
 		var ours map[int64]bool
 		// No fast path for hits seen on >= 2 replicas: after two unknown-outcome INSERTs on two
 		// replicas each holds its own uncommitted local part of the same token (design 2.2;
@@ -615,10 +642,10 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 				// committed part may sit only there)
 				lk.complete, lk.keeperOK = false, false
 			}
-			s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(cf.hits), "vanished", cf.vanished)
-			hits, ours, unconfirmed = cf.hits, cf.ours, cf.unconfirmed
-			if cf.vanished == 0 {
-				vanishSince = time.Time{}
+			s.cfg.Log.Debug("confirm", "p", ci.partition, "confirmed", len(cf.hits), "vanished", len(cf.vanished))
+			hits, ours, unconfirmed, stale = cf.hits, cf.ours, cf.unconfirmed, cf.stale
+			if len(cf.vanished) == 0 {
+				vanishSince = nil
 			} else {
 				// With every replica answering and nothing queued for the day partition, a hit the
 				// detail query cannot find is gone (a dropped local part) or was never this row (a
@@ -634,28 +661,65 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 					gone = !pend
 				}
 				if !gone {
-					vanishSince = time.Time{}
+					vanishSince = nil
 					if err := hold(ReasonVisibility, "a row the lookup reports could not be found again (a replica went silent, or its part was dropped)", lk); err != nil {
 						return nil, err
 					}
 					continue
 				}
 				if s.cfg.Settle > 0 && !s.cfg.Variant.NoSettle {
-					if vanishSince.IsZero() {
-						vanishSince = lk.at
+					// every row settles for itself: one that is new here may have been stored just now, and be
+					// missing from this one answer only
+					if vanishSince == nil {
 						m.Settles(1)
 					}
+					since, newest := make(map[int64]time.Time, len(cf.vanished)), time.Time{}
+					for _, o := range cf.vanished {
+						at, ok := vanishSince[o]
+						if !ok {
+							at = lk.at
+						}
+						since[o] = at
+						if at.After(newest) {
+							newest = at
+						}
+					}
+					vanishSince = since
+					// A foreign row keeps the hit up while the claim's own row is stored next to it: then this is the
+					// first answer that could show it. Two in a row must miss it, with the same units in the cell.
+					units := s.cellUnits(ci, lk.rawUnits)
+					// Nor may one have been committed meanwhile: a row in a part that was dropped uncommitted may have
+					// been stored again under the same unit, and the next index is past that one now.
+					if err := s.ensureUnits(ctx, ci, &lk); err != nil {
+						return nil, err
+					}
+					same := maps.EqualFunc(units, vanishUnits, slices.Equal[[]unitRange]) && slices.Equal(lk.units.runs, vanishCount)
+					vanishUnits, vanishCount = units, lk.units.runs
 					// between lookups (lk.at), not by the clock: a stall is not a view that held
-					if wait := s.cfg.Settle - lk.at.Sub(vanishSince); wait > 0 {
+					wait := s.cfg.Settle - lk.at.Sub(newest)
+					if wait <= 0 && lk.units.gap {
+						if err := hold(ReasonVisibility, "a unit's commit evidence is missing", lk); err != nil {
+							return nil, err
+						}
+						continue
+					}
+					if wait <= 0 && !same {
+						// Not a whole settle: other claims may store in the cell all the time. Nor a growing pause: the
+						// longer it is, the less likely are two answers with the same units.
+						wait = s.cfg.BackoffInitial
+					}
+					if wait > 0 {
+						// One settle is short, but repeated ones add up, and the units may change for long: show it.
+						s.setBlocked(ci.partition, ReasonVisibility)
 						if err := s.sleep(ctx, wait); err != nil {
 							return nil, err
 						}
 						continue
 					}
 				}
-				m.ForeignOffsets(cf.vanished)
+				m.ForeignOffsets(len(cf.vanished))
 				s.cfg.Log.Warn("a lookup hit stayed invisible with every replica answering and nothing queued: another row holds this identity (or its part is gone); the claim's own row is treated as not stored", "partition", ci.partition, "day", ci.day, "first", rem[0].row.Offset, "offsets", cf.vanished)
-				vanishSince = time.Time{}
+				vanishSince = nil
 			}
 		}
 		progress := len(hits) > 0
@@ -683,6 +747,13 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			if len(rem) == 0 {
 				break
 			}
+		}
+		if len(stale) > 0 {
+			sort.Strings(stale)
+			if err := hold(ReasonVisibility, "rows of the claim are in a part older than "+s.cfg.ConfirmAge.String()+" that is on one replica only and not listed in Keeper (an INSERT that lost Keeper in its commit): ClickHouse lists or detaches it: "+strings.Join(stale, ","), lk); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		// R2: the rows that were not found are not stored, and no unit is missing from the count
 		if !s.evidence(lk, needKeeper) {
@@ -771,7 +842,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 		unit := s.unitClaim(ci, rem)
 		if unit && !s.cfg.Variant.NoHighWater {
 			// R4 (b): every index that finished INSERTs used shows
-			used, why, err := s.historyNext(ctx, ci, gen)
+			used, why, err := s.historyNext(ctx, ci, gen, lk.genFrom)
 			if err != nil {
 				return nil, err
 			}
@@ -845,7 +916,7 @@ func (s *Sink) readGeneration(ctx context.Context) (gen uint32, why string, err 
 	if len(res.Answered) == 0 {
 		return 0, "", errors.New("no replica answered")
 	}
-	gen, why = s.generation(res.Gens)
+	gen, _, why = s.generation(res.Gens)
 	return gen, why, nil
 }
 
@@ -949,9 +1020,12 @@ func rowsOf(items []*item) []*Row {
 	return rs
 }
 
-// storedAfterError looks up, until the view misses nothing, which rows of a rejected INSERT are stored.
+// storedAfterError looks up, until the view misses nothing, which rows of a rejected INSERT are stored. Hits that the
+// detail query does not find are looked up once more: "not stored" sends a single row to the DLQ, and one answer may
+// miss a row that is there. Two in a row: another row holds the identity.
 func (s *Sink) storedAfterError(ctx context.Context, ci claimInfo, rem []*item) (map[int64]bool, error) {
 	b := s.cfg.BackoffInitial
+	missed := false // the last answer, with a complete view, did not find the hits
 	for {
 		lk, err := s.lookup(ctx, ci, rem)
 		if err != nil {
@@ -962,9 +1036,11 @@ func (s *Sink) storedAfterError(ctx context.Context, ci claimInfo, rem []*item) 
 				return lk.hits, nil
 			}
 			cf, err := s.confirm(ctx, ci, rem, lk, nil)
-			if err != nil || len(cf.hits) > 0 || cf.complete && s.evidence(lk, false) {
+			none := err == nil && len(cf.hits) == 0 && cf.complete && s.evidence(lk, false)
+			if err != nil || len(cf.hits) > 0 || none && missed {
 				return cf.hits, err
 			}
+			missed = none
 		} else if s.evidence(lk, false) {
 			return nil, nil
 		}

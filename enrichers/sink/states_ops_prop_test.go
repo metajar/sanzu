@@ -16,6 +16,18 @@ func (s *statesSim) raiseGen(wait, lag time.Duration) {
 	for s.fake.someReplicaDown() {
 		time.Sleep(time.Second)
 	}
+	// some raises use a number in the future (a clock that ran ahead). Drawn from a source of its own, derived from
+	// the seed, so the other draws of every seed stay as they are.
+	s.mu.Lock()
+	s.raiseN++
+	nth := s.raiseN
+	s.mu.Unlock()
+	if r := rand.New(rand.NewSource(s.st.seed*104729 + int64(nth))); r.Intn(4) == 0 && !statesMixOld {
+		s.fake.mu.Lock()
+		s.fake.raiseAhead = time.Duration(1+r.Intn(8)) * time.Hour
+		s.fake.mu.Unlock()
+		s.reach.add("raise_future_generation", 1)
+	}
 	s.fake.raise(wait, lag)
 	s.mu.Lock()
 	s.raisedAt = time.Now()
@@ -513,5 +525,111 @@ func TestFailedRowReuseAfterAReplicaWasLost(t *testing.T) {
 				t.Errorf("rules %v", f.truth.rules)
 			}
 		})
+	}
+}
+
+// log_row_not_read_yet holds only if the reusing process had not read the INSERT history of that shard, on the row's
+// server, after the row was flushed and before the claim's last lookup.
+func TestNotReadYetNeedsNoReadAfterTheFlush(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		readAgo   time.Duration // the process's read of the history, before the lookup
+		wantShown bool
+	}{
+		{"a new process read the whole history after the row was flushed: evidence", 30 * time.Second, true},
+		{"a running process whose last read was before the flush: excused", 2 * time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			k := bkey{0, 20260101, "tok"}
+			f.truth.commit(k, 0, 5, 1)
+			clock.Add(time.Hour)
+			now := clock.Now()
+			flushed := now.Add(-time.Minute) // flushed 1 min before the lookup
+			row := queryRow{ct: claimToken{units: true, day: 20260101, gen: 5, shard: 1, n: 0}, replica: "ch-1-1", at: flushed, flushed: flushed, finished: true, qid: "q1"}
+			f.logs.queries = append(f.logs.queries, row)
+			f.reads = []historyRead{{proc: 7, shard: 0, since: now.Add(-time.Hour), until: now.Add(-tc.readAgo + time.Second), at: now.Add(-tc.readAgo), asked: map[string]bool{"ch-1-1": true, "ch-1-2": true}}}
+			f.lookedAt, f.claimLook, f.claimProc = map[lookKey]time.Time{{7, 0, 3}: now}, map[string]time.Time{}, map[string]int{}
+			f.sending(7, InsertRequest{Partition: 0, QueryID: "q2", Rows: []*Row{{Partition: 0, Offset: 3}}})
+			f.noteUse(k, 0, 5, 1, "q2")
+			if got := len(f.truth.shown) > 0; got != tc.wantShown {
+				t.Errorf("shown=%v, want %v (rules %v)", got, tc.wantShown, f.truth.rules)
+			}
+			if !tc.wantShown && f.truth.rules["log_row_not_read_yet"] != 1 {
+				t.Errorf("rules %v", f.truth.rules)
+			}
+		})
+	}
+}
+
+// rollup_over_disk_lost_record: the rollup's record of exactly that token was cleared by a disk loss, the later push
+// has the same token and other rows than its raw part, and raw holds the row once. Anything else stays a failure.
+func TestRollupOverDiskLostRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		cleared      bool // the rollup's record of token B was cleared by diskLoss
+		bHoldsTheRow bool // B's raw part holds the row (then it is not "other rows")
+		wantClass    string
+		wantBad      bool
+	}{
+		{"cleared record, other rows: its own excuse", true, false, "rollup_over_disk_lost_record", false},
+		{"the record was not cleared: a DOUBLE", false, false, "", true},
+		{"the push is of rows B's raw part holds: a DOUBLE", true, true, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			id := identity{0, 5, 100}
+			a := &fpart{id: 1, shard: 0, day: 20260102, token: "A", inKeeper: true}
+			f.truth.pushes[0][id] = []push{{token: "A"}, {token: "B"}}
+			f.truth.raw[bkey{0, 20260102, "A"}] = []identity{id}
+			if tc.bHoldsTheRow {
+				f.truth.raw[bkey{0, 20260102, "B"}] = []identity{id}
+			} else {
+				f.truth.raw[bkey{0, 20260102, "B"}] = []identity{{0, 3, 99}}
+			}
+			if tc.cleared {
+				f.truth.recordCleared[pushKey{1, bkey{0, 20260102, "B"}}] = true
+			}
+			class, bad := f.rollupVerdict(1, id, a, map[int]int{})
+			if class != tc.wantClass || (bad != "") != tc.wantBad {
+				t.Errorf("class %q bad %q, want class %q bad %v", class, bad, tc.wantClass, tc.wantBad)
+			}
+		})
+	}
+}
+
+// A count of RollupsUnverified from the data-error path (loop.go, sendDataErr: the row was found stored under another
+// process's unit) excuses a short rollup only for a process whose own INSERT with that row was rejected and that met
+// the part, and at most as often as it counted.
+func TestWasCountedAcceptsTheDataErrorPath(t *testing.T) {
+	clock := newVClock()
+	f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+	f.useStates(1, 1000, time.Hour, 0)
+	id := identity{0, 5, 100}
+	p := &fpart{id: 9, shard: 0, day: 20260102, token: "T"}
+	own := bkey{0, 20260102, "T"}
+	giveUps := map[int]int{2: 1}
+	if f.wasCounted(id, p, own, giveUps) {
+		t.Error("a process that met the part and counted nothing must still fail")
+	}
+	f.truth.dataErr = map[int]map[identity]bool{2: {id: true}}
+	if f.wasCounted(id, p, own, giveUps) {
+		t.Error("a process that did not meet the part must not excuse it")
+	}
+	f.truth.seen[seenKey{9, 2}] = clock.Now()
+	if !f.wasCounted(id, p, own, giveUps) {
+		t.Error("the process whose own INSERT was rejected and that met the part counted it")
+	}
+	if f.wasCounted(id, p, own, giveUps) {
+		t.Error("at most as many as it counted: one count excuses one row")
+	}
+	f.truth.dataErr[3] = map[identity]bool{{0, 6, 100}: true} // another row
+	f.truth.seen[seenKey{9, 3}] = clock.Now()
+	if f.wasCounted(id, p, own, map[int]int{3: 1}) {
+		t.Error("a data error of another row must not excuse this one")
 	}
 }

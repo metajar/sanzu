@@ -90,6 +90,10 @@ func (f *fakeCH) sending(proc int, req InsertRequest) {
 	}
 	if t, ok := f.lookedAt[lookKey{proc, req.Partition, req.Rows[0].Offset}]; ok {
 		f.claimLook[req.QueryID] = t
+		if f.claimProc == nil {
+			f.claimProc = map[string]int{}
+		}
+		f.claimProc[req.QueryID] = proc
 	}
 }
 
@@ -127,7 +131,7 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 			// the error row of an attempt that stored nothing is no evidence of a used index
 		case !up:
 			cause["replica_silent_or_just_back"] = true // R4: a silent replica does not hold; read again later
-		case first.Sub(l.flushed) <= historyTTL:
+		case first.Sub(l.flushed) <= historyTTL && !(l.finished && f.readSeen(queryID, l, first)):
 			// the sink reads new entries when its newest read is historyTTL old; the overlap (historyOverlap) covers the flush
 			cause["log_row_not_read_yet"] = true
 		case !l.finished:
@@ -334,4 +338,12 @@ func (f *fakeCH) noRaiseAfter(m map[cellGen]time.Time, c cellGen) bool {
 		}
 	}
 	return true
+}
+
+// readSeen: the process that sent this attempt had read the INSERT history that holds the row after the row was
+// flushed and before the claim's last lookup (the sink reads the whole history at its first claim of a shard and
+// forward from then on): the row was evidence, however young it was.
+func (f *fakeCH) readSeen(queryID string, l queryRow, first time.Time) bool {
+	proc, ok := f.claimProc[queryID]
+	return ok && f.readSince(proc, l, first)
 }

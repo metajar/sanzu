@@ -23,6 +23,11 @@
 #   --wait-minutes N      the new generation is usable N minutes from now (default 15, 0 to 1440). 15 covers an
 #                         INSERT of the old generation that is still on its way. 0 is for tests only
 #   --confirm-seconds N   how long to wait until every replica shows the new generation (default 60)
+#   --dropped-replica HOST
+#                         raise although the server HOST (its name in system.clusters) is lost for good. Only if it does
+#                         not answer, every other server does, and Keeper no longer lists HOST for any of the seven
+#                         replicated tables; a refusal prints the SYSTEM DROP REPLICA commands that are missing.
+#                         For a server that comes back: bring it back instead. Also with --check
 #   --check               raise nothing: print what every replica holds (replica, generation, usable from), compare
 #                         that with raw and the servers' clocks with each other, then run
 #                         the checks. The table comes first, so it also shows while Connect runs. Use it after a
@@ -40,6 +45,7 @@
 #   3  Connect or a DLQ replay is not at 0: nothing raised
 #   4  an INSERT by sanzu_ingest is running: nothing raised
 #   5  a check could not be made (a replica down or read-only, no migration 0217, no access): nothing raised.
+#      With --dropped-replica also: a condition of that flag does not hold
 #      also: the servers' clocks differ by more than 60 s (over 5 s is a warning). --check says so before 3
 #      --check only, and before 3: replicas show different generations, or raw flows hold units of a higher
 #      generation than the table (a raise was lost). A raise is the repair and is not refused for these
@@ -49,7 +55,7 @@ set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 ENV_FILE="${ENV_FILE:-$ROOT/.env}"
-mode="" project="" ns="" release="" chi="" secret="" reason="" wait_min=15 confirm=60 check=0
+mode="" project="" ns="" release="" chi="" secret="" reason="" wait_min=15 confirm=60 check=0 lost="" nothing="Nothing raised."
 
 say() { echo "raise_generation: $*" >&2; }
 die() { _c=$1; shift; echo "raise_generation: ERROR: $*" >&2; exit "$_c"; }
@@ -62,7 +68,7 @@ while [ $# -gt 0 ]; do
         --helm) mode=${mode:+both}; mode=${mode:-helm} ;;
         --check) check=1 ;;
         -h|--help) usage; exit 0 ;;
-        --project|--namespace|--release|--chi|--secret|--reason|--wait-minutes|--confirm-seconds)
+        --project|--namespace|--release|--chi|--secret|--reason|--wait-minutes|--confirm-seconds|--dropped-replica)
             [ $# -ge 2 ] || die 2 "$1 needs a value"
             case $1 in
                 --project) project=$2 ;;
@@ -73,6 +79,9 @@ while [ $# -gt 0 ]; do
                 --reason) reason=$2 ;;
                 --wait-minutes) wait_min=$2 ;;
                 --confirm-seconds) confirm=$2 ;;
+                --dropped-replica)
+                    [ -z "$lost" ] && [ -n "$2" ] || die 2 "--dropped-replica needs one host name, and can be given once"
+                    lost=$2 ;;
             esac
             shift ;;
         *) die 2 "unknown argument '$1' (--help)" ;;
@@ -85,6 +94,8 @@ case $reason in *\\*) die 2 "--reason must not contain a backslash" ;; esac
 [ "$(printf %s "$reason" | tr -d '[:cntrl:]')" = "$reason" ] || die 2 "--reason must be one line without control characters"
 is_number "$wait_min" && [ "$wait_min" -le 1440 ] || die 2 "--wait-minutes must be a number from 0 to 1440"
 is_number "$confirm" && [ "$confirm" -ge 1 ] || die 2 "--confirm-seconds must be a number above 0"
+check_lost_name
+[ -z "$lost" ] || reason="$reason (without $lost)"
 check_target
 
 # ------------------------------------------------------------------ where ClickHouse is, and Connect at 0
@@ -114,31 +125,27 @@ else
 fi
 
 # ------------------------------------------------------------------ --check: what every replica holds
-# skip_unavailable_shards = 0: a replica that does not answer fails the query, it is never left out.
-ALL="SETTINGS skip_unavailable_shards = 0"
-replicas_wanted() {
-    want=$(ch "SELECT count() FROM system.clusters WHERE cluster = getMacro('cluster') FORMAT TSV") || die 5 "cannot query ClickHouse on $server. Nothing raised."
-    is_number "$want" && [ "$want" -ge 1 ] || die 5 "system.clusters on $server lists no replica (got '$want'). Nothing raised."
-}
 # read_raw: $raw = the highest generation in the raw flows of any replica. The projection prov_units has sanzu_unit
 # as a key: no scan of raw
 read_raw() {
-    raw=$(ch "SELECT max(r) FROM clusterAllReplicas('{cluster}', view(
-                SELECT max(bitShiftRight(u, 32)) AS r FROM (SELECT sanzu_unit AS u FROM sanzu.flows_local GROUP BY u)))
-              SETTINGS skip_unavailable_shards = 0, max_execution_time = 60 FORMAT TSV") || return 1
+    raw=$(ch "SELECT count(), max(r) FROM clusterAllReplicas('{cluster}', view(
+                SELECT getMacro('replica') AS rep, max(bitShiftRight(u, 32)) AS r FROM (SELECT sanzu_unit AS u FROM sanzu.flows_local GROUP BY u)))
+              WHERE $NOT_LOST $ALL, max_execution_time = 60 FORMAT TSV" | tr '\t' ' ') || return 1
+    [ "${raw%% *}" = "$want" ] || return 1
+    raw=${raw#* }
     case $raw in ''|*[!0-9]*) return 1 ;; esac   # is_number is for options: five digits at most
 }
 show_generations() {
     # here a replica that does not answer is left out, to show the others; the count says that one is missing
     held=$(ch "SELECT h, g, if(g = 0, '0', toString(u)) FROM clusterAllReplicas('{cluster}', view(
-                 SELECT hostName() AS h, max(gen) AS g, argMax(usable_from, (gen, usable_from)) AS u FROM sanzu.sink_generation))
-               ORDER BY h SETTINGS skip_unavailable_shards = 1 FORMAT TSV") || die 5 "cannot read sanzu.sink_generation. Has migration 0217 run? Nothing raised."
+                 SELECT getMacro('replica') AS rep, hostName() AS h, max(gen) AS g, argMax(usable_from, (gen, usable_from)) AS u FROM sanzu.sink_generation))
+               WHERE $NOT_LOST ORDER BY h SETTINGS skip_unavailable_shards = 1 FORMAT TSV") || die 5 "cannot read sanzu.sink_generation. Has migration 0217 run? Nothing raised."
     n=$(printf '%s\n' "$held" | grep -c . || true)
     say "$n of $want replica(s) answer (replica, generation, usable from):"
     [ -z "$held" ] || printf '%s\n' "$held" >&2
     if [ "$n" != "$want" ]; then
-        hosts=$(ch "SELECT host_name FROM system.clusters WHERE cluster = getMacro('cluster') ORDER BY host_name FORMAT TSV") || hosts="?"
-        die 5 "$((want - n)) replica(s) do not answer or lack the table. The cluster has: $(echo $hosts). Nothing raised."
+        die 5 "$((want - n)) replica(s) do not answer or lack the table. The cluster has: $(echo $listed). Nothing raised." \
+            "${lost:+$lost is left out already.}" "$([ -n "$lost" ] || echo "$LOST_HINT")"
     fi
     top=$(printf '%s\n' "$held" | awk -F'\t' '$2 > m {m = $2} END {printf "%.0f", m}')
     behind=$(printf '%s\n' "$held" | awk -F'\t' -v m="$top" '$2 < m {print $1}')
@@ -154,12 +161,12 @@ show_generations() {
 # looks like a clock ahead, but by no more than the query took, so that time is taken off. Slow query: measure again.
 check_clocks() {
     for _try in 1 2 3; do
-        clocks=$(ch "SELECT greatest(0, spread - took), took, times FROM (
-                       SELECT max(ms) - min(ms) AS spread, toUnixTimestamp64Milli(nowInBlock64(3)) - toUnixTimestamp64Milli(now64(3)) AS took,
+        clocks=$(ch "SELECT greatest(0, spread - took), took, times, n FROM (
+                       SELECT count() AS n, max(ms) - min(ms) AS spread, toUnixTimestamp64Milli(nowInBlock64(3)) - toUnixTimestamp64Milli(now64(3)) AS took,
                               arrayStringConcat(arraySort(groupArray(h || ' ' || toString(t))), ', ') AS times
                        FROM (SELECT h, t, toUnixTimestamp64Milli(t) AS ms FROM clusterAllReplicas('{cluster}', view(
-                               SELECT hostName() AS h, nowInBlock64(3) AS t)))) $ALL FORMAT TSV") ||
-            die 5 "cannot read the clock of every replica. Nothing raised."
+                               SELECT getMacro('replica') AS rep, hostName() AS h, nowInBlock64(3) AS t)) WHERE $NOT_LOST)) $ALL FORMAT TSV") &&
+            [ "$(echo "$clocks" | cut -f 4)" = "$want" ] || die 5 "cannot read the clock of every replica. Nothing raised."
         times=$(echo "$clocks" | cut -f 3); took=$(echo "$clocks" | cut -f 2); apart=$(echo "$clocks" | cut -f 1)
         case "$apart$took" in ''|*[!0-9]*) die 5 "unexpected answer about the clocks: '$clocks'. Nothing raised." ;; esac
         [ "$took" -gt 1000 ] || break
@@ -174,22 +181,27 @@ if [ "$check" = 1 ]; then
     check_clocks
 fi
 connect_at_zero
+[ "$check" = 1 ] || replicas_wanted
 
 # ------------------------------------------------------------------ checks in ClickHouse, on every replica
-replicas_wanted
 state=$(ch "SELECT count(), uniqExact(zookeeper_path), countIf(is_readonly)
-            FROM clusterAllReplicas('{cluster}', system.replicas)
-            WHERE database = 'sanzu' AND table = 'sink_generation' $ALL FORMAT TSV" | tr '\t' ' ') || state=""
-[ -n "$state" ] || die 5 "cannot read system.replicas on all $want replicas (one down?). Nothing raised."
+            FROM clusterAllReplicas('{cluster}', view(SELECT getMacro('replica') AS rep, zookeeper_path, is_readonly
+                 FROM system.replicas WHERE database = 'sanzu' AND table = 'sink_generation'))
+            WHERE $NOT_LOST $ALL FORMAT TSV" | tr '\t' ' ') || state=""
+[ -n "$state" ] || die 5 "cannot read system.replicas on all $want replicas (one down?). Nothing raised. $([ -n "$lost" ] || echo "$LOST_HINT")"
 [ "$state" = "$want 1 0" ] || die 5 "sanzu.sink_generation must be on all $want replicas, under one Keeper path, none read-only;" \
     "found (replicas, paths, read-only): $state. Has migration 0217 run? Nothing raised."
 
 [ "$check" = 1 ] || check_clocks   # --check has done it above
 
 # A forwarded INSERT may run under another user on the receiving replica: initial_user is who sent it.
-running=$(ch "SELECT hostName(), query_id, round(elapsed) FROM clusterAllReplicas('{cluster}', system.processes)
-              WHERE (user = 'sanzu_ingest' OR initial_user = 'sanzu_ingest') AND query_kind = 'Insert' $ALL FORMAT TSV") ||
+# One line per replica, also from one without an INSERT.
+running=$(ch "SELECT h, q FROM clusterAllReplicas('{cluster}', view(
+                SELECT getMacro('replica') AS rep, hostName() AS h, (SELECT arrayStringConcat(groupArray(query_id || ' ' || toString(round(elapsed))), ', ')
+                       FROM system.processes WHERE (user = 'sanzu_ingest' OR initial_user = 'sanzu_ingest') AND query_kind = 'Insert') AS q))
+              WHERE $NOT_LOST ORDER BY h $ALL FORMAT TSV") && [ "$(printf '%s\n' "$running" | grep -c .)" = "$want" ] ||
     die 5 "cannot read system.processes on every replica. Nothing raised."
+running=$(printf '%s\n' "$running" | awk -F'\t' '$2 != ""')
 [ -z "$running" ] || die 4 "INSERTs by sanzu_ingest are still running (replica, query_id, seconds):
 $running
 Wait for them to end, then run this again. Nothing raised."
@@ -200,9 +212,11 @@ if [ "$check" = 0 ] && ! read_raw; then
     raw=0
     say "WARN: cannot read the highest generation in raw (sanzu.flows_local) on every replica; the new generation was not compared with it. Run --check once raw can be read."
 fi
-gen=$(ch "SELECT greatest(toUInt64(toUnixTimestamp(now())), toUInt64(max(gen)) + 1, toUInt64($raw) + 1)
-          FROM clusterAllReplicas('{cluster}', sanzu.sink_generation) $ALL FORMAT TSV") ||
+gen=$(ch "SELECT count(), greatest(toUInt64(toUnixTimestamp(now())), toUInt64(max(g)) + 1, toUInt64($raw) + 1)
+          FROM clusterAllReplicas('{cluster}', view(SELECT getMacro('replica') AS rep, max(gen) AS g FROM sanzu.sink_generation))
+          WHERE $NOT_LOST $ALL FORMAT TSV" | tr '\t' ' ') && [ "${gen%% *}" = "$want" ] ||
     die 5 "cannot read sanzu.sink_generation on every replica. Nothing raised."
+gen=${gen#* }
 case $gen in ''|*[!0-9]*) die 5 "unexpected new generation '$gen'. Nothing raised." ;; esac
 [ "$gen" -le 4294967295 ] || die 5 "the new generation $gen does not fit UInt32. Nothing raised."
 
@@ -222,9 +236,9 @@ end=$(( $(date +%s) + confirm ))
 while :; do
     # one row per replica, also from one whose table is still empty
     shown=$(ch "SELECT h, g, u FROM clusterAllReplicas('{cluster}', view(
-                  SELECT hostName() AS h, max(gen) AS g, countIf(gen = $gen) AS n,
+                  SELECT getMacro('replica') AS rep, hostName() AS h, max(gen) AS g, countIf(gen = $gen) AS n,
                          argMax(usable_from, (gen, usable_from)) AS u FROM sanzu.sink_generation))
-                WHERE n > 0 ORDER BY h $ALL FORMAT TSV") || shown=""
+                WHERE $NOT_LOST AND n > 0 ORDER BY h $ALL FORMAT TSV") || shown=""
     [ "$(printf '%s\n' "$shown" | grep -c .)" != "$want" ] || break
     [ "$(date +%s)" -lt "$end" ] || die 6 "generation $gen is stored, but after ${confirm}s not all $want replicas show it. These do (replica, generation, usable from):
 ${shown:-none, or a replica does not answer}

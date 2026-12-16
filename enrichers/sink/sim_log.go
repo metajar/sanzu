@@ -168,6 +168,11 @@ func (f *fakeCH) loseLogs(replica string, from, to time.Time) {
 
 // FinishedUnits (R4): the highest index per cell and generation among the finished INSERTs that name the shard.
 func (f *fakeCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]FinishedUnit, []string, error) {
+	return f.FinishedUnitsBy(-1, ctx, q)
+}
+
+// FinishedUnitsBy: FinishedUnits for process proc (-1: unknown); the fake remembers what each process read.
+func (f *fakeCH) FinishedUnitsBy(proc int, ctx context.Context, q FinishedQuery) ([]FinishedUnit, []string, error) {
 	f.tick()
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -189,6 +194,7 @@ func (f *fakeCH) FinishedUnits(ctx context.Context, q FinishedQuery) ([]Finished
 		f.logs.partialReads++
 	}
 	now := f.clock.Now()
+	f.reads = append(f.reads, historyRead{proc, q.Shard, q.Since, q.Until, now, asked})
 	// system tables hold whole seconds: event_time >= toDateTime(since) AND event_time < toDateTime(until)
 	since, until := q.Since.Unix(), q.Until.Unix()
 	high := map[historyKey]int{} // 1 + the highest index
@@ -282,7 +288,8 @@ func (f *fakeCH) raise(wait, lag time.Duration) uint32 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock.Now()
-	g := uint32(now.Unix())
+	g := uint32(now.Add(f.raiseAhead).Unix()) // raiseAhead: a clock that ran ahead of the real time
+	f.raiseAhead = 0
 	for _, r := range f.logs.gens {
 		g = max(g, r.gen+1)
 	}
@@ -335,4 +342,25 @@ func (f *fakeCH) genOf(replica string) ReplicaGen {
 		f.logs.oldGenShown++
 	}
 	return g
+}
+
+// historyRead: one read of the INSERT history by a process: what it could have seen.
+type historyRead struct {
+	proc         int
+	shard        int // 0-based
+	since, until time.Time
+	at           time.Time
+	asked        map[string]bool // the servers that answered
+}
+
+// readSince: process proc read the INSERT history of the shard on the row's server after the row was flushed and
+// no later than by, and the row's time lay inside the span of that read: the sink had the row.
+func (f *fakeCH) readSince(proc int, l queryRow, by time.Time) bool {
+	for _, r := range f.reads {
+		if r.proc == proc && r.shard+1 == l.ct.shard && r.asked[l.replica] && !r.at.Before(l.flushed) && !r.at.After(by) &&
+			l.at.Unix() >= r.since.Unix() && l.at.Unix() < r.until.Unix() {
+			return true
+		}
+	}
+	return false
 }
