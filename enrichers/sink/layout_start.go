@@ -144,7 +144,7 @@ func (s *Sink) checkLayout(ctx context.Context, topo Topology) error {
 	l, err := s.sentByAnother(ctx, topo)
 	if err != nil {
 		s.historyRead("layout_unread")
-		s.cfg.Log.Warn("sink: the shard layout of earlier INSERTs is not known, so it is not compared with the cluster's. If the number of shards or their weights were changed, rows can be stored twice. "+layoutSteps, "now", layoutText(own), "err", err)
+		s.cfg.Log.Warn("sink: the shard layout of earlier INSERTs is not known, so it is not compared with the cluster's, and Connect starts. The comparison is not repeated while it runs. If the number of shards or their weights were changed, rows can be stored twice. "+layoutSteps, "now", layoutText(own), "err", err)
 		return nil
 	}
 	if l == nil {

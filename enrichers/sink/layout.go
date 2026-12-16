@@ -27,9 +27,11 @@ const (
 // ReasonLayout: the cluster has another shard layout than the one this process cuts its claims by (layout.go).
 const ReasonLayout = "layout"
 
-// layoutSteps: the way out. The lag cannot reach 0 under the new layout, where Connect holds or does not start.
-const layoutSteps = "Scale Connect to 0. If its consumer group still has lag, put the old layout back, start Connect, let the lag reach 0 and scale to 0 again. " +
-	"Then change the layout, raise the generation (clickhouse/raise_generation.sh) and start Connect"
+// layoutSteps: the way out. Lag is no condition: with Connect at 0 the collector goes on, so there always is some, and
+// rows that are stored but not committed are found on whatever shard they are.
+const layoutSteps = "Scale Connect to 0 and wait until its pods are gone and no INSERT of it runs. " +
+	"Change the layout, wait until every server of the new layout has the tables, raise the generation (clickhouse/raise_generation.sh) and start Connect. Lag does not matter. " +
+	"Then compare the rollups of the hours around the stop (clickhouse/verify_rollups.sh)"
 
 type layoutState struct {
 	mu     sync.Mutex

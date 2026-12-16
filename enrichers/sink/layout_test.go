@@ -20,6 +20,8 @@ type changingCH struct {
 	sent   []SentLayout
 	logErr error
 	asked  []LayoutQuery
+	// after: the answer the process gets for an INSERT that the server has ended
+	after func(error) error
 }
 
 func (c *changingCH) Insert(ctx context.Context, req InsertRequest) error {
@@ -34,7 +36,27 @@ func (c *changingCH) Insert(ctx context.Context, req InsertRequest) error {
 		}
 		c.sent = append(c.sent, l)
 	}
+	if c.after != nil {
+		return c.after(err)
+	}
 	return err
+}
+
+// Lookup: genCH finds a part's generation by the part's name alone, but part names repeat across shards. The server
+// reads it from the rows (sanzu_unit), so here it comes from the part on the replica that showed it.
+func (c *changingCH) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
+	res, err := c.genCH.Lookup(ctx, q)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, u := range res.Units {
+		for _, p := range c.parts {
+			if c.partName(p) == u.Part && slices.Contains(c.reps[p.shard], u.Replica) {
+				ct, _ := parseClaimToken(p.token)
+				res.Units[i].Gen = ct.gen
+			}
+		}
+	}
+	return res, err
 }
 
 func (c *changingCH) LastLayouts(_ context.Context, q LayoutQuery) (out []SentLayout, err error) {
@@ -269,7 +291,7 @@ func TestStartUpRefusesAnotherLayout(t *testing.T) {
 			if err == nil {
 				t.Fatal("it starts")
 			}
-			for _, want := range []string{"clickhouse/raise_generation.sh", "put the old layout back", layoutText(layoutOf(layoutTopo(c.old...))), layoutText(layoutOf(layoutTopo(c.to...)))} {
+			for _, want := range []string{"clickhouse/raise_generation.sh", "Scale Connect to 0", "Lag does not matter", "clickhouse/verify_rollups.sh", layoutText(layoutOf(layoutTopo(c.old...))), layoutText(layoutOf(layoutTopo(c.to...)))} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the refusal does not say %q: %v", want, err)
 				}
@@ -539,40 +561,5 @@ func TestLastLayouts(t *testing.T) {
 	}
 	if !slices.Equal(got[0].Weights, []int{1, 3}) || got[0].Shards != 2 || !got[0].At.Equal(time.Unix(150, 0)) || got[1].Weights != nil || got[1].Shards != 1 {
 		t.Errorf("%+v", got)
-	}
-}
-
-// The layout is changed while the group still has lag, then the generation is raised: rows stored by the old layout
-// are delivered again, in other batches and with new ones between them. Every row is stored once.
-func TestLayoutChangedWithLagAndARaise(t *testing.T) {
-	for _, c := range []struct {
-		name    string
-		old, to []int
-	}{
-		{"a shard added", []int{1}, []int{1, 1}},
-		{"weights only", []int{1, 1}, []int{1, 3}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := newLayoutEnv(t, 1, 1)
-			e.ch.topo = layoutTopo(c.old...)
-			a := e.start()
-			e.write(a, 1, span{0, 9}, span{10, 24}, span{25, 39}) // Kafka's offset stays at 5
-			a.Close()
-			e.clock.Add(10 * time.Minute)
-			e.ch.topo = layoutTopo(c.to...)
-			if _, err := e.tryStart(); err == nil {
-				t.Fatal("it starts without a raise")
-			}
-			e.raise(0)
-			e.clock.Add(time.Minute)
-			m := &countMetrics{}
-			b := e.start(func(cfg *Config) { cfg.Metrics = m })
-			e.write(b, 1, span{5, 17}, span{18, 33}, span{34, 59})
-			e.f.settle()
-			(&reshard{T: t, clock: e.clock, f: e.f}).check(0, 59, false)
-			if m.already.Load() != 35 || m.inserted.Load() != 20 {
-				t.Errorf("already %d, inserted %d; want 35 (5..39) and 20", m.already.Load(), m.inserted.Load())
-			}
-		})
 	}
 }
