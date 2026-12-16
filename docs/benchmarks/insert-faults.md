@@ -86,7 +86,7 @@ Connect memory limit 1G = the shipped default, no overrides):
   them (the generator's offsets between the test records are dated now, outside the audited window); missing,
   duplicates and unexplained still are.
 - **Dead-lettered records are accounted for**: `missing > dead_lettered` fails, not `missing`.
-- **Interleaved days in one partition cost one INSERT per run, in the sink of 2026-12-14 and before; history, no longer true.** Since then one claim covers all rows of one partition, day and shard (`cutClaims`, `enrichers/sink/claims.go`): the burst is gone. Not measured since in this document: no run of these faults on the new code is recorded here. The old measurement: (one claim = one day run, design 3.2)
+- **Interleaved days in one partition cost one INSERT per run, in the sink before commit d254994 (2026-12-14); history, no longer true.** Since d254994 one claim covers all rows of one partition, day and shard (`cutClaims`, `enrichers/sink/claims.go`): the burst is gone. Not measured since in this document: no run of these faults on the new code is recorded here. The old measurement: (one claim = one day run, design 3.2)
   `midnight-alt` made 93 INSERTs for 200 rows.
   With `midnight`'s +-2 s skew this was about 1,810 day runs, each 1 INSERT + 1 detail lookup, serial per partition:
   at about 7 INSERTs/s the drain after the kill takes about 250 s. So the wait for the commit is by progress, not a
