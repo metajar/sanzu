@@ -441,7 +441,11 @@ A silent replica does not make a hole by itself: the sink logs a WARN, counts it
 
 ## SanzuSinkUnverified
 
-**Unreleased: exactly-once delivery mode only.** Critical, no `for`. The expression (from `prometheus/rules/sanzu-alerts.yaml`):
+**Unreleased: exactly-once delivery mode only.** Critical, no `for`.
+
+**Limit: counts in the last seconds before Connect ends are never read** (from the code and the rules, not tested live). Prometheus reads the counters every 15 s on Docker (`prometheus/prometheus.yaml`) and every 30 s with the chart's default (`monitoring.serviceMonitors.interval`), so what Connect counts just before it ends raises no alert. That holds for a kill and also for an orderly stop, because the sink checks its own last INSERTs while it stops (3 s at most). What remains is the WARN line with `verify_rollups` in Connect's log, and the comparison `rollup_reconcile` (`SanzuRollupMismatch`), which does not depend on Connect. So after every stop that was not planned, look for that WARN line in the log of the ended Connect, or run `clickhouse/verify_rollups.sh` for those hours. On Kubernetes the old pod's log goes with the pod unless it is collected (`kubectl logs --previous` helps only after a restart in the same pod). The same holds for `SanzuSinkRollupsUnchecked` (not in this branch yet).
+
+The expression (from `prometheus/rules/sanzu-alerts.yaml`):
 
 ```
 sum by (instance) (
