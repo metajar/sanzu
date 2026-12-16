@@ -127,6 +127,7 @@ LOG_FILES = {}  # fault -> the log files saved for it, over all attempts
 sys.path.insert(0, os.path.join(ROOT, "loadtest"))
 import flowpb  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alert_watch  # noqa: E402
 import eo_lib  # noqa: E402
 import insert_overlaps  # noqa: E402
 
@@ -1550,6 +1551,26 @@ def wait_clone_consuming(url, what="the second Connect never fetched a record"):
     wait(what, lambda: clone_metric(url, "input_received", "flows_raw") > 0, 180, every=1)
 
 
+def inserts_from(ip):
+    """INSERTs of the Connect with this address that run now, on every replica."""
+    return sum(int(rows("SELECT count() FROM remote('%s', system.processes) WHERE query_kind = 'Insert' AND user = 'sanzu_ingest' "
+                         "AND endsWith(toString(address), ':%s')" % (r, ip))[0][0]) for r in REPLICAS)
+
+
+def wait_first_insert(url, ip, timeout=60):
+    """Seconds until that Connect has sent an INSERT: one runs, or the sink has counted one (it counts
+    an INSERT that has ended). None after `timeout`: then the fault goes on and is judged as a miss."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if inserts_from(ip):
+            return round(time.time() - t0, 1)
+        with urllib.request.urlopen(url + "/metrics", timeout=5) as r:
+            if eo_lib.metric_sum(eo_lib.parse_metrics(r.read().decode()), "sanzu_sink_inserts_total") > 0:
+                return round(time.time() - t0, 1)
+        time.sleep(0.1)
+    return None
+
+
 CLONE_STOP_OFFSETS = {}  # flows-raw end offsets when clones were stopped: heal_rollups waits for their commit
 
 
@@ -1942,6 +1963,9 @@ def fault_rebalance(ds, info, meter, leave=None):
         wait("not 30% stored before the leave", lambda: ds.stored() >= ds.n * 0.3, 120, every=0.5)
         still_inserting(ds, info, "before_the_leave")
         if leave == "kill":
+            # fetching is not writing: twice on 2026-12-16 it had 12000 and more records and had not sent an INSERT
+            info["window"]["second_connect_sent_after_s"] = wait_first_insert(url, info["window"]["second_connect_ip"])
+            still_inserting(ds, info, "before_the_leave")
             run(["docker", "kill", "--signal", "KILL", name])
         else:
             run(["docker", "stop", "-t", "60", name], timeout=90)
@@ -3883,6 +3907,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
         note["overlaps"] = info["overlaps"]
     note["heal_reasons"] = info.get("heal_reasons")
     note["heal_details"] = HEAL_DETAILS.get(log_since)
+    note["unchecked_reasons"] = UNCHECKED.get(log_since)
     note["attempt"] = attempt
     note["connect_peak_rss_mib"] = info.get("connect_peak_mib")
     note["claim_waiting_warnings"] = info.get("claim_waiting", {}).get("count")
@@ -3895,6 +3920,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
             # instead of finishing it late, so there is no lost reply here (lost-reply covers it); the evidence is
             # the sink's counted failed INSERTs
             missed, miss_load = "the sink counted no failed INSERT (sanzu_sink_errors_total): the stall hit nothing", host_load()
+    if MODE == "exactly-once":
+        bad += ["%s: %s" % (fault, b) for b in alerts_of(note, meter, t0)]
     if not missed:
         hit, note["hit"] = hit_line(fault, ds, info, note)
         if not hit:
@@ -3980,6 +4007,9 @@ def heal_branches(reason, detail):
     return " | ".join(sorted(out)) or "?"
 
 
+UNCHECKED = {}  # {since: {why: lines}}: tokens the sink could not check, see heal_reasons()
+
+
 def heal_reasons(since):
     """Counts by reason of the sink's WARN lines that rollups may be short (unverified_lines) in every
     Connect's log since `since` (None if a log could not be read)."""
@@ -3989,6 +4019,8 @@ def heal_reasons(since):
             p = subprocess.run(["docker", "logs", "--since", since, n], capture_output=True, text=True, timeout=60)
         except Exception:
             return None
+        for why, n in alert_watch.unchecked_reasons(p.stdout + p.stderr).items():
+            UNCHECKED.setdefault(since, {})[why] = UNCHECKED.get(since, {}).get(why, 0) + n
         for u in unverified_lines(p.stdout + p.stderr):
             k = u["reason"]
             out[k] = out.get(k, 0) + 1
@@ -4763,6 +4795,18 @@ def ensure_mode():
     log("Connect delivery mode: %s" % MODE)
 
 
+def alerts_of(note, meter, t0, judged=True):
+    """Writes into `note` the alerts and the rollup counts since t0; returns the problems of SanzuSinkUnverified."""
+    try:
+        note["alerts"], bad = alert_watch.look(PROM_URL, meter, t0, judged)
+    except Exception as e:  # nothing is proven then, so a judged fault does not pass
+        note["alerts"] = {"error": str(e)[:300]}
+        return ["the alerts could not be read: %s" % e] if judged else []
+    for line in alert_watch.text(note["alerts"]):
+        log("alerts: " + line)
+    return bad
+
+
 def sink_delta(meter, before):
     total, gauge = meter.snapshot()
     return eo_lib.summarize(eo_lib.delta(total, before), gauge)
@@ -4914,6 +4958,8 @@ def main(definitions):
                     log("whole run: overlaps: " + line)
             except Exception as e:
                 log("whole run: overlaps: could not be counted: %s" % e)
+            # also what a fault that stopped had; the faults that ran to their end are judged one by one
+            alerts_of(report, meter, t_start, judged=False)
         meter.close()
         report["connect_exits"] = CONNECT_WATCH.report()
     report.update(load_end=os.getloadavg(), seconds=round(time.time() - t_start), problems=problems)
@@ -4933,6 +4979,8 @@ def main(definitions):
         log("whole-table duplicate counts: %d, %.1f s in all, slowest %.1f s (%d rows, %s)" % (
             len(DUPLICATE_COUNTS), sum(c["seconds"] for c in DUPLICATE_COUNTS), slowest["seconds"], slowest["rows"],
             slowest["fault"]))
+    if MODE == "exactly-once":
+        log("alerts: " + alert_watch.seen_live([f["note"].get("alerts") or {} for f in report["faults"].values()]))
     report["heal_examples"] = HEAL_EXAMPLES
     for k, ex in sorted(HEAL_EXAMPLES.items()):
         log("heal branch %s, e.g.: %s" % (k, ex))

@@ -225,6 +225,7 @@ class Meter:
         self.started = {}  # source -> process_start_time_seconds of the process last scraped
         self.restarts = {}  # source -> new processes seen
         self.total = {}  # key -> accumulated counter increase
+        self.log = []  # (time, source, key, increase) of the counters of rollups: see increases()
         self.gauge_max = {}  # key -> max seen
         self.lock = threading.Lock()
         self.stop = threading.Event()
@@ -272,11 +273,19 @@ class Meter:
                     self.last[name, key] = v
                     if inc:
                         self.total[key] = self.total.get(key, 0.0) + inc
+                        if key.startswith("sanzu_sink_rollups_"):
+                            self.log.append((time.time(), name, key, inc))
 
     def snapshot(self):
         self.scrape()
         with self.lock:
             return dict(self.total), dict(self.gauge_max)
+
+    def increases(self, names):
+        """[(time, source, counter without labels, increase)] of these counters since the meter began, to the second."""
+        self.scrape()
+        with self.lock:
+            return [(t, s, k.partition("{")[0], n) for t, s, k, n in self.log if k.partition("{")[0] in names]
 
     def begin_fault(self):
         """The counters so far; the gauge maxima start again, so that a hold is reported by its own fault only."""
@@ -298,6 +307,7 @@ def summarize(total, gauge_max):
         "claims_lost": int(metric_sum(total, "sanzu_sink_claims_lost_total")),
         "foreign_offsets": int(metric_sum(total, "sanzu_sink_foreign_offsets_total")),
         "rollups_unverified": int(metric_sum(total, "sanzu_sink_rollups_unverified_total")),
+        "rollups_unchecked": int(metric_sum(total, "sanzu_sink_rollups_unchecked_total")),
         "detail_lookups": int(metric_sum(total, "sanzu_sink_detail_lookups_total")),
         "inserts": int(metric_sum(total, "sanzu_sink_inserts_total")),
         "settles": int(metric_sum(total, "sanzu_sink_settles_total")),

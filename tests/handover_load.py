@@ -36,6 +36,7 @@ import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import alert_watch  # noqa: E402
 import insert_faults as f  # noqa: E402
 import insert_overlaps  # noqa: E402
 from insert_faults import eo_lib  # noqa: E402
@@ -120,12 +121,6 @@ def leave(meter, name, kill=False):
     f.CLONES.pop(name, None)
 
 
-def inserts_from(ip):
-    """INSERTs of the Connect with this address that run now, on every replica."""
-    return sum(int(f.rows("SELECT count() FROM remote('%s', system.processes) WHERE query_kind = 'Insert' AND user = 'sanzu_ingest' "
-                          "AND endsWith(toString(address), ':%s')" % (r, ip))[0][0]) for r in f.REPLICAS)
-
-
 def join_at_keeper(meter):
     """(name, what happened during the pause). Whether the new owner sends while Keeper is paused is part of the result."""
     keeper = f.container("clickhouse-keeper")
@@ -140,7 +135,7 @@ def join_at_keeper(meter):
     try:
         f.run(["docker", "pause", keeper])
         while sent is None and time.time() - t0 < KEEPER_PAUSE_S:
-            if inserts_from(ip):
+            if f.inserts_from(ip):
                 sent = round(time.time() - t0, 1)
                 time.sleep(1)  # a few more of them
             time.sleep(0.2)
@@ -275,6 +270,16 @@ def compare():
     return bad, differing() if first else []
 
 
+def unchecked_reasons():
+    """{why: lines} from the logs of every Connect of the run that were saved."""
+    text = ""
+    for name in os.listdir(f.LOG_DIR):
+        if name.startswith("fsync%s." % FSYNC) and name.endswith(".log"):
+            with open(os.path.join(f.LOG_DIR, name), errors="replace") as fh:
+                text += fh.read()
+    return alert_watch.unchecked_reasons(text)
+
+
 def main():
     if f.SHARDS != 1 or f.MODE != "exactly-once":
         raise f.Fail("one shard and SANZU_DELIVERY=exactly-once only")
@@ -343,6 +348,7 @@ def main():
                     h["with_backlog"], h, MIN_HANDOVERS))
         except Exception as e:
             bad.append("the overlaps could not be counted: %s" % e)
+        bad += f.alerts_of(report, meter, t0)
         for name in list(f.CLONES):
             try:
                 leave(meter, name)
@@ -352,6 +358,7 @@ def main():
         report["connect_exits"] = f.CONNECT_WATCH.report()
         try:
             f.save_log(f.container("connect"), "fsync%s.connect.log" % FSYNC)
+            report["unchecked_reasons"] = unchecked_reasons()
         except Exception as e:
             f.log("Connect's log was not saved: %s" % e)
         report.update(problems=bad, load_end=os.getloadavg())
@@ -372,6 +379,8 @@ def main():
     f.log("raw against the rollups and sketches: %s" % ("not compared" if "rollups_differ" not in report
                                                        else report["rollups_differ"] or "equal"))
     f.log("the sink counted: %s" % json.dumps(report.get("sink")))
+    f.log("rollups_unchecked by reason, all Connects: %s" % json.dumps(report.get("unchecked_reasons")))
+    f.log("alerts: " + alert_watch.seen_live([report.get("alerts") or {}]))
     f.log("host load %.1f -> %.1f; report %s-fsync%s%s" % (report["load_start"][0], report["load_end"][0], path, FSYNC, ext))
     if bad:
         raise f.Fail("\n  " + "\n  ".join(bad))

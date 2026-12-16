@@ -41,6 +41,7 @@ test: ## Unit-level checks that need no running stack
 	python3 tests/connect_watch_selftest.py
 	python3 tests/insert_faults_selftest.py
 	python3 tests/insert_overlaps_selftest.py
+	python3 tests/alert_watch_selftest.py
 	tests/loadtest_static.sh
 	cd enrichers/build/connect && go test -count=1 ./golden/ ./flow/
 	tests/connect_patches.sh
