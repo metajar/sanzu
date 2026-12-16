@@ -38,6 +38,7 @@ func TestPropertyExactlyOnce(t *testing.T) {
 	r := RunSeeds(n, 8, SeedBudget(4*time.Minute), SeedHang, func(seed int64) []string { return runSeed(seed, Variant{}) })
 	t.Logf("rollup deviations explained by MV failure: %d (heals %d, counted %d)", SimMVExplained.Load(), SimHealed.Load(), SimHealCounted.Load())
 	t.Logf("detail misses %d (one part only %d, of them the claim's own part dropped with a foreign hit staying %d)", SimDetailMisses.Load(), SimDetailPartMisses.Load(), SimDetailForeignKept.Load())
+	t.Logf("old unlisted parts shown to a claim (Keeper outage): %d", SimOldUnlistedSeen.Load())
 	if overtake {
 		t.Logf("overtakes with other rows: %d", SimOvertakes.Load())
 	}

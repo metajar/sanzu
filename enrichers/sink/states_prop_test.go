@@ -202,7 +202,7 @@ func randStates(seed int64) statesScenario {
 		sc.faults.pOutage = 0.01 + or.Float64()*0.03 // Keeper away at an INSERT's commit (own source: no other draw moves)
 	}
 	if overtake {
-		sc.faults.pOvertake = 0.5
+		sc.faults.pOvertake = 1
 	}
 	return sc
 }
@@ -1050,6 +1050,7 @@ func TestPropertyStates(t *testing.T) {
 	})
 	t.Logf("%d seeds in %s, %d failed", ran.Load(), time.Since(start).Round(time.Millisecond), failures)
 	t.Logf("states reached: %s", rc.String())
+	t.Logf("old unlisted parts shown to a claim (Keeper outage): %d", SimOldUnlistedSeen.Load())
 	if ran.Load() < int64(min(n, 40)) {
 		t.Errorf("only %d seeds ran within the budget", ran.Load())
 	}

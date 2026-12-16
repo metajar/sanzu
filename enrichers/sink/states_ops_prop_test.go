@@ -755,7 +755,7 @@ func TestFakeOvertakeLetsAnotherInsertPushFirst(t *testing.T) {
 		}
 		mk := func(lo, hi int64) InsertRequest {
 			blk := testBlock(0, 1, lo, hi, t0)
-			r := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0)}
+			r := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0), QueryID: map[int64]string{15: "b", 20: "a"}[hi]}
 			for i := range blk.Rows {
 				r.Rows = append(r.Rows, &blk.Rows[i])
 			}
@@ -788,7 +788,20 @@ func TestFakeOvertakeLetsAnotherInsertPushFirst(t *testing.T) {
 			}
 		}
 		n := f.overtakes
+		var created, dedup string
+		for _, m := range f.logs.mvParts {
+			if m.created {
+				created += m.qid
+			}
+			if m.dedup {
+				dedup += m.qid
+			}
+		}
+		okA, okB := f.mvFromLog("a"), f.mvFromLog("b")
 		f.mu.Unlock()
+		if overtaken && (created != "b" || dedup != "a" || okA || !okB) {
+			t.Errorf("part_log of the rollup: created by %q (want b), dropped for %q (want a); complete for a: %v (want false), for b: %v (want true)", created, dedup, okA, okB)
+		}
 		if overtaken && (n != 1 || short != 5) {
 			t.Errorf("overtaken: overtakes %d (want 1), rollup rows 16..20 missing %d (want 5)", n, short)
 		}

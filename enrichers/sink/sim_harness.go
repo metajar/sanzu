@@ -751,7 +751,7 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 		sc.faults.pOutage = 0.01 + or.Float64()*0.03
 	}
 	if overtake {
-		sc.faults.pOvertake = 0.5 // other INSERTs run between the raw commit and half of the pushes (own source)
+		sc.faults.pOvertake = 1 // other INSERTs run between the raw commit and every push (own source)
 	}
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""

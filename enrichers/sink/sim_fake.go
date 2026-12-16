@@ -89,7 +89,8 @@ type fpart struct {
 	token       string
 	gen, unit   uint32 // sanzu_unit of its rows (one INSERT, one unit)
 	rows        []frow
-	mvDropped   bool // the INSERT that created it was cancelled after the raw commit (rollup pushes lost)
+	qid         string // the INSERT that created it
+	mvDropped   bool   // the INSERT that created it was cancelled after the raw commit (rollup pushes lost)
 	local       string
 	created     time.Time
 	visibleAt   map[string]time.Time
@@ -173,6 +174,7 @@ type fakeCH struct {
 	// other INSERTs run for a drawn time; one with the same token and other rows can push first, and the rollup then
 	// drops this push (its record exists). pushRows: the rows that registered the token's record on a rollup.
 	ovRNG     *rand.Rand
+	oldSeen   map[int]bool // parts older than 10 min and unlisted that a detail answer showed (counted once each)
 	pushRows  map[pushKey]string
 	inGap     func() // test hook: runs (f.mu not held) in the gap before a push
 	overtakes int    // pushes dropped because an INSERT with the same token and OTHER rows registered the record in between
@@ -375,6 +377,10 @@ var noOutage = os.Getenv("SANZU_NO_OUTAGE") != ""
 
 // overtake (SANZU_OVERTAKE=1, default off): the raw commit and the pushes of the views are not one step (panel A, A1).
 var overtake = os.Getenv("SANZU_OVERTAKE") != ""
+
+// SimOldUnlistedSeen counts the parts older than ConfirmAge that Keeper does not list and that a detail answer showed:
+// the claims that waited for such a part (a green sweep with 0 never reached that branch).
+var SimOldUnlistedSeen atomic.Int64
 
 // SimOvertakes counts the pushes of the sweeps that an INSERT with the same token and other rows overtook.
 var SimOvertakes atomic.Int64
@@ -791,7 +797,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				f.shardSeq = map[int]int{}
 			}
 			f.shardSeq[req.Shard]++
-			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, gen: req.Gen, unit: req.Unit, local: rep, created: now,
+			p := &fpart{id: f.nextID, seq: f.shardSeq[req.Shard], shard: req.Shard, day: d, token: req.Token, gen: req.Gen, unit: req.Unit, qid: req.QueryID, local: rep, created: now,
 				visibleAt: map[string]time.Time{}}
 			f.nextID++
 			for _, row := range rows {
@@ -876,6 +882,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 		sig := fmt.Sprintf("%d-%d-%d", rows[0].Offset, rows[len(rows)-1].Offset, len(rows))
 		for j := 1; j <= f.cfg.rollups; j++ {
 			if f.keeper[j].has[k] {
+				f.logMV(req.QueryID, rep, j, false, true) // error 389: the rollup dropped the push
 				continue
 			}
 			if f.ovRNG != nil && f.ovRNG.Float64() < f.cfg.pOvertake {
@@ -893,6 +900,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 						f.overtakes++
 						SimOvertakes.Add(1)
 					}
+					f.logMV(req.QueryID, rep, j, false, true)
 					continue // the record exists: the rollup drops this push
 				}
 			}
@@ -907,6 +915,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			}
 			if n := f.mvFail[k]; n > 0 && j == mvIdx {
 				f.mvFail[k] = n - 1
+				f.logMV(req.QueryID, rep, j, false, false)
 				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
 				return NewCHError(500, 0, "Code: 999. DB::Exception: Keeper hiccup in materialized view")
 			}
@@ -919,6 +928,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			}
 			f.truth.pushed(j, k, rows)
 			f.register(j, k)
+			f.logMV(req.QueryID, rep, j, true, false)
 			if f.pushRows != nil {
 				f.pushRows[pushKey{j, k}] = sig
 			}
@@ -1051,6 +1061,13 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 				for _, row := range p.rows {
 					if row.p == q.Partition && want[row.o] {
 						name := f.partName(p)
+						if !p.inKeeper && now.Sub(p.created) >= 10*time.Minute && !f.oldSeen[p.id] {
+							if f.oldSeen == nil {
+								f.oldSeen = map[int]bool{}
+							}
+							f.oldSeen[p.id] = true // a part older than ConfirmAge that Keeper does not list is shown to a claim
+							SimOldUnlistedSeen.Add(1)
+						}
 						out = append(out, PartHit{Offset: row.o, Time: row.t, Part: name, Replica: r,
 							Age: now.Sub(p.created), InKeeper: p.inKeeper, Gen: p.gen, Unit: p.unit})
 					}
@@ -1220,10 +1237,19 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 			if len(hosts) > 0 && !contains(hosts, p.local) {
 				continue
 			}
-			out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Block: int64(p.seq), ViaMerge: f.mergedNames, MVOK: f.mvPushed(p) && f.mvLogLag <= 0, Host: p.local, Rows: int64(len(p.rows)), Token: p.token, At: p.created})
+			out = append(out, PartOrigin{Part: fmt.Sprintf("p%d", p.seq), Block: int64(p.seq), ViaMerge: f.mergedNames, MVOK: f.mvOK(p) && f.mvLogLag <= 0, Host: p.local, Rows: int64(len(p.rows)), Token: p.token, At: p.created})
 		}
 	}
 	return out, incomplete, nil
+}
+
+// mvOK: whether the part's rollup pushes are complete. With the overtake on it is what the part_log says (every rollup
+// has a created entry of the INSERT that created the part), as the sink's SQL reads it; otherwise the truth (mvPushed).
+func (f *fakeCH) mvOK(p *fpart) bool {
+	if f.pushRows != nil && p.qid != "" {
+		return f.mvFromLog(p.qid) && p.token != ""
+	}
+	return f.mvPushed(p)
 }
 
 // mvPushed: every rollup holds the part's token (its materialized views pushed completely).
