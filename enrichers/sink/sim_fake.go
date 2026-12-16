@@ -202,6 +202,7 @@ type fakeCH struct {
 	// a claim's answers showed rows in a part Keeper did not list (unlistedShows, parts in shownUnlisted), and such a
 	// part was detached later
 	unlistedShows, shownThenDetached int
+	oldShownThenDetached             int // of those, shown when older than ConfirmAge
 	shownUnlisted                    map[int]bool
 	outageParts                      int // INSERTs cut off in their commit that left an unlisted part on one replica
 	detailForeignKept                int // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
@@ -456,6 +457,9 @@ func (f *fakeCH) sweep() {
 		if !p.discardAt.IsZero() && !p.discardAt.After(now) {
 			if p.visibleAt != nil && f.shownUnlisted[p.id] {
 				f.shownThenDetached++
+				if f.oldSeen[p.id] {
+					f.oldShownThenDetached++ // only this is the live loss: a young part is never taken for stored
+				}
 			}
 			p.visibleAt = nil
 		}

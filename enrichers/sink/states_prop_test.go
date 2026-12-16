@@ -1100,7 +1100,8 @@ func (s *statesSim) run() []string {
 	s.reach.add("old_generation_shown", s.fake.logs.oldGenShown)
 	s.reach.add("old_generation_commit", s.fake.logs.oldGenCommits)
 	s.reach.add("index_reused", len(s.fake.truth.reused))
-	for k, n := range map[string]int{"unlisted_part_shown_to_a_claim": s.fake.unlistedShows, "unlisted_part_shown_then_detached": s.fake.shownThenDetached} {
+	for k, n := range map[string]int{"unlisted_part_shown_to_a_claim": s.fake.unlistedShows, "unlisted_part_shown_then_detached": s.fake.shownThenDetached,
+		"unlisted_part_shown_older_than_confirm_age": len(s.fake.oldSeen), "unlisted_part_shown_older_than_confirm_age_then_detached": s.fake.oldShownThenDetached} {
 		s.reach.add(k, n)
 		s.reach.add("seeds_of_"+k, min(n, 1))
 	}
