@@ -67,6 +67,8 @@ case "$*" in
       *nowInBlock64*) echo "SQL clocks" >>"$LOG"; printf '%b\t%s\n' "${CLOCKS:-0\t12\tch-1 A, ch-2 B}" $n ;;
       *"GROUP BY u"*) printf '%s\t%s\n' $n "${RAWGEN:-0}" ;;
       *"if(g = 0"*) printf '%b' "${HELD-ch-1\t1790000000\t2026-09-21 14:28:20\nch-2\t1790000000\t2026-09-21 14:28:20\n}" ;;
+      # per server: its read-only tables. RO: those of the last server
+      *"AS ro))"*) printf 'ch-1\t\n'; [ $n = 1 ] || printf 'ch-2%s\t%s\n' "${LOSTMODE:+0}" "${RO:-}" ;;
       *system.replicas*) printf '%b\n' "${STATE:-2\t1\t0}" ;;
       *system.processes*) printf 'ch-1\t\n'; [ $n = 1 ] || printf '%b' "${RUNNING:-ch-2\t\n}" ;;
       *greatest*) _g=$(echo "$sql" | sed -n 's/.*toUInt64(\([0-9]*\)) + 1.*/\1/p'); [ -n "$_g" ] || exit 1
@@ -94,7 +96,7 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\tUTC\tx\tx\n' "${7:-2}" $1 $2 $3 $((1
 SH2
     chmod +x "$tmp/bin/docker" "$tmp/bin/hour"; cp "$tmp/bin/docker" "$tmp/bin/kubectl"
     PATH="$tmp/bin:$PATH"; LOG="$tmp/log"; export PATH LOG
-    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RUNNING SHOWN DOWN GEN DEPLOYMENT HELD RAWGEN CLOCKS HOSTS UP KEEPER LESS LOSTMODE HOURS BACK 2>/dev/null || true
+    unset COMPOSE_PROJECT_NAME CONNECT NETWORK REPLICAS PODS DLQ STATE RO RUNNING SHOWN DOWN GEN DEPLOYMENT HELD RAWGEN CLOCKS HOSTS UP KEEPER LESS LOSTMODE HOURS BACK 2>/dev/null || true
     D="--docker --project right --confirm-seconds 1"
     H="--helm --namespace ns --release rel --confirm-seconds 1"
     inserted() { grep -q 'INSERT INTO sanzu.sink_generation' "$LOG"; }
@@ -133,6 +135,16 @@ b"
             refuse 5 "table missing on a replica ($m)" "STATE=1\t1\t0" $m --reason r
             refuse 5 "one Keeper path per shard ($m)" "STATE=2\t2\t0" $m --reason r
             refuse 5 "read-only replica ($m)" "STATE=2\t1\t1" $m --reason r
+            for a in "--reason r" --check; do
+                for t in flows_local flows_1m_local flows_5m_local flows_1h_local flows_distinct_5m_local flows_distinct_1h_local sink_generation; do
+                    refuse 5 "$t read-only ($m $a)" "RO=$t" $m $a; says "^  ch-2: $t\$" "$t read-only ($m $a)"
+                    grep -F "AS ro))" -B 2 "$LOG" | grep -q "is_readonly AND table IN (.*'$t'" || fail "the query for read-only tables does not ask for $t"
+                done
+                refuse 5 "two tables read-only ($m $a)" "RO=flows_1m_local flows_local" $m $a; says "^  ch-2: flows_1m_local flows_local\$" "two tables read-only ($m $a)"
+                says "SYSTEM RESTORE REPLICA" "two tables read-only ($m $a)"; ! grep -q "^  ch-1:" "$tmp/err" || fail "two tables read-only: ch-1 is named too"
+                refuse 5 "read-only tables: one server silent ($m $a)" "LESS=AS ro))" $m $a; says "cannot read system.replicas on all 2" "read-only tables: one server silent ($m $a)"
+                refuse 5 "read-only tables cannot be read ($m $a)" "DOWN=AS ro))" $m $a
+            done
             for q in system.clusters system.replicas system.processes greatest; do
                 refuse 5 "$q fails ($m)" "DOWN=$q" $m --reason r
             done
@@ -269,6 +281,10 @@ clickhouse/verify_rollups.sh $m2 --from 'FROM' --to 'TO'" ] || fail "$1 ($m2): t
             back 0 ""; lost "back, its tables cannot be read" "KEEPER=$K" "but not which tables and rows"; drops 0 "back, its tables cannot be read"
             back 7 ""; lost "back, all tables" "KEEPER=$K" "it is not lost. Run without"; drops 0 "back, all tables"
             unset UP BACK
+            for a in "--reason r" --check; do   # a server that is left must be writable too
+                refuse 5 "a server lost, another read-only ($m $a)" "RO=flows_local" $L $a; says "^  ch-20: flows_local\$" "a server lost, another read-only ($m $a)"
+                refuse 5 "silent: the read-only tables ($m $a)" "LESS=AS ro))" $L $a
+            done
             # a second server falls silent after the conditions were checked
             refuse 5 "silent: the table's state ($m)" "STATE=1\t1\t0" $L --reason r
             for q in nowInBlock64 system.processes 'greatest(toUInt64'; do refuse 5 "silent: $q ($m)" "LESS=$q" $L --reason r; done
