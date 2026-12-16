@@ -72,6 +72,12 @@ got, r = nested([q(B, 20, 16)], p(A, 10.05, 21) + p(B, 20.05, 16, error=389))
 check(r["raw_parts_of_unlogged_queries"], 1, "a raw part whose query is not logged")
 check(o.starved([q(A, 10, 21)], p(A, 10.05, 21, early)), [TOKEN], "starved")
 check(o.starved([q(A, 10, 21), q(B, 20, 21)], p(A, 10.05, 21, early) + p(B, 20, 21, late)), [], "starved: the other INSERT filled it")
+def met(b_start, first=p(A, 10.05, 21, early) + p(A, 10.9, 21, late)):
+    return [m[2:] for m in o.classify([q(A, 10, 21, ms=1000), q(B, b_start, 16)], first)["met"]]
+
+
+check((met(10.5), met(10.01), met(10.95), met(30)), ([[402.0, True]], [[892.0, False]], [], []), "met")
+check(len(met(10.5, [])), 1, "met: the first one wrote nothing, its end counts")
 # raw was created, a rollup by nobody; the same token on another shard is another token
 got, r = nested([q(A, 10, 21), q(B, 20, 16), q(A[:-1] + "2", 10, 5, token=TOKEN.replace("s1of1", "s2of2"))],
                 p(A, 10.05, 21, early) + p(B, 20.05, 16, (o.RAW,), 389))

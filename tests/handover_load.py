@@ -12,6 +12,8 @@ Until it ends, in turn:
   kill       it joins again and leaves with SIGKILL
   stall      both ClickHouse servers are paused under a running INSERT, it joins, they go on: INSERTs of the old owner
              are still open when the new one starts; it then leaves with docker stop
+  keeper     it joins, then Keeper is paused under a running INSERT and it leaves within KEEPER_LEAVE_S, its INSERTs
+             unfinished; the next owner takes over, and its INSERTs meet the old ones at their commits once Keeper goes on
 Records wait in Kafka during each change, so the next owner starts with a lag (logged at every event).
 
 Afterwards: the stack drains (more than DRAIN_MAX_S fails, the time is reported); every offset of flows-raw is stored once or
@@ -36,6 +38,9 @@ from insert_faults import eo_lib  # noqa: E402
 RATE = int(os.environ.get("HANDOVER_RATE", "8000"))
 SECONDS = int(os.environ.get("HANDOVER_S", "1500"))
 HOLD_S = int(os.environ.get("HANDOVER_HOLD_S", "15"))  # both Connects insert for this long before the next change
+KINDS = os.environ.get("HANDOVER_KINDS", "keeper graceful kill stall").split()
+KEEPER_LEAVE_S, KEEPER_AFTER_S = 8, 6  # docker stop's patience; how long Keeper stays paused after the leave. Together well
+# below the 30 s after which ClickHouse ends an INSERT
 MIN_CHANGES = 6  # joins and leaves that worked; each moves about 12 partitions. Below it the run says nothing
 MIN_HANDOVERS = 50  # partitions that changed their owner while they had a backlog of at least one second of their load
 DRAIN_LOOK_S = 3600  # how long to go on after DRAIN_MAX_S, which has failed the run by then, only for the figure
@@ -83,23 +88,52 @@ def event(kind, **more):
 
 
 def join(meter):
-    begins.append(time.time())
+    begins.append((time.time(), "join"))
     name, url = f.start_clone(meter, "join")
     f.wait_clone_consuming(url)
     return name
 
 
-def leave(meter, name, kill=False):
+def leave(meter, name, kill=False, patience=60):
     meter.scrape()
-    begins.append(time.time())
+    begins.append((time.time(), "kill" if kill else "leave" if patience == 60 else "leave at Keeper"))
     if kill:
         f.run(["docker", "kill", "--signal", "KILL", name])
     else:
-        f.run(["docker", "stop", "-t", "60", name], timeout=90)
+        f.run(["docker", "stop", "-t", str(patience), name], timeout=90)
     f.save_log(name, "fsync%s.%d.join.log" % (FSYNC, len(events)))
     meter.drop_source(name)
     f.CONNECT_WATCH.remove(name)
     f.CLONES.pop(name, None)
+
+
+def leave_at_keeper(meter, name):
+    """The clone leaves while its INSERTs wait for Keeper."""
+    keeper = f.container("clickhouse-keeper")
+    f.wait_insert_running()
+    try:
+        f.run(["docker", "pause", keeper])
+        leave(meter, name, patience=KEEPER_LEAVE_S)
+        time.sleep(KEEPER_AFTER_S)
+    finally:
+        if f.state(keeper)[0] == "paused":
+            f.run(["docker", "unpause", keeper])
+
+
+def so_far(since):
+    """The figure the run is for, while it runs: without overlaps in time it tests nothing."""
+    try:
+        o = insert_overlaps.evaluate(f.rows, f.system_on, f.REPLICAS, since, time.time())
+        kinds = [(b, k) for b, k in begins]
+        by = {}
+        for m in o["met"]:
+            k = max([x for x in kinds if x[0] <= m[1]], default=(0, "before"))[1]
+            by[k] = by.get(k, 0) + 1
+        f.log("so far: %d tokens of two processes, %d pairs of INSERTs met %s, split %d, wrong %s" % (
+            o["two_processes"], len(o["met"]), by or "", o["split"], o["wrong"] or 0))
+        return by
+    except Exception as e:  # a figure: it never ends the run
+        f.log("so far: could not be counted: %s" % str(e)[:200])
 
 
 def stalled_join(meter):
@@ -126,8 +160,11 @@ def change(meter, how):
         event("stalled join" if how == "stall" else "join")
         f.wait_group_stable(2, 180)
         time.sleep(HOLD_S)
-        leave(meter, name, how == "kill")
-        event("left: " + ("kill" if how == "kill" else "graceful"))
+        if how == "keeper":
+            leave_at_keeper(meter, name)
+        else:
+            leave(meter, name, how == "kill")
+        event("left: " + (how if how in ("kill", "keeper") else "graceful"))
         time.sleep(HOLD_S)
     except (f.Fail, OSError, subprocess.SubprocessError) as e:
         event("FAILED", step=how, why=str(e)[:300])
@@ -215,8 +252,10 @@ def main():
         lags = LagWatch()
         n = 0
         while time.time() < t0 + SECONDS - 60 and loader()[0]:
-            change(meter, ("graceful", "kill", "stall")[n % 3])
+            change(meter, KINDS[n % len(KINDS)])
             n += 1
+            if n % len(KINDS) == 0:
+                so_far(t0 - 10)
         f.wait("the loader does not end", lambda: not loader()[0], SECONDS, every=5)
         ended, code = time.time(), loader()[1]
         ends = f.end_offsets("flows-raw")
@@ -245,7 +284,10 @@ def main():
             report["overlaps"] = insert_overlaps.evaluate(f.rows, f.system_on, f.REPLICAS, t0 - 10, time.time(),
                                                           os.path.join(f.LOG_DIR, "fsync%s.overlaps" % FSYNC))
             report["handovers"] = h = insert_overlaps.with_backlog(
-                report["overlaps"]["handovers"]["each"], begins, lags.stop() if lags else [], RATE / f.PARTITIONS)
+                report["overlaps"]["handovers"]["each"], [b for b, _ in begins], lags.stop() if lags else [], RATE / f.PARTITIONS)
+            report["met_by_kind"] = so_far(t0 - 10)
+            if not report["overlaps"]["met"]:
+                bad.append("no two INSERTs with one token met in time: 0 wrong rollups would say nothing")
             if h["with_backlog"] < MIN_HANDOVERS:
                 bad.append("only %d hand-overs of a partition with a backlog (%s), want at least %d" % (
                     h["with_backlog"], h, MIN_HANDOVERS))

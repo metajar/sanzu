@@ -157,6 +157,19 @@ def with_backlog(each, changes, lags, least, fresh=20):
     return {"n": len(seen), "with_backlog": met, "backlog_unknown": unknown}
 
 
+def meetings(used):
+    """Pairs of INSERTs of two processes with one token (used: in the order they reached the server) that met: the second
+    arrived before the first had written its last rollup part (or ended, if it wrote none). Only these can split. Each:
+    [arrival of the second, ms it came before that moment, did raw's part exist by then]."""
+    out = []
+    for n, a in enumerate(used):
+        at = {t: x for m in (a["made"], a["dropped"]) for t, x in m.items()}
+        last = max([at[t] for t in ROLLUPS if t in at], default=a["start"] + a["ms"] / 1e3)
+        out += [[round(b["start"], 3), round(1000 * (last - b["start"]), 1), at.get(RAW, float("inf")) <= b["start"]]
+                for b in used[n + 1:] if b["process"] != a["process"] and b["start"] < last]
+    return out
+
+
 def classify(queries, parts, since=0, until=float("inf"), several=None):
     """The figures, from what collect() returns. A token counts if one of its INSERTs started in the window. The list
     `several` gets every token with more than one INSERT: its INSERTs, with the time of each part created or dropped."""
@@ -178,7 +191,7 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
            "inserts_by_address": {a: sum(i["address"] == a for i in sent) for a in sorted({i["address"] for i in sent})},
            "sent_again_by_the_same_process": 0, "two_processes": 0, "different_rows": 0, "split": 0,
            "equal_rows_split": 0, "same_process_split": 0, "rollup_without_a_part": 0, "created_twice": 0,
-           "not_decidable": 0, "wrong": {}, "split_flows": {}, "split_tokens": [], "other_tokens": []}
+           "not_decidable": 0, "met": [], "wrong": {}, "split_flows": {}, "split_tokens": [], "other_tokens": []}
     # how long after raw the rollup parts of one INSERT that created all six came: the gap another INSERT can get into
     whole = [i["made"] for i in sent if set(i["made"]) == set(TABLES)]
     out["raw_to_first_rollup_ms"] = spread([1000 * (min(m[t] for t in ROLLUPS) - m[RAW]) for m in whole])
@@ -188,6 +201,7 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
             continue
         if several is not None:
             several.append({"token": token, "inserts": used})
+        out["met"] += [[int(token.split(":")[1])] + m for m in meetings(used)]
         makers = {t: [i for i in used if t in i["made"]] for t in TABLES}
         out["created_twice"] += any(len(m) > 1 for m in makers.values())
         split = [t for t in ROLLUPS if makers[RAW] and makers[t]
@@ -276,6 +290,9 @@ def text(o):
            "by the same process %d, a rollup without a part %d, a table with two created parts %d" % (
                o["not_decidable"], o["equal_rows_split"], o["same_process_split"], o["sent_again_by_the_same_process"],
                o["rollup_without_a_part"], o["created_twice"])]
+    out.append("INSERTs of two processes with one token that met (the second arrived before the first one's last rollup part): "
+               "%d, in %d of them raw's part was already there%s" % (
+                   len(o["met"]), sum(m[3] for m in o["met"]), "" if o["met"] else ": THE CASE WAS NOT TESTED"))
     out.append("wrong rollups among the tokens with several INSERTs: %s (by row counts: equal counts with other rows do not "
                "show)" % ("; ".join("%s %s" % (t, ", ".join("%s %d" % kv for kv in n.items() if kv[1]))
                                     for t, n in sorted(o["wrong"].items())) or "0"))
