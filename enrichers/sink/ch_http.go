@@ -1558,7 +1558,7 @@ func (b *HTTPBackend) PartOrigins(ctx context.Context, day int, names []string, 
 			}
 			if lo, hi, ok := partBlocks(f.name); notOld != "" && ok && lo == hi && len(unlogged) < maxUnlogged {
 				// the caller finds its INSERT by the unit of its rows
-				unlogged = append(unlogged, PartOrigin{Part: f.name, Block: lo, Unlogged: notOld})
+				unlogged = append(unlogged, PartOrigin{Part: f.name, Block: lo, Unlogged: "source without event, " + notOld})
 			} else if notOld != "" {
 				incomplete("source without event, %s (part %s, no part_log event in the last %d s)", notOld, f.name, window)
 			}
