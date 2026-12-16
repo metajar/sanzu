@@ -193,6 +193,7 @@ class Drill:
         """Step 4b. Connect is at 0 and the rollups are rebuilt. On any failure Connect must not start:
         self.hold_connect is set before the script runs and cleared only when the raise and --check succeeded."""
         self.hold_connect = True
+        self.step = "4b raise the generation"
         t = now()
         p = run(self.raise_args(), capture_output=True, text=True, timeout=3600)
         if p.returncode != 0 or not p.stdout.strip().isdigit():
@@ -341,6 +342,10 @@ class Drill:
         self.scaled_down = True
         self.wait_no_connect()
         self.wait_queues()
+        # From here on the rollups are incomplete: Connect starts only after a completed raise (step 4b). hold_connect is
+        # cleared by raise_generation() alone.
+        self.hold_connect = True
+        self.step = "3 TRUNCATE + RESTORE"
         sql = (f"TRUNCATE TABLE sanzu.flows_5m_local ON CLUSTER '{self.cluster}' SYNC;\n"
                f"TRUNCATE TABLE sanzu.flows_1h_local ON CLUSTER '{self.cluster}' SYNC;\n"
                f"RESTORE TABLE sanzu.flows_5m_local, TABLE sanzu.flows_1h_local ON CLUSTER '{self.cluster}' "
@@ -356,6 +361,7 @@ class Drill:
         # 4. rebuild the gap from raw
         hour = lambda t: t - t % 3600
         t_from, t_to = hour(t_bk), hour(int(now())) + 3600
+        self.step = "4 rebuild from raw"
         log(f"4. rebuild {chaos.stamp(t_from)} .. {chaos.stamp(t_to)} (whole hours) of flows_5m and flows_1h from raw")
         params = {"from": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t_from)),
                   "to": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t_to))}
@@ -400,7 +406,9 @@ class Drill:
     def resume_connect(self):
         if getattr(self, "hold_connect", False):
             if getattr(self, "scaled_down", False):
-                log(f"CONNECT STAYS AT 0: the generation raise did not complete. Repair, run "
+                log(f"CONNECT STAYS AT 0: the drill failed in step {getattr(self, 'step', '?')} and the rollups "
+                    f"flows_5m / flows_1h are INCOMPLETE (truncated, restored or rebuilt only in part); no generation was "
+                    f"raised for it. Repair, run "
                     f"{' '.join(self.raise_args(check=True))} until it passes (or raise again), then "
                     f"kubectl -n {self.cl.ns} scale deploy/{self.a.connect_deploy} --replicas={self.connect_replicas}")
             return
@@ -421,6 +429,16 @@ class Drill:
                 return
             time.sleep(10)
         raise RunError(f"Connect did not catch up in {self.a.settle_timeout + RAISE_WAIT_MIN * 60 + 300}s")
+
+
+def install_sigterm():
+    """SIGTERM ends the drill like Ctrl-C, so that the finally blocks run (Connect, lock, results). chaos.py does the same."""
+    import signal
+
+    def handler(*_):
+        raise KeyboardInterrupt()
+    signal.signal(signal.SIGTERM, handler)
+    return handler
 
 
 def refusal(a, script):
@@ -457,6 +475,8 @@ def main():
     d = Drill(a)
     d.scaled_down = False
     d.hold_connect = False
+    d.step = "-"
+    install_sigterm()
     refused = refusal(a, d.raise_script())
     if refused:
         print(f"REFUSED: {refused}", file=sys.stderr)

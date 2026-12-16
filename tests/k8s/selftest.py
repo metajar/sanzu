@@ -59,6 +59,7 @@ class Env:
                 src = src.replace(old, new)
         m = types.ModuleType(name)
         m.__file__ = path
+        m.__source__ = src
         sys.modules[name + "__selftest"] = m
         # a mutated keeper_hit must also be the one other modules import
         saved = sys.modules.get("keeper_hit")
@@ -998,6 +999,46 @@ def r_raise_then_connect_starts(env):
 
 
 @test
+def r_failure_after_truncate_keeps_connect_at_0(env):
+    rdl, d, calls = restore_drill_obj(env)
+    # what drill() does just before the TRUNCATE: the hold; then the RESTORE fails and main()'s finally runs
+    src = rdl.__source__
+    ok(src.index("self.hold_connect = True\n        self.step = \"3 TRUNCATE + RESTORE\"") < src.index("sql = (f\"TRUNCATE TABLE"),
+       "hold_connect is set before the TRUNCATE statement is built")
+    d.hold_connect = True
+    d.step = "3 TRUNCATE + RESTORE"
+    lines = []
+    rdl.log = lines.append
+    d.resume_connect()
+    ok(not any("scale" in c for c in calls), calls)
+    ok(any("step 3 TRUNCATE + RESTORE" in l and "INCOMPLETE" in l for l in lines), lines)
+
+
+@test
+def r_nothing_truncated_connect_comes_back(env):
+    rdl, d, calls = restore_drill_obj(env)
+    d.resume_connect()   # a failure before the TRUNCATE: hold_connect is False
+    ok(any("scale" in c for c in calls), calls)
+
+
+@test
+def r_sigterm_is_handled_like_ctrl_c(env):
+    import signal
+    rdl = env.mod("restore_drill")
+    old = signal.getsignal(signal.SIGTERM)
+    try:
+        h = rdl.install_sigterm()
+        try:
+            h()
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError("no KeyboardInterrupt")
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+
+@test
 def r_real_drill_refuses_without_the_script(env):
     rdl, d, calls = restore_drill_obj(env)
     ok(rdl.refusal(d.a, "/nonexistent/raise_generation.sh"), "the real drill must refuse")
@@ -1238,6 +1279,13 @@ mutant("outside rows reach back to the raw TTL", "replay_drill",
        ["d_real_backend_retention_outside_rows_and_usable_from"])
 mutant("an INSERT ending at usable_from counts", "replay_drill",
        [("AND event_time < \"", "AND event_time <= \"")], ["d_real_backend_retention_outside_rows_and_usable_from"])
+
+
+mutant("hold_connect is set only in the raise step", "restore_drill",
+       [('        self.hold_connect = True\n        self.step = "3 TRUNCATE + RESTORE"\n', '        self.step = "3 TRUNCATE + RESTORE"\n')],
+       ["r_failure_after_truncate_keeps_connect_at_0"])
+mutant("restore_drill ignores SIGTERM", "restore_drill",
+       [("        raise KeyboardInterrupt()\n    signal.signal", "        return\n    signal.signal")], ["r_sigterm_is_handled_like_ctrl_c"])
 
 
 # ----------------------------------------------------------------------------------------------------------
