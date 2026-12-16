@@ -359,7 +359,7 @@ Step 1 applies to every upgrade to this version, also from 0.1.1. Steps 2 to 5 a
 `prov_bm` (since replaced by `prov_units`). A fresh install needs none of them: 0203 creates the column and `prov_units`, 0215 does nothing, and 0216 sets the
 windows. An upgrade from 0.1.1 needs no manual `MATERIALIZE` (0203 does it), but still does steps 1 and 2 (stop any DLQ replay, scale Connect to 0).
 
-**Once, right after this upgrade, `sanzu_sink_rollups_unchecked_total` can rise once for INSERTs of the old version that are less than 10 minutes old: their query ids do not say which rows they carried, so the sink re-sends them where needed but cannot prove that the rollups are right; compare the hours that the WARN names.** If they match raw, nothing else is to be done; if the counter keeps rising, the upgrade is not the reason. (The counter's code is not merged.)
+**Right after this upgrade, `sanzu_sink_rollups_unchecked_total` can rise once for INSERTs of the old version that are less than 10 minutes old: their query ids do not say which rows they carried, so the sink re-sends them where needed but cannot prove that the rollups are right; compare the hours that the WARN names.** If they match raw, nothing else is to be done; if the counter keeps rising, the upgrade is not the reason. (The counter's code is not merged.)
 
 1. **Finish (or stop and complete) any [DLQ replay](dlq-replay.md) before you do anything else**, and delete its Job or container. Plain
    DLQ-replay rows (rows mode without provenance) now carry the generation in their token (`<token>:g<gen>`, the generation read once at start-up; Connect holds until
