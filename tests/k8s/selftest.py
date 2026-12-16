@@ -325,6 +325,13 @@ def a_follower_victim_stopping_first_keeps_the_quorum_working(env):
 
 
 @test
+def a_leader_alone_is_no_quorum(env):
+    kh = env.kh
+    st = {"L": kh.parse_states(grid(0, 5, "leader")), "S": kh.parse_states(grid(0, 5, "none"))}
+    ok(not any(o for _, o in kh.working_timeline(st, "S", {})), "one answering pod is not two")
+
+
+@test
 def two_followers_without_a_leader_are_no_quorum(env):
     kh = env.kh
     st = {"L": kh.parse_states(grid(0, 5, "follower")), "S": kh.parse_states(grid(0, 5, "follower"))}
@@ -1017,7 +1024,7 @@ mutant("a quorum needs no leader", "keeper_hit",
        ["two_followers_without_a_leader_are_no_quorum", "a_follower_victim_stopping_first_keeps_the_quorum_working"])
 mutant("one answering pod is a quorum", "keeper_hit",
        [("out.append((g, answers >= 2 and leader))", "out.append((g, answers >= 1 and leader))")],
-       ["a_follower_victim_stopping_first_keeps_the_quorum_working", "last_ok_comes_from_a_working_quorum_not_the_survivor_alone"])
+       ["a_leader_alone_is_no_quorum"])
 mutant("answers never expire", "keeper_hit",
        [("g - lst[i][0] <= valid and", "")], ["last_ok_comes_from_a_working_quorum_not_the_survivor_alone"])
 mutant("other pods' clocks are ignored", "keeper_hit",
