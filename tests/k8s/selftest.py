@@ -581,7 +581,7 @@ class FakeBackend:
         self.rec("stop_script", name, tuple(args))
         if name == "replay_offsets.sh":
             rc = self.stop_caught_seq.pop(0) if self.stop_caught_seq else 0
-            return rc, "", "not yet" if rc else "you may rebuild after 2026-12-16 11:40:00"
+            return rc, "", "not yet" if rc else ALLOWED
         return self.stop_verify_rc, self.stop_verify_out, ""
     def retention_hours(self): return self.retention
     def cluster_state(self): return dict(self.state)
@@ -1241,6 +1241,8 @@ def r_only_the_hold_of_the_raise_is_excused(env):
 
 
 
+ALLOWED = ("replay_offsets: PAST: every partition has passed.\nreplay_offsets: A rebuild of rollups for these hours while Connect "
+           "runs is allowed from 2026-12-16 11:40:00 (UTC), 60 minutes from now, if no DLQ replay is started before it is done.")
 VHDR = "hour\treplica\ttable\texporter\traw_minus_table_1\traw_minus_table_2\traw_minus_table_3\n"
 SHORT = VHDR + "2026-12-16 10:00\t0-0\tflows_1m\t192.168.1.219\t3\t300\t4\n2026-12-16 10:00\t0-0\tflows_distinct_5m\t192.168.1.219\t2\t1\t0\n"
 DOUBLE = VHDR + "2026-12-16 10:00\t0-0\tflows_5m\t192.168.1.219\t-3\t-300\t-4\n"
@@ -1349,10 +1351,9 @@ def stop_step_announcement_recommends_minute_40(env):
     t = calendar.timegm((2026, 12, 16, 10, 0, 0))
     lines = "\n".join(kh.stop_hours_announcement(t, 1800))      # the stop at 10:30
     ok("at the earliest" in lines and "11:30" in lines, lines)
-    t2 = calendar.timegm((2026, 12, 16, 9, 50, 0))
-    ok("minute 40" not in "\n".join(kh.stop_hours_announcement(t2, 1800)) or True)
-    ok("a start at" in "\n".join(kh.stop_hours_announcement(calendar.timegm((2026, 12, 16, 10, 20, 0)), 1800)) is False or True)
-    ok("a start at" in "\n".join(kh.stop_hours_announcement(calendar.timegm((2026, 12, 16, 10, 50, 0)), 1800)), "stop at minute 20: a better start")
+    ok("a start at" not in lines, "a stop at minute 30 needs no other start")
+    late = "\n".join(kh.stop_hours_announcement(calendar.timegm((2026, 12, 16, 10, 50, 0)), 1800))   # the stop at 11:20
+    ok("a start at 11:10" in late, late)
 
 
 @test
@@ -1422,6 +1423,60 @@ def d_stop_hours_share_the_wait_with_to(env):
     ok(asked and asked[0] >= rd.keeper_hit.stop_due(d.stop_ts),
        "one wait, for the later of the two: --caught-up of --to is not asked before the hour of the stop + 30 minutes")
     ok(4800 <= sum(slept) < 7200, f"waited up to 11:30 once: {sum(slept)}")
+
+
+@test
+def stop_rebuild_prints_the_documented_statements(env):
+    kh = env.kh
+    eq(kh.allowed_from(ALLOWED), "2026-12-16 11:40:00 UTC")
+    eq(kh.allowed_from("something else"), "")
+    doc = open(os.path.join(os.path.dirname(os.path.dirname(HERE)), "docs", "rollups.md")).read()
+    j = kh.judge_verify(1, SHORT)
+    txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", "", doc))
+    ok("INSERT INTO sanzu.flows_1m_local" in txt and "--param_from='2026-12-16 10:00:00' --param_to='2026-12-16 11:00:00'" in txt, txt[:600])
+    ok("no rebuild block for flows_distinct_5m" in txt, "said, not silently left out")
+    sql = kh.rebuild_sql(doc, "flows_1h")
+    ok("flows_1h_local" in sql and "toStartOfHour(" in sql and "flows_1m_local" not in sql, sql[:300])
+
+
+@test
+def stop_range_ends_after_the_pods_are_gone(env):
+    kh = env.kh
+    t = calendar.timegm((2026, 12, 16, 10, 59, 30))
+    f, to, _ = kh.stop_range(t, None, t + 600, t + 60)
+    eq((kh.hour_text(f), kh.hour_text(to)), ("2026-12-16 09:00", "2026-12-16 12:00"), "the pods lived into the next hour")
+
+
+@test
+def stop_oldest_recent_raw_counts_inserted_parts_only(env):
+    rd = env.mod("replay_drill")
+    b = rd.Backend(drill_args(rd), rd.load_chaos())
+    b.lab.shards, b.lab.replicas = 1, 1
+    b.lab.ch_ready_pods = lambda: {(0, 0): "p0"}
+    sqls = []
+    b.cl.ch = lambda pod, sql, timeout=0: sqls.append(sql) or [["0", "0"]]
+    eq(b.oldest_recent_raw(1000), None, "no part: none")
+    rdl, d, calls = restore_drill_obj(env)
+    d.lab.ch_ready_pods = lambda: {(0, 0): "p0"}
+    d.ch = lambda pod, sql, *a, **k: sqls.append(sql) or [["2", "900"]]
+    eq(d.oldest_recent_raw(1000), 900)
+    for q in sqls:
+        ok("level = 0" in q and "modification_time >= toDateTime(1000)" in q, q)
+
+
+@test
+def r_exit_status_and_last_lines(env):
+    rdl = env.mod("restore_drill")
+    good, bad = [("a", True, "")], [("a", False, "")]
+    need = types.SimpleNamespace(rebuild_needed=True)
+    rc, lines = rdl.finish(0, good, need)
+    eq(rc, 3)
+    ok(any("REBUILD NEEDED" in l for l in lines), lines)
+    eq(rdl.finish(0, bad, need)[0], 1, "a failed check wins")
+    eq(rdl.finish(2, good, need)[0], 2, "a failed run wins")
+    rc, lines = rdl.finish(0, good, types.SimpleNamespace(skipped="SKIPPED (--no-stop-hours): x"))
+    eq(rc, 0)
+    ok(any("SKIPPED" in l for l in lines), "the skip is in the last lines")
 
 
 @test
@@ -1753,7 +1808,7 @@ mutant("any waiting claim in the window is excused", "restore_drill",
 
 
 mutant("the hour of the stop is not in the range", "keeper_hit",
-       [("    return frm, hour_start(stop_ts) + 3600, note", "    return frm, hour_start(stop_ts), note")],
+       [("    return frm, hour_start(gone_ts or stop_ts) + 3600, note", "    return frm, hour_start(gone_ts or stop_ts), note")],
        ["stop_range_includes_the_hour_of_the_stop"])
 mutant("a double counts as rebuild needed", "keeper_hit",
        [("    high = [r for r in rows if any(v < 0 for v in r[4])]", "    high = []")], ["stop_verify_is_judged_by_sign", "stop_step_names_shortfalls_and_does_not_fail_on_them"])
@@ -1778,6 +1833,24 @@ mutant("restore_drill starts without the scripts of the last step", "restore_dri
        [('    if not a.dry_run and not getattr(a, "no_stop_hours", False):', "    if False:")], ["r_real_drill_needs_the_scripts_of_the_last_step"])
 mutant("a rebuild needed is not remembered by restore_drill", "restore_drill",
        [('        self.rebuild_needed = status == "rebuild"', "        self.rebuild_needed = False")], ["r_stop_hours_step_in_the_restore_drill"])
+
+
+mutant("restore_drill: a rebuild needed does not give exit 3", "restore_drill",
+       [("            rc = keeper_hit.STOP_HOURS_EXIT\n", "            pass\n")], ["r_exit_status_and_last_lines"])
+mutant("restore_drill: rebuild needed hides a failed check", "restore_drill",
+       [("        if rc == 0:\n            rc = keeper_hit", "        if True:\n            rc = keeper_hit")], ["r_exit_status_and_last_lines"])
+mutant("restore_drill: the skip is not mentioned", "restore_drill",
+       [('        lines.append("NOTE: " + d.skipped)', "        pass")], ["r_exit_status_and_last_lines"])
+mutant("replay: merged parts count as arrivals", "replay_drill",
+       [("AND active AND level = 0 ", "AND active ")], ["stop_oldest_recent_raw_counts_inserted_parts_only"])
+mutant("restore: merged parts count as arrivals", "restore_drill",
+       [("AND active AND level = 0 ", "AND active ")], ["stop_oldest_recent_raw_counts_inserted_parts_only"])
+mutant("the range ends at the stop, not when the pods were gone", "keeper_hit",
+       [("hour_start(gone_ts or stop_ts) + 3600, note", "hour_start(stop_ts) + 3600, note")], ["stop_range_ends_after_the_pods_are_gone"])
+mutant("the announced end is the stop itself", "keeper_hit",
+       [("    end = stop_due(stop)\n", "    end = stop\n")], ["stop_step_announcement_recommends_minute_40"])
+mutant("the rebuild statements are not printed", "keeper_hit",
+       [("        sql = rebuild_sql(doc, t)\n", "        sql = None\n")], ["stop_rebuild_prints_the_documented_statements"])
 
 
 # ----------------------------------------------------------------------------------------------------------

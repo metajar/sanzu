@@ -507,6 +507,9 @@ class Drill:
     def plan(self):
         a = self.a
         self.log("PLAN" + ("" if a.yes_delete_raw else " (dry run: only the gates below run, all read-only)"))
+        last = [] if a.no_stop_hours else [
+            "last: the hours around the stop of Connect (wait to the end of its hour + 30 minutes, replay_offsets.sh --caught-up, "
+            "verify_rollups.sh; a short rollup: exit 3, commands printed)"]
         for step in [
             f"gates 1-5 for {a.frm} .. {a.to} (exporters, Kafka offsets and retention, verify_rollups, cluster state, raise refused)",
             f"backup: copy the hours of raw and the five targets into drill_{self.stamp} per shard, BACKUP to S3 "
@@ -518,7 +521,7 @@ class Drill:
             "replay_offsets.sh --apply (after the raise; its plan was checked before the delete, only exit 0 goes on)",
             "scale Connect back, wait for the end offsets of the start, then 30 minutes after --to: replay_offsets.sh --caught-up",
             "compare: (partition, offset) set, new generation, rows outside, no INSERT before usable_from, verify_rollups, provenance",
-        ]:
+        ] + last:
             self.log("  " + step)
 
     # -- gates --------------------------------------------------------------------------------------
@@ -633,6 +636,8 @@ class Drill:
         a, b = self.a, self.b
         self.state["left"] = ["scale Connect to 0", "plan the group reset", "delete the hours", "raise the generation",
                               "reset the group", "start Connect", "wait for the end offsets", "compare"]
+        if not a.no_stop_hours:
+            self.state["left"].append("hours around the stop")
         self.stop_oldest = None if a.no_stop_hours else b.oldest_recent_raw(self.now() - keeper_hit.BEHIND_WINDOW)
         self.stop_ts = self.now()
         self.log("Connect to 0")
@@ -647,6 +652,7 @@ class Drill:
             else:
                 raise Stop("a sanzu_ingest INSERT is still running on a replica after 2 minutes", EXIT["gate"])
             self.done("scale Connect to 0")
+            self.gone_ts = self.now()   # the pods are gone: an INSERT cut off can be this late
             self.recheck()
             self.before_snapshot()
             self.plan_reset()
@@ -787,6 +793,7 @@ class Drill:
         ok, detail = b.provenance(a.frm, a.to)
         self.add("provenance.py: 0 missing, 0 duplicates", ok, detail)
         self.caught_up()
+        self.done("compare")
         self.stop_hours()
         return all(c[1] for c in self.checks)
 
@@ -795,12 +802,14 @@ class Drill:
         a, b = self.a, self.b
         self.rebuild_needed = False
         if a.no_stop_hours:
-            self.log(keeper_hit.skipped_text(a.namespace, a.release, self.stop_ts, self.stop_oldest, self.now()))
+            self.log(keeper_hit.skipped_text(a.namespace, a.release, self.stop_ts, self.stop_oldest, self.now(), self.gone_ts))
             self.skipped_stop_hours = True
             return
         status = keeper_hit.stop_hours_step(
             self.stop_ts, self.stop_oldest, self.now, self.sleep, lambda n, args: b.run_script(n, args), self.add,
-            self.log, a.namespace, a.release)
+            self.log, a.namespace, a.release, gone_ts=self.gone_ts,
+            doc=open(os.path.join(ROOT, "docs", "rollups.md")).read())
+        self.done("hours around the stop")
         self.rebuild_needed = status == "rebuild"
 
     def caught_up(self):
@@ -810,7 +819,7 @@ class Drill:
         a, b = self.a, self.b
         due = parse_hour(a.to) + CAUGHT_UP_MARGIN
         if not a.no_stop_hours:   # one wait, for the later of the two
-            due = max(due, keeper_hit.stop_due(self.stop_ts))
+            due = max(due, keeper_hit.stop_due(self.gone_ts))
         while self.now() < due:
             self.log(f"   --caught-up needs 30 minutes after --to: {int(due - self.now())} s to wait")
             self.sleep(min(60, max(1, due - self.now())))

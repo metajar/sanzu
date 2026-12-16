@@ -225,12 +225,13 @@ class Drill:
         a = self.a
         self.rebuild_needed = False
         if a.no_stop_hours:
-            self.skipped = keeper_hit.skipped_text(self.cl.ns, a.release, self.stop_ts, self.stop_oldest, now())
+            self.skipped = keeper_hit.skipped_text(self.cl.ns, a.release, self.stop_ts, self.stop_oldest, now(), getattr(self, "gone_ts", None))
             log(self.skipped)
             self.info["stop_hours"] = "skipped (--no-stop-hours)"
             return
         status = keeper_hit.stop_hours_step(self.stop_ts, self.stop_oldest, now, time.sleep, self.run_script, self.add,
-                                            log, self.cl.ns, a.release)
+                                            log, self.cl.ns, a.release,
+                                            gone_ts=getattr(self, "gone_ts", None), doc=open(os.path.join(ROOT, "docs", "rollups.md")).read())
         self.rebuild_needed = status == "rebuild"
         self.info["stop_hours"] = status
 
@@ -342,6 +343,9 @@ class Drill:
 
     def plan(self):
         log("PLAN" + (" (dry run: only the read-only checks below run)" if self.a.dry_run else ""))
+        if not self.a.no_stop_hours:
+            log("   last step: the hours around the stop of Connect (wait to the end of its hour + 30 minutes, replay_offsets.sh "
+                "--caught-up, verify_rollups.sh; a short rollup: exit 3, commands printed)")
         steps = [
             f"1. kubectl create job --from=cronjob/{self.a.backup_cronjob}, wait up to {self.a.backup_timeout}s, take the backup id from its log",
             "2. record flows_5m / flows_1h / raw counts per bucket on every replica",
@@ -390,6 +394,7 @@ class Drill:
         cl.k("-n", cl.ns, "scale", f"deploy/{a.connect_deploy}", "--replicas=0")
         self.scaled_down = True
         self.wait_no_connect()
+        self.gone_ts = now()   # the pods are gone: an INSERT cut off can be this late
         self.wait_queues()
         # From here on the rollups are incomplete: Connect starts only after a completed raise (step 4b). hold_connect is
         # cleared by raise_generation() alone.
@@ -497,6 +502,21 @@ def hold_reason_generation(line):
     return re.search(r"""\breason["']?[=:]\s*["']?generation\b""", line) is not None
 
 
+def finish(rc, checks, d):
+    """The exit status and the last lines: a failed run or check wins; then "rebuild needed"; the skip is said always.
+    -> (rc, [line])"""
+    lines = []
+    if rc == 0 and not all(ok for _, ok, _ in checks):
+        rc = 1
+    if getattr(d, "rebuild_needed", False):
+        if rc == 0:
+            rc = keeper_hit.STOP_HOURS_EXIT
+        lines.append(f"REBUILD NEEDED (hours around the stop, commands above): exit {rc}")
+    if getattr(d, "skipped", ""):
+        lines.append("NOTE: " + d.skipped)
+    return rc, lines
+
+
 def refusal(a, script):
     """The real drill raises the generation, and checks the hours around the stop with replay_offsets.sh and
     verify_rollups.sh: without the sink's scripts it does not start (nothing is contacted)."""
@@ -588,13 +608,9 @@ def main():
     log("RESULTS " + mode)
     for n, ok, detail in d.checks:
         log(f"  {'PASS' if ok else 'FAIL'}  {n}")
-    if rc == 0 and not all(ok for _, ok, _ in d.checks):
-        rc = 1
-    if rc == 0 and getattr(d, "rebuild_needed", False):
-        log(f"REBUILD NEEDED (hours around the stop, above): every check passed, exit {keeper_hit.STOP_HOURS_EXIT}")
-        rc = keeper_hit.STOP_HOURS_EXIT
-    if getattr(d, "skipped", ""):
-        log("NOTE: " + d.skipped)
+    rc, last = finish(rc, d.checks, d)
+    for line in last:
+        log(line)
     with open(prefix + ".txt", "w") as f:
         f.write("\n".join(chaos.REPORT.lines) + "\n")
     with open(prefix + ".json", "w") as f:
