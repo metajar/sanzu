@@ -75,12 +75,14 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
   - Redpanda Connect 4.121.0's `kafka_franz` rebuilt the tracker of a revoked partition and committed for a partition it had lost. The Sanzu
     build patches it (pinned by version and sha256; upstream issue drafted, not filed). A revoke between the poll returning and the generation
     read is still missed. Bento 1.23.0's `kafka_franz` has the same bug (source reading) and is not patched.
-  - **Upgrading a cluster that ran the pre-release exactly-once sink:** scale Connect to 0 first (a rolling update would mix old and new tokens
-    and can duplicate), upgrade (applies `0215` and `0216`), materialize `prov_units` at a quiet time, then start Connect
+  - **Upgrading (every upgrade to this version, also from 0.1.1):** **step 1: finish (or stop and complete) any DLQ replay** and delete its Job or container.
+    Plain DLQ-replay rows (rows mode without provenance) now carry the generation in their token (`<token>:g<gen>`, read once at start-up; Connect holds
+    until `usable_from`), so a replay whose INSERT by the old version had an unknown outcome gets a new token after the upgrade and a row it stored could be stored
+    again; it has no Kafka position, so neither the provenance audit nor `SanzuProvenanceDuplicates` shows it, and the rollups count it twice as well (drafted).
+    Step 2: scale Connect to 0 (a rolling update would mix old and new tokens and can duplicate). Then upgrade.
+    A cluster that ran the pre-release exactly-once sink also applies `0215` and `0216` and materializes `prov_units` at a quiet time before it starts Connect
     ([steps](docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)). A fresh install needs none of this; an upgrade
-    from 0.1.1 needs no manual materialize but still scales Connect to 0 first. Finish (or stop and complete) any DLQ replay before upgrading:
-    plain DLQ-replay rows (rows mode without provenance) now carry the generation in their token (`<token>:g<gen>`, read once at start-up; Connect holds
-    until `usable_from`), so a replay whose INSERT by the old version had an unknown outcome gets a new token after the upgrade and could be stored twice (drafted).
+    from 0.1.1 needs no manual materialize.
 
 - Fixed: valid records with a protobuf tag padded to 10 bytes (a non-minimal encoding the spec allows) went to `flows-dlq` with
   `hyperpb: ... variable length integer overflow`. `sanzu_protobuf_check` now re-encodes, with the official runtime, every valid
@@ -440,7 +442,7 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   `CONNECT_PIPELINE=bloblang`) or, for both forms, into an enricher. Both delivery modes now run the same
   `pipeline:` steps: at-least-once also serializes each row in the pipeline (`compact`), as exactly-once did;
   stored rows are unchanged.
-- **Upgrade to exactly-once: scale Connect to 0 first**, and again before any later upgrade that changes the Connect
+- **Upgrade to exactly-once: finish any DLQ replay first, then scale Connect to 0**, and again before any later upgrade that changes the Connect
   image, the pipeline or the schema, and before a mode change in either direction (`kubectl scale deploy/<release>-connect --replicas=0`,
   then `helm upgrade`; Docker `make up` recreates its one Connect). Old and new pods writing the same partitions can
   store rows twice, so there is no rolling mode switch. Rollback: `connect.delivery: at-least-once`, also with Connect

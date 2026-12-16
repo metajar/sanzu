@@ -140,7 +140,7 @@ The render fails when:
 - `kafka partitions x (ceil(checkpointLimit / blocks.count) + 1)` exceeds 1024, the number of blocks the output holds at once (24 partitions with the defaults: 24 x (6 + 1) = 168);
 - `kafka.topics.flowsRaw.retentionHours` + 24 h is not below the 15-day raw TTL (360 h): a record still in Kafka after its raw row has expired would be stored again. With the generation design (drafted), the raw TTL also has a minimum of 108 hours (4.5 days: Kafka's 48 h retention + 12 h margin + 48 h): below it, expiring parts can leave holes that hold a cell and ingest can stall; Connect warns at start-up. The shipped TTL is 360 h.
 
-**Before any upgrade that changes the Connect image, the pipeline or the schema, and before a change of delivery mode in either direction: scale Connect to 0 first, then `helm upgrade`, then scale up** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; NOTES.txt prints it). **Do not switch the mode with a rolling update:** old and new pods would write the same partitions and can store rows twice. The rollback is `connect.delivery=at-least-once` with the same scale-to-0 first. Migrations 0203, 0204, 0205, 0215 and 0216 run in the pre-upgrade hook before the rollout, as the others do (a cluster that ran the pre-release exactly-once sink, with the projection `prov_bm`, since replaced by `prov_units`, has [extra steps](../../docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)); the chart's ClickHouse settings and the `sanzu_ingest` grants the sink needs are in the same release.
+**Before any upgrade that changes the Connect image, the pipeline or the schema, and before a change of delivery mode in either direction: first finish any [DLQ replay](#replaying-the-dead-letter-topic) (delete its Job; a replay row whose INSERT had an unknown outcome gets a new token after the upgrade and can be stored twice), then scale Connect to 0, then `helm upgrade`, then scale up** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; NOTES.txt prints it). **Do not switch the mode with a rolling update:** old and new pods would write the same partitions and can store rows twice. The rollback is `connect.delivery=at-least-once` with the same scale-to-0 first. Migrations 0203, 0204, 0205, 0215 and 0216 run in the pre-upgrade hook before the rollout, as the others do (a cluster that ran the pre-release exactly-once sink, with the projection `prov_bm`, since replaced by `prov_units`, has [extra steps](../../docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)); the chart's ClickHouse settings and the `sanzu_ingest` grants the sink needs are in the same release.
 
 ## Enrichers
 
@@ -249,7 +249,9 @@ Moving a release that has parts there is not supported and not tested.
 
 ### Upgrading an existing release
 
-From a release without tiered raw storage (0.1.1 and earlier), three things have to happen before `helm upgrade`:
+From a release without tiered raw storage (0.1.1 and earlier), four things have to happen before `helm upgrade`, the first one first:
+
+- Finish any [DLQ replay](#replaying-the-dead-letter-topic) and delete its Job (a replay row whose INSERT had an unknown outcome gets a new token after the upgrade and can be stored twice, [why](../../docs/delivery.md#upgrading-a-cluster-that-ran-the-pre-release-exactly-once-sink)).
 
 - The migrations run in a `pre-upgrade` hook, against the ClickHouse that is already deployed, and `0213` needs the storage policy there: apply the new ClickHouseInstallation first.
 - It names the Secret key `forensics-password` ([Query lanes](#query-lanes)), which the old release does not have: add that before. `helm upgrade` keeps the value. With `clickhouse.auth.existingSecret`, add the key to your own Secret (or to whatever manages it); that is needed on any upgrade to this chart.

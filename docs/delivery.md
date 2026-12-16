@@ -353,22 +353,26 @@ and the [`kafka_franz` patch](#redpanda-connect-patch) in the Sanzu Connect imag
 
 ### Upgrading a cluster that ran the pre-release exactly-once sink
 
-This applies only if the cluster already ran the unreleased 0203 that built the projection `prov_bm` (since replaced by `prov_units`). A fresh install
-needs none of it: 0203 creates the column and `prov_units`, 0215 does nothing, and 0216 sets the windows. An upgrade from 0.1.1 needs no manual `MATERIALIZE` (0203
-does it), but still scales Connect to 0 first (condition 1).
+Step 1 applies to every upgrade to this version, also from 0.1.1. Steps 2 to 5 are for a cluster that already ran the unreleased 0203 that built the projection
+`prov_bm` (since replaced by `prov_units`). A fresh install needs none of them: 0203 creates the column and `prov_units`, 0215 does nothing, and 0216 sets the
+windows. An upgrade from 0.1.1 needs no manual `MATERIALIZE` (0203 does it), but still does steps 1 and 2 (stop any DLQ replay, scale Connect to 0).
 
-1. **Scale Connect to 0 before you upgrade**, and wait for the pods to be gone. The chart's Connect Deployment rolls, so old and new pods would
+1. **Finish (or stop and complete) any [DLQ replay](dlq-replay.md) before you do anything else**, and delete its Job or container. Drafted for the generation design: plain
+   DLQ-replay rows (rows mode without provenance) now carry the generation in their token (`<token>:g<gen>`, the generation read once at start-up; Connect holds until
+   `usable_from`). A replay whose INSERT by the old version had an unknown outcome gets a new token after the upgrade, so a row it stored could be stored again, and it has no Kafka
+   position, so neither the provenance audit nor `SanzuProvenanceDuplicates` shows it and the rollups count it twice as well. Read in the code, not tested.
+2. **Scale Connect to 0 before you upgrade**, and wait for the pods to be gone. The chart's Connect Deployment rolls, so old and new pods would
    overlap, and old first-offset tokens next to new unit tokens can store rows twice.
-2. Upgrade, which applies migration 0215 (column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units`, which replaces `prov_bm`) and
+3. Upgrade, which applies migration 0215 (column `sanzu_unit` on `flows_local` and `flows`, projection `prov_units`, which replaces `prov_bm`) and
    0216 (both deduplication window settings, set explicitly and equal, 250000 and 3600, on `flows_local`, the three rollup locals and the two sketch locals; the sink refuses to start without it). A stack that ran the earlier 0216 (100000) keeps that value: run the six `ALTER ... MODIFY SETTING replicated_deduplication_window = 250000` of [the runbook](operations-runbook.md#sanzusinkdedupwindowshort).
-3. At a quiet time, build the projection for existing parts:
+4. At a quiet time, build the projection for existing parts:
    `ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MATERIALIZE PROJECTION prov_units`
    (a background mutation). Until it finishes, lookups that touch older parts are slower, still correct.
-4. Start Connect. Drafted for the generation design: **finish (or stop and complete) any DLQ replay before you upgrade.** Plain DLQ-replay rows (rows mode without provenance) now carry the generation in their token (`<token>:g<gen>`, the generation read once at start-up; Connect holds until `usable_from`), so a replay whose INSERT by the old version had an unknown outcome gets a new token after the upgrade and could be stored twice.
+5. Start Connect (and start any DLQ replay again only now).
 
 With Docker, stop the Connect container before you upgrade: a running pre-upgrade sink would keep writing first-offset tokens across the
 migration.
 
 With Helm, `helm upgrade` runs 0215 and 0216 in its pre-upgrade hook and then sets the replica count from your values again, so Connect can start before
-step 3. Lookups then stay correct but can be slow (they read the columns of older parts) until the projection is built. The upgrade also adds the grants the sink needs: `error` on `system.part_log` and `event_time` on `system.query_log`. The chart and compose grant both; a custom user needs them. Connect refuses to start until ClickHouse has them, and names the grant.
+step 4. Lookups then stay correct but can be slow (they read the columns of older parts) until the projection is built. The upgrade also adds the grants the sink needs: `error` on `system.part_log` and `event_time` on `system.query_log`. The chart and compose grant both; a custom user needs them. Connect refuses to start until ClickHouse has them, and names the grant.
 
