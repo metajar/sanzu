@@ -207,12 +207,20 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		}
 	}
 	var verdicts map[string]tokenVerdict
-	complete := false
 	if len(ask) > 0 {
 		var err error
-		if verdicts, complete, err = s.judgeTokens(ctx, ci, ask); err != nil {
+		if verdicts, err = s.judgeTokens(ctx, ci, ask); err != nil {
 			return err
 		}
+	}
+	// good counts a result that says the rollups are right. A table that no log has the part in may still have it, with
+	// the rows of an INSERT that the logs do not show: it dropped the re-send then. Only a whole view excludes that.
+	good := func(o PartOrigin, result string) {
+		if v, ok := verdicts[o.Token]; ok && !v.oneSet && (!v.logged || len(v.missing) > 0) {
+			s.countUnchecked(ci, o.Token, "the logs do not show a rollup part of the token, nor that every INSERT with it had the same rows (heal: "+result+")", v.missing, o.times)
+			return
+		}
+		s.cfg.Metrics.RollupHeals(result, 1)
 	}
 	topoNow := s.topology()
 	var myHosts []string
@@ -230,14 +238,11 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 				s.countOther(ci, o.Token, v)
 				continue
 			case len(v.unknown) > 0:
-				s.countUnchecked(ci, o.Token, "no log names the creator of the part, and the logs do not show that every INSERT with the token had the same rows", v.unknown)
+				s.countUnchecked(ci, o.Token, "no log names the creator of the part, and the logs do not show that every INSERT with the token had the same rows", v.unknown, nil)
 				if len(v.missing) == 0 {
 					done[o.Token] = true
 					continue
 				}
-			case v.contested && len(v.missing) > 0 && !complete:
-				// the re-send is dropped where the other INSERT's rows are, and a server that is silent may know of them
-				s.countUnchecked(ci, o.Token, "INSERTs with different rows used the token, and a replica's logs could not be read", v.missing)
 			case v.logged && len(v.missing) == 0:
 				o.MVOK = true // every table has the part, also one that no log names the creator of
 			}
@@ -245,7 +250,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		if o.MVOK && !o.ViaMerge {
 			if now.Sub(o.At) <= s.cfg.IdenticalRetryTimeout && !done["mv:"+o.Part+o.Host] {
 				done["mv:"+o.Part+o.Host] = true
-				s.cfg.Metrics.RollupHeals(HealMVOK, 1) // the INSERT's materialized views pushed: nothing was short
+				good(o, HealMVOK) // the INSERT's materialized views pushed: nothing was short
 			}
 			continue
 		}
@@ -259,7 +264,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 		ct, ok := parseClaimToken(o.Token)
 		topo := s.topology()
 		if o.MVOK && ok && ct.topic == s.cfg.Topic && ct.partition == ci.partition && ct.shards == topo.Shards {
-			s.cfg.Metrics.RollupHeals(HealMVOK, 1) // one of this partition's INSERTs inside a merge result: its pushes are logged
+			good(o, HealMVOK) // one of this partition's INSERTs inside a merge result: its pushes are logged
 			continue
 		}
 		if o.ViaMerge && (!ok || ct.topic != s.cfg.Topic || ct.partition != ci.partition || o.MVOK) {
@@ -405,7 +410,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 			s.healCount(ci, HealFailed, "the identical re-send did not succeed", o)
 			continue
 		}
-		s.cfg.Metrics.RollupHeals(HealOK, 1)
+		good(o, HealOK)
 	}
 	return nil
 }
@@ -417,7 +422,7 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 // them. Whatever stays open is counted as unchecked. Many claims meet the part, inside a merge that holds their rows:
 // it is judged once per process, for the verdict is about the token and not about the claim.
 func (s *Sink) judgeUnlogged(ctx context.Context, ci claimInfo, o PartOrigin) (err error) {
-	key := fmt.Sprintf("unlogged %d:%d:%s", ci.shard, ci.day, o.Part)
+	key := fmt.Sprintf("unlogged %d:%d:%d", ci.shard, ci.day, o.Block)
 	if !s.firstTime(key) {
 		return nil
 	}
@@ -445,7 +450,7 @@ func (s *Sink) judgeUnlogged(ctx context.Context, ci claimInfo, o PartOrigin) (e
 		return err
 	}
 	open := func(token, why string, tables []string) error {
-		s.countUnchecked(ci, token, "no log has the creation of a raw part ("+o.Unlogged+"), and "+why, tables, "part", o.Part)
+		s.countUnchecked(ci, token, "no log has the creation of a raw part ("+o.Unlogged+"), and "+why, tables, nil, "part", o.Part)
 		return nil
 	}
 	if denied {

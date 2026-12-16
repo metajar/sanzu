@@ -59,13 +59,13 @@ func processOf(id string) string {
 
 // tokenVerdict is the comparison of raw with each rollup table, every table on its own.
 type tokenVerdict struct {
-	logged    bool     // some INSERT with the token is in the logs: without one nothing is known
-	contested bool     // INSERTs with different rows used the token
-	raw       string   // the INSERT that created raw's part ("": no log says it)
-	other     []string // tables with a part from an INSERT with other rows than raw's
-	by        []string // those INSERTs
-	unknown   []string // tables whose rows cannot be told: the part exists, no log names its creator (or raw's), and the INSERTs of the token had different rows or are not all known
-	missing   []string // tables for which no log has the part, neither created nor dropped as a duplicate
+	logged  bool     // some INSERT with the token is in the logs: without one nothing is known
+	oneSet  bool     // every INSERT of the token is known, and all had the same rows
+	raw     string   // the INSERT that created raw's part ("": no log says it, or INSERTs with different rows each created one)
+	other   []string // tables with a part from an INSERT with other rows than raw's
+	by      []string // those INSERTs
+	unknown []string // tables whose rows cannot be told: the part exists, no log names its creator (or raw's), and the INSERTs of the token had different rows or are not all known
+	missing []string // tables for which no log has the part, neither created nor dropped as a duplicate
 }
 
 // judge: a part can exist although no log names its creator. An INSERT that hits its time limit between the commit and
@@ -75,16 +75,14 @@ type tokenVerdict struct {
 // first use), and each with a readable fingerprint. A gap in the logs never makes a part right.
 func (t TokenLog) judge(tables []string, whole bool) (v tokenVerdict) {
 	v.logged = len(t.Inserts) > 0
-	oneSet := whole
+	v.oneSet = whole && v.logged
 	for _, q := range t.Inserts {
-		if _, ok := ParseQueryID(q); !ok {
-			oneSet = false
-		}
-		if !sameRows(q, t.Inserts[0]) {
-			v.contested, oneSet = true, false
+		if _, ok := ParseQueryID(q); !ok || !sameRows(q, t.Inserts[0]) {
+			v.oneSet = false
 		}
 	}
-	if len(t.Raw) > 0 {
+	// Raw can have two parts of one token (a lost part, an expired record). With different rows neither is "raw's".
+	if len(t.Raw) > 0 && !slices.ContainsFunc(t.Raw, func(q string) bool { return !sameRows(q, t.Raw[0]) }) {
 		v.raw = t.Raw[0]
 	}
 	for _, tab := range tables {
@@ -92,14 +90,14 @@ func (t TokenLog) judge(tables []string, whole bool) (v tokenVerdict) {
 		switch {
 		case len(made) == 0 && !slices.Contains(t.Dropped, tab):
 			v.missing = append(v.missing, tab)
-		case !oneSet && (len(made) == 0 || v.raw == ""):
+		case !v.oneSet && (len(made) == 0 || v.raw == ""):
 			v.unknown = append(v.unknown, tab)
 		}
-		if v.raw == "" {
+		if len(t.Raw) == 0 {
 			continue
 		}
 		for _, q := range made {
-			if sameRows(q, v.raw) {
+			if slices.ContainsFunc(t.Raw, func(r string) bool { return sameRows(q, r) }) {
 				continue
 			}
 			if !slices.Contains(v.other, tab) {
@@ -120,13 +118,13 @@ type UncheckedMetrics interface {
 }
 
 // countUnchecked counts a token whose rollups nobody can judge from the logs, once per process.
-func (s *Sink) countUnchecked(ci claimInfo, token, why string, tables []string, more ...any) {
+func (s *Sink) countUnchecked(ci claimInfo, token, why string, tables []string, times []int64, more ...any) {
 	if !s.firstTime(fmt.Sprint("unchecked ", token, more)) {
 		return
 	}
 	s.unchecked(1)
 	s.cfg.Log.Warn("the server logs do not say whether the rollup tables hold the same rows as raw", append([]any{"why", why, "partition", ci.partition, "day", ci.day,
-		"shard", ci.shard, "token", token, "tables", strings.Join(tables, ","), "compare", s.hoursArgs(ci.day, nil)}, more...)...)
+		"shard", ci.shard, "token", token, "tables", strings.Join(tables, ","), "compare", s.hoursArgs(ci.day, times)}, more...)...)
 }
 
 // firstTime: key has not been seen by this process for two deduplication windows.
@@ -168,21 +166,21 @@ func (s *Sink) countOther(ci claimInfo, token string, v tokenVerdict) {
 		"tables", strings.Join(v.other, ","), "raw_insert", v.raw, "rollup_inserts", strings.Join(v.by, ","))
 }
 
-// judgeTokens reads the logs for the tokens. An empty map: they cannot be read, and the caller goes on without a
-// verdict. complete: every replica of the claim's shard answered.
-func (s *Sink) judgeTokens(ctx context.Context, ci claimInfo, tokens []string) (_ map[string]tokenVerdict, complete bool, _ error) {
+// judgeTokens reads the logs for the tokens. Logs that cannot be read give every token an empty verdict: nothing is
+// known. No map: there are no rollups.
+func (s *Sink) judgeTokens(ctx context.Context, ci claimInfo, tokens []string) (map[string]tokenVerdict, error) {
 	var logs TokenLogs
 	denied, _, err := s.healQuery(ctx, ci, "token_logs", func(ctx context.Context) error {
 		var e error
 		logs, e = s.be.TokenLogs(ctx, tokens, 2*s.cfg.IdenticalRetryTimeout+time.Hour)
 		return e
 	})
-	if err != nil || denied || len(logs.Tables) == 0 {
-		return nil, false, err
+	if err != nil || !denied && len(logs.Tables) == 0 {
+		return nil, err
 	}
 	out := map[string]tokenVerdict{}
 	for _, t := range tokens {
 		out[t] = logs.Tokens[t].judge(logs.Tables, s.allAnswered(ci, logs.Whole))
 	}
-	return out, s.allAnswered(ci, logs.Answered), nil
+	return out, nil
 }

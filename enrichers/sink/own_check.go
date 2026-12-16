@@ -25,6 +25,7 @@ type ownToken struct {
 	ci       claimInfo
 	token    string
 	sent, ok time.Time // the first attempt, the OK
+	from, to int64     // time_received of its rows
 	asked    bool      // a read did not settle it
 }
 
@@ -49,7 +50,11 @@ func (s *Sink) noteOwn(ci claimInfo, req InsertRequest, sent time.Time) {
 		o.pending = slices.Delete(o.pending, 0, 1+len(o.pending)-ownCheckMax)
 		o.dropped++
 	}
-	o.pending = append(o.pending, ownToken{ci: ci, token: req.Token, sent: sent, ok: s.cfg.Now()})
+	t := ownToken{ci: ci, token: req.Token, sent: sent, ok: s.cfg.Now()}
+	if times := rowTimes(req.Rows); len(times) > 0 {
+		t.from, t.to = slices.Min(times), slices.Max(times)
+	}
+	o.pending = append(o.pending, t)
 }
 
 // checkOwn runs a round if one is due: a read for the tokens that were not asked about yet, over the time since they
@@ -104,7 +109,7 @@ func (s *Sink) ownRound(ctx context.Context, limit, age time.Duration) {
 		s.cfg.Log.Warn("the rollups of own INSERTs were not compared with raw: too many wait for the server logs", "inserts", dropped)
 	}
 	for _, t := range late {
-		s.countUnchecked(t.ci, t.token, "the logs of every replica of the shard, with an entry for each table, could not be read for "+ownCheckLimit.String(), nil)
+		s.countUnchecked(t.ci, t.token, "the logs of every replica of the shard, with an entry for each table, could not be read for "+ownCheckLimit.String(), nil, []int64{t.from, t.to})
 	}
 	s.ownRead(ctx, fresh, time.Minute, false)
 	s.ownRead(ctx, again, 2*s.cfg.IdenticalRetryTimeout, true)

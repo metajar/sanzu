@@ -27,6 +27,7 @@ func TestTokenVerdict(t *testing.T) {
 		return TokenLog{Inserts: inserts, Raw: raw, Rollups: map[string][]string{"r1": r1, "r2": r2}, Dropped: dropped}
 	}
 	type l = []string
+	c3 := qidOf("cc", 1, "3")
 	old1, old2 := "sanzu-sink-aa-1", "sanzu-sink-aa-2"
 	for name, c := range map[string]struct {
 		log                     TokenLog
@@ -51,6 +52,10 @@ func TestTokenVerdict(t *testing.T) {
 		"creator not logged, a foreign query id":     {log(l{a, "generated"}, l{a}, l{a}, nil, "r2"), "", "r2", ""},
 		"raw's creator not logged, one set, a gap":   {log(l{a, a2}, nil, l{a}, l{a}), "", "r1,r2", ""},
 		"every creator logged, a gap":                {log(l{a, a2}, l{a}, l{a}, l{a2}), "", "", ""},
+		"two raw parts, other rows":                  {log(l{a, b}, l{a, b}, l{a}, l{b}), "", "r1,r2", ""},
+		"two raw parts, the other order":             {log(l{b, a}, l{b, a}, l{a}, l{b}), "", "r1,r2", ""},
+		"two raw parts, a third INSERT in a rollup":  {log(l{a, b, c3}, l{b, a}, l{c3}, l{b}), "r1", "r1,r2", ""},
+		"two raw parts, the same rows":               {log(l{a, a2}, l{a2, a}, l{a}, l{a2}), "", "", ""},
 		"one of each":                                {log(l{a, b}, l{a}, l{b}, nil, "r2"), "r1", "r2", ""},
 		"nothing logged":                             {TokenLog{}, "", "", "r1,r2"},
 		"older sink, its own retry":                  {log(l{old1, old2}, l{old1}, l{old2}, l{old1}), "", "", ""},

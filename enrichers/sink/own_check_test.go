@@ -241,10 +241,9 @@ func TestOwnCheckFalseAlarms(t *testing.T) {
 	})
 }
 
-// The rollup holds another INSERT's rows, and the log row that says so is lost. The heal takes the part for missing,
-// its re-send is dropped and looks like a repair. The check of that re-send finds the part's creator unknown.
-func TestOwnCheckAfterAHealThatWasDropped(t *testing.T) {
-	e := newOwnEnv(t)
+// contested: raw has cc's rows 0..20, the rollups have bb's 0..15 under the same token.
+func (e *ownEnv) contested(t *testing.T) {
+	t.Helper()
 	blk := testBlock(0, 1, 0, 20, t0)
 	r := InsertRequest{Token: ceToken(0), Unit: 1, Day: ceDay}
 	for i := range blk.Rows {
@@ -255,15 +254,49 @@ func TestOwnCheckAfterAHealThatWasDropped(t *testing.T) {
 	if err := e.f.Insert(context.Background(), r); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The rollup holds another INSERT's rows, and the log row that says so is lost. The heal takes the part for missing and
+// its re-send is dropped: that must not be reported as a repair, and it is counted once, also when the own check asks
+// about the re-send later.
+func TestHealThatWasDroppedIsNotHealed(t *testing.T) {
+	e := newOwnEnv(t)
+	e.contested(t)
 	e.f.logs.mvParts = nil
 	e.write(t, 1, 0, 20)
-	if e.f.rollup[0][identity{0, 20, t0}] != 0 || e.m.healCount(HealOK) != 1 {
-		t.Fatalf("rollup has row 20 %d times, healed %d; want a rollup that stays short and a heal", e.f.rollup[0][identity{0, 20, t0}], e.m.healCount(HealOK))
+	if e.f.rollup[0][identity{0, 20, t0}] != 0 || e.m.healCount(HealOK) != 0 || e.m.healCount(HealMVOK) != 0 {
+		t.Fatalf("rollup has row 20 %d times, healed %d, mv_ok %d; want a rollup that stays short, 0 and 0", e.f.rollup[0][identity{0, 20, t0}], e.m.healCount(HealOK), e.m.healCount(HealMVOK))
 	}
-	e.after(time.Minute)
-	e.want(t, "after the first read", 0, 0, 1)
-	for range 10 {
+	e.want(t, "at the heal", 0, 1, 1)
+	for range 12 {
 		e.after(time.Minute)
 	}
-	e.want(t, "after 11 min", 0, 1, 0)
+	e.want(t, "after 12 min", 0, 1, 0)
+}
+
+// The replica that logged the other INSERT is silent: its rows look like a part that is missing. Then it is back.
+func TestHealWithoutTheOtherInsertsReplica(t *testing.T) {
+	for _, denied := range []bool{false, true} {
+		e := newOwnEnv(t)
+		e.contested(t)
+		for _, q := range e.f.logs.queries {
+			if processOf(q.qid) == "bb" {
+				e.mute = q.replica
+			}
+		}
+		if denied {
+			e.mute, e.err = "", &IdentityError{HostName: "x"}
+		}
+		e.write(t, 1, 0, 20)
+		if e.m.healCount(HealOK)+e.m.healCount(HealMVOK)+e.m.healCount(HealOtherInsert) != 0 || e.m.unchecked != 1 {
+			t.Errorf("denied %v: healed %d, mv_ok %d, other_insert %d, unchecked %d; want 0, 0, 0, 1", denied, e.m.healCount(HealOK), e.m.healCount(HealMVOK), e.m.healCount(HealOtherInsert), e.m.unchecked)
+		}
+		e.mute, e.err = "", nil
+		if _, err := e.s.Write(context.Background(), testBlock(0, 2, 0, 20, t0)); err != nil {
+			t.Fatal(err)
+		}
+		if n := e.m.healCount(HealOtherInsert); n != 1 {
+			t.Errorf("denied %v, back: other_insert %d, want 1", denied, n)
+		}
+	}
 }

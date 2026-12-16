@@ -69,6 +69,34 @@ func TestRawPartWithoutALogRow(t *testing.T) {
 			}
 		})
 	}
+	t.Run("one count per block and process", func(t *testing.T) {
+		e := newOwnEnv(t)
+		e.other(t, 20)
+		block := int64(e.f.parts[0].seq)
+		e.f.logs = serverLogs{}
+		judge := func(s *Sink, part string, block int64, partition int32) {
+			t.Helper()
+			if err := s.judgeUnlogged(ctx, claimInfo{day: ceDay, partition: partition}, PartOrigin{Part: part, Block: block, Unlogged: "young"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for p := range int32(3) { // claims of three partitions meet the block, under its own name and a mutated one
+			judge(e.s, "20261210_1_1_0", block, p)
+			judge(e.s, "20261210_1_1_0_9", block, p)
+		}
+		if e.m.unchecked != 1 {
+			t.Errorf("unchecked %d, want 1", e.m.unchecked)
+		}
+		judge(e.s, "20261210_2_2_0", block+1, 0)
+		if e.m.unchecked != 2 {
+			t.Errorf("a second block: unchecked %d, want 2", e.m.unchecked)
+		}
+		e.s.otherSeen = nil // a new process
+		judge(e.s, "20261210_1_1_0", block, 0)
+		if e.m.unchecked != 3 {
+			t.Errorf("a new process: unchecked %d, want 3", e.m.unchecked)
+		}
+	})
 	t.Run("two INSERTs, the rollups have the other one's rows", func(t *testing.T) {
 		e := newOwnEnv(t)
 		e.s.be = &unloggedBackend{ownBackend: ownBackend{e.f, e}}
