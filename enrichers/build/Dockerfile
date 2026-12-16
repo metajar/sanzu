@@ -3,7 +3,7 @@
 #   connect  (default) the runtime image: `make connect-image`, deploy/docker/connect.yaml
 #   bento    the same with Bento, for the compatibility tests
 #   license  fails if the Connect binary would link Redpanda Community License code
-#            beyond the one allow-listed package (license-check.sh)
+#            (license-check.sh)
 #   gotools  Go toolchain + sources, for `go vet` / `go test -race` without a local Go
 # Base images are pinned by tag and digest; modules by the go.sum files.
 # The Go version is the one Connect 4.121.0's go.mod requires.
@@ -38,10 +38,9 @@ COPY . .
 # command from here on (licence check, build) read that go.mod.
 RUN sh build/connect/patches/apply.sh /opt/sanzu-mod
 ENV GOFLAGS="-buildvcs=false -modfile=/opt/sanzu-mod/go.mod"
-# Licence exception: the binary links one Redpanda Community License package,
-# github.com/redpanda-data/connect/v4/internal/serviceaccount, which Connect's
-# Apache-2.0 Kafka package imports. It is inert here (only Redpanda's enterprise
-# CLI initialises it). Any other RCL package fails this stage (license-check.sh).
+# No Redpanda Community License file is linked: apply.sh replaces the one that
+# Connect's Apache-2.0 Kafka package imports (internal/serviceaccount) with our own.
+# A linked RCL file fails this stage (license-check.sh).
 # The stock image, by comparison, links every enterprise component.
 RUN cd build/connect && sh ../license-check.sh
 
