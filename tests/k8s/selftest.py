@@ -1532,11 +1532,13 @@ def run_restore_main(env, audit):
     stream = types.SimpleNamespace(start=lambda: None, stop=lambda: [])
     old = signal.getsignal(signal.SIGTERM)
     out = io.StringIO()
+    old_log, rdl.log = rdl.log, rdl.chaos.log      # an earlier test may have replaced it; the report file needs the real one
     try:
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out):
             rc = rdl.main(["--results", tmp], make_drill=FakeDrill, make_streamer=lambda *a: stream)
             text = "".join(open(os.path.join(tmp, n)).read() for n in os.listdir(tmp) if n.endswith(".txt"))
     finally:
+        rdl.log = old_log
         signal.signal(signal.SIGTERM, old)
     return rc, text
 
