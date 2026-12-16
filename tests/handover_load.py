@@ -41,8 +41,8 @@ HOLD_S = int(os.environ.get("HANDOVER_HOLD_S", "15"))  # both Connects insert fo
 KINDS = os.environ.get("HANDOVER_KINDS", "keeper graceful kill stall").split()
 KEEPER_LEAVE_S, KEEPER_AFTER_S = 8, 6  # docker stop's patience; how long Keeper stays paused after the leave. Together well
 # below the 30 s after which ClickHouse ends an INSERT
-MIN_CHANGES = 6  # joins and leaves that worked; each moves about 12 partitions. Below it the run says nothing
-MIN_HANDOVERS = 50  # partitions that changed their owner while they had a backlog of at least one second of their load
+MIN_CHANGES = int(os.environ.get("HANDOVER_MIN_CHANGES", "6"))  # joins and leaves that worked; each moves about 12 partitions. Below it the run says nothing
+MIN_HANDOVERS = int(os.environ.get("HANDOVER_MIN_HANDOVERS", "50"))  # partitions that changed their owner while they had a backlog of at least one second of their load
 DRAIN_LOOK_S = 3600  # how long to go on after DRAIN_MAX_S, which has failed the run by then, only for the figure
 FSYNC = os.environ.get("LOADTEST_FSYNC") or "0"
 LOADER = f.COMPOSE + ["-f", os.path.join(f.ROOT, "loadtest/compose.override.yaml"), "--profile", "loadtest"]
