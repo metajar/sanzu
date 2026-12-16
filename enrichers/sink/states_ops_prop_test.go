@@ -1195,3 +1195,40 @@ func TestRebuildVouchesOnlyForTheTokenItSaw(t *testing.T) {
 		})
 	}
 }
+
+// WEDGED counts only real outage time: the credit is the union of the outage intervals (each with 6 min after it) cut
+// off at the end of the run, so it can never exceed the run; a hang of more than 6 h outside outages is reported also in
+// a seed with many outages.
+func TestWedgedCreditsOnlyRealOutageTime(t *testing.T) {
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var iv []interval
+	at := t0
+	for i := 0; i < 21; i++ { // 21 outages of 20 min, 4 min apart: they overlap through their 6-minute tails
+		iv = append(iv, interval{at, at.Add(26 * time.Minute)})
+		at = at.Add(24 * time.Minute)
+	}
+	run := 8 * time.Hour
+	end := t0.Add(run)
+	credit := outageCredit(iv, t0, end)
+	if credit > run {
+		t.Fatalf("credit %v exceeds the run %v", credit, run)
+	}
+	old := time.Duration(len(iv)) * 26 * time.Minute // what summing every outage and its tail credited
+	if old <= run {
+		t.Fatalf("test setup: the summed credit %v should exceed the run %v", old, run)
+	}
+	if w := wedged(true, run, credit); w != "" {
+		t.Errorf("a run that is all outage reported %q", w)
+	}
+	// the same outages, then the claim hangs 7 h with no outage
+	long := run + 7*time.Hour
+	if w := wedged(true, long, outageCredit(iv, t0, t0.Add(long))); w == "" {
+		t.Error("a hang of 7 h outside outages passed")
+	}
+	if w := wedged(true, long, old); w != "" {
+		t.Errorf("setup: the old credit %v was meant to hide the hang, got %q", old, w)
+	}
+	if w := wedged(false, long, 0); w != "" {
+		t.Errorf("without a foreign identity held nothing is wedged: %q", w)
+	}
+}

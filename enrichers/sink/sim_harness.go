@@ -569,8 +569,8 @@ func (h *harness) run(timeout time.Duration) []string {
 	elapsed := h.clock.Now().Sub(virtualStart) // before settle(), which jumps the clock
 	h.fake.settle()
 	v := h.check()
-	if len(h.fake.ghost) > 0 && elapsed-h.fake.outageTime > 6*time.Hour { // an outage holds a claim by itself: its time is not a wedge
-		v = append(v, fmt.Sprintf("WEDGED: a foreign identity held a claim for %v of virtual time", elapsed.Round(time.Minute)))
+	if w := wedged(len(h.fake.ghost) > 0, elapsed, outageCredit(h.fake.outIv, virtualStart, virtualStart.Add(elapsed))); w != "" {
+		v = append(v, w)
 	}
 	return v
 }

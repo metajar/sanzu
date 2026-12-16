@@ -184,13 +184,13 @@ type fakeCH struct {
 	outUntil          time.Time // Keeper is back
 	outRestart        time.Time // the table accepts INSERTs again
 	outages           int
-	outageTime        time.Duration // the time Keeper outages (with the wait for the part check after each) can have held a claim
-	outCutPushes      int           // INSERTs whose rollup pushes an outage cut off after the raw commit
-	outageParts       int           // INSERTs cut off in their commit that left an unlisted part on one replica
-	detailForeignKept int           // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
-	detailPartMisses  int           // detail misses that left out one part only
-	detailMisses      int           // detail queries that found nothing (pDetailMiss)
-	silentLookups     int           // lookups answered while every replica of some shard was silent
+	outIv             []interval // every outage from its start to 6 min after its restart (the part check): what can hold a claim by itself
+	outCutPushes      int        // INSERTs whose rollup pushes an outage cut off after the raw commit
+	outageParts       int        // INSERTs cut off in their commit that left an unlisted part on one replica
+	detailForeignKept int        // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
+	detailPartMisses  int        // detail misses that left out one part only
+	detailMisses      int        // detail queries that found nothing (pDetailMiss)
+	silentLookups     int        // lookups answered while every replica of some shard was silent
 	insertSizes       []int
 	dataErrCalls      int
 	trace             map[identity][]string
@@ -407,7 +407,7 @@ func (f *fakeCH) startOutage() (detachAt time.Time) {
 	f.outUntil = now.Add(time.Duration(60+o.Int63n(39*60)) * time.Second)
 	f.outRestart = f.outUntil.Add(time.Duration(o.Int63n(10000)) * time.Millisecond)
 	f.outages++
-	f.outageTime += f.outRestart.Sub(now) + 6*time.Minute // the outage and the part check after it (up to 5 min + 10 s)
+	f.outIv = append(f.outIv, interval{now, f.outRestart.Add(6 * time.Minute)}) // the outage and the part check after it (up to 5 min + 10 s)
 	for _, p := range f.parts {
 		if !p.discardAt.IsZero() && p.discardAt.After(now) && p.discardAt.Before(f.outRestart) && p.visibleAt != nil { // a check that falls before the restart waits for it; one after it stays
 			p.discardAt = f.outRestart.Add(time.Duration(o.Int63n(int64(5 * time.Minute))))
@@ -1501,4 +1501,44 @@ func (f *fakeCH) unequalShards() (n int) {
 		}
 	}
 	return n
+}
+
+type interval struct{ from, to time.Time }
+
+// outageCredit: the real time in [from, to] that Keeper outages (each with the 6 minutes of the part check after it) cover:
+// the union of the intervals, cut off at the end of the run, so a credit can never exceed the run and the intervals of
+// outages that follow each other are not counted twice.
+func outageCredit(iv []interval, from, to time.Time) time.Duration {
+	s := slices.Clone(iv)
+	slices.SortFunc(s, func(a, b interval) int { return a.from.Compare(b.from) })
+	var total time.Duration
+	var curEnd time.Time
+	for _, x := range s {
+		a, b := x.from, x.to
+		if a.Before(from) {
+			a = from
+		}
+		if b.After(to) {
+			b = to
+		}
+		if !b.After(a) {
+			continue
+		}
+		if a.Before(curEnd) {
+			a = curEnd // already counted
+		}
+		if b.After(a) {
+			total += b.Sub(a)
+			curEnd = b
+		}
+	}
+	return total
+}
+
+// wedged: a foreign identity is held (ghosts) and the run took more than 6 hours of virtual time outside Keeper outages.
+func wedged(ghosts bool, run, outage time.Duration) string {
+	if ghosts && run-outage > 6*time.Hour {
+		return fmt.Sprintf("WEDGED: the run took %v of virtual time, %v of it Keeper outage, with a foreign identity held", run.Round(time.Minute), outage.Round(time.Minute))
+	}
+	return ""
 }
