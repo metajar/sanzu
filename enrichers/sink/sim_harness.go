@@ -596,7 +596,9 @@ var SimHealed, SimHealCounted atomic.Int64
 // failOnShownReuse: an index used again although the INSERT log showed it is a violation by itself. SANZU_FAIL_SHOWN=0 turns it off.
 // amplify (SANZU_AMPLIFY=1, older sweep, default off, no draw changes): a detail miss in most claims, many unknown
 // Keeper outcomes, and uncommitted local parts that live 1 ms to 8 s instead of 1 to 300 s. It makes the class of
-// seed 3111 (a unit that shows uncommitted and commits under the same token during the settle) frequent.
+// seed 3111 (a unit that shows uncommitted and commits under the same token during the settle) frequent. It does NOT
+// show the revert of 8f18b31 (a foreign row of the claim's time range counted as found): measured 0 of 6000 without
+// outages; that behaviour is protected by TestVanishedRowBesideAForeignOneThatShows and by 0e458f0 (openOnly settles).
 var amplify = os.Getenv("SANZU_AMPLIFY") != ""
 
 var failOnShownReuse = os.Getenv("SANZU_FAIL_SHOWN") != "0"
