@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -154,6 +155,7 @@ type fakeCH struct {
 	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
 	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
 	missed                   map[missKey]bool
+	detailPartMisses         int // detail misses that left out one part only
 	detailMisses             int // detail queries that found nothing (pDetailMiss)
 	silentLookups            int // lookups answered while every replica of some shard was silent
 	insertSizes              []int
@@ -940,7 +942,22 @@ func (f *fakeCH) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []string
 		}
 		f.missed[mk] = true
 		f.detailMisses++
-		out = nil
+		// half of the misses leave out everything; the other half only the rows of ONE part (a merge replaced it
+		// between the rows and the part list): the hits of the other parts, and of foreign rows, still show.
+		// The extra draw happens only when a miss hits, so seeds without a miss are unchanged.
+		if r := f.lagRNG(); r.Intn(2) == 0 {
+			var names []string
+			for _, h := range out {
+				if !slices.Contains(names, h.Part) {
+					names = append(names, h.Part)
+				}
+			}
+			gone := names[r.Intn(len(names))]
+			out = slices.DeleteFunc(out, func(h PartHit) bool { return h.Part == gone })
+			f.detailPartMisses++
+		} else {
+			out = nil
+		}
 	}
 	return out, answered, nil
 }
