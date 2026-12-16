@@ -65,10 +65,13 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 			// baselineRuns times in a row. A seed that fails with nothing removed, even only sometimes (a seed is not
 			// fully deterministic under -race), proves nothing about the variant: it is left out and named.
 			const baselineRuns = 3
+			const maxLeftOut = 3 // of the statesVariantSeeds
 			clean := func(seed int64) bool {
 				for i := 0; i < baselineRuns; i++ {
 					var rc reach
 					if v := runStatesFull(t, seed, &rc, Variant{}, false, bv.early, false, false); len(v) > 0 {
+						// a seed left out is a failure of the intact sink: it is named with what it failed with
+						t.Logf("%q: the intact sink fails seed %d (control run %d of %d), left out: %.600s", bv.name, seed, i+1, baselineRuns, strings.Join(v, "; "))
 						return false
 					}
 				}
@@ -155,6 +158,9 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 			slices.Sort(excludedSeeds)
 			t.Logf("%q: caught by %d of %d seeds %v (a catch counts only where the intact sink passes %d runs in a row); first catch at seed %d; %d seeds left out because the intact sink fails them: %v; %s: %s",
 				bv.name, caught.Load(), ran.Load(), kinds, baselineRuns, first.Load(), excluded.Load(), excludedSeeds, time.Since(start).Round(time.Second), kind)
+			if n := excluded.Load(); n > maxLeftOut {
+				t.Errorf("broken variant %q: %d seeds left out because the intact sink fails them, at most %d are allowed", bv.name, n, maxLeftOut)
+			}
 			if isBaseline && ran.Load() < want {
 				t.Fatalf("the baseline: only %d of %d seeds ran in %s", ran.Load(), want, statesVariantLimit)
 			}
