@@ -1010,7 +1010,7 @@ func (s *statesSim) rebuildLoop() {
 			if _, has := pastSince[h]; !has {
 				pastSince[h] = now
 			}
-			quiet := time.Hour
+			quiet := max(time.Hour, s.fake.winSec) // a heal may re-send up to the window after the rows' INSERT
 			if s.st.earlyRebuild {
 				quiet = 0
 			}
