@@ -541,3 +541,38 @@ func TestLastLayouts(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// The layout is changed while the group still has lag, then the generation is raised: rows stored by the old layout
+// are delivered again, in other batches and with new ones between them. Every row is stored once.
+func TestLayoutChangedWithLagAndARaise(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		old, to []int
+	}{
+		{"a shard added", []int{1}, []int{1, 1}},
+		{"weights only", []int{1, 1}, []int{1, 3}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newLayoutEnv(t, 1, 1)
+			e.ch.topo = layoutTopo(c.old...)
+			a := e.start()
+			e.write(a, 1, span{0, 9}, span{10, 24}, span{25, 39}) // Kafka's offset stays at 5
+			a.Close()
+			e.clock.Add(10 * time.Minute)
+			e.ch.topo = layoutTopo(c.to...)
+			if _, err := e.tryStart(); err == nil {
+				t.Fatal("it starts without a raise")
+			}
+			e.raise(0)
+			e.clock.Add(time.Minute)
+			m := &countMetrics{}
+			b := e.start(func(cfg *Config) { cfg.Metrics = m })
+			e.write(b, 1, span{5, 17}, span{18, 33}, span{34, 59})
+			e.f.settle()
+			(&reshard{T: t, clock: e.clock, f: e.f}).check(0, 59, false)
+			if m.already.Load() != 35 || m.inserted.Load() != 20 {
+				t.Errorf("already %d, inserted %d; want 35 (5..39) and 20", m.already.Load(), m.inserted.Load())
+			}
+		})
+	}
+}
