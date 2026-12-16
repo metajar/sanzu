@@ -22,6 +22,13 @@ import (
 //     other rows, reached the rollups first;
 //   - index reused: units were deleted without a raise and the INSERT log no longer shows that they were used;
 //   - over, rows left: an operator deleted rows from raw and not from the rollups, and they were replayed.
+//
+// replicaGoneRow: a row lost with a dropped replica: the raw token it had and the moment.
+type replicaGoneRow struct {
+	tok bkey
+	at  time.Time
+}
+
 type truth struct {
 	pushes []map[identity][]push       // per rollup: what it counts for the row
 	raw    map[bkey][]identity         // what the INSERT that created the token's raw part held
@@ -48,6 +55,8 @@ type truth struct {
 	rebuiltTok    map[identity]string            // per row of a rebuilt hour: the raw token it had when the rebuild vouched for it
 	rebuilt       map[int64]bool                 // the hours (unix/3600) whose rollup rows were rebuilt from raw without a raise
 	recordCleared map[pushKey]bool               // the deduplication record of the token was cleared on that rollup by a disk loss
+	countedAt     map[bkey]time.Time             // when a process first counted the token (RollupsUnverified, not a heal)
+	replicaGone   map[identity]replicaGoneRow    // rows a DROP REPLICA took from raw and the rollups: the token they had and when
 	replicaLost   map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
 	opDeleted     map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
 	dupUnitRows   map[identity]bool              // rows raw holds twice under power_loss_unit_reused_duplicate
@@ -216,6 +225,12 @@ func (f *fakeCH) countLine(proc int, heal bool, k bkey) {
 		t.unverTok[proc] = map[bkey]int{}
 	}
 	t.unverTok[proc][k]++
+	if t.countedAt == nil {
+		t.countedAt = map[bkey]time.Time{}
+	}
+	if _, ok := t.countedAt[k]; !ok {
+		t.countedAt[k] = f.clock.Now()
+	}
 }
 
 // countsWithoutLine: the metric rollups_unverified of a process must equal its lines: otherwise some place counts
@@ -347,7 +362,7 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	// token (a replay after a delete and a raise) is judged as if there had been no rebuild.
 	if tok, ok := f.truth.rebuiltTok[id]; bad == "" && ok && p.token == tok && f.truth.rebuilt[id.t/3600] {
 		switch class {
-		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused",
+		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_replica_lost_regained", "rollup_short_late_claim", "rollup_short_index_reused",
 			"rollup_over_race", "rollup_over_index_reused", "rollup_over_disk_lost_record":
 			return "", fmt.Sprintf("REBUILD: the hour of row (%d,%d) was rebuilt from raw, and rollup %d still differs from raw afterwards (%s)", id.p, id.o, j, class)
 		}
@@ -424,6 +439,15 @@ func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]in
 		return "", fmt.Sprintf("SHORT: the rollup part of %s was lost with the disk while a claim held the row, nobody acknowledged it afterwards and nobody counted it", p.token)
 	}
 	if !t.failed[pushKey{j, own}] {
+		// A DROP REPLICA took this row from raw AND from the rollups (rowsGone), no raise followed, and raw got it again
+		// under the same token: the rollups are short by the operator's step. Accepted only if the sink counted this very
+		// token before the step (a count is what the operator is told to act on); without the count it is a failure.
+		if g, ok := t.replicaGone[id]; ok && g.tok == own && f.noRaiseAfter(t.replicaLost, cellGen{id.p, p.day, p.shard, p.gen}) {
+			if at, counted := t.countedAt[own]; counted && at.Before(g.at) {
+				return "rollup_short_replica_lost_regained", ""
+			}
+			return "", fmt.Sprintf("SHORT: raw holds it under %s, whose push did not fail; a DROP REPLICA took the row from the rollups at %s and the sink did not count this token before it", p.token, g.at.Format("15:04:05"))
+		}
 		return "", fmt.Sprintf("SHORT: raw holds it under %s, whose push did not fail", p.token)
 	}
 	if f.keeper[j].has[own] || f.states != nil && f.states.pushed[pushKey{j, own}] || f.otherRows(j, own) {

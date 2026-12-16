@@ -1476,3 +1476,49 @@ func TestPowerLossUnitReusedDuplicateIsStrict(t *testing.T) {
 		})
 	}
 }
+
+// rollup_short_replica_lost_regained (seed 456): the rollup is short because a DROP REPLICA took the row from the rollups
+// and raw got it again under the same token. Accepted ONLY if the sink counted this very token before the step, and no
+// raise followed it. Each missing condition is a failure.
+func TestRollupShortReplicaLostRegained(t *testing.T) {
+	own := bkey{0, 20260102, "A"}
+	for _, tc := range []struct {
+		name      string
+		countedAt time.Duration // after the start; 0: never counted
+		dropAt    time.Duration
+		otherTok  bool
+		want      string
+	}{
+		{"counted before the step", 1 * time.Minute, 3 * time.Minute, false, "rollup_short_replica_lost_regained"},
+		{"not counted", 0, 3 * time.Minute, false, ""},
+		{"counted after the step", 5 * time.Minute, 3 * time.Minute, false, ""},
+		{"the rows had another token when lost", 1 * time.Minute, 3 * time.Minute, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+			base := f.clock.Now()
+			tm := int64(1767312000)
+			id := identity{0, 5, tm}
+			p := &fpart{id: 1, shard: 0, day: 20260102, token: "A", inKeeper: true, rows: []frow{{0, 5, tm, ""}}, local: "ch-1-1"}
+			f.parts = []*fpart{p}
+			f.truth.raw[own] = []identity{id}
+			f.truth.pushes[0][id] = nil
+			tok := own
+			if tc.otherTok {
+				tok = bkey{0, 20260102, "Z"}
+			}
+			f.truth.replicaGone = map[identity]replicaGoneRow{id: {tok, base.Add(tc.dropAt)}}
+			f.truth.replicaLost[cellGen{0, 20260102, 0, 0}] = base.Add(tc.dropAt)
+			if tc.countedAt > 0 {
+				f.truth.countedAt = map[bkey]time.Time{own: base.Add(tc.countedAt)}
+			}
+			class, bad := f.rollupVerdict(1, id, p, map[int]int{})
+			if tc.want != "" && (class != tc.want || bad != "") {
+				t.Errorf("class %q bad %q, want %q", class, bad, tc.want)
+			}
+			if tc.want == "" && (class != "" || !strings.Contains(bad, "SHORT")) {
+				t.Errorf("class %q bad %q, want a SHORT failure", class, bad)
+			}
+		})
+	}
+}

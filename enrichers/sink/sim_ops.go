@@ -320,6 +320,10 @@ func (f *fakeCH) dropReplica(r string) map[identity]bool {
 			if p.inKeeper {
 				f.truth.replicaLost[cellGen{x.p, p.day, p.shard, p.gen}] = now
 			}
+			if f.truth.replicaGone == nil {
+				f.truth.replicaGone = map[identity]replicaGoneRow{}
+			}
+			f.truth.replicaGone[identity{x.p, x.o, x.t}] = replicaGoneRow{bkey{p.shard, p.day, p.token}, now}
 		}
 	}
 	f.parts = kept
