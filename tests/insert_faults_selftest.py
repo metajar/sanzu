@@ -176,6 +176,27 @@ for n, want in ((0, False), (2, True)):
                      {"unpushed_healed": n})
     check(got[0] is want, "hit_line mv-fail-handover: %r" % (got,))
 
+# keeper-outage: which parts are evidence
+real_replicas, f.REPLICAS = f.REPLICAS, ("ch1", "ch2", "ch3", "ch4")  # two shards: ch1/ch2 and ch3/ch4
+parts = {(r, t): {} for r in f.REPLICAS for t in f.FLOW_TABLES}
+parts["ch1", "flows_local"] = {"d_1_1_0": 10, "d_2_2_0": 20, "d_3_3_0": 30}
+parts["ch2", "flows_local"] = {"d_1_1_0": 10}
+parts["ch3", "flows_local"] = {"d_2_2_0": 5}  # the same name on the other shard is another part
+alone = f.only_on_one_replica(parts)
+check(alone == {("ch1", "flows_local", "d_2_2_0"): 20, ("ch1", "flows_local", "d_3_3_0"): 30, ("ch3", "flows_local", "d_2_2_0"): 5},
+      "only_on_one_replica: %r" % alone)
+real_rows = f.rows
+f.rows = lambda sql: ([["unexpected_d_2_2_0"], ["ignored_d_13_3_0"]] if "detached_parts" in sql and "'ch1'" in sql
+                      else [["flows_local", "d_3_3_0", "30"]] if "system.parts" in sql and "'ch1'" in sql else [])
+got = f.gone_and_detached({("ch1", "flows_local", "d_2_2_0"), ("ch1", "flows_local", "d_3_3_0")})
+check(got == ({("ch1", "flows_local", "d_2_2_0")},) * 2, "gone_and_detached: %r" % (got,))
+f.rows, f.REPLICAS = real_rows, real_replicas
+for w, want in (({"raw_parts_not_in_keeper": 0, "rollup_parts_not_in_keeper": 3, "rollup_parts_detached": 3}, False),
+                ({"raw_parts_not_in_keeper": 2, "raw_parts_detached": 0}, False),
+                ({"raw_parts_not_in_keeper": 2, "raw_parts_detached": 2}, True)):
+    got = f.hit_line("keeper-outage", ds1, {"window": w, "stored_at_fault": 600}, {})
+    check(got[0] is want, "hit_line keeper-outage %r: %r" % (w, got))
+
 # duplicates anywhere in raw: none, lasting ones, and ones that go away
 f.ch = lambda *a, **k: "3\t10\n"
 check(f.duplicate_positions() == 3 and f.DUPLICATE_COUNTS[-1]["rows"] == 10, "the whole-table count and its record")

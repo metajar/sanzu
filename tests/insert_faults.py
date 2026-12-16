@@ -47,6 +47,10 @@ each record's partition and offset, and compared with the stored IDs, ID by ID. 
   mv-fail-handover
                 a second Connect stores rows in raw while its push to flows_5m fails (Code 252) and is killed before a
                 retry succeeds; the first one takes its partitions over and must heal those rollups or count them
+  keeper-outage `docker stop` clickhouse-keeper for KEEPER_OUTAGE_S (12 min: longer than the sink's 10-minute timers) while
+                INSERTs wait in their Keeper commit (failpoint rmt_delay_commit_part). Such an INSERT leaves an Active
+                part on one replica that Keeper does not list; ClickHouse detaches it after Keeper is back. Its rows must be
+                stored again, not acknowledged on the strength of that part
   shard-down    (SANZU_SHARDS=2 only, else skipped) both replicas of shard 2 stopped for SHARD_DOWN_S while records
                 for both shards are produced: shard 2's records hold with no timeout, shard 1 goes on
 
@@ -131,7 +135,7 @@ EO_FAULTS = ["lost-reply", "keeper-unknown", "mv-fail-transient", "mv-fail-data"
              "zombie-late", "replica-down-wait", "replica-down-timeout", "group-reset", "replay-late",
              "data-error-bisect", "dlq-replay-twice",
              # new ones at the end: a fault's position is in its exporters' addresses
-             "raise-forgotten", "delete-and-replay", "shard-down", "mv-fail-handover"]
+             "raise-forgotten", "delete-and-replay", "shard-down", "mv-fail-handover", "keeper-outage"]
 ALL_FAULTS = T2_FAULTS + EO_FAULTS
 # at-least-once is the control: accuracy-guard's faults only
 FAULTS = os.environ.get("FAULTS", " ".join(T2_FAULTS if MODE == "at-least-once" else ALL_FAULTS)).split()
@@ -880,6 +884,142 @@ def fault_stall(ds, info):
 
 def fault_keeper_stall(ds, info):
     pause_mid_stream(ds, info, "clickhouse-keeper")
+
+
+KEEPER_OUTAGE_S = int(os.environ.get("KEEPER_OUTAGE_S", "720"))
+FLOW_TABLES = ("flows_local", "flows_1m_local", "flows_5m_local", "flows_1h_local", "flows_distinct_5m_local",
+               "flows_distinct_1h_local")
+
+
+def active_parts():
+    """{(replica, table): {part: rows}} of the Active parts of raw and the rollups."""
+    out = {(r, t): {} for r in REPLICAS for t in FLOW_TABLES}
+    for r in REPLICAS:
+        for t, name, n in rows("SELECT table, name, rows FROM remote('%s', system.parts) WHERE active AND database = 'sanzu' "
+                               "AND table IN %r" % (r, FLOW_TABLES)):
+            out[r, t][name] = int(n)
+    return out
+
+
+def only_on_one_replica(parts):
+    """Of active_parts(): those that no other replica of the same shard has, {(replica, table, part): rows}."""
+    out = {}
+    for (r, t), names in parts.items():
+        i = REPLICAS.index(r)
+        others = [parts[o, t] for o in REPLICAS if o != r and REPLICAS.index(o) // 2 == i // 2]
+        out.update({(r, t, n): c for n, c in names.items() if not any(n in o for o in others)})
+    return out
+
+
+def keeper_lists(paths):
+    """{(replica, table): set of the parts under <replica_path>/parts}. Fails while Keeper does not answer."""
+    return {k: {n for n, in rows("SELECT name FROM system.zookeeper WHERE path = '%s/parts'" % p)} for k, p in paths.items()}
+
+
+def gone_and_detached(parts):
+    """Of the (replica, table, part) given: (those no longer Active, those with a copy in detached/)."""
+    active = active_parts()
+    detached = {(r, t): [n for n, in rows(
+        "SELECT name FROM remote('%s', system.detached_parts) WHERE database = 'sanzu' AND table = '%s'" % (r, t))]
+        for r, t in {k[:2] for k in parts}}
+    return ({k for k in parts if k[2] not in active[k[:2]]},
+            {k for k in parts if any(d == k[2] or d.endswith("_" + k[2]) for d in detached[k[:2]])})
+
+
+def started_at(service):
+    return run(["docker", "inspect", "-f", "{{.State.StartedAt}}", container(service)]).decode().strip()
+
+
+def fault_keeper_outage(ds, info, meter):
+    """See the module docstring. The failpoint holds each INSERT for 5 s between writing its part and the Keeper commit,
+    so that stopping Keeper finds INSERTs exactly there; it is off again long before Keeper is back."""
+    start_backlog(ds)
+    info["stored_at_fault"] = wait_part_stored(ds)
+    still_inserting(ds, info, "before_the_outage")
+    keeper, connect = container("clickhouse-keeper"), started_at("connect")
+    paths = {(r, t): p for r in REPLICAS for t, p in rows(
+        "SELECT table, replica_path FROM remote('%s', system.replicas) WHERE database = 'sanzu' AND table IN %r" % (r, FLOW_TABLES))}
+    try:
+        try:
+            for r in REPLICAS:
+                eo_lib.failpoint(system_on, r, "rmt_delay_commit_part")
+            try:
+                wait("no INSERT was seen in its Keeper commit", lambda: int(ch(
+                    "SELECT count() FROM system.parts WHERE database = 'sanzu' AND table = 'flows_local' AND "
+                    "_state = 'PreActive'")), 60, every=0.1)
+            except Fail as e:
+                raise Miss(str(e))
+            run(["docker", "stop", "-t", "5", keeper])
+            stopped = time.time()
+            time.sleep(40)  # the server ends those INSERTs after 30 s (max_execution_time) and keeps their parts
+        finally:
+            for r in REPLICAS:
+                eo_lib.failpoint(system_on, r, "rmt_delay_commit_part", on=False)
+        time.sleep(max(0, stopped + KEEPER_OUTAGE_S - time.time()))
+        alone = only_on_one_replica(active_parts())
+    finally:
+        run(["docker", "start", keeper])
+        back = time.time()
+    listed = wait("Keeper does not answer after its start", lambda: keeper_lists(paths), 180, every=0.5)
+    unlisted = {k: n for k, n in alone.items() if k[2] not in listed[k[:2]]}
+    gone, _ = gone_and_detached(unlisted)
+    raw = [k for k in unlisted if k[1] == "flows_local"]
+    info["window"].update(keeper_away_s=round(back - stopped), keeper_answers_after_s=round(time.time() - back, 1),
+                          raw_parts_not_in_keeper=len(raw), raw_rows_not_in_keeper=sum(unlisted[k] for k in raw),
+                          of_them_still_active=len([k for k in raw if k not in gone]),
+                          rollup_parts_not_in_keeper=len(unlisted) - len(raw))
+    for k in sorted(unlisted):
+        log("part not in Keeper, Active at its start: %s %s %s, %d rows%s" % (
+            k + (unlisted[k], ", gone when first looked at" if k in gone else "")))
+    deadline = time.time() + 120  # only to time it: how long after Keeper's return ClickHouse takes the parts out
+    while set(unlisted) - gone and time.time() < deadline:
+        time.sleep(1)
+        now_gone, _ = gone_and_detached(unlisted)
+        for k in sorted(now_gone - gone):
+            log("part %s %s %s: no longer Active %.0f s after Keeper's start" % (k + (time.time() - back,)))
+        gone |= now_gone
+    before_drain = time.time() - back
+    info["violations"] = []
+
+    def after_drain():
+        """Runs after drain() and settle(), before anything is repaired."""
+        bad, w = [], info["window"]
+        if "drain_seconds" in info:
+            w["keeper_back_to_drained_s"] = round(before_drain + info["drain_seconds"])
+        else:  # it has failed already: go on only to give the figure
+            try:
+                wait("not drained", lambda: all(committed_offsets().get(p, 0) >= n for p, n in ds.next_offset.items()), 1800, every=5)
+                w["keeper_back_to_drained_s"] = round(time.time() - back)
+            except Fail:
+                w["keeper_back_to_drained_s"] = "over %d" % (time.time() - back)
+        if not isinstance(w["keeper_back_to_drained_s"], int) or w["keeper_back_to_drained_s"] > DRAIN_MAX_S:
+            bad.append("keeper-outage: drained %s s after Keeper's start, more than DRAIN_MAX_S (%d)"
+                       % (w["keeper_back_to_drained_s"], DRAIN_MAX_S))
+        try:  # a part that is still to be detached would be counted in raw or a rollup now and be missing later
+            wait("", lambda: not set(unlisted) - gone_and_detached(unlisted)[0], 400, every=2)
+        except Fail:
+            bad.append("keeper-outage: parts that Keeper does not list are still Active: %s"
+                       % sorted(set(unlisted) - gone_and_detached(unlisted)[0]))
+        detached = gone_and_detached(unlisted)[1]
+        w["raw_parts_detached"] = len([k for k in raw if k in detached])
+        w["rollup_parts_detached"] = len(detached) - w["raw_parts_detached"]
+        try:
+            wait("", lambda: max([v for k, v in eo_lib.parse_metrics(urllib.request.urlopen(
+                CONNECT_URL + "/metrics", timeout=5).read().decode()).items()
+                if k.startswith("sanzu_sink_partition_blocked_seconds")] or [0]) < 5, 120, every=1)
+        except Fail:
+            bad.append("keeper-outage: a partition is still held 120 s after the drain")
+        if started_at("connect") != connect:
+            bad.append("keeper-outage: Connect was restarted: the holds did not end by themselves")
+        holds = {}
+        for k, v in meter.snapshot()[1].items():
+            m = re.search(r'partition="(\d+)".*reason="([^"]+)"', k)
+            if m and v >= 1:
+                holds.setdefault(int(m.group(1)), {})[m.group(2)] = round(v)
+        w["holds_s_by_partition_and_last_reason"] = {p: holds[p] for p in sorted(holds)}
+        log("keeper-outage: holds (s without progress, under the last reason): %s" % w["holds_s_by_partition_and_last_reason"])
+        return bad
+    info["after_drain"] = after_drain
 
 
 def freeze_kill_connect():
@@ -2727,6 +2867,9 @@ ALLOW = {
     "ch-kill": {"rollups_unverified"},  # a crash between the raw and the MV commit (#104661)
     "mv-fail-data": {"rollups_unverified", "rollup_short:all"},
     "mv-fail-handover": {"rollups_unverified", "rollup_short:all"},  # short only when counted, as below
+    # the commit that Keeper missed can be a rollup's, with raw committed: after 12 minutes the sink may count instead
+    # of heal (docs/delivery.md). Short only when counted
+    "keeper-outage": {"rollups_unverified", "rollup_short:all"},
     # a hard stop during an unknown INSERT may leave the rollups short: allowed only when counted
     # (judge_exactly_once requires rollups_unverified > 0 for any short rollup)
     "sigterm-during-unknown-insert": {"rollups_unverified", "rollup_short:all"},
@@ -2811,6 +2954,12 @@ def hit_line(fault, ds, info, note):
     if fault == "catch-up":
         return "stored_at_the_start" in w, "%s of %d records after Connect's first fetch" % (
             left(w.get("stored_at_the_start")), ds.n)
+    if fault == "keeper-outage":
+        n = get("raw_parts_detached")
+        return n > 0, "%d raw parts (%d rows) not in Keeper after %s s without it, %d still Active when it answered, %d detached " \
+            "later; %d rollup parts, %d detached; %s before it" % (
+                get("raw_parts_not_in_keeper"), get("raw_rows_not_in_keeper"), get("keeper_away_s"), get("of_them_still_active"),
+                n, get("rollup_parts_not_in_keeper"), get("rollup_parts_detached"), left(w.get("stored_before_the_outage")))
     if fault == "mv-fail-handover":
         n = get("raw_parts_without_rollup_at_the_handover")
         return n > 0, "%d raw parts of the killed Connect had no flows_5m part at the handover: %s; %s before it" % (
@@ -3044,7 +3193,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
          else 1500000 if "RECORDS" not in os.environ and (
              fault == "replay-late" or fault in REBALANCE_FAULTS + ("ch-kill", "mv-fail-handover") and MODE == "exactly-once")
          else 600000 if "RECORDS" not in os.environ and (
-             (fault in ("stall", "keeper-stall", "keeper-stall-nodedup", "mv-fail-transient", "mv-fail-data", "replica-down-wait", "replica-down-timeout") and MODE == "exactly-once")
+             (fault in ("stall", "keeper-stall", "keeper-stall-nodedup", "mv-fail-transient", "mv-fail-data", "replica-down-wait", "replica-down-timeout", "keeper-outage") and MODE == "exactly-once")
              # connect-kill freezes Connect while it is still inserting: at-least-once stores 150k before that too
              # replay-late too, after a second Connect has joined: 150k are all committed by then
              or fault in ("connect-kill", "replay-late"))
@@ -3080,6 +3229,7 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
                  "keeper-unknown": lambda: fault_keeper_unknown(ds, info),
                  "sigterm-during-unknown-insert": lambda: fault_sigterm_unknown(ds, info, meter),
                  "catch-up": lambda: fault_catch_up(ds, info, meter),
+                 "keeper-outage": lambda: fault_keeper_outage(ds, info, meter),
                  "mv-fail-handover": lambda: fault_mv_fail_handover(ds, info, meter),
                  "mv-fail-transient": lambda: fault_mv_fail(ds, info, "transient"),
                  "mv-fail-data": lambda: fault_mv_fail(ds, info, "data"),
