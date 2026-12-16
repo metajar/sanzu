@@ -221,10 +221,16 @@ index 5fe4250..4fc6f8f 100644
  golang.org/x/tools v0.0.0-20191119224855-298f0cb1881e/go.mod h1:b+2E5dAYhXwXZwtnZ6UAqBI28+e2cm9otk0dWdXHAEo=
  golang.org/x/tools v0.1.12/go.mod h1:hNGJHUnrk76NpqgfD5Aqm5Crs+Hm0VOH/i9J2+nxYbc=
 diff --git a/pkg/goflow2/app/app.go b/pkg/goflow2/app/app.go
-index a275374..0b0b88c 100644
+index a275374..eddb505 100644
 --- a/pkg/goflow2/app/app.go
 +++ b/pkg/goflow2/app/app.go
-@@ -15,6 +15,7 @@ import (
+@@ -1,3 +1,5 @@
++// Modified by the Sanzu project (github.com/metajar/sanzu), see goflow2/README.md.
++
+ package app
+ 
+ import (
+@@ -15,6 +17,7 @@ import (
  	"github.com/netsampler/goflow2/v2/pkg/goflow2/httpserver"
  	"github.com/netsampler/goflow2/v2/pkg/goflow2/listen"
  	"github.com/netsampler/goflow2/v2/pkg/goflow2/logging"
@@ -232,7 +238,7 @@ index a275374..0b0b88c 100644
  	"github.com/netsampler/goflow2/v2/utils/debug"
  )
  
-@@ -158,6 +159,13 @@ func (a *App) Wait() <-chan error {
+@@ -158,6 +161,13 @@ func (a *App) Wait() <-chan error {
  func (a *App) Shutdown(ctx context.Context) {
  	a.collecting.Store(false)
  
@@ -248,10 +254,12 @@ index a275374..0b0b88c 100644
  	if err := a.transport.Close(); err != nil {
 diff --git a/transport/kafka/duplicates_test.go b/transport/kafka/duplicates_test.go
 new file mode 100644
-index 0000000..6daba26
+index 0000000..7e4344c
 --- /dev/null
 +++ b/transport/kafka/duplicates_test.go
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,313 @@
++// Added by the Sanzu project (github.com/metajar/sanzu), see goflow2/README.md.
++
 +package kafka
 +
 +import (
@@ -564,10 +572,13 @@ index 0000000..6daba26
 +	}
 +}
 diff --git a/transport/kafka/kafka.go b/transport/kafka/kafka.go
-index 8faa0a5..0f675d7 100644
+index 8faa0a5..90c9ac0 100644
 --- a/transport/kafka/kafka.go
 +++ b/transport/kafka/kafka.go
-@@ -2,6 +2,7 @@
+@@ -1,7 +1,10 @@
++// Modified by the Sanzu project (github.com/metajar/sanzu), see goflow2/README.md.
++
+ // Package kafka implements a Kafka transport using sarama.
  package kafka
  
  import (
@@ -575,7 +586,7 @@ index 8faa0a5..0f675d7 100644
  	"crypto/tls"
  	"crypto/x509"
  	"encoding/pem"
-@@ -9,15 +10,30 @@ import (
+@@ -9,15 +12,30 @@ import (
  	"flag"
  	"fmt"
  	"io"
@@ -607,7 +618,7 @@ index 8faa0a5..0f675d7 100644
  )
  
  // KafkaDriver sends formatted messages to Kafka topics.
-@@ -40,9 +56,37 @@ type KafkaDriver struct {
+@@ -40,9 +58,37 @@ type KafkaDriver struct {
  	kafkaVersion          string
  	kafkaCompressionCodec string
  
@@ -647,7 +658,7 @@ index 8faa0a5..0f675d7 100644
  
  	errors chan error
  }
-@@ -111,6 +155,18 @@ func (d *KafkaDriver) Prepare() error {
+@@ -111,6 +157,18 @@ func (d *KafkaDriver) Prepare() error {
  	flag.IntVar(&d.kafkaFlushBytes, "transport.kafka.flushbytes", int(sarama.MaxRequestSize), "Kafka flush bytes")
  	flag.DurationVar(&d.kafkaFlushFrequency, "transport.kafka.flushfreq", time.Second*5, "Kafka flush frequency")
  
@@ -666,7 +677,7 @@ index 8faa0a5..0f675d7 100644
  	flag.BoolVar(&d.kafkaHashing, "transport.kafka.hashing", false, "Enable partition hashing")
  
  	flag.StringVar(&d.kafkaVersion, "transport.kafka.version", "2.8.0", "Kafka version")
-@@ -133,13 +189,45 @@ func (d *KafkaDriver) Init() error {
+@@ -133,13 +191,45 @@ func (d *KafkaDriver) Init() error {
  
  	kafkaConfig := sarama.NewConfig()
  	kafkaConfig.Version = kafkaConfigVersion
@@ -713,7 +724,7 @@ index 8faa0a5..0f675d7 100644
  	if d.kafkaCompressionCodec != "" {
  		/*
  			// when upgrading sarama, replace with:
-@@ -268,26 +356,70 @@ func (d *KafkaDriver) Init() error {
+@@ -268,26 +358,70 @@ func (d *KafkaDriver) Init() error {
  	}
  	d.producer = kafkaProducer
  
@@ -767,13 +778,13 @@ index 8faa0a5..0f675d7 100644
 +				if !ok {
 +					failures = nil
 +					continue
-+				}
+ 				}
 +				// Every ProducerError is one flow sarama has given up on.
 +				d.mu.Lock()
 +				if !d.abandoned {
 +					d.failed++
 +					d.drop(1)
- 				}
++				}
 +				d.mu.Unlock()
  				select {
 -				case d.errors <- err:
@@ -796,7 +807,7 @@ index 8faa0a5..0f675d7 100644
  			}
  		}
  	}()
-@@ -297,21 +429,113 @@ func (d *KafkaDriver) Init() error {
+@@ -297,21 +431,113 @@ func (d *KafkaDriver) Init() error {
  
  // Send publishes a message to Kafka.
  func (d *KafkaDriver) Send(key, data []byte) error {
@@ -918,10 +929,12 @@ index 8faa0a5..0f675d7 100644
  
 diff --git a/transport/kafka/resilience_test.go b/transport/kafka/resilience_test.go
 new file mode 100644
-index 0000000..45a6661
+index 0000000..a37ff26
 --- /dev/null
 +++ b/transport/kafka/resilience_test.go
-@@ -0,0 +1,315 @@
+@@ -0,0 +1,317 @@
++// Added by the Sanzu project (github.com/metajar/sanzu), see goflow2/README.md.
++
 +package kafka
 +
 +import (
@@ -1238,10 +1251,12 @@ index 0000000..45a6661
 +	})
 +}
 diff --git a/transport/kafka/scram_client.go b/transport/kafka/scram_client.go
-index 5c38e0f..8842218 100644
+index 5c38e0f..3248cb1 100644
 --- a/transport/kafka/scram_client.go
 +++ b/transport/kafka/scram_client.go
-@@ -1,6 +1,6 @@
+@@ -1,6 +1,8 @@
++// Modified by the Sanzu project (github.com/metajar/sanzu), see goflow2/README.md.
++
  package kafka
  
 -// From https://github.com/Shopify/sarama/blob/main/examples/sasl_scram_client/scram_client.go

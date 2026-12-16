@@ -23,6 +23,12 @@ Every image and plugin the repo uses, pinned exactly. Update a version here and 
 | Kafka exporter | `danielqsj/kafka-exporter:v1.11.0` | `monitoring.yaml` (`kafka-exporter`) | Kafka brokers expose only JMX; this gives broker, offset and consumer-group lag metrics. v1.12.0 was one week old on 2026-12-05, so the previous release is pinned. Runs with `--kafka.version=3.9.0` against Kafka 4.4 (checked live). Picked in the monitoring task. |
 | ClickHouse datasource plugin | `grafana-clickhouse-datasource@4.25.0` | `grafana.yaml` (`GF_PLUGINS_PREINSTALL_SYNC`) | Official ClickHouse plugin, installed when Grafana starts (needs network access on first start). |
 
+## Licence texts in the published images
+
+`sanzu-connect` and `sanzu-goflow2` carry `/licenses`: the licence and notice files of every Go module linked into the program and of Go, `INDEX.tsv` (module, version, licences, files, source) and `README.txt` (upstream version, changed files, base image and its packages, and where the sources are). The image build collects them (`enrichers/licences/`), from the sources it compiles, and fails if the index differs from the binary, if the image's licences label differs from the index, on a module without a licence file or with a text the tool does not know, and on a licence other than Apache-2.0, BSD, MIT or ISC. `tests/licences_image.sh` (in `make test-enrichers`) checks the finished images.
+
+**An exception is a licensing decision, not a build fix.** It goes into `enrichers/licences/connect.json` or `goflow2.json` as one module and one licence with its reason (`composite`, for a file that holds terms the tool does not know, also with the file's sha256: read the file first). An exception that no longer applies fails the build. A `licenses/` directory in a module's root must be named there under `extra`. After a change of dependencies the licences label may need the new value the failing build prints (`IMAGE_LICENSES` in the two Dockerfiles). A new release changes `ARG SANZU_RELEASE` in both (`make test-release` checks).
+
 ## Kubernetes (`deploy/helm/`)
 
 The chart reuses the runtime images above (ClickHouse, Keeper, goflow2 and its node-exporter sidecar, Grafana and its plugin) from `deploy/helm/sanzu/values.yaml` `images:`. Connect is the Sanzu build, `images.connect: ghcr.io/metajar/sanzu-connect` tagged with the chart's `appVersion` (see [deploy/helm/README.md](../deploy/helm/README.md#connect-image); the stock image is refused at render time). Kubernetes adds:

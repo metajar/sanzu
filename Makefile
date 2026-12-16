@@ -65,6 +65,7 @@ enrichers-gen: ## Write everything derived from the enrichers: imports, YAML, mi
 test-enrichers: ## Enricher checks without a stack: Go vet/test -race, licences, broken sources, hit-path gate, a new enricher's Go checks
 	tests/enrichers_unit.sh
 	tests/enrichers_license.sh
+	tests/licences_image.sh
 	tests/enrichers_degraded.sh
 	tests/enrichers_gate.sh
 	tests/enrichers_newcomer.sh quick

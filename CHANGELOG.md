@@ -7,6 +7,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follo
 
 ## [Unreleased]
 
+### Added
+
+- The `sanzu-connect` and `sanzu-goflow2` images carry `/licenses`: the licence texts of everything linked, an index with the sources, and a README; built by a tool that fails on a licence nobody has decided on.
+
 ## [0.2.0] - 2026-12-12
 
 Upgrading from 0.1.1: follow [docs/upgrade-0.2.0.md](docs/upgrade-0.2.0.md).
