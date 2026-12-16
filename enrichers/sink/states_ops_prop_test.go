@@ -1749,3 +1749,119 @@ func TestReuseBelowOwnOKIsAViolation(t *testing.T) {
 		})
 	}
 }
+
+// holeLoop: the two situations of "a number is never used again", the same in the intact sink and every variant (own
+// random source). The operator deletes one committed unit of a cell, rows of the rollups too, and the INSERT log is lost
+// on every replica. Either the cell's newest top unit goes while Connect keeps running (the process that wrote it must
+// still hold: R5), or a unit below the top goes and every process is restarted (only the hole in raw is left: R3).
+func (s *statesSim) holeLoop() {
+	defer s.loops.Done()
+	r := rand.New(rand.NewSource(s.st.seed*9176 + 7))
+	for s.nap(2*time.Minute + time.Duration(r.Int63n(int64(20*time.Minute)))) {
+		top := r.Intn(2) == 0
+		pick := r.Intn(1 << 20)
+		select {
+		case s.ops <- struct{}{}:
+		default:
+			continue // an operator action runs
+		}
+		s.deleteUnit(top, pick)
+		<-s.ops
+	}
+}
+
+func (s *statesSim) deleteUnit(top bool, pick int) {
+	committed := map[int32]int64{}
+	s.mu.Lock()
+	for p, kp := range s.kparts {
+		committed[int32(p)] = kp.committed
+	}
+	s.mu.Unlock()
+	f := s.fake
+	f.mu.Lock()
+	g := f.maxGen()
+	high := map[cellGen]uint32{}
+	open := map[cellGen]map[uint32]bool{} // units with a row whose offset is not committed yet: left alone
+	newest := map[cellGen]time.Time{}
+	var order []cellGen
+	for _, p := range f.parts {
+		if !p.inKeeper || p.unit == 0 || len(p.rows) == 0 || p.gen != g {
+			continue
+		}
+		c := cellGen{p.rows[0].p, p.day, p.shard, p.gen}
+		if high[c] == 0 {
+			order = append(order, c)
+			open[c] = map[uint32]bool{}
+		}
+		if p.unit >= high[c] {
+			high[c], newest[c] = p.unit, p.created
+		}
+		for _, x := range p.rows {
+			if x.o >= committed[x.p] {
+				open[c][p.unit] = true
+			}
+		}
+	}
+	var cell cellGen
+	var unit uint32
+	if top {
+		var at time.Time
+		for _, c := range order {
+			if !open[c][high[c]] && newest[c].After(at) {
+				cell, unit, at = c, high[c], newest[c]
+			}
+		}
+	} else {
+		var ok []cellGen
+		for _, c := range order {
+			if high[c] > 1 && !open[c][high[c]-1] {
+				ok = append(ok, c)
+			}
+		}
+		if len(ok) > 0 {
+			cell = ok[pick%len(ok)]
+			unit = high[cell] - 1
+		}
+	}
+	if unit == 0 {
+		f.mu.Unlock()
+		return
+	}
+	gone := f.deleteWhere(true, func(p *fpart, _ frow) bool {
+		return p.inKeeper && p.unit == unit && len(p.rows) > 0 && cellGen{p.rows[0].p, p.day, p.shard, p.gen} == cell
+	})
+	f.note("HOLE: unit %d of %+v deleted (top: %v), %d rows, and the INSERT log is lost", unit, cell, top, len(gone))
+	f.mu.Unlock()
+	if len(gone) == 0 {
+		return
+	}
+	for _, rep := range f.allReplicas() {
+		f.loseLogs(rep, time.Time{}, time.Now().Add(time.Hour))
+	}
+	s.replay(gone, false)
+	if top {
+		s.reach.add("hole_top_unit_deleted", 1)
+		return
+	}
+	s.reach.add("hole_middle_unit_deleted", 1)
+	for i := range s.slots {
+		s.mu.Lock()
+		on := s.live[i]
+		s.mu.Unlock()
+		if on {
+			s.end(i, false)
+		}
+	}
+	s.server.Wait()
+	s.mu.Lock()
+	for p := range s.kparts {
+		s.kparts[p].owner = -1
+	}
+	s.mu.Unlock()
+	for i := range s.slots {
+		s.start(i)
+	}
+	for p := range s.kparts {
+		s.handoff(int32(p), -1)
+	}
+}

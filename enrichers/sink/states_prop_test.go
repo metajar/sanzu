@@ -150,7 +150,9 @@ type statesScenario struct {
 	// rows then carry times of the scenario's own span (time_received is about the time the row is written), so that
 	// hours end while the log is still written. earlyRebuild: the broken variant, without the 60 minutes of quiet.
 	rebuild, earlyRebuild bool
-	rawSafe               bool // this run only: raw parts survive a crash (as SANZU_DISK_LOSS=rollups)
+	// holes: now and then a committed unit is deleted and the INSERT log lost (holeLoop): what R3 and R5 are about
+	holes   bool
+	rawSafe bool // this run only: raw parts survive a crash (as SANZU_DISK_LOSS=rollups)
 }
 
 // statesMixOld (SANZU_MIX=old) selects the event mix and draws of the sweep before d806630: 2-5 events per seed, the
@@ -229,6 +231,9 @@ func randStates(seed int64) statesScenario {
 	}
 	if rr := rand.New(rand.NewSource(sc.seed*71 + 5)); !statesMixOld && !noRebuild && (rr.Intn(3) == 0 || forceRebuild) {
 		sc.rebuild = true
+	}
+	if hr := rand.New(rand.NewSource(sc.seed*9176 + 3)); !statesMixOld && hr.Intn(3) == 0 {
+		sc.holes = true // own source: no other draw moves
 	}
 	return sc
 }
@@ -908,6 +913,10 @@ func (s *statesSim) run() []string {
 	if s.st.rebuild {
 		s.loops.Add(1)
 		go s.rebuildLoop()
+	}
+	if s.st.holes {
+		s.loops.Add(1)
+		go s.holeLoop()
 	}
 	s.loops.Add(1)
 	go s.onCall()
