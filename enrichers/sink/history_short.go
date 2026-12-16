@@ -76,7 +76,7 @@ func (s *Sink) historyShort(ctx context.Context, h *shardHistory, shard int, k h
 	s.historyRead("units_short")
 	s.cfg.Log.Warn("sink: the INSERT log (system.query_log) does not reach back as far as needed, and INSERTs of this cell are in no server's log. "+
 		"Units that only they used are not noticed if they are missing from raw: raise the generation after every delete. "+
-		"Was system.query_log renamed to query_log_0 (a new TTL, an upgrade), or is its TTL below 4 days?",
+		"Was system.query_log renamed to query_log_0 (a new TTL, an upgrade), or is its TTL below 5 days?",
 		"servers", strings.Join(short, ", "), "needed_from", need.UTC().Format(time.RFC3339),
 		"shard", shard, "partition", k.p, "day", k.day, "first_logged", h.low[k])
 }
