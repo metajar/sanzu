@@ -45,6 +45,8 @@ test: ## Unit-level checks that need no running stack
 	tests/connect_patches.sh
 	cd enrichers/build/bento && go test -count=1 -run TestBentoForms ./flow/
 	tests/site_check.sh
+	tests/doc_markers.sh --selftest
+	tests/doc_markers.sh
 	python3 tests/provenance.py --static
 	tests/migrations_mv_alter.sh
 	tests/sink_generation.sh static
