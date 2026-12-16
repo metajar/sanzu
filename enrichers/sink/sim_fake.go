@@ -132,6 +132,10 @@ type fakeCH struct {
 	logs serverLogs
 	// truth: what happened to every rollup push (sim_truth.go)
 	truth *truth
+	// rawRecordLost: when a fault took raw's deduplication record of a token (not the table's own eviction); dupHealed:
+	// the rows that dupRecordLostHealed excused (sim_ops.go)
+	rawRecordLost map[bkey][]time.Time
+	dupHealed     map[identity]bool
 	// script (test hook): forces the outcome of an INSERT before the random faults are drawn
 	script func(req InsertRequest) *scripted
 	// mislabel (test hook): the identity a row is stored under (its JSON says another partition,

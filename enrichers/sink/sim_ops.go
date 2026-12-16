@@ -477,6 +477,77 @@ func (f *fakeCH) dupSilentLost(id identity) bool {
 	return ok && f.noRaiseAfter(f.truth.silentLostAt, c)
 }
 
+// noteRecordLost: a fault took raw's record of the token at that time. Caller holds f.mu.
+func (f *fakeCH) noteRecordLost(k bkey, at time.Time) {
+	if f.rawRecordLost == nil {
+		f.rawRecordLost = map[bkey][]time.Time{}
+	}
+	f.rawRecordLost[k] = append(f.rawRecordLost[k], at)
+}
+
+// raisedBetween: a generation above gen showed on its first replica in (from, to].
+func (f *fakeCH) raisedBetween(gen uint32, from, to time.Time) bool {
+	first := map[uint32]time.Time{}
+	for _, r := range f.logs.gens {
+		if t, ok := first[r.gen]; !ok || r.at.Before(t) {
+			first[r.gen] = r.at
+		}
+	}
+	for g, t := range first {
+		if g > gen && t.After(from) && !t.After(to) {
+			return true
+		}
+	}
+	return false
+}
+
+// dupRecordLostHealed (class dup_record_lost_healed): raw holds the row more than once because Keeper lost raw's
+// deduplication record of a stored part and the part's identical INSERT was sent again before the operator raised the
+// generation, which the runbook demands after such a loss. All of: every copy has the same token; between each copy and
+// the next one a fault took raw's record of it; no raise for the cell between that loss and the next copy; the copies
+// hold the same rows; every rollup holds the row exactly as often as raw. Any other DUP stays a failure. A row that it
+// excuses is noted: check() does not judge its rollups a second time.
+func (f *fakeCH) dupRecordLostHealed(id identity) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var copies []*fpart
+	for _, p := range f.parts {
+		if p.inKeeper && slices.ContainsFunc(p.rows, func(r frow) bool { return r.p == id.p && r.o == id.o && r.t == id.t }) {
+			copies = append(copies, p)
+		}
+	}
+	if len(copies) < 2 {
+		return false
+	}
+	slices.SortFunc(copies, func(a, b *fpart) int { return a.id - b.id }) // the order in which they were committed
+	k := bkey{copies[0].shard, copies[0].day, copies[0].token}
+	ct, ok := parseClaimToken(k.token)
+	if !ok {
+		return false
+	}
+	for i, p := range copies[1:] {
+		prev := copies[i]
+		if (bkey{p.shard, p.day, p.token}) != k || !slices.Equal(p.rows, prev.rows) {
+			return false
+		}
+		if !slices.ContainsFunc(f.rawRecordLost[k], func(lost time.Time) bool {
+			return lost.After(prev.created) && lost.Before(p.created) && !f.raisedBetween(ct.gen, lost, p.created)
+		}) {
+			return false
+		}
+	}
+	for j := range f.rollup {
+		if int(f.rollup[j][id]) != len(copies) {
+			return false
+		}
+	}
+	if f.dupHealed == nil {
+		f.dupHealed = map[identity]bool{}
+	}
+	f.dupHealed[id] = true
+	return true
+}
+
 // diskLostCell: a unit reused as reuse_failed_row_disk_lost, with the rows it carried when they were lost.
 type diskLostCell struct {
 	k    bkey
