@@ -1,9 +1,9 @@
 # Kafka keeps flows-raw longer than the exactly-once sink accepts rows (raw TTL 360 h - 48 h): a late replay would be dead-lettered.
-# expect: lower it to at most 287
+# expect: lower it to at most 281
 connect:
   sampleData: true
   delivery: exactly-once
 kafka:
   topics:
     flowsRaw:
-      retentionHours: 288
+      retentionHours: 282

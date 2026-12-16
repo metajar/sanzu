@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kafka retention of flows-raw against the exactly-once sink's age limit, max(raw TTL - 48 h, 60 h) (sanzu.connect.validate).
+"""Kafka retention of flows-raw, plus one segment, against the exactly-once sink's age limit, max(raw TTL - 48 h, 60 h) (sanzu.connect.validate).
 
 The chart reads the raw TTL from the migrations. Rendered here from temporary chart copies: the longest retention that still
 renders, the first that does not and its message, and that the limit follows a migration that changes the TTL.
@@ -13,7 +13,7 @@ import tempfile
 import lib
 
 t = lib.Checks()
-MARGIN = 24
+MARGIN = 24 + 6  # one segment of flows-raw (segment.ms) on top
 
 
 def render(chart, hours, delivery="exactly-once"):

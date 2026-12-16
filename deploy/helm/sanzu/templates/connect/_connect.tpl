@@ -63,6 +63,13 @@ default of the delivery mode (1Gi exactly-once: rows are held serialized and the
 {{- end -}}
 
 {{/*
+sanzu.kafka.flowsRawSegmentHours: hours after which flows-raw starts a new segment (segment.ms): 6, or the retention if that is shorter.
+*/}}
+{{- define "sanzu.kafka.flowsRawSegmentHours" -}}
+{{- min 6 (int .Values.kafka.topics.flowsRaw.retentionHours) -}}
+{{- end -}}
+
+{{/*
 sanzu.connect.rawTTLHours: after how many hours raw flows are deleted, read from the migrations (the last one that sets the TTL
 of sanzu.flows_local wins). A TTL changed by hand in ClickHouse is not seen here: Connect reads the real one and warns.
 */}}
@@ -105,13 +112,14 @@ sanzu.connect.validate: refuses combinations that would run wrong. Included by t
 {{- end -}}
 {{- /* The exactly-once output sends a row older than max(raw TTL - 48 h, 60 h) to flows-dlq (enrichers/sink/expired.go):
        raw's parts of that day may already be expiring. So Kafka must not keep records that long: a late replay of them
-       would be dead-lettered instead of stored. 24 h of margin, because Kafka deletes whole segments and so keeps records longer
-       than the retention. */ -}}
+       would be dead-lettered instead of stored. Kafka deletes whole segments, so a record stays for the retention plus one
+       segment (segment.ms, kafka/topics.yaml). 24 h of margin on top. */ -}}
 {{- $ttl := int (include "sanzu.connect.rawTTLHours" .) -}}
 {{- $cutoff := max (sub $ttl 48) 60 -}}
 {{- $ret := int .Values.kafka.topics.flowsRaw.retentionHours -}}
-{{- if ge (add $ret 24) $cutoff -}}
-{{- fail (printf "kafka.topics.flowsRaw.retentionHours (%d) is too long for exactly-once delivery: lower it to at most %d. Raw flows are deleted after %d h, so Connect sends rows older than %d h to the dead-letter topic, and Kafka retention + 24 h must stay below that" $ret (sub $cutoff 25) $ttl $cutoff) -}}
+{{- $seg := int (include "sanzu.kafka.flowsRawSegmentHours" .) -}}
+{{- if ge (add $ret $seg 24) $cutoff -}}
+{{- fail (printf "kafka.topics.flowsRaw.retentionHours (%d) is too long for exactly-once delivery: lower it to at most %d. Raw flows are deleted after %d h, so Connect sends rows older than %d h to the dead-letter topic, and Kafka retention + one segment (%d h) + 24 h must stay below that" $ret (sub $cutoff (add $seg 25)) $ttl $cutoff $seg) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

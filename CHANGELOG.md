@@ -79,9 +79,10 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
     `connect.sink.{maxRows,identicalRetryTimeout,visibilityTimeout,settle,maxInFlightRows,claimConcurrency}`;
     `connect.pipeline.inputBatchCount` and `inputBatchPeriod` are removed and fail the render. Render checks (exactly-once):
     `checkpointLimit` at least `blocks.count`; partitions x (ceil(`checkpointLimit` / `blocks.count`) + 1) at most 1024;
-    `retentionHours` + 24 h below the age from which rows are refused (raw TTL - 48 h: at most 287 h as shipped).
+    `retentionHours` + one segment + 24 h below the age from which rows are refused (raw TTL - 48 h: at most 281 h as shipped).
   - `flows-raw` starts a new Kafka segment every 6 hours (`segment.ms`, Docker and Helm), so 48 h retention means about
-    54 h at most; with Kafka's default of 7 days a quiet partition kept records much longer.
+    54 h at most. With Kafka's default of 7 days a partition with little traffic could keep records up to a week longer.
+    An existing topic gets the setting with the upgrade (`kafka-init` on Docker, the KafkaTopic on Helm).
   - Migration 0203 raises `replicated_deduplication_window` to 100,000 on `flows_local` and the rollup tables and
     re-creates `sanzu.flows` with sharding key `kafka_partition + kafka_offset`; migration 0204 adds
     `sanzu.provenance_check` (duplicate pairs per hour, refreshable view every 15 minutes, kept 30 days); migration 0205
