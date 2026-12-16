@@ -23,13 +23,16 @@ separately; an existing release needs its goflow2 Service deleted first,
       container, before Connect goes to 0 and before any version changes. Start the next one only after the upgrade. A replay row whose
       INSERT had an unknown outcome gets a new token after the upgrade and can be stored twice, and no check shows it.
 - [ ] **You changed how long raw flows are kept?** Migration `0213` sets it to 15 days, whatever it was. Right after the upgrade, set your own value again,
-      or ClickHouse deletes what is older (never less than 4.5 days; `<days>` is yours):
+      or ClickHouse deletes what is older (never less than 4.5 days; `<days>` is yours). Run both statements, in this order:
 
       ```sql
-      ALTER TABLE sanzu.flows_local ON CLUSTER 'sanzu'
-          MODIFY TTL time_received + INTERVAL 3 DAY TO VOLUME 'cold', time_received + INTERVAL <days> DAY DELETE
-          SETTINGS materialize_ttl_after_modify = 0
+      ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}' MODIFY SETTING materialize_ttl_recalculate_only = 1;
+      ALTER TABLE sanzu.flows_local ON CLUSTER '{cluster}'
+          MODIFY TTL time_received + INTERVAL 3 DAY TO VOLUME 'cold', time_received + INTERVAL <days> DAY DELETE;
       ```
+
+      The second one also gives the rows that are already stored your value; without the first it would rewrite them all
+      ([details](benchmarks/tiered-retention.md#changing-hot-days-or-raw-retention)).
 - [ ] You have read these **one-way changes**:
   - After migration `0213`, never `helm rollback` to a chart revision without tiered raw storage (and do not go back to the
     0.1.1 Docker files): ClickHouse cannot load `sanzu.flows_local` without the `sanzu_tiered` storage policy.

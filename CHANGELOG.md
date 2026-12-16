@@ -15,9 +15,8 @@ meanwhile (48 h by default). Two changes are one-way. Upgrading from 0.1.1: foll
 
 ### Before you upgrade
 
-- **Migration `0213` sets the retention of raw flows to 15 days, also if you had changed it.** To keep your own value, run this right
-  after the upgrade: `ALTER TABLE sanzu.flows_local ON CLUSTER 'sanzu' MODIFY TTL time_received + INTERVAL 3 DAY TO VOLUME 'cold',
-  time_received + INTERVAL <days> DAY DELETE SETTINGS materialize_ttl_after_modify = 0`. Never less than 108 hours (4.5 days).
+- **Migration `0213` sets the retention of raw flows to 15 days, also if you had changed it.** To keep your own value, run the two statements in
+  [Before you start](docs/upgrade-0.2.0.md#before-you-start) right after the upgrade. Otherwise ClickHouse deletes what is older than 15 days.
 - Finish any DLQ replay and delete its Job or container.
 - Stop Connect before the upgrade; old and new Connect writing the same partitions can store rows twice
   ([step 7](docs/upgrade-0.2.0.md#7-stop-connect)). The same holds for every later change of the delivery mode.
