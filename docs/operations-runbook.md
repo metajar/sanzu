@@ -323,15 +323,16 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
      ```sql
      SELECT kafka_partition, kafka_offset
-     FROM (SELECT hostName() AS server, kafka_partition, kafka_offset
-           FROM clusterAllReplicas('{cluster}', sanzu.flows_local)
-           WHERE time_received >= 'YYYY-MM-DD HH:00' AND time_received < 'YYYY-MM-DD HH:00' AND kafka_partition != 65535)
+     FROM clusterAllReplicas('{cluster}', view(
+         SELECT hostName() AS server, kafka_partition, kafka_offset
+         FROM sanzu.flows_local
+         WHERE time_received >= 'YYYY-MM-DD HH:00' AND time_received < 'YYYY-MM-DD HH:00' AND kafka_partition != 65535))
      GROUP BY kafka_partition, kafka_offset
      HAVING uniqExact(server) = 1 AND any(server) = 'THIS-SERVER'  -- its hostName()
      LIMIT 20;
      ```
 
-     It returns nothing when this case applies; any line means case 4. In doubt take 4: it costs only time, because rows still in raw are recognised and not stored again.
+     The query is for shards with two or more replicas: with one replica per shard every row matches. It returns nothing when this case applies; any line means case 4. In doubt take 4: it costs only time, because rows still in raw are recognised and not stored again.
   4. **This server holds rows the others lack:** those rows are lost with the restore, as if the server had been lost. Restore it, then follow steps 4 to 7 below (raise, set the consumer group back, start, audit and verify); no `--dropped-replica`, the server answers.
 
   Do not run `ATTACH PARTITION ALL` and do not attach its detached parts wholesale: they hold rows the other server already has. Keep `detached/` until the audit ends with 0.
@@ -347,8 +348,11 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 2. **Compare the servers of each shard, per table, before you restore anything.** Which server is in which shard: `system.clusters`. For raw:
 
    ```sql
-   SELECT hostName() AS server, toStartOfHour(time_received) AS hour, count() AS rows
-   FROM clusterAllReplicas('{cluster}', sanzu.flows_local) GROUP BY server, hour ORDER BY hour, server;
+   SELECT server, hour, rows
+   FROM clusterAllReplicas('{cluster}', view(
+       SELECT hostName() AS server, toStartOfHour(time_received) AS hour, count() AS rows
+       FROM sanzu.flows_local GROUP BY server, hour))
+   ORDER BY hour, server;
    ```
 
    Do the same for the five rollup tables (for `flows_1m_local`, `flows_5m_local` and `flows_1h_local` compare `sum(flow_count)`, not `count()`), for `sanzu.sink_generation` (`max(gen)`) and for `sanzu.schema_migrations` (rows). Note for each table and shard which server holds more; if in doubt, raw decides. `sanzu.sink_generation` is one table for the whole cluster: choose one server of all for it. Rollup hours older than raw keeps (15 days) cannot be rebuilt later.
@@ -361,7 +365,7 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
    For each table and shard run `SYSTEM RESTORE REPLICA <database>.<table>` **first on the server you chose**, wait until it has finished, then on the others. There are eight replicated tables: `flows_local`, the five rollup tables (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`, `flows_distinct_5m_local`, `flows_distinct_1h_local`), `sink_generation` and `schema_migrations` (if it stays read-only, the next migration run cannot record its versions). Done when the query returns nothing.
 
    **Do not run `ATTACH PARTITION ALL`, and do not attach the detached parts of a later server wholesale:** they hold rows the first server already has, and these would be stored twice. Keep `detached/` until the audit ends with 0.
-4. **Raise the generation:** `clickhouse/raise_generation.sh --docker --reason 'Keeper data lost'` (or `--helm --namespace NS --release NAME`). It refuses unless Connect and the DLQ replay are stopped, every replica answers, no replica has `sanzu.sink_generation` read-only, and no INSERT by `sanzu_ingest` runs ([what it checks](#what-raise_generationsh-checks)). Do not count on it to check the other tables: the query of step 3 must return nothing first.
+4. **Raise the generation:** `clickhouse/raise_generation.sh --docker --reason 'Keeper data lost'` (or `--helm --namespace NS --release NAME`). It refuses unless Connect and the DLQ replay are stopped, every replica answers, none of seven replicated tables (the six flow tables and `sink_generation`) is read-only on a server that answers, and no INSERT by `sanzu_ingest` runs ([what it checks](#what-raise_generationsh-checks)). `sanzu.schema_migrations` is not among the seven, so the query of step 3 must still return nothing first.
 5. **Set the consumer group back, so that rows only a later server had are read from Kafka again,** not from `detached/`. `--from` is the hour before the failure, or before the oldest hour in which the servers differed. Kafka keeps 48 h.
 
    ```sh
@@ -715,7 +719,7 @@ It looks 10 minutes before the hour (`--margin-minutes`), in case the collector'
 
 ### What `raise_generation.sh` checks
 
-`--reason` is stored in the table. It inserts a row into `sanzu.sink_generation` with `gen = greatest(now, max(gen) + 1)` (the unix time of the raise, so a restored backup cannot lead to an old value being used again) and `usable_from = now + --wait-minutes` (default 15, 0 to 1440). The 15 minutes cover a send of the old generation that is still in flight (30 s lookup age, up to 10 minutes of identical retries, 30 s INSERT) and leave no part young enough to be healed. It refuses to raise unless Connect and the DLQ replay are at 0, every replica answers and none runs an INSERT by `sanzu_ingest`, and it waits (`--confirm-seconds`, default 60) until every replica shows the new generation. `--check` runs the checks and raises nothing. The only line on stdout is the new generation. Exit status: 0 raised and shown everywhere; 2 usage or a missing tool; 3 Connect or a DLQ replay is not at 0 (nothing raised); 4 an INSERT by `sanzu_ingest` is running (nothing raised); 5 a check could not be made (nothing raised); **6 the INSERT was sent but not every replica is known to show it: do not start Connect; repair the replica and run it again** (one more raise does no harm).
+`--reason` is stored in the table. It inserts a row into `sanzu.sink_generation` with `gen = greatest(now, max(gen) + 1)` (the unix time of the raise, so a restored backup cannot lead to an old value being used again) and `usable_from = now + --wait-minutes` (default 15, 0 to 1440). The 15 minutes cover a send of the old generation that is still in flight (30 s lookup age, up to 10 minutes of identical retries, 30 s INSERT) and leave no part young enough to be healed. It refuses to raise unless Connect and the DLQ replay are at 0, every replica answers, none of seven replicated tables (`flows_local`, `flows_1m_local`, `flows_5m_local`, `flows_1h_local`, `flows_distinct_5m_local`, `flows_distinct_1h_local`, `sink_generation`; not `schema_migrations`) is read-only on it and none runs an INSERT by `sanzu_ingest` (a read-only table ends it, and `--check`, with exit 5, naming server and tables), and it waits (`--confirm-seconds`, default 60) until every replica shows the new generation. `--check` runs the checks and raises nothing. The only line on stdout is the new generation. Exit status: 0 raised and shown everywhere; 2 usage or a missing tool; 3 Connect or a DLQ replay is not at 0 (nothing raised); 4 an INSERT by `sanzu_ingest` is running (nothing raised); 5 a check could not be made (nothing raised); **6 the INSERT was sent but not every replica is known to show it: do not start Connect; repair the replica and run it again** (one more raise does no harm).
 
 The raise also goes above the highest generation found in raw. If the script warns that raw could not be read, run `clickhouse/raise_generation.sh --check` again once raw can be read. The raise and `--check` also compare the servers' clocks: more than 5 s apart they warn, more than 60 s apart they stop with exit 5 and nothing is raised. Fix the clocks (NTP) first. If it warns that reading the clocks took long, a server answered slowly and the clocks could not be compared exactly: run `--check` again when the servers are less busy.
 
