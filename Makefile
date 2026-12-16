@@ -52,6 +52,7 @@ test: ## Unit-level checks that need no running stack
 	tests/doc_markers.sh
 	python3 tests/provenance.py --static
 	tests/migrations_mv_alter.sh
+	python3 tests/migrate_runner.py
 	tests/sink_generation.sh static
 	tests/verify_rollups.sh static
 	tests/replay_offsets.sh static
@@ -154,6 +155,10 @@ test-exactly-once-schema: up ## Start the stack, then check the exactly-once sch
 .PHONY: test-provenance-cross-shard
 test-provenance-cross-shard: ## The provenance check over all shards (migration 0220) on three servers in one throwaway container (SLOW=1: also lagging replicas, +6 min)
 	tests/provenance_cross_shard.sh
+
+.PHONY: test-migrate-2shard
+test-migrate-2shard: ## Needs Docker, NOT run by make test/check: migrate.sh on 2 shards x 2 replicas in its own Compose project (the old runner shows the defect, the new one fixes it); tests/migrate_2shard.sh --help
+	tests/migrate_2shard.sh
 
 .PHONY: test-sink-generation
 test-sink-generation: up ## Start the stack, then check sanzu.sink_generation and clickhouse/raise_generation.sh: refusals, raise, a replica that does not follow (stops and restarts Connect; leaves the stack running)

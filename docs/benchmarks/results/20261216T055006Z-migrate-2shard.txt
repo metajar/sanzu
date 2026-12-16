@@ -1,0 +1,275 @@
+tests/migrate_2shard.sh --runner both, head 1d75c8e, 2026-12-16 05:50:06 to 05:54:50 UTC: exit 0, 74 checks passed, 0 failed, 284 s.
+Docker, 2 shards x 2 replicas, 1 Keeper, ClickHouse 26.8.55.16, tables empty but for test rows, no traffic, Connect not running.
+Memory of the five containers (docker stats, 23 samples, about every 10 s; the migrator container is not included): peak 1168 MiB in all, 351 MiB the largest.
+Not covered: Kubernetes, the Altinity operator, rows in quantity, a writing Connect.
+Output below, without Docker's lines about containers, volumes and networks.
+
+v0.1.1 has 4 migration files: 0001_flows.sql 0100_flows_1m.sql 0101_flows_5m.sql 0102_flows_1h.sql
+
+What this test needs (estimates, not measured):
+  Containers: 1 Keeper (mem_limit 512m) + 4 ClickHouse servers (mem_limit 2g each) = at most 8.5 GiB;
+              expect 2-3 GiB resident on an idle stack. One short-lived migrator container at a time.
+  Disk:       the image clickhouse/clickhouse-server:26.8.55.16 (already local if the Docker stack ran here) and under 2 GiB of volumes
+              (empty tables; removed with the project).
+  Ports:      127.0.0.1:28123 (HTTP) and 127.0.0.1:29000 (native) of clickhouse-01 only.
+  Project:    sanzu-migrate-2shard (network sanzu-migrate-2shard_default, volumes sanzu-migrate-2shard_*). Nothing else on this host is touched.
+  Time:       about 20-30 minutes in all: stack up 1-2 min (twice), each full migrator run over four
+              servers 1-3 min (every file, ON CLUSTER), five of them, the rest short.
+  CPU:        mostly idle; the migrations create their tables and run a few ALTERs.
+
+== 1. old runner (v0.1.1): the defect
+  migrate: runner=old CLICKHOUSE_HOST=clickhouse-01 dir=migrations
+    | migrate: applying 0001_flows.sql
+    | migrate: applying 0100_flows_1m.sql
+    | migrate: applying 0101_flows_5m.sql
+    | migrate: applying 0102_flows_1h.sql
+    | migrate: applying 0200_provenance.sql
+    | migrate: applying 0201_rollup_reconcile.sql
+    | migrate: applying 0202_rollup_reconcile_48h.sql
+    | migrate: applying 0203_exactly_once.sql
+    | migrate: applying 0204_provenance_check.sql
+    | migrate: applying 0205_block_number.sql
+    | migrate: applying 0211_distinct_sketch.sql
+    | migrate: applying 0212_addr_index.sql
+    | migrate: applying 0213_raw_tiered.sql
+    | migrate: applying 0214_distinct_5m_ttl.sql
+    | migrate: applying 0215_sanzu_unit.sql
+    | migrate: applying 0216_dedup_windows.sql
+    | migrate: applying 0217_sink_generation.sql
+    | migrate: applying 0218_distinct_reconcile.sql
+    | migrate: applying 0219_rollup_reconcile_exporters.sql
+    | migrate: applying 0300_enrich_customer.sql
+    | migrate: applying 0301_enrich_netbox_device.sql
+    | migrate: applying 0302_enrich_netbox_interface.sql
+    | migrate: applying 0303_enrich_rollups.sql
+    | migrate: done: 23 applied, 0 already applied
+  migrate: exit 0
+  ok:   old runner: first install through clickhouse-01 exits 0
+  ok:   old runner: clickhouse-01 (shard 1) holds every record
+  ok:   old runner: clickhouse-02 (shard 1) holds every record
+  ok:   old runner: DEFECT SHOWN: clickhouse-03 (shard 2) holds no record
+  ok:   old runner: DEFECT SHOWN: clickhouse-04 (shard 2) holds no record
+
+== 1b. shard 2 holds every record except 0203; the old runner through clickhouse-03
+  migrate: runner=old CLICKHOUSE_HOST=clickhouse-03 dir=migrations
+    | migrate: applying 0203_exactly_once.sql
+    | migrate: done: 1 applied, 22 already applied
+  migrate: exit 0
+  ok:   old runner: it ran 0203 again
+  ok:   old runner: DEFECT SHOWN: flows_local is back at window 100000
+  ok:   old runner: DEFECT SHOWN: flows_1m_local is back at window 100000
+  ok:   old runner: DEFECT SHOWN: flows_5m_local is back at window 100000
+  ok:   old runner: DEFECT SHOWN: flows_1h_local is back at window 100000
+  ok:   old runner: flows_distinct_5m_local stays at 250000
+  ok:   old runner: flows_distinct_1h_local stays at 250000
+
+== 2. new runner on the state above
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-03 dir=migrations
+    | migrate: cluster 'sanzu': 4 servers in 2 shards; statements run on clickhouse-01:9000
+    | migrate: shard 2 lacks 1 of 23 records, recording them on clickhouse-03:9000: 0203_exactly_once.sql 
+    | migrate: done: 0 applied, 23 already applied
+    | migrate: SCHEMA: sanzu.flows_1h_local on clickhouse-01:9000 (shard 1): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_1h_local on clickhouse-02:9000 (shard 1): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_1h_local on clickhouse-03:9000 (shard 2): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_1h_local on clickhouse-04:9000 (shard 2): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_1h_local: repair with: ALTER TABLE sanzu.flows_1h_local ON CLUSTER 'sanzu' MODIFY SETTING replicated_deduplication_window = 250000, replicated_deduplication_window_seconds = 3600;
+    | migrate: SCHEMA: sanzu.flows_1m_local on clickhouse-01:9000 (shard 1): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_1m_local on clickhouse-02:9000 (shard 1): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_1m_local on clickhouse-03:9000 (shard 2): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_1m_local on clickhouse-04:9000 (shard 2): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_1m_local: repair with: ALTER TABLE sanzu.flows_1m_local ON CLUSTER 'sanzu' MODIFY SETTING replicated_deduplication_window = 250000, replicated_deduplication_window_seconds = 3600;
+    | migrate: SCHEMA: sanzu.flows_5m_local on clickhouse-01:9000 (shard 1): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_5m_local on clickhouse-02:9000 (shard 1): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_5m_local on clickhouse-03:9000 (shard 2): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_5m_local on clickhouse-04:9000 (shard 2): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_5m_local: repair with: ALTER TABLE sanzu.flows_5m_local ON CLUSTER 'sanzu' MODIFY SETTING replicated_deduplication_window = 250000, replicated_deduplication_window_seconds = 3600;
+    | migrate: SCHEMA: sanzu.flows_local on clickhouse-01:9000 (shard 1): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_local on clickhouse-02:9000 (shard 1): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_local on clickhouse-03:9000 (shard 2): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_local on clickhouse-04:9000 (shard 2): replicated_deduplication_window 100000, seconds 3600; all six tables on every server must hold the same pair, at least 250000 / 3600 (highest found: 250000 / 3600)
+    | migrate: SCHEMA: sanzu.flows_local: repair with: ALTER TABLE sanzu.flows_local ON CLUSTER 'sanzu' MODIFY SETTING replicated_deduplication_window = 250000, replicated_deduplication_window_seconds = 3600;
+    | migrate: ERROR: the schema differs between servers (20 differences, listed above). Migrations may still have been applied and recorded; fix the schema, then run again.
+  migrate: exit 4
+  ok:   new runner: no file runs
+  ok:   new runner on the old state: clickhouse-01 holds exactly the expected records
+  ok:   new runner on the old state: clickhouse-02 holds exactly the expected records
+  ok:   new runner on the old state: clickhouse-03 holds exactly the expected records
+  ok:   new runner on the old state: clickhouse-04 holds exactly the expected records
+  ok:   new runner: the damage of the old runner is found (exit 4)
+  ok:   new runner: names flows_local
+  ok:   new runner: names flows_1m_local
+  ok:   new runner: names flows_5m_local
+  ok:   new runner: names flows_1h_local
+clickhouse-04	9000	0		3	2
+clickhouse-01	9000	0		2	2
+clickhouse-03	9000	0		1	0
+clickhouse-02	9000	0		0	0
+clickhouse-01	9000	0		3	0
+clickhouse-02	9000	0		2	0
+clickhouse-03	9000	0		1	0
+clickhouse-04	9000	0		0	0
+clickhouse-01	9000	0		3	0
+clickhouse-02	9000	0		2	0
+clickhouse-03	9000	0		1	0
+clickhouse-04	9000	0		0	0
+clickhouse-03	9000	0		3	0
+clickhouse-04	9000	0		2	0
+clickhouse-02	9000	0		1	0
+clickhouse-01	9000	0		0	0
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-01 dir=migrations
+    | migrate: cluster 'sanzu': 4 servers in 2 shards; statements run on clickhouse-01:9000
+    | migrate: done: 0 applied, 23 already applied
+    | migrate: schema: every server matches clickhouse-01:9000
+  migrate: exit 0
+  ok:   new runner: exit 0 after the ALTERs
+  ok:   new runner, after the ALTERs: the run printed no WARNING (a clean install must be quiet)
+
+== 3. a clean second run, through the other shard
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-03 dir=migrations
+    | migrate: cluster 'sanzu': 4 servers in 2 shards; statements run on clickhouse-01:9000
+    | migrate: done: 0 applied, 23 already applied
+    | migrate: schema: every server matches clickhouse-01:9000
+  migrate: exit 0
+  ok:   a second run exits 0 and runs nothing
+  ok:   no file ran
+  ok:   second run: the run printed no WARNING (a clean install must be quiet)
+
+== 4. one server stopped
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-03 dir=migrations
+    | migrate: ERROR: timed out after 20s waiting for replica clickhouse-04:9000 (shard 2)
+  migrate: exit 1
+  ok:   a stopped server: exit non-zero
+  ok:   a stopped server: it is named
+  ok:   a stopped server: nothing applied
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-01 dir=migrations
+    | migrate: cluster 'sanzu': 4 servers in 2 shards; statements run on clickhouse-01:9000
+    | migrate: done: 0 applied, 23 already applied
+    | migrate: schema: every server matches clickhouse-01:9000
+  migrate: exit 0
+  ok:   after the restart: exit 0
+
+== 5. shard 2 rebuilt empty, without its tables, then with them
+Going to remove sanzu-migrate-2shard-clickhouse-03-1, sanzu-migrate-2shard-clickhouse-04-1
+sanzu-migrate-2shard_clickhouse-03-data
+sanzu-migrate-2shard_clickhouse-03-cold
+sanzu-migrate-2shard_clickhouse-04-data
+sanzu-migrate-2shard_clickhouse-04-cold
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-01 dir=migrations
+    | migrate: cluster 'sanzu': 4 servers in 2 shards; statements run on clickhouse-01:9000
+    | migrate: ERROR: 0001_flows.sql is applied, but these servers have no sanzu.flows_local: clickhouse-03:9000(shard 2) clickhouse-04:9000(shard 2)
+    | migrate: Nothing was run and nothing was recorded. Old migrations are never replayed on a new server (ON CLUSTER would change the shards that are right): create the tables on it from a server that has them (on Kubernetes the Altinity operator copies the schema when it creates the server; otherwise copy the CREATE statements of every sanzu table), then run again. The records reach the new shard on that run.
+  migrate: exit 3
+  ok:   shard 2 without tables: exit 3
+  ok:   shard 2 without tables: names clickhouse-03
+  ok:   shard 2 without tables: nothing ran
+  ok:   shard 2 without tables: no started: row on shard 2
+  ok:   shard 2 without tables: no record on shard 2
+  ok:   shard 2 without tables: shard 1 unchanged
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-03 dir=migrations
+    | migrate: cluster 'sanzu': 4 servers in 2 shards; statements run on clickhouse-01:9000
+    | migrate: shard 2 lacks 23 of 23 records, recording them on clickhouse-03:9000: 0001_flows.sql 0100_flows_1m.sql 0101_flows_5m.sql 0102_flows_1h.sql 0200_provenance.sql 0201_rollup_reconcile.sql 0202_rollup_reconcile_48h.sql 0203_exactly_once.sql 0204_provenance_check.sql 0205_block_number.sql 0211_distinct_sketch.sql 0212_addr_index.sql 0213_raw_tiered.sql 0214_distinct_5m_ttl.sql 0215_sanzu_unit.sql 0216_dedup_windows.sql 0217_sink_generation.sql 0218_distinct_reconcile.sql 0219_rollup_reconcile_exporters.sql 0300_enrich_customer.sql 0301_enrich_netbox_device.sql 0302_enrich_netbox_interface.sql 0303_enrich_rollups.sql 
+    | migrate: done: 0 applied, 23 already applied
+    | migrate: schema: every server matches clickhouse-01:9000
+  migrate: exit 0
+  ok:   shard 2 with tables: exit 0
+  ok:   shard 2 with tables: no file ran
+  ok:   shard 2 rebuilt: clickhouse-01 holds exactly the expected records
+  ok:   shard 2 rebuilt: clickhouse-02 holds exactly the expected records
+  ok:   shard 2 rebuilt: clickhouse-03 holds exactly the expected records
+  ok:   shard 2 rebuilt: clickhouse-04 holds exactly the expected records
+  ok:   shard 2 rebuilt: the run printed no WARNING (a clean install must be quiet)
+
+== 6. a migration that fails on one shard half way
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-03 dir=half-migrations
+    | migrate: cluster 'sanzu': 4 servers in 2 shards; statements run on clickhouse-01:9000
+    | migrate: applying 0999_live_half.sql
+    | clickhouse-02	9000	0		3	0
+    | clickhouse-03	9000	60	Code: 60. DB::Exception: Could not find table: live_half. (UNKNOWN_TABLE) (version 26.8.55.16 (official build))	2	0
+    | clickhouse-04	9000	60	Code: 60. DB::Exception: Could not find table: live_half. (UNKNOWN_TABLE) (version 26.8.55.16 (official build))	1	0
+    | clickhouse-01	9000	0		0	0
+    | Received exception from server (version 26.8.55):
+    | Code: 60. DB::Exception: Received from clickhouse-01:9000. DB::Exception: There was an error on [clickhouse-03:9000]: Code: 60. DB::Exception: Could not find table: live_half. (UNKNOWN_TABLE) (version 26.8.55.16 (official build)). (UNKNOWN_TABLE)
+    | (query: -- live test: the table exists on the servers of shard 1 only, so this succeeds there and fails on shard 2.
+    | ALTER TABLE sanzu.live_half ON CLUSTER '{cluster}' ADD COLUMN IF NOT EXISTS b UInt8;)
+    | migrate: ERROR: migration 0999_live_half.sql failed (it is recorded as started; the next run reports it and runs it again)
+  migrate: exit 1
+  ok:   half way: exit non-zero
+  ok:   half way: clickhouse-01 holds started:0999_live_half.sql and no applied record
+  ok:   half way: clickhouse-02 holds started:0999_live_half.sql and no applied record
+  ok:   half way: clickhouse-03 holds started:0999_live_half.sql and no applied record
+  ok:   half way: clickhouse-04 holds started:0999_live_half.sql and no applied record
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-01 dir=half-migrations
+    | migrate: cluster 'sanzu': 4 servers in 2 shards; statements run on clickhouse-01:9000
+    | migrate: WARNING: 0999_live_half.sql was started at 2026-12-16 05:53:31 and never recorded as applied (a run stopped in it, or it is still running); it runs again now
+    | migrate: applying 0999_live_half.sql
+    | migrate: done: 1 applied, 23 already applied
+    | migrate: note: a mutation a migration started (for example MATERIALIZE in 0203, 0212) may still be running on the servers; it is not waited for
+    | migrate: schema: every server matches clickhouse-01:9000
+  migrate: exit 0
+  ok:   half way: the next run exits 0
+  ok:   half way: it reports the unfinished file with its time
+  ok:   half way: only that file ran
+  ok:   half way, repaired: clickhouse-01 holds exactly the expected records
+  ok:   half way, repaired: clickhouse-02 holds exactly the expected records
+  ok:   half way, repaired: clickhouse-03 holds exactly the expected records
+  ok:   half way, repaired: clickhouse-04 holds exactly the expected records
+
+== 7. the upgrade from the four files of 0.1.1
+  migrate: runner=old CLICKHOUSE_HOST=clickhouse-01 dir=v0.1.1-migrations
+    | migrate: applying 0001_flows.sql
+    | migrate: applying 0100_flows_1m.sql
+    | migrate: applying 0101_flows_5m.sql
+    | migrate: applying 0102_flows_1h.sql
+    | migrate: done: 4 applied, 0 already applied
+  migrate: exit 0
+  ok:   0.1.1: install with its own runner and four files exits 0
+  ok:   0.1.1: four records on shard 1, none on shard 2
+  ok:   0.1.1: shard 2 empty
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-03 dir=migrations
+    | migrate: cluster 'sanzu': 4 servers in 2 shards; statements run on clickhouse-01:9000
+    | migrate: shard 2 lacks 4 of 4 records, recording them on clickhouse-03:9000: 0001_flows.sql 0100_flows_1m.sql 0101_flows_5m.sql 0102_flows_1h.sql 
+    | migrate: applying 0200_provenance.sql
+    | migrate: applying 0201_rollup_reconcile.sql
+    | migrate: applying 0202_rollup_reconcile_48h.sql
+    | migrate: applying 0203_exactly_once.sql
+    | migrate: applying 0204_provenance_check.sql
+    | migrate: applying 0205_block_number.sql
+    | migrate: applying 0211_distinct_sketch.sql
+    | migrate: applying 0212_addr_index.sql
+    | migrate: applying 0213_raw_tiered.sql
+    | migrate: applying 0214_distinct_5m_ttl.sql
+    | migrate: applying 0215_sanzu_unit.sql
+    | migrate: applying 0216_dedup_windows.sql
+    | migrate: applying 0217_sink_generation.sql
+    | migrate: applying 0218_distinct_reconcile.sql
+    | migrate: applying 0219_rollup_reconcile_exporters.sql
+    | migrate: applying 0300_enrich_customer.sql
+    | migrate: applying 0301_enrich_netbox_device.sql
+    | migrate: applying 0302_enrich_netbox_interface.sql
+    | migrate: applying 0303_enrich_rollups.sql
+    | migrate: done: 19 applied, 4 already applied
+    | migrate: note: a mutation a migration started (for example MATERIALIZE in 0203, 0212) may still be running on the servers; it is not waited for
+    | migrate: schema: every server matches clickhouse-01:9000
+  migrate: exit 0
+  ok:   upgrade: exit 0
+  ok:   upgrade: the four old files do not run again
+  ok:   upgrade: every other file ran once
+  ok:   upgrade from 0.1.1: clickhouse-01 holds exactly the expected records
+  ok:   upgrade from 0.1.1: clickhouse-02 holds exactly the expected records
+  ok:   upgrade from 0.1.1: clickhouse-03 holds exactly the expected records
+  ok:   upgrade from 0.1.1: clickhouse-04 holds exactly the expected records
+  ok:   upgrade: flows_local ends at 250000
+  ok:   upgrade: flows_1m_local ends at 250000
+  ok:   upgrade: flows_5m_local ends at 250000
+  ok:   upgrade: flows_1h_local ends at 250000
+  ok:   upgrade: flows_distinct_5m_local ends at 250000
+  ok:   upgrade: flows_distinct_1h_local ends at 250000
+  migrate: runner=new CLICKHOUSE_HOST=clickhouse-01 dir=migrations
+    | migrate: cluster 'sanzu': 4 servers in 2 shards; statements run on clickhouse-01:9000
+    | migrate: done: 0 applied, 23 already applied
+    | migrate: schema: every server matches clickhouse-01:9000
+  migrate: exit 0
+  ok:   upgrade: a second run exits 0, runs nothing
+  ok:   nothing ran
+
+== result: 74 checks passed, 0 failed
