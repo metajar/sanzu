@@ -314,11 +314,21 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 
 **Panels.** *Read-only replicated tables*, *Keeper*.
 
-**Act.** Restore Keeper (quorum on Kubernetes). A replica that lost its metadata needs `SYSTEM RESTORE REPLICA <table>`.
+**Act.** Restore Keeper (quorum on Kubernetes); if it lost its data, stop Connect before that. Then tell two cases apart:
+
+- **One replica lost its metadata, Keeper still has the table and the other replica:** it needs `SYSTEM RESTORE REPLICA <table>`. The deduplication records are in Keeper.
+- **Keeper itself lost its data** (empty, or restored from an old snapshot): see **Keeper lost its data** below, and stop Connect before anything else.
 
 **After a Keeper outage of more than 10 minutes**, run `clickhouse/verify_rollups.sh` for the hours from the start of the outage until Connect has caught up (whole ended hours, not older than 6 days). `SanzuRollupMismatch` is the automatic signal. Why: parts of INSERTs that lost Keeper in their commit can be detached once Keeper is back, and the sink waits for such parts (reason `visibility`) rather than count them as stored ([delivery.md](delivery.md#how-it-works), item 7); a rollup cut off by the outage is healed or counted by the sink, and the check shows what it could not.
 
-**Keeper restored from an old snapshot** is outside supported operation: if you do it anyway and skip the raise (`clickhouse/raise_generation.sh`), rows can be stored twice.
+**Keeper lost its data** (exactly-once mode, unreleased; restoring an old snapshot is outside supported operation; the order below is from the code, not tested live). Its deduplication records are gone, and until the generation is raised a heal of the sink can send an identical INSERT again, up to about 50 minutes after the first one. No table remembers it then, so raw and the rollups take the rows a second time (shown in the simulator, not on real servers). So:
+
+1. **Stop Connect first** (scale to 0), and any DLQ replay.
+2. Restore the replicas: `SYSTEM RESTORE REPLICA <table>` where a replicated table is read-only, on every replica.
+3. Raise the generation: `clickhouse/raise_generation.sh --docker --reason 'Keeper data lost'` (or `--helm --namespace NS --release NAME`). It refuses unless Connect and the DLQ replay are stopped, every replica answers, no replica has `sanzu.sink_generation` read-only, and no INSERT by `sanzu_ingest` runs ([what it checks](#what-raise_generationsh-checks)). Do not count on it to check the other tables: restore them all first.
+4. Start Connect. It holds until the new generation is usable (15 minutes by default).
+
+**If rows were stored twice this way:** no counter of the sink shows it. [SanzuProvenanceDuplicates](#sanzuprovenanceduplicates) does, for the closed hour. `SanzuRollupMismatch` does not, because the rollups hold the rows twice too and agree with raw.
 
 ## SanzuClickHouseReplicationLag
 
@@ -680,7 +690,7 @@ Read-only. Only hours that have ended and are not older than 6 days (`flows_1m` 
 
   Otherwise: stop Connect, rebuild, raise, start.
 
-**Do not touch Keeper's deduplication records or `replicated_deduplication_window`.** Never clear the records, and never change the window on these tables while Connect runs, nor on one table and not the others: each table deduplicates only against its own records, and a raw block that is deduplicated still pushes its materialized views, so tables holding different records can double-count or shorten the rollups. The generation, not Keeper's records, is what makes a replay safe after Keeper lost its data or was restored from an old snapshot: raise it as above.
+**Do not touch Keeper's deduplication records or `replicated_deduplication_window`.** Never clear the records, and never change the window on these tables while Connect runs, nor on one table and not the others: each table deduplicates only against its own records, and a raw block that is deduplicated still pushes its materialized views, so tables holding different records can double-count or shorten the rollups. The generation, not Keeper's records, is what makes a replay safe after Keeper lost its data or was restored from an old snapshot: raise it, with Connect stopped first ([order](#sanzuclickhousereplicareadonly)). Rows stored twice before the raise show in [SanzuProvenanceDuplicates](#sanzuprovenanceduplicates) for the closed hour, not in `SanzuRollupMismatch`.
 
 **What can still go wrong** (the design's table; none of it is verified here):
 
