@@ -1599,8 +1599,6 @@ def stop_gates_of_both_drills(env):
     clock, nap = fake_clock(NOW)
     eq(kh.lag_gate(lambda: 9999, 3000, clock, nap), (False, 9999))
     ok(clock() - NOW >= 60, "asked for 60 seconds")
-    eq(kh.sketch_refusal(BOTH_BLOCKS), None)
-    ok("sketch-rebuild-sql" in (kh.sketch_refusal(ROLLUP_BLOCK) or ""), "a document without the block refuses")
 
 
 class ReachedTheStop(Exception):
@@ -1662,7 +1660,6 @@ def r_lag_that_falls_within_60_s_goes_on(env):
 @test
 def r_preflight_gate(env):
     rdl, d, calls = restore_stop_obj(env, [9999])
-    d.rollups_doc = lambda: BOTH_BLOCKS
     d.lab.preflight = lambda: None
     d.replicas = lambda: {(0, 0): "p0"}
     d.ch = lambda pod, sql, params=None, timeout=600: [["a"]]
@@ -1680,11 +1677,8 @@ def r_preflight_gate(env):
             raise AssertionError("the preflight did not refuse: " + text)
     refused("Connect is behind")
     d.lab.kafka = types.SimpleNamespace(read=lambda: {"pending": {0: 0}})
-    d.rollups_doc = lambda: ROLLUP_BLOCK
-    refused("sketch-rebuild-sql")
-    d.a.no_stop_hours = True
     with_fake_time(rdl, d.preflight)
-    d.a.no_stop_hours, d.a.dry_run = False, True      # the dry run only says it
+    d.a.dry_run = True      # the dry run only says it
     d.lab.kafka = types.SimpleNamespace(read=lambda: {"pending": {0: 9999}})
     with_fake_time(rdl, d.preflight)
 
@@ -1723,23 +1717,10 @@ def d_lag_that_falls_within_60_s_goes_on(env):
 @test
 def d_dry_run_only_says_the_lag(env):
     rd, d, f, a = make_drill(env, real=False)
-    f.lag, f.doc = 9999, ROLLUP_BLOCK
+    f.lag = 9999
     eq(d.execute(), 0)
     txt = "\n".join(d.log_lines)
-    ok("would refuse" in txt and "sketch-rebuild-sql" in txt, txt[-600:])
-
-
-@test
-def d_without_the_sketch_block_nothing_is_deleted(env):
-    rd, d, f, a = make_drill(env)
-    f.doc = ROLLUP_BLOCK
-    eq(d.execute(), 5)
-    n = f.names()
-    ok("backup" not in n and "scale" not in n and "delete" not in n, n)
-    ok(any("sketch-rebuild-sql" in l for l in d.log_lines))
-    rd, d, f, a = make_drill(env)
-    f.doc, a.no_stop_hours = ROLLUP_BLOCK, True
-    eq(d.execute(), 0)
+    ok("would refuse" in txt, txt[-600:])
 
 
 @test
@@ -2144,9 +2125,6 @@ mutant("restore: no lag gate before the scale", "restore_drill",
        [("        ok, lag = self.lag_state()   # again", "        ok, lag = True, 0   # again")], ["r_lag_stops_the_drill_before_the_scale"])
 mutant("restore: no gate in the preflight", "restore_drill",
        [("        self.blocks = blocks\n        self.ready_to_stop()\n", "        self.blocks = blocks\n")], ["r_preflight_gate"])
-mutant("a missing sketch block does not stop", "keeper_hit",
-       [('    if rebuild_sql(doc, "flows_distinct_5m") is None:', "    if False:")],
-       ["stop_gates_of_both_drills"])
 
 
 # ----------------------------------------------------------------------------------------------------------

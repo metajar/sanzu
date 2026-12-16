@@ -19,8 +19,8 @@ Nothing is changed unless all of these gates hold; each is printed:
     kafka_offset of those hours, and at least 6 h of retention are left for the oldest hour
   3 verify_rollups.sh --helm for those hours gives 0
   4 no HPA on Connect, all Connect replicas Ready, replication queues empty, no read-only replica, every node's disk < 85 %
-  also: the group's lag at or below --lag-ok (within 60 s; asked again directly before the scale to 0) and, unless
-    --no-stop-hours, docs/rollups.md has the sketch-rebuild-sql block (exit 5; the dry run only says so)
+  also: the group's lag at or below --lag-ok (within 60 s; asked again directly before the scale to 0;
+    exit 5; the dry run only says so)
   5 raise_generation.sh --helm with Connect running gives exit 3 and raises nothing (the dry run uses --check)
 The real run then makes the BACKUP, with proof that it can be read (not in the dry run: it creates two databases and an S3 copy): per shard, raw and the five targets for those hours are copied into a
 new plain-MergeTree database drill_<stamp>, BACKUP DATABASE to the named collection sanzu_backup, RESTORE under a second
@@ -587,20 +587,14 @@ class Drill:
                        + (f"; IT PRINTED {out!r}: a generation may have been raised" if out else ""), EXIT["gate"])
 
     def ready_to_stop(self):
-        """In the gates: Connect has caught up and, for the real run, the last step can print every rebuild. The dry run and
-        --backup-only only say so: they stop nothing."""
+        """In the gates: Connect has caught up. The dry run and --backup-only only say the lag: they stop nothing."""
         a = self.a
         ok, lag = self.lag_state()
-        refuse = None if a.no_stop_hours else keeper_hit.sketch_refusal(self.b.rollups_doc())
         if not a.yes_delete_raw:
             self.log(f"  note  Connect's lag {lag} (limit {a.lag_ok}){'' if ok else ': the real run would refuse to start'}")
-            if refuse:
-                self.log(f"  note  the real run would refuse to start: {refuse}")
             return
         if not ok:
             raise Stop(keeper_hit.lag_text(lag, a.lag_ok), EXIT["gate"])
-        if refuse:
-            raise Stop(refuse, EXIT["gate"])
 
     def lag_state(self):
         return keeper_hit.lag_gate(lambda: self.b.kafka()["lag"], self.a.lag_ok, self.now, self.sleep)

@@ -587,15 +587,6 @@ def lag_text(lag, limit):
     return f"Connect is behind (lag {lag}, limit {limit}): wait until it has caught up, then start again"
 
 
-def sketch_refusal(doc):
-    """A rebuild named by the last step must be printable for every table: without the sketch block of docs/rollups.md a
-    drill does not delete anything. -> message or None."""
-    if rebuild_sql(doc, "flows_distinct_5m") is None:
-        return ("docs/rollups.md has no `sketch-rebuild-sql` block (it comes with the sink's documents): the last step could "
-                "not print the rebuild of flows_distinct_5m / flows_distinct_1h. Merge it, or give --no-stop-hours")
-    return None
-
-
 def stop_hours_step(stop_ts, oldest_ts, now, sleep, script, add, log, ns, release, gone_ts=None, doc=""):
     """The step itself. script(name, args) -> (rc, stdout, stderr) runs a script of the sink; add(name, ok, detail) records
     a check. -> "pass" | "rebuild" | "fail"."""

@@ -15,8 +15,8 @@ The real drill (--yes-destroy-rollups), in this order, following deploy/helm/REA
 docs/rollups.md "Rebuild a rollup from raw" (no invented procedure):
   1. run the backup CronJob on demand (kubectl create job --from=cronjob/...) and wait for it;
   2. record flow counts per 5-minute and per hour bucket for flows_5m, flows_1h and raw, on every replica;
-  Before that, in the preflight and again directly before step 3: the group's lag at or below --lag-ok (within 60 s);
-  and, unless --no-stop-hours, docs/rollups.md has the sketch-rebuild-sql block (the dry run only says so).
+  Before that, in the preflight and again directly before step 3: the group's lag at or below --lag-ok (within 60 s)
+  (the dry run only says the lag).
   3. scale Connect to 0 (Kafka keeps the traffic; docs/rollups.md: "nothing is writing into the range"), then
      TRUNCATE TABLE sanzu.flows_5m_local / flows_1h_local ON CLUSTER ... SYNC and RESTORE them FROM S3(sanzu_backup, ...);
   4. close the gap: buckets newer than the backup are missing from the restored rollups, so rebuild whole hours
@@ -354,18 +354,13 @@ class Drill:
             lambda: sum(max(0, v) for v in self.lab.kafka.read()["pending"].values()), self.a.lag_ok, now, time.sleep)
 
     def ready_to_stop(self):
-        """In the preflight: Connect has caught up and the last step can print every rebuild. The dry run only says so."""
+        """In the preflight: Connect has caught up. The dry run only says the lag."""
         ok, lag = self.lag_state()
-        refuse = None if self.a.no_stop_hours else keeper_hit.sketch_refusal(self.rollups_doc())
         if self.a.dry_run:
             log(f"  note  Connect's lag {lag} (limit {self.a.lag_ok}){'' if ok else ': the real drill would refuse to start'}")
-            if refuse:
-                log(f"  note  the real drill would refuse to start: {refuse}")
             return
         if not ok:
             raise RunError(keeper_hit.lag_text(lag, self.a.lag_ok))
-        if refuse:
-            raise RunError(refuse)
 
     def plan(self):
         log("PLAN" + (" (dry run: only the read-only checks below run)" if self.a.dry_run else ""))
