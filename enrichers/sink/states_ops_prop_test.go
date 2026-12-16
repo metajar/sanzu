@@ -1979,6 +1979,10 @@ func (s *statesSim) raiseBehind(slot int) {
 		s.kparts[part].owner = -1
 	}
 	s.mu.Unlock()
+	// The runbook's script makes the generation usable 15 minutes after the raise, which covers an INSERT still on its
+	// way; 0 is for tests only. One minute after the old processes' last INSERT ended covers that here: the fake's part
+	// shows on the other replicas within its activation (5 s) and fetch lag (about 30 s).
+	time.Sleep(time.Minute)
 	s.fake.rebuildRollups()
 	s.raiseGen(0, time.Second)
 	s.reach.add("raise_behind_dropped_pushes", 1)

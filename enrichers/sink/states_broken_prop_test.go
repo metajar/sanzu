@@ -42,6 +42,8 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 		{"R4 the INSERT history alone", Variant{NoUnitHistory: true}, false, false, 3},
 		{"R3 smallest unused index", Variant{SmallestUnused: true}, false, false, 3},
 		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, false, false, 3},
+		// rare (about 5 of 250): it needs an unlisted part on one replica, a committed copy of the same rows on the other,
+		// and the next claim's answer missing just that replica; in every other case "not stored" is the right answer
 		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, false, false, 3},
 		{"a hold that does not mark its partition blocked (the unseen-hold watch)", Variant{SilentHold: true}, false, false, 3},
 		{"R4 without the QueryFinish filter", Variant{}, true, false, 3},
