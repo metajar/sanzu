@@ -50,6 +50,7 @@ type truth struct {
 	recordCleared map[pushKey]bool               // the deduplication record of the token was cleared on that rollup by a disk loss
 	replicaLost   map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
 	opDeleted     map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
+	diskLostReuse []diskLostCell                 // reuses excused as reuse_failed_row_disk_lost
 	failedRow     []failedRowCell                // reuses excused as reuse_failed_row_present: raw must be exact in their partition
 	rollupLostAt  map[identity]time.Time         // when a rollup lost the row's part
 	lostRows      []lostRow                      // rows that a rollup lost with the only copy of its part

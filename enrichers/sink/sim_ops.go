@@ -174,6 +174,10 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 			case f.noRaiseAfter(f.truth.replicaLost, c):
 				// SYSTEM DROP REPLICA lost committed rows of the very cell, no raise after: a residual of its own
 				rule = "reuse_failed_row_replica_lost"
+			case f.diskLostUnit(k, c):
+				// the rows of this very unit were lost with the disk (power cut, their only copy), no raise after the loss,
+				// and the only log evidence is the failed INSERT: the sink sends the same rows again under the same index
+				rule = "reuse_failed_row_disk_lost"
 			default:
 				f.truth.unnamed = append(f.truth.unnamed, fmt.Sprintf("REUSE %s: %s, but no rows of its cell were deleted, its partition dropped, or lost with a dropped replica, without a raise after", k.token, failedRowPresent))
 			}
@@ -378,4 +382,51 @@ func (f *fakeCH) dupSilentLost(id identity) bool {
 	}
 	c, ok := f.truth.silentLost[*tok]
 	return ok && f.noRaiseAfter(f.truth.silentLostAt, c)
+}
+
+// diskLostCell: a unit reused as reuse_failed_row_disk_lost, with the rows it carried when they were lost.
+type diskLostCell struct {
+	k    bkey
+	lost map[identity]bool
+}
+
+// diskLostUnit: every row of the unit k (this very unit, not just any of its cell) is in truth.diskRaws and no raise
+// followed the loss. It records the unit so that check() can verify that it carries no other rows afterwards. Caller
+// holds f.mu.
+func (f *fakeCH) diskLostUnit(k bkey, c cellGen) bool {
+	ids := f.truth.raw[k]
+	if len(ids) == 0 {
+		return false
+	}
+	lost := map[identity]bool{}
+	var last time.Time
+	for _, id := range ids {
+		at, ok := f.truth.diskRaws[id]
+		if !ok {
+			return false
+		}
+		lost[id] = true
+		if at.After(last) {
+			last = at
+		}
+	}
+	if !f.noRaiseAfter(map[cellGen]time.Time{c: last}, c) {
+		return false
+	}
+	f.truth.diskLostReuse = append(f.truth.diskLostReuse, diskLostCell{k, lost})
+	return true
+}
+
+// diskLostReuseOtherRows: the unit reused after a disk loss must carry exactly the rows that were lost (otherwise raw's
+// record of the old rows can drop the new ones: a different matter, reported as its own failure).
+func (t *truth) diskLostReuseOtherRows() (out []string) {
+	for _, d := range t.diskLostReuse {
+		for _, id := range t.raw[d.k] {
+			if !d.lost[id] {
+				out = append(out, fmt.Sprintf("REUSE %s: reuse_failed_row_disk_lost, but the unit carries row (%d,%d) that was not lost with the disk", d.k.token, id.p, id.o))
+				break
+			}
+		}
+	}
+	return out
 }

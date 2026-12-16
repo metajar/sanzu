@@ -723,6 +723,7 @@ func (h *harness) check() []string {
 		}
 	}
 	v = append(v, h.fake.truth.failedRowRawNotExact(v)...)
+	v = append(v, h.fake.truth.diskLostReuseOtherRows()...)
 	v = append(v, h.fake.watchViolations()...)
 	if len(v) > 12 {
 		sort.Strings(v)

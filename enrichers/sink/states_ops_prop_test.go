@@ -1317,3 +1317,54 @@ func TestRollupPartLogRowLost(t *testing.T) {
 		t.Error("the log shows no created part under the token, yet mvFromLogSQL says the pushes are shown")
 	}
 }
+
+// reuse_failed_row_disk_lost: every row of THIS unit was lost with the disk and no raise followed the loss. Another unit
+// of the same cell lost with the disk, or a raise after the loss, do not excuse it; the unit may carry no other rows.
+func TestReuseAfterADiskLossIsStrict(t *testing.T) {
+	day := 20260102
+	k := bkey{0, day, "flows-raw:0:d20260102:g5:u11:s1of1"}
+	other := bkey{0, day, "flows-raw:0:d20260102:g5:u12:s1of1"}
+	c := cellGen{0, day, 0, 5}
+	for _, tc := range []struct {
+		name      string
+		lostUnit  bool // the rows of k are in diskRaws
+		lostOther bool // only the rows of another unit of the cell are
+		raise     bool // a raise (generation 6) after the loss
+		want      bool
+	}{
+		{"this unit lost with the disk", true, false, false, true},
+		{"another unit of the same cell lost", false, true, false, false},
+		{"lost, then a raise", true, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeR(newVClock(), 1, 1, 1, faultCfg{rollups: 1})
+			now := f.clock.Now()
+			a, b := identity{0, 22, 100}, identity{0, 23, 101}
+			f.truth.raw[k] = []identity{a}
+			f.truth.raw[other] = []identity{b}
+			if tc.lostUnit {
+				f.truth.diskRaws[a] = now
+			}
+			if tc.lostOther {
+				f.truth.diskRaws[b] = now
+			}
+			if tc.raise {
+				f.logs.gens = append(f.logs.gens, genRow{replica: "ch-1-1", gen: 6, usable: now.Add(time.Minute), at: now.Add(time.Minute)})
+			}
+			f.mu.Lock()
+			got := f.diskLostUnit(k, c)
+			f.mu.Unlock()
+			if got != tc.want {
+				t.Errorf("excused %v, want %v", got, tc.want)
+			}
+		})
+	}
+	// the unit that carries another row than the lost one fails
+	var tr truth
+	a, b := identity{0, 22, 100}, identity{0, 23, 101}
+	tr.raw = map[bkey][]identity{k: {a, b}}
+	tr.diskLostReuse = []diskLostCell{{k, map[identity]bool{a: true}}}
+	if got := tr.diskLostReuseOtherRows(); len(got) != 1 {
+		t.Errorf("a unit with another row: %v, want one failure", got)
+	}
+}
