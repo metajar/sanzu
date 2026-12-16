@@ -117,7 +117,8 @@ def starved(queries, parts):
     made = {}
     for i in merge(queries, parts)[0].values():
         if i["process"]:
-            made.setdefault(i["token"], set()).update(i["made"])
+            # dropped as a duplicate: some part of this token is there, see maker_not_logged
+            made.setdefault(i["token"], set()).update(i["made"], [t for t in i["dropped"] if t != RAW])
     return sorted(t for t, tables in made.items() if RAW in tables and tables != set(TABLES))
 
 
@@ -200,7 +201,7 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
            "rows_sources_differ": sum(i["sources_differ"] for i in sent),
            "inserts_by_address": {a: sum(i["address"] == a for i in sent) for a in sorted({i["address"] for i in sent})},
            "sent_again_by_the_same_process": 0, "two_processes": 0, "different_rows": 0, "split": 0,
-           "equal_rows_split": 0, "same_process_split": 0, "rollup_without_a_part": 0, "created_twice": 0,
+           "equal_rows_split": 0, "same_process_split": 0, "rollup_without_a_part": 0, "maker_not_logged": 0, "created_twice": 0,
            "not_decidable": 0, "met": [], "wrong": {}, "wrong_at": [], "split_flows": {}, "split_tokens": [], "other_tokens": []}
     # how long after raw the rollup parts of one INSERT that created all six came: the gap another INSERT can get into
     whole = [i["made"] for i in sent if set(i["made"]) == set(TABLES)]
@@ -216,7 +217,11 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
         out["created_twice"] += any(len(m) > 1 for m in makers.values())
         split = [t for t in ROLLUPS if makers[RAW] and makers[t]
                  and {i["qid"] for i in makers[t]} != {i["qid"] for i in makers[RAW]}]
-        lacking = [t for t in ROLLUPS if makers[RAW] and not makers[t]]
+        # an INSERT that its time limit ends right after a commit has no part_log row for that part. A later INSERT whose
+        # block was dropped there proves that the part exists (seen 2026-12-16); who made it, the logs do not say
+        hidden = [t for t in ROLLUPS if makers[RAW] and not makers[t] and any(t in i["dropped"] for i in used)]
+        lacking = [t for t in ROLLUPS if makers[RAW] and not makers[t] and t not in hidden]
+        out["maker_not_logged"] += bool(hidden)
         out["rollup_without_a_part"] += bool(lacking)
         two = len({i["process"] for i in used}) > 1
         known = {i["rows"] for i in used if i["rows"] is not None}
@@ -232,10 +237,11 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
             kind = "same_process_split"
         if kind:
             out[kind] += 1
-        if not (kind or lacking or (two and unsure)):
+        if not (kind or lacking or hidden or (two and unsure)):
             continue
         first = makers[RAW][0] if makers[RAW] else None
-        entry = {"token": token, "kind": kind or ("not_decidable" if unsure else "rollup_without_a_part"), "inserts": [
+        entry = {"token": token, "kind": kind or (
+            "maker_not_logged" if hidden and not lacking else "not_decidable" if unsure else "rollup_without_a_part"), "inserts": [
             {k: i[k] for k in ("qid", "type", "rows", "rows_from", "ms", "address", "host")}
             | {"start": round(i["start"], 3), "created": sorted(i["made"]), "dropped": sorted(i["dropped"])} for i in used],
             "rollups": {}}
@@ -248,6 +254,8 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
                 out["split_flows"][t] = out["split_flows"].get(t, 0) + flows
         if lacking:
             entry["without_a_part"] = lacking
+        if hidden:
+            entry["maker_not_logged"] = hidden
         # a rollup that holds other flows than raw for the token: created by an INSERT with fewer or more rows, or by none
         for t, how in [(t, "short" if r["flows_against_raw"] < 0 else "over") for t, r in entry["rollups"].items()
                        if r["flows_against_raw"]] + [(t, "without a part") for t in lacking]:
@@ -298,9 +306,9 @@ def text(o):
            "raw part to the same INSERT's rollup parts, ms: first p50 %s p99 %s max %s, last p50 %s p99 %s max %s (%d INSERTs)"
            % (a["p50"], a["p99"], a["max"], b["p50"], b["p99"], b["max"], a["n"]),
            "beside them: not decidable %d, split with equal row counts (a heal) %d, split within one process %d, sent again "
-           "by the same process %d, a rollup without a part %d, a table with two created parts %d" % (
+           "by the same process %d, a rollup without a part %d, a rollup part whose maker is not logged %d, a table with two created parts %d" % (
                o["not_decidable"], o["equal_rows_split"], o["same_process_split"], o["sent_again_by_the_same_process"],
-               o["rollup_without_a_part"], o["created_twice"])]
+               o["rollup_without_a_part"], o["maker_not_logged"], o["created_twice"])]
     out.append("INSERTs of two processes with one token that met (the second arrived before the first one's last rollup part): "
                "%d, in %d of them raw's part was already there%s" % (
                    len(o["met"]), sum(m[3] for m in o["met"]), "" if o["met"] else ": THE CASE WAS NOT TESTED"))

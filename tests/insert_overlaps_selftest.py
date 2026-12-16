@@ -77,6 +77,13 @@ def met(b_start, first=p(A, 10.05, 21, early) + p(A, 10.9, 21, late)):
 
 
 check((met(10.5), met(10.01), met(10.95), met(30)), ([[402.0, True]], [[892.0, False]], [], []), "met")
+cut = p(A, 10.05, 21, early) + p(A, 20, 21, early + late[:1], error=o.DEDUPLICATED) + p(A, 20, 21, late[1:])
+r = o.classify([q(A, 10, 21)], cut)
+check((r["rollup_without_a_part"], r["maker_not_logged"], r["wrong"], o.starved([q(A, 10, 21)], cut)), (0, 0, {}, []), "one INSERT: nothing")
+cut = p(A, 10.05, 21, early) + p(B, 20, 21, early + late[:1], error=o.DEDUPLICATED) + p(B, 20, 21, late[1:])
+r = o.classify([q(A, 10, 21), q(B, 20, 21)], cut)
+check((r["rollup_without_a_part"], r["maker_not_logged"], r["wrong"], o.starved([q(A, 10, 21), q(B, 20, 21)], cut)), (0, 1, {}, []),
+      "a part whose NewPart is not logged, but which dropped a later block")
 check(o.by_kind({"met": [[1, 5, 9, True], [1, 15, 9, False]], "wrong_at": [[1, 15, "t", "short"]]}, [(1, "join"), (10, "kill")]),
       {"join": [1, 1, 0], "kill": [1, 0, 1]}, "by_kind")
 check(len(met(10.5, [])), 1, "met: the first one wrote nothing, its end counts")
