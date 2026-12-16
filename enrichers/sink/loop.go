@@ -372,7 +372,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 			continue // another row: it says nothing about the claim's, whose part this answer may miss
 		}
 		found[ph.Offset] = true
-		if len(replicas[ph.Part]) >= 2 || ph.InKeeper {
+		if len(replicas[ph.Part]) >= 2 || ph.InKeeper || s.cfg.Variant.AgeIsEvidence && ph.Age >= s.cfg.ConfirmAge {
 			out[ph.Offset] = true
 			ours := sent[sentRow{ph.Offset, ph.Gen, ph.Unit}]
 			if ours {

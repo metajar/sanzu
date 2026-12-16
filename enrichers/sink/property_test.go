@@ -76,6 +76,8 @@ func TestBrokenVariantsFail(t *testing.T) {
 		{"no settle before a new token", Variant{NoSettle: true}, 0, 3 * time.Second},
 		// a writer stopped in the middle of an INSERT leaves a rollup short that nobody counts
 		{"no heal of stored parts", Variant{NoHeal: true}, 0, 3 * time.Second},
+		// a part older than ConfirmAge counts as committed although Keeper does not list it: a Keeper outage cuts an INSERT off
+		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, 0, 3 * time.Second},
 	}
 	for _, bv := range variants {
 		bv := bv

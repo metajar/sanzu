@@ -23,6 +23,7 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 		{"R1 heal of older generations", Variant{HealOldGen: true}, false, false},
 		{"R2 a silent shard holds nothing", Variant{SilentIsEmpty: true}, false, false},
 		{"R3 smallest unused index", Variant{SmallestUnused: true}, false, false},
+		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, false, false},
 		{"R4 without the QueryFinish filter", Variant{}, true, false},
 		{"hour rebuild without the 60 minutes of quiet", Variant{}, false, true},
 	}
