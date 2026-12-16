@@ -117,3 +117,24 @@ func TestCheckLogs(t *testing.T) {
 		})
 	}
 }
+
+// internal_replication 0 on a shard with two or more replicas: a warning that names the shards.
+func TestCheckReplication(t *testing.T) {
+	for _, c := range []struct{ reply, want string }{
+		{"", ""},
+		{`{"s":1,"n":"2"}` + "\n" + `{"s":3,"n":"3"}`, "shards 1, 3"},
+	} {
+		b := chReply(t, func(q string) string {
+			for _, want := range []string{"system.clusters", "internal_replication = 0", "count() > 1", "cluster = 'c'"} {
+				if !strings.Contains(q, want) {
+					t.Errorf("no %q in %s", want, q)
+				}
+			}
+			return c.reply + "\n"
+		})
+		warn, err := b.checkReplication(context.Background())
+		if err != nil || (warn != "") != (c.want != "") || !strings.Contains(warn, c.want) || c.want != "" && !strings.Contains(warn, "internal_replication") {
+			t.Errorf("%q, %v; want %q", warn, err, c.want)
+		}
+	}
+}

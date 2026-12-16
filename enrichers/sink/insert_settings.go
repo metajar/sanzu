@@ -150,3 +150,28 @@ func (b *HTTPBackend) checkLogs(ctx context.Context) (warning string, err error)
 		}
 	}
 }
+
+// checkReplication: with internal_replication 0 the Distributed table sends an INSERT to every replica of the shard
+// instead of to one. Neither Docker nor the chart does that with two or more replicas (the operator writes 0 for a shard
+// with one, where it means nothing), so it is a cluster definition edited by hand: a warning, no refusal.
+func (b *HTTPBackend) checkReplication(ctx context.Context) (warning string, err error) {
+	cluster, err := b.clusterName(ctx)
+	if err != nil {
+		return "", err
+	}
+	rows, _, err := b.selectJSON(ctx, "SELECT shard_num AS s, count() AS n FROM system.clusters WHERE internal_replication = 0 AND cluster = "+sqlStr(cluster)+
+		" GROUP BY s HAVING count() > 1 ORDER BY s", url.Values{}, b.cfg.LookupTimeout)
+	if err != nil {
+		return "", fmt.Errorf("sink: reading internal_replication from system.clusters: %w", err)
+	}
+	var shards []string
+	for _, r := range rows {
+		if n := jint(r, "s"); n > 0 {
+			shards = append(shards, fmt.Sprint(n))
+		}
+	}
+	if len(shards) == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("internal_replication is false in cluster %s for shards %s, which have two or more replicas: every INSERT goes to each replica. What that does to exactly-once is not worked out. Set it to true", cluster, strings.Join(shards, ", ")), nil
+}
