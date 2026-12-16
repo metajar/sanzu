@@ -72,6 +72,10 @@ func (s *statesSim) replay(gone map[identity]bool, replay bool) {
 				s.goneAt = map[identity]time.Time{}
 			}
 			s.goneAt[id] = time.Now()
+			if s.goneOrd == nil {
+				s.goneOrd = map[identity]int64{}
+			}
+			s.goneOrd[id] = s.ord.Add(1)
 			s.note("GONE p%d row %d: deleted by the operator, not to be read again", id.p, id.o)
 		}
 	}
@@ -2063,13 +2067,13 @@ func (s *statesSim) ghostTwin(p *proc, req InsertRequest) bool {
 
 // ackedRows takes back the excuse of a row that is gone from raw (s.gone) when a block that was read after the delete is
 // acknowledged. A block read before the operator's delete says nothing about the row after it. Caller holds s.mu.
-func (s *statesSim) ackedRows(rows []Row, readAt time.Time) {
+func (s *statesSim) ackedRows(rows []Row, readAt time.Time, readOrd int64) {
 	for _, r := range rows {
 		id := identity{r.Partition, r.Offset, r.Time}
 		if !s.gone[id] {
 			continue
 		}
-		if !readAt.After(s.goneAt[id]) {
+		if provenBefore(readAt, int(readOrd), s.goneAt[id], int(s.goneOrd[id])) {
 			s.note("ACK p%d row %d of a block read %s, before the delete at %s: the excuse stays", id.p, id.o,
 				readAt.Format("15:04:05.000"), s.goneAt[id].Format("15:04:05.000"))
 			continue
@@ -2081,22 +2085,23 @@ func (s *statesSim) ackedRows(rows []Row, readAt time.Time) {
 // The excuse of a deleted row stays when a block read before the delete is acknowledged after it, and ends when a block
 // read after it is: the row is then missing from raw although it was delivered again, a LOSS.
 func TestAckOfABlockReadBeforeTheDeleteKeepsTheExcuse(t *testing.T) {
-	for _, after := range []bool{false, true} {
+	// read at, relative to the delete; with one instant the event numbers decide (the delete is number 2)
+	for _, tc := range []struct {
+		read  time.Duration
+		ord   int64
+		after bool // the read is not known to be older than the delete
+	}{{-time.Second, 0, false}, {time.Second, 0, true}, {0, 1, false}, {0, 3, true}, {0, 0, true}} {
 		clock := newVClock()
 		row := Row{Partition: 0, Offset: 0, Time: 100}
 		id := identity{0, 0, 100}
 		h := &harness{sc: scenario{partitions: 1, rows: 1, shards: 1}, clock: clock, failed: map[identity]bool{}, badSet: map[identity]bool{},
 			decSet: map[identity]bool{}, dead: map[int]bool{}, kparts: []*kpart{{rows: []Row{row}, end: 1, committed: 1}},
 			fake: newFake(clock, 1, 1, faultCfg{}), gone: map[identity]bool{id: true}}
-		s := &statesSim{harness: h, goneAt: map[identity]time.Time{id: clock.Now()}}
-		readAt := clock.Now().Add(-time.Second)
-		if after {
-			readAt = clock.Now().Add(time.Second)
-		}
-		s.ackedRows([]Row{row}, readAt)
+		s := &statesSim{harness: h, goneAt: map[identity]time.Time{id: clock.Now()}, goneOrd: map[identity]int64{id: 2}}
+		s.ackedRows([]Row{row}, clock.Now().Add(tc.read), tc.ord)
 		loss := slices.ContainsFunc(h.check(), func(v string) bool { return strings.HasPrefix(v, "LOSS ") })
-		if loss != after {
-			t.Errorf("read after the delete: %v, LOSS reported: %v", after, loss)
+		if loss != tc.after {
+			t.Errorf("read %s from the delete (event %d): LOSS reported %v, want %v", tc.read, tc.ord, loss, tc.after)
 		}
 	}
 }

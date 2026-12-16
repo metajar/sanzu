@@ -262,6 +262,8 @@ type statesSim struct {
 	lateTok  map[string]bool
 	ghostRNG *rand.Rand             // ghostTwin
 	goneAt   map[identity]time.Time // when the operator deleted a row of s.gone
+	goneOrd  map[identity]int64
+	ord      atomic.Int64 // event numbers of reads and deletes: both can happen in one virtual instant
 	loops    sync.WaitGroup
 	draining atomic.Bool // the last event is over: every shard takes INSERTs
 	ended    chan struct{}
@@ -487,7 +489,7 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 		// A read alone changes nothing: a zombie may read a row after a crash, wait for depth or a hold and be killed
 		// without ever acknowledging it. Only an ACKNOWLEDGED block that was read takes back the excuses of a row
 		// that is gone from raw (s.gone, truth.delivered), below, next to s.fake.ack.
-		readAt := s.clock.Now()
+		readAt, readOrd := s.clock.Now(), s.ord.Add(1)
 		s.mu.Lock()
 		owner, committed := kp.owner, kp.committed
 		s.mu.Unlock()
@@ -513,7 +515,7 @@ func (s *statesSim) poll(p *proc, part int32, gen int, pos int64) {
 			s.fake.ack(p.w.id, blk.Rows)
 			s.fake.delivered(blk.Rows, readAt)
 			s.mu.Lock()
-			s.ackedRows(blk.Rows, readAt)
+			s.ackedRows(blk.Rows, readAt, readOrd)
 			for _, f := range res.Failures {
 				s.failed[identity{part, blk.Rows[f.Index].Offset, 0}] = true
 			}

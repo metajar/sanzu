@@ -295,7 +295,7 @@ func (f *fakeCH) diskLossConfirmed(id identity) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	at, lost := f.truth.diskRaws[id]
-	if !lost || f.truth.delivered[id].After(at) {
+	if !lost || !f.truth.delivered[id].Before(at) { // a block read in the instant of the loss is not known to be older
 		return false
 	}
 	for proc, c := range f.truth.confirmed[id] {

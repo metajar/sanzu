@@ -175,13 +175,13 @@ func (f *fakeCH) noteUse(k bkey, partition int32, gen, unit uint32, queryID stri
 		}
 		// A replica that was silent is read again historyRedo after it answers, and the read waits for the next
 		// incremental read (historyTTL): until then the sink may not have seen its rows (history.go).
-		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) > historyRedo+historyTTL
+		up := !f.isDown(l.replica) && now.Sub(f.down[l.replica]) >= historyRedo+historyTTL
 		switch {
 		case !l.finished && !f.committedQ[l.qid]:
 			// the error row of an attempt that stored nothing is no evidence of a used index
 		case !up:
 			cause["replica_silent_or_just_back"] = true // R4: a silent replica does not hold; read again later
-		case first.Sub(l.flushed) <= historyTTL && !(l.finished && f.readSeen(queryID, l, first)):
+		case first.Sub(l.flushed) < historyTTL && !(l.finished && f.readSeen(queryID, l, first)):
 			// the sink reads new entries when its newest read is historyTTL old; the overlap (historyOverlap) covers the flush
 			cause["log_row_not_read_yet"] = true
 		case !l.finished:
@@ -432,7 +432,7 @@ func (f *fakeCH) noRaiseAfter(m map[cellGen]time.Time, c cellGen) bool {
 		}
 	}
 	for g, t := range first {
-		if g > c.gen && t.After(at) {
+		if g > c.gen && !t.Before(at) { // a raise in the same instant counts: a tie never excuses
 			return false
 		}
 	}
@@ -496,7 +496,7 @@ func (f *fakeCH) raisedBetween(gen uint32, from, to time.Time) bool {
 		}
 	}
 	for g, t := range first {
-		if g > gen && t.After(from) && !t.After(to) {
+		if g > gen && !t.Before(from) && !t.After(to) { // both ends count: a tie never excuses
 			return true
 		}
 	}
