@@ -124,7 +124,7 @@ def starved(queries, parts):
 def handovers(sent):
     """Changes of the process that writes a partition, per partition in the order the INSERTs started. The gap runs
     from the end of the previous owner's last INSERT to the start of the new one's; below 0 they ran at the same time."""
-    gaps, partitions = [], {}
+    gaps, each, partitions = [], [], {}
     for i in sorted(sent, key=lambda i: i["start"]):
         partitions.setdefault(i["token"].split(":")[1], []).append(i)
     for seq in partitions.values():
@@ -132,8 +132,29 @@ def handovers(sent):
         for a, b in zip([None] + seq, seq):
             if a is not None and a["process"] != b["process"]:
                 gaps.append(1000 * (b["start"] - end[a["process"]]))
+                each.append([int(b["token"].split(":")[1]), round(b["start"], 3)])
             end[b["process"]] = max(end.get(b["process"], 0), b["start"] + b["ms"] / 1e3)
-    return {"n": len(gaps), "at_the_same_time": sum(g < 0 for g in gaps), "gap_ms": spread(gaps)}
+    return {"n": len(gaps), "at_the_same_time": sum(g < 0 for g in gaps), "gap_ms": spread(gaps),
+            "each": each}
+
+
+def with_backlog(each, changes, lags, least, fresh=20):
+    """How many hand-overs met a backlog. each: handovers()["each"]; changes: times at which a join or a leave began; lags:
+    [(time, {partition: records not committed})]. The last reading before the new owner's first INSERT, at most `fresh` s
+    old, must show at least `least` records. A partition counts once per change: two owners whose INSERTs alternate during
+    one change are one hand-over. Without such a reading it is counted apart, as unknown."""
+    seen, met, unknown = set(), 0, 0
+    for p, at in sorted(each, key=lambda x: x[1]):
+        begun = max([c for c in changes if c <= at], default=None)
+        if begun is None or (begun, p) in seen:
+            continue
+        seen.add((begun, p))
+        last = max((x for x in lags if x[0] <= at), key=lambda x: x[0], default=None)
+        if last is None or at - last[0] > fresh or p not in last[1]:
+            unknown += 1
+        else:
+            met += last[1][p] >= least
+    return {"n": len(seen), "with_backlog": met, "backlog_unknown": unknown}
 
 
 def classify(queries, parts, since=0, until=float("inf"), several=None):
@@ -157,7 +178,7 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
            "inserts_by_address": {a: sum(i["address"] == a for i in sent) for a in sorted({i["address"] for i in sent})},
            "sent_again_by_the_same_process": 0, "two_processes": 0, "different_rows": 0, "split": 0,
            "equal_rows_split": 0, "same_process_split": 0, "rollup_without_a_part": 0, "created_twice": 0,
-           "not_decidable": 0, "split_flows": {}, "split_tokens": [], "other_tokens": []}
+           "not_decidable": 0, "wrong": {}, "split_flows": {}, "split_tokens": [], "other_tokens": []}
     # how long after raw the rollup parts of one INSERT that created all six came: the gap another INSERT can get into
     whole = [i["made"] for i in sent if set(i["made"]) == set(TABLES)]
     out["raw_to_first_rollup_ms"] = spread([1000 * (min(m[t] for t in ROLLUPS) - m[RAW]) for m in whole])
@@ -203,6 +224,11 @@ def classify(queries, parts, since=0, until=float("inf"), several=None):
                 out["split_flows"][t] = out["split_flows"].get(t, 0) + flows
         if lacking:
             entry["without_a_part"] = lacking
+        # a rollup that holds other flows than raw for the token: created by an INSERT with fewer or more rows, or by none
+        for t, how in [(t, "short" if r["flows_against_raw"] < 0 else "over") for t, r in entry["rollups"].items()
+                       if r["flows_against_raw"]] + [(t, "without a part") for t in lacking]:
+            of = out["wrong"].setdefault(t, {"short": 0, "over": 0, "without a part": 0})
+            of[how] += 1
         listed = out["split_tokens" if kind == "split" else "other_tokens"]
         if len(listed) < LISTED:
             listed.append(entry)
@@ -250,6 +276,9 @@ def text(o):
            "by the same process %d, a rollup without a part %d, a table with two created parts %d" % (
                o["not_decidable"], o["equal_rows_split"], o["same_process_split"], o["sent_again_by_the_same_process"],
                o["rollup_without_a_part"], o["created_twice"])]
+    out.append("wrong rollups among the tokens with several INSERTs: %s (by row counts: equal counts with other rows do not "
+               "show)" % ("; ".join("%s %s" % (t, ", ".join("%s %d" % kv for kv in n.items() if kv[1]))
+                                    for t, n in sorted(o["wrong"].items())) or "0"))
     if o["sink_tokens_under_other_ids"] or o["rows_sources_differ"] or o["rows_from"]["unknown"] or o["raw_parts_of_unlogged_queries"] or o.get("restarted"):
         out.append("limits: row count unknown for %d INSERTs, part_log and read_rows disagree for %d, raw parts of unlogged "
                    "queries %d, sink tokens under other query ids %d, restarted inside the window: %s" % (

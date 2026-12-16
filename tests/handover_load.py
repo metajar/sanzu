@@ -17,13 +17,14 @@ Records wait in Kafka during each change, so the next owner starts with a lag (l
 Afterwards: the stack drains (more than DRAIN_MAX_S fails, the time is reported); every offset of flows-raw is stored once or
 dead-lettered; raw against the rollups and the sketches; the sink's counters; the overlap figures. Nothing is repaired.
 Exit 1: rows missing or twice, a rollup that differs from raw, not drained, or a run that did not do what it says
-(loader failed, too few joins and leaves). An overlap alone is a figure, not a failure. JSON: REPORT_JSON (the mode is added to
+(loader failed, too few joins and leaves, fewer than MIN_HANDOVERS partitions that changed their owner with a backlog). An overlap alone is a figure, not a failure. JSON: REPORT_JSON (the mode is added to
 its name), default LOG_DIR."""
 import json
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -36,10 +37,34 @@ RATE = int(os.environ.get("HANDOVER_RATE", "8000"))
 SECONDS = int(os.environ.get("HANDOVER_S", "1500"))
 HOLD_S = int(os.environ.get("HANDOVER_HOLD_S", "15"))  # both Connects insert for this long before the next change
 MIN_CHANGES = 6  # joins and leaves that worked; each moves about 12 partitions. Below it the run says nothing
+MIN_HANDOVERS = 50  # partitions that changed their owner while they had a backlog of at least one second of their load
 DRAIN_LOOK_S = 3600  # how long to go on after DRAIN_MAX_S, which has failed the run by then, only for the figure
 FSYNC = os.environ.get("LOADTEST_FSYNC") or "0"
 LOADER = f.COMPOSE + ["-f", os.path.join(f.ROOT, "loadtest/compose.override.yaml"), "--profile", "loadtest"]
-events = []
+events, begins = [], []  # what happened; when each join or leave began
+
+
+class LagWatch:
+    """{partition: records not committed}, read as often as Kafka's tools allow (a few seconds)."""
+
+    def __init__(self):
+        self.samples, self.done = [], threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def _loop(self):
+        while not self.done.wait(2):
+            at = time.time()  # the reading is dated by its start, so that it is never newer than it says
+            try:
+                done, ends = f.committed_offsets(), f.end_offsets("flows-raw")
+            except (f.Fail, OSError, subprocess.SubprocessError):
+                continue
+            self.samples.append((at, {p: ends[p] - n for p, n in done.items() if p in ends}))
+
+    def stop(self):
+        self.done.set()
+        self.thread.join(60)
+        return list(self.samples)
 
 
 def lag():
@@ -58,6 +83,7 @@ def event(kind, **more):
 
 
 def join(meter):
+    begins.append(time.time())
     name, url = f.start_clone(meter, "join")
     f.wait_clone_consuming(url)
     return name
@@ -65,6 +91,7 @@ def join(meter):
 
 def leave(meter, name, kill=False):
     meter.scrape()
+    begins.append(time.time())
     if kill:
         f.run(["docker", "kill", "--signal", "KILL", name])
     else:
@@ -180,11 +207,12 @@ def main():
     meter.start()
     bad, report = [], {"fsync": FSYNC, "rate": RATE, "seconds": SECONDS, "load_start": os.getloadavg(), "events": events}
     path, ext = os.path.splitext(os.environ.get("REPORT_JSON") or os.path.join(f.LOG_DIR, "handover-load.json"))
-    t0 = time.time()
+    t0, lags = time.time(), None
     try:
         f.wait_group_stable(1)
         before, t0 = start_load()
         event("loader started")
+        lags = LagWatch()
         n = 0
         while time.time() < t0 + SECONDS - 60 and loader()[0]:
             change(meter, ("graceful", "kill", "stall")[n % 3])
@@ -216,6 +244,11 @@ def main():
             report["sink"] = eo_lib.summarize(*meter.snapshot())
             report["overlaps"] = insert_overlaps.evaluate(f.rows, f.system_on, f.REPLICAS, t0 - 10, time.time(),
                                                           os.path.join(f.LOG_DIR, "fsync%s.overlaps" % FSYNC))
+            report["handovers"] = h = insert_overlaps.with_backlog(
+                report["overlaps"]["handovers"]["each"], begins, lags.stop() if lags else [], RATE / f.PARTITIONS)
+            if h["with_backlog"] < MIN_HANDOVERS:
+                bad.append("only %d hand-overs of a partition with a backlog (%s), want at least %d" % (
+                    h["with_backlog"], h, MIN_HANDOVERS))
         except Exception as e:
             bad.append("the overlaps could not be counted: %s" % e)
         for name in list(f.CLONES):
@@ -236,6 +269,7 @@ def main():
     f.log("LOADTEST_FSYNC=%s, %d records/s for %d s, %s produced, drained %s s after the end; %s joins and leaves, %d steps failed" % (
         FSYNC, RATE, SECONDS, report.get("produced"), report.get("drain_s"),
         report.get("changes"), sum(e["kind"] == "FAILED" for e in events)))
+    f.log("hand-overs of a partition: %s (backlog: at least %d records)" % (report.get("handovers"), RATE / f.PARTITIONS))
     for line in insert_overlaps.text(report["overlaps"]) if "overlaps" in report else ():
         f.log("overlaps: " + line)
     f.log("raw against the rollups and sketches: %s" % ("not compared" if "rollups_differ" not in report

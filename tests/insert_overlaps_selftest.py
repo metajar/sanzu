@@ -39,6 +39,9 @@ split = (p(A, 10.05, 21, early) + p(A, 10.2, 21, late, 389) + p(B, 10.06, 16, ea
 got, r = nested([q(A, 10, 21), q(B, 10.01, 16)], split)
 check(got, (1, 1, 1), "split")
 check(r["split_flows"], {t: -5 for t in late}, "split: flows against raw")
+check(r["wrong"], {t: {"short": 1, "over": 0, "without a part": 0} for t in late}, "split: wrong rollups")
+check(o.with_backlog([[1, 10], [1, 11], [2, 12], [3, 13], [1, 60], [4, 5], [2, 99]], [8, 50], [(9, {1: 400, 2: 0, 3: 400}), (55, {1: 400})],
+                     333), {"n": 5, "with_backlog": 3, "backlog_unknown": 1}, "with_backlog")
 check(sorted(r["split_tokens"][0]["rollups"]), sorted(late), "split: the rollups named")
 check((r["handovers"]["n"], r["handovers"]["at_the_same_time"]), (1, 1), "split: one hand-over, both at the same time")
 check(sum("SPLIT" in l for l in o.text(dict(r, restarted=[]))), 1, "split: printed")
