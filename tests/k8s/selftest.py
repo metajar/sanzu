@@ -1434,9 +1434,34 @@ def stop_rebuild_prints_the_documented_statements(env):
     j = kh.judge_verify(1, SHORT)
     txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", "", doc))
     ok("INSERT INTO sanzu.flows_1m_local" in txt and "--param_from='2026-12-16 10:00:00' --param_to='2026-12-16 11:00:00'" in txt, txt[:600])
-    ok("no rebuild block for flows_distinct_5m" in txt, "said, not silently left out")
     sql = kh.rebuild_sql(doc, "flows_1h")
     ok("flows_1h_local" in sql and "toStartOfHour(" in sql and "flows_1m_local" not in sql, sql[:300])
+
+
+def doc_block(marker, table, fn):
+    """A piece of docs/rollups.md of its own, so that the test does not depend on what this tree's document holds."""
+    return (f"<!-- {marker} (test) -->\n```sql\nALTER TABLE sanzu.{table} DELETE WHERE 1;\nINSERT INTO sanzu.{table}\n"
+            f"SELECT {fn}(time_received) FROM sanzu.flows_local GROUP BY ALL;\n```\n")
+
+
+@test
+def stop_rebuild_of_the_sketch_tables(env):
+    kh = env.kh
+    rows = VHDR + "".join(f"2026-12-16 10:00\t0-0\t{t}\t192.168.1.219\t2\t1\t0\n" for t in ("flows_distinct_5m", "flows_distinct_1h"))
+    j = kh.judge_verify(1, rows)
+    rollups = doc_block("rebuild-sql", "flows_1m_local", "toStartOfMinute")
+    both = rollups + doc_block("sketch-rebuild-sql", "flows_distinct_5m_local", "toStartOfFiveMinutes")
+    txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", "", both))
+    ok("no rebuild block" not in txt, txt)
+    ok("INSERT INTO sanzu.flows_distinct_5m_local" in txt and "INSERT INTO sanzu.flows_distinct_1h_local" in txt, txt)
+    hour = kh.rebuild_sql(both, "flows_distinct_1h")
+    ok("toStartOfHour(" in hour and "FiveMinutes" not in hour and "distinct_5m" not in hour, hour)
+    ok("toStartOfFiveMinutes(" in kh.rebuild_sql(both, "flows_distinct_5m"), "the 5m table as written")
+    ok("distinct_reconcile_mv" in txt, "the refresh the document asks for")
+    ok("flows_distinct" not in kh.rebuild_sql(both, "flows_1h"), "the rollups still come from their own block")
+    txt = "\n".join(kh.rebuild_text(j, "a", "b", "ns", "r", "", rollups))     # no sketch block in the document
+    ok("no rebuild block for flows_distinct_5m" in txt and "no rebuild block for flows_distinct_1h" in txt, txt)
+    ok("INSERT INTO" not in txt and "distinct_reconcile_mv" not in txt, txt)
 
 
 @test
@@ -1938,6 +1963,12 @@ mutant("restore: the end of the stop does not wait for the INSERTs", "restore_dr
        ["r_stop_across_a_full_hour"])
 mutant("restore main drops the final status", "restore_drill",
        [("    rc, last = finish(rc, d.checks, d)", "    rc, last = rc, []")], ["r_main_exits_3_when_a_rebuild_is_needed", "r_main_says_the_skip"])
+
+
+mutant("the sketch block is not used", "keeper_hit",
+       [("    elif table in SKETCH_BUCKET:", "    elif False:")], ["stop_rebuild_of_the_sketch_tables"])
+mutant("the 1h sketch keeps the five minute bucket", "keeper_hit",
+       [('"flows_distinct_1h": "toStartOfHour"}', '"flows_distinct_1h": "toStartOfFiveMinutes"}')], ["stop_rebuild_of_the_sketch_tables"])
 
 
 # ----------------------------------------------------------------------------------------------------------

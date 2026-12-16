@@ -504,13 +504,25 @@ def allowed_from(stderr):
 REBUILD_BUCKET = {"flows_1m": "toStartOfMinute", "flows_5m": "toStartOfFiveMinute", "flows_1h": "toStartOfHour"}
 
 
+# the two sketch tables: the document's block is written for the 5m table (am/sink-race-docs, 7995cc5); its text says to
+# run it again for the 1h table with toStartOfHour
+SKETCH_BUCKET = {"flows_distinct_5m": "toStartOfFiveMinutes", "flows_distinct_1h": "toStartOfHour"}
+
+
 def rebuild_sql(doc, table):
-    """The rebuild block of docs/rollups.md for one rollup (the document says: change the table name and the bucket
-    function). None for a table it has no block for (the two sketch tables), or if the block is gone."""
-    m = re.search(r"<!-- rebuild-sql[^>]*-->\s*```sql\n(.*?)```", doc, re.S)
-    if not m or table not in REBUILD_BUCKET:
+    """The documented rebuild block of docs/rollups.md for one table, with the table name and the bucket function changed
+    as the document says: `rebuild-sql` for the three rollups, `sketch-rebuild-sql` for the two sketch tables. None if the
+    document has no block for it."""
+    if table in REBUILD_BUCKET:
+        marker, base, fn, buckets = "rebuild-sql", "flows_1m_local", "toStartOfMinute(", REBUILD_BUCKET
+    elif table in SKETCH_BUCKET:
+        marker, base, fn, buckets = "sketch-rebuild-sql", "flows_distinct_5m_local", "toStartOfFiveMinutes(", SKETCH_BUCKET
+    else:
         return None
-    return m.group(1).replace("flows_1m_local", f"{table}_local").replace("toStartOfMinute(", f"{REBUILD_BUCKET[table]}(").rstrip()
+    m = re.search(r"<!-- " + marker + r"[^>]*-->\s*```sql\n(.*?)```", doc, re.S)
+    if not m:
+        return None
+    return m.group(1).replace(base, f"{table}_local").replace(fn, f"{buckets[table]}(").rstrip()
 
 
 def rebuild_text(judge, frm, to, ns, release, not_before="", doc=""):
@@ -533,6 +545,9 @@ def rebuild_text(judge, frm, to, ns, release, not_before="", doc=""):
             lines.append(f"    clickhouse-client --param_from='{a}' --param_to='{b}' --multiquery <<'SQL'")
             lines.extend(sql.splitlines())
             lines.append("SQL")
+        if t in SKETCH_BUCKET:
+            lines.append("    then, on every replica: SYSTEM REFRESH VIEW sanzu.distinct_reconcile_mv, and check that the newest "
+                         "rows no longer differ")
     lines.append(f"  then: clickhouse/verify_rollups.sh --helm --namespace {ns} --release {release} --from '{frm}' --to '{to}'")
     return lines
 
