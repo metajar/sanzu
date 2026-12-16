@@ -55,7 +55,7 @@ LABEL org.opencontainers.image.title="sanzu-goflow2" \
 RUN adduser -S -D -H -h / flow
 COPY --from=build /licenses /licenses
 RUN --mount=type=bind,from=build,source=/licences-tool/readme.sh,target=/tmp/readme.sh \
-    sh /tmp/readme.sh base "${BASE_IMAGE}" >>/licenses/README.txt
+    sh /tmp/readme.sh base "${BASE_IMAGE}" >>/licenses/README.txt && chmod a-w /licenses # COPY makes it 755
 USER flow
 COPY --from=build /goflow2 /
 ENTRYPOINT ["./goflow2"]
