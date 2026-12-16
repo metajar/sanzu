@@ -374,14 +374,14 @@ Many small inserts (Connect batch size), merges blocked by disk space or CPU, or
 |---|---|
 | `predecessor` | an earlier block of the same partition is not resolved yet (it is being retried or is held for one of the reasons below) |
 | `visibility` | something the sink must see before it goes on: typically a replica that is down or far behind in replication and holds a committed part, or an INSERT of its own that it cannot confirm (also when the server logs cannot say whether it created a part: "the server logs cannot say whether its INSERT created a part"). **The hold has no timeout** ([what to do](#reasonvisibility-what-to-do)), except for the two cases that proceed and count ([SanzuSinkUnverified](#sanzusinkunverified)) |
-| `generation` | the claim sends nothing until the generation's `usable_from` (15 minutes after a raise), or while a generation it has seen is not visible yet on the replicas it reads (drafted) |
+| `generation` | the claim sends nothing until the generation's `usable_from` (15 minutes after a raise), or while a generation it has seen is not visible yet on the replicas it reads |
 | `unit_history` | the sink must first read from `system.query_log` which units earlier INSERTs used. After a start this takes moments, longer on a day with very many INSERTs; if it lasts, the read keeps failing (the log line names the error: `system.query_log` off, not readable by `sanzu_ingest`, or ClickHouse overloaded), or it succeeds but has taken over 5 minutes (the WARN that it takes long says how much is left, `still_to_read`). |
 | `identity` | ClickHouse stored a part for this block, but its rows cannot be found under their `kafka_partition`, `kafka_offset` and `time_received`, so the sink stopped inserting it: every further INSERT would add a copy, and those already sent may have. No timeout. Check that the records carry these three fields unchanged into `sanzu.flows` (a changed mapping or view). |
 | `unit_missing` | a unit the sink itself wrote (an INSERT it got OK for, or one `system.query_log` shows as finished) is not visible in raw: it was deleted, or a replica lost it. Shown after 30 s and only once Keeper vouches for the lookup (`visibility` before that). The sink never takes an index below it ([what to do](#unit_missing-holds)) |
 | `transient` | ClickHouse keeps failing the INSERT or a lookup (down, overloaded, too many parts, timeouts). The sink retries without limit |
 | `config` | a configuration error: see `SanzuSinkConfigError` |
 
-**Drafted for the generation design:** when every replica of a claim's shard is silent and Keeper has not vouched for the lookup, an empty lookup is not read as "nothing stored": the claim waits with no timeout and `SanzuSinkPartitionBlocked` fires (see the WARN's `reason`). The cause is the whole shard being down or unreachable.
+When every replica of a claim's shard is silent and Keeper has not vouched for the lookup, an empty lookup is not read as "nothing stored": the claim waits with no timeout and `SanzuSinkPartitionBlocked` fires (see the WARN's `reason`). The cause is the whole shard being down or unreachable.
 
 **Impact on accuracy.** None while it holds: nothing is stored twice and nothing is dropped. The partition's lag grows, and records Kafka deletes before they are read (48 h) are lost, so it is delayed now and lost at retention. This is the price of the guarantee: the sink waits rather than guess.
 
@@ -414,7 +414,7 @@ The hold has no timeout. Kafka keeps `flows-raw` for 48 h, so **act within 48 h*
 
 ### `unit_missing` holds
 
-**Unreleased: exactly-once delivery mode only. Drafted for the generation design; the code, the log text (`claim is waiting`) and the raise command (`clickhouse/raise_generation.sh`) are in this tree.**
+**Unreleased: exactly-once delivery mode only..**
 
 `reason="unit_missing"`: the claim's cell (one Kafka partition, one day, one shard) holds fewer committed units than the sink knows it wrote (a hole in the units of the current generation, which must be exactly 1..N, shows with the same reason). The sink knows what it wrote from its own OKs in this process, and the highest index of the generation that `system.query_log` shows as a finished INSERT on this shard. The sink never reuses an index it knows was used and never takes the smallest unused one, so it holds, with no timeout, and `SanzuSinkPartitionBlocked` fires. Nothing is stored twice and nothing is lost within Kafka's retention (48 h).
 
@@ -426,7 +426,7 @@ A silent replica does not make a hole by itself: the sink logs a WARN, counts it
 
 ### `unit_history` holds
 
-Drafted (2026-12-15). `reason="unit_history"`: after a Connect start the sink reads which units earlier INSERTs used from `system.query_log`, before its first claim of each (day, shard).
+`reason="unit_history"`: after a Connect start the sink reads which units earlier INSERTs used from `system.query_log`, before its first claim of each (day, shard).
 
 - **How long it takes.** The first read after a start goes back to the start of the day minus 24 h, or to the time from which the current generation may be used (`usable_from`) minus 1 minute, whichever is later. **Measured** with a synthetic log (48 h, 40.4 million rows, 117 INSERTs per second in total) on one server with a 4 GB memory limit on a heavily loaded host (load 48 to 53 on 16 CPUs): 1 shard 12.5 s; 2 shards at the same time 15 to 16 s; 4 shards 22 to 32 s; the longest single query took 3.2 s. **Scaled, not measured:** if each shard has 117 INSERTs per second and one server logs them all, 2 shards about 32 s and 4 shards 90 to 130 s. **On real stacks** the hold after a Connect restart lasted 1.0 s at most (1 and 2 shards), but with logs of only a few thousand rows; no real log of the size above was measured. It is a pause after a start; no data is wrong.
 - **The dependency.** The read asks the servers of all shards. A server of another shard that answers but reads its `system.query_log` slowly delays this shard's first claims.
@@ -435,7 +435,7 @@ Drafted (2026-12-15). `reason="unit_history"`: after a Connect start the sink re
 
 ## SanzuSinkUnverified
 
-**Unreleased: exactly-once delivery mode only.** Critical, no `for`: `sum by (instance) (increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m])) > 0`. It is about rollups only, and the `kind` label is always `rollups` (drafted from the alert rules).
+**Unreleased: exactly-once delivery mode only.** Critical, no `for`: `sum by (instance) (increase(sanzu_sink_rollups_unverified_total{job="connect"}[30m])) > 0`. It is about rollups only, and the `kind` label is always `rollups` (from the alert rules).
 
 **Meaning.** An INSERT stored rows in raw but the sink could not repeat it identically until ClickHouse acknowledged it within `sink.identicalRetryTimeout` (10 min by default), so a rollup (`flows_1m`, `flows_5m`, `flows_1h`) may be short of rows that raw holds (`sanzu_sink_rollups_unverified_total`).
 
@@ -457,7 +457,7 @@ Drafted (2026-12-15). `reason="unit_history"`: after a Connect start the sink re
 |---|---|---|
 | `mv_ok` | the creating INSERT's rollup parts are all in `system.part_log` (`flows_1m_local`, `flows_5m_local`, `flows_1h_local`, option `rollup_tables`): the pushes happened, nothing was short | exact; nothing counted |
 | `healed` | the identical INSERT was re-sent; the starved rollup received it | exact |
-| `old_generation` | the part belongs to an older generation (before a raise) and is younger than `identical_retry_timeout` (10 min), and its materialized-view pushes are not logged as OK. It is never re-sent (after a raise its records may be gone from one table and not another). Incomplete logs count as `no_log` instead; parts whose pushes are logged OK are skipped. Check the hours with `clickhouse/verify_rollups.sh` and rebuild them from raw if it reports a shortfall ([rule for Connect](rollups.md#when-connect-may-keep-running-exactly-once-mode); drafted) | short, counted (`sanzu_sink_rollups_unverified_total` +1, `SanzuSinkUnverified` fires) |
+| `old_generation` | the part belongs to an older generation (before a raise) and is younger than `identical_retry_timeout` (10 min), and its materialized-view pushes are not logged as OK. It is never re-sent (after a raise its records may be gone from one table and not another). Incomplete logs count as `no_log` instead; parts whose pushes are logged OK are skipped. Check the hours with `clickhouse/verify_rollups.sh` and rebuild them from raw if it reports a shortfall ([rule for Connect](rollups.md#when-connect-may-keep-running-exactly-once-mode)) | short, counted (`sanzu_sink_rollups_unverified_total` +1, `SanzuSinkUnverified` fires) |
 | `no_log` | `system.query_log` / `system.part_log` has no entry, is disabled, or `sanzu_ingest` cannot read it (a read that fails is retried, and counted as `no_log` after 3 failures). Also a part (or a merge or mutation source) that no replica logged creating and that Keeper's deduplication records do not prove older than 10 minutes (one of its blocks belongs to an INSERT committed in the last 12 minutes, or the records do not reach back 12 minutes, as for a new table): its INSERT may be young but unlogged (the inserting replica crashed before its log flush, or is down) | may be short, counted |
 | `merged` | the part was merged before migration 0205 (a merged part heals exactly through `_block_number` since then), or its rows were deleted | may be short, counted |
 | `not_in_claim` | the original INSERT held rows the new owner does not hold (rows already acknowledged); counted, never sent | may be short, counted |
@@ -711,7 +711,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 ## SanzuRollupMismatch
 
-**Meaning.** Flows, bytes or packets in a rollup (`flows_1m`, `flows_5m`, `flows_1h`) differ from raw (`flows_local`) for closed hours on a replica (`sanzu.rollup_reconcile`, every 15 minutes). The same alert, with `kind="distinct"` (drafted: the rule for the two distinct-address sketches, from `sanzu.distinct_reconcile`; the rollup rule has no `kind`), fires when a sketch's distinct source or destination addresses differ from raw: a push into the sketch was lost, or rows were deleted from raw only. The full procedure, queries and rebuild: [rollups.md](rollups.md#when-sanzurollupmismatch-fires).
+**Meaning.** Flows, bytes or packets in a rollup (`flows_1m`, `flows_5m`, `flows_1h`) differ from raw (`flows_local`) for closed hours on a replica (`sanzu.rollup_reconcile`, every 15 minutes). The same alert, with `kind="distinct"` (the rule for the two distinct-address sketches, from `sanzu.distinct_reconcile`; the rollup rule has no `kind`), fires when a sketch's distinct source or destination addresses differ from raw: a push into the sketch was lost, or rows were deleted from raw only. The full procedure, queries and rebuild: [rollups.md](rollups.md#when-sanzurollupmismatch-fires).
 
 **Impact on accuracy.** Dashboards that read the rollup are wrong for those hours.
 

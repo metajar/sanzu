@@ -96,7 +96,7 @@ each exactly once, and a second run must replay none.
 - the sink first looks the row up by the `flows-raw` partition and offset the row itself carries (`kafka_partition` and `kafka_offset` in its JSON: the provenance of the original record, not the DLQ topic's own partition and offset) (the `prov_units` projection, [schema.md](schema.md#exactly-once-delivery-what-it-needs-from-the-schema)) and **does not insert a row that is stored**; the rest goes with the deduplication token `sanzu-dlq:<topic>:<partition>:<offset>` of the record's first dead-lettering and is re-sent after any error until ClickHouse acknowledges it;
 - the sink sends the row to its shard itself, so `REPLAY_SHARDS` is not used;
 - a row ClickHouse rejects as bad data goes back to `flows-dlq` (`redlq`), as before.
-- the replay does not heal rollups and does not count: if a replay is killed, or its INSERT fails, after ClickHouse stored the row in raw and before the rollups got it, the next replay finds the row stored and goes on, so the rollups stay short by that row and no sink counter shows it. `SanzuRollupMismatch` shows it for `flows_1m`, `flows_5m` and `flows_1h` only for the last 3 closed hours and each hour again up to 48 to 49 hours after it ended; `flows-dlq` keeps its records 168 hours, so a replay of older records has no alert. After a replay run `clickhouse/verify_rollups.sh` over the hours it touched (whole ended hours, not older than 6 days), and the fix is a [rebuild of that hour](rollups.md#rebuild-a-rollup-from-raw) (drafted, from reading the code, not reproduced in a test).
+- the replay does not heal rollups and does not count: if a replay is killed, or its INSERT fails, after ClickHouse stored the row in raw and before the rollups got it, the next replay finds the row stored and goes on, so the rollups stay short by that row and no sink counter shows it. `SanzuRollupMismatch` shows it for `flows_1m`, `flows_5m` and `flows_1h` only for the last 3 closed hours and each hour again up to 48 to 49 hours after it ended; `flows-dlq` keeps its records 168 hours, so a replay of older records has no alert. After a replay run `clickhouse/verify_rollups.sh` over the hours it touched (whole ended hours, not older than 6 days), and the fix is a [rebuild of that hour](rollups.md#rebuild-a-rollup-from-raw) (from reading the code, not reproduced in a test).
 
 What follows for the guarantee:
 
@@ -177,7 +177,7 @@ same `(kafka_partition, kafka_offset)` twice = the same flow twice":
 
 ## After an interrupted replay (exactly-once mode)
 
-A replay that was interrupted (Ctrl-C, a killed container or Job pod) or ended with an error may have stored a row in raw before its rollups got it (drafted, from reading the code; see the [residual](delivery.md#residuals)). Nothing counts that, so check:
+A replay that was interrupted (Ctrl-C, a killed container or Job pod) or ended with an error may have stored a row in raw before its rollups got it (from reading the code; see the [residual](delivery.md#residuals)). Nothing counts that, so check:
 
 1. **Run the replay again until it finishes.** The same group resumes where it stopped.
 2. **Check the rollups for the affected hours** with `clickhouse/verify_rollups.sh`. The affected hours are those of the replayed flows' own `time_received`, **not** the hour of the replay; `replay.sh` prints them (UTC) on stderr when it is interrupted or fails, up to 20. Only hours that have ended can be checked, and not older than 6 days:
@@ -225,7 +225,7 @@ class will wait on it again. Its class is `insert:117`, which it shares with oth
   108 ms server-side), so 10,000 rows take about 20 minutes. Each INSERT also makes a small part
   for ClickHouse to merge. For a very large DLQ, consider loading the rows in bulk by hand.
 - Recreating the DLQ topic restarts offsets, so new records can reuse tokens still remembered:
-  such a row would be silently dropped. With Connect stopped, deduplication records do not expire: ClickHouse expires them relative to each table's newest record, not the clock, so waiting does not clear them. In exactly-once mode raise the generation first (`clickhouse/raise_generation.sh`, [the runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)): replay rows then carry the new generation in their token and are not taken for stored ones (drafted, from the token format). In at-least-once mode there is no such step: do not replay records whose tokens may still be inside the deduplication window.
+  such a row would be silently dropped. With Connect stopped, deduplication records do not expire: ClickHouse expires them relative to each table's newest record, not the clock, so waiting does not clear them. In exactly-once mode raise the generation first (`clickhouse/raise_generation.sh`, [the runbook](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)): replay rows then carry the new generation in their token and are not taken for stored ones (from the token format). In at-least-once mode there is no such step: do not replay records whose tokens may still be inside the deduplication window.
 - In at-least-once mode the pipeline itself is at-least-once: if it dead-lettered a row twice, replay inserts it twice.
 - Dry runs read partitions 0-255; a real run supports up to 63 DLQ partitions.
 
