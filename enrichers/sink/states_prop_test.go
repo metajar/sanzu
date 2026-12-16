@@ -201,6 +201,9 @@ func randStates(seed int64) statesScenario {
 	if or := rand.New(rand.NewSource(sc.seed * 86028121)); !statesMixOld && !noOutage && or.Intn(3) == 0 {
 		sc.faults.pOutage = 0.01 + or.Float64()*0.03 // Keeper away at an INSERT's commit (own source: no other draw moves)
 	}
+	if overtake {
+		sc.faults.pOvertake = 0.5
+	}
 	return sc
 }
 

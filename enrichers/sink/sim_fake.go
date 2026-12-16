@@ -70,6 +70,7 @@ type faultCfg struct {
 	pLookupErr  float64
 	pDetailMiss float64 // a detail query finds nothing although every replica answers (a merge replaced the part between the lookup and the detail query); the next lookup sees it
 	pOutage     float64 // per INSERT: Keeper goes away at its commit for 1 to 40 minutes (drawn from outRNG only, so seeds without it stay)
+	pOvertake   float64 // per rollup push: other INSERTs run between the raw commit and the push (drawn from ovRNG only)
 	pDown       float64 // per op: a replica goes down
 	downMax     time.Duration
 	lagMax      time.Duration // replication lag to the other replicas
@@ -167,7 +168,15 @@ type fakeCH struct {
 	// Keeper outage (faultCfg.pOutage): INSERTs fail with 242 and everything that reads system.zookeeper fails, row
 	// lookups work, uncommitted local parts are not dropped and deduplication records do not expire. After it the
 	// table restarts 0 to 10 s later, and the part check detaches an unlisted part some minutes after that.
-	outRNG            *rand.Rand
+	outRNG *rand.Rand
+	// Overtaking (SANZU_OVERTAKE=1): the raw commit and the pushes of the views are not one step. Before each push
+	// other INSERTs run for a drawn time; one with the same token and other rows can push first, and the rollup then
+	// drops this push (its record exists). pushRows: the rows that registered the token's record on a rollup.
+	ovRNG     *rand.Rand
+	pushRows  map[pushKey]string
+	inGap     func() // test hook: runs (f.mu not held) in the gap before a push
+	overtakes int    // pushes dropped because an INSERT with the same token and OTHER rows registered the record in between
+
 	outUntil          time.Time // Keeper is back
 	outRestart        time.Time // the table accepts INSERTs again
 	outages           int
@@ -230,6 +239,10 @@ func newFakeR(clock *vclock, seed int64, S, R int, cfg faultCfg) *fakeCH {
 			reps = append(reps, fmt.Sprintf("ch-%d-%d", s+1, r+1))
 		}
 		f.reps = append(f.reps, reps)
+	}
+	if cfg.pOvertake > 0 {
+		f.ovRNG = rand.New(rand.NewSource(seed*104723 + 9)) // its own source
+		f.pushRows = map[pushKey]string{}
 	}
 	if cfg.pOutage > 0 {
 		f.outRNG = rand.New(rand.NewSource(seed*7919 + 3)) // its own source: seeds without the fault keep their draws
@@ -359,6 +372,12 @@ func (f *fakeCH) tableRO() bool   { return f.clock.Now().Before(f.outRestart) }
 
 // noOutage (SANZU_NO_OUTAGE=1) switches the Keeper outage off in both sweeps.
 var noOutage = os.Getenv("SANZU_NO_OUTAGE") != ""
+
+// overtake (SANZU_OVERTAKE=1, default off): the raw commit and the pushes of the views are not one step (panel A, A1).
+var overtake = os.Getenv("SANZU_OVERTAKE") != ""
+
+// SimOvertakes counts the pushes of the sweeps that an INSERT with the same token and other rows overtook.
+var SimOvertakes atomic.Int64
 
 var errReadOnly = NewCHError(500, 242, "Code: 242. DB::Exception: Table is in readonly mode (TABLE_IS_READ_ONLY)")
 
@@ -854,9 +873,28 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			return context.Canceled
 		}
 		// materialized views push to the rollups, each deduplicated by the same token
+		sig := fmt.Sprintf("%d-%d-%d", rows[0].Offset, rows[len(rows)-1].Offset, len(rows))
 		for j := 1; j <= f.cfg.rollups; j++ {
 			if f.keeper[j].has[k] {
 				continue
+			}
+			if f.ovRNG != nil && f.ovRNG.Float64() < f.cfg.pOvertake {
+				// the view's own commit comes later: other INSERTs run in between
+				gap := time.Duration(1+f.ovRNG.Int63n(3000)) * time.Millisecond
+				f.mu.Unlock()
+				if h := f.inGap; h != nil {
+					h()
+				}
+				f.clock.Add(gap)
+				runtime.Gosched()
+				f.mu.Lock()
+				if f.keeper[j].has[k] {
+					if f.pushRows[pushKey{j, k}] != sig {
+						f.overtakes++
+						SimOvertakes.Add(1)
+					}
+					continue // the record exists: the rollup drops this push
+				}
 			}
 			if mvf && j == mvIdx {
 				if _, ok := f.mvFail[k]; !ok {
@@ -881,6 +919,9 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 			}
 			f.truth.pushed(j, k, rows)
 			f.register(j, k)
+			if f.pushRows != nil {
+				f.pushRows[pushKey{j, k}] = sig
+			}
 			if f.states != nil {
 				f.states.pushed[pushKey{j, k}] = true
 			}

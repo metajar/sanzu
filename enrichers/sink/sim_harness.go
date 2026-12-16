@@ -750,6 +750,9 @@ func RunSimulation(seed int64, variant Variant, timeout time.Duration, factory S
 	if or := rand.New(rand.NewSource(seed * 86028121)); or.Intn(3) == 0 && !noOutage {
 		sc.faults.pOutage = 0.01 + or.Float64()*0.03
 	}
+	if overtake {
+		sc.faults.pOvertake = 0.5 // other INSERTs run between the raw commit and half of the pushes (own source)
+	}
 	h := newHarness(sc)
 	dump := os.Getenv("SINK_DUMP") != ""
 	h.fake.logOn = dump || os.Getenv("SANZU_EVHASH") != ""

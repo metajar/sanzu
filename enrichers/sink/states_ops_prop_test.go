@@ -742,3 +742,61 @@ func TestFakeKeeperOutage(t *testing.T) {
 		t.Errorf("both outcomes expected within 40 seeds, saw %v", seen)
 	}
 }
+
+// Overtaking (panel A, A1): another INSERT with the same token and other rows runs between A's raw commit and A's
+// push, deduplicates on raw and pushes its own rows first. The rollup then drops A's push: raw is exact, the rollup
+// holds B's rows only.
+func TestFakeOvertakeLetsAnotherInsertPushFirst(t *testing.T) {
+	for _, overtaken := range []bool{true, false} {
+		clock := newVClock()
+		f := newFake(clock, 1, 1, faultCfg{rollups: 1, pOvertake: map[bool]float64{true: 1, false: 0}[overtaken]})
+		if overtaken {
+			f.ovRNG = rand.New(rand.NewSource(1))
+		}
+		mk := func(lo, hi int64) InsertRequest {
+			blk := testBlock(0, 1, lo, hi, t0)
+			r := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0)}
+			for i := range blk.Rows {
+				r.Rows = append(r.Rows, &blk.Rows[i])
+			}
+			return r
+		}
+		f.inGap = func() {
+			f.inGap = nil
+			if err := f.Insert(context.Background(), mk(0, 15)); err != nil {
+				t.Errorf("B: %v", err)
+			}
+		}
+		if !overtaken {
+			if err := f.Insert(context.Background(), mk(0, 15)); err != nil { // B after A's push, as a control
+				t.Fatal(err)
+			}
+			f.inGap = nil
+		}
+		if err := f.Insert(context.Background(), mk(0, 20)); err != nil {
+			t.Fatalf("A: %v", err)
+		}
+		f.mu.Lock()
+		raw := 0
+		for _, p := range f.parts {
+			raw += len(p.rows)
+		}
+		short := 0
+		for o := int64(16); o <= 20; o++ {
+			if f.rollup[0][identity{0, o, t0 + o}] == 0 && f.rollup[0][identity{0, o, testBlock(0, 1, o, o, t0).Rows[0].Time}] == 0 {
+				short++
+			}
+		}
+		n := f.overtakes
+		f.mu.Unlock()
+		if overtaken && (n != 1 || short != 5) {
+			t.Errorf("overtaken: overtakes %d (want 1), rollup rows 16..20 missing %d (want 5)", n, short)
+		}
+		if !overtaken && n != 0 {
+			t.Errorf("control: overtakes %d, want 0", n)
+		}
+		if raw != 21 && overtaken {
+			t.Errorf("raw holds %d rows, want 21 once each", raw)
+		}
+	}
+}
