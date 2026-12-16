@@ -39,6 +39,8 @@ type truth struct {
 	delivered     map[identity]time.Time         // when Kafka last gave the row to a process (states sim)
 	dataErr       map[int]map[identity]bkey      // per process: rows of an INSERT that it sent and that was rejected with a data error (117), and its token
 	lastFailed    map[int]bkey                   // per process: the token of its last INSERT that ended in an error
+	unverLines    map[int]int                    // per process: its WARN lines with verify_rollups
+	unverNoToken  map[int]int                    // of them, the ones without a token (reason no_log)
 	unverTok      map[int]map[bkey]int           // per process: its counts of RollupsUnverified that are not heals, by the token of its last failed INSERT
 	dataUsed      map[int]map[bkey]map[int]bool  // per process and token: the parts a count of the data-error path was used for
 	silentLost    map[bkey]cellGen               // raw's record of the token was lost while its part was committed but not Active anywhere
@@ -182,19 +184,45 @@ func (f *fakeCH) outcome(proc int, req InsertRequest, err error) {
 	}
 }
 
-// unverified: process proc counted RollupsUnverified (not as a heal): the count belongs to the token of its last INSERT
-// that ended in an error (the identical retries it gave up, or the INSERT that was rejected and whose rows it found).
-func (f *fakeCH) unverified(proc int) {
+// countLine: the sink's WARN line of a count (attribute verify_rollups) of process proc, for the token k. A counted heal
+// (heal) is judged by truth.counted; every other count is filed under its token. A line without a token (reason no_log)
+// falls back to the token of the process's last failed INSERT (not traced further, so it is counted apart too).
+func (f *fakeCH) countLine(proc int, heal bool, k bkey) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	t := f.truth
+	if t.unverLines == nil {
+		t.unverLines = map[int]int{}
+	}
+	t.unverLines[proc]++
+	if heal {
+		return
+	}
+	if k.token == "" {
+		if t.unverNoToken == nil {
+			t.unverNoToken = map[int]int{}
+		}
+		t.unverNoToken[proc]++
+		k = t.lastFailed[proc]
+	}
 	if t.unverTok == nil {
 		t.unverTok = map[int]map[bkey]int{}
 	}
 	if t.unverTok[proc] == nil {
 		t.unverTok[proc] = map[bkey]int{}
 	}
-	t.unverTok[proc][t.lastFailed[proc]]++
+	t.unverTok[proc][k]++
+}
+
+// countsWithoutLine: the metric rollups_unverified of a process must equal its lines: otherwise some place counts
+// without saying for what.
+func (f *fakeCH) countsWithoutLine(proc int, metric int64) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n := int64(f.truth.unverLines[proc]); n != metric {
+		return fmt.Sprintf("COUNT WITHOUT A LINE: process %d counted rollups_unverified %d times and logged %d lines with verify_rollups", proc, metric, n)
+	}
+	return ""
 }
 
 // met: a detail query showed process proc rows of these parts.
@@ -240,6 +268,8 @@ func (f *fakeCH) gone(proc int) {
 // countLog collects the heals that were only counted from the sink's WARN, and passes every record on.
 type countLog struct {
 	t    *truth
+	f    *fakeCH // with proc: the counts' lines are filed under the process (nil: no)
+	proc int
 	next slog.Handler // nil: none
 }
 
@@ -266,6 +296,27 @@ func (c *countLog) Handle(ctx context.Context, r slog.Record) error {
 		c.t.cmu.Lock()
 		c.t.counted = append(c.t.counted, h)
 		c.t.cmu.Unlock()
+	}
+	if c.f != nil && r.Level >= slog.LevelWarn {
+		var token string
+		var day, shard int
+		verify := false
+		r.Attrs(func(a slog.Attr) bool {
+			switch a.Key {
+			case "verify_rollups":
+				verify = true
+			case "token":
+				token = a.Value.String()
+			case "day":
+				day = int(a.Value.Int64())
+			case "shard":
+				shard = int(a.Value.Int64())
+			}
+			return true
+		})
+		if verify { // every RollupsUnverified(1) has exactly one such line, with the token of the INSERT it belongs to
+			c.f.countLine(c.proc, strings.HasPrefix(r.Message, "rows found stored that this process did not send"), bkey{shard, day, token})
+		}
 	}
 	if c.next != nil {
 		return c.next.Handle(ctx, r)

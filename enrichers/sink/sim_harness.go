@@ -32,8 +32,6 @@ type countMetrics struct {
 	mu                       sync.Mutex
 	heals                    map[string]int
 	blockedMax               map[string]float64
-	onUnver                  func() // a RollupsUnverified that is not a counted heal (the heal's log line names its token)
-	healNext                 bool   // the last RollupHeals was a heal that gave up and counts
 }
 
 func (m *countMetrics) healCount(result string) int {
@@ -81,20 +79,9 @@ func (m *countMetrics) maxBlocked(reason string) float64 {
 }
 
 // UnverifiedBlocks: no longer a possible outcome of the sink. It goes with the method of Metrics.
-func (m *countMetrics) UnverifiedBlocks(int) { panic("sink: a block was given up as unverified") }
-func (m *countMetrics) ClaimsLost(n int)     { m.claimsLost.Add(int64(n)) }
-func (m *countMetrics) RollupsUnverified(n int) {
-	m.rollupsUnver.Add(int64(n))
-	m.mu.Lock()
-	heal := m.healNext
-	m.healNext = false
-	m.mu.Unlock()
-	if !heal && m.onUnver != nil {
-		for i := 0; i < n; i++ {
-			m.onUnver()
-		}
-	}
-}
+func (m *countMetrics) UnverifiedBlocks(int)    { panic("sink: a block was given up as unverified") }
+func (m *countMetrics) ClaimsLost(n int)        { m.claimsLost.Add(int64(n)) }
+func (m *countMetrics) RollupsUnverified(n int) { m.rollupsUnver.Add(int64(n)) } // the WARN line names the token (countLog)
 func (m *countMetrics) RollupHeals(result string, n int) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -102,7 +89,6 @@ func (m *countMetrics) RollupHeals(result string, n int) {
 		m.heals = map[string]int{}
 	}
 	m.heals[result] += n
-	m.healNext = result != HealOK && result != HealMVOK
 }
 func (m *countMetrics) Errors(c string, n int)     {}
 func (m *countMetrics) ReplicaSkipped(string, int) {}
@@ -327,7 +313,6 @@ func newHarness(sc scenario) *harness {
 	}
 	for i := 0; i < sc.writers; i++ {
 		m := &countMetrics{}
-		m.onUnver = func(id int) func() { return func() { h.fake.unverified(id) } }(i)
 		cfg := Config{Topic: "flows-raw", MaxRows: sc.maxRows, ClaimConcurrency: 1, MinInsertInterval: time.Duration(h.rng.Intn(3)) * time.Second,
 			IdenticalRetryTimeout: 10 * time.Minute, VisibilityTimeout: visibility, MaxInFlight: 4,
 			BackoffInitial: time.Second, BackoffMax: 10 * time.Second, Now: h.clock.Now, Sleep: h.fake.watchSleep(i, h.clock.Sleep),
@@ -336,7 +321,7 @@ func newHarness(sc scenario) *harness {
 		if os.Getenv("SINK_DUMP") != "" {
 			dump = &evHandler{f: h.fake, id: i}
 		}
-		cfg.Log = slog.New(&countLog{t: h.fake.truth, next: dump})
+		cfg.Log = slog.New(&countLog{t: h.fake.truth, f: h.fake, proc: i, next: dump})
 		mk := sc.factory
 		if mk == nil {
 			mk = coreFactory
@@ -622,6 +607,9 @@ func (h *harness) check() []string {
 	for _, w := range h.writers {
 		SimHealed.Add(int64(w.metrics.healCount(HealOK)))
 		counts := w.metrics.rollupsUnver.Load()
+		if m := h.fake.countsWithoutLine(w.id, counts); m != "" && !noCountLineCheck {
+			v = append(v, m)
+		}
 		SimHealCounted.Add(counts)
 		// a heal that gave up is counted under its reason too; the rest are identical retries given up
 		giveUps[w.id] = int(counts) - w.metrics.healsCounted()
@@ -982,3 +970,6 @@ func (b *SimBackend) Total() int {
 	}
 	return n
 }
+
+// noCountLineCheck (SANZU_NO_COUNT_LINES=1): an older sink without the WARN line of every count.
+var noCountLineCheck = os.Getenv("SANZU_NO_COUNT_LINES") != ""

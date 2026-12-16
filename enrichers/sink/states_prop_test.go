@@ -339,14 +339,13 @@ func (s *statesSim) start(slot int) {
 	ctx, die := context.WithCancel(context.Background())
 	p := &proc{fakeCH: s.fake, sim: s, ctx: ctx, die: die, rng: rand.New(rand.NewSource(s.st.seed*977 + int64(id)))}
 	m := &countMetrics{}
-	m.onUnver = func() { s.fake.unverified(id) }
 	cfg := Config{Topic: "flows-raw", MaxRows: s.st.maxRows, MinInsertInterval: time.Duration(p.rng.Intn(3)) * time.Second, CloseGrace: 15 * time.Second,
 		Now: s.clock.Now, Sleep: s.fake.watchSleep(id, s.clock.Sleep), Metrics: m, ReportInterval: -1, Variant: s.st.variant, NoHeal: s.st.variant.NoHeal}
 	var dump slog.Handler
 	if s.fake.logOn {
 		dump = &evHandler{f: s.fake, id: id}
 	}
-	cfg.Log = slog.New(&countLog{t: s.fake.truth, next: dump})
+	cfg.Log = slog.New(&countLog{t: s.fake.truth, f: s.fake, proc: id, next: dump})
 	sk := New(cfg, p)
 	for sk.Start(ctx) != nil {
 		time.Sleep(time.Second)
@@ -971,6 +970,9 @@ func (s *statesSim) run() []string {
 	v = append(v, s.check()...)
 	for _, w := range s.writers {
 		s.reach.add("rollup_inserts_counted", int(w.metrics.rollupsUnver.Load()))
+		if m := s.fake.countsWithoutLine(w.id, w.metrics.rollupsUnver.Load()); m != "" && !noCountLineCheck {
+			v = append(v, m)
+		}
 	}
 	for c, n := range s.classes {
 		s.reach.add(c, n)
