@@ -3277,7 +3277,8 @@ def run_one(fid, fault, nonce, meter, reconciled, result, problems, report, atte
             settle()
             if MODE == "exactly-once" and fault not in RB:
                 try:  # a figure, not a check: it never fails the fault
-                    info["overlaps"] = insert_overlaps.evaluate(rows, system_on, REPLICAS, t0, time.time())
+                    info["overlaps"] = insert_overlaps.evaluate(rows, system_on, REPLICAS, t0, time.time(),
+                                                                os.path.join(LOG_DIR, "%s.overlaps" % LOG_LABEL))
                     for line in insert_overlaps.text(info["overlaps"]):
                         log("%s: overlaps: %s" % (fault, line))
                 except Exception as e:
@@ -4335,6 +4336,15 @@ def main(definitions):
                                     % (fault, " ".join(rest)))
                     break
     finally:
+        if MODE == "exactly-once":
+            # the whole run: also the hand-overs between the faults, when the extra Connects are stopped
+            try:
+                report["overlaps"] = insert_overlaps.evaluate(rows, system_on, REPLICAS, t_start, time.time(),
+                                                              os.path.join(LOG_DIR, "run.overlaps"))
+                for line in insert_overlaps.text(report["overlaps"]):
+                    log("whole run: overlaps: " + line)
+            except Exception as e:
+                log("whole run: overlaps: could not be counted: %s" % e)
         meter.close()
         report["connect_exits"] = CONNECT_WATCH.report()
     report.update(load_end=os.getloadavg(), seconds=round(time.time() - t_start), problems=problems)

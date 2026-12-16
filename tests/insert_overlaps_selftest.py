@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Selftest of insert_overlaps (no Docker): which tokens count, from made-up log rows. Quiet on success."""
+import json
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import insert_overlaps as o  # noqa: E402
@@ -97,6 +99,17 @@ flushed = []
 r = o.evaluate(rows, lambda host, s: flushed.append((host, s)), ("ch1", "ch2"), 9, 60)
 check(flushed, [("ch1", "SYSTEM FLUSH LOGS"), ("ch2", "SYSTEM FLUSH LOGS")], "flush")
 check((r["inserts"], r["rows_from"]["part_log"], r["rows_sources_differ"], r["restarted"]), (1, 1, 0, ["ch2"]), "collect")
+
+# what is saved: the rows, which give the same figures again, and every token with several INSERTs
+check(o.classify([q("x", 10, 21)], [])["sink_tokens_under_other_ids"], 1, "a sink token under another query id")
+with tempfile.TemporaryDirectory() as tmp:
+    o.collect = lambda *a: ([q(A, 10, 21), q(B, 10.01, 16)], split, [])
+    first = o.evaluate(None, None, (), 9, 60, tmp + "/x")
+    with o.gzip.open(tmp + "/x.rows.json.gz", "rt") as fh:
+        check(o.judge(**json.load(fh)), first, "judged again from the saved rows")
+    saved = [json.loads(l) for l in open(tmp + "/x.tokens.jsonl")]
+    check([(s["token"], len(s["inserts"]), sorted(s["inserts"][0]["dropped"])) for s in saved], [(TOKEN, 2, sorted(late))],
+          "the token list")
 
 if fails:
     sys.exit("insert_overlaps_selftest: FAIL\n  " + "\n  ".join(fails))

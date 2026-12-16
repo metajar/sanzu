@@ -24,6 +24,7 @@ Equal row counts are taken as equal rows; the logs cannot prove that. A server t
 seconds of its logs: such tokens are under "not decidable", or not seen at all ("restarted" names the server).
 """
 import argparse
+import gzip
 import json
 import os
 import re
@@ -34,6 +35,7 @@ RAW = "flows_local"
 ROLLUPS = ("flows_1m_local", "flows_5m_local", "flows_1h_local", "flows_distinct_5m_local", "flows_distinct_1h_local")
 TABLES = (RAW,) + ROLLUPS
 DEDUPLICATED = 389  # INSERT_WAS_DEDUPLICATED
+SINK_TOKEN = re.compile(r"^[^:]+:\d+:d\d{8}:g\d+:u\d+:s\d+of\d+$")
 QID = re.compile(r"^sanzu-sink-([0-9a-f]+)-\d+$")
 LISTED = 50  # tokens listed per kind
 
@@ -80,7 +82,7 @@ def merge(queries, parts):
         root[q["qid"]] = q["init"]
         if q["qid"] != q["init"]:
             continue
-        i = inserts.setdefault(q["qid"], {"qid": q["qid"], "type": "QueryStart", "made": {}, "dropped": set(), "raw_rows": 0,
+        i = inserts.setdefault(q["qid"], {"qid": q["qid"], "type": "QueryStart", "made": {}, "dropped": {}, "raw_rows": 0,
                                           "forwarded": False})
         if q["type"] != "QueryStart" or i["type"] == "QueryStart":
             i.update((k, q[k]) for k in ("token", "type", "start", "ms", "read_rows", "address", "host"))
@@ -98,7 +100,7 @@ def merge(queries, parts):
         if p["error"] == 0:
             i["made"][p["table"]] = max(p["at"], i["made"].get(p["table"], 0))
         elif p["error"] == DEDUPLICATED:
-            i["dropped"].add(p["table"])
+            i["dropped"][p["table"]] = max(p["at"], i["dropped"].get(p["table"], 0))
     for i in inserts.values():
         m = QID.match(i["qid"])
         i["process"] = m.group(1) if m else None
@@ -125,8 +127,9 @@ def handovers(sent):
     return {"n": len(gaps), "at_the_same_time": sum(g < 0 for g in gaps), "gap_ms": spread(gaps)}
 
 
-def classify(queries, parts, since=0, until=float("inf")):
-    """The figures, from what collect() returns. A token counts if one of its INSERTs started in the window."""
+def classify(queries, parts, since=0, until=float("inf"), several=None):
+    """The figures, from what collect() returns. A token counts if one of its INSERTs started in the window. The list
+    `several` gets every token with more than one INSERT: its INSERTs, with the time of each part created or dropped."""
     inserts, unknown = merge(queries, parts)
     sent = [i for i in inserts.values() if i["process"] and i["token"].count(":") >= 2]
     tokens = {}
@@ -137,7 +140,9 @@ def classify(queries, parts, since=0, until=float("inf")):
     sent = [i for v in tokens.values() for i in v]
     out = {"inserts": len(sent), "tokens": len(tokens), "processes": len({i["process"] for i in sent}),
            "not_the_sinks": len(inserts) - len([i for i in inserts.values() if i["process"]]),
-           "raw_parts_of_unlogged_queries": unknown, "handovers": handovers(sent),
+           "raw_parts_of_unlogged_queries": unknown,
+           # an INSERT with a token of the sink under another query id would be missing from the counts: must be 0
+           "sink_tokens_under_other_ids": sum(not i["process"] and bool(SINK_TOKEN.match(i["token"])) for i in inserts.values()), "handovers": handovers(sent),
            "rows_from": {k: sum(i["rows_from"] == k for i in sent) for k in ("part_log", "read_rows", "unknown")},
            "rows_sources_differ": sum(i["sources_differ"] for i in sent),
            "sent_again_by_the_same_process": 0, "two_processes": 0, "different_rows": 0, "split": 0,
@@ -150,6 +155,8 @@ def classify(queries, parts, since=0, until=float("inf")):
     for token, used in sorted(tokens.items()):
         if len(used) < 2:
             continue
+        if several is not None:
+            several.append({"token": token, "inserts": used})
         makers = {t: [i for i in used if t in i["made"]] for t in TABLES}
         out["created_twice"] += any(len(m) > 1 for m in makers.values())
         split = [t for t in ROLLUPS if makers[RAW] and makers[t]
@@ -192,9 +199,25 @@ def classify(queries, parts, since=0, until=float("inf")):
     return out
 
 
-def evaluate(rows, system_on, replicas, since, until):
+def evaluate(rows, system_on, replicas, since, until, save=None):
+    """The figures of a window. save: a path; the log rows go to <save>.rows.json.gz before they are judged (so that
+    they can be judged again once the stack is gone: --rows), each token with several INSERTs to <save>.tokens.jsonl."""
     queries, parts, restarted = collect(rows, system_on, replicas, int(since), int(until))
-    return dict(classify(queries, parts, since, until), restarted=restarted)
+    if save:
+        os.makedirs(os.path.dirname(os.path.abspath(save)), exist_ok=True)
+        with gzip.open(save + ".rows.json.gz", "wt") as fh:
+            json.dump(dict(queries=queries, parts=parts, restarted=restarted, since=since, until=until), fh)
+    return judge(queries, parts, restarted, since, until, save)
+
+
+def judge(queries, parts, restarted, since, until, save=None):
+    several = []
+    out = dict(classify(queries, parts, since, until, several), restarted=restarted)
+    if save:
+        with open(save + ".tokens.jsonl", "w") as fh:
+            for s in several:
+                fh.write(json.dumps(s) + "\n")
+    return out
 
 
 def clock(t):
@@ -217,10 +240,11 @@ def text(o):
            "by the same process %d, a rollup without a part %d, a table with two created parts %d" % (
                o["not_decidable"], o["equal_rows_split"], o["same_process_split"], o["sent_again_by_the_same_process"],
                o["rollup_without_a_part"], o["created_twice"])]
-    if o["rows_sources_differ"] or o["rows_from"]["unknown"] or o["raw_parts_of_unlogged_queries"] or o.get("restarted"):
+    if o["sink_tokens_under_other_ids"] or o["rows_sources_differ"] or o["rows_from"]["unknown"] or o["raw_parts_of_unlogged_queries"] or o.get("restarted"):
         out.append("limits: row count unknown for %d INSERTs, part_log and read_rows disagree for %d, raw parts of unlogged "
-                   "queries %d, restarted inside the window: %s" % (
+                   "queries %d, sink tokens under other query ids %d, restarted inside the window: %s" % (
                        o["rows_from"]["unknown"], o["rows_sources_differ"], o["raw_parts_of_unlogged_queries"],
+                       o["sink_tokens_under_other_ids"],
                        ", ".join(o.get("restarted") or ()) or "none"))
     for e in o["split_tokens"]:
         out.append("SPLIT %s: %s; %s" % (e["token"], "; ".join(
@@ -236,10 +260,16 @@ def main():
     p.add_argument("--since", type=float, default=time.time() - 86400)
     p.add_argument("--until", type=float, default=time.time())
     p.add_argument("--json")
+    p.add_argument("--save", help="path prefix for the log rows and the list of tokens with several INSERTs")
+    p.add_argument("--rows", help="judge a saved .rows.json.gz again instead of asking the servers")
     a = p.parse_args()
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import insert_faults as f
-    o = evaluate(f.rows, f.system_on, f.REPLICAS, a.since, a.until)
+    if a.rows:
+        with gzip.open(a.rows, "rt") as fh:
+            o = judge(**json.load(fh), save=a.save)
+    else:
+        o = evaluate(f.rows, f.system_on, f.REPLICAS, a.since, a.until, a.save)
     print("\n".join(text(o)))
     if a.json:
         with open(a.json, "w") as fh:
