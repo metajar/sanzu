@@ -1911,3 +1911,70 @@ func (s *statesSim) lateLanded(p *proc, part int32, sent time.Time) {
 		s.handoff(part, slot)
 	}
 }
+
+// raiseBehindDrop: what "never heal an older generation" is about, the same in the intact sink and every variant (own
+// random source). An INSERT's raw part commits and its pushes die; Connect is stopped before a retry gets through; the
+// operator rebuilds the rollups from raw and raises the generation (runbook); Connect starts again at once and reads the
+// rows again, while their part is young. Healing it would push rows the rebuild has counted.
+func (s *statesSim) raiseBehindDrop() {
+	defer s.loops.Done()
+	r := rand.New(rand.NewSource(s.st.seed*5443 + 11))
+	for s.nap(5*time.Minute + time.Duration(r.Int63n(int64(40*time.Minute)))) {
+		slot := r.Intn(s.st.procs)
+		select {
+		case s.ops <- struct{}{}:
+		default:
+			continue // an operator action runs
+		}
+		s.raiseBehind(slot)
+		<-s.ops
+	}
+}
+
+func (s *statesSim) raiseBehind(slot int) {
+	s.mu.Lock()
+	p, on := s.slots[slot], s.live[slot]
+	s.mu.Unlock()
+	if !on {
+		return
+	}
+	told := make(chan struct{})
+	p.mu.Lock()
+	p.dropNext = told
+	p.mu.Unlock()
+	select {
+	case <-told:
+	case <-time.After(time.Minute):
+		p.mu.Lock()
+		armed := p.dropNext != nil
+		p.dropNext = nil
+		p.mu.Unlock()
+		if armed {
+			return // it sent nothing
+		}
+		<-told
+	}
+	for i := range s.slots {
+		s.mu.Lock()
+		on := s.live[i]
+		s.mu.Unlock()
+		if on {
+			s.end(i, true)
+		}
+	}
+	s.server.Wait()
+	s.mu.Lock()
+	for part := range s.kparts {
+		s.kparts[part].owner = -1
+	}
+	s.mu.Unlock()
+	s.fake.rebuildRollups()
+	s.raiseGen(0, time.Second)
+	s.reach.add("raise_behind_dropped_pushes", 1)
+	for i := range s.slots {
+		s.start(i)
+	}
+	for part := range s.kparts {
+		s.handoff(int32(part), -1)
+	}
+}

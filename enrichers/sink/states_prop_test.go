@@ -150,6 +150,9 @@ type statesScenario struct {
 	// rows then carry times of the scenario's own span (time_received is about the time the row is written), so that
 	// hours end while the log is still written. earlyRebuild: the broken variant, without the 60 minutes of quiet.
 	rebuild, earlyRebuild bool
+	// raiseBehind: now and then a raise right behind an INSERT whose pushes died (raiseBehindDrop). ghosts: more Keeper
+	// outages and more lookups that miss a replica part way: rows that one answer shows only in an uncommitted part
+	raiseBehind, ghosts bool
 	// holes: now and then a committed unit is deleted and the INSERT log lost (holeLoop): what R3 and R5 are about
 	holes   bool
 	rawSafe bool // this run only: raw parts survive a crash (as SANZU_DISK_LOSS=rollups)
@@ -235,6 +238,13 @@ func randStates(seed int64) statesScenario {
 	if hr := rand.New(rand.NewSource(sc.seed*9176 + 3)); !statesMixOld && hr.Intn(3) == 0 {
 		sc.holes = true // own source: no other draw moves
 	}
+	if rr := rand.New(rand.NewSource(sc.seed*5443 + 9)); !statesMixOld {
+		sc.raiseBehind = rr.Intn(3) == 0
+		if sc.ghosts = rr.Intn(3) == 0; sc.ghosts {
+			sc.pPartial = 0.1 + rr.Float64()*0.2
+			sc.faults.pOutage = 0.05 + rr.Float64()*0.05
+		}
+	}
 	return sc
 }
 
@@ -271,6 +281,8 @@ type proc struct {
 	rng     *rand.Rand
 	trouble time.Time // INSERTs of this process do not reach the server until then
 	refused time.Time // its INSERTs alone are refused until then, lookups answer (lateSender)
+	// dropNext: its next INSERT commits to raw and loses its pushes, and it is told (raiseBehindDrop)
+	dropNext chan struct{}
 }
 
 func newStatesSim(sc statesScenario, rc *reach) *statesSim {
@@ -602,6 +614,13 @@ func (p *proc) Insert(ctx context.Context, req InsertRequest) (err error) {
 		return errTrouble
 	}
 	drop := s.lateSender(p, req)
+	p.mu.Lock()
+	var told chan struct{}
+	if p.dropNext != nil && req.Unit > 0 {
+		told, p.dropNext, drop = p.dropNext, nil, true
+		p.refused = time.Now().Add(time.Hour) // it gets no retry through: it is stopped before
+	}
+	p.mu.Unlock()
 	if mid && s.slotOf(p.w.id) >= 0 {
 		s.reach.add("handoff_mid_claim", 1)
 		s.handoff(req.Partition, s.slotOf(p.w.id))
@@ -626,7 +645,9 @@ func (p *proc) Insert(ctx context.Context, req InsertRequest) (err error) {
 	}()
 	select {
 	case err := <-done:
-		if drop {
+		if told != nil {
+			close(told)
+		} else if drop {
 			s.lateLanded(p, req.Partition, sent)
 		}
 		return err
@@ -932,6 +953,10 @@ func (s *statesSim) run() []string {
 	if s.st.holes {
 		s.loops.Add(1)
 		go s.holeLoop()
+	}
+	if s.st.raiseBehind {
+		s.loops.Add(1)
+		go s.raiseBehindDrop()
 	}
 	s.loops.Add(1)
 	go s.onCall()
