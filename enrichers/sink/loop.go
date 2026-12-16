@@ -553,6 +553,7 @@ func (s *Sink) sendIdentical(ctx context.Context, ci claimInfo, req InsertReques
 		s.cfg.Metrics.InsertSeconds(s.cfg.Now().Sub(t0).Seconds())
 		s.cfg.Metrics.InsertRows(len(req.Rows))
 		if err == nil {
+			s.noteOwn(ci, req, start)
 			return sendOK, nil // an OK is no progress either (it may have been deduplicated): see withRetry
 		}
 		if ctx.Err() != nil {

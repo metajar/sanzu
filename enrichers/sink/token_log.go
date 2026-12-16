@@ -116,9 +116,7 @@ func (s *Sink) countUnchecked(ci claimInfo, token, why string, tables []string) 
 	if !s.firstTime("unchecked " + token) {
 		return
 	}
-	if m, ok := s.cfg.Metrics.(UncheckedMetrics); ok {
-		m.RollupsUnchecked(1)
-	}
+	s.unchecked(1)
 	s.cfg.Log.Warn("the server logs do not say whether the rollup tables hold the same rows as raw", "why", why, "partition", ci.partition, "day", ci.day,
 		"shard", ci.shard, "token", token, "tables", strings.Join(tables, ","), "compare", s.hoursArgs(ci.day, nil))
 }

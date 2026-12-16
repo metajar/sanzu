@@ -18,6 +18,7 @@ type Sink struct {
 	cfg Config
 	be  Backend
 
+	own       ownChecks // own_check.go
 	otherMu   sync.Mutex
 	otherSeen map[string]time.Time // tokens whose rollups were counted, and when (firstTime)
 
@@ -172,6 +173,9 @@ func (s *Sink) Close() {
 		deadline := time.Now().Add(g)
 		for s.active.Load() > 0 && time.Now().Before(deadline) {
 			time.Sleep(20 * time.Millisecond)
+		}
+		if s.active.Load() == 0 {
+			s.lastOwnRound(time.Until(deadline))
 		}
 	}
 	s.cancel()
@@ -527,6 +531,7 @@ func (s *Sink) reporter() {
 			lastTopo = s.cfg.Now()
 			s.refreshTopology()
 		}
+		s.checkOwn(s.ctx)
 	}
 }
 
