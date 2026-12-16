@@ -632,7 +632,7 @@ ClickHouse leaves an empty `/clickhouse/tables/<shard>/scratch_restore` Keeper n
 
 1. Pick the backup: each run writes under `<s3Endpoint><yyyymmddThhmmssZ>/`.
 2. Make sure the schema exists (install/upgrade runs the migrations Job) and the cluster has the same number of shards as when the backup was taken.
-3. `RESTORE` needs empty target tables. This deletes their current rows:
+3. **Stop Connect** (`kubectl -n <ns> scale deploy/<release>-connect --replicas=0`; Kafka keeps the records, 48 h). Nothing may write into the rollups while they are restored and rebuilt. `RESTORE` needs empty target tables. This deletes their current rows:
    ```sh
    kubectl -n <ns> exec -it chi-<chi>-<cluster>-0-0-0 -c clickhouse -- clickhouse-client \
      --user sanzu_admin --ask-password --multiquery --query "
@@ -642,6 +642,8 @@ ClickHouse leaves an empty `/clickhouse/tables/<shard>/scratch_restore` Keeper n
        FROM S3(sanzu_backup, '<yyyymmddThhmmssZ>/')"
    ```
    Replication fills the other replicas, and `sanzu.flows_5m` / `sanzu.flows_1h` show the rows straight away.
+4. **Rebuild the hours after the backup from raw.** The restored `flows_5m` and `flows_1h` hold nothing newer than the backup. Raw is kept 15 days, so rebuild every whole hour from the hour of the backup up to the hour of now for both tables, as [Rebuild a rollup from raw](../../docs/rollups.md#rebuild-a-rollup-from-raw) says (one replica per shard, after `SYSTEM SYNC REPLICA sanzu.flows_local`). **Nothing alerts for this gap:** the reconciliation checks only the hours up to 48 to 49 hours back, so a backup of 5 days leaves the days between 5 days and 2 days ago short without any alert if you skip this step. `flows_1m` and the distinct-address tables are not in the backup and are not touched.
+5. **Raise the generation** (`clickhouse/raise_generation.sh --helm --namespace <ns> --release <release> --reason "restore of <backup>"`; a restore is one of its cases) and run `clickhouse/raise_generation.sh --check`, then **verify** with `clickhouse/verify_rollups.sh --helm --namespace <ns> --release <release> --from 'YYYY-MM-DD HH:00' --to 'YYYY-MM-DD HH:00'` over the hours you rebuilt (only hours that have ended, not older than 6 days). Then scale Connect back up. The drill [`docs/benchmarks/k8s-restore-drill.md`](../../docs/benchmarks/k8s-restore-drill.md) does steps 3 to 5 (it scales Connect back up and audits once the lag is gone); the raise in step 5 and `verify_rollups.sh` are not part of the drill script.
 
 ## Monitoring hooks
 
