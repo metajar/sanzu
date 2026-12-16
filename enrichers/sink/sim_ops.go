@@ -3,6 +3,7 @@ package sink
 import (
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -86,6 +87,7 @@ func (f *fakeCH) looking(proc int, q LookupQuery) {
 func (f *fakeCH) sending(proc int, req InsertRequest) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.longHeld(proc, req)
 	if f.lookedAt == nil || len(req.Rows) == 0 {
 		return
 	}
@@ -518,4 +520,25 @@ func (f *fakeCH) dupPowerLossUnitReuse(id identity) bool {
 		}
 	}
 	return false
+}
+
+// SimLongHeld counts the INSERTs a process sends for a token whose committed part it met young at least 30 minutes
+// before (a claim held that long, for instance by a silent replica, and then healed); SimLongHeldGone those of them
+// whose raw record was gone by then (a count window of less than an hour).
+var SimLongHeld, SimLongHeldGone atomic.Int64
+
+// longHeld: caller holds f.mu.
+func (f *fakeCH) longHeld(proc int, req InsertRequest) {
+	for _, p := range f.parts {
+		if !p.inKeeper || p.day != req.Day || p.token != req.Token {
+			continue
+		}
+		if at, ok := f.truth.seen[seenKey{p.id, proc}]; ok && f.clock.Now().Sub(at) >= 30*time.Minute {
+			SimLongHeld.Add(1)
+			if !f.keeper[0].has[bkey{p.shard, p.day, p.token}] {
+				SimLongHeldGone.Add(1)
+			}
+			return
+		}
+	}
 }

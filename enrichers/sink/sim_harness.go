@@ -414,6 +414,9 @@ func (b *stopBackend) Detail(ctx context.Context, q LookupQuery) ([]PartHit, []s
 
 func (b *stopBackend) Insert(ctx context.Context, req InsertRequest) (err error) {
 	defer func() { b.h.fake.outcome(b.id, req, err) }()
+	b.h.fake.mu.Lock()
+	b.h.fake.longHeld(b.id, req)
+	b.h.fake.mu.Unlock()
 	if !b.h.shouldStop(b.id) {
 		return b.Backend.Insert(ctx, req)
 	}
