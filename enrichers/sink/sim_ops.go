@@ -347,3 +347,35 @@ func (f *fakeCH) readSeen(queryID string, l queryRow, first time.Time) bool {
 	proc, ok := f.claimProc[queryID]
 	return ok && f.readSince(proc, l, first)
 }
+
+// dupSilentLost: the row is stored twice under ONE token, whose raw record was lost (Keeper restored from a snapshot)
+// while its part was committed but not Active anywhere, and no raise followed for the cell: the runbook demands a
+// raise after such a restore, so this is outside supported operation, and named exactly: every copy of the row has
+// that token. Any other DUP stays a failure.
+func (f *fakeCH) dupSilentLost(id identity) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var tok *bkey
+	n := 0
+	for _, p := range f.parts {
+		if !p.inKeeper {
+			continue
+		}
+		for _, r := range p.rows {
+			if r.p != id.p || r.o != id.o || r.t != id.t {
+				continue
+			}
+			n++
+			k := bkey{p.shard, p.day, p.token}
+			if tok != nil && *tok != k {
+				return false
+			}
+			tok = &k
+		}
+	}
+	if n < 2 || tok == nil {
+		return false
+	}
+	c, ok := f.truth.silentLost[*tok]
+	return ok && f.noRaiseAfter(f.truth.silentLostAt, c)
+}

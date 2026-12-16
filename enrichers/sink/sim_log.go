@@ -133,13 +133,14 @@ func (f *fakeCH) logPart(qid, rep string, created bool) {
 
 // logMV logs what an INSERT attempt's push did to rollup j, on the replica that took it. Caller holds f.mu.
 func (f *fakeCH) logMV(qid, rep string, j int, created, dedup bool) {
-	if qid == "" {
-		return
+	if qid == "" || !created && !dedup {
+		return // a push whose commit throws leaves no part_log row
 	}
 	f.logs.mvParts = append(f.logs.mvParts, mvRow{qid, rep, j, f.clock.Now().Add(f.flushLag()), created, dedup})
 }
 
-// mvFromLog: whether the part_log of every rollup says that the INSERT qid created its part there (readable now).
+// mvFromLog (the strict form, for a check that looks at the INSERT that created each table's part): whether the part_log
+// of every rollup says that the INSERT qid created its part there (readable now).
 // Caller holds f.mu.
 func (f *fakeCH) mvFromLog(qid string) bool {
 	now := f.clock.Now()
@@ -152,6 +153,35 @@ func (f *fakeCH) mvFromLog(qid string) bool {
 			}
 		}
 		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// mvFromLogSQL: what ch_http.go's lookup reads. Every rollup has a NewPart row (created, or error 389) whose query id is
+// the INSERT's or the id of any QueryFinish query of the same insert_deduplication_token (an identical retry, a heal).
+// Caller holds f.mu.
+func (f *fakeCH) mvFromLogSQL(qid, token string) bool {
+	now := f.clock.Now()
+	ct, ok := parseClaimToken(token)
+	qids := map[string]bool{qid: true}
+	if ok {
+		for _, q := range f.logs.queries {
+			if q.finished && q.ct == ct && q.qid != "" && !q.flushed.After(now) && !f.isDown(q.replica) {
+				qids[q.qid] = true
+			}
+		}
+	}
+	for j := 1; j <= f.cfg.rollups; j++ {
+		found := false
+		for _, m := range f.logs.mvParts {
+			if m.table == j && qids[m.qid] && !m.flushed.After(now) && !f.isDown(m.replica) {
+				found = true
+				break
+			}
+		}
+		if !found {
 			return false
 		}
 	}

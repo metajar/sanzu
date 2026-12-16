@@ -90,7 +90,13 @@ func statesRequired() []string {
 		"old_generation_commit", "old_generation_shown", "raise_running", "raise_stopped", "records_expired", "records_lost_all",
 		"records_lost_some", "records_lost_snapshot", "replica_down", "shard_down", "down_across_midnight",
 		"lookup_whole_shard_silent", "shards_unequal_units",
-		"disk_only_copy_log_kept", "disk_only_copy_log_lost", "disk_record_expired", "disk_refetched", "rollup_rebuild"}
+		"rollup_rebuild"}
+	if !noDiskLoss { // with SANZU_NO_DISK_LOSS=1 a crash takes nothing: these states cannot be reached
+		req = append(req, "disk_record_expired", "disk_refetched")
+		if !rawSafe { // with SANZU_DISK_LOSS=rollups raw parts survive: no raw part is ever the only copy lost
+			req = append(req, "disk_only_copy_log_kept", "disk_only_copy_log_lost")
+		}
+	}
 	for _, d := range []string{"cell", "top", "middle", "part", "range", "drop_partition", "drop_replica"} {
 		for _, raw := range []string{"", "_raw_only"} {
 			for _, r := range []string{"raise", "no_raise"} {
@@ -1096,6 +1102,7 @@ func TestPropertyStates(t *testing.T) {
 	t.Logf("states reached: %s", rc.String())
 	t.Logf("writes past %s without progress: %d, with their partition marked blocked: %d", unseenAfter, SimWatchedPast.Load(), SimWatchedBlocked.Load())
 	t.Logf("old unlisted parts shown to a claim (Keeper outage): %d", SimOldUnlistedSeen.Load())
+	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
 	if ran.Load() < int64(min(n, 40)) {
 		t.Errorf("only %d seeds ran within the budget", ran.Load())
 	}

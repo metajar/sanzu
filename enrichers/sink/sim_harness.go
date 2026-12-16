@@ -664,6 +664,11 @@ func (h *harness) check() []string {
 						// deleted, and not read from Kafka since
 					case n == 0:
 						v = append(v, fmt.Sprintf("LOSS %s: row (%d,%d) missing", rep, p, o))
+					case n > 1 && h.fake.dupSilentLost(id):
+						if h.classes == nil {
+							h.classes = map[string]int{}
+						}
+						h.classes["dup_records_lost_without_raise_silent_part"]++ // documented: a restore from a snapshot needs a raise
 					case n > 1:
 						dups++
 						v = append(v, fmt.Sprintf("DUP %s: row (%d,%d) stored %d times", rep, p, o, n))

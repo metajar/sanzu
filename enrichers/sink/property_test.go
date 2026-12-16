@@ -40,6 +40,7 @@ func TestPropertyExactlyOnce(t *testing.T) {
 	t.Logf("detail misses %d (one part only %d, of them the claim's own part dropped with a foreign hit staying %d)", SimDetailMisses.Load(), SimDetailPartMisses.Load(), SimDetailForeignKept.Load())
 	t.Logf("writes past %s without progress: %d, with their partition marked blocked: %d", unseenAfter, SimWatchedPast.Load(), SimWatchedBlocked.Load())
 	t.Logf("old unlisted parts shown to a claim (Keeper outage): %d", SimOldUnlistedSeen.Load())
+	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
 	if overtake {
 		t.Logf("overtakes with other rows: %d", SimOvertakes.Load())
 	}
@@ -78,6 +79,7 @@ func TestBrokenVariantsFail(t *testing.T) {
 		{"no heal of stored parts", Variant{NoHeal: true}, 0, 3 * time.Second},
 		// a part older than ConfirmAge counts as committed although Keeper does not list it: a Keeper outage cuts an INSERT off
 		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, 0, 3 * time.Second},
+		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, 0, 3 * time.Second},
 	}
 	for _, bv := range variants {
 		bv := bv

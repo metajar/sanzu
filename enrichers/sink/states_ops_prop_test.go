@@ -1015,3 +1015,112 @@ func TestRebuiltHourAcceptsNoExcuse(t *testing.T) {
 		}
 	}
 }
+
+// A push that failed and that nobody counted: excused only if every claim that met the part young ended without
+// finishing (its own name if nobody met it young); a claim that met it young and FINISHED must have healed or counted.
+func TestShortFollowsTheClaimNotTheProcess(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		met   bool
+		acked bool
+		want  string
+		bad   bool
+	}{
+		{"met young, the process lived on but its claim never finished", true, false, "rollup_short_stale", false},
+		{"met young, the claim finished", true, true, "", true},
+		{"nobody met it young", false, false, "rollup_short_late_claim", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			id := identity{0, 5, 100}
+			own := bkey{0, 20260102, "T"}
+			p := &fpart{id: 9, shard: 0, day: 20260102, token: "T", created: clock.Now(), inKeeper: true}
+			f.truth.raw[own] = []identity{id}
+			f.truth.failed[pushKey{1, own}] = true
+			at := clock.Now().Add(time.Minute)
+			if tc.met {
+				f.truth.seen[seenKey{9, 2}] = at
+			}
+			if tc.acked {
+				f.truth.acked = map[identity]map[int]time.Time{id: {2: at.Add(time.Second)}}
+			}
+			class, bad := f.rollupVerdict(1, id, p, map[int]int{})
+			if class != tc.want || (bad != "") != tc.bad {
+				t.Errorf("class %q bad %q, want class %q bad %v", class, bad, tc.want, tc.bad)
+			}
+		})
+	}
+}
+
+// Every rollup commit needs Keeper: an INSERT that starts an outage (or whose overtake gap falls into one) pushes some
+// rollups, the rest fail with no part_log row and the query does not finish; the sweep counts such INSERTs.
+func TestOutageCutsRollupPushes(t *testing.T) {
+	cut, whole := 0, 0
+	for seed := int64(1); seed <= 60; seed++ {
+		clock := newVClock()
+		f := newFake(clock, seed, 1, faultCfg{rollups: 3, pOutage: 1})
+		blk := testBlock(0, 1, 0, 3, t0)
+		r := InsertRequest{Unit: 1, Day: Day(t0, time.UTC), Token: ceToken(0), QueryID: "q"}
+		for i := range blk.Rows {
+			r.Rows = append(r.Rows, &blk.Rows[i])
+		}
+		before := f.outCutPushes
+		err := f.Insert(context.Background(), r)
+		f.mu.Lock()
+		if f.outages != 1 {
+			t.Fatalf("seed %d: %d outages, want 1", seed, f.outages)
+		}
+		logged := map[int]bool{}
+		for _, m := range f.logs.mvParts {
+			if m.qid == "q" {
+				logged[m.table] = true
+			}
+		}
+		pushed := 0
+		for j := 1; j <= 3; j++ {
+			if f.keeper[j].has[bkey{0, Day(t0, time.UTC), ceToken(0)}] {
+				pushed++
+			}
+		}
+		if len(logged) != pushed {
+			t.Errorf("seed %d: %d rollups pushed but %d with a part_log row: a failed push must leave none", seed, pushed, len(logged))
+		}
+		committed := false
+		for _, p := range f.parts {
+			committed = committed || p.inKeeper
+		}
+		if f.outCutPushes > before {
+			cut++
+			if pushed == 3 {
+				t.Errorf("seed %d: counted as cut, but all pushes committed", seed)
+			}
+			if err == nil {
+				t.Errorf("seed %d: the cut INSERT returned no error", seed)
+			}
+		} else if committed {
+			whole++
+			if pushed != 3 {
+				t.Errorf("seed %d: not counted as cut, but only %d of 3 pushes committed", seed, pushed)
+			}
+		}
+		f.mu.Unlock()
+	}
+	if cut == 0 || whole == 0 {
+		t.Errorf("over 60 seeds: %d cut, %d whole: both must occur", cut, whole)
+	}
+}
+
+func TestLogMVWritesNothingForAFailedPush(t *testing.T) {
+	f := newFake(newVClock(), 1, 1, faultCfg{rollups: 1})
+	f.logMV("q", "r", 1, false, false)
+	if len(f.logs.mvParts) != 0 {
+		t.Fatalf("a failed push logged %d rows", len(f.logs.mvParts))
+	}
+	f.logMV("q", "r", 1, false, true)
+	f.logMV("q", "r", 1, true, false)
+	if len(f.logs.mvParts) != 2 {
+		t.Fatalf("logged %d rows, want 2 (dropped push, created)", len(f.logs.mvParts))
+	}
+}

@@ -41,6 +41,8 @@ type truth struct {
 	lastFailed    map[int]bkey                   // per process: the token of its last INSERT that ended in an error
 	unverTok      map[int]map[bkey]int           // per process: its counts of RollupsUnverified that are not heals, by the token of its last failed INSERT
 	dataUsed      map[int]map[bkey]map[int]bool  // per process and token: the parts a count of the data-error path was used for
+	silentLost    map[bkey]cellGen               // raw's record of the token was lost while its part was committed but not Active anywhere
+	silentLostAt  map[cellGen]time.Time          // and when
 	rebuilt       map[int64]bool                 // the hours (unix/3600) whose rollup rows were rebuilt from raw without a raise
 	recordCleared map[pushKey]bool               // the deduplication record of the token was cleared on that rollup by a disk loss
 	replicaLost   map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
@@ -281,7 +283,7 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	// must equal raw for it afterwards. No excuse that comes from a push, a race, a retry or a count is accepted.
 	if bad == "" && f.truth.rebuilt[id.t/3600] {
 		switch class {
-		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_index_reused",
+		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused",
 			"rollup_over_race", "rollup_over_index_reused", "rollup_over_disk_lost_record":
 			return "", fmt.Sprintf("REBUILD: the hour of row (%d,%d) was rebuilt from raw, and rollup %d still differs from raw afterwards (%s)", id.p, id.o, j, class)
 		}
@@ -366,15 +368,28 @@ func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]in
 	if f.wasCounted(id, p, own, giveUps) {
 		return "rollup_short_counted", ""
 	}
+	// The push of the token failed and nobody counted it. The part is met by claims of other processes while young
+	// (t.seen: only meetings younger than identical_retry_timeout are kept: those can heal). A claim that FINISHED
+	// after meeting it young (its process acknowledged a row of the part) must have healed or counted: that is a bug.
+	// If every claim that met it young ended without finishing (the process lost the partition, was stopped, or the
+	// claim was cancelled, however long the process lived), the first claim that finished met the part old, and the
+	// sink has no way to know: the documented residual (delivery.md (i)).
 	for k, at := range t.seen {
 		if k.part != p.id {
 			continue
 		}
-		if end, ok := t.ended[k.proc]; !ok || end.Sub(at) > 2*time.Minute {
-			return "", fmt.Sprintf("SHORT: the push of %s failed, process %d met its part %s after its commit, and nobody counted it", p.token, k.proc, at.Sub(p.created).Round(time.Second))
+		for _, rid := range t.raw[own] {
+			if a, ok := t.acked[rid][k.proc]; ok && a.After(at) {
+				return "", fmt.Sprintf("SHORT: the push of %s failed, a claim of process %d met its part %s after its commit, finished (it acknowledged row (%d,%d)) and nobody counted it", p.token, k.proc, at.Sub(p.created).Round(time.Second), rid.p, rid.o)
+			}
 		}
 	}
-	return "rollup_short_stale", ""
+	for k := range t.seen {
+		if k.part == p.id {
+			return "rollup_short_stale", "" // every claim that met it young ended without finishing
+		}
+	}
+	return "rollup_short_late_claim", "" // nobody met it young: the claim that finished first saw it older than identical_retry_timeout
 }
 
 // anyFailed: a rollup push of the token failed after raw committed.

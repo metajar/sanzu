@@ -62,7 +62,6 @@ type Variant struct {
 	SmallestUnused   bool // R3: fill a hole in the units
 	NoHighWater      bool // R4: ignore the units that INSERTs used
 	HealOldGen       bool // R1: heal INSERTs of older generations
-	AgeIsEvidence    bool // a part older than ConfirmAge counts as committed although Keeper does not list it (the rule before the Keeper-outage review)
 	NoHeal           bool // never heal (or count) the rollups of stored parts this process did not send
 	AgeIsEvidence    bool // a part older than ConfirmAge counts as committed (before 5f59b28)
 	OpenIsAbsent     bool // a row that one answer shows only in a part without commit evidence counts as not stored

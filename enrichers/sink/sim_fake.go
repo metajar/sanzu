@@ -184,6 +184,7 @@ type fakeCH struct {
 	outUntil          time.Time // Keeper is back
 	outRestart        time.Time // the table accepts INSERTs again
 	outages           int
+	outCutPushes      int // INSERTs whose rollup pushes an outage cut off after the raw commit
 	outageParts       int // INSERTs cut off in their commit that left an unlisted part on one replica
 	detailForeignKept int // one-part misses that dropped the part of the claim's own row while a foreign hit of that offset stayed
 	detailPartMisses  int // detail misses that left out one part only
@@ -387,6 +388,10 @@ var overtake = os.Getenv("SANZU_OVERTAKE") != ""
 // SimOldUnlistedSeen counts the parts older than ConfirmAge that Keeper does not list and that a detail answer showed:
 // the claims that waited for such a part (a green sweep with 0 never reached that branch).
 var SimOldUnlistedSeen atomic.Int64
+
+// SimOutageCutPushes counts the INSERTs whose rollup pushes a Keeper outage cut off after the raw commit (must be above 0
+// in a sweep: they are what the heal and the count of 5f59b28 repair).
+var SimOutageCutPushes atomic.Int64
 
 // SimOvertakes counts the pushes of the sweeps that an INSERT with the same token and other rows overtook.
 var SimOvertakes atomic.Int64
@@ -712,8 +717,10 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 		lag = sc.lag
 	}
 	var outDetach time.Time // set: this INSERT is in its Keeper commit when Keeper goes away
-	if f.cfg.pOutage > 0 && sc == nil && !errBefore && !bad && f.outRNG.Float64() < f.cfg.pOutage {
+	outPushOK := 0          // of the INSERT that starts an outage: how many rollup pushes commit before Keeper is gone
+	if f.cfg.pOutage > 0 && sc == nil && !errBefore && !bad && !f.tableRO() && f.outRNG.Float64() < f.cfg.pOutage {
 		outDetach = f.startOutage()
+		outPushOK = f.outRNG.Intn(f.cfg.rollups + 1) // the pushes 1..outPushOK commit before Keeper is gone, the rest fail
 		if f.outRNG.Intn(2) == 0 {
 			lost, unk = true, false // committed, the reply lost
 		} else {
@@ -887,6 +894,14 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 		// materialized views push to the rollups, each deduplicated by the same token
 		sig := fmt.Sprintf("%d-%d-%d", rows[0].Offset, rows[len(rows)-1].Offset, len(rows))
 		for j := 1; j <= f.cfg.rollups; j++ {
+			if f.keeperOut() && j > outPushOK {
+				// every rollup commit needs Keeper: the push (or its dedup check) fails, nothing is logged, the
+				// query does not finish. outPushOK is 0 for an INSERT that did not start the outage itself.
+				f.outCutPushes++
+				SimOutageCutPushes.Add(1)
+				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
+				return errKeeperGone
+			}
 			if f.keeper[j].has[k] {
 				f.logMV(req.QueryID, rep, j, false, true) // error 389: the rollup dropped the push
 				continue
@@ -901,6 +916,12 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				f.clock.Add(gap)
 				runtime.Gosched()
 				f.mu.Lock()
+				if f.keeperOut() && j > outPushOK { // an outage started by another INSERT while this push waited
+					f.outCutPushes++
+					SimOutageCutPushes.Add(1)
+					f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
+					return errKeeperGone
+				}
 				if f.keeper[j].has[k] {
 					if f.pushRows[pushKey{j, k}] != sig {
 						f.overtakes++
@@ -1249,11 +1270,11 @@ func (f *fakeCH) PartOrigins(ctx context.Context, day int, names []string, hosts
 	return out, incomplete, nil
 }
 
-// mvOK: whether the part's rollup pushes are complete. With the overtake on it is what the part_log says (every rollup
-// has a created entry of the INSERT that created the part), as the sink's SQL reads it; otherwise the truth (mvPushed).
+// mvOK: whether the part's rollup pushes are complete. With the overtake on it is what the part_log says, read as the
+// sink's SQL reads it (mvFromLogSQL); otherwise the truth (mvPushed).
 func (f *fakeCH) mvOK(p *fpart) bool {
 	if f.pushRows != nil && p.qid != "" {
-		return f.mvFromLog(p.qid) && p.token != ""
+		return f.mvFromLogSQL(p.qid, p.token) && p.token != ""
 	}
 	return f.mvPushed(p)
 }
