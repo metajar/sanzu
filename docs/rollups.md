@@ -376,13 +376,28 @@ Record what happened: a mismatch means an insert went wrong somewhere.
 
 ## Rebuild a rollup from raw
 
-Delete the rollup rows of the time range, then insert them again from the raw rows. This needs no `clickhouse/raise_generation.sh`: it puts back from raw exactly what it deletes, while nothing writes into the range, and the sink looks only at raw. (The header of the raise script asks for a raise after rows of a view target were deleted for a day that Connect still writes or will replay; that is for deletes that are not put back, as in [the delete-and-replay procedure](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill). Drafted, from reading the sink; not tested.) **Never run the `INSERT` on its own**: the rollups are SummingMergeTree tables, so rows inserted a second time are added to the first, and the range counts twice (reconciliation then shows a negative difference).
+Delete the rollup rows of the time range, then insert them again from the raw rows. **Never run the `INSERT` on its own**: the rollups are SummingMergeTree tables, so rows inserted a second time are added to the first, and the range counts twice (reconciliation then shows a negative difference).
 
-Conditions:
+### When Connect may keep running (exactly-once mode)
+
+*Derived from the code, checked in the simulator: open (the lead gives the result).* The generation raise protects raw's unit numbers, and a rebuild does not touch raw. But an INSERT that is less than an hour old may still be sent again by the sink, and then its rows would be in the rollup twice. So there are two cases.
+
+**A. Connect keeps running, no raise, if all of this holds:**
+
+1. The hour has ended, and every partition's committed offset is past its last record. A held or lagging partition counts as not past. Read-only check: TODO(lead): command of the replay script's check (session sink-replay-script), not final.
+2. 60 minutes have gone by since that was checked.
+3. No DLQ replay runs during the rebuild.
+4. Raw holds the whole hour, and the rebuild deletes first and runs with `deduplicate_insert = 'disable'` (the block below does).
+
+**B. Otherwise** (newer hours, or no time to wait): scale Connect to 0, check that no INSERT by `sanzu_ingest` is running, rebuild, raise the generation (`clickhouse/raise_generation.sh`), start Connect.
+
+Deleting rollup rows **without** rebuilding them still needs the raise if Connect writes or replays that day ([delete-and-replay](operations-runbook.md#deleting-raw-rows-and-replaying-them-backfill)). In at-least-once mode there is no raise: keep Connect and any DLQ replay away from the range.
+
+Conditions of the rebuild itself:
 
 - The range is whole hours, `from` inclusive to `to` exclusive.
 - The raw rows of the whole range still exist and are complete (raw is kept 15 days). Rebuilding an hour whose raw rows have expired deletes the only copy.
-- Nothing is writing into the range while you rebuild: no consumer lag reaching back to it and no DLQ replay. A row that arrives between the delete and the insert is rolled up by the MV and again by your insert.
+- Nothing may add rows to the range between your delete and your insert: no consumer lag reaching back to it and no DLQ replay. A row that arrives in between is rolled up by the MV and again by your insert. In exactly-once mode [the rule above](#when-connect-may-keep-running-exactly-once-mode) says when Connect may still run; in at-least-once mode stop it.
 - Run it on one replica of each affected shard, against the `_local` tables, after `SYSTEM SYNC REPLICA sanzu.flows_local`. Replication takes the change to the other replicas. Do not use the Distributed tables: with more than one shard they would put the rebuilt rows on other shards than their raw rows.
 
 Optionally keep a copy of what you are about to delete:
@@ -434,7 +449,7 @@ A rebuild only re-adds the raw rows as they are stored. It does **not** re-enric
 
 ## Backfill
 
-The MVs see new inserts only, so rows stored before they existed are not in the rollups. To add them, [rebuild](#rebuild-a-rollup-from-raw) the hours concerned, for each rollup. Because the rebuild deletes first, it cannot double count, including for rows near the cut-over that the MVs had already rolled up. Backfill copies the stored column values; it cannot fill in enrichment that was empty at ingest. The raw table holds only 15 days, so a backfill can recover at most that much history.
+The MVs see new inserts only, so rows stored before they existed are not in the rollups. To add them, [rebuild](#rebuild-a-rollup-from-raw) the hours concerned, for each rollup. Because the rebuild deletes first, it cannot double count, including for rows near the cut-over that the MVs had already rolled up. In exactly-once mode follow [the rule for when Connect may keep running](#when-connect-may-keep-running-exactly-once-mode). Backfill copies the stored column values; it cannot fill in enrichment that was empty at ingest. The raw table holds only 15 days, so a backfill can recover at most that much history.
 
 ## Tests
 
