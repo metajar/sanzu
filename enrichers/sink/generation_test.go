@@ -892,6 +892,41 @@ func TestVanishedRowCommittedUnderTheSameUnit(t *testing.T) {
 	}
 }
 
+// The claim's row is committed under unit 1, and a part without commit evidence holds it too (an INSERT with an unknown
+// outcome). One answer misses the committed part and shows the other one: that is no proof that the row is not stored.
+func TestCommittedRowBesideAnUncommittedCopyThatShows(t *testing.T) {
+	g := newGenEnv(t)
+	g.mustStore(0, 2, 2, t0)
+	g.storeUncommitted(1, 2, 2, t0)
+	g.ch.hideUnit = 1
+	w, m := g.sink(Variant{})
+	if _, err := w.Write(context.Background(), testBlock(0, 1, 1, 3, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if g.ch.hideUnit != 0 {
+		t.Fatal("scenario not reached: no answer missed the committed part")
+	}
+	g.rollupIs(1, 3, 1)
+	g.f.mu.Lock()
+	defer g.f.mu.Unlock()
+	n := 0
+	for _, p := range g.f.parts {
+		if p.inKeeper {
+			for _, r := range p.rows {
+				if r.o == 2 {
+					n++
+				}
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("raw holds row 2 in %d committed parts, want 1", n)
+	}
+	if n := m.foreign.Load(); n != 0 {
+		t.Errorf("%d foreign offsets counted, want 0: the row is the claim's own", n)
+	}
+}
+
 // A foreign row under a row's identity, received within the claim's time range, shows in the detail answer, and that
 // answer misses the part with the claim's own row. The foreign row is no evidence about it: the row settles like any
 // hit that is not found.
