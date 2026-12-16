@@ -562,7 +562,7 @@ tests:
               replica: clickhouse-02
             exp_annotations:
               summary: "1 hour(s) of flows_distinct_5m on clickhouse-02 disagree with the raw flows"
-              description: "On ClickHouse replica clickhouse-02, the distinct source or destination addresses in flows_distinct_5m_local differ from flows_local for 1 closed hour(s), so distinct-address panels are wrong for them. Find the hours in sanzu.distinct_reconcile on that replica. clickhouse/verify_rollups.sh compares given hours now and names the exporters. Raw above the sketch: a push into the sketch was lost. Raw below it: rows were deleted from raw only. A block stored twice never shows here (a sketch counts an address once). Check SanzuRollupMismatch for flows_1m, flows_5m and flows_1h for the same hours first. The rollup rebuild in docs/rollups.md does not cover the sketch tables: keep the raw rows and record the hours. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
+              description: "On ClickHouse replica clickhouse-02, the distinct source or destination addresses in flows_distinct_5m_local differ from flows_local for 1 closed hour(s), so distinct-address panels are wrong for them. Find the hours in sanzu.distinct_reconcile on that replica. clickhouse/verify_rollups.sh compares given hours now and names the exporters. Raw above the sketch: a push into the sketch was lost. Raw below it: rows were deleted from raw only. A block stored twice never shows here (a sketch counts an address once). Check SanzuRollupMismatch for flows_1m, flows_5m and flows_1h for the same hours first. If raw still holds all rows of those hours (clickhouse/audit/provenance.py; raw is kept 15 days), rebuild both sketch tables for them from raw: docs/rollups.md, Rebuild a distinct-address sketch from raw (tested only in part, read its conditions first). If rows were deleted from raw only, do not rebuild: the sketch then holds addresses that raw cannot give back. Runbook: docs/operations-runbook.md#sanzurollupmismatch."
 
   # SanzuRollupReconcileStale: newest check older than an hour. clickhouse-01 is checked every
   # 15 minutes (age saws up to 900 s: silent); clickhouse-02 stopped 50 minutes before the
@@ -658,10 +658,12 @@ tests:
               description: 'Connect connect:4195 has held partition 9 of flows-raw back for more than 15 minutes (reason visibility). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The visibility hold has NO timeout: the sink waits rather than risk a duplicate, until the replica holding the part is back or dropped (SYSTEM DROP REPLICA on a surviving replica); from about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, silent_replicas and blocking_parts: the replicas and parts it waits for; at visibility_timeout (60 min) one ERROR per claim, "claim holding past the visibility timeout", names them again. Flows are lost only when Kafka retention (48 h) deletes them unread: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
 
   # The holds of the unit generations: each reason has its own text, at both levels, and the same last part.
-  - name: sink partition blocked on generation, unit_missing, unit_history, identity
+  - name: sink partition blocked on generation, layout, unit_missing, unit_history, identity
     interval: 1m
     input_series:
       - series: 'sanzu_sink_partition_blocked_seconds{job="connect", instance="connect:4195", partition="4", reason="generation"}'
+        values: '0 0 60+60x30'
+      - series: 'sanzu_sink_partition_blocked_seconds{job="connect", instance="connect:4195", partition="10", reason="layout"}'
         values: '0 0 60+60x30'
       - series: 'sanzu_sink_partition_blocked_seconds{job="connect", instance="connect:4195", partition="5", reason="unit_missing"}'
         values: '0 0 60+60x30'
@@ -687,6 +689,20 @@ tests:
             exp_annotations:
               summary: "Partition 4 has not been inserted into ClickHouse for 17m 0s (generation)"
               description: 'Connect connect:4195 has held partition 4 of flows-raw back for more than 15 minutes (reason generation). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The generation hold: an operator raised the generation (clickhouse/raise_generation.sh) and it may not be used yet, normally until 15 minutes after the raise, when the hold ends by itself; or the replicas that answer do not show the generation this Connect already used: bring the missing replica back. From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
+          - exp_labels:
+              severity: warning
+              instance: connect:4195
+              partition: "10"
+            exp_annotations:
+              summary: "Partition 10 has not been inserted into ClickHouse for 17m 0s (layout)"
+              description: 'Connect connect:4195 holds partition 10 of flows-raw back: reason layout. predecessor: an earlier block of the partition is not resolved; visibility: the sink waits for a ClickHouse replica or a committed part it must see first (a replica down or not answering, parts still being fetched); transient: ClickHouse keeps failing the INSERT (the Connect log has the error); config: see SanzuSinkConfigError. Other partitions continue. After 15 minutes this alert becomes critical. The layout hold: Connect saw another shard layout (number of shards or weights) than at its start. It sends nothing new; INSERTs under way finish. The way out is the runbook section Changing the shard layout (docs/operations-runbook.md). If the change was not intended, put the old layout back: the hold ends by itself. From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
+          - exp_labels:
+              severity: critical
+              instance: connect:4195
+              partition: "10"
+            exp_annotations:
+              summary: "Partition 10 has not been inserted into ClickHouse for 17m 0s (layout)"
+              description: 'Connect connect:4195 has held partition 10 of flows-raw back for more than 15 minutes (reason layout). Its lag grows, and records Kafka deletes before they are read (48 h) are lost. Read the Connect log for the cause (docs/operations-runbook.md). The layout hold: Connect saw another shard layout (number of shards or weights) than at its start. It sends nothing new; INSERTs under way finish. The way out is the runbook section Changing the shard layout (docs/operations-runbook.md). If the change was not intended, put the old layout back: the hold ends by itself. From about 30 s the Connect log has WARN "claim is waiting" lines (then every 5 min per claim) with reason, why and token. Kafka deletes unread flows after 48 h: SanzuKafkaRetentionHeadroomLow and SanzuKafkaRetentionHeadroomCritical are the second signal. Runbook: docs/operations-runbook.md#sanzusinkpartitionblocked.'
           - exp_labels:
               severity: warning
               instance: connect:4195
@@ -950,6 +966,37 @@ tests:
               summary: "7 flow row(s) on clickhouse-01 are stored more than once"
               description: "flows_local on clickhouse-01 holds 7 row(s) beyond the first of the same flows-raw record (kafka_partition, kafka_offset) in the closed hours of the last 3 days, so exactly-once delivery was broken and flows, bytes and packets for those hours are overstated (the rollups too, unless SanzuRollupMismatch says otherwise). Find the hours in sanzu.provenance_check on that replica and list the pairs with the provenance audit (docs/schema.md, Audit). Likely causes: Connect ran in at-least-once mode or an older version during a rolling update, a manual INSERT, or a replay of the DLQ. The alert clears 3 days after the last bad hour, or when it is no longer found."
 
+  # The copies between shards (kind cross_shard): one alert although both replicas of shard 1 report them,
+  # held 5 minutes; the replicas' own checks say 0 and stay silent; one scrape with a count is silent.
+  - name: provenance duplicates across shards
+    interval: 1m
+    input_series:
+      - series: 'sanzu_provenance_duplicate_rows{job="clickhouse-provenance", instance="clickhouse-01:8123", replica="clickhouse-01"}'
+        values: '0x40'
+      - series: 'sanzu_provenance_cross_shard_copies{job="clickhouse-provenance", instance="clickhouse-01:8123", replica="clickhouse-01"}'
+        values: '0x2 5 0x6 5x10 0x20'
+      - series: 'sanzu_provenance_cross_shard_copies{job="clickhouse-provenance", instance="clickhouse-02:8123", replica="clickhouse-02"}'
+        values: '0x10 5x9 0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SanzuProvenanceDuplicates
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: SanzuProvenanceDuplicates
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: SanzuProvenanceDuplicates
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              kind: cross_shard
+            exp_annotations:
+              summary: "5 flow row(s) are stored on more than one shard"
+              description: "5 copies of flows-raw records (kafka_partition, kafka_offset) are on more than one ClickHouse shard, in the closed hours of the last 3 days. Each shard alone looks right, but sanzu.flows reads all shards, so exactly-once delivery was broken and flows, bytes and packets for those hours are overstated, in raw and in the rollups; SanzuRollupMismatch does not fire for it, because the rollups of each shard agree with the raw rows of that shard. Likely cause: the shard count or the shard weights changed while Connect was running, so that old and new Connect processes used different layouts and sent the same record to different shards. Change neither again until the cause is known. Find the hours: SELECT hour, argMax(cross_shard_copies, check_time) FROM sanzu.provenance_cross_shard GROUP BY hour, on a replica of shard 1. List the records with clickhouse/audit/provenance.py for those hours (it reads all shards). If flows-raw was deleted and created again within such an hour, its offsets started at 0 again and different records can share an offset: the audit marks such pairs as different records, and they are no copies. There is no tested procedure that removes the copies: leave them and record the hours. The alert clears 3 days after the last bad hour, or when the copies are no longer found. Runbook: docs/operations-runbook.md#sanzuprovenanceduplicates."
+      - eval_time: 25m
+        alertname: SanzuProvenanceDuplicates
+        exp_alerts: []
+
   # SanzuProvenanceCheckStale: newest check older than an hour (clickhouse-01 every 15 minutes: silent).
   - name: provenance check stale
     interval: 1m
@@ -970,7 +1017,7 @@ tests:
               replica: clickhouse-02
             exp_annotations:
               summary: "No provenance duplicate check on clickhouse-02 for 1h 30m 0s"
-              description: "sanzu.provenance_check_mv should write a check every 15 minutes, and has not for over an hour on clickhouse-02, so a duplicate stored there would go unnoticed. On that replica look at status and exception in system.view_refreshes (view provenance_check_mv); SYSTEM REFRESH VIEW sanzu.provenance_check_mv runs a check now. A very large age means no check has ever been recorded."
+              description: "sanzu.provenance_check_mv and sanzu.provenance_cross_shard_mv should each write a check every 15 minutes, and at least one has not for over an hour on clickhouse-02, so a duplicate stored there, or a record stored on two shards, would go unnoticed. On that replica look at status and exception in system.view_refreshes (both views); SYSTEM REFRESH VIEW sanzu.<view> runs a check now. provenance_cross_shard_mv fails on purpose when a shard does not answer or all its replicas are more than 5 minutes behind: bring that shard back first. A very large age means no check has ever been recorded."
 
   # SanzuUnknownExporter (warning, 15 m) and SanzuExporterClusterAddress (critical, 5 m):
   # sanzu_exporter_unknown_flows{cluster_address="0|1"} from the clickhouse-exporters scrape.

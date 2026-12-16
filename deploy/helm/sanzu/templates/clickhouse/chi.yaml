@@ -214,6 +214,7 @@ spec:
         - GRANT SELECT ON sanzu.rollup_reconcile
         - GRANT SELECT ON sanzu.distinct_reconcile
         - GRANT SELECT ON sanzu.provenance_check
+        - GRANT SELECT ON sanzu.provenance_cross_shard
     files:
       # Storage policy sanzu_tiered, the repo file as it is (Docker mounts the same one).
       config.d/sanzu-storage.xml: |

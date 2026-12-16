@@ -46,8 +46,9 @@
   (prometheus/prometheus.yaml). SELECT on system.parts plus SHOW TABLES on sanzu (system.parts
   lists only tables the user can see), and SELECT on exactly the rollup columns the exporters
   scrape reads (flows_1m and flows_1h, Distributed plus _local; no addresses, AS or countries).
-  Also SELECT on sanzu.rollup_reconcile, sanzu.distinct_reconcile and sanzu.provenance_check, the
-  results of the rollup and sketch reconciliations and of the provenance duplicate check.
+  Also SELECT on sanzu.rollup_reconcile, sanzu.distinct_reconcile, sanzu.provenance_check and
+  sanzu.provenance_cross_shard, the results of the rollup and sketch reconciliations and of the two
+  provenance duplicate checks.
   No grant on sanzu.flows / flows_local: the monitoring credential cannot read raw flows.
   Same grants as the Helm chart.
   Exposure: every published port binds to 127.0.0.1 (BIND_ADDR / FLOW_BIND_ADDR in deploy/docker),
@@ -218,6 +219,7 @@
                 <query>GRANT SELECT ON sanzu.rollup_reconcile</query>
                 <query>GRANT SELECT ON sanzu.distinct_reconcile</query>
                 <query>GRANT SELECT ON sanzu.provenance_check</query>
+                <query>GRANT SELECT ON sanzu.provenance_cross_shard</query>
             </grants>
         </sanzu_metrics>
     </users>

@@ -140,6 +140,10 @@ test-provenance: up ## Start the stack, then check every stored flow names its f
 test-exactly-once-schema: up ## Start the stack, then check the exactly-once schema: prov_bm projection, dedup window, sharding key, scheduled provenance duplicate check and its alert (leaves it running)
 	tests/exactly_once_schema.sh
 
+.PHONY: test-provenance-cross-shard
+test-provenance-cross-shard: ## The provenance check over all shards (migration 0220) on three servers in one throwaway container (SLOW=1: also lagging replicas, +6 min)
+	tests/provenance_cross_shard.sh
+
 .PHONY: test-sink-generation
 test-sink-generation: up ## Start the stack, then check sanzu.sink_generation and clickhouse/raise_generation.sh: refusals, raise, a replica that does not follow (stops and restarts Connect; leaves the stack running)
 	tests/sink_generation.sh live

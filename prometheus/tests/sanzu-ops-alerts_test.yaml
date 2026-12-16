@@ -821,7 +821,7 @@ tests:
               instance: 'clickhouse-01:9363'
             exp_annotations:
               summary: 'ClickHouse clickhouse-01:9363 has 4 read-only replicated tables'
-              description: 'Inserts into these tables fail, so records back up in Kafka. Usually Keeper is down or unreachable.'
+              description: 'Inserts into these tables fail, so records back up in Kafka. Usually Keeper is down or unreachable. After a Keeper outage of more than 10 minutes run clickhouse/verify_rollups.sh for the hours from its start until Connect has caught up; SanzuRollupMismatch is the automatic signal. Runbook: docs/operations-runbook.md#sanzuclickhousereplicareadonly.'
               runbook_url: 'https://github.com/metajar/sanzu/blob/main/docs/operations-runbook.md#sanzuclickhousereplicareadonly'
 
   - name: 'read-only near miss: 90 s Keeper election'
