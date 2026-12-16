@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -912,5 +913,105 @@ func TestWatchFindsAHoldNobodySees(t *testing.T) {
 				t.Errorf("violation %v, want %v: %v", got, tc.want, f.watchViolations())
 			}
 		})
+	}
+}
+
+// noRebuild (SANZU_NO_REBUILD=1) switches the hour rebuild off.
+var noRebuild = os.Getenv("SANZU_NO_REBUILD") != ""
+
+// rebuildLoop is the operator step "rebuild an hour of the rollups from raw without a raise, Connect running". It is
+// allowed when the hour has ended, every partition's committed offset is past the hour's last record, 60 minutes of
+// virtual time have gone by since the hour ended (a late INSERT, an identical retry and a heal are over by then), and
+// no replay of rows runs (an operator action holds s.ops; a rewound partition is not past the hour's last record).
+// The broken variant (st.earlyRebuild) rebuilds right after the hour ends. Own random source.
+func (s *statesSim) rebuildLoop() {
+	defer s.loops.Done()
+	r := rand.New(rand.NewSource(s.st.seed*73 + 7))
+	for s.nap(time.Duration(1 + r.Int63n(int64(10*time.Minute)))) {
+		select {
+		case s.ops <- struct{}{}:
+		default:
+			continue // an operator action runs
+		}
+		now := time.Now().Unix()
+		var hours []int64
+		s.mu.Lock()
+		seen := map[int64]bool{}
+		for _, kp := range s.kparts {
+			for _, row := range kp.rows {
+				if h := row.Time / 3600; !seen[h] {
+					seen[h] = true
+					hours = append(hours, h)
+				}
+			}
+		}
+		slices.Sort(hours)
+		var ok []int64
+		for _, h := range hours {
+			quiet := int64(3600)
+			if s.st.earlyRebuild {
+				quiet = 0
+			}
+			if now < (h+1)*3600+quiet {
+				continue
+			}
+			past := true
+			for _, kp := range s.kparts {
+				for _, row := range kp.rows {
+					if row.Time/3600 == h && kp.committed <= row.Offset {
+						past = false // the hour still has records to commit (or to commit again after a rewind)
+					}
+				}
+			}
+			if past && !s.fake.rebuiltHour(h) {
+				ok = append(ok, h)
+			}
+		}
+		s.mu.Unlock()
+		if len(ok) > 0 && r.Intn(2) == 0 {
+			h := ok[r.Intn(len(ok))]
+			s.fake.rebuildHour(h)
+			s.reach.add("rollup_rebuild_hour", 1)
+		}
+		<-s.ops
+	}
+}
+
+// An hour whose rollup rows were rebuilt from raw (without a raise, Connect running) must equal raw afterwards: a
+// later push of the same rows (an identical retry or a heal whose rollup record did not exist) is a failure, with no
+// excuse of the push class; an hour that was not rebuilt keeps the excuse.
+func TestRebuiltHourAcceptsNoExcuse(t *testing.T) {
+	for _, rebuilt := range []bool{false, true} {
+		clock := newVClock()
+		f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+		f.useStates(1, 1000, time.Hour, 0)
+		tm := int64(1767312000 + 5) // inside one hour
+		id := identity{0, 5, tm}
+		p := &fpart{id: 1, shard: 0, day: 20260102, token: "A", inKeeper: true, rows: []frow{{0, 5, tm, ""}}, local: "ch-1-1"}
+		f.parts = []*fpart{p}
+		f.truth.raw[bkey{0, 20260102, "A"}] = []identity{id}
+		f.truth.pushes[0][id] = []push{{token: "A"}}
+		f.rollup[0][id] = 1
+		if rebuilt {
+			f.rebuildHour(tm / 3600)
+		}
+		// the same rows are pushed again under another token whose own push had failed (a race): normally an excuse
+		f.truth.pushes[0][id] = append(f.truth.pushes[0][id], push{token: "B"})
+		f.truth.raw[bkey{0, 20260102, "B"}] = nil
+		f.truth.failed[pushKey{1, bkey{0, 20260102, "B"}}] = true
+		class, bad := f.rollupVerdict(1, id, p, nil)
+		if !rebuilt && (class != "rollup_over_race" || bad != "") {
+			t.Errorf("not rebuilt: class %q bad %q, want the race excuse", class, bad)
+		}
+		if rebuilt && (bad == "" || !strings.Contains(bad, "REBUILD")) {
+			t.Errorf("rebuilt: class %q bad %q, want a REBUILD failure", class, bad)
+		}
+		// a rebuilt hour with exactly one push per row is right
+		if rebuilt {
+			f.rebuildHour(tm / 3600)
+			if class, bad := f.rollupVerdict(1, id, p, nil); class != "" || bad != "" {
+				t.Errorf("rebuilt hour, one push: class %q bad %q, want none", class, bad)
+			}
+		}
 	}
 }

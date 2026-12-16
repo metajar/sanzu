@@ -15,14 +15,16 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 		name        string
 		v           Variant
 		countFailed bool
+		early       bool // the hour rebuild without its 60 minutes of quiet
 	}{
-		{"baseline (nothing removed)", Variant{}, false},
-		{"R1 no usable_from wait", Variant{NoUsableWait: true}, false},
-		{"R4 no high-water mark", Variant{NoHighWater: true}, false},
-		{"R1 heal of older generations", Variant{HealOldGen: true}, false},
-		{"R2 a silent shard holds nothing", Variant{SilentIsEmpty: true}, false},
-		{"R3 smallest unused index", Variant{SmallestUnused: true}, false},
-		{"R4 without the QueryFinish filter", Variant{}, true},
+		{"baseline (nothing removed)", Variant{}, false, false},
+		{"R1 no usable_from wait", Variant{NoUsableWait: true}, false, false},
+		{"R4 no high-water mark", Variant{NoHighWater: true}, false, false},
+		{"R1 heal of older generations", Variant{HealOldGen: true}, false, false},
+		{"R2 a silent shard holds nothing", Variant{SilentIsEmpty: true}, false, false},
+		{"R3 smallest unused index", Variant{SmallestUnused: true}, false, false},
+		{"R4 without the QueryFinish filter", Variant{}, true, false},
+		{"hour rebuild without the 60 minutes of quiet", Variant{}, false, true},
 	}
 	for _, bv := range variants {
 		t.Run(bv.name, func(t *testing.T) {
@@ -41,7 +43,7 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 					for next.Load() < 250 && time.Since(start) < 2*time.Minute {
 						seed := next.Add(1)
 						var rc reach
-						v := runStatesWith(t, seed, &rc, bv.v, bv.countFailed)
+						v := runStatesOpt(t, seed, &rc, bv.v, bv.countFailed, bv.early)
 						ran.Add(1)
 						if len(v) > 0 {
 							k := v[0]

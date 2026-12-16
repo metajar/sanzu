@@ -41,6 +41,7 @@ type truth struct {
 	lastFailed    map[int]bkey                   // per process: the token of its last INSERT that ended in an error
 	unverTok      map[int]map[bkey]int           // per process: its counts of RollupsUnverified that are not heals, by the token of its last failed INSERT
 	dataUsed      map[int]map[bkey]map[int]bool  // per process and token: the parts a count of the data-error path was used for
+	rebuilt       map[int64]bool                 // the hours (unix/3600) whose rollup rows were rebuilt from raw without a raise
 	recordCleared map[pushKey]bool               // the deduplication record of the token was cleared on that rollup by a disk loss
 	replicaLost   map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
 	opDeleted     map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
@@ -275,6 +276,20 @@ func (c *countLog) WithGroup(string) slog.Handler      { return c }
 // deviation ("" if the count is right), or why it is wrong. giveUps: per process, how many identical retries it
 // counted as given up. Caller holds f.mu.
 func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int) (class, bad string) {
+	class, bad = f.rollupVerdict0(j, id, p, giveUps)
+	// an hour whose rollup rows were rebuilt from raw (the operator's step without a raise, Connect running): the rollup
+	// must equal raw for it afterwards. No excuse that comes from a push, a race, a retry or a count is accepted.
+	if bad == "" && f.truth.rebuilt[id.t/3600] {
+		switch class {
+		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_index_reused",
+			"rollup_over_race", "rollup_over_index_reused", "rollup_over_disk_lost_record":
+			return "", fmt.Sprintf("REBUILD: the hour of row (%d,%d) was rebuilt from raw, and rollup %d still differs from raw afterwards (%s)", id.p, id.o, j, class)
+		}
+	}
+	return class, bad
+}
+
+func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]int) (class, bad string) {
 	t := f.truth
 	ps := t.pushes[j-1][id]
 	if len(ps) == 1 {

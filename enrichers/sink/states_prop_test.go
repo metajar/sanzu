@@ -101,6 +101,9 @@ func statesRequired() []string {
 			}
 		}
 	}
+	if !statesMixOld && !noRebuild {
+		req = append(req, "rollup_rebuild_hour") // an hour rebuilt from raw without a raise, Connect running
+	}
 	return req
 }
 
@@ -137,6 +140,10 @@ type statesScenario struct {
 	events                                int
 	faultDelay                            time.Duration
 	begin                                 time.Duration // the scenario starts this long after noon of the log's first day
+	// rebuild: the operator rebuilds an hour of the rollups from raw without a raise, Connect running (rebuildLoop). The
+	// rows then carry times of the scenario's own span (time_received is about the time the row is written), so that
+	// hours end while the log is still written. earlyRebuild: the broken variant, without the 60 minutes of quiet.
+	rebuild, earlyRebuild bool
 }
 
 // statesMixOld (SANZU_MIX=old) selects the event mix and draws of the sweep before d806630: 2-5 events per seed, the
@@ -204,6 +211,9 @@ func randStates(seed int64) statesScenario {
 	if overtake {
 		sc.faults.pOvertake = 1
 	}
+	if rr := rand.New(rand.NewSource(sc.seed*71 + 5)); !statesMixOld && !noRebuild && rr.Intn(3) == 0 {
+		sc.rebuild = true
+	}
 	return sc
 }
 
@@ -257,8 +267,15 @@ func newStatesSim(sc statesScenario, rc *reach) *statesSim {
 		if h.rng.Intn(3) == 0 {
 			base = midnight - int64(h.rng.Intn(sc.rows))
 		}
+		if sc.rebuild {
+			base = time.Now().Unix() // time_received about the time of writing: the rows' times run over 80% of the span
+		}
 		for o := int64(0); o < kp.end; o++ {
-			kp.rows = append(kp.rows, Row{Partition: int32(p), Offset: o, Time: base + o, Body: []byte(fmt.Sprintf(`{"p":%d,"o":%d}`, p, o))})
+			rt := base + o
+			if sc.rebuild {
+				rt = base + int64(float64(o)*sc.span.Seconds()*0.8/float64(sc.rows))
+			}
+			kp.rows = append(kp.rows, Row{Partition: int32(p), Offset: o, Time: rt, Body: []byte(fmt.Sprintf(`{"p":%d,"o":%d}`, p, o))})
 		}
 		h.kparts = append(h.kparts, kp)
 	}
@@ -851,6 +868,10 @@ func (s *statesSim) run() []string {
 			}
 		}
 	}()
+	if s.st.rebuild {
+		s.loops.Add(1)
+		go s.rebuildLoop()
+	}
 	s.loops.Add(1)
 	go s.onCall()
 	// events at random times
@@ -977,8 +998,16 @@ func runStates(t *testing.T, seed int64, rc *reach) (v []string) {
 }
 
 func runStatesWith(t *testing.T, seed int64, rc *reach, variant Variant, countFailed bool) (v []string) {
+	return runStatesOpt(t, seed, rc, variant, countFailed, false)
+}
+
+// runStatesOpt: earlyRebuild is the broken variant of the hour rebuild (without the 60 minutes of quiet).
+func runStatesOpt(t *testing.T, seed int64, rc *reach, variant Variant, countFailed, earlyRebuild bool) (v []string) {
 	synctest.Test(t, func(*testing.T) {
 		sc := randStates(seed)
+		if earlyRebuild {
+			sc.rebuild, sc.earlyRebuild = true, true
+		}
 		sc.variant, sc.countFailed = variant, countFailed
 		time.Sleep(time.Until(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).Add(sc.begin)))
 		s := newStatesSim(sc, rc)
