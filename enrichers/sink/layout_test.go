@@ -291,7 +291,7 @@ func TestStartUpRefusesAnotherLayout(t *testing.T) {
 			if err == nil {
 				t.Fatal("it starts")
 			}
-			for _, want := range []string{"clickhouse/raise_generation.sh", "scale Connect to 0", "Lag is no condition", "never fewer shards", "put the old layout back", "clickhouse/verify_rollups.sh", `"Changing the shard layout"`, layoutText(layoutOf(layoutTopo(c.old...))), layoutText(layoutOf(layoutTopo(c.to...)))} {
+			for _, want := range []string{"clickhouse/raise_generation.sh", "scale Connect to 0", "Lag is no condition", "never fewer shards", "every server of the new layout has the tables", "put the old layout back", "clickhouse/verify_rollups.sh", `"Changing the shard layout"`, layoutText(layoutOf(layoutTopo(c.old...))), layoutText(layoutOf(layoutTopo(c.to...)))} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("the refusal does not say %q: %v", want, err)
 				}
