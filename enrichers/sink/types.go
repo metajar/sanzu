@@ -266,6 +266,7 @@ type Topology struct {
 	Timezone           string        // server time zone (toYYYYMMDD uses it)
 	DedupWindowSeconds int           // replicated_deduplication_window_seconds of the local table (-1: unknown)
 	RawTTL             time.Duration // the age at which the local table deletes rows (0: never, or unknown)
+	RawTTLRead         bool          // a refresh read RawTTL (false: keep the one before)
 	Warnings           []string      // start-up checks that could not run (missing optional grants)
 }
 

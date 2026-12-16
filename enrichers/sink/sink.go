@@ -532,7 +532,7 @@ func (s *Sink) reporter() {
 
 // TopologyBackend is optional on Backend: the topology alone, without the start-up checks. The periodic
 // refresh reads it every TopologyRefresh, so it must stay cheap. DedupWindowSeconds is 0 when it was not read;
-// Timezone, RawTTL and Warnings are the start-up check's. A Backend without it is refreshed through Check.
+// Timezone and Warnings are the start-up check's, and RawTTL if the refresh could not read it. A Backend without it is refreshed through Check.
 type TopologyBackend interface {
 	Topology(ctx context.Context) (Topology, error)
 }
@@ -550,7 +550,10 @@ func (s *Sink) readTopology(ctx context.Context) (Topology, error) {
 		return t, err
 	}
 	if old := s.topo.Load(); old != nil {
-		t.Timezone, t.Warnings, t.RawTTL = old.Timezone, old.Warnings, old.RawTTL
+		t.Timezone, t.Warnings = old.Timezone, old.Warnings
+		if !t.RawTTLRead {
+			t.RawTTL = old.RawTTL
+		}
 		if t.DedupWindowSeconds <= 0 {
 			t.DedupWindowSeconds = old.DedupWindowSeconds
 		}
@@ -583,8 +586,13 @@ func (s *Sink) refreshTopology() {
 	if p := s.unhealthy.Load(); p != nil && strings.HasPrefix(*p, identityErrorPrefix) {
 		s.unhealthy.CompareAndSwap(p, nil)
 	}
-	if old := s.topo.Load(); old != nil && !s.noteLayout(ctx, *old, t) {
-		return
+	if old := s.topo.Load(); old != nil {
+		if !s.noteLayout(ctx, *old, t) {
+			return
+		}
+		if t.RawTTL != old.RawTTL {
+			s.startExpired(t) // the TTL of raw was changed: the new age limit, in the log and the gauges
+		}
 	}
 	s.topo.Store(&t) // replicas added to or removed from the cluster definition count from now on
 }
