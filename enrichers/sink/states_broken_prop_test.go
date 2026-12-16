@@ -11,24 +11,34 @@ import (
 
 // TestStatesBrokenVariantsFail: the random states sweep itself (no targeted scenario) must catch each safeguard
 // of the generation design that is removed on purpose. The log line gives the seeds it took to the first catch.
+// statesVariantSeeds: every variant runs all of them (the check counts seeds, not seconds); statesVariantLimit only
+// ends a run that would never finish, and the test then fails.
+const (
+	statesVariantSeeds = 250
+	statesVariantLimit = 30 * time.Minute
+)
+
 func TestStatesBrokenVariantsFail(t *testing.T) {
 	variants := []struct {
 		name        string
 		v           Variant
 		countFailed bool
 		early       bool // the hour rebuild without its 60 minutes of quiet
+		// min: the variant must be caught in at least this many of the statesVariantSeeds seeds (about a third of the
+		// lowest of 3 runs, at least 3): one lucky catch does not show that the sweep still sees the safeguard
+		min int
 	}{
-		{"baseline (nothing removed)", Variant{}, false, false},
-		{"R1 no usable_from wait", Variant{NoUsableWait: true}, false, false},
-		{"R4 no high-water mark", Variant{NoHighWater: true}, false, false},
-		{"R1 heal of older generations", Variant{HealOldGen: true}, false, false},
-		{"R2 a silent shard holds nothing", Variant{SilentIsEmpty: true}, false, false},
-		{"R3 smallest unused index", Variant{SmallestUnused: true}, false, false},
-		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, false, false},
-		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, false, false},
-		{"a hold that does not mark its partition blocked (the unseen-hold watch)", Variant{SilentHold: true}, false, false},
-		{"R4 without the QueryFinish filter", Variant{}, true, false},
-		{"hour rebuild without the 60 minutes of quiet", Variant{}, false, true},
+		{"baseline (nothing removed)", Variant{}, false, false, 0},
+		{"R1 no usable_from wait", Variant{NoUsableWait: true}, false, false, 3},
+		{"R4 no high-water mark", Variant{NoHighWater: true}, false, false, 3},
+		{"R1 heal of older generations", Variant{HealOldGen: true}, false, false, 3},
+		{"R2 a silent shard holds nothing", Variant{SilentIsEmpty: true}, false, false, 3},
+		{"R3 smallest unused index", Variant{SmallestUnused: true}, false, false, 3},
+		{"age is evidence again (Keeper outage)", Variant{AgeIsEvidence: true}, false, false, 3},
+		{"a row in an uncommitted part only counts as not stored", Variant{OpenIsAbsent: true}, false, false, 3},
+		{"a hold that does not mark its partition blocked (the unseen-hold watch)", Variant{SilentHold: true}, false, false, 3},
+		{"R4 without the QueryFinish filter", Variant{}, true, false, 3},
+		{"hour rebuild without the 60 minutes of quiet", Variant{}, false, true, 3},
 	}
 	for _, bv := range variants {
 		t.Run(bv.name, func(t *testing.T) {
@@ -60,8 +70,11 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
-					for next.Load() < 250 && time.Since(start) < 2*time.Minute {
+					for time.Since(start) < statesVariantLimit {
 						seed := next.Add(1)
+						if seed > statesVariantSeeds {
+							break
+						}
 						var rc reach
 						v := runStatesOpt(t, seed, &rc, bv.v, bv.countFailed, bv.early)
 						ran.Add(1)
@@ -132,8 +145,11 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 				}
 				return
 			}
-			if caught.Load() == 0 {
-				t.Fatalf("broken variant %q passed %d states seeds (%d left out): the sweep cannot see this safeguard", bv.name, ran.Load(), excluded.Load())
+			if ran.Load() < statesVariantSeeds {
+				t.Fatalf("broken variant %q: only %d of %d seeds ran in %s", bv.name, ran.Load(), statesVariantSeeds, statesVariantLimit)
+			}
+			if caught.Load() < int64(bv.min) {
+				t.Fatalf("broken variant %q caught by %d of %d states seeds (%d left out), at least %d are required: the sweep does not see this safeguard well enough", bv.name, caught.Load(), ran.Load(), excluded.Load(), bv.min)
 			}
 		})
 	}
