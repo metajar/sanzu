@@ -324,6 +324,21 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestLabel(t *testing.T) {
+	name := filepath.Join(t.TempDir(), indexName)
+	write(t, filepath.Dir(name), map[string]string{indexName: "module\tversion\tlicences\tfiles\tsource\tnotes\n" +
+		"a\tv1\tMIT AND composite AND CC\t\t\t\n" + "b\tv1\tApache-2.0 AND MIT\t\t\t\n" + "c\tv1\t" + ownLicences + "\t\t\t\n"})
+	want := "Apache-2.0 AND LicenseRef-Creative-Commons AND MIT"
+	if err := checkLabel(name, want); err != nil {
+		t.Error(err)
+	}
+	for _, label := range []string{"", "MIT", want + " AND GPL"} {
+		if got := rules(checkLabel(name, label)); !slices.Equal(got, []string{"label"}) {
+			t.Errorf("%q: %v", label, got)
+		}
+	}
+}
+
 // Every template is recognised as itself, also indented, commented and re-wrapped.
 func TestTemplates(t *testing.T) {
 	for _, f := range templateFiles {

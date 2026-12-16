@@ -139,7 +139,7 @@ test-flowgen: up ## Start the stack, then check sFlow, NetFlow v9 and IPFIX flow
 	python3 tests/flowgen_e2e.py
 
 goflow2-image: ## Build sanzu-goflow2:<VERSION>, goflow2 v2.2.7 + the Kafka producer patch (goflow2/build/)
-	DOCKER_BUILDKIT=1 docker build -t sanzu-goflow2:$(SANZU_VERSION) goflow2/build
+	DOCKER_BUILDKIT=1 docker build --build-context licences=enrichers/licences -t sanzu-goflow2:$(SANZU_VERSION) goflow2/build
 
 test-udp-loss: up ## Start the stack, then flood goflow2 and check the kernel UDP drop metric rises (leaves it running)
 	tests/udp_loss.sh

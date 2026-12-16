@@ -8,6 +8,9 @@
 # Base images are pinned by tag and digest; modules by the go.sum files.
 # The Go version is the one Connect 4.121.0's go.mod requires.
 
+# The connect image's licences label; the build fails unless it is what the licence index gives.
+ARG IMAGE_LICENSES="Apache-2.0 AND BSD-2-Clause AND BSD-3-Clause AND BSL-1.0 AND ISC AND LicenseRef-Creative-Commons AND LicenseRef-Redpanda-Community-License AND MIT AND MPL-2.0"
+
 FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS gotools
 ENV GOTOOLCHAIN=local GOFLAGS=-buildvcs=false
 WORKDIR /src
@@ -36,9 +39,16 @@ RUN cd build/connect && sh ../license-check.sh
 
 FROM license AS connect-build
 ARG VERSION=4.121.0-sanzu
+# Licence texts of everything linked, into /licenses (licences/), from the sources as they are
+# built (after any patch, same tags), then compared with the binary.
+ARG IMAGE_LICENSES
+RUN cd licences && go build -o /usr/local/bin/licences .
 RUN --mount=type=cache,target=/root/.cache/go-build cd build/connect \
+ && licences collect -config ../../licences/connect.json -out /licenses -tags timetzdata ./cmd/sanzu-connect \
  && go build -trimpath -tags timetzdata -ldflags "-s -w -X main.version=${VERSION}" \
-      -o /out/redpanda-connect ./cmd/sanzu-connect
+      -o /out/redpanda-connect ./cmd/sanzu-connect \
+ && licences check -index /licenses/INDEX.tsv -binary /out/redpanda-connect -label "${IMAGE_LICENSES}" \
+ && chmod -R a-w,a+rX /licenses
 
 FROM deps AS bento-build
 COPY build/bento/go.mod build/bento/go.sum build/bento/
@@ -66,8 +76,11 @@ ENTRYPOINT ["/bento"]
 CMD ["-c", "/connect.yaml"]
 
 FROM base AS connect
+ARG IMAGE_LICENSES
 LABEL org.opencontainers.image.title="sanzu-connect" \
+      org.opencontainers.image.licenses="${IMAGE_LICENSES}" \
       org.opencontainers.image.description="Redpanda Connect 4.121.0, Apache-2.0 components only, with the Sanzu enrichers"
+COPY --from=connect-build /licenses /licenses
 COPY --from=connect-build /out/redpanda-connect /redpanda-connect
 ENTRYPOINT ["/redpanda-connect"]
 CMD ["run", "/connect.yaml"]

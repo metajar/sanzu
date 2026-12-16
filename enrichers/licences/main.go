@@ -2,7 +2,7 @@
 // one directory, with an index, and fails on a licence that is not allowed.
 //
 //	licences collect -config c.json -out /licenses [-tags t] ./cmd/x   (in the module directory)
-//	licences check -index /licenses/INDEX.tsv -binary /x
+//	licences check -index /licenses/INDEX.tsv -binary /x [-label "$(the image's licences label)"]
 //
 // GOFLAGS, GOOS, GOARCH and CGO_ENABLED are the caller's: set them as for the build.
 package main
@@ -536,6 +536,34 @@ func check(index string, info *debug.BuildInfo) error {
 	return errors.Join(errs...)
 }
 
+// expression is the image's licences label (an SPDX expression) as the index
+// gives it: every licence of a row, once. A name that is not SPDX's own becomes a
+// LicenseRef; "composite" and Sanzu's own rows name no licence.
+func expression(index string) (string, error) {
+	b, err := os.ReadFile(index)
+	if err != nil {
+		return "", err
+	}
+	var all []string
+	for i, line := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		f := strings.Split(line, "\t")
+		if i == 0 || len(f) != 6 || f[2] == ownLicences {
+			continue
+		}
+		for _, l := range strings.Split(f[2], " AND ") {
+			switch l {
+			case composite:
+				continue
+			case "CC":
+				l = "LicenseRef-Creative-Commons"
+			}
+			all = append(all, l)
+		}
+	}
+	slices.Sort(all)
+	return strings.Join(slices.Compact(all), " AND "), nil
+}
+
 func loadConfig(name string) (cfg Config, err error) {
 	f, err := os.Open(name)
 	if err != nil {
@@ -545,6 +573,19 @@ func loadConfig(name string) (cfg Config, err error) {
 	d := json.NewDecoder(f)
 	d.DisallowUnknownFields()
 	return cfg, d.Decode(&cfg)
+}
+
+func checkLabel(index, label string) error {
+	want, err := expression(index)
+	if err == nil && label != want {
+		err = fail("label", "the image's licences label is %q, the index gives %q: set IMAGE_LICENSES in the Dockerfile to that", label, want)
+	}
+	return err
+}
+
+func set(fl *flag.FlagSet, name string) (found bool) {
+	fl.Visit(func(f *flag.Flag) { found = found || f.Name == name })
+	return found
 }
 
 func run(args []string) error {
@@ -568,6 +609,7 @@ func run(args []string) error {
 		return collect(".", *tags, fl.Arg(0), *out, cfg)
 	case "check":
 		index, binary := fl.String("index", "", "INDEX.tsv"), fl.String("binary", "", "the built binary")
+		label := fl.String("label", "", "the image's licences label: fails unless the index gives the same")
 		if err := fl.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -575,7 +617,11 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		return check(*index, info)
+		err = check(*index, info)
+		if set(fl, "label") {
+			err = errors.Join(err, checkLabel(*index, *label))
+		}
+		return err
 	}
 	return fmt.Errorf("unknown command %q", args[0])
 }
