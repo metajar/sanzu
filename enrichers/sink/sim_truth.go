@@ -43,6 +43,7 @@ type truth struct {
 	dataUsed      map[int]map[bkey]map[int]bool  // per process and token: the parts a count of the data-error path was used for
 	silentLost    map[bkey]cellGen               // raw's record of the token was lost while its part was committed but not Active anywhere
 	silentLostAt  map[cellGen]time.Time          // and when
+	rebuiltTok    map[identity]string            // per row of a rebuilt hour: the raw token it had when the rebuild vouched for it
 	rebuilt       map[int64]bool                 // the hours (unix/3600) whose rollup rows were rebuilt from raw without a raise
 	recordCleared map[pushKey]bool               // the deduplication record of the token was cleared on that rollup by a disk loss
 	replicaLost   map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
@@ -281,7 +282,9 @@ func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int
 	class, bad = f.rollupVerdict0(j, id, p, giveUps)
 	// an hour whose rollup rows were rebuilt from raw (the operator's step without a raise, Connect running): the rollup
 	// must equal raw for it afterwards. No excuse that comes from a push, a race, a retry or a count is accepted.
-	if bad == "" && f.truth.rebuilt[id.t/3600] {
+	// The rebuild vouches only for the row under the token it had in raw then: a row that raw got again under another
+	// token (a replay after a delete and a raise) is judged as if there had been no rebuild.
+	if tok, ok := f.truth.rebuiltTok[id]; bad == "" && ok && p.token == tok && f.truth.rebuilt[id.t/3600] {
 		switch class {
 		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused",
 			"rollup_over_race", "rollup_over_index_reused", "rollup_over_disk_lost_record":

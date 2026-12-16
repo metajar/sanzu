@@ -1156,3 +1156,42 @@ func TestLogMVWritesNothingForAFailedPush(t *testing.T) {
 		t.Fatalf("logged %d rows, want 2 (dropped push, created)", len(f.logs.mvParts))
 	}
 }
+
+// The rebuild vouches for a row under the raw token it had then. A late push of THAT token after the rebuild fails the
+// seed (also if other rows of the hour were deleted meanwhile); a row that raw got again under another token (delete,
+// raise, replay) is judged as if there had been no rebuild.
+func TestRebuildVouchesOnlyForTheTokenItSaw(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rawToken string // the token raw holds the row under when judged
+		wantBad  bool
+	}{{"late push of the old token", "A", true}, {"the row came again under another token", "C", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := newVClock()
+			f := newFakeR(clock, 1, 1, 2, faultCfg{rollups: 1})
+			f.useStates(1, 1000, time.Hour, 0)
+			tm := int64(1767312000 + 5)
+			id := identity{0, 5, tm}
+			other := identity{0, 6, tm}
+			p := &fpart{id: 1, shard: 0, day: 20260102, token: "A", inKeeper: true, rows: []frow{{0, 5, tm, ""}, {0, 6, tm, ""}}, local: "ch-1-1"}
+			f.parts = []*fpart{p}
+			f.truth.raw[bkey{0, 20260102, "A"}] = []identity{id, other}
+			f.truth.pushes[0][id] = []push{{token: "A"}}
+			f.rollup[0][id] = 1
+			f.rebuildHour(tm / 3600)
+			// other rows of the hour are deleted, then the old token is pushed again (or the row came back under token C)
+			f.truth.deleted(other, true)
+			if tc.rawToken != "A" {
+				p = &fpart{id: 2, shard: 0, day: 20260102, token: tc.rawToken, inKeeper: true, rows: []frow{{0, 5, tm, ""}}, local: "ch-1-1"}
+				f.truth.raw[bkey{0, 20260102, tc.rawToken}] = []identity{id}
+			}
+			f.truth.pushes[0][id] = append(f.truth.pushes[0][id], push{token: "B"})
+			f.truth.raw[bkey{0, 20260102, "B"}] = nil
+			f.truth.failed[pushKey{1, bkey{0, 20260102, "B"}}] = true
+			class, bad := f.rollupVerdict(1, id, p, nil)
+			if got := strings.Contains(bad, "REBUILD"); got != tc.wantBad {
+				t.Errorf("class %q bad %q, REBUILD failure %v, want %v", class, bad, got, tc.wantBad)
+			}
+		})
+	}
+}

@@ -349,6 +349,12 @@ func (f *fakeCH) rebuildHour(hour int64) {
 			for j := range f.rollup {
 				f.rollup[j][id]++
 				f.truth.pushes[j][id] = append(f.truth.pushes[j][id], push{token: p.token})
+				if j == 0 {
+					if f.truth.rebuiltTok == nil {
+						f.truth.rebuiltTok = map[identity]string{}
+					}
+					f.truth.rebuiltTok[id] = p.token // what the rebuild vouches for: this row under this raw token
+				}
 			}
 		}
 	}
