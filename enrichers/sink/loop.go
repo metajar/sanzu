@@ -373,7 +373,7 @@ func (s *Sink) confirm(ctx context.Context, ci claimInfo, rem []*item, lk lookup
 			continue // another row: it says nothing about the claim's, whose part this answer may miss
 		}
 		found[ph.Offset] = true
-		if len(replicas[ph.Part]) >= 2 || ph.InKeeper {
+		if len(replicas[ph.Part]) >= 2 || ph.InKeeper || s.cfg.Variant.AgeIsEvidence && ph.Age >= s.cfg.ConfirmAge {
 			out[ph.Offset] = true
 			ours := sent[sentRow{ph.Offset, ph.Gen, ph.Unit}]
 			if ours {
@@ -651,7 +651,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			// A row that shows only in a part without evidence may be committed in another part, which this one answer
 			// misses: "not stored" needs the same proof as for a vanished one. With a stale part the claim waits anyway.
 			unseen := cf.vanished
-			if len(stale) == 0 {
+			if len(stale) == 0 && !s.cfg.Variant.OpenIsAbsent {
 				unseen = slices.Concat(cf.vanished, cf.openOnly)
 			}
 			if len(unseen) == 0 {

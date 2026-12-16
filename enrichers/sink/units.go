@@ -215,7 +215,7 @@ func (s *Sink) countUnits(ctx context.Context, ci claimInfo, ups []UnitPart, gen
 					continue
 				}
 				seen = true
-				ok = ok || ps.InKeeper
+				ok = ok || ps.InKeeper || s.cfg.Variant.AgeIsEvidence && ps.Age >= s.cfg.ConfirmAge
 				stale = stale || ps.Age >= s.cfg.ConfirmAge
 			}
 			switch {
