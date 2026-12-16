@@ -915,9 +915,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
 
 **Unreleased: exactly-once delivery mode only.** The layout is the number of shards and their weights (`clickhouse.shardsCount`; the chart has no setting for weights, so weights concern a cluster definition edited by hand). Adding or removing replicas needs none of this.
 
-**Say plainly:**
-
-- **Lag is no condition.** With Connect at 0, goflow2 goes on producing, so the stopped group always has lag. Rows that were stored and not committed are found on whatever shard they are, and are not stored again (simulator test: result pending, do not rely on it until this text says shown).
+- **Lag is no condition.** With Connect at 0, goflow2 goes on producing, so the stopped group always has lag. Rows that were stored and not committed are found on whatever shard they are, and are not stored again (not shown yet: [SIMULATOR-RESULT-PENDING: layout-lag]).
 - **Without the raise Connect does not start** (or holds, reason `layout`): rows go to a shard by partition, offset and weights, and the tokens carry the number of shards, so writers with different layouts do not fence each other and rows can be stored twice.
 - **A rolling restart across the change is not supported.**
 - **Step 6 matters:** an INSERT that was cut off at the stop can have its raw rows without all its rollup rows. Connect repairs that within 10 minutes under the same layout only. After a layout change it does not repair it, and when more than 10 minutes have passed it does not count it either.
@@ -936,14 +934,19 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
    ```
 
    (`PW` is the admin password: `PW=$(kubectl -n $NS get secret $REL-clickhouse-users -o jsonpath='{.data.admin-password}' | base64 -d)`, or your own Secret.)
-2. **Change the layout, Connect still at 0:** in `values.yaml` set the new `clickhouse.shardsCount` (keep `connect.replicas: 0`), run the same `helm upgrade`, and wait until every new server is up and has the tables:
+2. **Change the layout, Connect still at 0:** in `values.yaml` set the new `clickhouse.shardsCount` (keep `connect.replicas: 0`) and run the same `helm upgrade`. The number of ClickHouse servers must become N = `clickhouse.shardsCount` x `clickhouse.replicasCount`. **Do not trust `Completed` alone:** right after the upgrade the installation still says `Completed` from before the change. So first wait until the cluster lists N servers (with a time limit), then wait for `Completed`, then count the tables:
 
    ```sh
+   N=4        # shardsCount x replicasCount of the NEW values
    helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
+   CH="kubectl -n $NS exec chi-$CHI-$CLUSTER-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password $PW"
+   for i in $(seq 1 90); do [ "$($CH -q "SELECT count() FROM system.clusters WHERE cluster = '$CLUSTER'")" = "$N" ] && break; sleep 10; done   # up to 15 minutes
+   $CH -q "SELECT count() FROM system.clusters WHERE cluster = '$CLUSTER'"                                    # must print N
    kubectl -n $NS wait chi/$CHI --for=jsonpath='{.status.status}'=Completed --timeout=15m
-   kubectl -n $NS exec chi-$CHI-$CLUSTER-0-0-0 -c clickhouse -- clickhouse-client --user sanzu_admin --password "$PW" \
-     -q "SELECT hostName(), count() FROM clusterAllReplicas('$CLUSTER', system.tables) WHERE database = 'sanzu' GROUP BY 1 ORDER BY 1"   # every server, the same count
+   $CH -q "SELECT hostName(), count() FROM clusterAllReplicas('$CLUSTER', system.tables) WHERE database = 'sanzu' GROUP BY 1 ORDER BY 1"
    ```
+
+   The last query must print exactly N lines, all with the same count. **A server without any table has no line there, so count the lines.** If a new server has no tables after that: stop, do not raise. [PLACEHOLDER: see clickhouse/rebuild_tables.sh for a new shard; final sentence follows]
 
 3. **The same `helm upgrade` again, Connect still at 0.** The migration Job runs before a new shard exists, so only this second run gives the new shard its records and checks the schema.
 
@@ -958,7 +961,7 @@ sum by (instance, reason) (rate(sanzu_protobuf_reencoded_total{job="connect"}[10
    clickhouse/raise_generation.sh --helm --namespace $NS --release $REL --check      # every server of every shard shows the generation
    ```
 
-5. **Start Connect:** put `connect.replicas` (and `connect.autoscaling.enabled`) back in `values.yaml` and run
+5. **Start Connect:** put `connect.replicas` (and `connect.autoscaling.enabled`) back in `values.yaml` and run (the new generation is usable 15 minutes after the raise, `--wait-minutes`, default 15: Connect started earlier runs but stores nothing until then, hold reason `generation`; that is right, do not intervene. It goes on when the rows in `sanzu.flows` grow again, or when the gauge for reason `generation` ends)
 
    ```sh
    helm upgrade $REL deploy/helm/sanzu -n $NS -f values.yaml --timeout 20m
