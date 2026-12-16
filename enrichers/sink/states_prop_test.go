@@ -236,6 +236,7 @@ type statesSim struct {
 	slots    []*proc // the live process of each slot
 	live     []bool
 	avail    []int64 // per partition: the log's end so far (h.mu)
+	rewinds  int     // committed offsets set back (a rewind, a replay): h.mu
 	server   inflight
 	loops    sync.WaitGroup
 	draining atomic.Bool // the last event is over: every shard takes INSERTs
@@ -342,6 +343,7 @@ func (s *statesSim) start(slot int) {
 	ctx, die := context.WithCancel(context.Background())
 	p := &proc{fakeCH: s.fake, sim: s, ctx: ctx, die: die, rng: rand.New(rand.NewSource(s.st.seed*977 + int64(id)))}
 	m := &countMetrics{}
+	m.onStored = func() { s.fake.watchProc(id) }
 	cfg := Config{Topic: "flows-raw", MaxRows: s.st.maxRows, MinInsertInterval: time.Duration(p.rng.Intn(3)) * time.Second, CloseGrace: 15 * time.Second,
 		Now: s.clock.Now, Sleep: s.fake.watchSleep(id, s.clock.Sleep), Metrics: m, ReportInterval: -1, Variant: s.st.variant, NoHeal: s.st.variant.NoHeal}
 	var dump slog.Handler
@@ -532,12 +534,23 @@ func call[T any](p *proc, ctx context.Context, f func() (T, error)) (T, error) {
 
 func (p *proc) Lookup(ctx context.Context, q LookupQuery) (LookupResult, error) {
 	p.fakeCH.looking(p.w.id, q)
-	return call(p, ctx, func() (LookupResult, error) { return p.fakeCH.Lookup(ctx, q) })
+	return call(p, ctx, func() (LookupResult, error) {
+		res, err := p.fakeCH.Lookup(ctx, q)
+		if err == nil {
+			p.fakeCH.sawUnits(p.w.id, q, res) // at the server's answer
+		}
+		return res, err
+	})
 }
 
 func (p *proc) Detail(ctx context.Context, q LookupQuery) (hits []PartHit, answered []string, err error) {
-	hits, err = call(p, ctx, func() (h []PartHit, e error) { h, answered, e = p.fakeCH.Detail(ctx, q); return h, e })
-	p.fakeCH.met(p.w.id, q.Day, q.Partition, hits)
+	var at time.Time // when the server answered: the latency after it is the network's
+	hits, err = call(p, ctx, func() (h []PartHit, e error) {
+		h, answered, e = p.fakeCH.Detail(ctx, q)
+		at = p.fakeCH.clock.Now()
+		return h, e
+	})
+	p.fakeCH.met(p.w.id, q.Day, q.Partition, hits, at)
 	return hits, answered, err
 }
 
@@ -701,6 +714,7 @@ func (s *statesSim) operate(lost string) {
 		for _, kp := range s.kparts {
 			if kp.committed > 0 && s.rng.Intn(2) == 0 {
 				kp.committed = s.rng.Int63n(kp.committed)
+				s.rewinds++
 				s.reach.add("rewind", 1)
 			}
 		}
@@ -818,6 +832,7 @@ func (s *statesSim) restart() {
 }
 
 func (s *statesSim) run() []string {
+	began := time.Now()
 	// other INSERTs on each shard (other partitions, other writers)
 	for shard := 0; shard < s.st.shards; shard++ {
 		s.loops.Add(1)
@@ -840,7 +855,7 @@ func (s *statesSim) run() []string {
 					return
 				}
 				s.fake.mu.Lock()
-				if !s.fake.unreachable(shard) {
+				if !s.fake.unreachable(shard) && !s.fake.tableRO() { // no INSERT commits while Keeper is out or the table is read-only
 					s.fake.otherWritersLocked(shard, 1)
 				}
 				s.fake.mu.Unlock()
@@ -985,6 +1000,23 @@ func (s *statesSim) run() []string {
 	}
 	for c, n := range s.classes {
 		s.reach.add(c, n)
+		if strings.HasPrefix(c, "rollup_") || strings.HasPrefix(c, "power_loss") {
+			s.reach.add("seeds_of_"+c, 1) // the classes count rows: the seeds too
+		}
+	}
+	if n := len(s.fake.truth.pushAfterRebuild); n > 0 {
+		s.reach.add("rebuild_hour_push_landed_after", n)
+		if !s.st.earlyRebuild { // under the rule each such case needs a reason why it did no harm
+			fmt.Printf("seed %d: a push landed after the rebuild in %d hours (rule, not the early variant)\n", s.st.seed, n)
+		}
+	}
+	for rule, n := range s.fake.truth.holeFiled {
+		s.reach.add("hole_reused_"+rule, n)
+	}
+	s.reach.add("insert_first_row_not_the_lookups_first", s.fake.lookNotFirst)
+	s.reach.add("virtual_minutes", int(time.Since(began).Minutes()))
+	if n := s.classes["power_loss_unit_reused_duplicate"]; n > 0 { // the classes count rows: the seeds too
+		fmt.Printf("seed %d: power_loss_unit_reused_duplicate used for %d rows (SINK_DUMP with this seed for the trace)\n", s.st.seed, n)
 	}
 	s.reach.add("lookup_whole_shard_silent", s.fake.silentLookups)
 	s.reach.add("rollup_part_log_row_lost", s.fake.logLostPushes)
@@ -1120,6 +1152,8 @@ func TestPropertyStates(t *testing.T) {
 	t.Logf("INSERTs whose rollup pushes a Keeper outage cut off (must be above 0): %d", SimOutageCutPushes.Load())
 	t.Logf("holds of more than 2 min that were marked blocked all the way: %d", SimMarkedLong.Load())
 	t.Logf("rollup pushes whose part_log row was lost: %d", SimPartLogLost.Load())
+	t.Logf("INSERTs under a token whose record was gone while a committed part holds it (a re-send the count window did not cover): %d", SimRecordGoneResend.Load())
+	t.Logf("record was gone or not: INSERTs for a part met young 30 minutes or more before: %d, of them with the raw record gone: %d", SimLongHeld.Load(), SimLongHeldGone.Load())
 	if ran.Load() < int64(min(n, 40)) {
 		t.Errorf("only %d seeds ran within the budget", ran.Load())
 	}

@@ -23,39 +23,47 @@ import (
 //   - index reused: units were deleted without a raise and the INSERT log no longer shows that they were used;
 //   - over, rows left: an operator deleted rows from raw and not from the rollups, and they were replayed.
 type truth struct {
+	sends  map[bkey][]*sendRec
+	meets  map[int][]meeting           // per part id
 	pushes []map[identity][]push       // per rollup: what it counts for the row
 	raw    map[bkey][]identity         // what the INSERT that created the token's raw part held
 	failed map[pushKey]bool            // the push to that rollup failed after raw committed
 	used   map[cellGen]map[uint32]bool // the units committed INSERTs used
 	// reused: an INSERT went out under the index of a unit whose rows were gone; true: although the INSERT log showed it
-	reused        map[bkey]bool
-	rules         map[string]int                 // reused indexes the INSERT log did not show, by the rule that excuses it
-	example       map[string]string              // one token per rule
-	shown         []string                       // an index reused although the INSERT log showed it: an R4 (or R3) violation
-	unnamed       []string                       // an index reused, not shown by the log, and no rule excuses it: a violation
-	diskRaws      map[identity]time.Time         // raw rows lost with their only copy (power loss), and when
-	confirmed     map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row
-	acked         map[identity]map[int]time.Time // per process: the last time it acknowledged the row's block
-	delivered     map[identity]time.Time         // when Kafka last gave the row to a process (states sim)
-	dataErr       map[int]map[identity]bkey      // per process: rows of an INSERT that it sent and that was rejected with a data error (117), and its token
-	lastFailed    map[int]bkey                   // per process: the token of its last INSERT that ended in an error
-	unverLines    map[int]int                    // per process: its WARN lines with verify_rollups
-	unverNoToken  map[int]int                    // of them, the ones without a token (reason no_log)
-	unverTok      map[int]map[bkey]int           // per process: its counts of RollupsUnverified that are not heals, by the token of its last failed INSERT
-	dataUsed      map[int]map[bkey]map[int]bool  // per process and token: the parts a count of the data-error path was used for
-	silentLost    map[bkey]cellGen               // raw's record of the token was lost while its part was committed but not Active anywhere
-	silentLostAt  map[cellGen]time.Time          // and when
-	rebuiltTok    map[identity]string            // per row of a rebuilt hour: the raw token it had when the rebuild vouched for it
-	rebuilt       map[int64]bool                 // the hours (unix/3600) whose rollup rows were rebuilt from raw without a raise
-	recordCleared map[pushKey]bool               // the deduplication record of the token was cleared on that rollup by a disk loss
-	replicaLost   map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
-	opDeleted     map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
-	diskLostReuse []diskLostCell                 // reuses excused as reuse_failed_row_disk_lost
-	failedRow     []failedRowCell                // reuses excused as reuse_failed_row_present: raw must be exact in their partition
-	rollupLostAt  map[identity]time.Time         // when a rollup lost the row's part
-	lostRows      []lostRow                      // rows that a rollup lost with the only copy of its part
-	rollupLost    map[pushKey]bool               // rollup j lost the part of the token's INSERT with its only copy
-	sent          map[bkey]map[int]bool          // the processes that sent an INSERT under the token and got an error last
+	reused           map[bkey]bool
+	rules            map[string]int                 // reused indexes the INSERT log did not show, by the rule that excuses it
+	example          map[string]string              // one token per rule
+	shown            []string                       // an index reused although the INSERT log showed it: an R4 (or R3) violation
+	unnamed          []string                       // an index reused, not shown by the log, and no rule excuses it: a violation
+	diskRaws         map[identity]time.Time         // raw rows lost with their only copy (power loss), and when
+	confirmed        map[identity]map[int]time.Time // per process: the last time a detail query showed it a committed part of the row
+	acked            map[identity]map[int]time.Time // per process: the last time it acknowledged the row's block
+	delivered        map[identity]time.Time         // when Kafka last gave the row to a process (states sim)
+	dataErr          map[int]map[identity]bkey      // per process: rows of an INSERT that it sent and that was rejected with a data error (117), and its token
+	lastFailed       map[int]bkey                   // per process: the token of its last INSERT that ended in an error
+	unverLines       map[int]int                    // per process: its WARN lines with verify_rollups
+	unverNoToken     map[int]int                    // of them, the ones without a token (reason no_log)
+	unverTok         map[int]map[bkey]int           // per process: its counts of RollupsUnverified that are not heals, by the token of its last failed INSERT
+	dataUsed         map[int]map[bkey]map[int]bool  // per process and token: the parts a count of the data-error path was used for
+	silentLost       map[bkey]cellGen               // raw's record of the token was lost while its part was committed but not Active anywhere
+	silentLostAt     map[cellGen]time.Time          // and when
+	rebuiltTok       map[identity]string            // per row of a rebuilt hour: the raw token it had when the rebuild vouched for it
+	rebuilt          map[int64]bool                 // the hours (unix/3600) whose rollup rows were rebuilt from raw without a raise
+	recordCleared    map[pushKey]bool               // the deduplication record of the token was cleared on that rollup by a disk loss
+	replicaLost      map[cellGen]time.Time          // SYSTEM DROP REPLICA lost committed rows of the cell at
+	opDeleted        map[cellGen]time.Time          // the operator deleted rows of the cell, or dropped its partition, at
+	dupUnitRows      map[identity]bool              // rows raw holds twice under power_loss_unit_reused_duplicate
+	holeFiled        map[string]int                 // reuses of a unit that raw showed a higher one above, by how the log alone files them
+	pushAfterRebuild map[int64]bool                 // rebuilt hours for which a push of one of their rows landed afterwards
+	rebuiltCopies    map[identity]int               // raw copies of a row when its hour was rebuilt
+	diskLostTok      map[bkey]bool                  // tokens whose raw part lost its only copy with the disk
+	reuseRule        map[bkey]string                // the rule that excused the reuse of the unit under this token
+	diskLostReuse    []diskLostCell                 // reuses excused as reuse_failed_row_disk_lost
+	failedRow        []failedRowCell                // reuses excused as reuse_failed_row_present: raw must be exact in their partition
+	rollupLostAt     map[identity]time.Time         // when a rollup lost the row's part
+	lostRows         []lostRow                      // rows that a rollup lost with the only copy of its part
+	rollupLost       map[pushKey]bool               // rollup j lost the part of the token's INSERT with its only copy
+	sent             map[bkey]map[int]bool          // the processes that sent an INSERT under the token and got an error last
 
 	cmu     sync.Mutex
 	counted []countedHeal
@@ -102,6 +110,12 @@ func idsOf(rows []*Row) (out []identity) {
 func (t *truth) pushed(j int, k bkey, rows []*Row) {
 	for _, id := range idsOf(rows) {
 		t.pushes[j-1][id] = append(t.pushes[j-1][id], push{token: k.token})
+		if h := id.t / 3600; t.rebuilt[h] { // the rebuild itself does not come through here
+			if t.pushAfterRebuild == nil {
+				t.pushAfterRebuild = map[int64]bool{}
+			}
+			t.pushAfterRebuild[h] = true
+		}
 	}
 }
 
@@ -162,6 +176,10 @@ func (f *fakeCH) outcome(proc int, req InsertRequest, err error) {
 		f.truth.sent[k] = map[int]bool{}
 	}
 	f.truth.sent[k][proc] = err != nil
+	f.sendReturns(proc, k, err)
+	if err == nil {
+		f.gotOK(proc, req)
+	}
 	if err == nil {
 		defer f.watchProc(proc)
 	}
@@ -226,8 +244,9 @@ func (f *fakeCH) countsWithoutLine(proc int, metric int64) string {
 	return ""
 }
 
-// met: a detail query showed process proc rows of these parts.
-func (f *fakeCH) met(proc int, day int, partition int32, hits []PartHit) {
+// met: a detail query showed process proc rows of these parts. answeredAt: when the server ANSWERED it (the process
+// receives the answer a moment later; what it confirmed was true when the server answered, whatever happened in between).
+func (f *fakeCH) met(proc int, day int, partition int32, hits []PartHit, answeredAt time.Time) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	now := f.clock.Now()
@@ -240,7 +259,17 @@ func (f *fakeCH) met(proc int, day int, partition int32, hits []PartHit) {
 		if f.truth.confirmed[id] == nil {
 			f.truth.confirmed[id] = map[int]time.Time{}
 		}
-		f.truth.confirmed[id][proc] = now
+		f.truth.confirmed[id][proc] = answeredAt
+	}
+	for _, h := range hits {
+		for _, p := range f.parts {
+			if p.day == day && f.partName(p) == h.Part && contains(f.reps[p.shard], h.Replica) {
+				if f.truth.meets == nil {
+					f.truth.meets = map[int][]meeting{}
+				}
+				f.truth.meets[p.id] = append(f.truth.meets[p.id], meeting{proc, answeredAt})
+			}
+		}
 	}
 	for _, h := range hits {
 		if h.Age >= 10*time.Minute-healMargin {
@@ -332,13 +361,16 @@ func (c *countLog) WithGroup(string) slog.Handler      { return c }
 // counted as given up. Caller holds f.mu.
 func (f *fakeCH) rollupVerdict(j int, id identity, p *fpart, giveUps map[int]int) (class, bad string) {
 	class, bad = f.rollupVerdict0(j, id, p, giveUps)
+	if f.truth.dupUnitRows[id] {
+		return f.dupUnitVerdict(j, id, giveUps) // raw holds the row twice: the rollup is judged against raw
+	}
 	// an hour whose rollup rows were rebuilt from raw (the operator's step without a raise, Connect running): the rollup
 	// must equal raw for it afterwards. No excuse that comes from a push, a race, a retry or a count is accepted.
 	// The rebuild vouches only for the row under the token it had in raw then: a row that raw got again under another
 	// token (a replay after a delete and a raise) is judged as if there had been no rebuild.
 	if tok, ok := f.truth.rebuiltTok[id]; bad == "" && ok && p.token == tok && f.truth.rebuilt[id.t/3600] {
 		switch class {
-		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused",
+		case "rollup_short_counted", "rollup_short_race", "rollup_short_stale", "rollup_short_late_claim", "rollup_short_index_reused", "rollup_short_repair_cut_by_keeper_outage",
 			"rollup_over_race", "rollup_over_index_reused", "rollup_over_disk_lost_record":
 			return "", fmt.Sprintf("REBUILD: the hour of row (%d,%d) was rebuilt from raw, and rollup %d still differs from raw afterwards (%s)", id.p, id.o, j, class)
 		}
@@ -352,7 +384,6 @@ func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]in
 	if len(ps) == 1 {
 		return "", ""
 	}
-	own := bkey{p.shard, p.day, p.token}
 	blind := func(k bkey) bool { evidence, ok := t.reused[k]; return ok && !evidence }
 	if len(ps) > 1 {
 		left, race, reused, disk, diskRec := 0, 0, 0, 0, 0
@@ -389,7 +420,14 @@ func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]in
 		}
 		return "rollup_over_race", ""
 	}
-	if blind(own) {
+	return f.shortVerdict(j, id, p, giveUps)
+}
+
+// shortVerdict judges a rollup that lacks a row which raw holds in part p. Caller holds f.mu.
+func (f *fakeCH) shortVerdict(j int, id identity, p *fpart, giveUps map[int]int) (class, bad string) {
+	t := f.truth
+	own := bkey{p.shard, p.day, p.token}
+	if evidence, ok := t.reused[own]; ok && !evidence {
 		return "rollup_short_index_reused", ""
 	}
 	if t.rollupLost[pushKey{j, own}] {
@@ -422,6 +460,9 @@ func (f *fakeCH) rollupVerdict0(j int, id identity, p *fpart, giveUps map[int]in
 	}
 	if f.wasCounted(id, p, own, giveUps) {
 		return "rollup_short_counted", ""
+	}
+	if f.repairCutByOutage(id, p, own) {
+		return "rollup_short_repair_cut_by_keeper_outage", "" // documented limit
 	}
 	// The push of the token failed and nobody counted it. The part is met by claims of other processes while young
 	// (t.seen: only meetings younger than identical_retry_timeout are kept: those can heal). A claim that FINISHED

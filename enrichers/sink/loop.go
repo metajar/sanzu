@@ -951,7 +951,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 			idx = n
 			// R4 (a) and R5: every index this process used shows
-			if own := s.unitOKNext(ci, gen); n < own && !s.cfg.Variant.NoHighWater {
+			if own := s.unitOKNext(ci, gen); n < own && !s.cfg.Variant.NoHighWater && !s.cfg.Variant.NoOwnUnits {
 				if err := missing(fmt.Sprintf("this process used units 1..%d, raw shows %s", own, lk.units), lk); err != nil {
 					return nil, err
 				}
@@ -996,7 +996,7 @@ func (s *Sink) resolve(ctx context.Context, ci claimInfo, items []*item) ([]fail
 			}
 		}
 		unit := s.unitClaim(ci, rem)
-		if unit && !s.cfg.Variant.NoHighWater {
+		if unit && !s.cfg.Variant.NoHighWater && !s.cfg.Variant.NoUnitHistory {
 			// R4 (b): every index that finished INSERTs used shows
 			used, why, err := s.historyNext(ctx, ci, gen, lk.genFrom)
 			if err != nil {

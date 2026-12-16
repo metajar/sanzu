@@ -160,19 +160,28 @@ type fakeCH struct {
 	ops       int
 
 	insertCalls, lookupCalls int
-	committedQ               map[string]bool       // QueryIDs of the attempts that committed their rows to raw
-	raiseAhead               time.Duration         // the next raise takes now+this as its number (a clock that ran ahead)
-	reads                    []historyRead         // every read of the INSERT history (FinishedUnitsBy)
-	claimProc                map[string]int        // QueryID -> the process that sent it
-	lookedAt                 map[lookKey]time.Time // the last lookup of each claim by each process (states sim)
-	claimLook                map[string]time.Time  // QueryID -> the last lookup of its claim before that send
+	committedQ               map[string]bool                // QueryIDs of the attempts that committed their rows to raw
+	raiseAhead               time.Duration                  // the next raise takes now+this as its number (a clock that ran ahead)
+	reads                    []historyRead                  // every read of the INSERT history (FinishedUnitsBy)
+	claimProc                map[string]int                 // QueryID -> the process that sent it
+	lookedAt                 map[lookKey]time.Time          // the last lookup of each claim by each process (states sim)
+	sawHigh                  map[lookKey]map[cellGen]uint32 // the higher units the last lookup showed (R3)
+	claimSaw                 map[string]map[cellGen]uint32  // QueryID -> sawHigh at its send
+	lookFirst                map[lookKey]int64              // the first offset of the newest lookup that contains the offset
+	lookNotFirst             int                            // INSERTs whose first row was not their lookup's first
+	okSeen                   map[okCell]*okUnits            // R5: what each process got OK for
+	claimOwn                 map[string]uint32              // QueryID -> the own unit at or above the chosen one
+	claimLook                map[string]time.Time           // QueryID -> the last lookup of its claim before that send
 	missed                   map[missKey]bool
 	// Keeper outage (faultCfg.pOutage): INSERTs fail with 242 and everything that reads system.zookeeper fails, row
 	// lookups work, uncommitted local parts are not dropped and deduplication records do not expire. After it the
 	// table restarts 0 to 10 s later, and the part check detaches an unlisted part some minutes after that.
-	outRNG        *rand.Rand
-	logRNG        *rand.Rand // the draws of pLogLost
-	logLostPushes int        // rollup pushes whose part_log row was lost
+	outRNG            *rand.Rand
+	logRNG            *rand.Rand      // the draws of pLogLost
+	sentTok           map[string]bool // day and token of every INSERT sent
+	resentHour        map[int64]time.Time
+	logLostPushes     int // rollup pushes whose part_log row was lost
+	recordGoneResends int // INSERTs under a token whose record was gone while a committed part holds it
 	// Overtaking (SANZU_OVERTAKE=1): the raw commit and the pushes of the views are not one step. Before each push
 	// other INSERTs run for a drawn time; one with the same token and other rows can push first, and the rollup then
 	// drops this push (its record exists). pushRows: the rows that registered the token's record on a rollup.
@@ -911,6 +920,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				// query does not finish. outPushOK is 0 for an INSERT that did not start the outage itself.
 				f.outCutPushes++
 				SimOutageCutPushes.Add(1)
+				f.note("OUTAGE CUT the push of %s to rollup %d (pushes before it: %d)", req.Token, j, outPushOK)
 				f.truth.pushFailed(j, k, func(j int) bool { return f.keeper[j].has[k] })
 				return errKeeperGone
 			}
@@ -971,6 +981,7 @@ func (f *fakeCH) insert(ctx context.Context, req InsertRequest) (err error) {
 				// the INSERT's time limit (159) struck between the commit and the log row: the part exists, system.part_log
 				// has no row for it on any server, and the INSERT ends with an error. Later INSERTs under the token get 389.
 				logLost = true
+				f.note("PART_LOG ROW LOST for the push of %s to rollup %d", req.Token, j)
 				f.logLostPushes++
 				SimPartLogLost.Add(1)
 			} else {
