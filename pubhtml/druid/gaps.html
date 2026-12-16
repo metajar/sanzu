@@ -162,7 +162,7 @@
   <thead><tr><th scope="col">Druid capability</th><th scope="col">Sanzu 0.2.0</th><th scope="col">Workaround or plan, and status</th></tr></thead>
   <tbody>
     <tr><th scope="row">Exactly-once Kafka to segment publication</th>
-      <td>Exactly-once into raw by default. Raw and the rollups are not one atomic commit: after an in-ClickHouse write failure a rollup can differ from raw. DLQ replay has its own duplicate windows (<a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/dlq-replay.md</a>). The optional at-least-once mode (the only mode of 0.1.1) stores re-read batches twice. Details: <a href="index.html#double-counting">Double counting</a>.</td>
+      <td>Exactly-once into raw by default. Raw and the rollups are not one atomic commit: after an in-ClickHouse write failure, or when two writers overlap, a rollup can differ from raw. DLQ replay has its own duplicate windows (<a href="https://github.com/metajar/sanzu/blob/main/docs/dlq-replay.md">docs/dlq-replay.md</a>). The optional at-least-once mode (the only mode of 0.1.1) stores re-read batches twice. Details: <a href="index.html#double-counting">Double counting</a>.</td>
       <td><strong>Released (0.2.0), partly.</strong> Exactly-once mode, rollup reconciliation with the alert <code>SanzuRollupMismatch</code>, and a provenance audit. Conditions and what the fault tests cover: <a href="https://github.com/metajar/sanzu/blob/main/docs/delivery.md">docs/delivery.md</a>.</td></tr>
     <tr><th scope="row">Raw-grain data beyond 15 days</th>
       <td>Addresses and ports only in raw, for 15 days.</td>

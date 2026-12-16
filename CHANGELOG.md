@@ -45,7 +45,8 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   deterministic `insert_deduplication_token`; an unknown outcome is retried identically, which also heals rollups
   after a failed materialized-view push. Raw holds each record once across Connect kills, lost replies, replica
   crashes, rebalances and replays while the row is in raw; rollups are exact except after an in-ClickHouse
-  materialized-view write failure (then short), or that combined with a same-position race (then short or over):
+  materialized-view write failure (then short), or when two writers overlap in one partition and day with different
+  rows, for example in a rebalance (then short or over):
   counted when the sink can see it, reported by the reconciliation, and fixed by a rebuild from raw after the
   provenance audit shows raw is clean. Conditions and what is not
   covered: docs/delivery.md. The fault evidence is in docs/benchmarks/insert-faults.md#exactly-once-mode; throughput
@@ -611,9 +612,17 @@ on a Docker stack, and the Helm chart was installed on kind (single node).
   at-least-once mode this showed as raw above some rollups in 7 of 20 repeated `ch-kill` runs (3 of 40 in an earlier
   series; the rate is not stable). Reconciliation reports it (`SanzuRollupMismatch`, about 30 minutes after the hour
   ends). In exactly-once mode an identical retry heals it where it completes, and after a hard stop the next owner heals it
-  when it can prove the row set; otherwise the sink counts it (`sanzu_sink_rollups_unverified_total`) when it can. Rollups stay
-  short only if Connect is down for more than 10 minutes after a hard stop during an unknown INSERT, or the heal cannot prove
-  the row set (counted). Triage: run the provenance audit first; 0 duplicate pairs and
+  when it can prove the row set; otherwise the sink counts it (`sanzu_sink_rollups_unverified_total`) when it can. In exactly-once
+  mode these cases remain (docs/delivery.md lists them in full):
+  - no Connect process takes over within 10 minutes after a hard stop during an INSERT of unknown outcome: short, not counted;
+  - the heal cannot prove the row set: short, counted;
+  - a DLQ replay is killed, or its INSERT fails, after the row reached raw: short by that row, not counted (from reading the code);
+  - more than about 350 INSERTs/s per shard, so that ClickHouse forgets recent INSERTs too early: short (the sink counts well before that);
+  - two writers overlap in one partition and day with different rows, for example in a rebalance, **also when nothing fails**:
+    short or over (shown in the simulator, not on a server).
+
+  `SanzuRollupMismatch` reports all of them for hours up to about two days old; `clickhouse/verify_rollups.sh` checks a given range.
+  Triage: run the provenance audit first; 0 duplicate pairs and
   nothing missing means raw is right, rebuild all three rollups from raw (docs/rollups.md). It can be one rollup, two
   or all three.
 - The provenance audit sees nothing before Kafka (UDP loss, flows the collector's producer dropped), nor at a

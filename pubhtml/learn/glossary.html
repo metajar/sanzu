@@ -205,7 +205,7 @@
   <dt id="at-least-once">At-least-once</dt>
   <dd>A delivery guarantee: an accepted record is not skipped, but after a failure it may be stored twice. Sanzu's selectable <code>at-least-once</code> mode gives this from Kafka to ClickHouse. See <a href="../architecture/delivery.html">Delivery, retries and the DLQ</a>.</dd>
   <dt id="exactly-once">Exactly-once</dt>
-  <dd>Sanzu's default delivery mode: the raw table holds each Kafka record once across Connect restarts, lost replies, replica crashes and replays while the row is in raw. Rollups are exact except after an in-ClickHouse write failure. It does not cover loss or duplicates before Kafka. See <a href="../architecture/delivery.html#exactly-once-mode">Exactly-once mode</a>.</dd>
+  <dd>Sanzu's default delivery mode: the raw table holds each Kafka record once across Connect restarts, lost replies, replica crashes and replays while the row is in raw. Rollups are exact except after an in-ClickHouse write failure, or when two writers overlap (for example in a rebalance). It does not cover loss or duplicates before Kafka. See <a href="../architecture/delivery.html#exactly-once-mode">Exactly-once mode</a>.</dd>
   <dt id="provenance">Provenance</dt>
   <dd>The Kafka partition and offset stored on every raw row, which the provenance audit uses to report duplicates and gaps. See <a href="../architecture/delivery.html#provenance-and-reconciliation">Provenance and reconciliation</a>.</dd>
 </dl>

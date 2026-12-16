@@ -155,7 +155,7 @@
 <h3 id="v020-added">Added</h3>
 <ul>
   <li><strong>Native hot path</strong> (<code>sanzu_flow</code>), the new default. Connect CPU per stored row: 67 CPU-µs against 464 for the Bloblang form (6.9x less), exactly-once at 8,000 flows/s on the Docker load-test stack, same host state. The alert <code>SanzuFlowNativeFallback</code> says when flows take the Bloblang form.</li>
-  <li><strong>Exactly-once delivery into raw</strong>, the new default. Raw holds each record once across Connect kills, lost replies, replica crashes, rebalances and replays while the row is in raw; rollups are exact except after an in-ClickHouse materialized-view write failure (then short), or that combined with a same-position race (then short or over). Conditions: <a href="https://github.com/metajar/sanzu/blob/main/docs/delivery.md"><code>docs/delivery.md</code></a>.</li>
+  <li><strong>Exactly-once delivery into raw</strong>, the new default. Raw holds each record once across Connect kills, lost replies, replica crashes, rebalances and replays while the row is in raw; rollups are exact except after an in-ClickHouse materialized-view write failure (then short), or when two writers overlap in one partition and day with different rows, for example in a rebalance (then short or over). Conditions: <a href="https://github.com/metajar/sanzu/blob/main/docs/delivery.md"><code>docs/delivery.md</code></a>.</li>
   <li><strong>Tiered raw retention</strong> (3 days on the data disk, then a cold disk, deleted at 15 days) and a <strong>forensics query lane</strong> with its own ClickHouse user and Grafana data source. Dashboard queries are cached for 60 s.</li>
   <li><strong>Enrichers</strong> (NetBox device and interface, customer prefixes; all off by default), a Go SDK and an HTTP protocol for your own.</li>
   <li><strong>Collector placement</strong> as a Deployment or a DaemonSet, and detection of unknown or misattributed exporters (<code>SanzuUnknownExporter</code>, <code>SanzuExporterClusterAddress</code>). Connect logs why it exits, and <code>SanzuConnectRestartLoop</code> alerts on a restart loop.</li>
@@ -188,7 +188,7 @@
 <h3 id="v020-known-limitations">Known limitations</h3>
 <ul>
   <li>At-least-once mode still double counts after a crash.</li>
-  <li>A rollup can differ from raw after an in-ClickHouse write failure.</li>
+  <li>A rollup can differ from raw after an in-ClickHouse write failure, and in exactly-once mode also when two writers overlap, for example in a rebalance. The reconciliation reports it; a rebuild from raw fixes it.</li>
   <li>The provenance audit sees nothing before Kafka, so a clean audit does not prove that nothing was lost.</li>
   <li>MetalLB layer 2: deleting the collector pod behind the VIP loses 0.30&ndash;0.45&nbsp;s of flows (3 runs), and in 1 of 5 failovers a test generator that restarted with a new source port was blackholed until it paused. BGP, Cilium, a DaemonSet behind MetalLB, a node failure and throughput through the VIP are untested.</li>
   <li>The sizing figures are still 0.1.1's and describe the at-least-once pipeline.</li>
