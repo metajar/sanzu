@@ -46,7 +46,9 @@ func setInsertSettings(v url.Values) {
 
 // checkInsertSettings sends what every INSERT carries with SELECT 1. Each server has its own users.xml, so every URL is
 // asked; one that does not answer is left out (the other checks need one that does). A profile that has a setting readonly
-// or constrained to the value the sink sends is accepted by ClickHouse.
+// or constrained to the value the sink sends is accepted by ClickHouse. Two must stay free, because the sink's reads send
+// other values: log_queries_min_query_duration_ms and max_execution_time. The reads before this check fail on those, with
+// ClickHouse's name of the setting too.
 func (b *HTTPBackend) checkInsertSettings(ctx context.Context) error {
 	v := url.Values{}
 	setInsertSettings(v)
@@ -153,7 +155,9 @@ func (b *HTTPBackend) checkLogs(ctx context.Context) (warning string, err error)
 
 // checkReplication: with internal_replication 0 the Distributed table sends an INSERT to every replica of the shard
 // instead of to one. Neither Docker nor the chart does that with two or more replicas (the operator writes 0 for a shard
-// with one, where it means nothing), so it is a cluster definition edited by hand: a warning, no refusal.
+// with one, where it means nothing), so it is a cluster definition edited by hand: a warning, no refusal. Raw stays right
+// (each replica gets the same token; tried on 26.8.55.16). For the rollups that is not shown: it needs two servers, since
+// a push is deduplicated by the name of its view.
 func (b *HTTPBackend) checkReplication(ctx context.Context) (warning string, err error) {
 	cluster, err := b.clusterName(ctx)
 	if err != nil {
