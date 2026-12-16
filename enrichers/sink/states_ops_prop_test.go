@@ -966,6 +966,7 @@ func (s *statesSim) rebuildLoop() {
 	// than the truth, so the wait can only be longer); any rewind since the last look clears all of them.
 	pastSince := map[int64]time.Time{}
 	seenRewinds := 0
+	rebuiltOne := false
 	for s.nap(time.Duration(1 + r.Int63n(int64(10*time.Minute)))) {
 		select {
 		case s.ops <- struct{}{}:
@@ -1020,8 +1021,15 @@ func (s *statesSim) rebuildLoop() {
 		s.mu.Unlock()
 		if len(ok) > 0 && r.Intn(2) == 0 {
 			h := ok[r.Intn(len(ok))]
+			if s.fake.retriedWithin(h, time.Hour) {
+				s.reach.add("rebuild_hour_retried_in_the_hour_before", 1)
+			}
 			s.fake.rebuildHour(h)
 			s.reach.add("rollup_rebuild_hour", 1)
+			if !rebuiltOne {
+				rebuiltOne = true
+				s.reach.add("seeds_with_rebuild", 1)
+			}
 		}
 		<-s.ops
 	}

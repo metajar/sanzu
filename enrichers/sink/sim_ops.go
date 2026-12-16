@@ -536,7 +536,7 @@ func (f *fakeCH) longHeld(proc int, req InsertRequest) {
 			f.resentHour = map[int64]time.Time{}
 		}
 		for _, r := range req.Rows {
-			f.resentHour[r.Time.Unix()/3600] = f.clock.Now()
+			f.resentHour[r.Time/3600] = f.clock.Now()
 		}
 	}
 	if f.sentTok == nil {

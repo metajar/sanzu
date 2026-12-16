@@ -55,6 +55,7 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 				return true
 			}
 			var wg sync.WaitGroup
+			var rebuilds reach // the hour rebuild counters of the variant's own runs
 			for w := 0; w < 3; w++ {
 				wg.Add(1)
 				go func() {
@@ -64,6 +65,9 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 						var rc reach
 						v := runStatesOpt(t, seed, &rc, bv.v, bv.countFailed, bv.early)
 						ran.Add(1)
+						for _, k := range []string{"seeds_with_rebuild", "rollup_rebuild_hour", "rebuild_hour_retried_in_the_hour_before"} {
+							rebuilds.add(k, int(rc.get(k)))
+						}
 						if len(v) == 0 {
 							continue
 						}
@@ -99,6 +103,9 @@ func TestStatesBrokenVariantsFail(t *testing.T) {
 				}()
 			}
 			wg.Wait()
+			if bv.early {
+				t.Logf("hour rebuild counters of the early variant (%d seeds): %s", ran.Load(), &rebuilds)
+			}
 			if len(kind) > 120 {
 				kind = kind[:120]
 			}
