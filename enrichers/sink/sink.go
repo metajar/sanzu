@@ -19,7 +19,7 @@ type Sink struct {
 	be  Backend
 
 	otherMu   sync.Mutex
-	otherSeen map[string]time.Time // tokens counted as other_insert (countOther), and when
+	otherSeen map[string]time.Time // tokens whose rollups were counted, and when (firstTime)
 
 	ctx    context.Context
 	cancel context.CancelFunc

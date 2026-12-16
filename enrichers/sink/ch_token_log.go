@@ -10,7 +10,7 @@ import (
 )
 
 // TokenLogs reads system.query_log (which INSERTs carried a token, and under which id a server ran a forwarded one) and
-// system.part_log (which of them created a part, per table: error = 0; 389 is a dropped duplicate). since bounds how far
+// system.part_log (which of them created a part, per table: error = 0; 389: dropped as a duplicate, so the part exists). since bounds how far
 // back. A forwarded INSERT runs under a generated id whose initial_query_id is the sink's; that holds because Insert sends
 // async_insert = 0 (an INSERT from the server's own queue names no sender). Only columns that sanzu-users.xml grants. Each query returns a row per server, so a silent one is known; Answered are those that answered every query.
 func (b *HTTPBackend) TokenLogs(ctx context.Context, tokens []string, since time.Duration) (TokenLogs, error) {
@@ -89,11 +89,15 @@ func (b *HTTPBackend) TokenLogs(ctx context.Context, tokens []string, since time
 	}); err != nil {
 		return out, err
 	}
-	if err := read(fmt.Sprintf(`query_id AS a, table AS b, '' AS c FROM system.part_log `+
-		`WHERE %s AND database = %s AND table IN (%s) AND event_type = 'NewPart' AND error = 0 AND query_id IN (%s)`,
-		when, sqlStr(b.cfg.Database), list(append([]string{b.cfg.LocalTable}, out.Tables...)), list(ids())), func(q, table, _ string) {
+	if err := read(fmt.Sprintf(`query_id AS a, table AS b, toString(error) AS c FROM system.part_log `+
+		`WHERE %s AND database = %s AND table IN (%s) AND event_type = 'NewPart' AND error IN (0, 389) AND query_id IN (%s)`,
+		when, sqlStr(b.cfg.Database), list(append([]string{b.cfg.LocalTable}, out.Tables...)), list(ids())), func(q, table, code string) {
 		t, id := out.Tokens[tokOf[q]], idOf[q]
-		if table == b.cfg.LocalTable {
+		if code != "0" {
+			if table != b.cfg.LocalTable && !slices.Contains(t.Dropped, table) {
+				t.Dropped = append(t.Dropped, table)
+			}
+		} else if table == b.cfg.LocalTable {
 			if !slices.Contains(t.Raw, id) {
 				t.Raw = append(t.Raw, id)
 			}

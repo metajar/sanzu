@@ -485,11 +485,11 @@ func setInFlightGauge() {
 // ---- metrics and logging ----
 
 type metrics struct {
-	rows, claimsLost, rollupsUnv, errs, skipped, inserts, lookupRows, detail, settles, foreign, future, heals, window, expired *service.MetricCounter
-	spans                                                                                                                      *service.MetricGauge
-	blocked                                                                                                                    *service.MetricGauge
-	rawTTL, ageLimit                                                                                                           *service.MetricGauge
-	lookupT, insertT, insertRows                                                                                               *service.MetricTimer
+	rows, claimsLost, rollupsUnv, unchecked, errs, skipped, inserts, lookupRows, detail, settles, foreign, future, heals, window, expired *service.MetricCounter
+	spans                                                                                                                                 *service.MetricGauge
+	blocked                                                                                                                               *service.MetricGauge
+	rawTTL, ageLimit                                                                                                                      *service.MetricGauge
+	lookupT, insertT, insertRows                                                                                                          *service.MetricTimer
 }
 
 // The label values of the sink's counters. A value that enrichers/sink uses and these lists lack fails
@@ -508,6 +508,7 @@ func newMetrics(m *service.Metrics) *metrics {
 		blocked:    m.NewGauge("sanzu_sink_partition_blocked_seconds", "partition", "reason"),
 		claimsLost: m.NewCounter("sanzu_sink_claims_lost_total"),
 		rollupsUnv: m.NewCounter("sanzu_sink_rollups_unverified_total"),
+		unchecked:  m.NewCounter("sanzu_sink_rollups_unchecked_total"),
 		errs:       m.NewCounter("sanzu_sink_errors_total", "class"),
 		skipped:    m.NewCounter("sanzu_sink_replicas_skipped_total", "replica"),
 		lookupT:    m.NewTimer("sanzu_sink_lookup_seconds"),
@@ -535,7 +536,7 @@ func newMetrics(m *service.Metrics) *metrics {
 // value, and increase() of a series that never changed is 0: an alert would miss that event. Only
 // skipped is left out: its label is a replica's name, not known here.
 func (m *metrics) declare() {
-	for _, c := range []*service.MetricCounter{m.claimsLost, m.rollupsUnv, m.lookupRows, m.inserts, m.detail, m.settles, m.foreign, m.future, m.expired} {
+	for _, c := range []*service.MetricCounter{m.claimsLost, m.rollupsUnv, m.unchecked, m.lookupRows, m.inserts, m.detail, m.settles, m.foreign, m.future, m.expired} {
 		c.Incr(0)
 	}
 	for _, l := range []struct {
@@ -558,6 +559,7 @@ func (m *metrics) PartitionBlocked(p int32, reason string, s float64) {
 }
 func (m *metrics) ClaimsLost(n int)               { m.claimsLost.Incr(int64(n)) }
 func (m *metrics) RollupsUnverified(n int)        { m.rollupsUnv.Incr(int64(n)) }
+func (m *metrics) RollupsUnchecked(n int)         { m.unchecked.Incr(int64(n)) } // sink.UncheckedMetrics
 func (m *metrics) RollupHeals(r string, n int)    { m.heals.Incr(int64(n), r) }
 func (m *metrics) Errors(c string, n int)         { m.errs.Incr(int64(n), c) }
 func (m *metrics) ReplicaSkipped(r string, n int) { m.skipped.Incr(int64(n), r) }

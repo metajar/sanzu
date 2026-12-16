@@ -52,6 +52,9 @@ func (f *fakeCH) TokenLogs(ctx context.Context, tokens []string, since time.Dura
 			}
 		}
 		for _, m := range f.logs.mvParts {
+			if m.dedup && f.mvLogLag <= 0 && slices.Contains(t.Inserts, m.qid) && readable(m.replica, m.flushed) {
+				t.Dropped = add(t.Dropped, fmt.Sprintf("rollup%d", m.table))
+			}
 			if m.created && f.mvLogLag <= 0 && slices.Contains(t.Inserts, m.qid) && readable(m.replica, m.flushed) {
 				tab := fmt.Sprintf("rollup%d", m.table)
 				t.Rollups[tab] = add(t.Rollups[tab], m.qid)

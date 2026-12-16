@@ -187,15 +187,17 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 	// Whose rows are in the rollups: a part of the token alone does not say it.
 	var ask []string
 	for _, o := range origins {
-		if ct, ok := parseClaimToken(o.Token); ok && ct.units && ct.topic == s.cfg.Topic && ct.partition == ci.partition &&
-			now.Sub(o.At) <= s.cfg.IdenticalRetryTimeout && !done[o.Token] && !slices.Contains(ask, o.Token) {
+		ct, ok := parseClaimToken(o.Token)
+		mine := ok && ct.topic == s.cfg.Topic && ct.partition == ci.partition
+		if (mine || !o.ViaMerge) && o.Token != "" && now.Sub(o.At) <= s.cfg.IdenticalRetryTimeout && !done[o.Token] && !slices.Contains(ask, o.Token) {
 			ask = append(ask, o.Token)
 		}
 	}
 	var verdicts map[string]tokenVerdict
+	complete := false
 	if len(ask) > 0 {
 		var err error
-		if verdicts, err = s.judgeTokens(ctx, ci, ask); err != nil {
+		if verdicts, complete, err = s.judgeTokens(ctx, ci, ask); err != nil {
 			return err
 		}
 	}
@@ -214,11 +216,17 @@ func (s *Sink) healStored(ctx context.Context, ci claimInfo, rem []*item, parts 
 				done[o.Token] = true
 				s.countOther(ci, o.Token, v)
 				continue
-			case len(v.missing) > 0 && v.contested && !o.MVOK:
-				// the re-send would be dropped where the other INSERT's rows are, and nobody would know
-				done[o.Token] = true
-				s.healCount(ci, HealNoLog, "INSERTs with different rows used the token, and no log says which of them made the part of "+strings.Join(v.missing, ","), o)
-				continue
+			case len(v.unknown) > 0:
+				s.countUnchecked(ci, o.Token, "INSERTs with different rows used the token, and no log names the creator of the part", v.unknown)
+				if len(v.missing) == 0 {
+					done[o.Token] = true
+					continue
+				}
+			case v.contested && len(v.missing) > 0 && !complete:
+				// the re-send is dropped where the other INSERT's rows are, and a server that is silent may know of them
+				s.countUnchecked(ci, o.Token, "INSERTs with different rows used the token, and a replica's logs could not be read", v.missing)
+			case v.logged && len(v.missing) == 0:
+				o.MVOK = true // every table has the part, also one that no log names the creator of
 			}
 		}
 		if o.MVOK && !o.ViaMerge {

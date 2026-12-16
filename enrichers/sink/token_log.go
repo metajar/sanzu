@@ -18,6 +18,7 @@ type TokenLog struct {
 	Inserts []string            // every INSERT that carried the token, whatever its end
 	Raw     []string            // those that created a part in raw
 	Rollups map[string][]string // per rollup table: those that created a part there
+	Dropped []string            // rollup tables that dropped one of them as a duplicate: the token's part exists there
 }
 
 // TokenLogs is the answer of Backend.TokenLogs.
@@ -56,28 +57,38 @@ func processOf(id string) string {
 
 // tokenVerdict is the comparison of raw with each rollup table, every table on its own.
 type tokenVerdict struct {
+	logged    bool     // some INSERT with the token is in the logs: without one nothing is known
+	contested bool     // INSERTs with different rows used the token
+	raw       string   // the INSERT that created raw's part ("": no log says it)
 	other     []string // tables with a part from an INSERT with other rows than raw's
 	by        []string // those INSERTs
-	raw       string   // the INSERT that created raw's part
-	missing   []string // tables whose creator no log shows ("raw": raw's own; then nothing else can be judged)
-	contested bool     // INSERTs with different rows used the token
+	unknown   []string // tables whose rows cannot be told: the part exists, INSERTs with different rows used the token, no log names its creator
+	missing   []string // tables for which no log has the part, neither created nor dropped as a duplicate
 }
 
+// judge: a part can exist although no log names its creator. An INSERT that hits its time limit between the commit and
+// the log row leaves none (seen on ClickHouse 26.8.55.16). The next INSERT with the token is dropped there (error 389),
+// and that shows the part. If every INSERT of the token had the same rows, it does not matter whose it is.
 func (t TokenLog) judge(tables []string) (v tokenVerdict) {
+	v.logged = len(t.Inserts) > 0
 	for _, q := range t.Inserts {
 		if !sameRows(q, t.Inserts[0]) {
 			v.contested = true
 		}
 	}
-	if len(t.Raw) == 0 {
-		v.missing = []string{"raw"}
-		return v
+	if len(t.Raw) > 0 {
+		v.raw = t.Raw[0]
 	}
-	v.raw = t.Raw[0]
 	for _, tab := range tables {
 		made := t.Rollups[tab]
-		if len(made) == 0 {
+		switch {
+		case len(made) == 0 && !slices.Contains(t.Dropped, tab):
 			v.missing = append(v.missing, tab)
+		case v.contested && (len(made) == 0 || v.raw == ""):
+			v.unknown = append(v.unknown, tab)
+		}
+		if v.raw == "" {
+			continue
 		}
 		for _, q := range made {
 			if sameRows(q, v.raw) {
@@ -94,23 +105,48 @@ func (t TokenLog) judge(tables []string) (v tokenVerdict) {
 	return v
 }
 
-// countOther counts a token whose rollup parts are not all from raw's rows, once per process. The rows of the other
-// INSERT are not known here, so the log line names the whole day to compare.
-func (s *Sink) countOther(ci claimInfo, token string, v tokenVerdict) {
+// UncheckedMetrics is optional on Metrics.
+type UncheckedMetrics interface {
+	// RollupsUnchecked: tokens whose rollup parts could not be compared with raw's. Not known, not wrong.
+	RollupsUnchecked(n int)
+}
+
+// countUnchecked counts a token whose rollups nobody can judge from the logs, once per process.
+func (s *Sink) countUnchecked(ci claimInfo, token, why string, tables []string) {
+	if !s.firstTime("unchecked " + token) {
+		return
+	}
+	if m, ok := s.cfg.Metrics.(UncheckedMetrics); ok {
+		m.RollupsUnchecked(1)
+	}
+	s.cfg.Log.Warn("the server logs do not say whether the rollup tables hold the same rows as raw", "why", why, "partition", ci.partition, "day", ci.day,
+		"shard", ci.shard, "token", token, "tables", strings.Join(tables, ","), "compare", s.hoursArgs(ci.day, nil))
+}
+
+// firstTime: key has not been seen by this process for two deduplication windows.
+func (s *Sink) firstTime(key string) bool {
 	s.otherMu.Lock()
+	defer s.otherMu.Unlock()
 	now := s.cfg.Now()
-	for t, at := range s.otherSeen {
+	for k, at := range s.otherSeen {
 		if now.Sub(at) > 2*s.windowSpan() {
-			delete(s.otherSeen, t)
+			delete(s.otherSeen, k)
 		}
 	}
-	_, seen := s.otherSeen[token]
+	if _, seen := s.otherSeen[key]; seen {
+		return false
+	}
 	if s.otherSeen == nil {
 		s.otherSeen = map[string]time.Time{}
 	}
-	s.otherSeen[token] = now
-	s.otherMu.Unlock()
-	if seen {
+	s.otherSeen[key] = now
+	return true
+}
+
+// countOther counts a token whose rollup parts are not all from raw's rows, once per process. The rows of the other
+// INSERT are not known here, so the log line names the whole day to compare.
+func (s *Sink) countOther(ci claimInfo, token string, v tokenVerdict) {
+	if !s.firstTime(token) {
 		return
 	}
 	s.cfg.Metrics.RollupHeals(HealOtherInsert, 1)
@@ -119,8 +155,9 @@ func (s *Sink) countOther(ci claimInfo, token string, v tokenVerdict) {
 		"tables", strings.Join(v.other, ","), "raw_insert", v.raw, "rollup_inserts", strings.Join(v.by, ","))
 }
 
-// judgeTokens reads the logs for the tokens. An empty map: they cannot be read, and the caller goes on without a verdict.
-func (s *Sink) judgeTokens(ctx context.Context, ci claimInfo, tokens []string) (map[string]tokenVerdict, error) {
+// judgeTokens reads the logs for the tokens. An empty map: they cannot be read, and the caller goes on without a
+// verdict. complete: every replica of the claim's shard answered.
+func (s *Sink) judgeTokens(ctx context.Context, ci claimInfo, tokens []string) (_ map[string]tokenVerdict, complete bool, _ error) {
 	var logs TokenLogs
 	denied, _, err := s.healQuery(ctx, ci, "token_logs", func(ctx context.Context) error {
 		var e error
@@ -128,11 +165,11 @@ func (s *Sink) judgeTokens(ctx context.Context, ci claimInfo, tokens []string) (
 		return e
 	})
 	if err != nil || denied || len(logs.Tables) == 0 {
-		return nil, err
+		return nil, false, err
 	}
 	out := map[string]tokenVerdict{}
 	for _, t := range tokens {
 		out[t] = logs.Tokens[t].judge(logs.Tables)
 	}
-	return out, nil
+	return out, s.allAnswered(ci, logs.Answered), nil
 }
